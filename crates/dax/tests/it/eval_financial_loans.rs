@@ -59,6 +59,11 @@ fn assert_close(actual: f64, expected: f64, label: &str) {
     assert!((actual - expected).abs() <= tolerance, "{label}: expected {expected}, got {actual}");
 }
 
+fn assert_relative_close(actual: f64, expected: f64, label: &str) {
+    let tolerance = 1e-12 * expected.abs();
+    assert!((actual - expected).abs() <= tolerance, "{label}: expected {expected}, got {actual}");
+}
+
 fn assert_error(source: &str) {
     match eval(source) {
         Err(_) => {}
@@ -476,6 +481,48 @@ fn financial_numeric_edge_cases_keep_their_documented_results() {
     // A denominator the caller never supplied (1/0) must be rejected before the i64 cast.
     assert_error("DOLLARDE(1.5, 1/0)");
     assert_error("DOLLARFR(1.5, 1/0)");
+}
+
+#[test]
+fn pmt_and_cumulative_interest_survive_large_growth() {
+    // Forward growth overflows; dividing it out yields the limiting payment instead of an error.
+    assert_close(number("PMT(1, 1100, 1000)"), -1000.0, "large-growth PMT");
+    // Full-term interest must not cancel to zero; principal over the whole term is the loan.
+    let interest = number("CUMIPMT(0.009, 10000, 1000, 1, 10000, 0)");
+    let principal = number("CUMPRINC(0.009, 10000, 1000, 1, 10000, 0)");
+    let payments = 10000.0 * number("PMT(0.009, 10000, 1000)");
+    assert_close(interest + principal, payments, "CUMIPMT + CUMPRINC = payments");
+    assert_close(principal, -1000.0, "full-term principal");
+    assert_close(interest, -89000.0, "full-term interest");
+}
+
+#[test]
+fn effect_and_nominal_preserve_tiny_rates() {
+    assert_relative_close(number("EFFECT(1e-17, 4)"), 1e-17, "EFFECT tiny rate");
+    assert_relative_close(number("NOMINAL(1e-17, 4)"), 1e-17, "NOMINAL tiny rate");
+}
+
+#[test]
+fn xirr_keeps_a_tiny_net_payment_after_large_same_date_cancellation() {
+    // The 1e308 pair cancels on the first date; the 1e-100 net must survive consolidation so the
+    // root is 1 rather than the alternate.
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1e308, 44927.0 }, { -1e308, 44927.0 }, { -1e-100, 44927.0 }, { 2e-100, 45292.0 } }), [Amount], [Date], 0.1, 42)"#;
+    assert_close(number(source), 1.0, "tiny net XIRR");
+}
+
+#[test]
+fn xnpv_keeps_a_tiny_payment_after_large_same_date_cancellation() {
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 1e308, 44927.0 }, { -1e308, 44927.0 }, { 1e-100, 44927.0 } }), [Amount], [Date], 0)"#;
+    assert_relative_close(number(source), 1e-100, "tiny net XNPV");
+}
+
+#[test]
+fn xirr_brackets_a_long_schedule_below_the_representable_bound() {
+    // The root is about -0.477, below the old `exp(-700 / max_offset) - 1` lower bound; the
+    // log-scaled residual keeps the search finite near -1.
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1, 44927.0 }, { 1e-310, 446427.0 } }), [Amount], [Date], 0.1, 42)"#;
+    let expected = 1e-310_f64.powf(1.0 / 1100.0) - 1.0;
+    assert_close(number(source), expected, "long schedule XIRR");
 }
 
 #[test]

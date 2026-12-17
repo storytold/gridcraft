@@ -1034,6 +1034,10 @@ struct Sum {
 }
 
 impl Sum {
+    fn new() -> Self {
+        Self { total: 0.0, compensation: 0.0 }
+    }
+
     fn add(&mut self, value: f64) {
         let next = self.total + value;
         self.compensation += if self.total.abs() >= value.abs() { (self.total - next) + value } else { (value - next) + self.total };
@@ -1042,6 +1046,97 @@ impl Sum {
 
     fn value(&self) -> f64 {
         self.total + self.compensation
+    }
+}
+
+/// Exact `2^exponent` for integer exponents, including subnormal powers. `powi` evaluates a
+/// negative exponent as `1 / 2^|n|`, so a subnormal power of two underflows to zero instead.
+fn pow2(exponent: i32) -> f64 {
+    if exponent > 1023 {
+        f64::INFINITY
+    } else if exponent >= -1022 {
+        f64::from_bits(((exponent + 1023) as u64) << 52)
+    } else if exponent >= -1074 {
+        f64::from_bits(1u64 << (exponent + 1074) as u32)
+    } else {
+        0.0
+    }
+}
+
+/// Splits a finite nonzero value into `(mantissa, exponent)` with `value == mantissa * 2^exponent`.
+/// Normal values have `1 <= |mantissa| < 2`; subnormals share exponent `-1022` with a smaller
+/// mantissa so the power-of-two scaling never overflows.
+fn split_binary(value: f64) -> (f64, i32) {
+    let exponent = value.abs().log2().floor().clamp(-1022.0, 1023.0) as i32;
+    (value * pow2(-exponent), exponent)
+}
+
+/// A compensated sum kept in binary-exponent buckets. Opposite large payments cancel inside
+/// their bucket without overflowing, and a small payment in another bucket is not scaled through
+/// zero before it can contribute.
+struct ExponentSum {
+    bins: Vec<(i32, Sum)>,
+}
+
+impl ExponentSum {
+    fn new() -> Self {
+        Self { bins: Vec::new() }
+    }
+
+    fn add(&mut self, value: f64) {
+        if value == 0.0 || !value.is_finite() {
+            return;
+        }
+        let (mantissa, exponent) = split_binary(value);
+        self.add_scaled(mantissa, exponent);
+    }
+
+    fn add_scaled(&mut self, mantissa: f64, exponent: i32) {
+        if mantissa == 0.0 || !mantissa.is_finite() {
+            return;
+        }
+        if let Some((_, sum)) = self.bins.iter_mut().find(|(stored, _)| *stored == exponent) {
+            sum.add(mantissa);
+        } else {
+            let mut sum = Sum::new();
+            sum.add(mantissa);
+            self.bins.push((exponent, sum));
+        }
+    }
+
+    /// The total as `(mantissa, exponent)`, or `None` when the buckets cancel to zero.
+    fn normalized(&self) -> Option<(f64, i32)> {
+        let mut top: Option<i32> = None;
+        for &(exponent, ref sum) in &self.bins {
+            if sum.value() == 0.0 {
+                continue;
+            }
+            top = Some(match top {
+                Some(current) => current.max(exponent),
+                None => exponent,
+            });
+        }
+        let top = top?;
+        let mut total = Sum::new();
+        for &(exponent, ref sum) in &self.bins {
+            let mantissa = sum.value();
+            if mantissa != 0.0 {
+                total.add(mantissa * pow2(exponent - top));
+            }
+        }
+        let value = total.value();
+        if value == 0.0 || !value.is_finite() {
+            return None;
+        }
+        let (mantissa, exponent) = split_binary(value);
+        Some((mantissa, top + exponent))
+    }
+
+    fn value(&self) -> f64 {
+        match self.normalized() {
+            Some((mantissa, exponent)) => mantissa * pow2(exponent),
+            None => 0.0,
+        }
     }
 }
 
@@ -1093,64 +1188,70 @@ fn collect_cash_flows(
     }
     // Payments on the same date have the same discount factor, so sum them before solving: a
     // schedule whose same-date payments cancel must not look like a root at an arbitrary guess.
-    // Scale first so opposing 1e308 payments cannot overflow while being added; Neumaier
-    // summation keeps a small payment when large same-date payments cancel.
-    let magnitude = flows.iter().map(|flow| flow.value.abs()).fold(0.0, f64::max);
-    let scale = if magnitude > 0.0 && magnitude.is_finite() { magnitude } else { 1.0 };
-    let mut consolidated: Vec<(f64, Sum)> = Vec::with_capacity(flows.len());
+    // Each date sums in exponent buckets so opposing 1e308 payments cannot overflow while being
+    // added and a much smaller payment still survives their cancellation; the net schedule is
+    // then normalised to one power-of-two scale, which leaves XIRR's root unchanged.
+    let mut consolidated: Vec<(f64, ExponentSum)> = Vec::with_capacity(flows.len());
     let mut index: std::collections::HashMap<u64, usize> = std::collections::HashMap::with_capacity(flows.len());
     for flow in flows {
-        let value = flow.value / scale;
         // `-0.0 == 0.0` and both are accepted dates, so normalize before hashing; this keeps the
         // merge rule identical to the linear scan it replaces without rescanning for every flow.
         let date = if flow.date == 0.0 { 0.0 } else { flow.date };
         let key = date.to_bits();
         match index.get(&key) {
-            Some(&position) => consolidated[position].1.add(value),
+            Some(&position) => consolidated[position].1.add(flow.value),
             None => {
                 index.insert(key, consolidated.len());
-                let mut sum = Sum { total: 0.0, compensation: 0.0 };
-                sum.add(value);
+                let mut sum = ExponentSum::new();
+                sum.add(flow.value);
                 consolidated.push((flow.date, sum));
             }
         }
     }
+    let nets: Vec<(f64, f64, i32)> =
+        consolidated.into_iter().filter_map(|(date, sum)| sum.normalized().map(|(mantissa, exponent)| (date, mantissa, exponent))).collect();
+    let max_exponent = nets.iter().fold(i32::MIN, |largest, &(_, _, exponent)| largest.max(exponent));
     // A zero net payment does not change the equation; removing it keeps a far-future zero from
     // making an otherwise solvable schedule's discount factors overflow.
-    Ok(consolidated
+    Ok(nets
         .into_iter()
-        .filter_map(|(date, sum)| {
-            let value = sum.value();
+        .filter_map(|(date, mantissa, exponent)| {
+            let value = mantissa * pow2(exponent - max_exponent);
             (value != 0.0).then_some(CashFlow { value, date, offset: (date - anchor) / 365.0 })
         })
         .collect())
 }
 
-/// A payment discounted to the first date. Direct division keeps the exact magnitude whenever
-/// the discount factor is representable; the log domain is only needed when that factor
-/// overflows, and underflows to zero when it is too large but finite.
-fn discounted_term(value: f64, offset: f64, rate: f64) -> Option<f64> {
+/// A payment discounted to the first date as `(mantissa, exponent)`, meaning
+/// `mantissa * 2^exponent`. Direct division keeps exact magnitudes whenever the discount factor
+/// is representable; the log domain covers a factor that overflows or underflows without
+/// requiring the raw discounted term to fit in `f64`.
+fn discounted_term_parts(value: f64, offset: f64, rate: f64) -> Option<(f64, i32)> {
     if value == 0.0 {
-        return Some(0.0);
+        return Some((0.0, 0));
     }
-    let factor = (offset * rate.ln_1p()).exp();
+    let log_factor = offset * rate.ln_1p();
+    let factor = log_factor.exp();
     if factor > 0.0 && factor.is_finite() {
-        return Some(value / factor);
+        let term = value / factor;
+        if term.is_finite() {
+            return if term == 0.0 { Some((0.0, 0)) } else { Some(split_binary(term)) };
+        }
     }
-    let magnitude = (value.abs().ln() - offset * rate.ln_1p()).exp();
-    if magnitude.is_finite() { Some(magnitude.copysign(value)) } else { None }
-}
-
-/// A power-of-two scale that keeps large opposite-signed cash flows from overflowing before they
-/// cancel. Scaling every term by the same factor leaves the sign checks and the result unchanged.
-fn cash_flow_scale(flows: &[CashFlow]) -> f64 {
-    let largest = flows.iter().map(|flow| flow.value.abs()).fold(0.0_f64, f64::max);
-    if largest > 0.0 && largest.is_finite() {
-        let exponent = largest.log2().floor().min(1023.0);
-        2f64.powf(exponent)
-    } else {
-        1.0
+    let log_magnitude = value.abs().ln() - log_factor;
+    if log_magnitude.is_nan() || log_magnitude == f64::INFINITY {
+        return None;
     }
+    if log_magnitude == f64::NEG_INFINITY {
+        return Some((0.0, 0));
+    }
+    let log2 = log_magnitude / std::f64::consts::LN_2;
+    if !log2.is_finite() || log2.abs() > 1e9 {
+        return None;
+    }
+    let exponent = log2.floor();
+    let mantissa = 2f64.powf(log2 - exponent).copysign(value);
+    Some((mantissa, exponent as i32))
 }
 
 fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -1167,16 +1268,16 @@ fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     if !flows.iter().any(|flow| flow.value > 0.0) || !flows.iter().any(|flow| flow.value < 0.0) {
         return Err(invalid(name, "cash flows need both positive and negative values"));
     }
-    let scale = cash_flow_scale(&flows);
-    let mut total = Sum { total: 0.0, compensation: 0.0 };
+    let mut total = ExponentSum::new();
     for flow in &flows {
         if flow.value == 0.0 {
             continue;
         }
-        let term = discounted_term(flow.value / scale, flow.offset, rate).ok_or_else(|| invalid(name, "rate produces an invalid discount factor"))?;
-        total.add(term);
+        let (mantissa, exponent) =
+            discounted_term_parts(flow.value, flow.offset, rate).ok_or_else(|| invalid(name, "rate produces an invalid discount factor"))?;
+        total.add_scaled(mantissa, exponent);
     }
-    decimal(name, total.value() * scale)
+    decimal(name, total.value())
 }
 
 fn xirr(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -1203,37 +1304,78 @@ fn xirr(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
 }
 
 fn xirr_value(flows: &[CashFlow], rate: f64) -> (f64, f64) {
-    let scale = cash_flow_scale(flows);
-    let mut value = 0.0;
-    let mut derivative = 0.0;
-    for flow in flows {
-        let Some(term) = discounted_term(flow.value / scale, flow.offset, rate) else {
-            return (f64::NAN, f64::NAN);
-        };
-        value += term;
-        derivative -= flow.offset * term / (1.0 + rate);
+    if rate <= -1.0 || !rate.is_finite() {
+        return (f64::NAN, f64::NAN);
     }
-    (value * scale, derivative * scale)
+    let log_growth = rate.ln_1p();
+    let mut max_log = f64::NEG_INFINITY;
+    for flow in flows {
+        if flow.value == 0.0 {
+            continue;
+        }
+        let log_magnitude = flow.value.abs().ln() - flow.offset * log_growth;
+        if log_magnitude > max_log {
+            max_log = log_magnitude;
+        }
+    }
+    if max_log == f64::INFINITY || max_log.is_nan() {
+        return (f64::NAN, f64::NAN);
+    }
+    if max_log == f64::NEG_INFINITY {
+        return (0.0, 0.0);
+    }
+    let mut value = Sum::new();
+    let mut derivative = Sum::new();
+    let discount = 1.0 + rate;
+    for flow in flows {
+        if flow.value == 0.0 {
+            continue;
+        }
+        let log_magnitude = flow.value.abs().ln() - flow.offset * log_growth;
+        let term = (log_magnitude - max_log).exp().copysign(flow.value);
+        value.add(term);
+        derivative.add(-flow.offset * term / discount);
+    }
+    (value.value(), derivative.value())
 }
 
 /// Whether `rate` is a root at the scale of the discounted terms that make up the residual.
 fn xirr_is_solution(flows: &[CashFlow], rate: f64) -> bool {
-    let scale = cash_flow_scale(flows);
-    let mut residual = 0.0;
-    let mut magnitude = 0.0;
-    for flow in flows {
-        let Some(term) = discounted_term(flow.value / scale, flow.offset, rate) else {
-            return false;
-        };
-        residual += term;
-        magnitude += term.abs();
+    if rate <= -1.0 || !rate.is_finite() {
+        return false;
     }
+    let log_growth = rate.ln_1p();
+    let mut max_log = f64::NEG_INFINITY;
+    for flow in flows {
+        if flow.value == 0.0 {
+            continue;
+        }
+        let log_magnitude = flow.value.abs().ln() - flow.offset * log_growth;
+        if log_magnitude > max_log {
+            max_log = log_magnitude;
+        }
+    }
+    if !max_log.is_finite() {
+        return false;
+    }
+    let mut residual = Sum::new();
+    let mut magnitude = Sum::new();
+    for flow in flows {
+        if flow.value == 0.0 {
+            continue;
+        }
+        let log_magnitude = flow.value.abs().ln() - flow.offset * log_growth;
+        let term = (log_magnitude - max_log).exp();
+        magnitude.add(term);
+        residual.add(term.copysign(flow.value));
+    }
+    let residual = residual.value();
+    let magnitude = magnitude.value();
     residual.is_finite() && magnitude > 0.0 && residual.abs() <= 1e-9 * magnitude
 }
 
 fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
-    let scale = flows.iter().map(|flow| flow.value.abs()).sum::<f64>().max(1.0);
-    let tolerance = 1e-12 * scale;
+    let tolerance = 1e-12 * flows.len().max(1) as f64;
     let mut value = guess;
     for _ in 0..100 {
         if value <= -1.0 || !value.is_finite() {
@@ -1262,14 +1404,18 @@ fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
         }
         value = next;
     }
-    // Newton can wander out of the domain or stall; bracket the root and bisect. Start where the
-    // largest discount exponent still has a representable (nonzero) factor: near -1 a long
-    // schedule underflows to zero and would make the endpoint unusable.
+    // Newton can wander out of the domain or stall; bracket the root and bisect. The residual is
+    // evaluated in log space, so the lower end can approach -1 without requiring a discount factor
+    // or a discounted payment to fit in `f64`.
     let max_offset = flows.iter().map(|flow| flow.offset).fold(0.0, f64::max).max(1.0);
-    let mut lower = (-700.0 / max_offset).exp_m1().max(-1.0 + 1e-12);
+    let mut lower = -1.0 + 1e-12;
     let mut lower_value = xirr_value(flows, lower).0;
     if !lower_value.is_finite() {
-        return None;
+        lower = (-700.0 / max_offset).exp_m1().max(-1.0 + 1e-12);
+        lower_value = xirr_value(flows, lower).0;
+        if !lower_value.is_finite() {
+            return None;
+        }
     }
     let mut step = 1e-6;
     let mut upper = lower;

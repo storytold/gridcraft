@@ -61,6 +61,36 @@ fn a_cell_that_computes_a_value_is_rejected() {
 }
 
 #[test]
+fn datatable_applies_declared_column_types() {
+    // Declared types are enforced instead of keeping whatever scalar the cell evaluated to.
+    for source in [r#"DATATABLE("A", INTEGER, {{"not a number"}})"#, r#"DATATABLE("A", "INTEGER", {{"not a number"}})"#] {
+        let error = eval_table(source).expect_err("a string is not an INTEGER");
+        assert!(error.contains("INTEGER"), "{source}: {error}");
+    }
+    // A numeric literal declared INTEGER is converted to an integer cell.
+    let table = eval_table(r#"DATATABLE("A", INTEGER, {{2.0}})"#).expect("converted integer");
+    assert_eq!(table.rows[0][0], Scalar::Integer(2));
+    // BLANK stays valid for every column type.
+    let table = eval_table(r#"DATATABLE("A", INTEGER, {{BLANK()}})"#).expect("a blank stays blank");
+    assert_eq!(table.rows[0][0], Scalar::Blank);
+    // An exact integer cell is not converted through f64, in either type spelling.
+    for source in [r#"DATATABLE("A", INTEGER, {{9007199254740993}})"#, r#"DATATABLE("A", "INTEGER", {{9007199254740993}})"#] {
+        let table = eval_table(source).expect("exact integer cell");
+        assert_eq!(table.rows[0][0], Scalar::Integer(9007199254740993), "{source}");
+    }
+}
+
+#[test]
+fn datatable_rejects_rows_that_do_not_match_the_schema() {
+    // A row must be a tuple/brace row of the declared width; skipped entries or extra cells
+    // must not silently drop data.
+    for source in [r#"DATATABLE("A", INTEGER, {1, {2}})"#, r#"DATATABLE("A", INTEGER, {{1, 2}})"#] {
+        let error = eval_table(source).expect_err("malformed row is rejected");
+        assert!(error.contains("DATATABLE"), "{source}: {error}");
+    }
+}
+
+#[test]
 fn constant_cells_are_accepted() {
     // Literals and constant expressions are the documented data values.
     let table = eval_table(r#"DATATABLE("Name", STRING, "Ordinal", INTEGER, {{"Small", 1}, {"Medium", 2}})"#).expect("literal cells");
