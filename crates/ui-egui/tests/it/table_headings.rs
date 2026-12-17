@@ -473,6 +473,12 @@ fn table_corner_and_shift_edges_preserve_table_scope() {
         let r = geo.cell_rect(&sh, CellRef::parse("C3").unwrap());
         let corner = pos2(r.left() + geo.z, r.top() + geo.z);
         let last = 8;
+        click(&mut h, geo.cell_rect(&sh, CellRef::parse("C3").unwrap()).center());
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C3");
+        h.run_steps(30);
+        h.input_mut().events.push(Event::PointerMoved(corner));
+        h.run_steps(2);
+        assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::None);
         click(&mut h, corner);
         assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("C4:E{last}"));
         click(&mut h, corner);
@@ -518,5 +524,13 @@ fn table_corner_and_shift_edges_preserve_table_scope() {
         click(&mut h, edge("D3"));
         shift_click(&mut h, edge("G3"));
         assert_eq!(h.state().session.active().unwrap().selection.a1(), "D3:G4", "a different table uses ordinary Shift-click");
+        click(&mut h, geo.cell_rect(&sh, CellRef::parse("A1").unwrap()).center());
+        click(&mut h, edge("D3"));
+        shift_click(&mut h, edge("C3"));
+        assert_eq!(h.state().session.active().unwrap().selection.anchor.a1(), "D4");
+        shift_click(&mut h, edge("G3"));
+        let selection = &h.state().session.active().unwrap().selection;
+        assert_eq!(selection.a1(), "D3:G4", "ordinary Shift-click keeps the original table anchor");
+        assert_eq!(selection.anchor.a1(), "D4");
     }
 }

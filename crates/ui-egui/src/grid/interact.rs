@@ -625,7 +625,7 @@ fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p
     if shift && !repeat {
         return false;
     }
-    if input.on_current_border(p) && !(repeat && (shift || corner)) {
+    if input.on_current_border(p) && !(corner && !shift || repeat && shift) {
         return false;
     }
     let sel = &input.selection;
@@ -651,6 +651,9 @@ fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p
     };
     let active = active.unwrap_or(range.start);
     if app.session.run("selection.set", json!({"range": range.a1(), "active": active.a1()})).is_ok() {
+        if shift && let Some(d) = app.session.active_mut() {
+            d.selection.anchor = sel.anchor;
+        }
         // The edge click selects an exact range, even when a table has only one data row.
         format_painter_apply(app, true);
     }

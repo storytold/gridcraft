@@ -94,8 +94,8 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
     let data_handle = if idle && !on_object { crate::chartview::chart_data_handle(app, geo, sh, p).map(|(.., h)| h) } else { None };
     let table_special = column_selection_edge(app, ctx, geo, sh, p).is_some_and(|(_, whole)| {
         let table = sh.tables.iter().find(|t| t.range.contains(whole.start));
-        table.is_some_and(|t| super::tables::table_edge_repeat(app, t.data_range().unwrap_or(t.range), t.range))
-            && (mods.shift || super::tables::table_corner_edge(geo, sh, p))
+        (!mods.shift && super::tables::table_corner_edge(geo, sh, p))
+            || (mods.shift && table.is_some_and(|t| super::tables::table_edge_repeat(app, t.data_range().unwrap_or(t.range), t.range)))
     });
     let on_rotate = idle && crate::chartview::selected_rotate(app, geo, sh, p).is_some();
     if on_rotate {
