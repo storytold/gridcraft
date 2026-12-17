@@ -14,7 +14,7 @@ fn matches(hay: &str, what: &str, case: bool, whole: bool) -> bool {
 }
 
 /// Compile once per command, before entering the edit transaction.
-fn regex_pattern(what: &str, case: bool, whole: bool, enabled: bool) -> Result<Option<regex::Regex>> {
+pub(super) fn regex_pattern(what: &str, case: bool, whole: bool, enabled: bool) -> Result<Option<regex::Regex>> {
     if !enabled {
         return Ok(None);
     }

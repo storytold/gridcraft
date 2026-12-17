@@ -29,6 +29,11 @@ use fill::{auto_fill, fill_dir, fill_series, flash_fill};
 use find::replace_ci;
 pub(crate) use find::wildcard;
 use find::{find, replace};
+
+/// Validate the same expression and options used by Find and Replace.
+pub fn validate_find_regex(what: &str, case: bool, whole: bool) -> std::result::Result<(), String> {
+    find::regex_pattern(what, case, whole, true).map(|_| ()).map_err(|e| e.to_string())
+}
 pub(super) use go_to::go_to;
 pub use go_to::go_to_names;
 use go_to::go_to_special;
