@@ -57,13 +57,6 @@ impl SheetApp {
         {
             return r;
         }
-        // view.macros is the query that answers with the workbook's scripts. UI callers that want
-        // the Macros dialog ask for it explicitly (`{"dialog": true}`, as the Developer tab's
-        // Macros button does); the command still answers the query, so every caller gets the list.
-        // `{}` and `null` are the query alone and never open anything.
-        if id == "view.macros" && params.get("dialog").and_then(Json::as_bool) == Some(true) {
-            self.open_dialog("macros", json!({}));
-        }
         let before = self.session.active_window();
         let zoom_from = matches!(id, "view.zoom" | "view.zoom100" | "view.zoomToSelection").then(|| crate::grid::Trace::key(self));
         let mut params = params;
@@ -163,6 +156,12 @@ impl SheetApp {
         // which chart to insert; programmatic callers of `run` still get the first recommendation.
         if id == "insert.recommendedCharts" && params.get("type").is_none() {
             return self.open_dialog("recommendedCharts", json!({}));
+        }
+        // `view.macros` is the script query; only the UI menu path (the Developer tab's Macros
+        // button, `{"dialog": true}`) also opens the Macros dialog. Programmatic `run` and the
+        // control/MCP channel always get the list and never open a dialog.
+        if id == "view.macros" && params.get("dialog").and_then(Json::as_bool) == Some(true) {
+            return self.open_dialog("macros", json!({}));
         }
         // Switch Windows with no window named (key tip, command search) opens the View tab's
         // list to choose from; programmatic callers of `run` get the list back.

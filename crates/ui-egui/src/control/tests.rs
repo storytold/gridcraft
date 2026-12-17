@@ -996,6 +996,39 @@ fn python_ui_commands_are_listed() {
     }
 }
 
+/// Finding from the #3563 review: `engine.execute` is the connected control/MCP path, so
+/// `view.macros` with `dialog: true` answers the script list without touching any window's dialog
+/// or committing a draft, even when the request targets another window.
+#[test]
+fn view_macros_dialog_flag_never_opens_a_dialog_through_the_control_channel() {
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session.execute("automate.newScript", json!({"name": "One", "commands": []})).unwrap();
+    let list = json!([{"name": "One", "steps": 0, "trusted": true}]);
+    let mut app = SheetApp::new(session, crate::Services::default());
+    let ctx = egui::Context::default();
+    app.follow_active_window();
+    let first = app.session.active_window().unwrap();
+    app.open_dialog("formatCells", json!({}));
+    assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("formatCells"));
+    app.run("view.newWindow", json!({})).unwrap();
+    let second = app.session.active_window().unwrap();
+    assert_ne!(first, second);
+    app.enter_window(first);
+    assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("formatCells"), "window A still shows its dialog");
+    let Outcome::Done(reply) =
+        handle(&mut app, &ctx, "engine.execute", &json!({"command": "view.macros", "params": {"dialog": true}, "window": second}))
+    else {
+        panic!("engine.execute answers at once");
+    };
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"], list, "the connected caller gets the script list");
+    app.follow_active_window();
+    assert_eq!(app.ui_window(), Some(first));
+    assert_eq!(app.dialog.as_ref().map(|d| d.name()), Some("formatCells"), "window A's dialog survives the request to window B");
+    assert_eq!(app.window_with_dialog("macros"), None, "no Macros dialog was parked in window B");
+}
+
 /// Runs `command` through the control channel, as one line of a batch: no frame runs after it.
 fn execute(app: &mut SheetApp, ctx: &egui::Context, command: &str, params: Json) {
     let Outcome::Done(reply) = handle(app, ctx, "engine.execute", &json!({"command": command, "params": params})) else {

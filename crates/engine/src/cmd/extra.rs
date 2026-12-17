@@ -201,7 +201,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Macros",
             ["View", "Macros"],
             None,
-            "{dialog?: true} → scripts [{name, steps, trusted}|{name: \"(VBA)\", kind: vba, size, executed: false}]; the query returns the list, and `dialog: true` also opens the Macros dialog (UI only; a programmatic caller always gets the list)",
+            "{dialog?: true} → scripts [{name, steps, trusted}|{name: \"(VBA)\", kind: vba, size, executed: false}]; the query always returns the list; `dialog: true` opens the Macros dialog on the UI menu path only (programmatic and control/MCP callers always get the list and never open a dialog)",
             has_doc,
             all_scripts
         ),

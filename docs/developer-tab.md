@@ -36,7 +36,7 @@ separator lines the rest of the ribbon uses.
 
 | Entry | State | Notes |
 |---|---|---|
-| **Macros** | **Real** | Runs `view.macros` with `{"dialog": true}`, which opens the Macros dialog (also Alt+F8) and still answers with the workbook's script list. `{}` and `null` are the query alone: they return the list and open nothing, so a programmatic caller never has to guess |
+| **Macros** | **Real** | The ribbon asks `view.macros` with `{"dialog": true}` through the UI menu path, which opens the Macros dialog (also Alt+F8). Programmatic calls (`engine.execute`, MCP, headless, `SheetApp::run`) always get the workbook's script list and never open a dialog; `{}`, `null` and other params are the query alone |
 | Visual Basic | Stub | Disabled; the editor is not implemented (#2960) |
 | Record Macro | Stub | Disabled here; recording works from the Automate tab today (#2960 covers owning it here) |
 | Use Relative References | Stub | Disabled; the Automate tab has the working toggle (#2960) |
@@ -71,19 +71,21 @@ tracked in #2960.
 
 ## Commands: `view.macros`, the reserved ids and the one id convention
 
-`view.macros` is the tab's only live command and its schema is the same in the ribbon and in a
-programmatic call (`dialog` is a UI request: with no UI attached the query answers and no dialog
-opens, as with every other dialog-opening command):
+`view.macros` is the tab's only live command and always returns the workbook's script list. The
+ribbon's Macros button asks for the dialog with `{"dialog": true}` through the UI menu path
+(`run_or_alert`); programmatic callers (`SheetApp::run`, the control channel/`engine.execute`,
+connected or headless MCP) always get the list and never open a dialog:
 
 ```text
-{"dialog": true}                          → the list, and the Macros dialog opens
-{} / null / no params / other params      → the list, and nothing opens
+{"dialog": true} (UI menu path)            → the list, and the Macros dialog opens
+{"dialog": true} (programmatic/control)    → the list, and nothing opens
+{} / null / no params / other params       → the list, and nothing opens
 the list: [{"name", "steps", "trusted"} | {"name": "(VBA)", "kind": "vba", "size", "executed": false}]
 ```
 
-`dialog: true` is the explicit request the Macros button makes; it opens the Macros dialog as well
-as answering the query. Any other params are ignored, so `{}`, `null` and unrelated params are
-unambiguously the query.
+`dialog: true` is the explicit request the Macros button makes through the UI menu path; it opens
+the Macros dialog as well as answering the query. Any other params are ignored, so `{}`, `null`
+and unrelated params are unambiguously the query.
 
 One id convention holds for the whole tab (`crates/engine/src/catalog.rs`, enforced by
 `developer_rows_use_one_namespace_convention`):

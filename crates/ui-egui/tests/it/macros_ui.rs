@@ -45,8 +45,9 @@ fn dialog_name(h: &Harness) -> Option<String> {
 }
 
 /// The #3563 review: in the window too, `view.macros` is the script query and nothing about its
-/// params opens a dialog by accident. `{}` and `null` are the query; `{"dialog": true}` is the
-/// explicit request the Developer tab's Macros button makes, and it still answers the query.
+/// params opens a dialog by accident. Programmatic `run` (and the control/MCP channel) always
+/// gets the list and never opens a dialog, even with `{"dialog": true}`; only the UI menu path
+/// behind the Developer tab's Macros button opens it.
 #[test]
 fn view_macros_answers_the_script_list_and_opens_the_dialog_only_when_asked() {
     let mut h = harness("Developer");
@@ -56,6 +57,7 @@ fn view_macros_answers_the_script_list_and_opens_the_dialog_only_when_asked() {
         serde_json::Value::Null,
         json!({}),
         json!({"dialogs": true}),
+        json!({"dialog": true}),
         json!({"dialog": false}),
         json!({"dialog": "true"}),
         json!({"dialog": 1}),
@@ -64,12 +66,11 @@ fn view_macros_answers_the_script_list_and_opens_the_dialog_only_when_asked() {
         let got = h.state_mut().run("view.macros", params.clone()).expect("the query");
         h.run_steps(2);
         assert_eq!(got, list, "{params}");
-        assert_eq!(dialog_name(&h), None, "{params} must not open the Macros dialog");
+        assert_eq!(dialog_name(&h), None, "{params} must not open the Macros dialog in a programmatic call");
     }
-    let got = h.state_mut().run("view.macros", json!({"dialog": true})).expect("the dialog request still answers the query");
+    h.state_mut().run_or_alert("view.macros", json!({"dialog": true}));
     h.run_steps(2);
-    assert_eq!(got, list, "the list comes back with the dialog");
-    assert_eq!(dialog_name(&h).as_deref(), Some("macros"), "the explicit flag opens the dialog");
+    assert_eq!(dialog_name(&h).as_deref(), Some("macros"), "the UI menu path opens the dialog");
 }
 
 #[test]

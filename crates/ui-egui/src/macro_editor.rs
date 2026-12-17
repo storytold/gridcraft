@@ -359,8 +359,11 @@ pub fn category(st: &Step) -> (Icon, Cat) {
 pub fn static_error(m: &Macro, st: &Step) -> Option<String> {
     match &st.kind {
         StepKind::Command { id, params } => {
-            if gridcraft_engine::find_command(id).is_none() {
+            let Some(spec) = gridcraft_engine::find_command(id) else {
                 return Some(format!("There is no command “{id}”."));
+            };
+            if spec.status == gridcraft_engine::Status::NotImplemented {
+                return Some(format!("{id} is reserved for a feature that is not built yet (#2960)."));
             }
             match macro_policy(id, params, gridcraft_engine::Trust::Local) {
                 Policy::Deny(why) => Some(format!("{id} can't run in a macro: {why}.")),
@@ -1548,7 +1551,10 @@ pub fn picker_items(query: &str) -> Vec<(String, String, String)> {
     .map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
     .collect();
     for c in gridcraft_engine::command_specs() {
-        if matches!(macro_policy(c.id, &json!({}), gridcraft_engine::Trust::Local), Policy::Deny(_)) || c.id.starts_with("ui.") {
+        if c.status != gridcraft_engine::Status::Implemented
+            || matches!(macro_policy(c.id, &json!({}), gridcraft_engine::Trust::Local), Policy::Deny(_))
+            || c.id.starts_with("ui.")
+        {
             continue;
         }
         if q.is_empty() || c.label.to_ascii_lowercase().contains(&q) || c.id.to_ascii_lowercase().contains(&q) {
@@ -2518,6 +2524,7 @@ mod tests {
         assert!(static_error(&m, &Step::command("no.such", json!({}))).is_some_and(|e| e.contains("no command")));
         assert!(static_error(&m, &Step::command("file.save", json!({}))).is_some_and(|e| e.contains("can't run in a macro")));
         assert!(static_error(&m, &Step::command("data.getData", json!({"path": "/tmp/x.csv"}))).is_some_and(|e| e.contains("permissions")));
+        assert!(static_error(&m, &Step::command("developer.visualBasic", json!({}))).is_some_and(|e| e.contains("not built yet")));
         assert_eq!(static_error(&m, &Step::command("cell.set", json!({"cell": "A1"}))), None);
     }
 
@@ -2538,6 +2545,9 @@ mod tests {
         assert!(!all.iter().any(|x| x.0 == "file.save" || x.0 == "edit.undo" || x.0.starts_with("macro.")));
         let bold = picker_items("bold");
         assert!(bold.iter().any(|x| x.0 == "home.bold"));
+        // Reserved Developer ids are published commands, but not runnable macro steps.
+        assert!(picker_items("developer.").is_empty(), "reserved ids must not be offered: {:?}", picker_items("developer."));
+        assert!(!picker_items("visual").iter().any(|x| gridcraft_engine::catalog::RESERVED.contains(&x.0.as_str())));
         assert!(matches!(new_step("@if").kind, StepKind::If { .. }));
         assert!(matches!(new_step("cell.set").kind, StepKind::Command { params, .. } if params.get("cell").is_some()));
     }

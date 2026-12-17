@@ -188,6 +188,22 @@ fn format_and_assign() {
     assert_eq!(list[1]["text"], json!("Go"));
 }
 
+/// Finding from the #3563 review: the Developer tab's reserved ids are registered commands, but
+/// a button must refuse them when assigned instead of replacing a working binding with a
+/// placeholder that can only fail when pressed.
+#[test]
+fn reserved_commands_are_refused_when_assigned_to_a_button() {
+    let mut s = s();
+    let b = id(&s.execute("insert.button", json!({"at": "B2", "text": "Run", "command": "home.bold", "params": {"range": "A1"}})).unwrap());
+    assert!(matches!(control(&s, b).action, Some(ControlAction::Command { ref id, .. }) if id == "home.bold"));
+    let e = err(s.execute("control.assign", json!({"id": b, "command": "developer.visualBasic"})));
+    assert!(e.contains("not built yet"), "{e}");
+    assert!(matches!(control(&s, b).action, Some(ControlAction::Command { ref id, .. }) if id == "home.bold"), "the working binding stays");
+    let e = err(s.execute("insert.button", json!({"at": "B9", "command": "developer.visualBasic"})));
+    assert!(e.contains("not built yet"), "{e}");
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().controls.len(), 1, "no button was placed");
+}
+
 #[test]
 fn pressing_a_button_runs_its_macro_as_one_undo_step() {
     let mut s = s();

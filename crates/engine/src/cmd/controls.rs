@@ -14,8 +14,8 @@ use gridcraft_model::{
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, PROTECTED, Result, Session, anchor_mode_param, bad, bool_param, cell_param, cmd, edit, f64_param, find_command,
-    has_doc, split_sheet, stash, str_param, u32_param,
+    CommandSpec, EngineError, NOT_IMPLEMENTED_REASON, PROTECTED, Result, Session, Status, anchor_mode_param, bad, bool_param, cell_param, cmd, edit,
+    f64_param, find_command, has_doc, split_sheet, stash, str_param, u32_param,
 };
 use crate::macros::policy::{Policy, macro_policy};
 
@@ -444,8 +444,11 @@ fn action_param(s: &Session, cmd: &str, p: &Json) -> Result<Option<ControlAction
         return Ok(Some(ControlAction::Macro { name: name.to_string(), input, output }));
     }
     if let Some(id) = str_param(p, "command").map(str::trim).filter(|n| !n.is_empty()) {
-        if find_command(id).is_none() {
+        let Some(spec) = find_command(id) else {
             return Err(bad(cmd, format!("there is no command `{id}`")));
+        };
+        if spec.status == Status::NotImplemented {
+            return Err(bad(cmd, format!("command `{id}` {NOT_IMPLEMENTED_REASON}")));
         }
         let params = p.get("params").cloned().unwrap_or_else(|| json!({}));
         if !params.is_object() {
