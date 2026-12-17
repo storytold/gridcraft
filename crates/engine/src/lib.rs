@@ -519,7 +519,7 @@ pub struct Session {
     pub clipboard: Option<Clipboard>,
     pub prefs: Prefs,
     pub mode: Mode,
-    /// Commands run so far, without their passwords ([`cmd::journal_params`]).
+    /// Commands run so far, without their passwords or session-only params ([`cmd::journal_params`]).
     pub journal: Vec<(String, Json)>,
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
     journal_sizes: Vec<usize>,

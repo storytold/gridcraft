@@ -110,12 +110,22 @@ pub fn is_secret_param(key: &str) -> bool {
     key == "password" || key.ends_with("Password")
 }
 
-/// The params as the journal records them: secret params are left out, so a password never
-/// reaches the journal dialog, `engine.journal` or a recorded script (saved in the workbook).
-/// Replaying such an entry runs the command without that param.
+/// Params that belong to the running session only: a sheet's runtime identity is replaced when a
+/// workbook is saved and opened again, so a recording that kept it would refuse to replay.
+pub fn is_transient_param(key: &str) -> bool {
+    key == "sheetUid"
+}
+
+/// The params as the journal and recordings keep them: secret and session-only params are left
+/// out, so a password never reaches the journal dialog, `engine.journal` or a recorded script
+/// (saved in the workbook), and a recorded picture insertion is not bound to the runtime sheet
+/// identity of the session it was recorded in. Replaying such an entry runs the command without
+/// those params.
 pub fn journal_params(params: &Json) -> Json {
     match params {
-        Json::Object(o) => Json::Object(o.iter().filter(|(k, _)| !is_secret_param(k)).map(|(k, v)| (k.clone(), v.clone())).collect()),
+        Json::Object(o) => {
+            Json::Object(o.iter().filter(|(k, _)| !is_secret_param(k) && !is_transient_param(k)).map(|(k, v)| (k.clone(), v.clone())).collect())
+        }
         other => other.clone(),
     }
 }

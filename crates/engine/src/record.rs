@@ -4,7 +4,8 @@
 //! Only top-level calls are kept. A command that runs other commands (Custom Views › Show, a
 //! script) is one step, so playing the recording back does not run the inner commands twice. The
 //! buffer is separate from the journal, so trimming the journal never loses recorded steps, and
-//! secret parameters are left out as they are in the journal ([`crate::cmd::journal_params`]).
+//! secret and session-only parameters are left out as they are in the journal
+//! ([`crate::cmd::journal_params`]).
 
 use serde::Serialize;
 use serde_json::Value as Json;

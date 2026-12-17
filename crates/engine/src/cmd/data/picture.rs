@@ -647,6 +647,32 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_insertion_does_not_keep_the_preview_sheet_identity() {
+        let mut s = session(Ok(TABLE.into()));
+        let preview = s.execute("data.fromPicture", picture()).expect("preview");
+        let sheet = preview["sheet"].as_str().expect("sheet").to_string();
+        let uid = preview["sheetUid"].as_u64().expect("sheet identity");
+        s.execute("macro.record", json!({"relative": false})).expect("record");
+        // The dialog confirms the preview with its runtime sheet identity, as the UI does.
+        let params = json!({"rows": preview["rows"], "header": preview["header"], "at": "B2", "sheet": sheet, "sheetUid": uid});
+        s.execute("data.insertPictureTable", params).expect("insert");
+        s.execute("macro.record", json!({"stop": true, "name": "Picture table"})).expect("stop recording");
+        let saved = s.execute("macro.get", json!({"name": "Picture table"})).expect("macro");
+        // Saving and reopening gives the sheet a new runtime identity; the recorded macro still runs.
+        let b64 = s.execute("file.saveBytes", json!({"format": "json"})).expect("save")["base64"].as_str().expect("bytes").to_string();
+        s.execute("file.open", json!({"name": "reopened.json", "base64": b64})).expect("open");
+        let reopened_uid = s.active().expect("doc").wb.active().expect("sheet").uid.get();
+        assert_ne!(reopened_uid, uid, "reopening replaces the sheet's runtime identity");
+        s.execute("cell.set", json!({"cell": "B2", "input": "old"})).expect("clear");
+        s.execute("macro.run", json!({"name": "Picture table", "approve": true, "overwrite": true})).expect("replayed after reopening");
+        let sh = s.active().expect("doc").wb.active().expect("sheet");
+        assert_eq!(sh.value(CellRef::parse("B2").expect("cell")).display(), "Item");
+        assert_eq!(sh.value(CellRef::parse("C3").expect("cell")).display(), "4");
+        assert!(!saved.to_string().contains("sheetUid"), "the runtime identity is not saved in the macro: {saved}");
+        assert!(!serde_json::to_string(&s.journal).expect("journal").contains("sheetUid"), "nor journaled");
+    }
+
+    #[test]
     fn an_oversized_base64_payload_is_refused_before_it_is_decoded() {
         let mut s = session(Ok(TABLE.into()));
         // Neither base64 nor within the limit: the size is what is refused, so no decoded copy of
