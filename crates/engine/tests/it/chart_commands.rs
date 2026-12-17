@@ -247,3 +247,38 @@ fn chart_text_format_reaches_html_and_pdf() {
     );
     assert!(html.contains("font-style=\"italic\""));
 }
+
+#[test]
+fn an_imported_horizontal_3d_bar_applies_its_value_axis_display_unit_in_the_preview() {
+    use std::io::Read;
+
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","values":[["Category","Values"],["A",1000],["B",3000]]})).unwrap();
+    let id = s.execute("insert.chart", json!({"type":"bar","range":"A1:B3","at":"D2"})).unwrap()["chart"].as_u64().unwrap();
+    s.execute("chart.set", json!({"chart":id,"threeD":{"barShape":"box"},"format":{"y_axis":{"display_unit":1000.0,"display_unit_label":true}}}))
+        .unwrap();
+    let wb = s.doc().unwrap().wb.clone();
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let mut xml = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap().by_name("xl/charts/chart1.xml").unwrap().read_to_string(&mut xml).unwrap();
+    assert!(xml.contains("<c:dispUnits><c:builtInUnit val=\"thousands\"/><c:dispUnitsLbl/></c:dispUnits>"), "{xml}");
+    assert!(xml.contains("<c:bar3DChart>"), "{xml}");
+
+    let (back, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let chart = &back.sheets[0].charts[0];
+    assert_eq!(chart.kind, gridcraft_model::ChartKind::BarClustered);
+    assert!(chart.three_d.is_some());
+    assert_eq!(chart.format.y_axis.display_unit, Some(1000.0), "import keeps the value-axis unit in the y role");
+    let data = gridcraft_chart::resolve(&back, 0, chart);
+    let prims = gridcraft_chart::render(chart, &data, 480.0, 320.0, &gridcraft_chart::ApproxMeasure);
+    let ticks: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            gridcraft_chart::Prim::Text { text, role, .. } if role == "y_axis" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(ticks.contains(&"Thousands"), "the preview draws the imported unit label: {ticks:?}");
+    assert!(ticks.iter().all(|t| !t.contains("1,000") && !t.contains("3,000")), "the preview scales the ticks by the imported unit: {ticks:?}");
+}

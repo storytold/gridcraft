@@ -84,36 +84,53 @@ pub(super) fn chart_title(chart: &Chart, data: &ChartData) -> Option<String> {
     }
 }
 
+/// A title drawn along the horizontal (bottom) axis, shrinking the area above it.
+fn horizontal_axis_title(ctx: &mut Ctx, title: Option<&str>, role: &str, area: &mut Bx, lh: f32) {
+    let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) else { return };
+    let t = ctx.fit(t, ctx.font_size(role, AXIS_TITLE_SIZE), area.w);
+    ctx.text_role(role, area.cx(), area.bottom(), &t, AXIS_TITLE_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
+    area.h -= lh;
+}
+
+/// A title drawn along the vertical (left) axis, rotated, shrinking the area to its right.
+fn vertical_axis_title(ctx: &mut Ctx, title: Option<&str>, role: &str, area: &mut Bx, lh: f32) {
+    let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) else { return };
+    let t = ctx.fit(t, ctx.font_size(role, AXIS_TITLE_SIZE), area.h);
+    if !t.is_empty() {
+        let format = ctx.format.text_style(role);
+        let t = if format.caps { t.to_uppercase() } else { t };
+        let size = format.size.unwrap_or(AXIS_TITLE_SIZE);
+        ctx.text_picture(area.x, area.cy(), &t, size, HAlign::Center, VAlign::Top, format.picture.as_ref());
+        ctx.text_prim(Prim::Text {
+            role: role.into(),
+            size,
+            color: format.color.unwrap_or(TEXT),
+            bold: format.bold.unwrap_or(false),
+            format: Box::new(format),
+            x: area.x,
+            y: area.cy(),
+            text: t,
+            align: HAlign::Center,
+            valign: VAlign::Top,
+            rotation: -PI / 2.0,
+        });
+    }
+    area.x += lh;
+    area.w -= lh;
+}
+
 pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
     let lh = ctx.font_size("x_axis_title", AXIS_TITLE_SIZE).max(ctx.font_size("y_axis_title", AXIS_TITLE_SIZE)) * 1.4 + 2.0;
-    if let Some(t) = chart.x_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let t = ctx.fit(t, ctx.font_size("x_axis_title", AXIS_TITLE_SIZE), area.w);
-        ctx.text_role("x_axis_title", area.cx(), area.bottom(), &t, AXIS_TITLE_SIZE, TEXT, HAlign::Center, VAlign::Bottom);
-        area.h -= lh;
-    }
-    if let Some(t) = chart.y_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let t = ctx.fit(t, ctx.font_size("y_axis_title", AXIS_TITLE_SIZE), area.h);
-        if !t.is_empty() {
-            let format = ctx.format.text_style("y_axis_title");
-            let t = if format.caps { t.to_uppercase() } else { t };
-            let size = format.size.unwrap_or(AXIS_TITLE_SIZE);
-            ctx.text_picture(area.x, area.cy(), &t, size, HAlign::Center, VAlign::Top, format.picture.as_ref());
-            ctx.text_prim(Prim::Text {
-                role: "y_axis_title".into(),
-                size,
-                color: format.color.unwrap_or(TEXT),
-                bold: format.bold.unwrap_or(false),
-                format: Box::new(format),
-                x: area.x,
-                y: area.cy(),
-                text: t,
-                align: HAlign::Center,
-                valign: VAlign::Top,
-                rotation: -PI / 2.0,
-            });
-        }
-        area.x += lh;
-        area.w -= lh;
+    // The x role is the category axis and the y role the value axis. Horizontal bar charts draw
+    // the category axis on the left and the value axis at the bottom, so each title follows its
+    // own axis while keeping its role.
+    let horizontal_bars = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
+    if horizontal_bars {
+        vertical_axis_title(ctx, chart.x_title.as_deref(), "x_axis_title", &mut area, lh);
+        horizontal_axis_title(ctx, chart.y_title.as_deref(), "y_axis_title", &mut area, lh);
+    } else {
+        horizontal_axis_title(ctx, chart.x_title.as_deref(), "x_axis_title", &mut area, lh);
+        vertical_axis_title(ctx, chart.y_title.as_deref(), "y_axis_title", &mut area, lh);
     }
     area
 }
@@ -301,28 +318,28 @@ fn category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, (l, outer): (&[String
 
 /// Paints the category axis of horizontal bar charts, including multilevel labels.
 fn bar_category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, labels: &[String], outer: &[Vec<String>], (lw, level_w): (f32, &[f32])) {
-    let lsy = ctx.font_size("y_axis", LABEL_SIZE);
-    let ls = lsy.max(ctx.font_size("x_axis", LABEL_SIZE));
+    let lsx = ctx.font_size("x_axis", LABEL_SIZE);
+    let ls = lsx.max(ctx.font_size("y_axis", LABEL_SIZE));
     let lh = ls * 1.4;
-    let ay = chart.format.y_axis.line.color.unwrap_or(AXIS);
-    let awy = chart.format.y_axis.line.width.unwrap_or(0.75);
+    let ax = chart.format.x_axis.line.color.unwrap_or(AXIS);
+    let awx = chart.format.x_axis.line.width.unwrap_or(0.75);
     let gy = chart.format.horizontal_gridline.color.unwrap_or(GRID);
     let gwy = chart.format.horizontal_gridline.width.unwrap_or(0.75);
     let n = labels.len().max(1);
     let ch = plot.h / n as f32;
     for j in (0..n.saturating_sub(1)).step_by(n.div_ceil(250).max(1)) {
-        tick(ctx, plot.x, plot.bottom() - (j + 1) as f32 * ch, false, chart.format.y_axis.minor_tick.as_deref(), &chart.format.y_axis.tick_line);
+        tick(ctx, plot.x, plot.bottom() - (j + 1) as f32 * ch, false, chart.format.x_axis.minor_tick.as_deref(), &chart.format.x_axis.tick_line);
     }
     let k = ((lh / ch.max(1e-3)).ceil() as usize).clamp(1, n);
     for (j, t) in labels.iter().enumerate().step_by(k) {
         let t = ctx.fit(t, ls, lw - 6.0);
-        let j = if chart.format.y_axis.reversed { n - 1 - j } else { j };
-        tick(ctx, plot.x, plot.bottom() - (j as f32 + 0.5) * ch, false, chart.format.y_axis.major_tick.as_deref(), &chart.format.y_axis.tick_line);
-        ctx.text_role("y_axis", plot.x - 4.0, plot.bottom() - (j as f32 + 0.5) * ch, &t, lsy, TEXT, HAlign::Right, VAlign::Middle);
+        let j = if chart.format.x_axis.reversed { n - 1 - j } else { j };
+        tick(ctx, plot.x, plot.bottom() - (j as f32 + 0.5) * ch, false, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
+        ctx.text_role("x_axis", plot.x - 4.0, plot.bottom() - (j as f32 + 0.5) * ch, &t, lsx, TEXT, HAlign::Right, VAlign::Middle);
     }
     if chart.format.vertical_gridlines {
         for j in (0..n).step_by(k) {
-            let j = if chart.format.y_axis.reversed { n - 1 - j } else { j };
+            let j = if chart.format.x_axis.reversed { n - 1 - j } else { j };
             ctx.hline(plot.x, plot.right(), plot.bottom() - (j as f32 + 0.5) * ch, gy, gwy);
         }
     }
@@ -332,19 +349,19 @@ fn bar_category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, labels: &[String]
     for (level, w) in outer.iter().zip(level_w) {
         let x0 = x1 - w;
         for (first, end) in level_groups(level, n) {
-            let (start, stop) = if chart.format.y_axis.reversed { (n - end, n - first) } else { (first, end) };
+            let (start, stop) = if chart.format.x_axis.reversed { (n - end, n - first) } else { (first, end) };
             let (y0, y1) = (plot.bottom() - stop as f32 * ch, plot.bottom() - start as f32 * ch);
             if let Some(t) = level.get(first).filter(|t| !t.is_empty()) {
                 let t = ctx.fit(t, ls, w - 4.0);
-                ctx.text_role("y_axis", (x0 + x1) / 2.0, (y0 + y1) / 2.0, &t, lsy, TEXT, HAlign::Center, VAlign::Middle);
+                ctx.text_role("x_axis", (x0 + x1) / 2.0, (y0 + y1) / 2.0, &t, lsx, TEXT, HAlign::Center, VAlign::Middle);
             }
             if first > 0 {
-                let edge = if chart.format.y_axis.reversed { y0 } else { y1 };
-                ctx.hline(x0, plot.x, edge, ay, awy);
+                let edge = if chart.format.x_axis.reversed { y0 } else { y1 };
+                ctx.hline(x0, plot.x, edge, ax, awx);
             }
         }
-        let edge = if chart.format.y_axis.reversed { plot.bottom() } else { plot.y };
-        ctx.hline(x0, plot.x, edge, ay, awy);
+        let edge = if chart.format.x_axis.reversed { plot.bottom() } else { plot.y };
+        ctx.hline(x0, plot.x, edge, ax, awx);
         x1 = x0;
     }
 }
@@ -459,7 +476,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         let levels_w: f32 = level_w.iter().sum();
         // The label half-width is capped; the unit name beside it is not, since the margin has to
         // hold the name even when its width exceeds that cap.
-        let unit_w = y.unit.name().map(|name| ctx.tw(name, lsx)).unwrap_or(0.0);
+        let unit_w = y.unit.name().map(|name| ctx.tw(name, lsy)).unwrap_or(0.0);
         let right = ylabels.last().map(|(_, t)| ctx.tw(t, ls) / 2.0).unwrap_or(0.0).min(area.w * 0.2) + unit_w + 2.0;
         let left = (lw + levels_w).max(stub);
         let plot = Bx { x: area.x + left, y: area.y + 2.0, w: area.w - left - right, h: area.h - lh - 6.0 };
@@ -467,26 +484,28 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
             return plot;
         }
         plot_surface(ctx, plot, chart);
-        minor_ticks(ctx, y.scale, &chart.format.x_axis, plot, true);
+        // Horizontal bars: the value axis (y role) runs along the bottom, and the category axis
+        // (x role) runs up the left with its labels in bar_category_labels.
+        minor_ticks(ctx, y.scale, &chart.format.y_axis, plot, true);
         let vw = maxw(ctx, &ylabels);
         let slot = plot.w / ylabels.len().max(1) as f32;
         let k = (((vw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
         for (i, (v, t)) in ylabels.iter().enumerate() {
             let xx = plot.x + y.scale.frac(*v) * plot.w;
-            tick(ctx, xx, plot.bottom(), true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
+            tick(ctx, xx, plot.bottom(), true, chart.format.y_axis.major_tick.as_deref(), &chart.format.y_axis.tick_line);
             if grid {
                 ctx.vline(xx, plot.y, plot.bottom(), gx, gwx);
             }
             if i % k == 0 {
-                ctx.text_role("x_axis", xx, plot.bottom() + 3.0, t, lsx, TEXT, HAlign::Center, VAlign::Top);
+                ctx.text_role("y_axis", xx, plot.bottom() + 3.0, t, lsy, TEXT, HAlign::Center, VAlign::Top);
             }
         }
         if let Some(name) = y.unit.name() {
-            ctx.text_role("x_axis", plot.right() + 2.0, plot.bottom() + 3.0, name, lsx, TEXT, HAlign::Left, VAlign::Top);
+            ctx.text_role("y_axis", plot.right() + 2.0, plot.bottom() + 3.0, name, lsy, TEXT, HAlign::Left, VAlign::Top);
         }
         let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
         let x0 = plot.x + y.scale.frac(zero) * plot.w;
-        ctx.vline(x0, plot.y, plot.bottom(), ay, awy);
+        ctx.vline(x0, plot.y, plot.bottom(), ax, awx);
         bar_category_labels(ctx, chart, plot, &labels, outer, (lw, &level_w));
         plot
     }

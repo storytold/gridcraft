@@ -182,8 +182,17 @@ fn inner_shadow_keeps_rot_with_shape() {
     ch.format.chart_area = ChartSurface { effects: ChartEffects { inner_shadow: Some(shadow.clone()), ..Default::default() }, ..Default::default() };
 
     let xml = write(&ch);
-    assert!(xml.contains(r#"<a:innerShdw blurRad="63500" dist="38100" dir="5400000" rotWithShape="1">"#), "{xml}");
-    assert_eq!(read(&native_only(&xml)).format.chart_area.effects.inner_shadow, Some(shadow));
+    assert!(xml.contains(r#"<a:innerShdw blurRad="63500" dist="38100" dir="5400000">"#), "{xml}");
+    assert!(
+        !xml.split("<a:innerShdw").nth(1).is_some_and(|rest| rest.split('>').next().is_some_and(|tag| tag.contains("rotWithShape"))),
+        "CT_InnerShadowEffect has no rotWithShape attribute: {xml}"
+    );
+    assert!(xml.contains(r#""rotate_with_shape":true"#), "the flag stays in the GridCraft extension: {xml}");
+    assert_eq!(
+        read(&xml).format.chart_area.effects.inner_shadow,
+        Some(shadow),
+        "the extension preserves the inner shadow's rotWithShape across the native merge"
+    );
 }
 
 #[test]

@@ -1227,13 +1227,20 @@ fn read_format(
             format.series.entry(index).or_default().label_points = points;
         }
     }
+    let bar3d = plot.children.iter().any(|g| g.name == "bar3DChart");
     let bar_chart = plot.children.iter().find(|g| matches!(g.name.as_str(), "barChart" | "bar3DChart"));
-    format.gap_width = bar_chart.and_then(|group| group.child_val("gapWidth")).and_then(|s| s.parse::<f32>().ok()).filter(|v| *v != 150.0);
-    format.overlap = bar_chart.and_then(|group| {
-        let overlap = group.child_val("overlap")?.parse::<f32>().ok()?;
-        let default_stacked_overlap = overlap == 100.0 && matches!(group.child_val("grouping"), Some("stacked" | "percentStacked"));
-        (!default_stacked_overlap).then_some(overlap)
-    });
+    if let Some(gap) = bar_chart.and_then(|group| group.child_val("gapWidth")).and_then(|s| s.parse::<f32>().ok()) {
+        format.gap_width = (gap != 150.0).then_some(gap);
+    }
+    // `CT_Bar3DChart` has no `overlap` child: 3-D overlap is stored only in the GridCraft
+    // extension, while 2-D bar charts read the native element.
+    if !bar3d {
+        format.overlap = bar_chart.and_then(|group| {
+            let overlap = group.child_val("overlap")?.parse::<f32>().ok()?;
+            let default_stacked_overlap = overlap == 100.0 && matches!(group.child_val("grouping"), Some("stacked" | "percentStacked"));
+            (!default_stacked_overlap).then_some(overlap)
+        });
+    }
     merge_native_surface_with(&mut format.plot_area, plot.child("spPr"), pictures);
     merge_native_surface_with(&mut format.chart_area, root.child("spPr"), pictures);
     merge_native_text(&mut format, root, plot, pictures, primary);
@@ -2054,7 +2061,15 @@ pub(crate) fn merge_native_surface_with(target: &mut gridcraft_model::ChartSurfa
         target.picture = native.picture.clone();
     }
     if sp.child("effectLst").is_some() {
-        target.effects = native.effects.clone();
+        let mut merged = native.effects.clone();
+        // `a:innerShdw` has no `rotWithShape` attribute (`CT_InnerShadowEffect`), so the stored
+        // extension keeps that flag across a save/reopen.
+        if let (Some(incoming), Some(stored)) = (merged.inner_shadow.as_mut(), target.effects.inner_shadow.as_ref())
+            && incoming.rotate_with_shape.is_none()
+        {
+            incoming.rotate_with_shape = stored.rotate_with_shape;
+        }
+        target.effects = merged;
     }
     if let Some(ln) = sp.child("ln") {
         // A native solid colour replaces the stored border; `noFill` only hides the width, so
@@ -2118,11 +2133,14 @@ fn shadow_xml(tag: &str, shadow: &ChartShadow, outer: bool) -> String {
     if let Some(dir) = angle_xml(shadow.direction) {
         let _ = write!(attrs, " dir=\"{dir}\"");
     }
-    if outer && let Some(align) = effect_align(shadow.align.as_deref()) {
-        let _ = write!(attrs, " algn=\"{align}\"");
-    }
-    if let Some(rotate) = shadow.rotate_with_shape {
-        let _ = write!(attrs, " rotWithShape=\"{}\"", u8::from(rotate));
+    if outer {
+        if let Some(align) = effect_align(shadow.align.as_deref()) {
+            let _ = write!(attrs, " algn=\"{align}\"");
+        }
+        // `CT_InnerShadowEffect` permits only blurRad, dist and dir, so rotWithShape is outer-only.
+        if let Some(rotate) = shadow.rotate_with_shape {
+            let _ = write!(attrs, " rotWithShape=\"{}\"", u8::from(rotate));
+        }
     }
     // DrawingML requires a colour child; an automatic shadow keeps the renderer's default.
     let color = effect_color_xml(Some(shadow.color.unwrap_or(DEFAULT_SHADOW_COLOR)), shadow.alpha);
@@ -3821,11 +3839,8 @@ fn group_xml(
     };
     match g {
         G::Bar { bar, grouping } if series_ax.is_some() => {
-            let overlap = ch
-                .format
-                .overlap
-                .map(|n| format!("<c:overlap val=\"{}\"/>", n.round() as i32))
-                .unwrap_or_else(|| if grouping == "clustered" { String::new() } else { "<c:overlap val=\"100\"/>".into() });
+            // `CT_Bar3DChart` permits gapWidth/gapDepth but not overlap; 3-D overlap stays in the
+            // GridCraft extension.
             let gap = ch.format.gap_width.unwrap_or(150.0).round() as u32;
             let shape = ch.three_d.as_ref().map_or("box", |t| t.bar_shape.as_str());
             let shape = match shape {
@@ -3833,7 +3848,7 @@ fn group_xml(
                 _ => "box",
             };
             format!(
-                "<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"{gap}\"/><c:gapDepth val=\"150\"/>{overlap}<c:shape val=\"{shape}\"/>{}</c:bar3DChart>",
+                "<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"{gap}\"/><c:gapDepth val=\"150\"/><c:shape val=\"{shape}\"/>{}</c:bar3DChart>",
                 if bar { "bar" } else { "col" },
                 ax3()
             )

@@ -275,14 +275,7 @@ fn series_spans(data: &ChartData, fams: &[Fam], sec: &[bool], ncat: usize) -> Ve
     spans
 }
 
-fn axis_scales(
-    chart: &Chart,
-    horizontal: bool,
-    data: &ChartData,
-    fams: &[Fam],
-    sec: &[bool],
-    spans: &[Vec<Option<(f64, f64)>>],
-) -> Vec<(Scale, Fmt, AxisUnit)> {
+fn axis_scales(chart: &Chart, data: &ChartData, fams: &[Fam], sec: &[bool], spans: &[Vec<Option<(f64, f64)>>]) -> Vec<(Scale, Fmt, AxisUnit)> {
     // Axis scales.
     let mut axes: Vec<(Scale, Fmt, AxisUnit)> = Vec::new();
     for axis in [false, true] {
@@ -298,7 +291,9 @@ fn axis_scales(
             spans.get(*i).into_iter().flatten().flatten().flat_map(move |(b, t)| [*b, *t].into_iter().skip(usize::from(line)))
         }));
         let (mut lo, hi) = range.unwrap_or((0.0, 0.0));
-        let primary_options = if horizontal { &chart.format.x_axis } else { &chart.format.y_axis };
+        // The value axis is the y role in every 2-D Cartesian chart, including horizontal bars
+        // (the category axis is x; the XLSX reader/writer use the same role contract).
+        let primary_options = &chart.format.y_axis;
         if !axis && primary_options.logarithmic {
             // A zero endpoint must not force a logarithmic decade derived from hi / 1000: use
             // the smallest positive plotted value, as the scatter path does.
@@ -318,14 +313,7 @@ fn axis_scales(
             (fixed_scale(if lo < -1e-9 { -1.0 } else { 0.0 }, if hi > 1e-9 || lo >= -1e-9 { 1.0 } else { 0.0 }, 0.2), Fmt::new("0%"))
         } else {
             let code = members.first().and_then(|i| data.series.get(*i)).map(|s| s.number_format.as_str()).unwrap_or("General");
-            (
-                if axis {
-                    nice_scale(lo, hi, force_zero)
-                } else {
-                    configured_scale(lo, hi, force_zero, if horizontal { &chart.format.x_axis } else { &chart.format.y_axis })
-                },
-                Fmt::new(code),
-            )
+            (if axis { nice_scale(lo, hi, force_zero) } else { configured_scale(lo, hi, force_zero, &chart.format.y_axis) }, Fmt::new(code))
         };
         let mut scale = if !axis && all100 && primary_options.logarithmic {
             let mut options = primary_options.clone();
@@ -395,12 +383,8 @@ fn column_slots(fams: &[Fam], sec: &[bool]) -> (Vec<usize>, f32) {
 /// Explicit chart style 9 adds white outlines to column and bar
 /// rectangles, including stacked and 100%-stacked variants, and series
 /// formats override line width, colour, smoothing and point markers.
-fn reversed_categories(chart: &Chart, horizontal: bool) -> bool {
-    if horizontal {
-        chart.format.y_axis.reversed
-    } else {
-        chart.format.x_axis.reversed && !matches!(chart.kind, ChartKind::Histogram | ChartKind::Waterfall | ChartKind::BoxWhisker | ChartKind::Stock)
-    }
+fn reversed_categories(chart: &Chart) -> bool {
+    chart.format.x_axis.reversed && !matches!(chart.kind, ChartKind::Histogram | ChartKind::Waterfall | ChartKind::BoxWhisker | ChartKind::Stock)
 }
 
 /// Geometry shared by the per-series drawing passes of a Cartesian chart.
@@ -771,7 +755,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
 
     let spans = series_spans(data, &fams, &sec, ncat);
 
-    let axes = axis_scales(chart, horizontal, data, &fams, &sec, &spans);
+    let axes = axis_scales(chart, data, &fams, &sec, &spans);
     let Some((s1, f1, u1)) = axes.first() else { return };
     let y1 = ValAxis { scale: *s1, fmt: f1, unit: *u1 };
     let y2 = axes.get(1).map(|(s, f, u)| ValAxis { scale: *s, fmt: f, unit: *u });
@@ -810,7 +794,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let geom = SeriesGeom {
         plot,
         horizontal,
-        reverse: if horizontal { chart.format.y_axis.reversed } else { chart.format.x_axis.reversed },
+        reverse: chart.format.x_axis.reversed,
         ncat_slots,
         cw,
         bw,
@@ -884,7 +868,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         let pts: Vec<(f64, f64)> = s.values.iter().take(ncat).enumerate().filter_map(|(j, v)| v.map(|v| ((j + 1) as f64, v))).collect();
         let frac = |x: f64, y: f64| {
             let cat = (x - 0.5) / ncat_slots as f64;
-            let reversed = if horizontal { chart.format.y_axis.reversed } else { chart.format.x_axis.reversed };
+            let reversed = chart.format.x_axis.reversed;
             (if reversed { 1.0 - cat } else { cat }, sc.frac_raw(y) as f64)
         };
         let px = |(fx, fy): (f64, f64)| {
@@ -897,7 +881,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         draw_trendlines(ctx, s, &pts, &frac, &px, &mut trend_labels, (0.5, ncat_slots as f64 + 0.5));
     }
     draw_trend_labels(ctx, plot, &trend_labels);
-    super::table::draw(ctx, chart, data, plot, table.as_ref(), reversed_categories(chart, horizontal));
+    super::table::draw(ctx, chart, data, plot, table.as_ref(), reversed_categories(chart));
 }
 
 // ---------------------------------------------------------------- scatter & bubble

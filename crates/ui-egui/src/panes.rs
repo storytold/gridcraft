@@ -1310,7 +1310,9 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 }
                 ChartElement::XAxis | ChartElement::YAxis if supported && page == 1 => {
                     let x = selected == ChartElement::XAxis;
-                    let numeric = if x { scatter || bars } else { !bars };
+                    // Axis roles are semantic: x is the category axis (value axis only on scatter)
+                    // and y is the value axis, including on horizontal bar charts.
+                    let numeric = scatter || !x;
                     let axis = if x { &mut format.x_axis } else { &mut format.y_axis };
                     chart_section(ui, "Axis Options", |ui| {
                         ui.label(crate::widgets::tr(ui, "Axis Title"));

@@ -116,10 +116,29 @@ fn bar3d_gap_width_and_overlap_round_trip() {
     ch.format.gap_width = Some(80.0);
     ch.format.overlap = Some(50.0);
     let xml = crate::chart::write_chart(&gridcraft_model::Workbook::new(), 0, &ch, "Book1");
-    assert!(xml.contains(r#"<c:gapWidth val="80"/><c:gapDepth val="150"/><c:overlap val="50"/>"#), "{xml}");
-    let back = crate::chart::read_chart(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap().0;
+    assert!(xml.contains(r#"<c:gapWidth val="80"/><c:gapDepth val="150"/><c:shape val="box"/>"#), "{xml}");
+    assert!(!xml.contains("<c:overlap"), "CT_Bar3DChart has no overlap element: {xml}");
+    let parsed = crate::xml::parse(xml.as_bytes()).unwrap();
+    let stored = crate::chart::read_custom_format(&parsed).expect("the GridCraft format extension");
+    assert_eq!(stored.overlap, Some(50.0), "3-D overlap stays in the extension");
+    let back = crate::chart::read_chart(&parsed).unwrap().0;
     assert_eq!(back.format.gap_width, Some(80.0));
     assert_eq!(back.format.overlap, Some(50.0));
+}
+
+#[test]
+fn horizontal_bar3d_disp_units_import_into_the_value_axis_role() {
+    let xml = FIXTURE
+        .replace(r#"<c:barDir val="col"/>"#, r#"<c:barDir val="bar"/>"#)
+        .replace(
+            r#"<c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>"#,
+            r#"<c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:dispUnits><c:builtInUnit val="thousands"/><c:dispUnitsLbl/></c:dispUnits><c:crossAx val="1"/></c:valAx>"#,
+        );
+    let (ch, _) = crate::chart::read_chart(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+    assert_eq!(ch.kind, ChartKind::BarClustered);
+    assert_eq!(ch.format.y_axis.display_unit, Some(1000.0), "the bottom value axis keeps the y role");
+    assert!(ch.format.y_axis.display_unit_label);
+    assert_eq!(ch.format.x_axis.display_unit, None, "the left category axis has no value units");
 }
 
 #[test]

@@ -226,8 +226,8 @@ fn wall_grid(ctx: &mut Ctx, chart: &Chart, projection: &render::Projection, scal
 /// Lays out the 3-D plot box: the frame's front-plane axes, the recessed walls and their grid.
 fn layout(ctx: &mut Ctx, chart: &Chart, area: Bx, cats: &[String], scale: &Scale, fmt: &Fmt, td: &Chart3d) -> Option<(Bx, render::Projection)> {
     let horizontal = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
-    // For horizontal bars the value axis is the x role, so its display unit formats the ticks.
-    let unit = AxisUnit::of(if horizontal { &chart.format.x_axis } else { &chart.format.y_axis });
+    // The value axis is the y role for every 3-D kind, horizontal bars included (category = x).
+    let unit = AxisUnit::of(&chart.format.y_axis);
     let model_view = view(td);
     let reserve = render::depth_offset(&model_view, f64::from(area.w), f64::from(area.h));
     let plot = frame(ctx, recess(area, reserve), CatAxis::Labels(cats, &[]), &ValAxis { scale: *scale, fmt, unit }, None, horizontal, chart);
@@ -262,7 +262,8 @@ fn layout(ctx: &mut Ctx, chart: &Chart, area: Bx, cats: &[String], scale: &Scale
     let awy = chart.format.y_axis.line.width.unwrap_or(0.75);
     let zero = if scale.min <= 0.0 && scale.max >= 0.0 { 0.0 } else { scale.min };
     if horizontal {
-        ctx.vline(plot.x + scale.frac(zero) * plot.w, plot.y, plot.bottom(), ay, awy);
+        // The vertical zero line is the category axis (x role); the bottom value axis is y.
+        ctx.vline(plot.x + scale.frac(zero) * plot.w, plot.y, plot.bottom(), ax, awx);
     } else {
         ctx.hline(plot.x, plot.right(), plot.bottom() - scale.frac(zero) * plot.h, ax, awx);
         ctx.vline(plot.x, plot.y, plot.bottom(), ay, awy);

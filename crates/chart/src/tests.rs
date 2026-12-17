@@ -399,7 +399,7 @@ fn reversed_bar_category_gridlines_follow_the_sampled_category_labels() {
     c.title = None;
     c.legend = LegendPos::None;
     c.data_labels = false;
-    c.format.y_axis.reversed = true;
+    c.format.x_axis.reversed = true;
     c.format.vertical_gridlines = true;
     let grid_color = [3, 7, 11, 255];
     c.format.horizontal_gridline.color = Some(grid_color);
@@ -411,7 +411,7 @@ fn reversed_bar_category_gridlines_follow_the_sampled_category_labels() {
     let label_y: Vec<f32> = prims
         .iter()
         .filter_map(|primitive| match primitive {
-            Prim::Text { role, y, .. } if role == "y_axis" => Some(*y),
+            Prim::Text { role, y, .. } if role == "x_axis" => Some(*y),
             _ => None,
         })
         .collect();
@@ -2748,8 +2748,9 @@ fn multilevel_categories_follow_axis_reversal_and_inherit_axis_fonts() {
         series: vec![series("Sales", &[1., 2., 3., 4., 5., 6.], [12, 34, 56, 255], ChartKind::Line)],
         ..Default::default()
     };
-    for (kind, role) in [(ChartKind::Line, "x_axis"), (ChartKind::BarClustered, "y_axis")] {
+    for (kind, labels_on_vertical_axis) in [(ChartKind::Line, false), (ChartKind::BarClustered, true)] {
         let mut c = chart(kind);
+        let role = "x_axis";
         let style = gridcraft_model::ChartTextFormat {
             name: Some("DejaVu Sans".into()),
             size: Some(12.0),
@@ -2760,11 +2761,7 @@ fn multilevel_categories_follow_axis_reversal_and_inherit_axis_fonts() {
         c.format.text.insert(role.into(), style.clone());
         c.format.text.insert("data_labels".into(), gridcraft_model::ChartTextFormat { size: Some(7.0), ..Default::default() });
         for reversed in [false, true] {
-            if role == "x_axis" {
-                c.format.x_axis.reversed = reversed;
-            } else {
-                c.format.y_axis.reversed = reversed;
-            }
+            c.format.x_axis.reversed = reversed;
             let prims = render(&c, &d, 640., 400., &ApproxMeasure);
             assert_sane(&prims, 640., 400.);
             let at = |label: &str| {
@@ -2776,7 +2773,7 @@ fn multilevel_categories_follow_axis_reversal_and_inherit_axis_fonts() {
                             assert_eq!(**format, style);
                             assert_eq!(*size, 12.0);
                             assert_eq!(*color, [128, 32, 64, 255]);
-                            Some(if role == "x_axis" { *x } else { *y })
+                            Some(if labels_on_vertical_axis { *y } else { *x })
                         }
                         _ => None,
                     })
@@ -2784,7 +2781,7 @@ fn multilevel_categories_follow_axis_reversal_and_inherit_axis_fonts() {
             };
             let (year, first, last) = (at("2023"), at("Oct"), at("Dec"));
             assert!(year > first.min(last) && year < first.max(last));
-            assert_eq!(at("2023") < at("2024"), (role == "x_axis") != reversed);
+            assert_eq!(at("2023") < at("2024"), (!labels_on_vertical_axis) != reversed);
         }
     }
 }
@@ -3817,8 +3814,8 @@ fn horizontal_value_axis_shows_its_display_unit() {
     c.title = None;
     c.legend = LegendPos::None;
     c.data_labels = false;
-    c.format.x_axis.display_unit = Some(1_000_000.0);
-    c.format.x_axis.display_unit_label = true;
+    c.format.y_axis.display_unit = Some(1_000_000.0);
+    c.format.y_axis.display_unit_label = true;
     let data = ChartData {
         categories: ["A", "B"].map(String::from).to_vec(),
         series: vec![series("North", &[2_000_000.0, 3_000_000.0], [20, 96, 130, 255], c.kind)],
@@ -3828,7 +3825,7 @@ fn horizontal_value_axis_shows_its_display_unit() {
     let labels: Vec<_> = prims
         .iter()
         .filter_map(|p| match p {
-            Prim::Text { text, role, .. } if role == "x_axis" => Some(text.as_str()),
+            Prim::Text { text, role, .. } if role == "y_axis" => Some(text.as_str()),
             _ => None,
         })
         .collect();
@@ -4294,11 +4291,13 @@ fn three_d_bars_follow_a_reversed_category_axis() {
         prims
             .iter()
             .filter_map(|p| match p {
-                Prim::Polygon { pts, .. } => pts.iter().min_by(|a, b| a[1].total_cmp(&b[1])),
+                // Only box bar front faces are stroked; walls, tops and sides are fill-only, so
+                // the highest stroked vertex is the tall bar's front edge.
+                Prim::Polygon { pts, stroke: Some(_), .. } => pts.iter().min_by(|a, b| a[1].total_cmp(&b[1])).copied(),
                 _ => None,
             })
             .min_by(|a, b| a[1].total_cmp(&b[1]))
-            .expect("a 3-D bar polygon")[0]
+            .expect("a stroked 3-D bar front face")[0]
     };
     let plain = highest_x(false);
     let reversed = highest_x(true);
@@ -4315,18 +4314,74 @@ fn three_d_horizontal_bars_use_the_value_axis_display_unit() {
     c.y_title = None;
     c.data_labels = false;
     c.three_d = Some(Chart3d::default());
-    c.format.x_axis.display_unit = Some(1000.0);
-    c.format.x_axis.display_unit_label = true;
+    c.format.y_axis.display_unit = Some(1000.0);
+    c.format.y_axis.display_unit_label = true;
     let data = ChartData {
         categories: ["A", "B"].map(String::from).to_vec(),
         series: vec![series("S", &[1000.0, 3000.0], [20, 96, 130, 255], c.kind)],
         ..Default::default()
     };
     let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
-    assert!(
-        prims.iter().any(|p| matches!(p, Prim::Text { text, role, .. } if role == "x_axis" && text == "Thousands")),
-        "the x-role value axis carries its display unit name"
-    );
+    let ticks: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, role, .. } if role == "y_axis" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(ticks.contains(&"Thousands"), "the y-role value axis carries its display unit name: {ticks:?}");
+    assert!(ticks.iter().all(|t| !t.contains("1,000") && !t.contains("3,000")), "the value ticks are scaled by the unit: {ticks:?}");
+}
+
+#[test]
+fn three_d_horizontal_bars_and_labels_follow_the_category_axis_reversal() {
+    use gridcraft_model::Chart3d;
+    let mut c = chart(ChartKind::BarClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    c.three_d = Some(Chart3d::default());
+    let data = ChartData {
+        categories: ["A", "B"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 100.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let probe = |reversed: bool| {
+        let mut c = c.clone();
+        c.format.x_axis.reversed = reversed;
+        c.format.y_axis.reversed = false;
+        let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+        let label_y = prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Text { role, text, y, .. } if role == "x_axis" && text == "B" => Some(*y),
+                _ => None,
+            })
+            .expect("category label B");
+        // The tall bar's front face is the rightmost stroked polygon; its vertical centre is the
+        // category slot it occupies.
+        let mut bar_y = f32::NAN;
+        let mut right = f32::NEG_INFINITY;
+        for p in &prims {
+            if let Prim::Polygon { pts, stroke: Some(_), .. } = p {
+                let face_right = pts.iter().map(|q| q[0]).fold(f32::NEG_INFINITY, f32::max);
+                if face_right > right {
+                    right = face_right;
+                    let top = pts.iter().map(|q| q[1]).fold(f32::INFINITY, f32::min);
+                    let bottom = pts.iter().map(|q| q[1]).fold(f32::NEG_INFINITY, f32::max);
+                    bar_y = (top + bottom) / 2.0;
+                }
+            }
+        }
+        assert!(right.is_finite(), "a stroked 3-D horizontal bar front face");
+        assert!((label_y - bar_y).abs() < 6.0, "label B at {label_y} sits on the tall bar at {bar_y}");
+        bar_y
+    };
+    let plain = probe(false);
+    let reversed = probe(true);
+    assert!(reversed > plain + 20.0, "B and its bar move down when categories reverse: plain {plain}, reversed {reversed}");
 }
 
 #[test]
