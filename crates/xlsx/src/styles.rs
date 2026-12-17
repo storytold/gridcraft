@@ -401,7 +401,7 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
 /// format it names; an element without one, or with an id past the list, styles nothing. A format
 /// is kept once however many elements name it, so the styles take no more room than the file.
 fn read_table_styles(t: &El, dxfs: &[Style]) -> gridcraft_model::CustomTableStyles {
-    let mut out = gridcraft_model::CustomTableStyles::default();
+    let (mut formats, mut styles) = (Vec::new(), Vec::new());
     let mut kept: HashMap<u32, u32> = HashMap::new();
     for ts in t.kids("tableStyle") {
         let Some(name) = ts.attr("name") else { continue };
@@ -410,14 +410,14 @@ fn read_table_styles(t: &El, dxfs: &[Style]) -> gridcraft_model::CustomTableStyl
             let (Some(kind), Some(id)) = (e.attr("type"), e.attr_u32("dxfId")) else { continue };
             let Some(dxf) = dxfs.get(id as usize) else { continue };
             let format = *kept.entry(id).or_insert_with(|| {
-                out.formats.push(dxf.clone());
-                (out.formats.len() - 1) as u32
+                formats.push(dxf.clone());
+                (formats.len() - 1) as u32
             });
             elements.push((kind.to_string(), format));
         }
-        out.styles.push(gridcraft_model::CustomTableStyle { name: name.to_string(), pivot: ts.flag("pivot", true), elements });
+        styles.push(gridcraft_model::CustomTableStyle { name: name.to_string(), pivot: ts.flag("pivot", true), elements });
     }
-    out
+    gridcraft_model::CustomTableStyles { formats: formats.into(), styles: styles.into() }
 }
 
 /// One differential format (`dxf`): the style it sets over a cell's own.
