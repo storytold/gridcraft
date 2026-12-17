@@ -121,6 +121,7 @@ pub(super) fn table_edge_repeat(app: &SheetApp, data: RangeRef, whole: RangeRef)
         let sel = &d.selection;
         sel.ranges.len() == 1
             && sel.current().contains(sel.active)
+            && sel.current().contains(sel.anchor)
             && [data, whole].iter().any(|r| {
                 let c = sel.current();
                 c.start.row == r.start.row && c.end.row == r.end.row && c.start.col >= whole.start.col && c.end.col <= whole.end.col

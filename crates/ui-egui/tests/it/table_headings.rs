@@ -501,6 +501,21 @@ fn table_corner_and_shift_edges_preserve_table_scope() {
         };
         shift_click(&mut h, edge("E3"));
         assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("D4:E{last}"));
+        h.input_mut().events.extend([
+            Event::Key { key: egui::Key::Tab, physical_key: Some(egui::Key::Tab), pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key: egui::Key::Tab, physical_key: Some(egui::Key::Tab), pressed: false, repeat: false, modifiers: Modifiers::NONE },
+        ]);
+        h.run_steps(2);
+        assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "E4");
+        assert_eq!(h.state().session.active().unwrap().selection.anchor.a1(), "D4");
+        shift_click(&mut h, edge("E3"));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("D4:E{last}"));
+        assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "E4");
+        assert_eq!(h.state().session.active().unwrap().selection.anchor.a1(), "D4");
+        shift_click(&mut h, edge("D3"));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("D4:D{last}"));
+        assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "D4");
+        shift_click(&mut h, edge("E3"));
         shift_click(&mut h, edge("C3"));
         assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("C4:D{last}"));
         shift_click(&mut h, edge("D3"));

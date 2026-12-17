@@ -634,13 +634,14 @@ fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p
         if sel.ranges.as_slice() == [table_data] { table.range } else { table_data }
     } else if shift && repeat {
         let current = sel.current();
-        let anchor = sel.active.col;
+        let anchor = sel.anchor.col;
         if anchor < current.start.col || anchor > current.end.col {
             return false;
         }
         let rows = current.start.row..=current.end.row;
-        active = Some(CellRef::new(*rows.start(), anchor));
-        RangeRef::new(CellRef::new(*rows.start(), anchor.min(whole.start.col)), CellRef::new(*rows.end(), anchor.max(whole.start.col)))
+        let range = RangeRef::new(CellRef::new(*rows.start(), anchor.min(whole.start.col)), CellRef::new(*rows.end(), anchor.max(whole.start.col)));
+        active = Some(if range.contains(sel.active) { sel.active } else { sel.anchor });
+        range
     } else {
         let range = match sel.ranges.as_slice() {
             [current] if *current == data || *current == whole => whole,
