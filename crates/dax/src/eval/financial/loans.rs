@@ -1299,12 +1299,12 @@ impl BigUint {
 /// their bucket without overflowing, and a small payment in another bucket is not scaled through
 /// zero before it can contribute.
 struct ExponentSum {
-    bins: Vec<(i32, Sum)>,
+    bins: std::collections::BTreeMap<i32, Sum>,
 }
 
 impl ExponentSum {
     fn new() -> Self {
-        Self { bins: Vec::new() }
+        Self { bins: std::collections::BTreeMap::new() }
     }
 
     fn add(&mut self, value: f64) {
@@ -1319,13 +1319,11 @@ impl ExponentSum {
         if mantissa == 0.0 || !mantissa.is_finite() {
             return;
         }
-        if let Some((_, sum)) = self.bins.iter_mut().find(|(stored, _)| *stored == exponent) {
-            sum.add(mantissa);
-        } else {
+        self.bins.entry(exponent).and_modify(|sum| sum.add(mantissa)).or_insert_with(|| {
             let mut sum = Sum::new();
             sum.add(mantissa);
-            self.bins.push((exponent, sum));
-        }
+            sum
+        });
     }
 
     /// The total as `(mantissa, exponent)` with `1 <= |mantissa| < 2`, or `None` when the
@@ -1334,7 +1332,7 @@ impl ExponentSum {
     /// independently instead of being scaled through zero.
     fn normalized(&self) -> Option<(f64, i32)> {
         let mut terms: Vec<(i32, u64, bool)> = Vec::with_capacity(self.bins.len() * 2);
-        for &(exponent, ref sum) in &self.bins {
+        for (&exponent, sum) in &self.bins {
             // Feed the compensated sum's total and compensation separately so a compensation
             // smaller than half an ulp of the total is not rounded away before the exact merge.
             for value in [sum.total, sum.compensation] {
@@ -1433,7 +1431,7 @@ impl ExponentSum {
 
     fn value(&self) -> f64 {
         match self.normalized() {
-            Some((mantissa, exponent)) => mantissa * pow2(exponent),
+            Some((mantissa, exponent)) => scale_pow2(mantissa, exponent),
             None => 0.0,
         }
     }
@@ -1501,8 +1499,18 @@ fn discounted_term_parts(value: f64, offset: f64, rate: f64, tiny: TinyTerms) ->
     let factor = log_factor.exp();
     if factor > 0.0 && factor.is_finite() {
         let term = value / factor;
-        if term.is_finite() {
-            return if term == 0.0 { Some((0.0, 0)) } else { Some(split_binary(term)) };
+        if term.is_finite() && term != 0.0 && (tiny == TinyTerms::Zero || term.abs() >= f64::MIN_POSITIVE) {
+            return Some(split_binary(term));
+        }
+        if term.is_finite() && tiny == TinyTerms::Zero {
+            // Below half the smallest subnormal the rounded f64 term is zero, so a negligible
+            // future value (`PMT(1, 1e10, 1000, 1)`) must not become a nonfinite error.
+            return Some((0.0, 0));
+        }
+        if tiny == TinyTerms::Keep
+            && let Some(parts) = scaled_quotient_parts(value, factor)
+        {
+            return Some(parts);
         }
     }
     let log_magnitude = value.abs().ln() - log_factor;
@@ -1527,6 +1535,20 @@ fn discounted_term_parts(value: f64, offset: f64, rate: f64, tiny: TinyTerms) ->
     let exponent = log2.floor();
     let mantissa = 2f64.powf(log2 - exponent).copysign(value);
     Some((mantissa, exponent as i32))
+}
+
+/// `value / factor` as `(mantissa, exponent)` without forming the raw quotient, so a quotient
+/// that underflows to zero or rounds to a subnormal in `f64` keeps its exponent for the
+/// accumulator. Both operands are finite and nonzero.
+fn scaled_quotient_parts(value: f64, factor: f64) -> Option<(f64, i32)> {
+    let (value_mantissa, value_exponent) = split_binary(value);
+    let (factor_mantissa, factor_exponent) = split_binary(factor);
+    let quotient = value_mantissa / factor_mantissa;
+    if quotient == 0.0 || !quotient.is_finite() {
+        return None;
+    }
+    let (mantissa, exponent) = split_binary(quotient);
+    Some((mantissa, exponent + value_exponent - factor_exponent))
 }
 
 fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -1771,6 +1793,22 @@ fn solve_xirr(flows: &[XirrFlow], guess: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "unit scale check is never compiled for wasm")]
+    fn exponent_sum_indexes_many_distinct_bins() {
+        // 100,000 daily XNPV payments at rate 1e100 touch about 91,000 distinct exponent bins.
+        // A linear scan over the existing bins is quadratic (billions of comparisons); an
+        // indexed bucket structure keeps the inserts logarithmic.
+        let mut sum = ExponentSum::new();
+        let started = std::time::Instant::now();
+        for exponent in 0..100_000 {
+            sum.add_scaled(1.0, exponent);
+        }
+        let elapsed = started.elapsed();
+        assert_eq!(sum.bins.len(), 100_000);
+        assert!(elapsed < std::time::Duration::from_secs(2), "100,000 distinct bins took {elapsed:?}");
+    }
 
     #[test]
     fn exponent_sum_preserves_small_bins_after_cancellation() {

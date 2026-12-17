@@ -654,6 +654,24 @@ fn xnpv_keeps_tiny_scaled_terms_until_the_sum() {
 }
 
 #[test]
+fn xnpv_rounds_a_sum_near_half_the_smallest_subnormal_upward() {
+    // -2^-1074 at the first date and seven payments of 1 at +1076 years: each later term is
+    // 2^-1076, so the exact sum is 3 * 2^-1076 = 1.5 * 2^-1075, which rounds to 2^-1074.
+    // normalized() keeps that as (1.5, -1075); scaling through pow2(-1075) would return zero.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -4.9406564584124654e-324, 44927.0 }, { 1, 437667.0 }, { 1, 437667.0 }, { 1, 437667.0 }, { 1, 437667.0 }, { 1, 437667.0 }, { 1, 437667.0 }, { 1, 437667.0 } }), [Amount], [Date], 1)"#;
+    assert_eq!(number(source), f64::from_bits(1), "seven tiny terms round up to the minimum subnormal");
+}
+
+#[test]
+fn xnpv_keeps_tiny_terms_under_a_finite_discount_factor() {
+    // Rate 1 over 1000 years has the finite discount factor 2^1000. A later payment of 2^-76
+    // becomes 2^-1076, which direct division underflows to zero. Eight such terms plus
+    // -2^-1074 at the first date give +2^-1074, so the tiny terms must be kept scaled.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -4.9406564584124654e-324, 44927.0 }, { 1.3234889800848443e-23, 409927.0 }, { 1.3234889800848443e-23, 409927.0 }, { 1.3234889800848443e-23, 409927.0 }, { 1.3234889800848443e-23, 409927.0 }, { 1.3234889800848443e-23, 409927.0 }, { 1.3234889800848443e-23, 409927.0 }, { 1.3234889800848443e-23, 409927.0 }, { 1.3234889800848443e-23, 409927.0 } }), [Amount], [Date], 1)"#;
+    assert_eq!(number(source), f64::from_bits(1), "tiny terms under a finite factor combine into the minimum subnormal");
+}
+
+#[test]
 fn xirr_accepts_a_root_at_the_first_representable_rate() {
     // -1 up front and 2^-53 exactly 365 days later: the exact root is -1 + 2^-53, the first
     // representable rate above -1. The fallback must validate that lower endpoint instead of

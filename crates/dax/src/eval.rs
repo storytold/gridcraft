@@ -1355,24 +1355,42 @@ impl<'a> Evaluator<'a> {
                 None => groups.push((table, vec![(index, column)])),
             }
         }
-        let mut domains: Vec<BTreeSet<Vec<ScalarKey>>> = Vec::with_capacity(groups.len());
+        // A small source (such as an invariant one-row projection inside an iterator) is cheaper
+        // to check against the target rows directly with an early exit than to allocate the full
+        // distinct target domain on every evaluation. Larger sources build the domain once so
+        // each membership test does not rescan the target rows.
+        const DIRECT_SCAN_MAX_ROWS: usize = 16;
+        let direct_scan = source.rows.len() <= DIRECT_SCAN_MAX_ROWS;
+        let mut domains: Vec<Option<BTreeSet<Vec<ScalarKey>>>> = Vec::with_capacity(groups.len());
         for (table, positions) in &groups {
             let Some(model_table) = self.model.tables.get(*table) else {
                 return Err(EvalError::new("TREATAS targets an unknown table"));
             };
+            if direct_scan {
+                domains.push(None);
+                continue;
+            }
             let domain: BTreeSet<Vec<ScalarKey>> = model_table
                 .rows
                 .iter()
                 .map(|row| positions.iter().map(|(_, column)| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect())
                 .collect();
-            domains.push(domain);
+            domains.push(Some(domain));
         }
         let mut rows = Vec::new();
         for row in &source.rows {
-            let keep = groups.iter().zip(&domains).all(|((_, positions), domain)| {
+            let keep = groups.iter().zip(&domains).all(|((table, positions), domain)| {
                 let tuple: Vec<ScalarKey> =
                     positions.iter().map(|(index, _)| folded_key(&ScalarKey::from(row.get(*index).unwrap_or(&Scalar::Blank)))).collect();
-                domain.contains(&tuple)
+                match domain {
+                    Some(domain) => domain.contains(&tuple),
+                    None => self.model.tables[*table].rows.iter().any(|target| {
+                        positions
+                            .iter()
+                            .zip(&tuple)
+                            .all(|((_, column), wanted)| folded_key(&ScalarKey::from(target.get(*column).unwrap_or(&Scalar::Blank))) == *wanted)
+                    }),
+                }
             });
             if keep {
                 rows.push(row.clone());
