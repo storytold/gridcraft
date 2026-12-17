@@ -575,6 +575,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         cx.warn("the workbook has no worksheets; added an empty sheet");
         wb.sheets.push(Arc::new(Sheet::new("Sheet1")));
     }
+    // Web connections name the worksheet tables they fill, so they are read after the sheets.
+    crate::web_conn::read(&mut cx, &mut wb, &wb_rels);
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
     // Defined names. Chartex parts refer to their data through hidden `_xlchart.*` names.
     let mut chart_names = Vec::new();

@@ -334,6 +334,9 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     };
     crate::document_properties::prepare_write(wb, &mut out)?;
     out.kept.reserve_vml_blocks(wb);
+    // The file's connections part takes the model's web connections; without one, they get their own.
+    out.kept.connections = crate::web_conn::plan(wb)?;
+    let own_connections = out.kept.connections.is_none() && !wb.web_connections.is_empty();
     out.default_type("rels", "application/vnd.openxmlformats-package.relationships+xml");
     out.default_type("xml", "application/xml");
 
@@ -369,6 +372,11 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         let part = py::write(&out.python_scripts);
         out.part(py::PART, Some(py::CONTENT_TYPE), part.into_bytes());
         wb_rels.add_uri(py::REL, "python.xml");
+    }
+    if own_connections {
+        let path = out.kept.claim("xl/connections.xml");
+        out.part(&path, Some(crate::web_conn::CT_CONNECTIONS), crate::web_conn::part(wb));
+        wb_rels.add("connections", path.strip_prefix("xl/").unwrap_or(&path));
     }
     if wb.styles.iter().any(|(_, st)| st.num_fmt.as_str() == "checkbox") {
         use crate::feature_bags as fpb;
