@@ -67,6 +67,8 @@ sync_github_name = true
 display_name = "Netter"
 sync_github_name = false
 
+[people.ejbarraza]
+sync_github_name = true
 [people.Shnrqpdr]
 sync_github_name = true
 
