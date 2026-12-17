@@ -506,15 +506,8 @@ impl FilterContext {
     }
 }
 
-/// One row of the evaluation row context.
-///
-/// `values` is the row's data, never a position in a derived table: iterators over `FILTER` or
-/// `ADDCOLUMNS` results must still resolve the original values. `names` mirrors `values` so
-/// unqualified `[Column]` references can find columns added by `ADDCOLUMNS`/`SELECTCOLUMNS`.
-/// `model_columns` maps a value back to its model column in `lineage` (`None` for computed
-/// columns), which lets a measure's context transition turn the row back into filters without
-/// guessing from positions.
-#[derive(Clone, Debug)]
+type RelationshipModifier = (Vec<(usize, RelationshipFlow)>, Option<((usize, usize), usize)>);
+
 /// One evaluated `CALCULATE` filter argument. Evaluation happens once; the resulting
 /// restrictions and relationship overrides then apply to both the effective context and the
 /// saved window selection.
@@ -530,6 +523,15 @@ enum FilterOp {
     KeepFilters(Vec<FilterOp>),
 }
 
+/// One row of the evaluation row context.
+///
+/// `values` is the row's data, never a position in a derived table: iterators over `FILTER` or
+/// `ADDCOLUMNS` results must still resolve the original values. `names` mirrors `values` so
+/// unqualified `[Column]` references can find columns added by `ADDCOLUMNS`/`SELECTCOLUMNS`.
+/// `model_columns` maps a value back to its model column in `lineage` (`None` for computed
+/// columns), which lets a measure's context transition turn the row back into filters without
+/// guessing from positions.
+#[derive(Clone, Debug)]
 pub(crate) struct RowFrame {
     pub(crate) lineage: Option<usize>,
     pub(crate) names: Vec<String>,
@@ -2528,11 +2530,7 @@ impl<'a> Evaluator<'a> {
     /// `USERELATIONSHIP` and `CROSSFILTER` change how a relationship filters for the duration
     /// of the surrounding CALCULATE. Returns the flow overrides and, for `USERELATIONSHIP`, the
     /// lookup relationship selected for the table pair.
-    fn resolve_relationship_modifier(
-        &self,
-        name: &str,
-        args: &[BoundExpr],
-    ) -> Result<(Vec<(usize, RelationshipFlow)>, Option<((usize, usize), usize)>), EvalError> {
+    fn resolve_relationship_modifier(&self, name: &str, args: &[BoundExpr]) -> Result<RelationshipModifier, EvalError> {
         let column = |expr: Option<&BoundExpr>| match expr {
             Some(BoundExpr::Column { table, column }) => Ok((*table, *column)),
             _ => Err(EvalError::new(format!("{name} needs two column references"))),
