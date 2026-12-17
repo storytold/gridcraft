@@ -787,9 +787,11 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         }
         // Without a group-by column the whole table is one group, and the name/expression pairs
         // still have to be evaluated: returning the source rows would drop them silently.
+        let mut group_filters = ctx.filters.clone();
+        apply_table_values(ev, &table, &mut group_filters)?;
         let mut row = Vec::with_capacity(parsed.expressions.len());
         for (_, expression) in &parsed.expressions {
-            row.push(eval_in_group(ev, ctx, expression, &ctx.filters, &[])?);
+            row.push(eval_in_group(ev, ctx, expression, &group_filters, &[])?);
         }
         let columns = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
         let origins = parsed.expressions.iter().map(|_| None).collect();
@@ -858,9 +860,11 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         let current =
             TableValue::new(table.columns.clone(), table.rows.clone()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone());
         let _guard = CurrentGroupGuard::push(current);
+        let mut group_filters = ctx.filters.clone();
+        apply_table_values(ev, &table, &mut group_filters)?;
         let mut row = Vec::with_capacity(parsed.expressions.len());
         for (_, expression) in &parsed.expressions {
-            row.push(eval_in_group(ev, ctx, expression, &ctx.filters, &[])?);
+            row.push(eval_in_group(ev, ctx, expression, &group_filters, &[])?);
         }
         let output_columns = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
         let origins = parsed.expressions.iter().map(|_| None).collect();

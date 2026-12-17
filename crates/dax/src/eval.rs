@@ -402,16 +402,17 @@ impl FilterContext {
     pub(crate) fn merge_new_tuples(&mut self, narrowed: &BTreeMap<usize, Vec<TupleGroup>>) {
         for (table, groups) in narrowed {
             for group in groups {
+                // A projection of an inherited group is not a filter the inner argument installed:
+                // the original group still applies it, so merging the projection would only
+                // multiply the groups with every `KEEPFILTERS` argument. Only a group the inner
+                // argument installed is merged; an equal existing group takes the sibling
+                // provenance so a later sibling filter does not rewrite it as inherited.
+                if group.inherited {
+                    continue;
+                }
                 let existing = self.tuples.get_mut(table).and_then(|groups| groups.iter_mut().find(|known| *known == group));
                 match existing {
-                    // The same values, but a sibling argument installed this copy: keep the sibling
-                    // provenance so a later sibling filter does not rewrite it as inherited, while
-                    // the equal inherited group stays deduplicated.
-                    Some(known) => {
-                        if !group.inherited {
-                            known.inherited = false;
-                        }
-                    }
+                    Some(known) => known.inherited = false,
                     None => self.tuples.entry(*table).or_default().push(group.clone()),
                 }
             }
@@ -808,6 +809,23 @@ impl<'a> Evaluator<'a> {
         {
             return values.iter().next().map(scalar_from_key).ok_or_else(|| EvalError::new("empty filter"));
         }
+        // A multi-column filter can pin the column to one value without a per-column entry: read
+        // the effective rows and answer only when they agree on a single value.
+        if ctx.filters.tuples.get(&table).is_some_and(|groups| groups.iter().any(|group| group.columns.contains(&column))) {
+            let rows = self.table(table, &ctx.filters);
+            let mut distinct = BTreeSet::new();
+            let mut value = None;
+            for row in &rows.rows {
+                let Some(candidate) = row.get(column) else { continue };
+                distinct.insert(distinct_key(candidate));
+                value = Some(candidate.clone());
+            }
+            if distinct.len() == 1
+                && let Some(value) = value
+            {
+                return Ok(value);
+            }
+        }
         Err(EvalError::new("a column reference needs a row or a single-value filter context"))
     }
 
@@ -1154,6 +1172,18 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn eval_table(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<TableValue, EvalError> {
+        // Table expressions recurse through the same stack as scalar ones — a `FILTER` predicate
+        // can reference a measure that itself iterates — so they share the depth budget.
+        if ctx.depth >= MAX_EVAL_DEPTH {
+            return Err(EvalError::new(format!("evaluation is nested too deeply (limit {MAX_EVAL_DEPTH})")));
+        }
+        ctx.depth += 1;
+        let result = self.eval_table_inner(expr, ctx);
+        ctx.depth -= 1;
+        result
+    }
+
+    fn eval_table_inner(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<TableValue, EvalError> {
         match expr {
             BoundExpr::Table(table) => Ok(self.table(*table, &ctx.filters)),
             BoundExpr::Call { spec, args } => self.call_table(spec.name, args, ctx),
@@ -1770,7 +1800,7 @@ impl<'a> Evaluator<'a> {
                         rows.push(row.clone());
                     }
                 }
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
+                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins))
             }
             "DATATABLE" => {
                 // The final argument is a table constructor of rows; earlier pairs describe columns.

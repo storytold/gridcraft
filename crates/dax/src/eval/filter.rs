@@ -381,7 +381,7 @@ fn relation_and_clause(ev: &Evaluator<'_>, args: &[BoundExpr], start: usize, ctx
     }
     let relation = match relation {
         Some(relation) => relation,
-        None => default_relation(ev, &clause)?,
+        None => default_relation(ev, &clause, &ctx.filters)?,
     };
     Ok((relation, clause))
 }
@@ -470,7 +470,7 @@ fn column_ref(expr: &BoundExpr, context: &str) -> Result<(usize, usize), EvalErr
 /// `ALLSELECTED()` of the ordering and partitioning columns, used when a window function omits
 /// its relation. This evaluator has no outer shadow filter context, so the unfiltered model table
 /// is the bounded equivalent.
-fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause) -> Result<TableValue, EvalError> {
+fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause, filters: &FilterContext) -> Result<TableValue, EvalError> {
     let mut columns: Vec<(usize, usize)> = Vec::new();
     let mut seen_columns = BTreeSet::new();
     for key in &clause.order {
@@ -510,7 +510,9 @@ fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause) -> Result<TableVa
         names.push(TableColumn { name: model_column.name.clone() });
         selected.push(*column);
     }
-    let source = ev.table(table, &FilterContext::default());
+    // The applicable explicit filters stay in force (the bounded ALLSELECTED equivalent): an
+    // inferred relation must not widen past a filter the caller already applied.
+    let source = ev.table(table, filters);
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
     for row in &source.rows {

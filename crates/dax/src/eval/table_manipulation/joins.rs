@@ -132,7 +132,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         // still costing one evaluation per left row, so the ceiling would never see it.
         evaluated_work = evaluated_work.saturating_add(right.rows.len().max(1));
         if output_rows > MAX_GENERATED_ROWS || evaluated_work > MAX_GENERATED_ROWS {
-            return Err(EvalError::new("GENERATE result is too large"));
+            return Err(EvalError::new("GENERATE result, or the work producing it, is too large"));
         }
         evaluated.push((row.clone(), right));
     }
