@@ -360,11 +360,12 @@ fn solid_fill_rgba(sp: &El, theme: &Theme) -> Option<[u8; 4]> {
     Some([r, g, b, (alpha * 255.0 / 100_000.0).round() as u8])
 }
 
+#[cfg(test)]
 pub fn read_chartex(root: &El) -> Option<Chart> {
     read_chartex_with_theme(root, &Theme::default())
 }
 
-/// [`read_chartex`] resolving theme fills against the workbook's own theme.
+/// Reads a chartex part resolving theme fills against the workbook's own theme.
 pub(crate) fn read_chartex_with_theme(root: &El, theme: &Theme) -> Option<Chart> {
     let mut craft = crate::chart::to_craft_el(root);
     if craft.child(craft_xml::Local("chartData")).is_none() {

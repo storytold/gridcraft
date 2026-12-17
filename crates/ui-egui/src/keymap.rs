@@ -5,7 +5,7 @@
 
 use egui::{Key, Modifiers};
 use gridcraft_engine::core::{CellRef, RangeRef};
-use gridcraft_engine::model::{ChartKind, Sheet};
+use gridcraft_engine::model::Sheet;
 use serde_json::{Value as Json, json};
 
 use crate::SheetApp;
@@ -570,6 +570,7 @@ mod chart_cycle_tests {
 mod chart_element_tests {
     use super::*;
     use crate::chartview::ChartElement;
+    use gridcraft_engine::model::ChartKind;
 
     #[test]
     fn a_radar_chart_does_not_offer_axis_titles_it_never_draws() {

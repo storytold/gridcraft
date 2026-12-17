@@ -5,7 +5,7 @@ use gridcraft_engine::model::{Chart, ChartFormat, ChartKind, LegendPos};
 
 mod menus;
 
-pub(crate) use menus::{clear_submenu_rect, context_menu, element_menu, open_submenu_rect};
+pub(crate) use menus::{context_menu, element_menu, open_submenu_rect};
 
 impl SheetApp {
     pub(crate) fn selected_chart_snapshot(&self) -> Option<Chart> {
