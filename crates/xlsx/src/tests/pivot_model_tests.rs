@@ -819,6 +819,45 @@ fn a_single_value_filter_with_an_ampersand_is_escaped_once() {
 }
 
 #[test]
+fn a_closing_bracket_in_names_and_members_is_doubled_and_read_back() {
+    let mut spec = spec();
+    spec.relationships.clear();
+    spec.tables = vec![ModelPivotTable {
+        name: "Sa]les".into(),
+        connection: "Sales connection".into(),
+        columns: vec![column("Re].[gion", "Region", ModelPivotDataType::Text), column("Seg]ment", "Segment", ModelPivotDataType::Text)],
+    }];
+    spec.measures[0].table = "Sa]les".into();
+    spec.measures[0].name = "Total ]Amount".into();
+    spec.values[0].measure = "Total ]Amount".into();
+    spec.row_fields = vec![field("Sa]les", "Re].[gion")];
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters[0].field = field("Sa]les", "Seg]ment");
+    spec.filters[0].allowed = vec![ModelPivotScalar::Text("S]MB".into())];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let parts = entries(&bytes);
+    let cache = text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml");
+    for name in [
+        "uniqueName=\"[Sa]]les].[Re]].[gion]\"",
+        "uniqueName=\"[Measures].[Total ]]Amount]\"",
+        "name=\"[Sa]]les].[Re]].[gion].[Re]].[gion]\"",
+        "dimensionUniqueName=\"[Sa]]les]\"",
+        "uniqueName=\"[Sa]]les]\" caption=\"Sa]les\"",
+    ] {
+        assert!(cache.contains(name), "{name} missing: {cache}");
+    }
+    let table = text(&parts, "xl/pivotTables/pivotTable1.xml");
+    assert!(table.contains("name=\"[Sa]]les].[Seg]]ment].&amp;[S]]MB]\""), "{table}");
+    let (pivots, report) = read_model_pivots(&bytes).unwrap();
+    let read = &pivots[0].spec;
+    assert_eq!(read.row_fields, spec.row_fields, "{:?}", report.warnings);
+    assert_eq!(read.filters[0].field, spec.filters[0].field);
+    assert_eq!(read.filters[0].allowed, spec.filters[0].allowed);
+    assert_eq!(read.values[0].measure, "Total ]Amount");
+}
+
+#[test]
 fn a_compact_layout_reads_every_column_member_from_the_single_label_column() {
     // Compact layout writes one label column whatever the number of row fields
     // (`firstDataCol="1"`), so the column members start at offset one, not at `row_fields.len()`.
@@ -995,6 +1034,16 @@ fn an_oversized_model_part_refuses_to_save() {
     for needle in ["xl/model/item.data", "too large", "saving is refused"] {
         assert!(message.contains(needle), "{needle} missing from: {message}");
     }
+}
+
+#[test]
+fn a_model_the_reader_would_not_keep_is_refused_on_attach() {
+    let big = vec![0u8; crate::passthrough::MAX_KEPT_PART as usize + 1];
+    let mut wb = workbook();
+    let error =
+        attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), Some(&big)).expect_err("the save could not be reopened and saved again");
+    assert!(matches!(error, IoError::TooLarge(_)), "{error:?}");
+    assert!(wb.preserved.is_none(), "a refused apply keeps nothing");
 }
 
 /// A model part that is within the per-part limit but no longer fits the kept-byte budget the

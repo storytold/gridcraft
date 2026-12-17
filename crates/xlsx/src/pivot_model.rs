@@ -59,7 +59,8 @@ use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedXml, Work
 
 use crate::IoError;
 use crate::ReadReport;
-use crate::package::{MAX_PART, Package};
+use crate::package::Package;
+use crate::passthrough::MAX_KEPT_PART;
 use crate::write::{NS_MAIN, NS_REL, XML_DECL};
 use crate::xml::{El, esc_attr};
 
@@ -494,6 +495,17 @@ fn esc_scalar(v: &ModelPivotScalar) -> String {
     }
 }
 
+/// `name` as the text of one bracketed part of a unique name: a `]` inside it is written `]]`.
+fn mdx_escape(name: &str) -> String {
+    name.replace(']', "]]")
+}
+
+/// The `cacheField/@name` of a model column or measure.
+fn field_unique_name(table: &str, column: &str, measure: bool) -> String {
+    let column = mdx_escape(column);
+    if measure { format!("[Measures].[{column}]") } else { format!("[{}].[{column}].[{column}]", mdx_escape(table)) }
+}
+
 /// Builds the hierarchy list (every table column, then every measure) and the used cache fields.
 #[allow(clippy::type_complexity)] // Hierarchies, cache fields and the column → hierarchy index come out together.
 fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashMap<(String, String), usize>) {
@@ -503,7 +515,7 @@ fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashM
         for column in &table.columns {
             by_column.insert((table.name.clone(), column.name.clone()), hierarchies.len());
             hierarchies.push(Hierarchy {
-                unique_name: format!("[{}].[{}]", table.name, column.name),
+                unique_name: format!("[{}].[{}]", mdx_escape(&table.name), mdx_escape(&column.name)),
                 caption: if column.caption.trim().is_empty() { column.name.clone() } else { column.caption.clone() },
                 table: table.name.clone(),
                 column: Some(column.name.clone()),
@@ -515,7 +527,7 @@ fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashM
     for measure in &spec.measures {
         by_measure.insert(measure.name.clone(), hierarchies.len());
         hierarchies.push(Hierarchy {
-            unique_name: format!("[Measures].[{}]", measure.name),
+            unique_name: format!("[Measures].[{}]", mdx_escape(&measure.name)),
             caption: measure.name.clone(),
             table: measure.table.clone(),
             column: None,
@@ -536,7 +548,7 @@ fn plan_fields(spec: &ModelPivotSpec) -> (Vec<Hierarchy>, Vec<CacheField>, HashM
             return;
         }
         let hierarchy = if measure { by_measure.get(column).copied().unwrap_or(0) } else { by_column.get(&key).copied().unwrap_or(0) };
-        let name = if measure { format!("[Measures].[{column}]") } else { format!("[{table}].[{column}].[{column}]") };
+        let name = field_unique_name(table, column, measure);
         field_index.insert(key, fields.len());
         fields.push(CacheField {
             name,
@@ -648,7 +660,7 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
                 esc_attr(&h.caption),
                 esc_attr(&h.unique_name),
                 esc_attr(&h.unique_name),
-                esc_attr(&h.table),
+                esc_attr(&mdx_escape(&h.table)),
                 h.data_type.member_value_datatype()
             );
             let _ = column;
@@ -706,7 +718,8 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
             dims.push_str("<dimension measure=\"1\" name=\"Measures\" uniqueName=\"[Measures]\" caption=\"Measures\"/>");
             measures_written = true;
         }
-        let _ = write!(dims, "<dimension name=\"{}\" uniqueName=\"[{}]\" caption=\"{}\"/>", esc_attr(name), esc_attr(name), esc_attr(name));
+        let _ =
+            write!(dims, "<dimension name=\"{}\" uniqueName=\"[{}]\" caption=\"{}\"/>", esc_attr(name), esc_attr(&mdx_escape(name)), esc_attr(name));
     }
     if measures_dimension.is_some() && !measures_written {
         dims.push_str("<dimension measure=\"1\" name=\"Measures\" uniqueName=\"[Measures]\" caption=\"Measures\"/>");
@@ -858,11 +871,8 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
     s.push_str("/>");
 
     // Field index → its position among the written fields (== cacheFields order).
-    let field_index = |table: &str, column: &str| -> Option<usize> {
-        fields
-            .iter()
-            .position(|f| if f.measure { f.name == format!("[Measures].[{column}]") } else { f.name == format!("[{table}].[{column}].[{column}]") })
-    };
+    let field_index =
+        |table: &str, column: &str| -> Option<usize> { fields.iter().position(|f| f.name == field_unique_name(table, column, f.measure)) };
     let _ = write!(s, "<pivotFields count=\"{}\">", fields.len());
     for (i, f) in fields.iter().enumerate() {
         let row = spec.row_fields.iter().any(|r| field_index(&r.table, &r.column) == Some(i));
@@ -1012,11 +1022,12 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
                     // `item` index would point into `<items>`, which a single-value filter has none of.
                     // The name is escaped once, whole: escaping the member text only would let
                     // the final attribute escaping turn `&amp;` into `&amp;amp;` on read-back.
-                    let member = format!("[{}].[{}].&[{}]", filter.field.table, filter.field.column, esc_scalar(v));
+                    let member =
+                        format!("[{}].[{}].&[{}]", mdx_escape(&filter.field.table), mdx_escape(&filter.field.column), mdx_escape(&esc_scalar(v)));
                     let _ = write!(s, " name=\"{}\" cap=\"{}\"", esc_attr(&member), esc_attr(&v.label()));
                 }
                 None => {
-                    let member = format!("[{}].[{}].[All]", filter.field.table, filter.field.column);
+                    let member = format!("[{}].[{}].[All]", mdx_escape(&filter.field.table), mdx_escape(&filter.field.column));
                     let _ = write!(s, " name=\"{}\" cap=\"All\"", esc_attr(&member));
                 }
             }
@@ -1526,7 +1537,7 @@ fn remove_sheet_rels_to(wb: &mut Workbook, table_part: &str, keep: Option<usize>
 ///
 /// # Errors
 /// A missing sheet, an invalid location or report (outside the sheet), a duplicate cache id, a
-/// model database larger than [`MAX_PART`], or a reference to a table/column/measure that
+/// model database larger than [`MAX_KEPT_PART`] (a reopened workbook would not keep it), or a reference to a table/column/measure that
 /// [`ModelPivotSpec`] does not declare.
 pub fn attach_model_pivot(
     wb: &mut Workbook,
@@ -1552,9 +1563,9 @@ pub fn attach_model_pivot(
         return Err(IoError::Format("the PivotTable report does not fit on the sheet".into()));
     }
     if let Some(data) = model_data
-        && data.len() as u64 > MAX_PART
+        && data.len() as u64 > MAX_KEPT_PART
     {
-        return Err(IoError::TooLarge("the data model part is larger than 512 MB".into()));
+        return Err(IoError::TooLarge("the data model part is larger than 64 MB".into()));
     }
     // A refused apply must leave the workbook unchanged, so the package change — a stale pivot's
     // parts and `<pivotCaches>` entry included — is staged on a copy of the kept content and only
@@ -2020,17 +2031,40 @@ fn read_cache_xml(x: &El, part: &str, report: &mut ReadReport) -> Option<CacheRe
     Some(CacheRead { connection_id, fields, hierarchies })
 }
 
+/// Splits the bracketed part `text` starts with: its name, with `]]` read as `]`, and the text
+/// after its closing bracket.
+fn take_bracketed(text: &str) -> Option<(String, &str)> {
+    let mut rest = text.strip_prefix('[')?;
+    let mut name = String::new();
+    loop {
+        let (before, after) = rest.split_once(']')?;
+        name.push_str(before);
+        match after.strip_prefix(']') {
+            Some(more) => {
+                name.push(']');
+                rest = more;
+            }
+            None => return Some((name, after)),
+        }
+    }
+}
+
 fn parse_unique_name(name: &str) -> Option<(String, String)> {
-    let inner = name.strip_prefix('[')?.strip_suffix(']')?;
-    let (table, column) = inner.split_once("].[")?;
-    Some((table.to_string(), column.to_string()))
+    let (table, rest) = take_bracketed(name)?;
+    let (column, rest) = take_bracketed(rest.strip_prefix('.')?)?;
+    rest.is_empty().then_some((table, column))
 }
 
 /// The member text of a unique name such as `[Sales].[Region].&[East]`.
 fn member_from_name(name: &str) -> Option<String> {
-    let rest = name.split(".&[").nth(1)?;
-    let end = rest.rfind(']')?;
-    rest.get(..end).map(str::to_string)
+    let (_, mut rest) = take_bracketed(name)?;
+    loop {
+        let next = rest.strip_prefix('.')?;
+        if let Some(key) = next.strip_prefix('&') {
+            return take_bracketed(key).map(|(member, _)| member);
+        }
+        rest = take_bracketed(next)?.1;
+    }
 }
 
 fn read_model_extension(wb_xml: &El) -> (Vec<ModelPivotTable>, Vec<ModelPivotRelationship>, bool) {
