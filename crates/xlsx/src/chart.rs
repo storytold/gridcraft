@@ -914,6 +914,17 @@ pub(crate) fn read_chart_media(root: &El, budget: &mut ChartReadBudget, pictures
 
 // ---------------------------------------------------------------- formatting
 
+/// Carries the stored `rotWithShape` flag onto a native `a:innerShdw`, whose schema element
+/// (`CT_InnerShadowEffect`) has no such attribute. An empty or shadow-free native list still
+/// replaces the stored effects.
+fn carry_inner_shadow_rotation(stored: &gridcraft_model::ChartEffects, incoming: &mut gridcraft_model::ChartEffects) {
+    if let (Some(incoming), Some(stored)) = (incoming.inner_shadow.as_mut(), stored.inner_shadow.as_ref())
+        && incoming.rotate_with_shape.is_none()
+    {
+        incoming.rotate_with_shape = stored.rotate_with_shape;
+    }
+}
+
 /// Overlays a native point label on a stored override. Only properties the native entry states
 /// replace stored ones; effects are kept unless an effect list was explicitly present.
 fn merge_native_point_label(stored: &mut gridcraft_model::ChartPointLabels, label: gridcraft_model::ChartPointLabels, effects_stated: bool) {
@@ -941,14 +952,18 @@ fn merge_native_point_label(stored: &mut gridcraft_model::ChartPointLabels, labe
     }
     if !label.fill.is_default() || effects_stated {
         let mut fill = label.fill;
-        if !effects_stated {
+        if effects_stated {
+            carry_inner_shadow_rotation(&stored.fill.effects, &mut fill.effects);
+        } else {
             fill.effects = stored.fill.effects.clone();
         }
         stored.fill = fill;
     }
     if label.text != gridcraft_model::ChartTextFormat::default() || effects_stated {
         let mut text = label.text;
-        if !effects_stated {
+        if effects_stated {
+            carry_inner_shadow_rotation(&stored.text.effects, &mut text.effects);
+        } else {
             text.effects = stored.text.effects.clone();
         }
         stored.text = text;
@@ -1854,7 +1869,9 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
         target.caps |= native.caps;
     }
     if !native.effects.is_default() {
-        target.effects = native.effects.clone();
+        let mut effects = native.effects.clone();
+        carry_inner_shadow_rotation(&target.effects, &mut effects);
+        target.effects = effects;
     }
 }
 
@@ -2064,11 +2081,7 @@ pub(crate) fn merge_native_surface_with(target: &mut gridcraft_model::ChartSurfa
         let mut merged = native.effects.clone();
         // `a:innerShdw` has no `rotWithShape` attribute (`CT_InnerShadowEffect`), so the stored
         // extension keeps that flag across a save/reopen.
-        if let (Some(incoming), Some(stored)) = (merged.inner_shadow.as_mut(), target.effects.inner_shadow.as_ref())
-            && incoming.rotate_with_shape.is_none()
-        {
-            incoming.rotate_with_shape = stored.rotate_with_shape;
-        }
+        carry_inner_shadow_rotation(&target.effects, &mut merged);
         target.effects = merged;
     }
     if let Some(ln) = sp.child("ln") {

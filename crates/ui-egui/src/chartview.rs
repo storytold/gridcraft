@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use egui::epaint::{PathShape, PathStroke, Vertex};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle, pos2, vec2};
 use gridcraft_chart::{Drawing, HAlign, Prim, VAlign};
-use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, Shape, ShapeKind, Sheet, Workbook};
+use gridcraft_engine::model::{Anchor, ChartKind, ObjKind, ObjRef, Shape, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
 use crate::grid::Geo;
@@ -65,6 +65,23 @@ impl ChartElement {
             Self::DataLabels => "Data Labels",
             Self::TrendlineText => "Trendline Labels",
             Self::Series(_) => "Data Series",
+        }
+    }
+
+    /// The selector label for `chart`: horizontal bar charts draw the category (x) role on the
+    /// left and the value (y) role along the bottom, so name both axes by their drawn position
+    /// and their semantic role instead of the vertical/horizontal default.
+    pub(crate) fn label_in(self, chart: &gridcraft_engine::model::Chart) -> &'static str {
+        let horizontal_bars = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
+        if !horizontal_bars {
+            return self.label();
+        }
+        match self {
+            Self::XAxis => "Vertical (Category) Axis",
+            Self::YAxis => "Horizontal (Value) Axis",
+            Self::XAxisTitle => "Vertical (Category) Axis Title",
+            Self::YAxisTitle => "Horizontal (Value) Axis Title",
+            _ => self.label(),
         }
     }
 }
@@ -473,11 +490,12 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                     ]
                     .contains(&Some(*color))
                 {
-                    return remember(if pts.first().zip(pts.last()).is_some_and(|(a, b)| (b[0] - a[0]).abs() > (b[1] - a[1]).abs()) {
-                        ChartElement::XAxis
-                    } else {
-                        ChartElement::YAxis
-                    });
+                    // Axis roles are semantic: the x role is the category axis and the y role the
+                    // value axis. Horizontal bars swap their drawn orientation (x vertical, y
+                    // horizontal), so a horizontal line selects the value role only there.
+                    let horizontal_line = pts.first().zip(pts.last()).is_some_and(|(a, b)| (b[0] - a[0]).abs() > (b[1] - a[1]).abs());
+                    let horizontal_bars = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
+                    return remember(if horizontal_line != horizontal_bars { ChartElement::XAxis } else { ChartElement::YAxis });
                 }
                 Some(*color)
             }
@@ -1745,6 +1763,52 @@ mod selection_tests {
         assert_eq!(merged.len(), tiles.len() - 1);
         assert!(merged.contains(&joined));
         assert_eq!(&merged[..5000], &tiles[..5000]);
+    }
+
+    #[test]
+    fn horizontal_bar_axis_lines_select_their_semantic_axes() {
+        use super::*;
+        use gridcraft_engine::Session;
+        use serde_json::json;
+        let mut session = Session::new();
+        session.new_workbook();
+        session.execute("range.setValues", json!({"range":"A1","values":[["Category","Values"],["A",10],["B",30]]})).unwrap();
+        session.execute("insert.chart", json!({"type":"bar","range":"A1:B3"})).unwrap();
+        let wb = &session.doc().unwrap().wb;
+        let mut chart = wb.active().unwrap().charts[0].clone();
+        chart.title = None;
+        chart.legend = gridcraft_engine::model::LegendPos::None;
+        chart.gridlines = false;
+        chart.data_labels = false;
+        chart.format.x_axis.line.color = Some([10, 20, 30, 255]);
+        chart.format.x_axis.line.width = Some(1.5);
+        chart.format.y_axis.line.color = Some([40, 50, 60, 255]);
+        chart.format.y_axis.line.width = Some(1.5);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let data = gridcraft_chart::resolve(wb, 0, &chart);
+            let drawing = gridcraft_chart::render_drawing(
+                &chart,
+                &data,
+                chart.anchor.width,
+                chart.anchor.height,
+                &EguiMeasure { painter: ui.painter(), z: 1.0 },
+            );
+            let axis_pt = drawing
+                .prims
+                .iter()
+                .find_map(|prim| match prim {
+                    Prim::Line { pts, color, .. } if *color == [10, 20, 30, 255] => {
+                        pts.first().zip(pts.last()).map(|(a, b)| pos2((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0))
+                    }
+                    _ => None,
+                })
+                .expect("the horizontal bar category (x-role) axis line");
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(chart.anchor.width, chart.anchor.height));
+            let hit = element_at(ui, wb, 0, &chart, rect, axis_pt);
+            assert_eq!(hit, ChartElement::XAxis, "the vertical category-axis line selects the x role");
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

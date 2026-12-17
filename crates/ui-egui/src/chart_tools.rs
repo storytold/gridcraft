@@ -224,13 +224,13 @@ pub(crate) fn element_choices(chart: &Chart, names: &[String], translate: impl F
     }
     let has_axes = !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst);
     if has_axes {
-        choices.push((ChartElement::XAxis, translate(ChartElement::XAxis.label())));
-        choices.push((ChartElement::YAxis, translate(ChartElement::YAxis.label())));
+        choices.push((ChartElement::XAxis, translate(ChartElement::XAxis.label_in(chart))));
+        choices.push((ChartElement::YAxis, translate(ChartElement::YAxis.label_in(chart))));
         if chart.x_title.is_some() {
-            choices.push((ChartElement::XAxisTitle, translate(ChartElement::XAxisTitle.label())));
+            choices.push((ChartElement::XAxisTitle, translate(ChartElement::XAxisTitle.label_in(chart))));
         }
         if chart.y_title.is_some() {
-            choices.push((ChartElement::YAxisTitle, translate(ChartElement::YAxisTitle.label())));
+            choices.push((ChartElement::YAxisTitle, translate(ChartElement::YAxisTitle.label_in(chart))));
         }
         if chart.gridlines || chart.format.vertical_gridlines {
             choices.push((ChartElement::Gridlines, translate(ChartElement::Gridlines.label())));

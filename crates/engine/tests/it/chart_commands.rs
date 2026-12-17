@@ -280,5 +280,7 @@ fn an_imported_horizontal_3d_bar_applies_its_value_axis_display_unit_in_the_prev
         })
         .collect();
     assert!(ticks.contains(&"Thousands"), "the preview draws the imported unit label: {ticks:?}");
-    assert!(ticks.iter().all(|t| !t.contains("1,000") && !t.contains("3,000")), "the preview scales the ticks by the imported unit: {ticks:?}");
+    let values: Vec<f64> = ticks.iter().filter_map(|t| t.parse::<f64>().ok()).collect();
+    assert!(!values.is_empty(), "the preview draws numeric value ticks: {ticks:?}");
+    assert_eq!(values, vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0], "the preview scales the ticks by the imported unit: {ticks:?}");
 }

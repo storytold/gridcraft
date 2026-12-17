@@ -116,7 +116,7 @@ fn bar3d_gap_width_and_overlap_round_trip() {
     ch.format.gap_width = Some(80.0);
     ch.format.overlap = Some(50.0);
     let xml = crate::chart::write_chart(&gridcraft_model::Workbook::new(), 0, &ch, "Book1");
-    assert!(xml.contains(r#"<c:gapWidth val="80"/><c:gapDepth val="150"/><c:shape val="box"/>"#), "{xml}");
+    assert!(xml.contains(r#"<c:gapWidth val="80"/><c:gapDepth val="150"/><c:shape val="cylinder"/>"#), "{xml}");
     assert!(!xml.contains("<c:overlap"), "CT_Bar3DChart has no overlap element: {xml}");
     let parsed = crate::xml::parse(xml.as_bytes()).unwrap();
     let stored = crate::chart::read_custom_format(&parsed).expect("the GridCraft format extension");

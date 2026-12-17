@@ -170,12 +170,64 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
-/// The embedded pictures a chart part's relationships point at, by relationship id.
-fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<String, gridcraft_model::ChartPictureFill> {
+/// Largest single chart image and workbook-wide chart media budget: chart pictures live in the
+/// model like preserved parts, so bound them with the preservation limits instead of the broader
+/// package limits.
+const MAX_CHART_IMAGE: u64 = crate::passthrough::MAX_KEPT_PART;
+/// Workbook-wide allowance for embedded chart media retained during import.
+pub(crate) const MAX_CHART_MEDIA: usize = crate::passthrough::MAX_KEPT_TOTAL;
+
+#[cfg(test)]
+thread_local! {
+    /// A smaller chart-media allowance for tests on this thread.
+    pub(crate) static CHART_MEDIA_FOR_TEST: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_CHART_MEDIA) };
+}
+
+fn chart_media_limit() -> usize {
+    #[cfg(test)]
+    {
+        CHART_MEDIA_FOR_TEST.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        MAX_CHART_MEDIA
+    }
+}
+
+/// The relationship ids the chart's `a:blip` picture fills reference.
+fn picture_embeds(root: &El) -> std::collections::HashSet<String> {
+    fn collect(el: &El, out: &mut std::collections::HashSet<String>) {
+        if el.name == "blip"
+            && let Some(id) = el.attr("embed")
+        {
+            out.insert(id.to_string());
+        }
+        for child in &el.children {
+            collect(child, out);
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    collect(root, &mut out);
+    out
+}
+
+/// The embedded pictures a chart part's relationships point at, by relationship id. Only fills
+/// the chart XML actually references are read, and the retained bytes are bounded like preserved
+/// package content so unused or oversized image relationships cannot fill memory during import.
+fn chart_pictures(
+    cx: &mut Ctx<'_>,
+    part: &str,
+    referenced: &std::collections::HashSet<String>,
+) -> std::collections::HashMap<String, gridcraft_model::ChartPictureFill> {
     let mut pictures = std::collections::HashMap::new();
+    if referenced.is_empty() {
+        return pictures;
+    }
     let Ok(rels) = cx.pkg.rels(part) else { return pictures };
+    let limit = chart_media_limit();
+    let mut retained: usize = cx.chart_media.values().map(|data| data.len()).sum();
     for rel in rels {
-        if rel.external || !(rel.kind == "image" || rel.kind.ends_with("/image")) {
+        if rel.external || !referenced.contains(&rel.id) || !(rel.kind == "image" || rel.kind.ends_with("/image")) {
             continue;
         }
         let mime = mime_for(&rel.target);
@@ -185,7 +237,12 @@ fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<Str
         let data = if let Some(shared) = cx.chart_media.get(&rel.target) {
             std::sync::Arc::clone(shared)
         } else {
-            let Ok(Some(bytes)) = cx.pkg.read(&rel.target) else { continue };
+            let remaining = limit.saturating_sub(retained);
+            if remaining == 0 {
+                continue;
+            }
+            let Ok(Some(bytes)) = cx.pkg.read_limited(&rel.target, MAX_CHART_IMAGE.min(remaining as u64)) else { continue };
+            retained = retained.saturating_add(bytes.len());
             let data = std::sync::Arc::new(bytes);
             cx.chart_media.insert(rel.target.clone(), std::sync::Arc::clone(&data));
             data
@@ -272,7 +329,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         if let Some(cx_xml) = cx.optional_xml(&target)? {
                             let chartex = uri.contains("chartex");
                             let was_exceeded = cx.chart_budget.exceeded;
-                            let pictures = if chartex { Default::default() } else { chart_pictures(cx, &target) };
+                            let referenced = if chartex { Default::default() } else { picture_embeds(&cx_xml) };
+                            let pictures = if chartex { Default::default() } else { chart_pictures(cx, &target, &referenced) };
                             let lookup = |rid: &str| pictures.get(rid).cloned();
                             let read = if chartex {
                                 crate::chartex::read_chartex(&cx_xml).map(|c| (c, Vec::new()))
@@ -998,5 +1056,23 @@ mod math_fallback_tests {
         let text = math_body_text(&tb);
         assert_eq!(text.len(), (1 << 20) - 1);
         assert!(text.starts_with('a') && text.ends_with('λ'));
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    #[test]
+    fn referenced_picture_embeds_only_keep_ids_the_chart_xml_names() {
+        let xml = crate::xml::parse(
+            br#"<chartSpace xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><chart><spPr><a:blipFill><a:blip r:embed="rId1"/></a:blipFill></spPr><plotArea><a:blipFill><a:blip r:embed="rId2"/></a:blipFill></plotArea></chart></chartSpace>"#,
+        )
+        .unwrap();
+        let ids = picture_embeds(&xml);
+        assert_eq!(ids.len(), 2, "only ids named by a blip fill are collected: {ids:?}");
+        assert!(ids.contains("rId1") && ids.contains("rId2"));
+        let plain = crate::xml::parse(br#"<chartSpace><chart><plotArea/></chart></chartSpace>"#).unwrap();
+        assert!(picture_embeds(&plain).is_empty(), "a chart without picture fills reads no image relationships");
     }
 }

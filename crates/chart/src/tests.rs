@@ -4330,7 +4330,8 @@ fn three_d_horizontal_bars_use_the_value_axis_display_unit() {
         })
         .collect();
     assert!(ticks.contains(&"Thousands"), "the y-role value axis carries its display unit name: {ticks:?}");
-    assert!(ticks.iter().all(|t| !t.contains("1,000") && !t.contains("3,000")), "the value ticks are scaled by the unit: {ticks:?}");
+    let values: Vec<f64> = ticks.iter().filter_map(|t| t.parse::<f64>().ok()).collect();
+    assert_eq!(values, vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0], "the value ticks are scaled by the unit: {ticks:?}");
 }
 
 #[test]

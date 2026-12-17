@@ -319,3 +319,46 @@ fn charts_pointing_at_one_media_part_share_the_payload() {
     assert!(std::sync::Arc::ptr_eq(&fills[0].data, &fills[1].data), "one payload is shared by both charts");
     assert_eq!(fills[1].data.to_vec(), png());
 }
+
+#[test]
+fn chart_media_over_the_retention_budget_is_not_loaded() {
+    let first = png();
+    let mut second = png();
+    second.extend([7, 8]);
+    let mut ch = chart();
+    ch.format.chart_area = ChartSurface {
+        picture: Some(ChartPictureFill { data: Arc::new(first.clone()), mime: "image/png".into(), ..Default::default() }),
+        ..Default::default()
+    };
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            picture: Some(ChartPictureFill { data: Arc::new(second.clone()), mime: "image/png".into(), ..Default::default() }),
+            ..Default::default()
+        },
+    );
+    let (bytes, _, rels) = saved_chart(&ch);
+    assert_eq!(rels.matches("relationships/image").count(), 2, "two distinct images: {rels}");
+
+    crate::drawing::CHART_MEDIA_FOR_TEST.with(|c| c.set(first.len() + 1));
+    let read = read_xlsx(&bytes);
+    crate::drawing::CHART_MEDIA_FOR_TEST.with(|c| c.set(crate::drawing::MAX_CHART_MEDIA));
+    let back = read.unwrap().0;
+    let chart = &back.sheets[0].charts[0];
+    let area = chart.format.chart_area.picture.as_ref().map(|p| p.data.to_vec());
+    let series = chart.format.series.get(&0).and_then(|s| s.picture.as_ref()).map(|p| p.data.to_vec());
+    assert_eq!(usize::from(area.is_some()) + usize::from(series.is_some()), 1, "the media budget retains one image: area={area:?} series={series:?}");
+    assert!(
+        area.as_deref() == Some(first.as_slice()) || series.as_deref() == Some(first.as_slice()),
+        "only the image that fits the budget is retained"
+    );
+
+    let back = read_xlsx(&bytes).unwrap().0;
+    let chart = &back.sheets[0].charts[0];
+    assert!(chart.format.chart_area.picture.is_some(), "the default budget keeps the chart-area image");
+    assert_eq!(
+        chart.format.series.get(&0).and_then(|s| s.picture.as_ref()).map(|p| p.data.to_vec()),
+        Some(second),
+        "the default budget keeps the series image"
+    );
+}

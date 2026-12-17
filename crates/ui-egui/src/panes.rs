@@ -1121,7 +1121,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         .unwrap_or_default();
     let mut selected = selected_element(ui.ctx(), id);
     let selection_response = ComboBox::new(("chart_current_selection", id), crate::widgets::tr(ui, "Current Selection"))
-        .selected_text(crate::widgets::tr(ui, selected.label()))
+        .selected_text(crate::widgets::tr(ui, selected.label_in(chart)))
         .show_ui(ui, |ui| {
             for e in [
                 ChartElement::ChartArea,
@@ -1136,7 +1136,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 ChartElement::DataLabels,
                 ChartElement::TrendlineText,
             ] {
-                ui.selectable_value(&mut selected, e, crate::widgets::tr(ui, e.label()));
+                ui.selectable_value(&mut selected, e, crate::widgets::tr(ui, e.label_in(chart)));
             }
             for (i, s) in chart.series.iter().enumerate() {
                 ui.selectable_value(
@@ -1313,6 +1313,10 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                     // Axis roles are semantic: x is the category axis (value axis only on scatter)
                     // and y is the value axis, including on horizontal bar charts.
                     let numeric = scatter || !x;
+                    // The 3-D renderers derive the value scale from the data and ignore manual
+                    // bounds, intervals, log scale and reversal; display units still apply.
+                    let three_d_value = numeric && !scatter && chart.three_d.is_some();
+                    let scale_editable = !three_d_value;
                     let axis = if x { &mut format.x_axis } else { &mut format.y_axis };
                     chart_section(ui, "Axis Options", |ui| {
                         ui.label(crate::widgets::tr(ui, "Axis Title"));
@@ -1325,20 +1329,35 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                         }
                         if numeric {
                             ui.label(crate::widgets::tr(ui, "Bounds (blank = Automatic)"));
-                            changed |= chart_number(ui, "Minimum", &mut axis.minimum);
-                            changed |= chart_number(ui, "Maximum", &mut axis.maximum);
-                            if !axis.logarithmic {
-                                changed |= chart_number(ui, "Major Unit", &mut axis.major_unit);
+                            if three_d_value {
+                                ui.add_enabled(
+                                    false,
+                                    egui::Label::new(crate::widgets::tr(
+                                        ui,
+                                        "3-D charts compute the value-axis scale from the data; bounds, intervals, log scale and reversal do not apply.",
+                                    ))
+                                    .wrap(),
+                                );
                             }
-                            changed |= ui.checkbox(&mut axis.logarithmic, crate::widgets::tr(ui, "Logarithmic Scale (base 10)")).changed();
-                            if axis.logarithmic {
-                                ui.small(crate::widgets::tr(ui, "Only positive values can be plotted."));
-                            }
+                            ui.add_enabled_ui(scale_editable, |ui| {
+                                changed |= chart_number(ui, "Minimum", &mut axis.minimum);
+                                changed |= chart_number(ui, "Maximum", &mut axis.maximum);
+                                if !axis.logarithmic {
+                                    changed |= chart_number(ui, "Major Unit", &mut axis.major_unit);
+                                }
+                                changed |= ui.checkbox(&mut axis.logarithmic, crate::widgets::tr(ui, "Logarithmic Scale (base 10)")).changed();
+                                if axis.logarithmic {
+                                    ui.small(crate::widgets::tr(ui, "Only positive values can be plotted."));
+                                }
+                            });
                         }
                         changed |= ui
-                            .checkbox(
-                                &mut axis.reversed,
-                                crate::widgets::tr(ui, if numeric { "Values in reverse order" } else { "Categories in reverse order" }),
+                            .add_enabled(
+                                scale_editable,
+                                egui::Checkbox::new(
+                                    &mut axis.reversed,
+                                    crate::widgets::tr(ui, if numeric { "Values in reverse order" } else { "Categories in reverse order" }),
+                                ),
                             )
                             .changed();
                         if numeric {
@@ -1349,7 +1368,9 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                     chart_section(ui, "Tick Marks", |ui| {
                         changed |= chart_tick_picker(ui, "Minor Tick Marks", &mut axis.minor_tick);
                         if numeric && !axis.logarithmic {
-                            changed |= chart_number(ui, "Minor Unit", &mut axis.minor_unit);
+                            ui.add_enabled_ui(scale_editable, |ui| {
+                                changed |= chart_number(ui, "Minor Unit", &mut axis.minor_unit);
+                            });
                         }
                         ui.label(crate::widgets::tr(ui, "Major Tick Marks"));
                         let old_tick = axis.major_tick.clone();

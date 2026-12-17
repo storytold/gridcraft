@@ -2,8 +2,8 @@
 //! units, and native-over-extension precedence.
 
 use gridcraft_model::{
-    Anchor, Chart, ChartBlur, ChartEffects, ChartFormat, ChartGlow, ChartKind, ChartReflection, ChartSeriesFormat, ChartShadow, ChartSoftEdge,
-    ChartSurface, ChartTextFormat, LegendPos, Series, Workbook,
+    Anchor, Chart, ChartBlur, ChartEffects, ChartFormat, ChartGlow, ChartKind, ChartPointLabels, ChartReflection, ChartSeriesFormat, ChartShadow,
+    ChartSoftEdge, ChartSurface, ChartTextFormat, LegendPos, Series, Workbook,
 };
 
 const EXT_URI: &str = "{CE01AC23-6FC7-453A-BE98-475249444346}";
@@ -192,6 +192,92 @@ fn inner_shadow_keeps_rot_with_shape() {
         read(&xml).format.chart_area.effects.inner_shadow,
         Some(shadow),
         "the extension preserves the inner shadow's rotWithShape across the native merge"
+    );
+}
+
+#[test]
+fn inner_shadow_rotation_survives_text_role_and_point_label_merges() {
+    let shadow = ChartShadow {
+        color: Some([0, 0, 0, 255]),
+        alpha: Some(35),
+        blur: Some(5.0),
+        distance: Some(3.0),
+        direction: Some(90.0),
+        align: None,
+        rotate_with_shape: Some(true),
+    };
+    let effects = ChartEffects { inner_shadow: Some(shadow.clone()), ..Default::default() };
+    let mut ch = chart();
+    ch.format.text.insert("title".into(), ChartTextFormat { effects: effects.clone(), ..Default::default() });
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            label_points: [(
+                0,
+                ChartPointLabels {
+                    fill: ChartSurface { effects: effects.clone(), ..Default::default() },
+                    text: ChartTextFormat { effects: effects.clone(), ..Default::default() },
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    );
+
+    let xml = write(&ch);
+    assert!(
+        !xml.contains(r#"<a:innerShdw blurRad="63500" dist="38100" dir="5400000" rotWithShape"#),
+        "inner-shadow XML never carries rotWithShape: {xml}"
+    );
+    let back = read(&xml);
+    assert_eq!(
+        back.format.text["title"].effects.inner_shadow,
+        Some(shadow.clone()),
+        "the text-role merge keeps the stored inner-shadow rotation flag"
+    );
+    let point = &back.format.series[&0].label_points[&0];
+    assert_eq!(point.fill.effects.inner_shadow, Some(shadow.clone()), "the point-label fill merge keeps the stored inner-shadow rotation flag");
+    assert_eq!(point.text.effects.inner_shadow, Some(shadow), "the point-label text merge keeps the stored inner-shadow rotation flag");
+}
+
+#[test]
+fn an_empty_native_effect_list_still_clears_the_stored_inner_shadow() {
+    let shadow = ChartShadow {
+        color: Some([0, 0, 0, 255]),
+        blur: Some(5.0),
+        distance: Some(3.0),
+        direction: Some(90.0),
+        rotate_with_shape: Some(true),
+        ..Default::default()
+    };
+    let effects = ChartEffects { inner_shadow: Some(shadow), ..Default::default() };
+    let stored = ChartFormat {
+        text: [("title".into(), ChartTextFormat { effects: effects.clone(), ..Default::default() })].into_iter().collect(),
+        series: [(
+            0,
+            ChartSeriesFormat {
+                label_points: [(0, ChartPointLabels { text: ChartTextFormat { effects, ..Default::default() }, ..Default::default() })]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&stored).unwrap();
+    let title_rpr = r#"<a:rPr><a:effectLst/></a:rPr>"#;
+    let ser_sp = r#"<c:dLbls><c:dLbl><c:idx val="0"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr><a:effectLst/></a:defRPr></a:pPr></a:p></c:txPr></c:dLbl></c:dLbls>"#;
+    let native = native_chart("", ser_sp, title_rpr, Some(&json));
+    let chart = read(&native);
+    assert_eq!(chart.format.text["title"].effects, ChartEffects::default(), "an empty native title effectLst clears the stored shadow");
+    assert_eq!(
+        chart.format.series[&0].label_points[&0].text.effects,
+        ChartEffects::default(),
+        "an empty native point-label effectLst clears the stored shadow"
     );
 }
 

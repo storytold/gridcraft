@@ -983,3 +983,41 @@ fn stop_transparency_reads_the_color_alpha_and_normalizes_both_fields() {
     assert_eq!(gradient.stops[0].color, [255, 0, 0, 255], "the colour alpha is normalized");
     assert_eq!(gradient.stops[0].alpha, None, "the explicit alpha agrees");
 }
+
+#[test]
+fn horizontal_bar_axis_selector_names_and_3d_scale_controls_match_their_roles() {
+    let (mut h, id) = open_pane_with("bar");
+    let field = |h: &Harness, label: &str| {
+        h.get_all_by_role_and_label(Role::TextInput, label)
+            .find(|node| node.rect().left() > 800.0)
+            .unwrap_or_else(|| panic!("the pane offers {label}"))
+            .accesskit_node()
+            .is_disabled()
+    };
+    select_element(&mut h, "Chart Area", "Horizontal (Value) Axis");
+    assert!(h.query_by_label("Bounds (blank = Automatic)").is_some());
+    assert!(!field(&h, "Minimum"), "a 2-D bar value axis edits its minimum");
+    assert!(!field(&h, "Maximum"), "a 2-D bar value axis edits its maximum");
+    assert!(h.query_by_label("Display Units").is_some());
+
+    h.state_mut().run("chart.set", json!({"chart": id, "threeD": {"barShape": "box"}})).expect("3-D enables");
+    h.run_steps(2);
+    assert!(field(&h, "Minimum"), "3-D derives the value scale from the data");
+    assert!(field(&h, "Maximum"), "3-D derives the value scale from the data");
+    assert!(field(&h, "Major Unit"), "3-D derives the value scale from the data");
+    assert!(field(&h, "Minor Unit"), "3-D derives the value scale from the data");
+    let log = h
+        .get_all_by_role_and_label(Role::CheckBox, "Logarithmic Scale (base 10)")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the pane offers the log-scale checkbox");
+    assert!(log.accesskit_node().is_disabled(), "3-D ignores logarithmic scale");
+    assert!(h.query_by_label("Display Units").is_some(), "display units still apply in 3-D");
+
+    select_element(&mut h, "Chart Area", "Vertical (Category) Axis");
+    assert!(h.query_by_label("Categories in reverse order").is_some(), "the category axis keeps its reversal control");
+    assert!(
+        h.get_all_by_role_and_label(Role::TextInput, "Minimum").find(|node| node.rect().left() > 800.0).is_none(),
+        "the category axis has no numeric minimum"
+    );
+    select_element(&mut h, "Vertical (Category) Axis", "Vertical (Category) Axis Title");
+}
