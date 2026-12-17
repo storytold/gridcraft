@@ -498,11 +498,39 @@ pub struct TableValue {
     /// The model table this value came from, when known. It lets row-context evaluation avoid
     /// guessing from column names.
     pub lineage: Option<usize>,
+    /// The model row each row came from, when the rows are model rows (filtered, reordered or
+    /// kept as they are). A row iterator uses it to name a row's occurrence in the model table,
+    /// which matching by value cannot do when the table holds duplicate rows.
+    pub row_origins: Option<Vec<usize>>,
 }
 
 impl TableValue {
     pub fn new(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>) -> Self {
-        TableValue { columns, rows, lineage: None }
+        TableValue { columns, rows, lineage: None, row_origins: None }
+    }
+
+    /// Records the model row each row came from. Ignored when `origins` does not describe every
+    /// row: a partial mapping would name the wrong occurrence.
+    pub fn with_row_origins(mut self, origins: Vec<usize>) -> Self {
+        if origins.len() == self.rows.len() {
+            self.row_origins = Some(origins);
+        }
+        self
+    }
+
+    /// Keeps the origins `origins` already records, when they describe every row.
+    pub fn with_row_origins_if(mut self, origins: Option<Vec<usize>>) -> Self {
+        if let Some(origins) = origins
+            && origins.len() == self.rows.len()
+        {
+            self.row_origins = Some(origins);
+        }
+        self
+    }
+
+    /// The model row `row_index` came from, when the table records its rows' origins.
+    pub fn model_index(&self, row_index: usize) -> Option<usize> {
+        self.row_origins.as_ref().and_then(|origins| origins.get(row_index).copied())
     }
 
     pub fn with_lineage(mut self, lineage: usize) -> Self {
@@ -518,7 +546,7 @@ impl TableValue {
 
     /// Builds a table from rows whose column names are given.
     pub fn from_rows(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>, lineage: Option<usize>) -> Self {
-        TableValue { columns, rows, lineage }
+        TableValue { columns, rows, lineage, row_origins: None }
     }
 
     pub fn column_index(&self, name: &str) -> Option<usize> {
@@ -538,7 +566,8 @@ impl TableValue {
                 rows.push(row.clone());
             }
         }
-        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage }
+        // Deduplicating changes which rows survive, so no origin describes the result.
+        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage, row_origins: None }
     }
 }
 

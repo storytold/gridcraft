@@ -35,6 +35,10 @@ pub struct KeptOut {
 struct WrittenPart {
     content_type: String,
     data: Arc<[u8]>,
+    /// The part's own relationships. Two parts can share a source name and their bytes and still
+    /// point at different targets; writing them under one name skipped the second rels part and
+    /// left its owner pointing at the first part's targets.
+    rels: Vec<PreservedRel>,
 }
 
 impl KeptOut {
@@ -43,7 +47,9 @@ impl KeptOut {
     /// workbooks.
     fn same_part(&self, name: &str, part: &PreservedPart) -> bool {
         self.written.get(name).is_some_and(|written| {
-            written.content_type.eq_ignore_ascii_case(&part.content_type) && (Arc::ptr_eq(&written.data, &part.data) || written.data == part.data)
+            written.content_type.eq_ignore_ascii_case(&part.content_type)
+                && (Arc::ptr_eq(&written.data, &part.data) || written.data == part.data)
+                && written.rels == part.rels
         })
     }
 
@@ -52,7 +58,8 @@ impl KeptOut {
         if self.written.contains_key(name) {
             return false;
         }
-        self.written.insert(name.to_string(), WrittenPart { content_type: part.content_type.clone(), data: part.data.clone() });
+        self.written
+            .insert(name.to_string(), WrittenPart { content_type: part.content_type.clone(), data: part.data.clone(), rels: part.rels.clone() });
         true
     }
 

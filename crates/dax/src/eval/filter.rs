@@ -175,13 +175,19 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let entries = sorted_entries(ev, &relation, &clause, ctx)?;
     let ranges = partition_ranges(&entries);
     let relative = from_type == BoundaryType::Rel || to_type == BoundaryType::Rel;
-    let anchored = match (relative, current_entry(ev, &relation, &clause, &entries, ctx)?) {
-        (true, WindowAnchor::At(position)) => Some(position),
-        (true, WindowAnchor::Absent) => return Ok(TableValue::new(relation.columns, Vec::new()).with_lineage_if(relation.lineage)),
-        (true, WindowAnchor::Unknown) => {
-            return Err(EvalError::new("WINDOW with REL boundaries needs a row context that identifies the current row"));
+    // Only a relative boundary depends on the current row: an ABS/ABS window is the same for
+    // every row, so a row context that cannot name the current row (an iterator over another
+    // table) must not be resolved here.
+    let anchored = if relative {
+        match current_entry(ev, &relation, &clause, &entries, ctx)? {
+            WindowAnchor::At(position) => Some(position),
+            WindowAnchor::Absent => return Ok(TableValue::new(relation.columns, Vec::new()).with_lineage_if(relation.lineage)),
+            WindowAnchor::Unknown => {
+                return Err(EvalError::new("WINDOW with REL boundaries needs a row context that identifies the current row"));
+            }
         }
-        (false, _) => None,
+    } else {
+        None
     };
 
     let mut rows = Vec::new();

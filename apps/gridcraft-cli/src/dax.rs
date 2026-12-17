@@ -265,18 +265,13 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
     // The name is unpredictable and the file is created exclusively: the process id alone is
     // guessable, and `File::create` would truncate a link another user placed under that name
     // before the rename. The counter is process-local (each process draws a distinct sequence)
-    // and the address makes two writers that share a pid and a counter value unlikely to collide.
-    // No clock is read: this code also builds for wasm, where clocks trap.
+    // and the rest comes from OS-seeded hasher state, so another user cannot predict the name this
+    // attempt takes. No clock is read: this code also builds for wasm, where clocks trap.
     static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (temporary, mut file) = loop {
         let attempt = ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let candidate = directory.join(format!(
-            ".{}.{}.{}.{:x}.tmp",
-            file_name.to_string_lossy(),
-            std::process::id(),
-            attempt,
-            (&ATTEMPT as *const std::sync::atomic::AtomicU64) as usize ^ attempt as usize,
-        ));
+        let candidate =
+            directory.join(format!(".{}.{}.{}.{:x}.tmp", file_name.to_string_lossy(), std::process::id(), attempt, unpredictable_bits(),));
         match create_temporary(&candidate).map_err(|e| format!("can't write {path}: {e}"))? {
             Some(file) => break (candidate, file),
             // A taken name means someone else holds it: draw the next sequence value and retry
@@ -287,10 +282,16 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
     let written = (|| -> std::io::Result<()> {
         file.write_all(bytes)?;
         #[cfg(unix)]
-        copy_target_permissions(target, &temporary)?;
+        copy_target_permissions(target, &file)?;
         file.sync_all()
     })();
     written.map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("can't write {path}: {e}")
+    })?;
+    // A user who can write to this directory could have replaced the temporary with a link after
+    // it was created; publishing that name would rename their target over the workbook.
+    ensure_still_ours(&temporary, &file).map_err(|e| {
         let _ = std::fs::remove_file(&temporary);
         format!("can't write {path}: {e}")
     })?;
@@ -298,6 +299,30 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
         let _ = std::fs::remove_file(&temporary);
         format!("can't write {path}: {e}")
     })
+}
+
+/// Bits another user cannot predict, drawn from the OS-seeded hasher state.
+fn unpredictable_bits() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish()
+}
+
+/// Fails when the name `temporary` no longer holds the file this process created, so a link
+/// planted in its place is never renamed over the workbook.
+#[cfg(unix)]
+fn ensure_still_ours(temporary: &std::path::Path, file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let ours = file.metadata()?;
+    match std::fs::symlink_metadata(temporary) {
+        Ok(path) if path.file_type().is_file() && path.dev() == ours.dev() && path.ino() == ours.ino() => Ok(()),
+        _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the temporary file was replaced before it could be published")),
+    }
+}
+
+#[cfg(not(unix))]
+fn ensure_still_ours(_temporary: &std::path::Path, _file: &std::fs::File) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Opens the temporary file `write_atomically` writes into.
@@ -329,12 +354,13 @@ fn create_temporary(temporary: &std::path::Path) -> std::io::Result<Option<std::
     }
 }
 
-/// Gives `temporary` the permissions of an existing `target`, so an in-place rewrite keeps the
-/// workbook's mode instead of the temporary's `0600`.
+/// Gives the open `temporary` the permissions of an existing `target`, so an in-place rewrite keeps
+/// the workbook's mode instead of the temporary's `0600`. The mode is set through the open file
+/// rather than through its name, so a link planted at that name cannot redirect it.
 #[cfg(unix)]
-fn copy_target_permissions(target: &std::path::Path, temporary: &std::path::Path) -> std::io::Result<()> {
+fn copy_target_permissions(target: &std::path::Path, temporary: &std::fs::File) -> std::io::Result<()> {
     match std::fs::metadata(target) {
-        Ok(metadata) => std::fs::set_permissions(temporary, metadata.permissions()),
+        Ok(metadata) => temporary.set_permissions(metadata.permissions()),
         // A new output file keeps the restrictive mode the temporary was created with.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -634,6 +660,41 @@ mod tests {
         std::fs::remove_dir_all(&directory)?;
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    fn the_temporary_this_process_created_publishes() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-publish-own-{}", std::process::id()));
+        std::fs::create_dir_all(&directory)?;
+        let temporary = directory.join("own.tmp");
+        let file = create_temporary(&temporary)?.expect("a free name is created");
+        ensure_still_ours(&temporary, &file)?;
+        std::fs::remove_file(&temporary)?;
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_replaced_by_a_link_is_not_published() -> Result<(), Box<dyn std::error::Error>> {
+        // Another user with write access to the output directory can replace the temporary with a
+        // link after it is created. Publishing that name would rename their target over the
+        // workbook, so the writer refuses instead of following the link.
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-publish-link-{}", std::process::id()));
+        std::fs::create_dir_all(&directory)?;
+        let temporary = directory.join("planted.tmp");
+        let victim = directory.join("victim.txt");
+        std::fs::write(&victim, b"victim")?;
+        let file = create_temporary(&temporary)?.expect("a free name is created");
+        std::fs::remove_file(&temporary)?;
+        std::os::unix::fs::symlink(&victim, &temporary)?;
+        let error = ensure_still_ours(&temporary, &file).expect_err("a replaced temporary is refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::read(&victim)?, b"victim", "the planted link's target is untouched");
+        std::fs::remove_file(&temporary)?;
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
     #[test]
     fn exclusive_creation_never_truncates_a_taken_name() -> Result<(), Box<dyn std::error::Error>> {
         // A sibling writer (or a planted link) may already hold the file the writer would create:

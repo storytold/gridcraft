@@ -91,21 +91,38 @@ pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar], 
         Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
         None => vec![None; names.len()],
     };
-    RowFrame { lineage: table.lineage, names, values: row.to_vec(), model_columns, row_index: Some(row_index) }
+    RowFrame {
+        lineage: table.lineage,
+        names,
+        values: row.to_vec(),
+        model_columns,
+        row_index: Some(row_index),
+        model_index: table.model_index(row_index),
+    }
+}
+
+/// [`frame_for`] for a row the evaluator synthesizes instead of reading it from `table`: no
+/// position names it, so a visual calculation resolves it by value alone.
+pub(crate) fn synthesized_frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) -> RowFrame {
+    let mut frame = frame_for(ev, table, row, 0);
+    frame.row_index = None;
+    frame.model_index = None;
+    frame
 }
 
 /// Builds a frame for a plain model table row whose values follow the model column order.
-/// `row_index` is the row's position in the model table.
-pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scalar>, row_index: usize) -> RowFrame {
+/// `row_index` is the row's position in the axis; `origin` is the model row it came from, which
+/// stays the row's identity when a nested expression narrows the axis.
+pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scalar>, row_index: usize, origin: Option<usize>) -> RowFrame {
     let names: Vec<String> =
         ev.model().tables.get(table).map(|table| table.columns.iter().map(|column| column.name.clone()).collect()).unwrap_or_default();
     let model_columns: Vec<Option<usize>> = (0..names.len()).map(Some).collect();
-    RowFrame { lineage: Some(table), names, values, model_columns, row_index: Some(row_index) }
+    RowFrame { lineage: Some(table), names, values, model_columns, row_index: Some(row_index), model_index: origin }
 }
 
 /// Builds a frame for a derived table row whose columns are given explicitly.
 pub(crate) fn derived_row_frame(lineage: Option<usize>, names: Vec<String>, values: Vec<Scalar>, model_columns: Vec<Option<usize>>) -> RowFrame {
-    RowFrame { lineage, names, values, model_columns, row_index: None }
+    RowFrame { lineage, names, values, model_columns, row_index: None, model_index: None }
 }
 
 /// Eagerly evaluated scalar argument access for functions that already hold `Vec<Scalar>`.

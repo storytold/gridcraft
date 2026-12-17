@@ -2155,6 +2155,63 @@ fn two_sheets_from_different_workbooks_keep_their_own_printer_settings() {
 }
 
 #[test]
+fn parts_that_share_a_name_and_bytes_keep_their_own_relationships() {
+    // Two sheets from different workbooks can keep one source name with identical bytes while
+    // their relationships point at different targets. Deduplicating on the name and the bytes
+    // wrote one part and one rels part, so the second sheet pointed at the first part's target.
+    const FIRST: &[u8] = &[1, 2, 3, 4];
+    const SECOND: &[u8] = &[9, 8, 7, 6];
+    let sheet = |name: &str, target: &str, image: &'static [u8]| {
+        let settings = gridcraft_model::preserved::PreservedPart {
+            name: "xl/printerSettings/printerSettings1.bin".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings".into(),
+            data: Arc::from(PRINTER),
+            rels: vec![gridcraft_model::preserved::PreservedRel {
+                id: "rId9".into(),
+                rel_type: format!("{NS_R}/image"),
+                target: target.into(),
+                external: false,
+            }],
+            ..Default::default()
+        };
+        let media = gridcraft_model::preserved::PreservedPart {
+            name: target.into(),
+            content_type: "image/png".into(),
+            data: Arc::from(image),
+            ..Default::default()
+        };
+        let mut sheet = Sheet::new(name);
+        sheet.preserved = Some(Arc::new(gridcraft_model::preserved::Preserved {
+            parts: vec![settings, media],
+            rels: vec![gridcraft_model::preserved::PreservedRel {
+                id: "rId1".into(),
+                rel_type: format!("{NS_R}/printerSettings"),
+                target: "xl/printerSettings/printerSettings1.bin".into(),
+                external: false,
+            }],
+            elements: vec![gridcraft_model::preserved::PreservedXml { slot: "pageSetup".into(), xml: "rId1".into() }],
+            ..Default::default()
+        }));
+        Arc::new(sheet)
+    };
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.sheet_mut(0).unwrap().name = "First".into();
+    if let Some(first) = wb.sheet_mut(0) {
+        first.preserved = sheet("First", "xl/media/image1.png", FIRST).preserved.clone();
+    }
+    wb.sheets.push(sheet("Second", "xl/media/image2.png", SECOND));
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    for (name, expected) in [("First", FIRST), ("Second", SECOND)] {
+        let part = sheet_part(&u, name);
+        let setup = attr_of(&u.text(&part), "pageSetup", "r:id");
+        let (_, settings) = u.target(&part, &setup);
+        let (_, image) = u.target(&settings, "rId9");
+        assert_eq!(u.parts.get(&image).map(Vec::as_slice), Some(expected), "{name} keeps its own relationship target ({settings} -> {image})");
+    }
+}
+
+#[test]
 fn kept_pivot_tables_naming_their_cache_by_id_resolve_it() {
     // The kept inspector must resolve a cache named only by `cacheId` like the package reader:
     // without it a reopened pivot looked cacheless and reapplying it under its id failed.
@@ -2182,6 +2239,27 @@ fn a_recovered_model_target_does_not_clear_a_failed_one() {
     let err = write_xlsx(&wb).expect_err("a model the workbook still names cannot be left behind");
     match err {
         crate::IoError::DroppedPart { part, .. } => assert_eq!(part, "xl/model/item.data"),
+        other => panic!("expected DroppedPart, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_model_target_the_retry_recovers_does_not_hide_a_missing_one() {
+    // Two parts are named as the model: the first is readable, so the retry keeps it and clears
+    // its record, and the second is missing. The retry's failure on the second used to be only a
+    // warning, which left the save guard with no record and wrote the package without that part.
+    let mut parts: HashMap<String, Vec<u8>> = Unpacked::new(&conn_pivot_package(CONN_PKG)).parts;
+    let wb_rels = String::from_utf8(parts.remove("xl/_rels/workbook.xml.rels").unwrap()).unwrap().replace(
+        "</Relationships>",
+        &format!(r#"<Relationship Id="rId99" Type="{NS_R}/powerPivotData" Target="model/item2.data"/></Relationships>"#),
+    );
+    parts.insert("xl/_rels/workbook.xml.rels".into(), wb_rels.into_bytes());
+    let list: Vec<(&str, &[u8])> = parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
+    let (wb, _) = read_xlsx(&make_zip(&list)).unwrap();
+    assert_eq!(wb.dropped_model.as_ref().map(|d| d.name.as_str()), Some("xl/model/item2.data"));
+    let err = write_xlsx(&wb).expect_err("a model the workbook still names cannot be left behind");
+    match err {
+        crate::IoError::DroppedPart { part, .. } => assert_eq!(part, "xl/model/item2.data"),
         other => panic!("expected DroppedPart, got {other:?}"),
     }
 }

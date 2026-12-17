@@ -53,9 +53,10 @@ pub struct KeptReader {
     overrides: HashMap<String, String>,
     budget: usize,
     parts_left: usize,
-    /// The model database when it was dropped because it is larger than
-    /// [`crate::passthrough::MAX_KEPT_PART`], which makes saving refuse rather than lose it.
-    dropped_model: Option<DroppedPart>,
+    /// Every model part this reader could not keep, with the reason. Saving refuses while one
+    /// stays unrecovered, so a target another pass recovers can never hide a second target that
+    /// stays missing.
+    dropped_models: Vec<DroppedPart>,
     /// Cache definition parts of the PivotTables kept with their sheets (source in another
     /// workbook, a data connection or the Data Model), kept with the workbook.
     pivot_caches: Vec<(String, KeptSource)>,
@@ -80,7 +81,7 @@ impl KeptReader {
             overrides: HashMap::new(),
             budget: kept_total(),
             parts_left: MAX_KEPT_PARTS,
-            dropped_model: None,
+            dropped_models: Vec::new(),
             pivot_caches: vec![],
         };
         if let Ok(root) = raw_rels(cx, "")
@@ -107,20 +108,26 @@ impl KeptReader {
         k
     }
 
-    /// Clears the drop record once the model part it names is retained again. A record about a
-    /// *different* model part stays: the writer would otherwise save the package without it.
-    fn model_recovered(&mut self, target: &str) {
-        if self.dropped_model.as_ref().is_some_and(|dropped| dropped.name == target) {
-            self.dropped_model = None;
+    /// Records that the model part `target` could not be kept. One record per target: a later
+    /// pass that recovers *another* target must not hide this one.
+    fn record_dropped_model(&mut self, target: &str, reason: DroppedReason) {
+        if !self.dropped_models.iter().any(|dropped| dropped.name == target) {
+            self.dropped_models.push(DroppedPart { name: target.to_string(), reason });
         }
     }
 
-    /// The model database the size limit made the reader drop, if any.
+    /// Clears the drop record of `target` once that part is retained again. Records about other
+    /// model parts stay: the writer would otherwise save the package without them.
+    fn model_recovered(&mut self, target: &str) {
+        self.dropped_models.retain(|dropped| dropped.name != target);
+    }
+
+    /// The model database the reader could not keep, if any.
     ///
     /// Such a part can't be kept, so saving the workbook would lose the model: the writer refuses
     /// it instead ([`crate::IoError::DroppedPart`]).
     pub fn dropped_model(&self) -> Option<DroppedPart> {
-        self.dropped_model.clone()
+        self.dropped_models.first().cloned()
     }
 
     fn content_type(&self, part: &str) -> Option<String> {
@@ -247,12 +254,12 @@ impl KeptReader {
             // behind the workbook's `powerPivotData` relationship with the same mechanism the keep
             // path uses, so `write_xlsx` refuses through the existing save guard.
             if rels_failed {
-                self.dropped_model = Some(DroppedPart {
-                    name: wb_part.to_string(),
-                    reason: DroppedReason::Unpreservable(format!(
+                self.record_dropped_model(
+                    wb_part,
+                    DroppedReason::Unpreservable(format!(
                         "workbook relationships in {wb_part} could not be read, so a data model named there cannot be ruled out"
                     )),
-                });
+                );
             } else {
                 for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS)) {
                     if kind(&r.rel_type) == "powerPivotData" {
@@ -261,7 +268,7 @@ impl KeptReader {
                         } else {
                             "content preservation is disabled for this workbook".to_string()
                         };
-                        self.dropped_model = Some(DroppedPart { name: r.target.clone(), reason: DroppedReason::Unpreservable(why) });
+                        self.record_dropped_model(&r.target, DroppedReason::Unpreservable(why));
                         break;
                     }
                 }
@@ -293,12 +300,12 @@ impl KeptReader {
             }
         };
         if wb_rels_failed {
-            self.dropped_model = Some(DroppedPart {
-                name: wb_part.to_string(),
-                reason: DroppedReason::Unpreservable(format!(
+            self.record_dropped_model(
+                wb_part,
+                DroppedReason::Unpreservable(format!(
                     "workbook relationships in {wb_part} could not be read, so a data model named there cannot be ruled out"
                 )),
-            });
+            );
         }
         for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS)) {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
@@ -314,11 +321,8 @@ impl KeptReader {
                         None => DroppedReason::Unpreservable(why),
                     };
                     // The record names the part it is about: a later pass may recover *another*
-                    // model part and must not clear it. The first unrecoverable target wins, so a
-                    // second failure cannot overwrite a record the save guard still needs.
-                    if self.dropped_model.is_none() {
-                        self.dropped_model = Some(DroppedPart { name: r.target.clone(), reason });
-                    }
+                    // model part and must not clear it.
+                    self.record_dropped_model(&r.target, reason);
                 }
             }
         }
@@ -349,7 +353,13 @@ impl KeptReader {
                     self.model_recovered(&r.target);
                     cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here");
                 }
-                Err(why) => cx.warn(format!("the workbook's Data Model was dropped: {why}")),
+                Err(why) => {
+                    // This target is still not kept, whatever a later pass does with another one:
+                    // record it, so recovering a sibling target cannot leave the save guard
+                    // without a record for the part the package would lose.
+                    self.record_dropped_model(&r.target, DroppedReason::Unpreservable(why.clone()));
+                    cx.warn(format!("the workbook's Data Model was dropped: {why}"));
+                }
             }
         }
         // Chart sheets: the sheet entry (name, state, position) plus the chart sheet part and the

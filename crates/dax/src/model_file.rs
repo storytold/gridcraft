@@ -524,7 +524,9 @@ impl<'a> Container<'a> {
         }
         for entry in &entries {
             let end = entry.offset.checked_add(entry.size).ok_or_else(|| ModelFileError::Corrupt("file offset overflow".into()))?;
-            if end > data.len() || entry.offset < header.data_offset {
+            // The data section ends where the virtual directory starts: a range that runs into the
+            // directory (or past it) would read directory bytes as file content.
+            if end > header.vdir_offset || entry.offset < header.data_offset {
                 return Err(ModelFileError::Corrupt(format!("file {} lies outside the data section", entry.path)));
             }
         }
@@ -864,6 +866,10 @@ fn find_measure_keyword(bytes: &[u8], from: usize) -> Option<usize> {
                 line_comment = true;
                 index += 2;
             }
+            b'-' if next == Some(b'-') => {
+                line_comment = true;
+                index += 2;
+            }
             b'/' if next == Some(b'*') => {
                 block_comment = true;
                 index += 2;
@@ -997,6 +1003,10 @@ fn find_statement_end(bytes: &[u8], start: usize) -> usize {
                 index += 1;
             }
             b'/' if next == Some(b'/') => {
+                line_comment = true;
+                index += 2;
+            }
+            b'-' if next == Some(b'-') => {
                 line_comment = true;
                 index += 2;
             }
@@ -1495,6 +1505,11 @@ fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Re
             // read_measures disagree with the script the same stream contains.
             let size =
                 element_span(entry, "Size", 0).ok_or_else(|| ModelFileError::Corrupt(format!("the backup log has no <Size> for {storage_path}")))?;
+            // A self-closing `<Size/>` has no content span to replace: writing after its `/>`
+            // would leave the metadata empty, so reject it instead of reporting a rewrite.
+            if size.content_start == size.end {
+                return Err(ModelFileError::Corrupt(format!("the backup log has an empty <Size/> for {storage_path}")));
+            }
             output.push_str(entry.get(..size.content_start).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
             output.push_str(&new_size.to_string());
             output.push_str(entry.get(size.content_end..).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
@@ -1681,6 +1696,27 @@ mod tests {
         let measures = read_measures(&updated)?;
         assert_eq!(measures, vec![measure]);
         Ok(())
+    }
+
+    #[test]
+    fn a_dash_comment_mention_of_create_measure_is_not_a_statement() -> Result<()> {
+        // DAX also comments a line with `--`: a mention there is not a statement, and a `;` inside
+        // the comment does not end the formula before it.
+        let text = "CALCULATE;\n-- CREATE MEASURE notes\n-- CREATE MEASURE 'Sales'[Dash] = 4;\n";
+        assert!(parse_measure_statements(text)?.is_empty());
+        let inline = "CREATE MEASURE 'Sales'[M] = 1 -- ;\n + 2;";
+        let parsed = parse_measure_statements(inline)?;
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].formula, "1 -- ;\n + 2");
+        Ok(())
+    }
+
+    #[test]
+    fn a_self_closing_size_is_rejected_instead_of_spliced() {
+        let log = "<BackupLog><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath>SCRIPT</StoragePath><Size/></BackupFile></BackupLog>";
+        let mut content = vec![0xFF, 0xFE];
+        content.extend_from_slice(&encode_utf16(log));
+        assert!(update_log_content(&content, "SCRIPT", 42).is_err(), "a self-closing <Size/> has no content to replace");
     }
 
     #[test]
@@ -1947,6 +1983,40 @@ mod tests {
             Err(error) => error,
         };
         assert!(matches!(&error, ModelFileError::Corrupt(message) if message.contains("overlap")), "{error:?}");
+        Ok(())
+    }
+
+    /// Replaces `from` with `to` in the assembled container's UTF-16 text. Both must encode to the
+    /// same length, so the directory's declared size still matches.
+    fn patch_utf16(container: &mut [u8], from: &str, to: &str) {
+        let needle = encode_utf16(from);
+        let replacement = encode_utf16(to);
+        assert_eq!(needle.len(), replacement.len(), "a same-length patch keeps the directory size");
+        let at = container.windows(needle.len()).position(|window| window == needle.as_slice()).expect("the patched text is present");
+        container[at..at + needle.len()].copy_from_slice(&replacement);
+    }
+
+    #[test]
+    fn a_file_range_that_reaches_into_the_directory_is_rejected() -> Result<()> {
+        let first = encode_file(b"first", true, true)?;
+        let second = encode_file(b"second-payload", true, true)?;
+        let entries = vec![entry("A"), entry("B")];
+        let blobs = vec![first.clone(), second.clone()];
+        let second_offset = PAGE_SIZE + first.len();
+        let mut container = assembled_container(&two_entry_header(), &entries, &blobs, &[PAGE_SIZE, second_offset])?;
+        // Point B at the page the virtual directory starts on: its range then runs into the
+        // directory, which the reader must reject instead of reading directory bytes as a file.
+        let vdir_offset = align_up(second_offset + second.len(), PAGE_SIZE)?;
+        patch_utf16(
+            &mut container,
+            &format!("<m_cbOffsetHeader>{second_offset}</m_cbOffsetHeader>"),
+            &format!("<m_cbOffsetHeader>{vdir_offset}</m_cbOffsetHeader>"),
+        );
+        let error = match Container::parse(&container) {
+            Ok(_) => panic!("a file cannot start inside the virtual directory"),
+            Err(error) => error,
+        };
+        assert!(matches!(&error, ModelFileError::Corrupt(message) if message.contains("lies outside the data section")), "{error:?}");
         Ok(())
     }
 

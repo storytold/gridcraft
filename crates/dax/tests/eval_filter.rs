@@ -313,6 +313,26 @@ fn window_runs_relative_to_the_current_row() {
 }
 
 #[test]
+fn an_absolute_window_does_not_need_the_current_row() {
+    // An ABS/ABS window is the same for every row: an outer iterator over VALUES(Region) does not
+    // identify a Sales row, and resolving one anyway aborted the whole ADDCOLUMNS.
+    let table = eval_table("ADDCOLUMNS(VALUES(Sales[Region]), \"N\", COUNTROWS(WINDOW(1, ABS, 1, ABS, Sales, ORDERBY(Sales[OrderKey]))))")
+        .expect("ABS window");
+    let counts = column(&table, "N");
+    assert!(!counts.is_empty(), "every region yields a row");
+    assert!(counts.iter().all(|value| *value == Scalar::Integer(1)), "{counts:?}");
+}
+
+#[test]
+fn a_tuple_filter_projects_the_columns_it_restricts() {
+    // `FILTER(Sales, Sales[Region]="East")` restricts rows as a tuple; a column-filter consumer
+    // such as SELECTEDVALUE still has to read the East value, and the tuple keeps enforcing the
+    // exact combinations.
+    let value = eval("CALCULATE(SELECTEDVALUE(Sales[Region]), FILTER(Sales, Sales[Region]=\"East\"))").expect("SELECTEDVALUE");
+    assert_eq!(value, Scalar::String("East".into()));
+}
+
+#[test]
 fn window_accepts_quoted_boundary_types() {
     let keyword = eval_table("WINDOW(1, ABS, 2, ABS, Sales, ORDERBY(Sales[OrderKey]))").expect("keyword types");
     let quoted = eval_table("WINDOW(1, \"ABS\", 2, \"ABS\", Sales, ORDERBY(Sales[OrderKey]))").expect("quoted types");

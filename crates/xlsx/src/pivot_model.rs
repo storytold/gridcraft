@@ -59,7 +59,7 @@ use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedXml, Work
 
 use crate::IoError;
 use crate::ReadReport;
-use crate::package::{MAX_PART, Package};
+use crate::package::Package;
 use crate::write::{NS_MAIN, NS_REL, XML_DECL};
 use crate::xml::{El, esc_attr};
 
@@ -1499,11 +1499,29 @@ fn model_connection(xml: &str) -> (Option<u32>, std::collections::BTreeSet<u32>)
     (preferred, ids)
 }
 
-/// Makes sure `xl/connections.xml` declares the model connection; returns the `id` it has there
-/// (the cache must point at it). A kept part that cannot be patched must fail, or the cache would
-/// name a connection the package does not declare.
+/// The workbook's connections part name: the target of its `connections` relationship, or the
+/// canonical name when no relationship names one.
+fn connections_part_name(p: &Preserved) -> String {
+    p.rels
+        .iter()
+        .find(|r| !r.external && r.rel_type == rel_uri(REL_CONNECTIONS))
+        .map(|r| r.target.clone())
+        .unwrap_or_else(|| "xl/connections.xml".to_string())
+}
+
+/// The workbook's kept connections part, resolved through its relationship so a workbook that
+/// names `xl/connections2.xml` is read and patched there instead of at a second canonical part.
+fn connections_part(p: &Preserved) -> Option<&PreservedPart> {
+    let name = connections_part_name(p);
+    p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&name))
+}
+
+/// Makes sure the workbook's connections part declares the model connection; returns the `id` it
+/// has there (the cache must point at it). A kept part that cannot be patched must fail, or the
+/// cache would name a connection the package does not declare.
 fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<u32, IoError> {
-    if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
+    let part_name = connections_part_name(p);
+    if let Some(part) = p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&part_name)) {
         let text = String::from_utf8_lossy(&part.data).into_owned();
         let (model, ids) = model_connection(&text);
         if let Some(id) = model {
@@ -1521,12 +1539,12 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<u32, IoEr
             part.data = Arc::from(patched.into_bytes());
             return Ok(wanted);
         }
-        return Err(IoError::Format("xl/connections.xml has no closing tag for the model connection".into()));
+        return Err(IoError::Format(format!("{part_name} has no closing tag for the model connection")));
     }
     let wanted = connection_id.max(1);
     let xml = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">{}</connections>", model_connection_xml(wanted));
     p.parts.push(PreservedPart {
-        name: "xl/connections.xml".to_string(),
+        name: part_name,
         content_type: CT_CONNECTIONS.to_string(),
         data: Arc::from(xml.into_bytes()),
         ..Default::default()
@@ -1541,7 +1559,7 @@ fn resolve_connections(p: &Preserved, spec: &ModelPivotSpec) -> ModelPivotSpec {
     if spec.tables.iter().all(|t| !t.connection.trim().is_empty()) {
         return spec.clone();
     }
-    let Some(part) = p.parts.iter().find(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) else { return spec.clone() };
+    let Some(part) = connections_part(p) else { return spec.clone() };
     let text = String::from_utf8_lossy(&part.data);
     let names: Vec<&str> = text.split("name=\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
     let mut out = spec.clone();
@@ -1791,13 +1809,21 @@ fn drop_stale_pivot(wb: &mut Workbook, table_part: &str) {
     let cache_part = preserved_part(wb, table_part)
         .and_then(|part| part.rels.iter().find(|r| !r.external && r.rel_type == rel_uri(REL_PIVOT_CACHE)))
         .map(|r| r.target.clone());
+    // A live definition may name the same cache from a sheet-owned part (the stale pivot can point
+    // at the cache a sheet-owned PivotTable keeps): check both ownership locations before removing
+    // the cache part or its registration, so repairing one pivot cannot break another.
+    let cache_uri = rel_uri(REL_PIVOT_CACHE);
+    let refers = |part: &PreservedPart, cache: &str| {
+        !part.name.eq_ignore_ascii_case(table_part)
+            && part.rels.iter().any(|r| !r.external && r.rel_type == cache_uri && r.target.eq_ignore_ascii_case(cache))
+    };
+    let shared = cache_part.as_deref().is_some_and(|cache| {
+        wb.preserved.as_deref().is_some_and(|p| p.parts.iter().any(|q| refers(q, cache)))
+            || wb.sheets.iter().any(|sheet| sheet.preserved.as_deref().is_some_and(|p| p.parts.iter().any(|q| refers(q, cache))))
+    });
     if let (Some(p), Some(cache)) = (wb.preserved.as_mut().map(Arc::make_mut), cache_part.as_deref()) {
         // The cache part goes only when nothing else uses it; its workbook relationships and
         // `<pivotCaches>` entries always go, whether or not the part still exists.
-        let shared = p
-            .parts
-            .iter()
-            .any(|q| !q.name.eq_ignore_ascii_case(table_part) && q.rels.iter().any(|r| !r.external && r.target.eq_ignore_ascii_case(cache)));
         let ty = rel_uri(REL_PIVOT_CACHE);
         let mut ids: Vec<String> = vec![];
         p.rels.retain(|r| {
@@ -1835,8 +1861,11 @@ fn drop_pivot_cache_entries(p: &mut Preserved, ids: &[String]) {
     if ids.is_empty() {
         return;
     }
-    let Some(element) = p.elements.iter_mut().find(|e| e.slot == SLOT_PIVOT_CACHES) else { return };
+    // A reopened workbook keeps one registration element per cache under the `pivotCache` slot;
+    // the model-file writer uses one `pivotCaches` wrapper. Both name the dropped relationship.
     let wanted: Vec<String> = ids.iter().map(|id| format!("r:id=\"{}\"", esc_attr(id))).collect();
+    p.elements.retain(|element| element.slot != "pivotCache" || !wanted.iter().any(|id| element.xml.contains(id.as_str())));
+    let Some(element) = p.elements.iter_mut().find(|e| e.slot == SLOT_PIVOT_CACHES) else { return };
     let mut out = String::with_capacity(element.xml.len());
     let mut rest = element.xml.as_str();
     while let Some(at) = rest.find("<pivotCache ") {
@@ -1887,7 +1916,7 @@ fn remove_other_sheet_rels(wb: &mut Workbook, table_part: &str, keep: usize) {
 ///
 /// # Errors
 /// A missing sheet, an invalid location or report (outside the sheet), a duplicate cache id, a
-/// model database larger than [`MAX_PART`], or a reference to a table/column/measure that
+/// model database larger than the preservation limit, or a reference to a table/column/measure that
 /// [`ModelPivotSpec`] does not declare.
 pub fn attach_model_pivot(
     wb: &mut Workbook,
@@ -1952,10 +1981,13 @@ fn attach_model_pivot_view(
     if rows as u64 > MAX_ROWS as u64 - location.row as u64 || cols as u64 > MAX_COLS as u64 - location.col as u64 {
         return Err(IoError::Format("the PivotTable report does not fit on the sheet".into()));
     }
+    // The preservation reader drops a model part above MAX_KEPT_PART when the output is reopened, so
+    // a larger model written here would come back unsaveable: refuse it before touching the
+    // workbook instead.
     if let Some(data) = model_data
-        && data.len() as u64 > MAX_PART
+        && data.len() as u64 > crate::passthrough::MAX_KEPT_PART
     {
-        return Err(IoError::TooLarge("the data model part is larger than 512 MB".into()));
+        return Err(IoError::TooLarge("the data model part is larger than the 64 MB preservation limit".into()));
     }
     // Prepare every fallible change before touching the workbook: a connections patch or a
     // cache-id collision must not leave overwritten report cells or a removed stale pivot
@@ -2056,8 +2088,8 @@ fn attach_model_pivot_view(
         }
     }
     let cache_rid = ensure_rel(p, REL_PIVOT_CACHE, &cache_part);
-    if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/connections.xml")) {
-        let _ = ensure_rel(p, REL_CONNECTIONS, "xl/connections.xml");
+    if let Some(name) = connections_part(p).map(|part| part.name.clone()) {
+        let _ = ensure_rel(p, REL_CONNECTIONS, &name);
     }
     if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/model/item.data")) {
         let _ = ensure_rel(p, REL_MODEL, "xl/model/item.data");
@@ -2151,11 +2183,8 @@ pub fn read_model_pivots(bytes: &[u8]) -> Result<(Vec<ModelPivotPartInfo>, ReadR
 pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>, ReadReport), IoError> {
     let mut report = ReadReport::default();
     let preserved = wb.preserved.as_deref();
-    let connections = preserved
-        .and_then(|p| p.parts.iter().find(|part| part.name.eq_ignore_ascii_case("xl/connections.xml")))
-        .and_then(|part| crate::xml::parse(&part.data).ok())
-        .map(|xml| connection_map(&xml))
-        .unwrap_or_default();
+    let connections =
+        preserved.and_then(connections_part).and_then(|part| crate::xml::parse(&part.data).ok()).map(|xml| connection_map(&xml)).unwrap_or_default();
     // The sheet that owns each PivotTable part, from the sheets' own kept relationships.
     let mut owners: HashMap<String, String> = HashMap::new();
     for sheet in &wb.sheets {

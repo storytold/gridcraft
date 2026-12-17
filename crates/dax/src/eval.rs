@@ -231,6 +231,10 @@ pub(crate) struct RowFrame {
     /// visual calculation uses it to tell duplicate rows apart: two equal rows both match the axis
     /// by value, and only the position names the occurrence the expression runs on.
     pub(crate) row_index: Option<usize>,
+    /// The model row this frame came from, when the iterated table records its rows' origins. A
+    /// filtered or reordered table's positions are its own, so only this names the occurrence in
+    /// the model table the visual axis is built from.
+    pub(crate) model_index: Option<usize>,
 }
 
 impl RowFrame {
@@ -706,7 +710,8 @@ impl<'a> Evaluator<'a> {
                 .collect();
             self.note_rows(ids.len());
             return TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), rows)
-                .with_lineage(table);
+                .with_lineage(table)
+                .with_row_origins(ids.clone());
         }
         // A relationship chain can lead back to a table already being filtered (bidirectional
         // pairs, or a cycle of single-direction relationships). Stop at the cycle: the direct
@@ -715,23 +720,26 @@ impl<'a> Evaluator<'a> {
             return TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), Vec::new())
                 .with_lineage(table);
         }
-        let mut rows: Vec<Vec<Scalar>> = model_table
+        // Each row keeps the model row it came from, so an iterator over this value can still
+        // name the occurrence a visual calculation runs on after the rows are filtered.
+        let mut rows: Vec<(usize, Vec<Scalar>)> = model_table
             .rows
             .iter()
+            .enumerate()
             // A caller-built row can be shorter than the declared columns. Pad it first, so the
             // filter and every later column read see the missing cells as BLANK — the storage
             // path and the integrity check already treat them that way.
-            .map(|row| {
+            .map(|(index, row)| {
                 let mut padded = row.clone();
                 if padded.len() < model_table.columns.len() {
                     padded.resize(model_table.columns.len(), Scalar::Blank);
                 }
-                padded
+                (index, padded)
             })
-            .filter(|row| {
+            .filter(|(_, row)| {
                 model_table.columns.iter().enumerate().all(|(column, _)| row.get(column).is_none_or(|value| filters.matches(table, column, value)))
             })
-            .filter(|row| {
+            .filter(|(_, row)| {
                 filters.tuples.get(&table).is_none_or(|tuples| {
                     let key: Vec<ScalarKey> = tuples
                         .columns
@@ -789,7 +797,7 @@ impl<'a> Evaluator<'a> {
                 .map(|value| relationship_key_of(&ScalarKey::from(value)))
                 .filter(|key| !crate::value::is_nan_key(key))
                 .collect();
-            rows.retain(|row| {
+            rows.retain(|(_, row)| {
                 let Some(value) = row.get(self_col) else { return false };
                 let key = ScalarKey::from(value);
                 // A BLANK foreign key never joins, so it is never in the related key set.
@@ -798,7 +806,10 @@ impl<'a> Evaluator<'a> {
         }
 
         visited.remove(&table);
-        TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), rows).with_lineage(table)
+        let (origins, rows): (Vec<usize>, Vec<Vec<Scalar>>) = rows.into_iter().unzip();
+        TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), rows)
+            .with_lineage(table)
+            .with_row_origins(origins)
     }
 
     /// Whether `table`, or any table reachable from it over active relationships, has a filter.
@@ -1054,6 +1065,7 @@ impl<'a> Evaluator<'a> {
                 let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("FILTER needs a table"))?, ctx)?;
                 let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
                 let mut rows = Vec::new();
+                let mut origins = Vec::new();
                 for (row_index, row) in table.rows.iter().enumerate() {
                     ctx.rows.push(frame_for(self, &table, row, row_index));
                     let keep =
@@ -1061,11 +1073,16 @@ impl<'a> Evaluator<'a> {
                     ctx.rows.pop();
                     if keep? {
                         rows.push(row.clone());
+                        if let Some(origin) = table.model_index(row_index) {
+                            origins.push(origin);
+                        }
                     }
                 }
                 // Keep the source lineage: CALCULATE table filters and downstream iterators need
-                // to know which model table these rows came from.
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
+                // to know which model table these rows came from. Each surviving row also keeps
+                // its model row, so a visual calculation over this subset still names its own
+                // occurrence among duplicate rows.
+                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_row_origins(origins))
             }
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
@@ -1252,8 +1269,9 @@ impl<'a> Evaluator<'a> {
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
-                // added-columns form keeps it.
-                Ok(TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }))
+                // added-columns form keeps it, and with it the model row each row came from.
+                let added = TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage });
+                Ok(if select { added } else { added.with_row_origins_if(table.row_origins.clone()) })
             }
             "UNION" => {
                 let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
@@ -1323,7 +1341,7 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("TOPN needs an order expression"));
                 }
                 let descending: Vec<bool> = pairs.iter().map(|(_, desc)| *desc).collect();
-                let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
+                let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>, Option<usize>)> = Vec::with_capacity(table.rows.len());
                 for (row_index, row) in table.rows.iter().enumerate() {
                     ctx.rows.push(frame_for(self, &table, row, row_index));
                     let mut keys = Vec::with_capacity(pairs.len());
@@ -1331,18 +1349,22 @@ impl<'a> Evaluator<'a> {
                         keys.push(self.eval(expr, ctx)?);
                     }
                     ctx.rows.pop();
-                    scored.push((keys, row.clone()));
+                    scored.push((keys, row.clone(), table.model_index(row_index)));
                 }
-                scored.sort_by(|(left, _), (right, _)| compare_order_keys(left, right, &descending));
+                scored.sort_by(|(left, _, _), (right, _, _)| compare_order_keys(left, right, &descending));
                 // DAX keeps every row tied with the Nth row, not exactly N rows.
                 let limit = n.min(scored.len());
                 let mut rows = Vec::with_capacity(limit);
-                for (position, (keys, row)) in scored.iter().enumerate() {
+                let mut origins = Vec::new();
+                for (position, (keys, row, origin)) in scored.iter().enumerate() {
                     if position < limit || (limit > 0 && compare_order_keys(keys, &scored[limit - 1].0, &descending) == Ordering::Equal) {
                         rows.push(row.clone());
+                        if let Some(origin) = *origin {
+                            origins.push(origin);
+                        }
                     }
                 }
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
+                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_row_origins(origins))
             }
             "DATATABLE" => {
                 // The final argument is a table constructor of rows; earlier pairs describe columns.
@@ -1734,6 +1756,17 @@ impl<'a> Evaluator<'a> {
                             })
                             .collect();
                         tuples.insert(tuple);
+                    }
+                    // Column-filter consumers (`SELECTEDVALUE`, `ISFILTERED`, `FILTERS`, window
+                    // partitions, rank anchors) read the per-column sets rather than the tuples:
+                    // project each constrained column's distinct values into them. Row scans apply
+                    // both, so the tuple still enforces the exact combinations, while a column
+                    // whose rows all agree reads as a single-value filter again.
+                    for (position, model_column) in &columns {
+                        let values: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+                        if !values.is_empty() {
+                            filters.set(table_index, *model_column, values);
+                        }
                     }
                     let constrained = columns.iter().map(|(_, model_column)| *model_column).collect();
                     filters.tuples.insert(table_index, RowFilter { columns: constrained, rows: tuples });

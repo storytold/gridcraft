@@ -7,7 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::support::{eval_all, frame_for, total_order};
+use super::support::{eval_all, frame_for, synthesized_frame_for, total_order};
 use super::*;
 use crate::ast::Literal;
 
@@ -180,7 +180,7 @@ fn generate_schema(ev: &Evaluator<'_>, left: &TableValue, second: &BoundExpr, ct
         return Some(schema);
     }
     let blank = vec![Scalar::Blank; left.columns.len()];
-    ctx.rows.push(frame_for(ev, left, &blank, 0));
+    ctx.rows.push(synthesized_frame_for(ev, left, &blank));
     let right = ev.eval_table(second, ctx);
     ctx.rows.pop();
     right.ok().map(|table| table.columns).filter(|columns| !columns.is_empty())
@@ -626,6 +626,14 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     }
     if max_resolution.is_some_and(|limit| limit < min_resolution) {
         return Err(EvalError::new("SAMPLEAXISWITHLOCALMINMAX MaxResolution cannot be lower than MinResolution"));
+    }
+    // A series with fewer points than MinResolution can never put one point in every bin: reject
+    // the impossible minimum before sampling visits every point on every candidate bin count.
+    if let Some(short) = groups.iter().find(|group| group.len() < min_resolution) {
+        return Err(EvalError::new(format!(
+            "SAMPLEAXISWITHLOCALMINMAX MinResolution {min_resolution} needs that many points in every series, but one series has only {}",
+            short.len()
+        )));
     }
 
     let (Some(min_axis), Some(max_axis)) =

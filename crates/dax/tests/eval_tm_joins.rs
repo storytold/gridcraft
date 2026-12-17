@@ -295,6 +295,15 @@ fn sample_axis_with_a_large_size_keeps_every_row() {
 }
 
 #[test]
+fn sample_axis_rejects_a_series_shorter_than_min_resolution() {
+    // Two series of one point each with MinResolution 3: no bin count can put three points in
+    // every series, and the impossible minimum is rejected before sampling.
+    let points = "UNION ( ROW ( \"X\", 1, \"Y\", 5, \"S\", \"A\" ), ROW ( \"X\", 2, \"Y\", 9, \"S\", \"B\" ) )";
+    let message = error(&format!("SAMPLEAXISWITHLOCALMINMAX ( 2, {points}, [X], [Y], 3, [S] )"));
+    assert!(message.contains("MinResolution 3") && message.contains("only 1"), "{message}");
+}
+
+#[test]
 fn sample_axis_validates_arguments() {
     assert!(error(&format!("SAMPLEAXISWITHLOCALMINMAX ( 0, {POINTS}, [X], [Y], 1 )")).contains("positive"));
     assert!(error(&format!("SAMPLEAXISWITHLOCALMINMAX ( 2, {POINTS}, [X], [Y], 0 )")).contains("MinResolution"));

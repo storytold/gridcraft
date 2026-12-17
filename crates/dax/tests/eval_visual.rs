@@ -313,3 +313,25 @@ fn duplicate_rows_keep_their_own_axis_position() {
         "navigation starts from the occurrence the row frame names"
     );
 }
+
+#[test]
+fn a_filtered_iterator_keeps_each_duplicate_rows_axis_position() {
+    // The filtered table holds two equal rows at its own positions 0 and 1, while their model rows
+    // are 1 and 2. Resolving a frame by its position in the filtered table (or by value alone)
+    // gave both rows the first Jan, so RUNNINGSUM returned 40 twice instead of 40 and 50.
+    let mut model = model();
+    model.tables[0].rows = vec![
+        vec![Scalar::String("Mar".into()), Scalar::Integer(30)],
+        vec![Scalar::String("Jan".into()), Scalar::Integer(10)],
+        vec![Scalar::String("Jan".into()), Scalar::Integer(10)],
+    ];
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("ADDCOLUMNS(FILTER(Sales, Sales[Amount] = 10), \"Result\", RUNNINGSUM(Sales[Amount]))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("table");
+    let index = table.column_index("Result").expect("Result column");
+    let values: Vec<Option<f64>> =
+        table.rows.iter().map(|row| row.get(index).and_then(|value| if value.is_blank() { None } else { value.to_number() })).collect();
+    assert_eq!(values, vec![Some(40.0), Some(50.0)], "each filtered row accumulates its own model row");
+}

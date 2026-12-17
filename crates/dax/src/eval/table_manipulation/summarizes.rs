@@ -1407,19 +1407,28 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
         }
         index += 1;
     }
-    let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
+    let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>, Option<usize>)> = Vec::with_capacity(table.rows.len());
     for (row_index, row) in table.rows.iter().enumerate() {
         ctx.rows.push(frame_for(ev, &table, row, row_index));
         let scores = keys.iter().map(|(expr, _)| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
         ctx.rows.pop();
-        scored.push((scores?, row.clone()));
+        scored.push((scores?, row.clone(), table.model_index(row_index)));
     }
     scored.sort_by(|left, right| compare_scores(&left.0, &right.0, &keys));
 
     // TOPNSKIP returns exactly Rows rows after Skip, in order: unlike TOPN it has no ties
-    // parameter and does not expand equal keys (Excel returns the requested count).
-    let selected: Vec<Vec<Scalar>> = scored.into_iter().skip(skip).take(rows).map(|(_, row)| row).collect();
-    Ok(TableValue::new(table.columns.clone(), selected).with_lineage_if(table.lineage))
+    // parameter and does not expand equal keys (Excel returns the requested count). Each row
+    // keeps its model row, so a visual calculation over the reordered result still names its own
+    // occurrence among duplicate rows.
+    let mut selected = Vec::with_capacity(rows.min(scored.len()));
+    let mut origins = Vec::with_capacity(selected.capacity());
+    for (_, row, origin) in scored.into_iter().skip(skip).take(rows) {
+        selected.push(row);
+        if let Some(origin) = origin {
+            origins.push(origin);
+        }
+    }
+    Ok(TableValue::new(table.columns.clone(), selected).with_lineage_if(table.lineage).with_row_origins(origins))
 }
 
 fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {

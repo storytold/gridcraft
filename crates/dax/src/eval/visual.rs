@@ -26,6 +26,8 @@ struct Axis {
     table: usize,
     columns: Vec<TableColumn>,
     rows: Vec<Vec<Scalar>>,
+    /// The model row each axis row came from, when the axis table records its origins.
+    origins: Option<Vec<usize>>,
     current: usize,
 }
 
@@ -48,19 +50,17 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context) -> Result<Axis, EvalError> {
     }
     let value = ev.table(table, &ctx.filters);
     let matches = |row: &[Scalar]| key.iter().all(|(column, key)| row.get(*column).is_some_and(|value| same_value(key, value)));
-    // The frame's position names its occurrence when the axis still holds the same row there; a
-    // duplicate row otherwise resolves to the first equal row, so every copy would read the first
-    // copy's frame. A frame from another table (or from a filtered subset) falls back to matching
-    // by value.
-    let current = value
-        .rows
-        .iter()
-        .enumerate()
-        .find(|(index, row)| frame.row_index == Some(*index) && matches(row))
-        .or_else(|| value.rows.iter().enumerate().find(|(_, row)| matches(row)))
-        .map(|(index, _)| index)
+    // The frame's model row names its occurrence: the axis row with that origin is the same row
+    // even when the axis is filtered or holds duplicates. A frame with no origin (a table whose
+    // rows are derived or whose transformation could not carry the origin) resolves by matching
+    // the values alone; its local position is never read as an axis position.
+    let current = frame
+        .model_index
+        .and_then(|origin| value.row_origins.as_ref().and_then(|origins| origins.iter().position(|candidate| *candidate == origin)))
+        .filter(|position| value.rows.get(*position).is_some_and(|row| matches(row)))
+        .or_else(|| value.rows.iter().position(|row| matches(row)))
         .ok_or_else(|| EvalError::new("the current row is not part of the visual axis"))?;
-    Ok(Axis { table, columns: value.columns, rows: value.rows, current })
+    Ok(Axis { table, columns: value.columns, rows: value.rows, origins: value.row_origins.clone(), current })
 }
 
 /// DAX equality for locating a row: blanks only equal blanks; everything else uses `compare`
@@ -76,7 +76,8 @@ fn same_value(left: &Scalar, right: &Scalar) -> bool {
 /// Evaluates an expression with the axis row at `position` as the row context.
 fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis, position: usize) -> Result<Scalar, EvalError> {
     let Some(row) = axis.rows.get(position) else { return Ok(Scalar::Blank) };
-    ctx.rows.push(model_row_frame(ev, axis.table, row.clone(), position));
+    let origin = axis.origins.as_ref().and_then(|origins| origins.get(position).copied());
+    ctx.rows.push(model_row_frame(ev, axis.table, row.clone(), position, origin));
     let result = ev.eval(expr, ctx);
     ctx.rows.pop();
     result
