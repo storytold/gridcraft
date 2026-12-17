@@ -385,7 +385,18 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                                 // A Fountain or Brush Pen is pressure-tapered: the mesh takes one
                                 // width per point, so the texture does not flatten the brush. The
                                 // points go through the paint bound like every other ink path.
-                                let mesh = textured_mesh(&pts, w, ink.tool, &ink.pressure, tint, handle.id(), aspect, w * scale);
+                                let mesh = textured_mesh(
+                                    &pts,
+                                    TexturedStroke {
+                                        tool: ink.tool,
+                                        width: w,
+                                        pressure: &ink.pressure,
+                                        tint,
+                                        texture: handle.id(),
+                                        aspect,
+                                        tile: w * scale,
+                                    },
+                                );
                                 p.add(egui::Shape::mesh(mesh));
                             }
                             None => paint_ink(p, &pts, sp, ink, line, geo.z),
@@ -786,37 +797,38 @@ fn paint_ink(p: &Painter, pts: &[Pos2], sp: &gridcraft_engine::model::Shape, ink
     paint_brush(
         p,
         pts,
-        ink.tool,
-        ink.effect,
-        &ink.pressure,
-        line,
-        gridcraft_engine::cmd::draw::ink_width(sp) * z,
-        gridcraft_engine::cmd::draw::ink_across(sp) * z,
-        ink.anchor,
-        z,
+        BrushPaint {
+            tool: ink.tool,
+            effect: ink.effect,
+            pressure: &ink.pressure,
+            color: line,
+            width: gridcraft_engine::cmd::draw::ink_width(sp) * z,
+            across: gridcraft_engine::cmd::draw::ink_across(sp) * z,
+            anchor: ink.anchor,
+            z,
+        },
     );
 }
 
 /// The brush a stroke paints with: the taper, the brush's own opacity and a built-in effect's
 /// bands. The committed stroke and the live preview share it, so the preview shows the brush
-/// the stroke will commit with and not a flat line.
-///
-/// `color` is the brush's own colour, opaque: the brush's opacity is applied here, as the
-/// committed ink applies it. `width` is the width along the stroke, `across` the width across
-/// it (a Pencil and a Highlighter are broader than they are wide).
-#[allow(clippy::too_many_arguments)] // one argument per brush property, shared by every paint path
-pub(crate) fn paint_brush(
-    p: &Painter,
-    pts: &[Pos2],
-    tool: gridcraft_engine::model::InkTool,
-    effect: Option<gridcraft_engine::model::InkEffect>,
-    pressure: &[u16],
-    color: Color32,
-    width: f32,
-    across: f32,
-    anchor: [f32; 2],
-    z: f32,
-) {
+/// the stroke will commit with and not a flat line. `color` is the brush's own colour, opaque:
+/// the brush's opacity is applied here, as the committed ink applies it. `width` is the width
+/// along the stroke, `across` the width across it (a Pencil and a Highlighter are broader than
+/// they are wide).
+pub(crate) struct BrushPaint<'a> {
+    pub tool: gridcraft_engine::model::InkTool,
+    pub effect: Option<gridcraft_engine::model::InkEffect>,
+    pub pressure: &'a [u16],
+    pub color: Color32,
+    pub width: f32,
+    pub across: f32,
+    pub anchor: [f32; 2],
+    pub z: f32,
+}
+
+pub(crate) fn paint_brush(p: &Painter, pts: &[Pos2], brush: BrushPaint<'_>) {
+    let BrushPaint { tool, effect, pressure, color, width, across, anchor, z } = brush;
     use gridcraft_engine::model::InkTool;
     let translucent = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
     if effect.is_none() {
@@ -880,30 +892,32 @@ pub(crate) fn ink_pressure_widths_at(idx: &[usize], width: f32, pressure: &[u16]
     pressure_widths(idx.len(), width, |k| idx[k], pressure)
 }
 
+/// The brush and texture geometry a stroke painted with an imported texture is drawn with.
+pub(crate) struct TexturedStroke<'a> {
+    pub tool: gridcraft_engine::model::InkTool,
+    pub width: f32,
+    pub pressure: &'a [u16],
+    pub tint: Color32,
+    pub texture: egui::TextureId,
+    pub aspect: f32,
+    pub tile: f32,
+}
+
 /// The mesh a stroke painted with an imported texture is drawn with. Every other paint path runs
 /// its recorded points through [`MAX_PAINT_POINTS`] first, so a 20,000-point stroke costs a
 /// bounded number of shapes a frame; without it this branch allocates four vertices per point per
 /// frame for every long textured stroke. The taper samples the recorded pressure at the points
 /// that survive, so decimating does not flatten the brush.
-#[allow(clippy::too_many_arguments)] // the mesh needs the stroke, brush and texture geometry
-pub(crate) fn textured_mesh(
-    pts: &[Pos2],
-    width: f32,
-    tool: gridcraft_engine::model::InkTool,
-    pressure: &[u16],
-    tint: Color32,
-    tex_id: egui::TextureId,
-    tex_aspect: f32,
-    tile: f32,
-) -> egui::Mesh {
+pub(crate) fn textured_mesh(pts: &[Pos2], stroke: TexturedStroke<'_>) -> egui::Mesh {
+    let TexturedStroke { tool, width, pressure, tint, texture, aspect, tile } = stroke;
     let idx = sample_indices(pts.len(), MAX_PAINT_POINTS);
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     match tool {
         gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen => {
             let widths = ink_pressure_widths_at(&idx, width, pressure);
-            crate::ink_textures::tapered_stroke_mesh(&pts, width, &widths, tint, tex_id, tex_aspect, tile)
+            crate::ink_textures::tapered_stroke_mesh(&pts, width, &widths, tint, texture, aspect, tile)
         }
-        _ => crate::ink_textures::stroke_mesh(&pts, width, tint, tex_id, tex_aspect, tile),
+        _ => crate::ink_textures::stroke_mesh(&pts, width, tint, texture, aspect, tile),
     }
 }
 
@@ -922,8 +936,51 @@ fn paint_tapered(p: &Painter, pts: &[Pos2], width: f32, pressure: &[u16], color:
         p.line_segment([pair[0], pair[1]], Stroke::new(w.max(1.0), color));
     }
 }
-/// A pressure-tapered line in an effect's bands: the taper sets each segment's width and the
-/// palette sets its colour, so a textured Fountain or Brush Pen keeps its shape.
+/// The distance along an effect stroke before its first band: the phase follows the stroke's
+/// InkML anchor, so it is a property of the ink, not of the frame.
+fn effect_phase(anchor: [f32; 2], z: f32) -> f32 {
+    (anchor[0] + anchor[1]) * 0.05 * z
+}
+
+/// The length along the stroke of one effect band.
+fn effect_period(width: f32) -> f32 {
+    (width.max(2.0) * 1.7).max(3.0)
+}
+
+/// The effect band at a distance along the stroke.
+fn effect_band(travelled: f32, period: f32, bands: usize) -> usize {
+    ((travelled / period).floor() as i64).rem_euclid(bands as i64) as usize
+}
+
+/// The most band pieces one effect stroke is split into per frame: a segment crossing hundreds of
+/// bands is split at every boundary up to this cap, so a very long stroke still costs bounded work.
+const MAX_EFFECT_SEGMENTS: usize = 1024;
+
+/// Visits the pieces of one stroke segment, split at every effect-band boundary. `travelled` is
+/// the distance at the segment's start and `len` its length; each piece gets its start and end as
+/// fractions of the segment and its band. `budget` bounds how many boundaries one paint pass may
+/// split on: once it is spent the rest of the segment is one piece, so an extremely long stroke
+/// stays bounded. Pressure at the split points is interpolated by the caller.
+fn walk_effect_segment(travelled: f32, len: f32, period: f32, bands: usize, budget: &mut usize, mut piece: impl FnMut(f32, f32, usize)) {
+    let end = travelled + len;
+    let mut d = travelled;
+    while d < end {
+        let next = ((d / period).floor() + 1.0) * period;
+        let mid = if *budget > 0 && next > d && next < end {
+            *budget -= 1;
+            next
+        } else {
+            end
+        };
+        let band = effect_band((d + mid) * 0.5, period, bands);
+        piece((d - travelled) / len, (mid - travelled) / len, band);
+        d = mid;
+    }
+}
+
+/// A pressure-tapered line in an effect's bands: the taper sets each piece's width and the
+/// palette sets its colour, so a textured Fountain or Brush Pen keeps its shape. A long segment
+/// is split at the band boundaries and its pressure interpolated at the split points.
 fn paint_tapered_texture(
     p: &Painter,
     pts: &[Pos2],
@@ -941,54 +998,77 @@ fn paint_tapered_texture(
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     let n = pts.len();
     let press = |k: usize| ink_pressure(pressure, idx[k], k, n);
-    let period = (width.max(2.0) * 1.7).max(3.0);
-    let phase = (anchor[0] + anchor[1]) * 0.05 * z;
-    let mut travelled = phase;
+    let period = effect_period(width);
+    let mut travelled = effect_phase(anchor, z);
+    let mut budget = MAX_EFFECT_SEGMENTS;
     for (i, pair) in pts.windows(2).enumerate() {
-        let w = width * (press(i) + press(i + 1)) / 2.0;
-        let seg = (pair[1] - pair[0]).length();
-        let idx = ((travelled / period).rem_euclid(bands.len() as f32)) as usize;
-        let band = bands.get(idx).copied().unwrap_or(Color32::GRAY);
-        p.line_segment([pair[0], pair[1]], Stroke::new(w.max(1.0), band));
-        travelled += seg;
+        let delta = pair[1] - pair[0];
+        let len = delta.length();
+        if len <= 0.0 {
+            continue;
+        }
+        let (w0, w1) = (press(i), press(i + 1));
+        walk_effect_segment(travelled, len, period, bands.len(), &mut budget, |u, v, band| {
+            let a = pair[0] + delta * u;
+            let b = pair[0] + delta * v;
+            let wa = w0 + (w1 - w0) * u;
+            let wb = w0 + (w1 - w0) * v;
+            let color = bands.get(band).copied().unwrap_or(Color32::GRAY);
+            p.line_segment([a, b], Stroke::new((width * (wa + wb) * 0.5).max(1.0), color));
+        });
+        travelled += len;
     }
 }
 
 /// Lays an effect's palette along the stroke in bands: a deterministic texture whose phase comes
 /// from the stroke's InkML anchor (so it is a property of the ink, not of the frame). `alpha` is
 /// the brush's own opacity, so a Highlighter or Pencil overlay stays translucent over the sheet.
+/// A segment crossing band boundaries is split at each boundary, bounded by the paint work limit.
 fn paint_ink_texture(p: &Painter, pts: &[Pos2], width: f32, effect: gridcraft_engine::model::InkEffect, anchor: [f32; 2], z: f32, alpha: u8) {
     let name = gridcraft_engine::cmd::draw::effect_name(effect);
     let bands = crate::pen_icon::effect_colors(name);
     if bands.is_empty() || pts.len() < 2 {
         return;
     }
-    let band = |i: usize| {
+    let band_color = |i: usize| {
         let c = bands.get(i).copied().unwrap_or(Color32::GRAY);
         if alpha < 255 { Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha) } else { c }
     };
     let pts = decimate(pts, MAX_PAINT_POINTS);
-    let period = (width.max(2.0) * 1.7).max(3.0);
-    let phase = (anchor[0] + anchor[1]) * 0.05 * z;
-    let band_at = |travelled: f32| ((travelled / period).rem_euclid(bands.len() as f32)) as usize;
-    let mut travelled = phase;
-    // Consecutive segments of one band are drawn as one path, so a stroke costs one shape per
-    // colour run instead of one per segment.
+    let period = effect_period(width);
+    let mut travelled = effect_phase(anchor, z);
+    let mut budget = MAX_EFFECT_SEGMENTS;
+    // Consecutive pieces of one band are drawn as one path, so a stroke costs one shape per
+    // colour run instead of one per piece.
     let mut run: Vec<Pos2> = vec![pts[0]];
-    let mut run_band = band_at(travelled);
+    let mut run_band = effect_band(travelled, period, bands.len());
     for pair in pts.windows(2) {
-        travelled += (pair[1] - pair[0]).length();
-        let next = band_at(travelled);
-        if next == run_band {
-            run.push(pair[1]);
-        } else {
-            p.add(PathShape::line(std::mem::take(&mut run), PathStroke::new(width.max(1.0), band(run_band))));
-            run.push(pair[0]);
-            run.push(pair[1]);
-            run_band = next;
+        let delta = pair[1] - pair[0];
+        let len = delta.length();
+        if len <= 0.0 {
+            continue;
         }
+        walk_effect_segment(travelled, len, period, bands.len(), &mut budget, |u, v, band| {
+            let a = pair[0] + delta * u;
+            let b = pair[0] + delta * v;
+            if band == run_band {
+                run.push(b);
+            } else {
+                if run.len() >= 2 {
+                    p.add(PathShape::line(std::mem::take(&mut run), PathStroke::new(width.max(1.0), band_color(run_band))));
+                } else {
+                    run.clear();
+                }
+                run.push(a);
+                run.push(b);
+                run_band = band;
+            }
+        });
+        travelled += len;
     }
-    p.add(PathShape::line(run, PathStroke::new(width.max(1.0), band(run_band))));
+    if run.len() >= 2 {
+        p.add(PathShape::line(run, PathStroke::new(width.max(1.0), band_color(run_band))));
+    }
 }
 
 /// Turn everything painted on `p`'s layer since `start` by `deg` clockwise about `c`.
@@ -1077,8 +1157,18 @@ pub(crate) mod tests {
     fn a_long_textured_stroke_paints_a_bounded_mesh() {
         let pts: Vec<Pos2> = (0..5000).map(|i| pos2(i as f32, 0.0)).collect();
         let pressure = vec![16_384u16; pts.len()];
-        let mesh =
-            textured_mesh(&pts, 4.0, gridcraft_engine::model::InkTool::BrushPen, &pressure, Color32::WHITE, egui::TextureId::Managed(1), 1.0, 4.0);
+        let mesh = textured_mesh(
+            &pts,
+            TexturedStroke {
+                tool: gridcraft_engine::model::InkTool::BrushPen,
+                width: 4.0,
+                pressure: &pressure,
+                tint: Color32::WHITE,
+                texture: egui::TextureId::Managed(1),
+                aspect: 1.0,
+                tile: 4.0,
+            },
+        );
         assert!(
             mesh.vertices.len() <= 4 * MAX_PAINT_POINTS,
             "the mesh is bounded per frame: {} vertices for {} recorded points",

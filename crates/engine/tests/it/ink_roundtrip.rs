@@ -135,6 +135,24 @@ fn horizontal_vertical_and_signed_highlighter_strokes_survive_reopening() {
     }
 }
 
+/// A pressure list shorter than the stroke's points survives save and reopen: the recorded
+/// samples stay recorded instead of being replaced by synthesized pressure on reopen.
+#[test]
+fn a_partial_pressure_list_survives_a_save_and_reopen() {
+    let mut session = workbook();
+    session
+        .execute(
+            "draw.stroke",
+            json!({"points": [[100.0, 100.0], [140.0, 120.0], [180.0, 100.0]], "width": 3, "brush": "fountainPen", "pressure": [2000, 9000]}),
+        )
+        .unwrap();
+    let before = shapes(&session)[0].ink.as_ref().expect("native ink").pressure.clone();
+    assert_eq!(before, vec![2000, 9000]);
+    let reopened = reopen(&mut session);
+    let after = shapes(&reopened)[0].ink.as_ref().expect("editable ink after reopen").pressure.clone();
+    assert_eq!(after, before, "the recorded partial samples survive the round trip");
+}
+
 /// A stroke keeps its brush, colour, width, pressure and creation key through a save and reopen.
 #[test]
 fn engine_strokes_keep_their_ink_style_and_key_across_save_and_open() {

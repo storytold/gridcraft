@@ -309,14 +309,16 @@ fn handle_draw_tool(app: &mut SheetApp, input: &InteractionInput<'_>) -> bool {
                         crate::chartview::paint_brush(
                             input.ui.painter(),
                             &pts,
-                            tool,
-                            effect,
-                            &[],
-                            color,
-                            along * geo.z,
-                            across * geo.z,
-                            anchor,
-                            geo.z,
+                            crate::chartview::BrushPaint {
+                                tool,
+                                effect,
+                                pressure: &[],
+                                color,
+                                width: along * geo.z,
+                                across: across * geo.z,
+                                anchor,
+                                z: geo.z,
+                            },
                         );
                     }
                 }

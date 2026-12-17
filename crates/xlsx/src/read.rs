@@ -465,6 +465,9 @@ fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, from: crate::ink_sh
                 if existing.order.is_none() {
                     existing.order = extras.order;
                 }
+                if existing.pressure.is_none() {
+                    existing.pressure = extras.pressure;
+                }
             }
         }
     }

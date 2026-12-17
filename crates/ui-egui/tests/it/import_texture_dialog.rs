@@ -106,6 +106,20 @@ fn an_oversized_pick_is_refused_and_the_dialog_states_the_limits() {
     assert!(h.state().session.active().unwrap().wb.ink_textures.is_empty(), "an oversized image is not imported");
 }
 
+/// The dialog's fixed text passes through the language lookup: a translated catalog entry shows
+/// instead of the raw English label.
+#[test]
+fn the_import_dialog_labels_follow_the_language() {
+    let (services, _) = picker();
+    let mut h = harness(services);
+    h.state_mut().run("app.language.set", json!({"language": "es"})).unwrap();
+    h.state_mut().open_dialog("importTexture", json!({}));
+    h.run_steps(4);
+    let browse = gridcraft_ui_egui::i18n::Language::Es.tr("Browse…");
+    assert_ne!(browse, "Browse…", "the Spanish catalog translates Browse…");
+    assert!(h.query_by_label(browse).is_some(), "the dialog's Browse button uses the language lookup");
+}
+
 /// While a pick is pending the dialog waits for it: OK must not import the image staged before
 /// it, and a dismissed pick ends the wait, so that image can still be confirmed.
 #[test]

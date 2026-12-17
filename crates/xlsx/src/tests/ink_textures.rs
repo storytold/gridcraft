@@ -36,11 +36,11 @@ fn sample() -> InkSheetData {
         ink: [
             (
                 "{11111111-2222-3333-4444-555555555555}".to_string(),
-                InkExtras { texture: Some("ab".repeat(16)), scale: Some(0.5), tool: None, order: Some(3) },
+                InkExtras { texture: Some("ab".repeat(16)), scale: Some(0.5), tool: None, order: Some(3), pressure: None },
             ),
             (
                 "{AAAAAAAA-0000-0000-0000-000000000000}".to_string(),
-                InkExtras { texture: None, scale: None, tool: Some("brushPen".into()), order: None },
+                InkExtras { texture: None, scale: None, tool: Some("brushPen".into()), order: None, pressure: None },
             ),
         ]
         .into(),
@@ -150,6 +150,39 @@ fn extras_are_clamped_and_blank_ones_dropped() {
     let extras = back.ink.get(key).expect("kept");
     assert_eq!(extras.scale, Some(512.0));
     assert_eq!(extras.texture.as_deref(), Some("abababababababababababababababab"));
+}
+
+/// A partial pressure list longer than one cell's limit spans cells and still reads back.
+#[test]
+fn a_long_partial_pressure_list_spans_cells() {
+    let samples: Vec<u16> = (0..17_000).map(|i| (i % 32_768) as u16).collect();
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let data =
+        InkSheetData { textures: Vec::new(), ink: [(key.to_string(), InkExtras { pressure: Some(samples.clone()), ..Default::default() })].into() };
+    let sheet = build(INK_SHEET_NAME, &data);
+    let used: Vec<u32> = (3..40).filter(|c| sheet.cells.get(CellRef::new(2, *c)).is_some()).collect();
+    assert!(used.len() > 1, "the pressure payload must be split");
+    assert!(used.iter().all(|c| sheet.cells.get(CellRef::new(2, *c)).is_some_and(|cell| cell.value.to_text().unwrap().len() <= 30_000)));
+    let back = parse(&sheet).expect("reads back");
+    assert_eq!(back.ink.get(key).and_then(|e| e.pressure.as_deref()), Some(samples.as_slice()));
+}
+
+/// A partial pressure list travels in the hidden sheet: the InkML trace carries one value per
+/// point, so without this a shorter device recording would be dropped on reopen.
+#[test]
+fn a_partial_pressure_list_survives_a_save_and_reopen() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let mut wb = with_shape(ink_shape(1, key));
+    {
+        let shape = &mut Arc::make_mut(&mut wb.sheets[0]).shapes[0];
+        let ink = shape.ink.as_mut().expect("ink");
+        ink.pressure = vec![2000, 9000];
+    }
+    let bytes = write_xlsx(&wb).expect("writes");
+    assert!(sheet_names(&bytes).iter().any(|n| n.starts_with(INK_SHEET_NAME)), "the hidden sheet holds the partial list");
+    let (back, _) = read_xlsx(&bytes).expect("reads");
+    let ink = back.sheets[0].shapes[0].ink.as_ref().expect("the stroke keeps its brush");
+    assert_eq!(ink.pressure, vec![2000, 9000]);
 }
 
 /// The hidden sheet's name gains a suffix rather than colliding with a person's sheet.
@@ -353,11 +386,13 @@ fn later_readable_ink_sheets_are_merged_not_dropped() {
     Arc::make_mut(&mut wb.sheets[0]).shapes.push(ink_shape(2, second_key));
     let first = InkSheetData {
         textures: vec![first_texture],
-        ink: [(first_key.to_string(), InkExtras { texture: Some(first_id.clone()), scale: Some(0.5), tool: None, order: None })].into(),
+        ink: [(first_key.to_string(), InkExtras { texture: Some(first_id.clone()), scale: Some(0.5), tool: None, order: None, pressure: None })]
+            .into(),
     };
     let second = InkSheetData {
         textures: vec![second_texture],
-        ink: [(second_key.to_string(), InkExtras { texture: None, scale: None, tool: Some("brushPen".into()), order: Some(4) })].into(),
+        ink: [(second_key.to_string(), InkExtras { texture: None, scale: None, tool: Some("brushPen".into()), order: Some(4), pressure: None })]
+            .into(),
     };
     wb.sheets.push(Arc::new(build(INK_SHEET_NAME, &first)));
     wb.sheets.push(Arc::new(build("GridCraft Ink 2", &second)));

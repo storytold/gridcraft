@@ -18,6 +18,7 @@
 //! A2  kind               B2  key        C2 name  D2 mime  E2 width  F2 height  G2 data
 //! A3  texture            B3  <id>       C3 …     D3 …     E3 …      F3 …       G3.. base64 chunks
 //! A4  ink                B4  <GUID>     C4 {"texture":"…","scale":0.5,"tool":"brushPen"}
+//! D4.. base64 chunks of a partial pressure list (u16 little-endian), when the stroke has one
 //! ```
 //!
 //! Base64 is split under the 32,767-character cell limit. Everything read back is hostile input:
@@ -27,7 +28,7 @@ use std::collections::BTreeMap;
 
 use gridcraft_core::{CellRef, Value};
 use gridcraft_model::ink::{InkTexture, MAX_INK_TEXTURE_BYTES};
-use gridcraft_model::{InkStyle, InkTool, Sheet, Visibility, Workbook};
+use gridcraft_model::{InkStyle, InkTool, Shape, Sheet, Visibility, Workbook};
 use serde::{Deserialize, Serialize};
 
 /// The sheet's name, and the marker its A1 holds so a sheet of the same name that is not ours
@@ -43,8 +44,11 @@ const CHUNK_CHARS: usize = 30_000;
 const MAX_INK_ENTRIES: usize = 100_000;
 /// The longest stable key (a GUID is 38 characters) and name kept from a file.
 const MAX_KEY_CHARS: usize = 64;
+/// The most partial pressure samples all ink rows of one sheet may carry, so a hostile sheet
+/// cannot allocate without bound. Far past any real drawing.
+const MAX_INK_PRESSURE_TOTAL: usize = 1_048_576;
 
-/// The GridCraft-only data of one ink stroke, as the hidden sheet's JSON holds it.
+/// The GridCraft-only data of one ink stroke, as the hidden sheet holds it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct InkExtras {
     /// Id of the imported texture the stroke paints with.
@@ -61,12 +65,21 @@ pub struct InkExtras {
     /// is the only channel that survives an Excel round trip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
+    /// The recorded pressure samples when there are fewer than the stroke has points: InkML's
+    /// `F` channel is one value per point, so a partial device recording has no place there and
+    /// travels in this sheet's chunked cells instead.
+    #[serde(skip)]
+    pub pressure: Option<Vec<u16>>,
 }
 
 impl InkExtras {
     /// Whether the record holds anything at all.
     pub fn is_empty(&self) -> bool {
-        self.texture.is_none() && self.scale.is_none() && self.tool.is_none() && self.order.is_none()
+        self.texture.is_none()
+            && self.scale.is_none()
+            && self.tool.is_none()
+            && self.order.is_none()
+            && self.pressure.as_ref().is_none_or(Vec::is_empty)
     }
 }
 
@@ -154,6 +167,17 @@ pub fn build(name: &str, data: &InkSheetData) -> Sheet {
         put(&mut sheet, row, 0, Value::text("ink"));
         put(&mut sheet, row, 1, Value::text(key.as_str()));
         put(&mut sheet, row, 2, Value::text(json));
+        if let Some(pressure) = extras.pressure.as_deref().filter(|p| !p.is_empty()) {
+            let mut bytes = Vec::with_capacity(pressure.len() * 2);
+            for sample in pressure {
+                bytes.extend_from_slice(&sample.to_le_bytes());
+            }
+            let encoded = gridcraft_model::b64::encode(&bytes);
+            for (i, chunk) in encoded.as_bytes().chunks(CHUNK_CHARS).enumerate() {
+                let chunk = String::from_utf8_lossy(chunk);
+                put(&mut sheet, row, 3 + i as u32, Value::text(chunk.as_ref()));
+            }
+        }
         row += 1;
     }
     sheet
@@ -176,6 +200,7 @@ pub fn parse(sheet: &Sheet) -> Option<InkSheetData> {
     // The store's total byte budget is spent as the sheet is read, so a sheet of many small
     // textures cannot grow the workbook past it any more than one huge texture can.
     let mut store_bytes = 0usize;
+    let mut pressure_samples = 0usize;
     for row in rows.values() {
         let text = |col: u32| row.get(&col).map(String::as_str).unwrap_or("");
         match text(0) {
@@ -203,6 +228,25 @@ pub fn parse(sheet: &Sheet) -> Option<InkSheetData> {
                     continue;
                 }
                 let Ok(extras) = serde_json::from_str::<InkExtras>(text(2)) else { continue };
+                let chunks: Vec<&str> = row.range(3..).map(|(_, chunk)| chunk.as_str()).filter(|chunk| !chunk.is_empty()).collect();
+                let pressure = if chunks.is_empty() {
+                    None
+                } else {
+                    let Some(encoded) = join_base64(chunks.into_iter(), gridcraft_model::MAX_INK_PRESSURE * 2) else { continue };
+                    let Some(bytes) = gridcraft_model::b64::decode(&encoded) else { continue };
+                    if bytes.is_empty() || bytes.len() % 2 != 0 {
+                        continue;
+                    }
+                    let samples: Vec<u16> = bytes
+                        .chunks_exact(2)
+                        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]).min(gridcraft_model::MAX_INK_PRESSURE_VALUE))
+                        .collect();
+                    if pressure_samples.saturating_add(samples.len()) > MAX_INK_PRESSURE_TOTAL {
+                        continue;
+                    }
+                    pressure_samples += samples.len();
+                    Some(samples)
+                };
                 let extras = InkExtras {
                     texture: extras.texture.filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
                     scale: extras
@@ -211,6 +255,7 @@ pub fn parse(sheet: &Sheet) -> Option<InkSheetData> {
                         .map(|s| s.clamp(gridcraft_model::MIN_INK_TEXTURE_SCALE, gridcraft_model::MAX_INK_TEXTURE_SCALE)),
                     tool: extras.tool.filter(|t| !t.trim().is_empty() && t.chars().count() <= 32),
                     order: extras.order,
+                    pressure,
                 };
                 if !extras.is_empty() {
                     data.ink.insert(key.to_string(), extras);
@@ -275,10 +320,16 @@ fn tool_from_name(name: &str) -> Option<InkTool> {
     })
 }
 
+/// The number of points a stroke's `text` holds, counted as the InkML writer parses it.
+fn stroke_point_count(shape: &Shape) -> usize {
+    shape.text.split(';').filter(|point| !point.trim().is_empty()).count()
+}
+
 /// What a save must keep that the file format itself cannot: the imported textures, and for each
 /// stroke its texture id, repeat scale, brush subtype and draw order, keyed by the stroke's stable
-/// `a16:creationId`. `None` when there is nothing of the sort, so an Excel-representable workbook
-/// never gains the sheet.
+/// `a16:creationId`. A pressure list shorter than the stroke's points also rides here, since the
+/// InkML `F` channel holds one value per point. `None` when there is nothing of the sort, so an
+/// Excel-representable workbook never gains the sheet.
 pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
     let mut data = InkSheetData { textures: wb.ink_textures.clone(), ink: BTreeMap::new() };
     for sheet in &wb.sheets {
@@ -295,6 +346,7 @@ pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
                 // default a single stroke needs no record for.
                 tool: tool_needs_extension(ink).then(|| tool_name(ink.tool).to_string()),
                 order: (ink.order > 0).then_some(ink.order),
+                pressure: (!ink.pressure.is_empty() && ink.pressure.len() < stroke_point_count(shape)).then(|| ink.pressure.clone()),
             };
             if !extras.is_empty() {
                 data.ink.insert(key.to_string(), extras);
@@ -324,6 +376,9 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) {
             }
             if let Some(order) = extras.order {
                 ink.order = order;
+            }
+            if let Some(pressure) = &extras.pressure {
+                ink.pressure = pressure.clone();
             }
         }
     }

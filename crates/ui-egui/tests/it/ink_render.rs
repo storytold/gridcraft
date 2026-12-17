@@ -114,6 +114,60 @@ fn effect_bands_follow_the_brush_shape() {
     }
 }
 
+/// An effect stroke with only two recorded points still paints every band its length crosses:
+/// long segments are split at the band boundaries instead of taking one colour, and a tapered
+/// brush interpolates its pressure across the split points.
+#[test]
+fn effect_bands_split_long_segments_between_sparse_points() {
+    let palette = gridcraft_ui_egui::pen_icon::effect_colors("rainbow");
+    assert!(palette.len() > 1, "the rainbow effect has several bands");
+    for (brush, tapered) in [("pen", false), ("fountainPen", true)] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute(
+            "draw.stroke",
+            json!({"points": [[40, 80], [600, 80]], "color": "#1F5FC9", "width": 4.0, "brush": brush, "effect": "rainbow", "pressure": [32767, 2000]}),
+        )
+        .unwrap();
+        let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+            |ui, app: &mut SheetApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            crate::common::app(s),
+        );
+        h.run_steps(4);
+        let near = |v: u8, w: u8| (i32::from(v) - i32::from(w)).abs() <= 4;
+        let mut bands = 0usize;
+        let mut widths = Vec::new();
+        for shape in &h.output().shapes {
+            let (a, b, width, color) = match &shape.shape {
+                Shape::Path(p) if p.points.len() == 2 => {
+                    let ColorMode::Solid(c) = p.stroke.color else { continue };
+                    (p.points[0], p.points[1], p.stroke.width, c)
+                }
+                Shape::LineSegment { points, stroke } => (points[0], points[1], stroke.width, stroke.color),
+                _ => continue,
+            };
+            if (a.y - b.y).abs() >= 3.0 || width <= 1.0 {
+                continue;
+            }
+            let [r, g, bl, _] = color.to_srgba_unmultiplied();
+            if palette.iter().any(|band| near(band.r(), r) && near(band.g(), g) && near(band.b(), bl)) {
+                bands += 1;
+                widths.push(width);
+            }
+        }
+        assert!(bands > 1, "a long segment between two sparse points paints more than one band ({brush}): {bands}");
+        if tapered {
+            let mut sorted = widths.clone();
+            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            sorted.dedup_by(|a, b| (*a - *b).abs() < 0.05);
+            assert!(sorted.len() > 1, "the tapered pieces interpolate pressure across the band splits ({brush}): {widths:?}");
+        }
+    }
+}
+
 /// A built-in effect keeps the brush's opacity: the Highlighter and Pencil overlays stay
 /// translucent like their base stroke, while a Pen's effect stays opaque.
 #[test]

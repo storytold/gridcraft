@@ -63,8 +63,9 @@ Pen) and the draw order ride in GridCraft-only `brushProperty` names that Excel 
 tool name is written only for those two (and for a Pencil whose texture would hide its marker).
 Excel preserves the `a16:creationId` GUID, which is
 the stroke's stable key. GridCraft-only ink data Excel would otherwise lose — user-imported brush
-textures (base64, chunked under the cell limit), each stroke's texture id and repeat scale, and the
-brush subtype and draw order, keyed by that GUID — travels in a veryHidden `GridCraft Ink`
+textures (base64, chunked under the cell limit), each stroke's texture id and repeat scale, a
+pressure list shorter than its points (chunked the same way), and the brush subtype and draw order,
+keyed by that GUID — travels in a veryHidden `GridCraft Ink`
 worksheet, written only while such data exists and read back on open; Excel preserves the sheet and
 its cell values, so a textured stroke survives save → Excel open/save → reopen here while Excel
 shows the base stroke (colour plus the nearest built-in effect or none). Legacy DrawingML polylines

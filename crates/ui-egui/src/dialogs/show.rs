@@ -559,6 +559,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
 /// The Import Brush Texture dialog: the same native and browser pickers as a picture; the engine
 /// command takes either a path or the picked bytes, so the web build never needs a path.
 fn import_texture(app: &mut SheetApp, d: &mut Dialog, ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) {
+    let lang = crate::i18n::current(ui.ctx());
     match take_picked(d) {
         Some(crate::Picked::Cancelled) => {
             // The picker was dismissed: nothing was chosen, so the image the dialog had staged
@@ -573,7 +574,7 @@ fn import_texture(app: &mut SheetApp, d: &mut Dialog, ui: &mut egui::Ui, confirm
                 d.values.remove("base64");
                 d.values.remove("name");
                 d.values.remove("path");
-                app.message = Some((d.title.clone(), "Choose a PNG or JPEG no larger than 16 MiB and 8192 pixels a side.".into()));
+                app.message = Some((d.title.clone(), lang.tr("Choose a PNG or JPEG no larger than 16 MiB and 8192 pixels a side.").to_string()));
             } else {
                 d.values.remove("path");
                 d.values.insert("name".into(), json!(name));
@@ -583,12 +584,12 @@ fn import_texture(app: &mut SheetApp, d: &mut Dialog, ui: &mut egui::Ui, confirm
         None => {}
     }
     // The limits are part of the dialog, not only of the error after a rejected pick.
-    let limits = "PNG or JPEG, up to 16 MiB, 8192 pixels a side and 16 million pixels.";
+    let limits = lang.tr("PNG or JPEG, up to 16 MiB, 8192 pixels a side and 16 million pixels.");
     if app.services.pick_picture_async.is_some() {
-        ui.label(d.values.get("name").and_then(Json::as_str).unwrap_or("No image selected"));
+        ui.label(d.values.get("name").and_then(Json::as_str).unwrap_or(lang.tr("No image selected")));
         ui.label(egui::RichText::new(limits).small());
     } else {
-        let path_label = ui.label("Image file path (PNG or JPEG):");
+        let path_label = ui.label(lang.tr("Image file path (PNG or JPEG):"));
         ui.label(egui::RichText::new(limits).small());
         let mut path = d.values.get("path").and_then(Json::as_str).unwrap_or("").to_string();
         if ui.text_edit_singleline(&mut path).labelled_by(path_label.id).changed() {
@@ -599,7 +600,7 @@ fn import_texture(app: &mut SheetApp, d: &mut Dialog, ui: &mut egui::Ui, confirm
             d.values.insert("path".into(), json!(path));
         }
     }
-    if (app.services.pick_picture.is_some() || app.services.pick_picture_async.is_some()) && ui.button("Browse…").clicked() {
+    if (app.services.pick_picture.is_some() || app.services.pick_picture_async.is_some()) && ui.button(lang.tr("Browse…")).clicked() {
         if let Some(start) = &app.services.pick_picture_async {
             let inbox = crate::PictureInbox::default();
             start(inbox.clone());
