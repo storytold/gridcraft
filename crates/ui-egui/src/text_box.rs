@@ -43,15 +43,8 @@ impl SheetApp {
             self.message = Some(("Text Box".into(), "The cell or chart you're trying to change is on a protected sheet.".into()));
             return false;
         }
-        self.text_box_editor = Some(EditState {
-            id,
-            text: shape.text.clone(),
-            uid: d.uid,
-            sheet_uid,
-            original: shape.text.clone(),
-            request_focus: true,
-            rect: None,
-        });
+        self.text_box_editor =
+            Some(EditState { id, text: shape.text.clone(), uid: d.uid, sheet_uid, original: shape.text.clone(), request_focus: true, rect: None });
         self.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Shape, id));
         self.grid.drag = crate::grid::Drag::None;
         self.grid.drag_select = false;
