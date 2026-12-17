@@ -53,7 +53,7 @@ fn the_host_closes_the_document() {
 fn the_popover_shows_the_host_session() {
     let closed = Rc::new(Cell::new(0));
     let mut h = harness(closed.clone());
-    h.get_by_label("Share, connecting").click();
+    h.get_by_label("Share: connecting").click();
     h.run_steps(2);
     assert!(h.query_by_label("Room nc:cloud.test:288 · Nextcloud").is_some(), "the host's name, not a transport's");
     assert!(h.query_by_label("Budget.xlsx in Nextcloud").is_some());

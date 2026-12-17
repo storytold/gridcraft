@@ -189,6 +189,38 @@ fn panes_open_list_eval_and_close() {
 }
 
 #[test]
+fn the_per_frame_logic_drains_evals_and_control_requests() {
+    let _one = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
+    let id = load();
+    let web = Rc::new(RefCell::new(Web::default()));
+    let mut app = app_with(Some(Box::new(FakeHost(web.clone()))));
+    let ctx = egui::Context::default();
+    let opened = done(control::handle(&mut app, &ctx, "office.open", &json!({"plugin": id})));
+    let key = opened["result"]["pane"].as_str().unwrap().to_string();
+    web.borrow_mut().inbox.push((key.clone(), json!({"event": "ready"}).to_string()));
+    office_pane::pump(&mut app);
+    let reply = request(&mut app, &ctx, "office.eval", json!({"pane": key, "script": "1"}));
+    let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
+    answer(Ok("42".into()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (req, control_reply) = ControlRequest::new("office.panes", json!({}));
+    tx.send(req).unwrap();
+    app.control_rx = Some(rx);
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert_eq!(reply.try_recv().unwrap(), json!({"ok": true, "result": 42}), "the per-frame logic delivers finished evals");
+    assert_eq!(control_reply.try_recv().unwrap()["ok"], true, "the per-frame logic drains control requests");
+    gridcraft_engine::plugin::unload(&id);
+}
+
+#[test]
 fn an_eval_the_page_never_answers_times_out() {
     let _one = PLUGINS.lock().unwrap_or_else(|e| e.into_inner());
     let id = load();

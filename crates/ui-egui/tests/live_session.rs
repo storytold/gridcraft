@@ -51,7 +51,7 @@ fn a_live_session_shows_and_merges() {
     exchange(&mut h, &mut bob);
     assert_eq!(bob.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::Text("Budget".into()));
     h.run_steps(2);
-    let _ = h.get_by_label("Share, live");
+    let _ = h.get_by_label("Share: live");
 
     // Bob types and selects: Ann sees the value (highlighted) and Bob in the room.
     bob.execute("cell.set", json!({"cell": "B2", "input": "42"})).unwrap();

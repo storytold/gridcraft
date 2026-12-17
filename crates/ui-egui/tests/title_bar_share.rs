@@ -71,7 +71,7 @@ fn session_with(n: usize, width: f32) -> (H, Vec<Session>) {
     s.execute("sheet.activate", json!({"sheet": 1 - second})).unwrap();
     s.collab_join_in_memory(json!({"room": "q4", "mode": "share", "user": {"id": "u-ann", "name": "Ann Lee", "color": "#3B7DD8"}})).unwrap();
     let mut h = harness(s, width);
-    assert!(h.query_by_label("Share, connecting").is_some(), "before the transport says online, the button says connecting");
+    assert!(h.query_by_label("Share: connecting").is_some(), "before the transport says online, the button says connecting");
     let mut peers: Vec<Session> = PEOPLE
         .iter()
         .take(n)
@@ -94,7 +94,7 @@ fn share_without_a_transport_points_at_add_ins() {
     s.new_workbook();
     let mut h = harness(s, 1200.0);
     // Not in a session: plain "Share", no circles.
-    assert!(h.query_by_label("Share, live").is_none());
+    assert!(h.query_by_label("Share: live").is_none());
     h.get_by_label("Share").click();
     h.run_steps(3);
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name().to_string()).as_deref(), Some("collabShare"));
@@ -108,7 +108,7 @@ fn share_without_a_transport_points_at_add_ins() {
 #[test]
 fn a_session_shows_its_state_and_people_with_overflow() {
     let (mut h, mut peers) = session_with(5, 1200.0);
-    assert!(h.query_by_label("Share, live").is_some(), "online");
+    assert!(h.query_by_label("Share: live").is_some(), "online");
     // Six people: three others, "+2", then you.
     for name in ["Bob Rossi", "Chiara", "Dan Okafor", "Ann Lee (you)"] {
         assert!(h.query_by_label(name).is_some(), "{name} has a circle");
@@ -138,7 +138,7 @@ fn a_session_shows_its_state_and_people_with_overflow() {
     assert_eq!(app.session.active().unwrap().selection.active.a1(), "A1", "your own selection stays");
 
     // The popover: everyone, and Leave.
-    h.get_by_label("Share, live").click();
+    h.get_by_label("Share: live").click();
     h.run_steps(2);
     let _ = h.get_by_label("Femi");
     h.get_by_label("Leave").click();
@@ -150,8 +150,8 @@ fn a_session_shows_its_state_and_people_with_overflow() {
 #[test]
 fn a_narrow_window_keeps_share_and_fewer_circles() {
     let (h, _peers) = session_with(5, 640.0);
-    assert!(h.query_by_label("Share, live").is_some(), "Share always shows");
-    let share = h.get_by_label("Share, live").rect();
+    assert!(h.query_by_label("Share: live").is_some(), "Share always shows");
+    let share = h.get_by_label("Share: live").rect();
     assert!(share.right() <= 640.0, "inside the window");
     // Whatever circles fit stay inside the window, left of Share, and don't overlap the left controls.
     // The left controls (AutoSave switch to More commands) end before x = 220 at this width.
@@ -172,7 +172,7 @@ fn a_narrow_window_keeps_share_and_fewer_circles() {
 fn a_transport_invitation_is_offered_in_the_popover() {
     let (mut h, _peers) = session_with(1, 1200.0);
     h.state_mut().collab_invites.insert((gridcraft_engine::collab::IN_MEMORY.into(), "q4".into()), "craft+mqtt://broker:1883/q4#k=abc".into());
-    h.get_by_label("Share, live").click();
+    h.get_by_label("Share: live").click();
     h.run_steps(2);
     h.get_by_label("Copy invitation").click();
     h.run_steps(2);

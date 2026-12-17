@@ -889,6 +889,33 @@ fn blocking_a_failed_addin_keeps_its_permanent_failure() {
 }
 
 #[test]
+fn blocking_a_failed_addin_through_requirements_keeps_its_state() {
+    crate::unload("t.failed.req.leaf");
+    crate::unload("t.failed.req.boss");
+    let leaf = Manifest::parse(&json!({"id": "t.failed.req.leaf", "name": "Leaf", "version": "1.0.0", "run": {"command": "true"}}).to_string()).unwrap();
+    crate::install(leaf, std::env::temp_dir()).unwrap();
+    let boss = Manifest::parse(
+        &json!({"id": "t.failed.req.boss", "name": "Boss", "run": {"command": "true"},
+            "requires": {"addins": [{"id": "t.failed.req.leaf", "version": "^1.0.0"}]}})
+        .to_string(),
+    )
+    .unwrap();
+    crate::install(boss, std::env::temp_dir()).unwrap();
+    let p = crate::get("t.failed.req.boss").unwrap();
+    assert!(p.active(), "{:?}", p.blocked_by());
+    p.fail("flooded the app");
+    assert_eq!(p.status(), "failed: flooded the app");
+    assert!(crate::unload("t.failed.req.leaf"), "unloading the required plugin blocks boss");
+    assert!(p.is_blocked());
+    let leaf = Manifest::parse(&json!({"id": "t.failed.req.leaf", "name": "Leaf", "version": "1.0.0", "run": {"command": "true"}}).to_string()).unwrap();
+    crate::install(leaf, std::env::temp_dir()).unwrap();
+    assert!(!p.is_blocked());
+    assert_eq!(p.status(), "failed: flooded the app", "blocking and unblocking must not erase the permanent failure");
+    crate::unload("t.failed.req.boss");
+    crate::unload("t.failed.req.leaf");
+}
+
+#[test]
 fn request_deadlines_include_time_spent_before_acquisition() {
     let started = std::time::Instant::now() - std::time::Duration::from_millis(12);
     assert!(crate::remaining_timeout(started, std::time::Duration::from_millis(10)).is_none());

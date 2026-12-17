@@ -1184,7 +1184,9 @@ pub fn refresh() -> requires::Resolution {
             let old = match p.state.try_lock() {
                 Ok(mut guard) => {
                     *lock(&p.notifier) = None;
-                    Some(std::mem::replace(&mut guard.0, State::Idle))
+                    // Blocking a failed plugin stops its process but must not erase the permanent
+                    // failure: only turning the plugin off and on (or reloading it) does that.
+                    if matches!(guard.0, State::Failed(_)) { None } else { Some(std::mem::replace(&mut guard.0, State::Idle)) }
                 }
                 Err(_) => None,
             };

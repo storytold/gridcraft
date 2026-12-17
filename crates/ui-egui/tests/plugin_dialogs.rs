@@ -127,3 +127,35 @@ fn a_multiline_code_field_keeps_its_lines() {
     // OK sends the lines as they are.
     assert_eq!(st.ok_run().unwrap()["params"]["fields"]["code"], json!("x <- 1\ny <- 2\nx + y"));
 }
+
+#[test]
+fn a_dialog_stays_for_its_workbook_across_other_windows() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let first = s.active().unwrap().uid;
+    s.new_workbook();
+    assert_ne!(first, s.active().unwrap().uid);
+    let first_window = s.windows().iter().find(|w| w.doc_uid == first).map(|w| w.id).unwrap();
+    let mut app = SheetApp::new(s, Default::default());
+    let dialog =
+        gridcraft_engine::plugin::dialog::Dialog::parse(&json!({"kind": "message", "title": "First workbook", "command": "next"})).unwrap();
+    app.plugin_dialog = Some(gridcraft_ui_egui::plugin_ui::DialogState::new("org.gridcraft.test-dialogs", dialog, Some(first)));
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.state().plugin_dialog.is_some(), "another workbook's pass must not drop the dialog");
+    // The owning window draws it.
+    h.state_mut().session.show_window(first_window);
+    h.run_steps(3);
+    assert!(h.state().plugin_dialog.is_some(), "the owning workbook keeps the dialog");
+    // Closing the workbook drops it.
+    h.state_mut().session.close_document(0);
+    h.run_steps(3);
+    assert!(h.state().plugin_dialog.is_none(), "a closed workbook's dialog goes");
+}

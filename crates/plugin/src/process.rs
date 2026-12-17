@@ -210,10 +210,11 @@ mod native {
                         Ok(_) => match serde_json::from_slice::<Json>(&line) {
                             Ok(msg) => {
                                 let method = msg.get("method").and_then(Json::as_str);
-                                // `host/log` and `host/message` are anytime requests even while
-                                // an app request is in flight: they belong on the main loop, not
-                                // in the active request's reply inbox (protocol 1.1 calls stay).
-                                let anytime = method.is_some_and(|m| matches!(m, "host/log" | "host/message"));
+                                // `host/log` is an anytime request even while an app request is in
+                                // flight: it belongs on the main loop, not in the active request's
+                                // reply inbox (protocol 1.1 calls stay). `host/message` belongs to
+                                // the request that is busy (a macro or event), which shows it.
+                                let anytime = method.is_some_and(|m| matches!(m, "host/log"));
                                 // Protocol 2: what the plugin says on its own goes to the app's
                                 // main loop; other `host/…` requests during an app request are
                                 // answered by that request.

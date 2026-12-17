@@ -298,9 +298,16 @@ enum DialogAction {
 /// close it.
 pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(mut st) = app.plugin_dialog.take() else { return };
-    if st.doc.is_some_and(|uid| app.session.active().is_none_or(|d| d.uid != uid)) {
-        // The workbook changed since the dialog opened: its values belong to the old one.
-        return;
+    if let Some(uid) = st.doc {
+        if app.session.documents().iter().all(|d| d.uid != uid) {
+            // Its workbook was closed since the dialog opened.
+            return;
+        }
+        if app.session.active().is_none_or(|d| d.uid != uid) {
+            // Another window's pass: the dialog belongs to the window showing its workbook.
+            app.plugin_dialog = Some(st);
+            return;
+        }
     }
     let lang = app.ui.language;
     let t = crate::theme::Tokens::get(ctx);
