@@ -620,6 +620,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
         }
         sheet.print.page_order = ps.page_order.as_deref().and_then(PageOrder::parse).unwrap_or_default();
         sheet.print.first_page_number = if ps.use_first_page_number.unwrap_or(false) { ps.first_page_number } else { None };
+        sheet.print.black_and_white = ps.black_and_white;
         let dimensions = ps
             .paper_width
             .as_deref()
@@ -631,6 +632,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
             Some((w, h)) => gridcraft_model::paper::for_size(w, h),
             None => ps.paper_size.and_then(paper_name),
         };
+        sheet.print.error_print_mode = ps.errors.as_deref().and_then(gridcraft_model::ErrorPrintMode::parse);
         if let Some(p) = paper {
             sheet.print.paper = p.to_string();
         }
@@ -693,7 +695,7 @@ fn push_hyperlink(cx: &mut Ctx<'_>, name: &str, h: RawHyperlink<'_>, rels: &Hash
     }
     let tooltip = h.tooltip.map(|t| truncate_chars(t, MAX_TOOLTIP_CHARS));
     let link_bytes = (target.len() + tooltip.as_ref().map_or(0, String::len)) as u64;
-    let link = Hyperlink { target, tooltip, external };
+    let link = Hyperlink { target, tooltip, external, auto_pasted: false };
     for c in h.range.iter() {
         if budget.cells >= MAX_HYPERLINK_CELLS {
             cx.warn(format!("sheet \"{name}\": hyperlinks past the first {MAX_HYPERLINK_CELLS} cells were dropped"));
@@ -1336,6 +1338,7 @@ mod tests {
             xf_map: vec![],
             dxfs: vec![],
             palette: vec![],
+            shape_outline_theme: None,
             date_system: DateSystem::D1900,
             styles: Default::default(),
             persons: Default::default(),

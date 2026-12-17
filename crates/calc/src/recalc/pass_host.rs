@@ -1,5 +1,6 @@
 use super::graph::{Graph, HashMap, HashSet, Key};
 use super::{Evaluator, Host, SavedFormula, SavedFormulaReason, Workbook, stack_position};
+use crate::eval::NameLookup;
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
@@ -13,7 +14,6 @@ const MAX_NESTED: usize = 64;
 /// Formula evaluations iterative calculation may spend on one recalculation (passes × formulas
 /// evaluated again), however high Maximum Iterations is.
 const MAX_ITERATION_WORK: usize = 10_000_000;
-
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
 
@@ -93,10 +93,12 @@ pub(super) struct PassHost<'a> {
     /// result is laid out (an array spills from the cell, as a formula's does). Each one is in
     /// `pending` until it is laid out, so a formula that reads it first gets its new value.
     python: HashMap<Key, Value>,
-    /// Thread that evaluated each formula finished in this pass (merged into [`Calc::last_formula_thread`]).
     pub(super) thread_log: Vec<(Key, std::thread::ThreadId)>,
-    /// Parallel results not yet folded into `results`, in level order.
     pub(super) direct: Vec<(Key, Value)>,
+    /// Finds the workbook's names for the round (see [`NameLookup`]); built again in each round.
+    name_lookup: NameLookup,
+    /// Set for a one-shot evaluation by `evaluate_expr_at` and `evaluate_bounded`: `name_expr` scans names instead of building `name_lookup`.
+    pub(super) one_shot: bool,
 }
 
 impl<'a> PassHost<'a> {
@@ -143,6 +145,8 @@ impl<'a> PassHost<'a> {
             python: HashMap::default(),
             thread_log: Vec::new(),
             direct: Vec::new(),
+            name_lookup: NameLookup::default(),
+            one_shot: false,
         }
     }
 
@@ -818,6 +822,23 @@ impl Host for PassHost<'_> {
     }
     fn stack_exhausted(&mut self) {
         self.out_of_stack = true;
+    }
+    /// Found through `name_lookup`, which scans the workbook's names for the round's first lookups
+    /// and then indexes them once, as they don't change while it runs (the index is built again in
+    /// each round); in a one-shot evaluation always by a scan (see `one_shot`).
+    fn name_position(&mut self, name: &str, scope_sheet: usize) -> Option<usize> {
+        let wb = self.wb;
+        if self.one_shot {
+            // See `one_shot`.
+            wb.name_position(name, scope_sheet)
+        } else {
+            self.name_lookup.find(wb, name, scope_sheet)
+        }
+    }
+    /// As `name_position`, for a workbook-qualified `[0]!Name`.
+    fn workbook_name_position(&mut self, name: &str) -> Option<usize> {
+        let wb = self.wb;
+        if self.one_shot { wb.workbook_name_position(name) } else { self.name_lookup.find_workbook(wb, name) }
     }
     fn spill_range(&mut self, sheet: usize, anchor: CellRef) -> Option<RangeRef> {
         let k = (sheet, anchor);
