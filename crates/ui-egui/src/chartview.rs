@@ -964,8 +964,17 @@ const MAX_EFFECT_SEGMENTS: usize = 1024;
 fn walk_effect_segment(travelled: f32, len: f32, period: f32, bands: usize, budget: &mut usize, mut piece: impl FnMut(f32, f32, usize)) {
     let end = travelled + len;
     let mut d = travelled;
+    // Advance the boundary index instead of deriving it from the rounded distance: at a large
+    // `d`, `(d / period).floor() + 1` times `period` can round back onto `d`, which used to stop
+    // splitting and paint the rest of the segment as one band. If even the next index cannot
+    // advance past `d` (the period is below f32 resolution there), the rest is one piece.
+    let mut boundary = (travelled / period).floor() + 1.0;
     while d < end {
-        let next = ((d / period).floor() + 1.0) * period;
+        let mut next = boundary * period;
+        if next <= d {
+            boundary += 1.0;
+            next = boundary * period;
+        }
         let mid = if *budget > 0 && next > d && next < end {
             *budget -= 1;
             next
@@ -975,6 +984,7 @@ fn walk_effect_segment(travelled: f32, len: f32, period: f32, bands: usize, budg
         let band = effect_band((d + mid) * 0.5, period, bands);
         piece((d - travelled) / len, (mid - travelled) / len, band);
         d = mid;
+        boundary += 1.0;
     }
 }
 
