@@ -1,3 +1,5 @@
+use gridcraft_model::Hyperlink;
+
 use super::cell::input_to_cell;
 use super::paste_special::paste_special;
 use super::{
@@ -373,6 +375,47 @@ pub(super) fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
     moved
 }
 
+/// Apply a pasted link, or drop a stale automatic link while keeping explicit links.
+pub(super) fn update_pasted_hyperlink(
+    cx: &mut crate::cmd::Ctx<'_>,
+    sheet: usize,
+    at: CellRef,
+    incoming: Option<Hyperlink>,
+    cell: Option<&mut Cell>,
+    inherits_style: bool,
+) -> Result<()> {
+    let sh = cx.wb.sheet(sheet).ok_or_else(|| EngineError::Other("no such sheet".into()))?;
+    let existing = sh.hyperlinks.get(&at);
+    if let Some(link) = incoming {
+        if existing != Some(&link) {
+            cx.require_cell_editable(sheet, at)?;
+            cx.sheet_mut(sheet)?.hyperlinks.insert(at, link);
+        }
+    } else if existing.is_some_and(|link| {
+        link.auto_pasted
+            && !cell.as_ref().is_some_and(|next| {
+                next.formula.is_none() && next.py.is_none() && matches!(&next.value, Value::Text(label) if label.as_ref() == link.target.as_str())
+            })
+    }) {
+        cx.require_cell_editable(sheet, at)?;
+        if inherits_style && let Some(next) = cell {
+            let inherited = sh.inherited_style_id(at);
+            next.style = crate::links::remove_hyperlink_style(&mut cx.wb, next.style, inherited);
+        }
+        cx.sheet_mut(sheet)?.hyperlinks.remove(&at);
+    }
+    Ok(())
+}
+
+fn apply_pasted_link_style(cx: &mut crate::cmd::Ctx<'_>, sheet: usize, at: CellRef, cell: &mut Cell) -> Result<()> {
+    let style = crate::links::hyperlink_style(&mut cx.wb, cell.style);
+    if style != cell.style {
+        cx.require_cell_editable(sheet, at)?;
+    }
+    cell.style = style;
+    Ok(())
+}
+
 fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "at", sheet)?.unwrap_or(s.doc()?.selection.current().start);
@@ -388,9 +431,24 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
             for (ci, v) in row.iter().enumerate() {
                 let Some(c) = at.offset(ri as i64, ci as i64) else { continue };
                 let mut cell = input_to_cell(v, sheet, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
+                let existing = cx.wb.sheet(sheet).and_then(|sh| sh.hyperlinks.get(&c));
+                let was_auto_pasted = existing.is_some_and(|link| link.auto_pasted);
+                let may_auto_link = existing.is_none() || was_auto_pasted;
+                let mut hyperlink = None;
                 if let Some(cl) = cell.as_mut() {
                     numeric_from_html(cl, v, html.get(ri).and_then(|r| r.get(ci)), &mut cx.wb);
+                    if may_auto_link
+                        && h == 1
+                        && w == 1
+                        && text.trim_end_matches(['\r', '\n']) == v.as_str()
+                        && matches!(&cl.value, Value::Text(value) if value.as_ref() == v.as_str())
+                        && crate::links::is_pasted_web_address(v)
+                    {
+                        apply_pasted_link_style(cx, sheet, c, cl)?;
+                        hyperlink = Some(Hyperlink { target: v.clone(), tooltip: None, external: true, auto_pasted: true });
+                    }
                 }
+                update_pasted_hyperlink(cx, sheet, c, hyperlink, cell.as_mut(), true)?;
                 let sh = cx.sheet_mut(sheet)?;
                 match cell {
                     Some(cell) => sh.set_cell(c, cell),

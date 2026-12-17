@@ -62,6 +62,9 @@ pub const WRONG_PASSWORD: &str = "The password is incorrect.";
 /// The first open warning of a workbook decrypted with its password.
 pub const DECRYPTED_NOTICE: &str = "This workbook was password-protected. GridCraft saves it without the password.";
 
+/// How the open warning about Google Sheets formulas that kept their saved values begins.
+pub use gridcraft_xlsx::GOOGLE_SHEETS_ADVISORY_PREFIX;
+
 /// Parses a file's bytes into a workbook. `name` picks the format by extension when the bytes
 /// don't say. An encrypted workbook needs [`open_bytes_with_password`].
 pub fn open_bytes(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
@@ -955,6 +958,13 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
             out.push_str("<colgroup>");
             for col in (r.start.col..=r.end.col).filter(|&c| !sh.is_col_hidden(c)) {
                 let _ = write!(out, "<col style=\"width:{}px\">", sh.col_width(col));
+            }
+            out.push_str("</colgroup>");
+        } else if cols_before.last().copied() != Some(r.width()) {
+            // Keep every logical column so hidden cells retain their values and merges keep their spans.
+            out.push_str("<colgroup>");
+            for col in r.start.col..=r.end.col {
+                out.push_str(if sh.is_col_hidden(col) { "<col style=\"visibility:collapse;width:0\">" } else { "<col>" });
             }
             out.push_str("</colgroup>");
         }
