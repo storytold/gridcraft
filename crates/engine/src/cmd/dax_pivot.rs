@@ -430,23 +430,46 @@ fn element_attribute(xml: &str, element: &str, key: &str) -> Option<String> {
             continue;
         }
         let attributes = &rest[..rest.find('<').unwrap_or(rest.len())];
-        let needle = format!("{key}=");
-        let mut search = 0usize;
-        while let Some(found) = attributes.get(search..)?.find(&needle) {
-            let at = search + found;
-            // A whole attribute name: whitespace before it, never another name's characters.
-            if at == 0 || attributes[..at].ends_with(char::is_whitespace) {
-                let value = attributes.get(at + needle.len()..)?;
-                let quote = value.chars().next()?;
-                if quote != '"' && quote != '\'' {
-                    return None;
-                }
-                let raw = value.get(1..)?.split(quote).next()?;
-                return Some(decode_entities(raw));
+        let bytes = attributes.as_bytes();
+        let skip_ws = |mut cursor: usize| {
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
             }
-            search = at + needle.len();
+            cursor
+        };
+        let mut cursor = 0usize;
+        loop {
+            cursor = skip_ws(cursor);
+            if cursor >= bytes.len() || bytes[cursor] == b'>' {
+                return None;
+            }
+            // An attribute name runs to whitespace, `=` or the end of the tag.
+            let name_start = cursor;
+            while cursor < bytes.len() && !bytes[cursor].is_ascii_whitespace() && bytes[cursor] != b'=' && bytes[cursor] != b'>' && bytes[cursor] != b'/' {
+                cursor += 1;
+            }
+            let name = &attributes[name_start..cursor];
+            if name.is_empty() {
+                // `/` (the self-closing slash) or a stray byte: step over it rather than spin.
+                cursor += 1;
+                continue;
+            }
+            cursor = skip_ws(cursor);
+            if bytes.get(cursor) != Some(&b'=') {
+                continue;
+            }
+            cursor = skip_ws(cursor + 1);
+            let quote = *bytes.get(cursor)? as char;
+            if quote != '"' && quote != '\'' {
+                return None;
+            }
+            let value_start = cursor + 1;
+            let end = attributes.get(value_start..)?.find(quote)?;
+            if name == key {
+                return Some(decode_entities(&attributes[value_start..value_start + end]));
+            }
+            cursor = value_start + end + 1;
         }
-        return None;
     }
     None
 }
@@ -853,12 +876,6 @@ fn filters_param(p: &Json) -> Result<Vec<PivotFilter>> {
         let mut allowed = match requested {
             None | Some(Json::Null) => Vec::new(),
             Some(Json::Array(values)) => {
-                // An empty selection has no persisted form: the cache writer rejects a page field
-                // with no member, no blank and no `(All)`, which would fail after the report was
-                // staged. Refuse it here, where nothing has been written yet.
-                if values.is_empty() {
-                    return Err(bad(CMD, "`allowed` selects no value: leave it out for the filter's (All)"));
-                }
                 // This bounds the members of one page filter, not the number of fields on an axis:
                 // a pivot read back from a file can select more than an axis may hold.
                 if values.len() > MAX_AXIS_MEMBERS {
@@ -875,6 +892,12 @@ fn filters_param(p: &Json) -> Result<Vec<PivotFilter>> {
         };
         if include_blank && !allowed.iter().any(|value| matches!(value, Scalar::Blank)) {
             allowed.push(Scalar::Blank);
+        }
+        // An empty selection has no persisted form: the cache writer rejects a page field with no
+        // member, no blank and no `(All)`, which would fail after the report was staged. Checked
+        // after the blank, because `allowed: [], include_blank: true` selects the blank alone.
+        if allowed.is_empty() {
+            return Err(bad(CMD, "`allowed` selects no value: leave it out for the filter's (All)"));
         }
         // The blank counts toward the limit the readback enforces, or a pivot created here would
         // be refused by its own Apply.
@@ -1387,6 +1410,9 @@ mod tests {
         assert_eq!(element_attribute(xml, "location", "firstHeaderRow").as_deref(), Some("1"));
         assert_eq!(element_attribute(r#"<location ref='A3:C7'/>"#, "location", "ref").as_deref(), Some("A3:C7"));
         assert_eq!(element_attribute(r#"<location ref="A3&amp;C7"/>"#, "location", "ref").as_deref(), Some("A3&C7"));
+        // XML allows whitespace around the `=`: `ref = "A3:C7"` is the same attribute.
+        assert_eq!(element_attribute(r#"<location sht="Sheet1" ref = "A3:C7"/>"#, "location", "ref").as_deref(), Some("A3:C7"));
+        assert_eq!(element_attribute(r#"<location ref= 'A3:C7' />"#, "location", "ref").as_deref(), Some("A3:C7"));
         // A longer element name that begins the same way is another element, and an attribute whose
         // name merely ends with the key is another attribute.
         assert_eq!(element_attribute(r#"<locationX ref="A3"/>"#, "location", "ref"), None);

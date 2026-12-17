@@ -933,6 +933,18 @@ fn a_filter_that_selects_nothing_is_refused_before_anything_is_written() {
 }
 
 #[test]
+fn an_empty_allowed_list_with_include_blank_selects_just_the_blank() {
+    let mut s = load();
+    let reply = create(
+        &mut s,
+        json!({"measure": "Total Sales", "filters": [{"field": "Sales[Channel]", "allowed": [], "include_blank": true}], "name": "Mine"}),
+    );
+    assert_eq!(reply["name"], json!("Mine"), "the blank member is a selection the writer supports");
+    let listing = fields(&mut s, json!({"name": "Mine"}));
+    assert_eq!(listing["selected"]["filters"], json!([{"field": "Sales[Channel]", "allowed": [null]}]), "the readback keeps the blank member");
+}
+
+#[test]
 fn a_blank_counts_toward_the_filter_limit() {
     let mut s = load();
     let values: Vec<Json> = (0..10_000).map(|index| json!(format!("C{index}"))).collect();

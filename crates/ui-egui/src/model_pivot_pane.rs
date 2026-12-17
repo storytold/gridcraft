@@ -301,9 +301,11 @@ struct State {
     all: Option<(CacheKey, Result<Json, String>)>,
     /// `dataModel.pivotFields {name}`: the pivot's `selected` placements.
     one: Option<(NamedKey, Result<Json, String>)>,
-    /// The workbook and PivotTable the draft belongs to; another report — or the same report name
-    /// in another workbook — starts from its own fields.
-    bound: Option<(u64, String)>,
+    /// The workbook the draft belongs to: another workbook — even with no report name — starts
+    /// from its own fields.
+    bound_uid: Option<u64>,
+    /// The PivotTable the draft belongs to; a different report starts from its own fields.
+    bound: Option<String>,
     /// The PivotTable this pane wrote last. It keeps the pane on that report for the frame after
     /// Apply, when the selection has not moved into it yet; opening the pane outside every report
     /// does not use it, so it starts a new report instead of rewriting the last one.
@@ -415,11 +417,12 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             .map(str::to_string)
             .or_else(|| state.written.clone().filter(|written| pivots.iter().any(|pivot| pivot["name"].as_str() == Some(written))));
         // A pending draft belongs to one report in one workbook: the same report name in another
-        // workbook is another report, and its placements must not be applied to this one.
-        let bound = name.as_ref().map(|name| (uid, name.clone()));
-        if state.bound != bound {
+        // workbook is another report, and its placements must not be applied to this one. The
+        // workbook is kept even when no report is selected (a draft outside every report).
+        if state.bound_uid != Some(uid) || state.bound != name {
             // Another report: its own fields, a fresh error, and the pane follows it again.
-            state.bound = bound;
+            state.bound_uid = Some(uid);
+            state.bound = name.clone();
             state.draft = None;
             state.error = None;
             state.members = None;
@@ -634,7 +637,9 @@ fn catalog(model: &Json) -> Vec<TableFields> {
                 let caption = column["name"].as_str()?;
                 let kind = column["type"].as_str().or_else(|| column["data_type"].as_str()).unwrap_or("");
                 Some(Field {
-                    reference: format!("{name}[{caption}]"),
+                    // The same DAX spelling `dataModel.pivotFields` reads back, so a reference
+                    // from the engine and one from the catalog compare equal.
+                    reference: format!("{}{}", gridcraft_dax::table_ref(name), gridcraft_dax::column_ref(caption)),
                     caption: caption.to_string(),
                     numeric: numeric_type(kind),
                     date: date_type(kind),
@@ -789,6 +794,7 @@ fn reopen_tab(ui: &mut Ui, state: &mut State) {
             // reopened pane outside every report starts a new one.
             state.written = None;
             state.bound = None;
+            state.bound_uid = None;
         }
     });
 }
@@ -916,8 +922,9 @@ fn draw(app: &mut SheetApp, ui: &mut Ui, state: &mut State, draft: &Draft, view:
                 // hides above its body: the pane stays up on the report it just wrote.
                 state.opened = true;
                 state.closed = false;
+                state.bound_uid = Some(key.uid);
                 if let Some(name) = reply["name"].as_str() {
-                    state.bound = Some((key.uid, name.to_string()));
+                    state.bound = Some(name.to_string());
                     state.written = Some(name.to_string());
                 }
             }
@@ -1436,11 +1443,24 @@ fn apply_params(view: &View<'_>, draft: &Draft) -> Json {
 /// `VALUES(...)` for a filter field. `reference` is the plain `Table[Column]` spelling
 /// `createPivot` takes, so the parts are quoted (and `]` escaped) for DAX here.
 fn values_formula(reference: &str) -> String {
-    match reference.split_once('[').and_then(|(table, rest)| rest.strip_suffix(']').map(|column| (table, column))) {
-        Some((table, column)) => format!("VALUES({}{})", gridcraft_dax::table_ref(table), gridcraft_dax::column_ref(column)),
+    match parse_reference(reference) {
+        Some((table, column)) => format!("VALUES({}{})", gridcraft_dax::table_ref(&table), gridcraft_dax::column_ref(&column)),
         // A measure is a bare name: it is already the reference DAX wants.
         None => format!("VALUES({reference})"),
     }
+}
+
+/// A `Table[Column]` reference as its `(table, column)` names, decoding the DAX quoting the
+/// readback writes (`'It''s'` for a table, `]]` for a column): encoding an already encoded
+/// reference again would look for a table whose name holds the quotes.
+fn parse_reference(reference: &str) -> Option<(String, String)> {
+    let (table, rest) = reference.split_once('[')?;
+    let column = rest.strip_suffix(']')?;
+    let table = match table.strip_prefix('\'').and_then(|inner| inner.strip_suffix('\'')) {
+        Some(unquoted) => unquoted.replace("''", "'"),
+        None => table.to_string(),
+    };
+    Some((table, column.replace("]]", "]")))
 }
 
 /// A filter field's members, for its `allowed` list: `VALUES(Table[Column])` over the model.
@@ -1644,5 +1664,20 @@ mod tests {
         assert_ne!(member_key(&json!(1)), member_key(&json!("1")), "a number is not its text spelling");
         assert_ne!(member_key(&json!(null)), member_key(&json!("(Blank)")), "a blank is not the tile's caption");
         assert_eq!(member_key(&json!("East")), member_key(&json!("East")));
+    }
+
+    #[test]
+    fn catalog_and_values_use_the_dax_spelling_the_readback_emits() {
+        // `In` is reserved, so `dataModel.pivotFields` reads the column back as `'In'[Amount]`.
+        // The catalog's own reference must be the same string, or every exact comparison misses.
+        let model = json!({"tables": [{"name": "In", "columns": [{"name": "Amount", "data_type": "Double"}]}], "measures": []});
+        let tables = catalog(&model);
+        assert_eq!(tables[0].columns[0].reference, "'In'[Amount]");
+        // A reference that is already quoted is not encoded a second time.
+        assert_eq!(values_formula("'In'[Amount]"), "VALUES('In'[Amount])");
+        assert_eq!(values_formula("Sales[Amount]"), "VALUES(Sales[Amount])");
+        // A table whose name holds an apostrophe round-trips, and `]]` decodes to `]`.
+        assert_eq!(parse_reference("'It''s'[Amount]]2]"), Some(("It's".to_string(), "Amount]2".to_string())));
+        assert_eq!(values_formula("'It''s'[Amount]]2]"), "VALUES('It''s'[Amount]]]2])");
     }
 }
