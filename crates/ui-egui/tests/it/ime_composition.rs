@@ -281,3 +281,53 @@ fn keys_typed_one_frame_each_after_an_edit_began_go_their_way() {
         "and the last one started B2"
     );
 }
+
+/// What is typed into the formula bar and the Tab or Enter that ends it, typed within one frame,
+/// go in once: the cell takes the text and the key after the end starts the next cell. The grid,
+/// drawn after the bar, acted on the frame's keys again (`=1+1`, Tab, `z` left B1 open with
+/// `=1+1z`), and keys typed as the bar's edit began went to the grid instead.
+#[test]
+fn keys_that_end_a_formula_bar_edit_go_in_once() {
+    for (end, next) in [(egui::Key::Tab, "B1"), (egui::Key::Enter, "A2")] {
+        for wait in [2, 0] {
+            let mut h = fixture();
+            h.state_mut().begin_edit(None, true);
+            h.run_steps(wait);
+            let mut typed: Vec<Event> = ["=", "1", "+", "1"].map(|t| Event::Text(t.into())).into();
+            typed.extend(key(end));
+            typed.push(Event::Text("z".into()));
+            h.input_mut().events.extend(typed);
+            h.run_steps(6);
+            let after = format!("{end:?} after {wait} frames");
+            assert_eq!(input(&h, "A1"), "=1+1", "{after}: the bar's text went into A1");
+            assert_eq!(
+                h.state().editor.as_ref().map(|ed| (ed.cell.to_string(), ed.text.clone())),
+                Some((next.into(), "z".into())),
+                "{after}: the key after it started {next}"
+            );
+        }
+    }
+}
+
+/// The keys typed in the frame the formula bar is clicked in go into it: the click began the edit
+/// in the bar and nothing took them (`=1+1` typed with the click left `1+1` in the cell).
+#[test]
+fn keys_typed_with_the_click_on_the_formula_bar_go_into_it() {
+    let mut h = fixture();
+    let at = gridcraft_ui_egui::formula_bar::BarLayout::get(&h.ctx).field.center();
+    let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.input_mut().events.extend([Event::PointerMoved(at), button(true)]);
+    h.step();
+    let mut typed = vec![button(false)];
+    typed.extend(["=", "1", "+", "1"].map(|t| Event::Text(t.into())));
+    typed.extend(key(egui::Key::Tab));
+    typed.push(Event::Text("z".into()));
+    h.input_mut().events.extend(typed);
+    h.run_steps(8);
+    assert_eq!(input(&h, "A1"), "=1+1", "the keys typed with the click went into the bar");
+    assert_eq!(
+        h.state().editor.as_ref().map(|ed| (ed.cell.to_string(), ed.text.clone())),
+        Some(("B1".into(), "z".into())),
+        "and the key after Tab started B1"
+    );
+}

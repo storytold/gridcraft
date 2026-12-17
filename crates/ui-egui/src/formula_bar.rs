@@ -173,6 +173,10 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                     if !read_only && ui.interact(field, id.with("click"), Sense::click()).clicked() {
                         app.begin_edit(None, true);
                     }
+                    // Keys typed with the click that began the edit wait for the bar's text field.
+                    if app.editor.is_some() {
+                        SheetApp::hold_keys(ui.ctx());
+                    }
                     EditorInfo { lines, caret: None }
                 };
                 layout.field = field;
@@ -496,6 +500,11 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     // Keys the editor handles itself (before the TextEdit sees them), only where it has focus.
     let focused = ui.ctx().memory(|m| m.focused());
     let has_focus = focused == Some(id) || (mine && (ed.request_focus || focused.is_none()));
+    // Keys typed as the edit began wait for the next pass: its text field takes the keyboard after
+    // this pass's keys were read, and the text typed before a Tab or Enter would be lost to the cell.
+    if mine && ed.request_focus && focused != Some(id) && app.dialog.is_none() {
+        SheetApp::hold_keys(ui.ctx());
+    }
     // A key that ends the edit is its last key this pass: the keys after it go where it leads.
     if has_focus && mine {
         use Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Enter, Escape, Tab};
@@ -655,6 +664,11 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         } else {
             app.commit_edit(dr, dc, array, fill);
         }
+    }
+    // This pass's keys were the editor's up to the key that ended it: the grid, drawn after the
+    // formula bar, takes the keyboard back this pass and must not act on them again.
+    if cancel || action.is_some() {
+        SheetApp::drop_keys(ui.ctx());
     }
     EditorInfo { lines, caret }
 }

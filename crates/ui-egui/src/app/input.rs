@@ -73,9 +73,19 @@ impl SheetApp {
     /// and the text that starts a cell edit, or the key that ends one, changes where the keys
     /// after it go: in the same pass they would go where it went.
     pub(crate) fn hold_keys_after(ctx: &egui::Context, at: impl Fn(&egui::Event) -> bool) {
+        Self::hold_keys_from(ctx, |events| events.iter().position(at).map(|n| n + 1));
+    }
+
+    /// Holds all of this pass's keyboard input for the next pass.
+    pub(crate) fn hold_keys(ctx: &egui::Context) {
+        Self::hold_keys_from(ctx, |_| Some(0));
+    }
+
+    /// Holds the keyboard events from the one `from` picks on for the next pass.
+    fn hold_keys_from(ctx: &egui::Context, from: impl FnOnce(&[egui::Event]) -> Option<usize>) {
         let held: Vec<egui::Event> = ctx.input_mut(|i| {
-            let Some(n) = i.events.iter().position(at) else { return Vec::new() };
-            let (held, rest): (Vec<_>, Vec<_>) = i.events.split_off(n + 1).into_iter().partition(is_keyboard);
+            let Some(n) = from(&i.events) else { return Vec::new() };
+            let (held, rest): (Vec<_>, Vec<_>) = i.events.split_off(n).into_iter().partition(is_keyboard);
             i.events.extend(rest);
             held
         });
