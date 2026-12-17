@@ -338,14 +338,37 @@ fn arg_i64(args: &[Json], i: usize) -> R<i64> {
         .ok_or_else(|| invalid(format!("argument {} must be a whole number", i + 1)))
 }
 
+/// Splits `'Sales Data'!A1` / `'O''Brien'!B2` / `Sheet1!A1` into the decoded sheet name and the
+/// address; `None` when there is no qualifier (or the quoted name is unterminated).
+fn split_sheet_qualifier(addr: &str) -> Option<(String, &str)> {
+    if let Some(rest) = addr.strip_prefix('\'') {
+        let mut name = String::new();
+        let mut chars = rest.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            if c == '\'' {
+                if matches!(chars.peek(), Some((_, '\''))) {
+                    chars.next();
+                    name.push('\'');
+                    continue;
+                }
+                return rest.get(i + 1..)?.strip_prefix('!').map(|r| (name, r));
+            }
+            name.push(c);
+        }
+        None
+    } else {
+        addr.rsplit_once('!').map(|(q, r)| (q.trim_matches('$').to_string(), r))
+    }
+}
+
 /// `A1:B2`, `B3`, `C:D`, `2:4`. A sheet qualifier is accepted only when it names the receiver.
 fn parse_range(addr: &str, sheet: Option<&str>) -> R<RangeRef> {
     let a = addr.trim().trim_start_matches('$');
-    let (qualifier, rest) = match a.rsplit_once('!') {
-        Some((q, r)) => (Some(q.trim_matches('$')), r),
+    let (qualifier, rest) = match split_sheet_qualifier(a) {
+        Some((q, r)) => (Some(q), r),
         None => (None, a),
     };
-    if let (Some(q), Some(name)) = (qualifier, sheet)
+    if let (Some(q), Some(name)) = (&qualifier, sheet)
         && !q.eq_ignore_ascii_case(name)
     {
         return Err(invalid(format!("`{addr}` names sheet {q}, not {name}")));

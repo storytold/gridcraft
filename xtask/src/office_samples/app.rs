@@ -42,8 +42,22 @@ pub trait Launcher {
     fn poll_ms(&self) -> u64;
 }
 
-/// A token of our own for the app we start: the control channel requires authentication.
-const CONTROL_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// A fresh 64-hex-character control token per launch: the control port is reachable by every
+/// local process, so the app we start gets its own secret instead of a public constant.
+fn fresh_token() -> String {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let mut out = String::with_capacity(64);
+    for i in 0..4u64 {
+        let state = std::collections::hash_map::RandomState::new();
+        let mut h = state.build_hasher();
+        (nanos, std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed), i).hash(&mut h);
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}
 
 // ---------------------------------------------------------------- the real app
 
@@ -69,6 +83,7 @@ fn free_port() -> Result<u16, String> {
 impl Launcher for ProcessLauncher {
     fn launch(&mut self, run: usize) -> Result<Box<dyn App>, String> {
         let port = free_port()?;
+        let token = fresh_token();
         // A fresh settings folder: the app keeps preferences, logs and plugins there.
         let profile = self.out.join("profiles").join(format!("run-{run}"));
         std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
@@ -82,7 +97,7 @@ impl Launcher for ProcessLauncher {
         cmd.arg("--control")
             .arg(port.to_string())
             .env("GRIDCRAFT_NO_PREFS", "1")
-            .env("GRIDCRAFT_CONTROL_TOKEN", CONTROL_TOKEN)
+            .env("GRIDCRAFT_CONTROL_TOKEN", &token)
             .env("HOME", &profile)
             .env("APPDATA", &profile)
             .env("XDG_CONFIG_HOME", &profile)
@@ -91,12 +106,12 @@ impl Launcher for ProcessLauncher {
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err));
-        cmd.arg(format!("--automation-write-root={}", self.out.display()));
+        cmd.arg("--automation-write-root").arg(&self.out);
         if let Some(dir) = &self.office_js {
             cmd.env("GRIDCRAFT_OFFICE_JS", dir);
         }
         let child = cmd.spawn().map_err(|e| format!("{}: {e}", self.app.display()))?;
-        let mut app = Process { child, conn: None, next_id: 0, log: log_path, dead: None };
+        let mut app = Process { child, conn: None, next_id: 0, log: log_path, dead: None, token };
         app.connect(SocketAddr::from(([127, 0, 0, 1], port)))?;
         Ok(Box::new(app))
     }
@@ -111,6 +126,7 @@ struct Process {
     next_id: u64,
     log: PathBuf,
     dead: Option<String>,
+    token: String,
 }
 
 impl Process {
@@ -124,7 +140,7 @@ impl Process {
                 s.set_read_timeout(Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
                 let read = s.try_clone().map_err(|e| e.to_string())?;
                 self.conn = Some((BufReader::new(read), s));
-                self.call("auth", json!({"token": CONTROL_TOKEN})).map_err(|e| format!("control auth failed: {e}"))?;
+                self.call("auth", json!({"token": self.token})).map_err(|e| format!("control auth failed: {e}"))?;
                 return Ok(());
             }
             if started.elapsed() > START_TIMEOUT {

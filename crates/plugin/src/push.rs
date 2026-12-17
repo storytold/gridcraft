@@ -76,9 +76,14 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
     let mut q = crate::lock(queue());
     // Lifecycle events are coalesced per connection: a queued Flood/Exited can never be
     // evicted by unrelated payloads, and a replacement's event supersedes its predecessor's.
+    // An older generation's delayed event must not remove a newer generation's event.
     let lifecycle = matches!(incoming, Incoming::Flood | Incoming::Exited { .. });
     if lifecycle {
-        q.items.retain(|m| !(m.pushed.plugin == plugin && matches!(m.pushed.incoming, Incoming::Flood | Incoming::Exited { .. })));
+        q.items.retain(|m| {
+            !(m.pushed.plugin == plugin
+                && m.pushed.generation <= generation
+                && matches!(m.pushed.incoming, Incoming::Flood | Incoming::Exited { .. }))
+        });
         q.bytes = q.items.iter().map(|m| m.bytes).sum();
     }
     let bytes = bytes_of(&incoming);
@@ -157,8 +162,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The queue is process-wide: the queue tests take turns so one's `take()` can't drain the
+    /// other's fixture.
+    static QUEUE_TESTS: Mutex<()> = Mutex::new(());
+
+    fn queue_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        QUEUE_TESTS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn the_queue_stays_under_its_byte_budget() {
+        let _one = queue_test_lock();
         // 300 × 1 MiB updates arrive faster than the app takes them: count alone allows 20,000
         // of them (6 GiB); the bytes budget drops the oldest instead.
         let one_mib = Json::String("x".repeat(1 << 20));
@@ -194,6 +208,7 @@ mod tests {
 
     #[test]
     fn lifecycle_events_survive_payload_eviction() {
+        let _one = queue_test_lock();
         let _ = super::take();
         push("t.lifecycle", Incoming::Flood, 1);
         for i in 0..MAX_QUEUED {
@@ -206,5 +221,18 @@ mod tests {
         let all = super::take();
         assert_eq!(all.iter().filter(|p| p.incoming == Incoming::Flood).count(), 1, "a replacement's notice supersedes the old one");
         assert_eq!(all[0].generation, 2);
+    }
+
+    #[test]
+    fn an_older_lifecycle_event_does_not_remove_a_newer_one() {
+        let _one = queue_test_lock();
+        let _ = super::take();
+        push("t.generations", Incoming::Exited { why: "new".into() }, 2);
+        push("t.generations", Incoming::Exited { why: "old".into() }, 1);
+        let all = super::take();
+        assert!(
+            all.iter().any(|p| p.generation == 2 && matches!(&p.incoming, Incoming::Exited { why } if why == "new")),
+            "the newer generation's exit must stay queued: {all:?}"
+        );
     }
 }

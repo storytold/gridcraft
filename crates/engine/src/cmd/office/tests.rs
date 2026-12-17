@@ -517,6 +517,37 @@ fn a_range_address_cannot_name_another_worksheet() {
 }
 
 #[test]
+fn a_quoted_worksheet_address_round_trips() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-000000000012", "ReadWriteDocument");
+    let mut s = session();
+    s.execute("home.insertSheet", json!({"name": "Sales Data"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "O'Brien"})).unwrap();
+    let path = |sheet: &str, addr: &str| {
+        json!([{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": [sheet]}, {"m": "getRange", "a": [addr]}])
+    };
+    let out = sync(
+        &mut s,
+        &id,
+        json!([
+            {"op": "set", "path": path("Sales Data", "'Sales Data'!A1"), "prop": "values", "value": "space"},
+            {"op": "set", "path": path("O'Brien", "'O''Brien'!B2"), "prop": "values", "value": "apostrophe"},
+            {"op": "load", "path": path("Sales Data", "A1"), "props": ["address", "values"]},
+            {"op": "load", "path": path("O'Brien", "B2"), "props": ["address", "values"]},
+        ]),
+    );
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(out["results"][2]["address"], "'Sales Data'!A1");
+    assert_eq!(out["results"][2]["values"], json!([["space"]]));
+    assert_eq!(out["results"][3]["address"], "'O''Brien'!B2");
+    assert_eq!(out["results"][3]["values"], json!([["apostrophe"]]));
+    // Another sheet's quoted name is still refused.
+    let bad = sync(&mut s, &id, json!([{"op": "load", "path": path("O'Brien", "'Sales Data'!A1"), "props": ["values"]}]));
+    assert_eq!(bad["error"]["code"], "InvalidArgument", "{bad}");
+    assert!(gridcraft_plugin::unload(&id));
+}
+
+#[test]
 fn settings_in_a_failed_batch_are_not_committed() {
     let _g = serial();
     let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000d", "ReadWriteDocument");
