@@ -2166,12 +2166,12 @@ fn computed_indirect_is_volatile_only_when_a_name_is() {
     assert!(!volatile(&wb, "=INDIRECT(A1)"));
     assert!(!volatile(&wb, "=INDIRECT(\"Clo\" & \"ck\")"));
     assert!(!volatile(&wb, "=INDIRECT(\"Rates\")"));
-    wb.names.push(name("Clock", "NOW()"));
-    assert!(volatile(&wb, "=Picked"));
-    assert!(volatile(&wb, "=INDIRECT(A1)"));
-    assert!(!volatile(&wb, "=Rates"));
+    let mut clocked = wb.clone();
+    clocked.names.push(name("Clock", "NOW()"));
+    assert!(volatile(&clocked, "=Picked"));
+    assert!(volatile(&clocked, "=INDIRECT(A1)"));
+    assert!(!volatile(&clocked, "=Rates"));
     // A name that cannot be followed to its end is not shown stable either.
-    wb.names.pop();
     for i in 0..10 {
         wb.names.push(name(&format!("Deep{i}"), &format!("Deep{}", i + 1)));
     }
