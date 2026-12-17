@@ -1983,12 +1983,16 @@ fn three_d_json(td: &Chart3d) -> Json {
     out
 }
 
-fn chart_3d_drag(ui: &mut Ui, label: &str, value: &mut i16, range: std::ops::RangeInclusive<i32>) -> bool {
+fn chart_3d_drag(ui: &mut Ui, label: &str, value: &mut i16, range: std::ops::RangeInclusive<i32>, enabled: bool) -> bool {
     let mut changed = false;
     ui.push_id(("chart_3d", label), |ui| {
         ui.label(crate::widgets::tr(ui, label));
         let mut v = i32::from(*value);
-        if ui.add(egui::DragValue::new(&mut v).range(range).suffix("°").speed(1.0)).changed() {
+        let response = ui.add_enabled(enabled, egui::DragValue::new(&mut v).range(range).suffix("°").speed(1.0));
+        let response =
+            if enabled { response } else { response.on_disabled_hover_text(crate::widgets::tr(ui, "Z rotation is not stored in c:view3D")) };
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+        if response.changed() {
             *value = v as i16;
             changed = true;
         }
@@ -2061,9 +2065,9 @@ fn chart_3d_controls(ui: &mut Ui, chart: &gridcraft_engine::model::Chart, out: &
         };
         ui.label(crate::widgets::tr(ui, "Rotation & Depth"));
         ui.horizontal_wrapped(|ui| {
-            changed |= chart_3d_drag(ui, "X", &mut t.view.rot_x, -90..=90);
-            changed |= chart_3d_drag(ui, "Y", &mut t.view.rot_y, 0..=360);
-            changed |= chart_3d_drag(ui, "Z", &mut t.view.rot_z, -360..=360);
+            changed |= chart_3d_drag(ui, "X", &mut t.view.rot_x, -90..=90, true);
+            changed |= chart_3d_drag(ui, "Y", &mut t.view.rot_y, 0..=360, true);
+            changed |= chart_3d_drag(ui, "Z", &mut t.view.rot_z, -360..=360, false);
         });
         ui.horizontal_wrapped(|ui| {
             changed |= chart_3d_percent(ui, "Depth", &mut t.view.depth_percent, 20..=2000);

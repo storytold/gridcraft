@@ -225,8 +225,9 @@ fn wall_grid(ctx: &mut Ctx, chart: &Chart, projection: &render::Projection, scal
 
 /// Lays out the 3-D plot box: the frame's front-plane axes, the recessed walls and their grid.
 fn layout(ctx: &mut Ctx, chart: &Chart, area: Bx, cats: &[String], scale: &Scale, fmt: &Fmt, td: &Chart3d) -> Option<(Bx, render::Projection)> {
-    let unit = AxisUnit::of(&chart.format.y_axis);
     let horizontal = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
+    // For horizontal bars the value axis is the x role, so its display unit formats the ticks.
+    let unit = AxisUnit::of(if horizontal { &chart.format.x_axis } else { &chart.format.y_axis });
     let model_view = view(td);
     let reserve = render::depth_offset(&model_view, f64::from(area.w), f64::from(area.h));
     let plot = frame(ctx, recess(area, reserve), CatAxis::Labels(cats, &[]), &ValAxis { scale: *scale, fmt, unit }, None, horizontal, chart);
@@ -366,6 +367,16 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
     let model_scene = scene(td);
     let model_shape = shape(td);
     let spans = normalized(data, chart, n, &scale);
+    let reversed = chart.format.x_axis.reversed;
+    // The labels are reversed by the frame; the shared faces keep source category order, so
+    // reverse each series' spans before handing them to the projection.
+    let reversed_spans: Vec<Vec<(f64, f64)>>;
+    let face_spans = if reversed {
+        reversed_spans = spans.iter().map(|row| row.iter().rev().copied().collect()).collect();
+        &reversed_spans
+    } else {
+        &spans
+    };
     let colors: Vec<Rgba> = data.series.iter().take(nser).map(|s| s.color).collect();
     // The shared renderer has no pyramid-to-max geometry. Never preview it as a box.
     if td.bar_shape == "pyramidToMax" {
@@ -384,7 +395,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
         plot: rect(plot),
         view: &model_view,
         shading: render::Shading::new(model_shape.as_ref(), model_scene.as_ref()),
-        spans: &spans,
+        spans: face_spans,
         colors: &colors,
         horizontal,
         shape: bar_shape,
@@ -401,10 +412,14 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
         for si in 0..nser {
             let Some(row) = spans.get(si) else { continue };
             for (j, &(_, top)) in row.iter().enumerate() {
-                let (u0, u1) = ((j as f64 + 0.16) / n as f64, (j as f64 + 0.84) / n as f64);
+                let at = if reversed { n - 1 - j } else { j };
+                let (u0, u1) = ((at as f64 + 0.16) / n as f64, (at as f64 + 0.84) / n as f64);
                 let z0 = 0.08 + slot * si as f64;
-                let [x, y] =
-                    if horizontal { projection.project(top, (j as f64 + 0.84) / n as f64, z0) } else { projection.project((u0 + u1) / 2.0, top, z0) };
+                let [x, y] = if horizontal {
+                    projection.project(top, (at as f64 + 0.84) / n as f64, z0)
+                } else {
+                    projection.project((u0 + u1) / 2.0, top, z0)
+                };
                 let Some(base) = data.series.get(si).and_then(|s| s.values.get(j)).copied().flatten() else { continue };
                 let label = fmt.format(clean(base), Some(scale.step));
                 ctx.text(x as f32, y as f32 - 2.0, &label, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
@@ -509,7 +524,8 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 .as_ref()
                 .and_then(|rows| rows.get(si).and_then(|row| row.get(j)).map(|&(_, top)| top))
                 .unwrap_or_else(|| f64::from(scale.frac(clean(value.unwrap_or(0.0)))));
-            points.push(((j as f64 + 0.5) / n as f64, v));
+            let at = if chart.format.x_axis.reversed { n - 1 - j } else { j };
+            points.push(((at as f64 + 0.5) / n as f64, v));
             if points.len() > MAX_POINTS {
                 points.remove(0);
             }
@@ -539,6 +555,8 @@ fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     let model_scene = scene(td);
     let model_shape = shape(td);
     let spans = normalized(data, chart, n, &scale);
+    let spans: Vec<Vec<(f64, f64)>> =
+        if chart.format.x_axis.reversed { spans.iter().map(|row| row.iter().rev().copied().collect()).collect() } else { spans };
     let colors: Vec<Rgba> = data.series.iter().take(nser).map(|s| s.color).collect();
     emit(ctx, render::area_faces(rect(plot), &model_view, &spans, &colors, render::Shading::new(model_shape.as_ref(), model_scene.as_ref())));
 }

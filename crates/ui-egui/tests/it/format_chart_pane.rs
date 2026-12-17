@@ -307,6 +307,26 @@ fn effects_tile_shows_the_excel_effect_sections() {
     assert!(h.query_by_label_contains("Enable 3-D").is_some(), "the 3-D Format section offers the modeled view controls");
 }
 
+/// `c:view3D` stores X and Y rotation only, so the Z spinner is disabled while X and Y drive the
+/// shared projection.
+#[test]
+fn the_3d_z_rotation_control_is_disabled() {
+    let (mut h, id) = open_pane_with("columnClustered");
+    h.state_mut().run("chart.set", json!({"chart": id, "threeD": {"barShape": "box"}})).expect("3-D enables");
+    h.run_steps(2);
+    click_pane_button(&mut h, "Effects");
+    let spinner = |label: &str| {
+        h.get_all_by_role_and_label(Role::SpinButton, label)
+            .find(|node| node.rect().left() > 800.0)
+            .unwrap_or_else(|| panic!("the pane offers a {label} rotation spinner"))
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!spinner("X"), "X rotation drives the projection");
+    assert!(!spinner("Y"), "Y rotation drives the projection");
+    assert!(spinner("Z"), "Z rotation has no c:view3D field and stays disabled");
+}
+
 #[test]
 fn an_outer_shadow_preset_writes_colour_alpha_blur_and_distance_in_one_chart_set() {
     let (mut h, id) = open_pane();

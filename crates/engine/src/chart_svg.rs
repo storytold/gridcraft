@@ -23,15 +23,16 @@ impl gridcraft_chart::Measure for HelveticaMeasure {
 }
 
 /// `chart` of sheet `sheet` as an `<svg>` element placed by `style`, `None` for a degenerate size,
-/// or an error for an element longer than `budget` bytes.
-pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, style: &str, budget: usize) -> crate::Result<Option<String>> {
+/// or an error for an element longer than `budget` bytes. `scope` prefixes the picture symbol ids
+/// so charts sharing one HTML page do not collide.
+pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, style: &str, budget: usize, scope: &str) -> crate::Result<Option<String>> {
     let (w, h) = (chart.anchor.width.min(MAX_SIDE), chart.anchor.height.min(MAX_SIDE));
     if !(w >= 1.0 && h >= 1.0) {
         return Ok(None);
     }
     let data = gridcraft_chart::resolve(wb, sheet, chart);
     let prims = gridcraft_chart::render(chart, &data, w, h, &HelveticaMeasure);
-    match prims_svg_within(&prims, w, h, style, budget) {
+    match prims_svg_scoped(&prims, w, h, style, budget, scope) {
         Some(svg) => Ok(Some(svg)),
         None => Err(crate::EngineError::Other(format!(
             "the charts would make the web page over {} MiB. Save as .xlsx or PDF instead.",
@@ -64,6 +65,12 @@ fn shared_pictures(prims: &[Prim]) -> Vec<(&std::sync::Arc<Vec<u8>>, &str)> {
 
 /// The `<svg>` element, or `None` as soon as it grows past `budget` bytes.
 fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) -> Option<String> {
+    prims_svg_scoped(prims, w, h, style, budget, "")
+}
+
+/// As [`prims_svg_within`], with `scope` prefixed to every picture symbol id so multiple charts
+/// embedded in one HTML page keep distinct `url(#…)` targets.
+fn prims_svg_scoped(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, scope: &str) -> Option<String> {
     let mut out = String::new();
     let _ = write!(
         out,
@@ -73,7 +80,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
     // in `<defs>` so the base64 text does not multiply by the tile count and exhaust the page
     // budget. Tiles that share an allocation share the symbol.
     let pictures = shared_pictures(prims);
-    let ids: Vec<String> = (0..pictures.len()).map(|i| format!("chart-pic-{i}")).collect();
+    let ids: Vec<String> = (0..pictures.len()).map(|i| format!("{scope}chart-pic-{i}")).collect();
     if !pictures.is_empty() {
         let mut defs = String::from("<defs>");
         for (i, (data, mime)) in pictures.iter().enumerate() {
@@ -511,6 +518,26 @@ mod tests {
         let svg = prims_svg(&[tile(0.0), tile(10.0)], 100.0, 100.0, "");
         assert_eq!(svg.matches("image/png;base64,").count(), 1, "the payload is encoded once: {svg}");
         assert_eq!(svg.matches("<use href=\"#chart-pic-0\"").count(), 2, "both tiles reference it: {svg}");
+    }
+
+    #[test]
+    fn charts_embedded_in_one_page_get_distinct_picture_symbol_ids() {
+        let prim = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            data: std::sync::Arc::new(b"chart-png-bytes".to_vec()),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
+        };
+        let first = prims_svg_scoped(std::slice::from_ref(&prim), 10.0, 10.0, "", usize::MAX, "chart-0-0-").unwrap();
+        let second = prims_svg_scoped(std::slice::from_ref(&prim), 10.0, 10.0, "", usize::MAX, "chart-0-1-").unwrap();
+        assert!(first.contains("id=\"chart-0-0-chart-pic-0\"") && first.contains("href=\"#chart-0-0-chart-pic-0\""), "{first}");
+        assert!(second.contains("id=\"chart-0-1-chart-pic-0\"") && second.contains("href=\"#chart-0-1-chart-pic-0\""), "{second}");
+        assert_ne!(first, second, "two charts on one page must not share a symbol id");
     }
 
     #[test]

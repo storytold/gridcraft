@@ -665,10 +665,12 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                 let (fill, stroke) = points::point_fill(chart, *si, j, point_color(data, j), stroke);
                 let picture = slice_picture(chart, *si, j);
                 let pattern = slice_pattern(chart, *si, j);
-                let gradient = if picture.is_some() || pattern.is_some() {
-                    None
-                } else {
-                    wedge_gradient(points::point(chart, *si, j).and_then(|p| p.gradient.as_ref()), &mut band_budget)
+                let point_gradient = points::point(chart, *si, j).and_then(|p| p.gradient.as_ref()).filter(|g| fill::renderable(g));
+                let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(point_gradient, &mut band_budget) };
+                // Past the shared band budget the slice still keeps the gradient's midpoint colour.
+                let fill = match (gradient, point_gradient) {
+                    (None, Some(g)) => fill::mid_color(g),
+                    _ => fill,
                 };
                 let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
                 wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, picture, gradient, pattern, fx, &mut picture_tiles);

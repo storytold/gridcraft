@@ -4271,3 +4271,85 @@ fn three_d_line_gaps_keep_the_source_series_depth() {
     assert_eq!(gapped[0], full[0][..2]);
     assert_eq!(gapped[1], full[0][3..]);
 }
+
+#[test]
+fn three_d_bars_follow_a_reversed_category_axis() {
+    use gridcraft_model::Chart3d;
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    c.three_d = Some(Chart3d::default());
+    let data = ChartData {
+        categories: ["A", "B"].map(String::from).to_vec(),
+        series: vec![series("S", &[10.0, 100.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let highest_x = |reversed: bool| {
+        let mut c = c.clone();
+        c.format.x_axis.reversed = reversed;
+        let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+        prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Polygon { pts, .. } => pts.iter().min_by(|a, b| a[1].total_cmp(&b[1])),
+                _ => None,
+            })
+            .min_by(|a, b| a[1].total_cmp(&b[1]))
+            .expect("a 3-D bar polygon")[0]
+    };
+    let plain = highest_x(false);
+    let reversed = highest_x(true);
+    assert!(reversed < plain - 40.0, "the tall bar moves to the other side: plain {plain}, reversed {reversed}");
+}
+
+#[test]
+fn three_d_horizontal_bars_use_the_value_axis_display_unit() {
+    use gridcraft_model::Chart3d;
+    let mut c = chart(ChartKind::BarClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    c.three_d = Some(Chart3d::default());
+    c.format.x_axis.display_unit = Some(1000.0);
+    c.format.x_axis.display_unit_label = true;
+    let data = ChartData {
+        categories: ["A", "B"].map(String::from).to_vec(),
+        series: vec![series("S", &[1000.0, 3000.0], [20, 96, 130, 255], c.kind)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Text { text, role, .. } if role == "x_axis" && text == "Thousands")),
+        "the x-role value axis carries its display unit name"
+    );
+}
+
+#[test]
+fn doughnut_slices_past_the_gradient_budget_keep_the_midpoint_colour() {
+    let mut c = chart(ChartKind::Doughnut);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    let mid = [10, 200, 30, 255];
+    let gradient = gridcraft_model::ChartGradient::two_stop(mid, mid);
+    let n = 200usize;
+    let data = ChartData {
+        categories: (0..n).map(|j| format!("C{j}")).collect(),
+        series: vec![series("S", &vec![1.0; n], [20, 96, 130, 255], ChartKind::Doughnut)],
+        ..Default::default()
+    };
+    let series = c.format.series.entry(0).or_default();
+    for j in 0..n {
+        series.points.insert(j as u16, gridcraft_model::ChartPointFormat { gradient: Some(gradient.clone()), ..Default::default() });
+    }
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Wedge { fill, .. } if *fill == mid)),
+        "a slice past the band budget falls back to the gradient midpoint colour"
+    );
+}

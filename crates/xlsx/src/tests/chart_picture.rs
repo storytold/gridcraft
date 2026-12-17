@@ -5,8 +5,8 @@ use std::io::Read;
 use std::sync::Arc;
 
 use gridcraft_model::{
-    Anchor, Chart, ChartFormat, ChartKind, ChartPictureFill, ChartSeriesFormat, ChartSurface, ChartTextFormat, ChartTile, LegendPos, Series, Sheet,
-    Workbook,
+    Anchor, Chart, ChartDataLabels, ChartFormat, ChartKind, ChartPictureFill, ChartPointLabels, ChartSeriesFormat, ChartSurface, ChartTextFormat,
+    ChartTile, LegendPos, Series, Sheet, Workbook,
 };
 
 use crate::{read_xlsx, write_xlsx};
@@ -229,6 +229,36 @@ fn picture_on_a_hidden_legend_survives_a_reopen() {
     assert!(shown_xml.contains("<c:legend"), "the legend is written: {shown_xml}");
     assert!(!shown_xml.contains("\"picture\""), "the picture is not duplicated: {shown_xml}");
 }
+#[test]
+fn hidden_legend_sharing_bytes_with_the_chart_area_keeps_its_picture() {
+    let mut ch = chart();
+    ch.legend = LegendPos::None;
+    ch.format.chart_area = ChartSurface { picture: Some(picture()), ..Default::default() };
+    ch.format.legend = ChartSurface { picture: Some(picture()), ..Default::default() };
+    let bytes = write_xlsx(&workbook(vec![ch])).unwrap();
+    let back = read_xlsx(&bytes).unwrap().0;
+    assert!(back.sheets[0].charts[0].format.chart_area.picture.is_some(), "the visible chart area keeps its picture");
+    assert!(back.sheets[0].charts[0].format.legend.picture.is_some(), "the hidden legend's picture survives");
+}
+
+#[test]
+fn data_label_point_picture_is_cleared_from_the_format_extension() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.data_label_options = Some(ChartDataLabels {
+        points: [(0, ChartPointLabels { fill: ChartSurface { picture: Some(picture()), ..Default::default() }, ..Default::default() })]
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    });
+    let (bytes, xml, _) = saved_chart(&ch);
+    assert!(xml.contains("<a:blipFill>"), "the point label picture is written natively: {xml}");
+    assert!(!xml.contains("\"picture\""), "the point label picture is not duplicated in the extension: {xml}");
+    let back = read_xlsx(&bytes).unwrap().0;
+    let points = back.sheets[0].charts[0].format.data_label_options.as_ref().expect("label options").points.clone();
+    assert!(points.get(&0).and_then(|p| p.fill.picture.as_ref()).is_some(), "the point label picture reads back");
+}
+
 #[test]
 fn stock_picture_keeps_the_stock_line_and_marker_defaults() {
     let mut ch = chart();

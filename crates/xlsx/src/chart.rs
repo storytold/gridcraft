@@ -1227,7 +1227,7 @@ fn read_format(
             format.series.entry(index).or_default().label_points = points;
         }
     }
-    let bar_chart = plot.children.iter().find(|g| g.name == "barChart");
+    let bar_chart = plot.children.iter().find(|g| matches!(g.name.as_str(), "barChart" | "bar3DChart"));
     format.gap_width = bar_chart.and_then(|group| group.child_val("gapWidth")).and_then(|s| s.parse::<f32>().ok()).filter(|v| *v != 150.0);
     format.overlap = bar_chart.and_then(|group| {
         let overlap = group.child_val("overlap")?.parse::<f32>().ok()?;
@@ -1386,9 +1386,7 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
         if let Some(orientation) = scale.child_val("orientation") {
             options.reversed = orientation == "maxMin";
         }
-        if scale.child("logBase").is_some() {
-            options.logarithmic = true;
-        }
+        options.logarithmic = scale.child("logBase").is_some();
     }
     options.major_unit = a.child_val("majorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.major_unit);
     if let Some(v) = a.child_val("majorTickMark") {
@@ -1413,8 +1411,7 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
         }
     }
     if let Some(num_fmt) = a.child("numFmt") {
-        options.number_format =
-            num_fmt.attr("sourceLinked").filter(|linked| *linked == "0").and_then(|_| num_fmt.attr("formatCode")).map(str::to_string);
+        options.number_format = unlinked_number_format(num_fmt).map(str::to_string);
     }
 }
 
@@ -1889,9 +1886,10 @@ fn merge_native_text(format: &mut gridcraft_model::ChartFormat, root: &El, plot:
     merge(format, "data_labels", plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls")), pictures);
     // The category axis is the chart's x role wherever it is drawn (a bar chart puts it on the
     // left); a value axis is x only as a scatter chart's horizontal axis.
+    let scatter = plot.children.iter().any(|g| matches!(g.name.as_str(), "scatterChart" | "bubbleChart"));
     let role_is_x = |a: &El| match a.name.as_str() {
         "catAx" | "dateAx" => true,
-        _ => matches!(a.child_val("axPos"), Some("b" | "t")),
+        _ => scatter && matches!(a.child_val("axPos"), Some("b" | "t")),
     };
     let axes = || {
         plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")).map(|a| {
@@ -1948,8 +1946,8 @@ fn read_reflection(e: &El) -> ChartReflection {
         blur: emu_attr(e, "blurRad"),
         start_alpha: alpha("stA"),
         end_alpha: alpha("endA"),
-        start_pos: emu_attr(e, "stPos"),
-        end_pos: emu_attr(e, "endPos"),
+        start_pos: percent("stPos"),
+        end_pos: percent("endPos"),
         distance: emu_attr(e, "dist"),
         direction: angle_attr(e, "dir"),
         size_x: percent("sx"),
@@ -2120,13 +2118,11 @@ fn shadow_xml(tag: &str, shadow: &ChartShadow, outer: bool) -> String {
     if let Some(dir) = angle_xml(shadow.direction) {
         let _ = write!(attrs, " dir=\"{dir}\"");
     }
-    if outer {
-        if let Some(align) = effect_align(shadow.align.as_deref()) {
-            let _ = write!(attrs, " algn=\"{align}\"");
-        }
-        if let Some(rotate) = shadow.rotate_with_shape {
-            let _ = write!(attrs, " rotWithShape=\"{}\"", u8::from(rotate));
-        }
+    if outer && let Some(align) = effect_align(shadow.align.as_deref()) {
+        let _ = write!(attrs, " algn=\"{align}\"");
+    }
+    if let Some(rotate) = shadow.rotate_with_shape {
+        let _ = write!(attrs, " rotWithShape=\"{}\"", u8::from(rotate));
     }
     // DrawingML requires a colour child; an automatic shadow keeps the renderer's default.
     let color = effect_color_xml(Some(shadow.color.unwrap_or(DEFAULT_SHADOW_COLOR)), shadow.alpha);
@@ -2135,16 +2131,18 @@ fn shadow_xml(tag: &str, shadow: &ChartShadow, outer: bool) -> String {
 
 fn reflection_xml(reflection: &ChartReflection) -> String {
     let mut attrs = String::new();
-    for (name, value) in
-        [("blurRad", emu_xml(reflection.blur)), ("stA", percent_xml(reflection.start_alpha.map(f32::from))), ("stPos", emu_xml(reflection.start_pos))]
-    {
+    for (name, value) in [
+        ("blurRad", emu_xml(reflection.blur)),
+        ("stA", percent_xml(reflection.start_alpha.map(f32::from))),
+        ("stPos", percent_xml(reflection.start_pos)),
+    ] {
         if let Some(value) = value {
             let _ = write!(attrs, " {name}=\"{value}\"");
         }
     }
     for (name, value) in [
         ("endA", percent_xml(reflection.end_alpha.map(f32::from))),
-        ("endPos", emu_xml(reflection.end_pos)),
+        ("endPos", percent_xml(reflection.end_pos)),
         ("dist", emu_xml(reflection.distance)),
         ("dir", angle_xml(reflection.direction)),
         ("sx", percent_xml(reflection.size_x)),
@@ -2618,6 +2616,10 @@ fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&st
     if let Some(options) = &format.data_label_options {
         count(&options.fill.picture);
         count(&options.text.picture);
+        for label in options.points.values() {
+            count(&label.fill.picture);
+            count(&label.text.picture);
+        }
     }
     for style in format.text.values() {
         count(&style.picture);
@@ -2646,6 +2648,10 @@ fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&st
     if let Some(options) = &mut format.data_label_options {
         clear(&mut options.fill.picture);
         clear(&mut options.text.picture);
+        for label in options.points.values_mut() {
+            clear(&mut label.fill.picture);
+            clear(&mut label.text.picture);
+        }
     }
     for style in format.text.values_mut() {
         clear(&mut style.picture);
@@ -3815,14 +3821,19 @@ fn group_xml(
     };
     match g {
         G::Bar { bar, grouping } if series_ax.is_some() => {
-            let overlap = if grouping == "clustered" { String::new() } else { "<c:overlap val=\"100\"/>".into() };
+            let overlap = ch
+                .format
+                .overlap
+                .map(|n| format!("<c:overlap val=\"{}\"/>", n.round() as i32))
+                .unwrap_or_else(|| if grouping == "clustered" { String::new() } else { "<c:overlap val=\"100\"/>".into() });
+            let gap = ch.format.gap_width.unwrap_or(150.0).round() as u32;
             let shape = ch.three_d.as_ref().map_or("box", |t| t.bar_shape.as_str());
             let shape = match shape {
                 "cylinder" | "cone" | "coneToMax" | "pyramid" | "pyramidToMax" => shape,
                 _ => "box",
             };
             format!(
-                "<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"150\"/><c:gapDepth val=\"150\"/>{overlap}<c:shape val=\"{shape}\"/>{}</c:bar3DChart>",
+                "<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"{gap}\"/><c:gapDepth val=\"150\"/>{overlap}<c:shape val=\"{shape}\"/>{}</c:bar3DChart>",
                 if bar { "bar" } else { "col" },
                 ax3()
             )
@@ -3908,9 +3919,13 @@ fn ser_axis_xml(id: u32, cross: u32) -> String {
 /// Writes supported primary-axis options; secondary axes keep native automatic defaults.
 fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
     let automatic = gridcraft_model::ChartAxis::default();
+    let scatter = matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+    // A scatter or bubble value axis lying along the bottom or top is the *horizontal* axis;
+    // a horizontal bar chart's value axis stays in the Y role even at the bottom.
+    let x_roles = a.cat || (scatter && matches!(a.pos, "b" | "t"));
     let options = if a.id > 2 {
         &automatic
-    } else if matches!(a.pos, "b" | "t") {
+    } else if x_roles {
         &chart.format.x_axis
     } else {
         &chart.format.y_axis
@@ -3929,10 +3944,6 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
         }
     }
     let _ = write!(s, "</c:scaling><c:delete val=\"{}\"/><c:axPos val=\"{}\"/>", a.delete as u8, a.pos);
-    let scatter = matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
-    // A scatter or bubble value axis lying along the bottom or top is the *horizontal* axis even
-    // though it is not a category axis; a horizontal bar chart's value axis stays in the Y roles.
-    let x_roles = a.cat || (scatter && matches!(a.pos, "b" | "t"));
     let category_grid = if scatter { matches!(a.pos, "b" | "t") } else { a.cat };
     if a.grid || (a.id <= 2 && category_grid && chart.format.vertical_gridlines) {
         // Stroke names follow visual orientation; visibility remains category/value-role based.

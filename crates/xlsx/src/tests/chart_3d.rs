@@ -110,6 +110,19 @@ fn native_pyramid_to_max_shape_round_trips() {
 }
 
 #[test]
+fn bar3d_gap_width_and_overlap_round_trip() {
+    let root = crate::xml::parse(FIXTURE.as_bytes()).unwrap();
+    let (mut ch, _) = crate::chart::read_chart(&root).unwrap();
+    ch.format.gap_width = Some(80.0);
+    ch.format.overlap = Some(50.0);
+    let xml = crate::chart::write_chart(&gridcraft_model::Workbook::new(), 0, &ch, "Book1");
+    assert!(xml.contains(r#"<c:gapWidth val="80"/><c:gapDepth val="150"/><c:overlap val="50"/>"#), "{xml}");
+    let back = crate::chart::read_chart(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(back.format.gap_width, Some(80.0));
+    assert_eq!(back.format.overlap, Some(50.0));
+}
+
+#[test]
 fn fractional_camera_zoom_writes_an_integer() {
     let root = crate::xml::parse(FIXTURE.as_bytes()).unwrap();
     let (mut ch, _) = crate::chart::read_chart(&root).unwrap();

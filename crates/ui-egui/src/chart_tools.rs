@@ -97,31 +97,43 @@ pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [
     match element {
         ChartElement::ChartArea => {
             format.chart_area.border = Some(color);
-            format.chart_area.border_width.get_or_insert(1.0);
+            if format.chart_area.border_width.is_none_or(|w| w <= 0.0) {
+                format.chart_area.border_width = Some(1.0);
+            }
         }
         ChartElement::PlotArea => {
             format.plot_area.border = Some(color);
-            format.plot_area.border_width.get_or_insert(1.0);
+            if format.plot_area.border_width.is_none_or(|w| w <= 0.0) {
+                format.plot_area.border_width = Some(1.0);
+            }
         }
         ChartElement::Series(i) => {
             let series = format.series.entry(i).or_default();
             series.line_color = Some(color);
-            series.line_width.get_or_insert(2.25);
+            if series.line_width.is_none_or(|w| w <= 0.0) {
+                series.line_width = Some(2.25);
+            }
             series.no_line = false;
         }
         ChartElement::XAxis => {
             format.x_axis.line.color = Some(color);
-            format.x_axis.line.width.get_or_insert(1.0);
+            if format.x_axis.line.width.is_none_or(|w| w <= 0.0) {
+                format.x_axis.line.width = Some(1.0);
+            }
         }
         ChartElement::YAxis => {
             format.y_axis.line.color = Some(color);
-            format.y_axis.line.width.get_or_insert(1.0);
+            if format.y_axis.line.width.is_none_or(|w| w <= 0.0) {
+                format.y_axis.line.width = Some(1.0);
+            }
         }
         ChartElement::Gridlines => {
-            format.horizontal_gridline.color = Some(color);
-            format.horizontal_gridline.width.get_or_insert(1.0);
-            format.vertical_gridline.color = Some(color);
-            format.vertical_gridline.width.get_or_insert(1.0);
+            for stroke in [&mut format.horizontal_gridline, &mut format.vertical_gridline] {
+                stroke.color = Some(color);
+                if stroke.width.is_none_or(|w| w <= 0.0) {
+                    stroke.width = Some(1.0);
+                }
+            }
         }
         _ => return false,
     }
@@ -168,6 +180,37 @@ pub(crate) fn set_text_color(format: &mut ChartFormat, element: ChartElement, co
     let Some(role) = text_role(element) else { return false };
     format.text.entry(role.into()).or_default().color = Some(color);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_line_after_clear_line_restores_a_visible_stroke() {
+        for element in [
+            ChartElement::ChartArea,
+            ChartElement::PlotArea,
+            ChartElement::Series(0),
+            ChartElement::XAxis,
+            ChartElement::YAxis,
+            ChartElement::Gridlines,
+        ] {
+            let mut format = ChartFormat::default();
+            assert!(clear_line(&mut format, element), "{element:?}");
+            assert!(set_line(&mut format, element, [255, 0, 0, 255]), "{element:?}");
+            let widths = match element {
+                ChartElement::ChartArea => vec![format.chart_area.border_width],
+                ChartElement::PlotArea => vec![format.plot_area.border_width],
+                ChartElement::Series(i) => vec![format.series.get(&i).and_then(|s| s.line_width)],
+                ChartElement::XAxis => vec![format.x_axis.line.width],
+                ChartElement::YAxis => vec![format.y_axis.line.width],
+                ChartElement::Gridlines => vec![format.horizontal_gridline.width, format.vertical_gridline.width],
+                _ => vec![],
+            };
+            assert!(!widths.is_empty() && widths.iter().all(|w| w.is_some_and(|w| w > 0.0)), "{element:?}: {widths:?}");
+        }
+    }
 }
 
 /// Chart elements offered by Current Selection, in the keyboard-navigation order.

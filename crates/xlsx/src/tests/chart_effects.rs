@@ -146,7 +146,7 @@ fn reflection_attributes_round_trip_in_drawing_units() {
         start_alpha: Some(80),
         end_alpha: Some(0),
         start_pos: Some(0.0),
-        end_pos: Some(3.0),
+        end_pos: Some(50.0),
         distance: Some(2.0),
         direction: Some(90.0),
         size_x: Some(100.0),
@@ -160,11 +160,73 @@ fn reflection_attributes_round_trip_in_drawing_units() {
     let xml = write(&ch);
     assert!(
         xml.contains(
-            r#"<a:reflection blurRad="19050" stA="80000" stPos="0" endA="0" endPos="38100" dist="25400" dir="5400000" sx="100000" sy="50000" rotWithShape="0"/>"#
+            r#"<a:reflection blurRad="19050" stA="80000" stPos="0" endA="0" endPos="50000" dist="25400" dir="5400000" sx="100000" sy="50000" rotWithShape="0"/>"#
         ),
         "{xml}"
     );
     assert_eq!(read(&native_only(&xml)).format.plot_area.effects, effects);
+}
+
+#[test]
+fn inner_shadow_keeps_rot_with_shape() {
+    let shadow = ChartShadow {
+        color: Some([0, 0, 0, 255]),
+        alpha: Some(35),
+        blur: Some(5.0),
+        distance: Some(3.0),
+        direction: Some(90.0),
+        align: None,
+        rotate_with_shape: Some(true),
+    };
+    let mut ch = chart();
+    ch.format.chart_area = ChartSurface { effects: ChartEffects { inner_shadow: Some(shadow.clone()), ..Default::default() }, ..Default::default() };
+
+    let xml = write(&ch);
+    assert!(xml.contains(r#"<a:innerShdw blurRad="63500" dist="38100" dir="5400000" rotWithShape="1">"#), "{xml}");
+    assert_eq!(read(&native_only(&xml)).format.chart_area.effects.inner_shadow, Some(shadow));
+}
+
+#[test]
+fn native_axis_scaling_and_number_format_override_the_extension() {
+    let extension = crate::chart::format_extension(
+        &gridcraft_model::ChartFormat {
+            y_axis: gridcraft_model::ChartAxis { logarithmic: true, number_format: Some("0.0".into()), ..Default::default() },
+            ..Default::default()
+        },
+        "c",
+    );
+    let xml = format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:layout/><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="l"/><c:numFmt formatCode="0.00%" sourceLinked="false"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart>{extension}</c:chartSpace>"#
+    );
+    let ch = read(&xml);
+    assert!(!ch.format.y_axis.logarithmic, "a native linear scaling clears the stored log flag");
+    assert_eq!(ch.format.y_axis.number_format.as_deref(), Some("0.00%"), "sourceLinked=false is unlinked");
+}
+
+#[test]
+fn bar_chart_writer_keeps_axis_options_on_their_roles() {
+    let mut ch = chart();
+    ch.kind = ChartKind::BarClustered;
+    ch.format.x_axis.minimum = Some(5.0);
+    ch.format.x_axis.reversed = true;
+    ch.format.y_axis.maximum = Some(90.0);
+
+    let xml = write(&ch);
+    let root = crate::xml::parse(xml.as_bytes()).unwrap();
+    let plot = root.path(&["chart", "plotArea"]).expect("plot area");
+    let cat = plot.children.iter().find(|a| a.name == "catAx").expect("catAx");
+    let val = plot.children.iter().find(|a| a.name == "valAx").expect("valAx");
+    assert_eq!(cat.child_val("axPos"), Some("l"), "{xml}");
+    assert_eq!(cat.path(&["scaling", "orientation"]).and_then(|o| o.attr("val")), Some("maxMin"), "{xml}");
+    assert_eq!(val.path(&["scaling", "max"]).and_then(|m| m.attr("val")), Some("90"), "{xml}");
+}
+
+#[test]
+fn bar_chart_axis_titles_keep_category_on_x_and_value_on_y() {
+    let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:layout/><c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="l"/><c:title><c:tx><c:rich><a:p><a:r><a:rPr b="1"/><a:t>Categories</a:t></a:r></a:p></c:rich></c:tx></c:title><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="b"/><c:title><c:tx><c:rich><a:p><a:r><a:rPr i="1"/><a:t>Values</a:t></a:r></a:p></c:rich></c:tx></c:title><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+    let ch = read(xml);
+    assert_eq!(ch.format.text.get("x_axis_title").and_then(|t| t.bold), Some(true), "the left category axis is the x role: {:?}", ch.format.text);
+    assert_eq!(ch.format.text.get("y_axis_title").and_then(|t| t.italic), Some(true), "the bottom value axis is the y role: {:?}", ch.format.text);
 }
 
 #[test]
