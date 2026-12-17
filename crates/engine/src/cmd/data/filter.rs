@@ -718,6 +718,22 @@ pub(crate) fn criteria_hide_rows(wb: &Workbook, sh: &Sheet, r: RangeRef, criteri
     (prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).filter(|&row| !prepared.row_passes(wb, sh, row, false)).collect()
 }
 
+/// The rows of `candidates` that `criteria` over `r` hide. The filter is prepared once over its
+/// real range, so a Top10 or AboveAverage threshold comes from every row the filter covers, while
+/// only the candidate rows are evaluated: classifying a file's hidden rows costs the rows that
+/// are hidden, not a sparse table's declared area. A candidate outside `r` is not this filter's to
+/// hide (`row_passes` leaves rows outside the range unaffected).
+pub(crate) fn criteria_hide_candidate_rows(
+    wb: &Workbook,
+    sh: &Sheet,
+    r: RangeRef,
+    criteria: &[(u32, FilterCriterion)],
+    candidates: &[u32],
+) -> std::collections::HashSet<u32> {
+    let prepared = PreparedFilter::new(sh, r, criteria);
+    candidates.iter().copied().filter(|&row| !prepared.row_passes(wb, sh, row, false)).collect()
+}
+
 /// Clears all active AutoFilter criteria on the active worksheet.
 pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();

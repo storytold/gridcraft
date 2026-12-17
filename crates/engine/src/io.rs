@@ -34,23 +34,14 @@ fn mark_manual_hides(wb: &mut Workbook) {
             .filter_map(|t| t.filter_range().map(|r| (r, t.filter.clone())))
             .collect();
         // The rows the filters exclude were hidden by a filter; the rest were hidden by hand.
-        // Each filter is evaluated for the hidden rows only, one row at a time: a sparse file can
-        // declare tables over the whole sheet, and reading it must not cost their full areas.
+        // Each filter is prepared once over its own range and evaluated for the hidden rows only:
+        // a sparse file can declare tables over the whole sheet, and reading it must not cost
+        // their full areas. A hidden row outside a filter's range is not that filter's to claim,
+        // and the first row of a sheet is a header no filter hides.
         let mut by_filter: HashSet<u32> = HashSet::new();
         {
             let mut excludes = |range: RangeRef, criteria: &[(u32, gridcraft_model::FilterCriterion)]| {
-                for row in &hidden {
-                    // `criteria_hide_rows` evaluates the rows below the range's first row, so the
-                    // row's own header is the row above it: the first row of a sheet is a header
-                    // no filter hides, and is the user's to hide by hand.
-                    if *row == 0 {
-                        continue;
-                    }
-                    let at = RangeRef::new(CellRef::new(row - 1, range.start.col), CellRef::new(*row, range.end.col));
-                    if crate::cmd::data::criteria_hide_rows(wb, sh, at, criteria).contains(row) {
-                        by_filter.insert(*row);
-                    }
-                }
+                by_filter.extend(crate::cmd::data::criteria_hide_candidate_rows(wb, sh, range, criteria, &hidden));
             };
             if let Some(a) = &af
                 && !a.criteria.is_empty()

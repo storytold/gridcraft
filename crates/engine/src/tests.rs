@@ -2919,6 +2919,62 @@ fn a_reopened_file_keeps_the_rows_hidden_by_hand_hidden() {
     assert!(!sh.is_row_hidden(2), "the row the filter hid comes back");
 }
 
+/// A filter only claims the hidden rows inside its own range: a row the user hid by hand in
+/// another table's rows stays the user's, so clearing that table's filter leaves it hidden.
+#[test]
+fn a_reopened_file_does_not_let_a_filter_claim_a_row_outside_its_range() {
+    let mut s = s();
+    // T at A1:A3 keeps "keep"; U at C4:C6 keeps "yes". A5 is "reject" and C5 is "yes".
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["keep"], ["keep"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "A5", "values": [["reject"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C4", "values": [["G"], ["yes"], ["no"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "T"})).unwrap();
+    s.execute("insert.table", json!({"range": "C4:C6", "header": true, "name": "U"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        let keeps = |v: &str| (0, gridcraft_model::FilterCriterion::Values { values: vec![v.into()], blanks: false, identities: vec![] });
+        sh.tables[0].filter = vec![keeps("keep")];
+        sh.tables[1].filter = vec![keeps("yes")];
+        // Worksheet row 5 is hidden by hand (it is inside U and passes U's criteria); row 6 is
+        // hidden by U's filter.
+        sh.rows.entry(4).or_default().hidden = true;
+        sh.rows.entry(5).or_default().hidden = true;
+    }
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    s.execute("file.open", json!({"name": "t.xlsx", "base64": r["base64"].as_str().unwrap()})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(4), "the file reopens with the row hidden");
+
+    // Clearing U's filter brings back only the row it hid: T's criteria never covered row 5.
+    s.execute("selection.set", json!({"cell": "C4"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(4), "the row hidden by hand stays hidden");
+    assert!(!sh.is_row_hidden(5), "the row U's filter hid comes back");
+}
+
+/// A Top10 filter's threshold comes from every row it covers, so the row it hid is not read back
+/// as a row the user hid by hand.
+#[test]
+fn a_reopened_file_classifies_a_top10_filters_hidden_row_by_its_whole_range() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], [1], [100]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "T"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, gridcraft_model::FilterCriterion::Top10 { bottom: false, percent: false, count: 1 })];
+        sh.rows.entry(1).or_default().hidden = true; // A2 = 1, hidden by the top-one filter
+    }
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    s.execute("file.open", json!({"name": "t.xlsx", "base64": r["base64"].as_str().unwrap()})).unwrap();
+
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1), "the row the top-one filter hid comes back");
+}
+
 /// A sheet AutoFilter over part of a table is the table's filter: the install path takes it, so
 /// the removal path must take it too.
 #[test]
