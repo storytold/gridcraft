@@ -452,7 +452,10 @@ mod tooltip_tests {
         assert!(sequences.contains(&"F") && sequences.contains(&"H"), "File and Home stay discoverable: {sequences:?}");
         let labels: Vec<_> = badges.iter().map(|(_, label, _)| label.as_str()).collect();
         assert!(labels.contains(&"File") && labels.contains(&"Home"), "badges name their translated tab: {labels:?}");
-        assert!(badges.iter().all(|(sequence, label, _)| !label.starts_with(*sequence)), "the sequence is not repeated in the label: {badges:?}");
+        assert!(
+            badges.iter().all(|(sequence, label, _)| !label.starts_with(&format!("{sequence} "))),
+            "the sequence is not repeated in the label: {badges:?}"
+        );
         // Every badge box (measured text plus 7 px padding) is inside the visible row and none
         // overlaps the next.
         let mut right = visible.left();
