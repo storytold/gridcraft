@@ -197,6 +197,61 @@ fn dragging_a_stop_past_its_neighbour_keeps_editing_that_stop() {
 }
 
 #[test]
+fn a_long_stop_list_scrolls_and_keeps_ok_reachable() {
+    let mut h = harness();
+    let stops: Vec<_> = (0..40).map(|i| json!({"position": i as f64 / 39.0, "color": {"Rgb": 0x010000 + i}})).collect();
+    h.state_mut()
+        .run("home.formatCells", json!({"range": "A1", "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 90.0}}, "stops": stops}}}}))
+        .unwrap();
+    h.run_steps(4);
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Fill"}));
+    h.run_steps(6);
+    let ok = h.get_by_label("   OK   ").rect();
+    assert!(ok.bottom() <= 800.0 && ok.top() >= 0.0, "a long stop list must not push OK out of the 800 px window: {ok:?}");
+    assert_eq!(h.get_all_by_label("Stop1 Fill Color").count(), 1);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(6);
+    let gradient = fill(&h, "A1").gradient.expect("gradient fill");
+    assert_eq!(gradient.stops.len(), 40, "OK still applies every stop after the list scrolled");
+}
+
+#[test]
+fn an_open_colour_popup_keeps_its_stop_row_fixed() {
+    let mut h = harness();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Fill"}));
+    h.run_steps(6);
+    h.get_by_label("Gradient").click();
+    h.run_steps(6);
+
+    let stops: Vec<_> = h.get_all_by_role(Role::Slider).filter(|n| stop_slider(n)).collect();
+    assert_eq!(stops.len(), 2, "two gradient stop sliders");
+    let (first_rect, second_rect) = (stops[0].rect(), stops[1].rect());
+    drag(
+        &mut h,
+        pos2(second_rect.right() - 5.0, second_rect.center().y),
+        pos2(second_rect.left() + second_rect.width() * 0.5, second_rect.center().y),
+    );
+    drag(&mut h, pos2(first_rect.left() + 5.0, first_rect.center().y), pos2(first_rect.left() + first_rect.width() * 0.8, first_rect.center().y));
+    let positions = |h: &egui_kittest::Harness<'static, SheetApp>| -> Vec<f64> {
+        let style = h.state().dialog.as_ref().expect("dialog open").values.get("style").expect("style").clone();
+        style["fill"]["gradient"]["stops"].as_array().into_iter().flatten().filter_map(|s| s["position"].as_f64()).collect()
+    };
+    let before = positions(&h);
+    assert!(before.len() == 2 && before[0] > before[1], "the dragged stops stay in row order while their slider holds focus: {before:?}");
+
+    // Opening the first row's colour popup takes focus from the slider; the stored stops must
+    // not reorder under the open popup, or its next edit would change the stop that moved in.
+    h.get_by_label("Stop1 Fill Color").click();
+    h.run_steps(3);
+    assert_eq!(positions(&h), before, "the open colour popup stays bound to its stop");
+    // Clicking outside closes the popup; the stored stops sort again afterwards.
+    h.get_by_label("Linear").click();
+    h.run_steps(3);
+    let after = positions(&h);
+    assert!(after.len() == 2 && after[0] <= after[1], "the stops sort once the popup closes: {after:?}");
+}
+
+#[test]
 fn keyboard_editing_a_stop_past_its_neighbour_keeps_editing_that_stop() {
     let mut h = harness();
     h.state_mut().open_dialog("formatCells", json!({"tab": "Fill"}));

@@ -58,6 +58,7 @@ mod freeze_handles;
 mod function_arguments;
 mod function_library;
 mod go_to_dialog;
+mod gradient_zero_stop;
 mod header_autofit;
 mod header_column_drag;
 mod host_chrome;

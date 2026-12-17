@@ -342,7 +342,7 @@ impl GradientKind {
 
 /// A cell gradient fill. Excel writes these as `<gradientFill>` and the UI exposes one or two
 /// endpoint colours, but the model keeps every stop so imported files round-trip.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct GradientFill {
     pub kind: GradientKind,
     pub stops: Vec<GradientStop>,
@@ -354,6 +354,21 @@ impl Hash for GradientFill {
     fn hash<H: Hasher>(&self, h: &mut H) {
         self.kind.hash(h);
         self.stops.hash(h);
+    }
+}
+
+impl<'de> Deserialize<'de> for GradientFill {
+    /// Deserialising a gradient applies the same normalisation as [`GradientFill::new`]: stop
+    /// order, clamped positions and normalised kind. Workbook JSON loaded directly (not through
+    /// `Fill::normalize`) therefore renders the same as a gradient built in the UI.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            kind: GradientKind,
+            stops: Vec<GradientStop>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        Ok(GradientFill::new(raw.kind, raw.stops))
     }
 }
 
@@ -397,9 +412,15 @@ impl GradientFill {
     /// Samples against stops already resolved for the theme. Rendering paths call this with one
     /// `resolved_stops` per cell instead of resolving (and allocating) for every vertex.
     pub fn sample_resolved(&self, stops: &[(f64, [u8; 3])], u: f64, v: f64) -> Option<[u8; 3]> {
+        self.sample_at(stops, self.position(u, v))
+    }
+
+    /// Samples already-resolved stops at the gradient position `t` (0..=1). Renderers that
+    /// tessellate in position space use this instead of mapping cell coordinates first.
+    pub fn sample_at(&self, stops: &[(f64, [u8; 3])], t: f64) -> Option<[u8; 3]> {
         let first = stops.first()?;
         let last = stops.last()?;
-        let t = self.position(u, v);
+        let t = t.clamp(0.0, 1.0);
         if t <= first.0 {
             return Some(first.1);
         }
@@ -464,6 +485,83 @@ impl GradientFill {
     }
 }
 
+/// A gradient fill shared between styles with its content hash cached at construction. Interned
+/// styles are hashed by value on every lookup; hashing the cached fingerprint keeps that lookup
+/// O(1) even when a file fill has thousands of stops, while equality still compares the full
+/// gradient so separately allocated equal stops stay equal.
+#[derive(Clone)]
+pub struct SharedGradient(Arc<SharedGradientInner>);
+
+struct SharedGradientInner {
+    gradient: GradientFill,
+    fingerprint: u64,
+}
+
+/// Hashes the complete gradient once with a fixed-seed hasher, so equal values in separate
+/// allocations compute the same fingerprint.
+fn gradient_fingerprint(g: &GradientFill) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    g.hash(&mut h);
+    h.finish()
+}
+
+impl SharedGradient {
+    pub fn new(gradient: GradientFill) -> SharedGradient {
+        let fingerprint = gradient_fingerprint(&gradient);
+        SharedGradient(Arc::new(SharedGradientInner { gradient, fingerprint }))
+    }
+
+    /// Whether both handles share one allocation.
+    pub fn ptr_eq(&self, other: &SharedGradient) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl From<GradientFill> for SharedGradient {
+    fn from(gradient: GradientFill) -> SharedGradient {
+        SharedGradient::new(gradient)
+    }
+}
+
+impl std::ops::Deref for SharedGradient {
+    type Target = GradientFill;
+    fn deref(&self) -> &GradientFill {
+        &self.0.gradient
+    }
+}
+
+impl PartialEq for SharedGradient {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || (self.0.fingerprint == other.0.fingerprint && self.0.gradient == other.0.gradient)
+    }
+}
+
+impl Eq for SharedGradient {}
+
+impl Hash for SharedGradient {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.0.fingerprint.hash(h);
+    }
+}
+
+impl std::fmt::Debug for SharedGradient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.gradient.fmt(f)
+    }
+}
+
+impl Serialize for SharedGradient {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.gradient.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SharedGradient {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(SharedGradient::new(GradientFill::deserialize(deserializer)?))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Fill {
     pub pattern: PatternType,
@@ -471,9 +569,10 @@ pub struct Fill {
     pub fg: Color,
     pub bg: Color,
     /// When set, this is a gradient fill and `pattern` is `None`. Shared (`Arc`) so the many
-    /// formats that reference one file fill do not each keep a copy of its stop list.
+    /// formats that reference one file fill do not each keep a copy of its stop list, and with
+    /// its fingerprint cached so hashing a style stays O(1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gradient: Option<Arc<GradientFill>>,
+    pub gradient: Option<SharedGradient>,
 }
 
 impl Fill {
@@ -482,7 +581,7 @@ impl Fill {
     }
 
     pub fn gradient(kind: GradientKind, stops: Vec<GradientStop>) -> Fill {
-        Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(Arc::new(GradientFill::new(kind, stops))) }
+        Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(SharedGradient::new(GradientFill::new(kind, stops))) }
     }
 
     pub fn is_set(&self) -> bool {
@@ -520,7 +619,7 @@ impl Fill {
     /// gradient and a pattern from both being active.
     pub fn normalize(&mut self) {
         if let Some(g) = self.gradient.take() {
-            self.gradient = Some(Arc::new(GradientFill::new(g.kind, g.stops.clone())));
+            self.gradient = Some(SharedGradient::new(GradientFill::new(g.kind, g.stops.clone())));
             self.pattern = PatternType::None;
             self.fg = Color::Auto;
             self.bg = Color::Auto;
@@ -973,7 +1072,7 @@ mod tests {
             assert_eq!(bottom.to_bits(), 0.0f64.to_bits());
         }
 
-        let fill = |g: GradientFill| Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(Arc::new(g)) };
+        let fill = |g: GradientFill| Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(g.into()) };
         let mut styles = StyleTable::default();
         let ia = styles.intern(Style { fill: fill(a), ..Style::default() });
         let ib = styles.intern(Style { fill: fill(b), ..Style::default() });
@@ -1001,6 +1100,61 @@ mod tests {
         let stops = (0..100).map(|i| GradientStop { position: i as f64 / 99.0, color: Color::Rgb(0x010000 + i) }).collect();
         let g = GradientFill::new(GradientKind::Linear { degree: 0.0 }, stops);
         assert_eq!(g.stops.len(), 100);
+    }
+
+    #[test]
+    fn a_gradient_is_normalised_when_deserialised() {
+        // Workbook JSON stores stops in whatever order the file had: descending positions used
+        // to sample as a solid first stop instead of rendering from blue to red.
+        let json = r#"{"pattern":"None","fg":"Auto","bg":"Auto","gradient":{"kind":{"Linear":{"degree":0.0}},"stops":[{"position":1.0,"color":{"Rgb":16711680}},{"position":0.0,"color":{"Rgb":255}}]}}"#;
+        let fill: Fill = serde_json::from_str(json).unwrap();
+        let g = fill.gradient.expect("gradient fill");
+        assert_eq!(g.kind, GradientKind::Linear { degree: 0.0 });
+        assert_eq!(g.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![0.0, 1.0]);
+        assert_eq!(g.stops[0].color, Color::Rgb(0x0000FF), "the stop at 0 comes first after normalisation");
+        let th = Theme::default();
+        let built = GradientFill::linear(
+            0.0,
+            vec![GradientStop { position: 0.0, color: Color::Rgb(0x0000FF) }, GradientStop { position: 1.0, color: Color::Rgb(0xFF0000) }],
+        );
+        assert_eq!(*g, built);
+        assert_eq!(g.sample(0.25, 0.5, &th), built.sample(0.25, 0.5, &th));
+
+        // The kind is normalised too: a gradient deserialised with degree 450 renders as 90.
+        let raw: GradientFill = serde_json::from_str(r#"{"kind":{"Linear":{"degree":450.0}},"stops":[]}"#).unwrap();
+        assert_eq!(raw.kind, GradientKind::Linear { degree: 90.0 });
+    }
+
+    #[test]
+    fn shared_gradients_cache_the_fingerprint_of_every_stop() {
+        let stops = |last: u32| -> Vec<GradientStop> {
+            (0..100).map(|i| GradientStop { position: i as f64 / 99.0, color: Color::Rgb(if i == 99 { last } else { 0x010000 + i }) }).collect()
+        };
+        let a = SharedGradient::new(GradientFill::linear(0.0, stops(0x00FF00)));
+        let b = SharedGradient::new(GradientFill::linear(0.0, stops(0x00FF00)));
+        assert!(!a.ptr_eq(&b), "separate allocations stay separate handles");
+        assert_eq!(a, b, "equal content in separate allocations compares equal");
+        let hash = |g: &SharedGradient| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            g.hash(&mut h);
+            h.finish()
+        };
+        assert_eq!(hash(&a), hash(&b), "equal content hashes alike across allocations");
+        let c = SharedGradient::new(GradientFill::linear(0.0, stops(0x0000FF)));
+        assert_ne!(a, c);
+        assert_ne!(hash(&a), hash(&c), "the last stop is part of the fingerprint, not truncated");
+        let clone = a.clone();
+        assert!(a.ptr_eq(&clone) && a == clone);
+
+        // Interning styles hashes the cached fingerprint, and a difference only at the last stop
+        // is still a distinct style.
+        let fill = |g: &SharedGradient| Style { fill: Fill { gradient: Some(g.clone()), ..Fill::default() }, ..Style::default() };
+        let mut styles = StyleTable::default();
+        let ia = styles.intern(fill(&a));
+        let ib = styles.intern(fill(&b));
+        let ic = styles.intern(fill(&c));
+        assert_eq!(ia, ib, "equal fills intern to one StyleId");
+        assert_ne!(ia, ic);
     }
 
     #[test]

@@ -1,13 +1,22 @@
 //! Painting a cell gradient with egui's mesh painter.
 
 use egui::{Color32, Mesh, Painter, Rect, pos2};
-use gridcraft_engine::model::{GradientFill, Theme};
+use gridcraft_engine::model::{GradientFill, GradientKind, Theme};
+
+/// Cap on linear-gradient columns (one per stop transition). A hostile gradient with more stops
+/// than this is subsampled evenly, keeping every cell's mesh bounded.
+const MAX_LINEAR_COLUMNS: usize = 65;
+/// Cap on lines per axis of a path-gradient grid (base samples plus stop-transition lines).
+/// Bounds the mesh at `MAX_PATH_LINES * MAX_PATH_LINES` vertices per cell.
+const MAX_PATH_LINES: usize = 33;
 
 /// Paints `gradient` across `rect`.
 ///
-/// The mesh is sampled at a fixed grid. A flat triangle pair cannot represent a multi-stop
-/// gradient, and egui has no gradient shader, so a 2-D grid is the smallest form that works for
-/// both linear and path gradients.
+/// The mesh includes every gradient stop's transition, so a narrow band between nearby stops
+/// (e.g. white stops at 0, 0.51, 0.53 and 1 with black at 0.52) keeps vertices of its own colour
+/// instead of vanishing between uniform samples. Linear gradients are tessellated in the gradient
+/// direction and clipped to `rect`; path gradients keep a uniform grid plus the stop crossings of
+/// each axis.
 ///
 /// `mirror_x` reflects the colours across `rect`'s vertical centre line: a right-to-left sheet
 /// mirrors the grid's geometry, and the gradient's colour axis has to follow it.
@@ -20,30 +29,224 @@ pub fn paint_rect(painter: &Painter, rect: Rect, gradient: &GradientFill, theme:
     if stops.is_empty() {
         return;
     }
-    // A fixed 16x16 grid is 512 triangles even for a 20 px cell. Roughly one segment per 8 px
-    // (clamped to 2..=16) keeps small cells cheap without visible banding.
-    let segments = |len: f32| ((len / 8.0).ceil() as usize).clamp(2, 16);
-    let (cols, rows) = (segments(rect.width()), segments(rect.height()));
+    let mesh = tessellate(rect, gradient, &stops, mirror_x);
+    if mesh.indices.is_empty() {
+        return;
+    }
+    // Linear tessellation extends the grid outside `rect` (its rotated bounding box): clip it.
+    painter.with_clip_rect(rect).add(mesh);
+}
+
+fn segments(len: f32) -> usize {
+    ((len / 8.0).ceil() as usize).clamp(2, 16)
+}
+
+/// Sorts and merges coincident sample positions within the rounding tolerance.
+fn sorted_unique(mut lines: Vec<f64>) -> Vec<f64> {
+    lines.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    lines.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+    lines
+}
+
+/// Evenly reduces `lines` to at most `max`, keeping the two ends.
+fn capped_lines(lines: Vec<f64>, max: usize) -> Vec<f64> {
+    let lines = sorted_unique(lines);
+    if lines.len() <= max {
+        return lines;
+    }
+    let step = (lines.len() - 1) as f64 / (max - 1) as f64;
+    let mut out: Vec<f64> = (0..max).map(|i| lines[(i as f64 * step).round() as usize]).collect();
+    out.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+    out
+}
+
+fn tessellate(rect: Rect, gradient: &GradientFill, stops: &[(f64, [u8; 3])], mirror_x: bool) -> Mesh {
     let mut mesh = Mesh::default();
-    mesh.vertices.reserve((cols + 1) * (rows + 1));
-    mesh.indices.reserve(cols * rows * 6);
-    for y in 0..=rows {
-        for x in 0..=cols {
-            let u = x as f32 / cols as f32;
-            let v = y as f32 / rows as f32;
-            let sample_u = if mirror_x { 1.0 - u } else { u };
-            let Some(rgb) = gradient.sample_resolved(&stops, sample_u as f64, v as f64) else { return };
-            let pos = pos2(rect.left() + rect.width() * u, rect.top() + rect.height() * v);
+    match gradient.kind {
+        GradientKind::Linear { degree } => linear_mesh(&mut mesh, rect, gradient, stops, degree, mirror_x),
+        GradientKind::Path { left, right, top, bottom } => {
+            path_mesh(&mut mesh, rect, gradient, stops, (left.min(right), left.max(right)), (top.min(bottom), top.max(bottom)), mirror_x);
+        }
+    }
+    mesh
+}
+
+/// Tessellates a linear gradient in the gradient's own rotated frame. Colour depends only on the
+/// gradient position `t`, which is affine in cell coordinates; columns at every stop position
+/// make the colour piecewise affine across each cell, so two rows along the perpendicular axis
+/// reproduce the gradient exactly without a uniform subdivision.
+fn linear_mesh(mesh: &mut Mesh, rect: Rect, gradient: &GradientFill, stops: &[(f64, [u8; 3])], degree: f64, mirror_x: bool) {
+    let angle = degree.to_radians();
+    let (dx, dy) = (angle.cos(), angle.sin());
+    let lo = dx.min(0.0) + dy.min(0.0);
+    let hi = dx.max(0.0) + dy.max(0.0);
+    let span = hi - lo;
+    if !(span > 0.0) {
+        return;
+    }
+    // Position columns: both ends plus every stop transition inside the cell.
+    let mut ts = vec![0.0, 1.0];
+    for &(position, _) in stops {
+        ts.push(position.clamp(0.0, 1.0));
+    }
+    let ts = capped_lines(ts, MAX_LINEAR_COLUMNS);
+    // Perpendicular coordinate `s = -u' * dy + v * dx` over the unit square's corners: the
+    // bounding box of the rotated cell in (t, s) space.
+    let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
+    let s_of = |u: f64, v: f64| -u * dy + v * dx;
+    let s_lo = corners.iter().map(|&(u, v)| s_of(u, v)).fold(f64::INFINITY, f64::min);
+    let s_hi = corners.iter().map(|&(u, v)| s_of(u, v)).fold(f64::NEG_INFINITY, f64::max);
+    if !(s_lo.is_finite() && s_hi.is_finite()) {
+        return;
+    }
+    let cols = ts.len();
+    mesh.vertices.reserve(cols * 2);
+    for &t in &ts {
+        let w = lo + t * span;
+        let rgb = gradient.sample_at(stops, t).unwrap_or([0, 0, 0]);
+        let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        for sv in [s_lo, s_hi] {
+            // Inverse rotation of `(w, s)` back into normalised sample coordinates `(u', v)`.
+            let sample_u = dx * w - dy * sv;
+            let v = dy * w + dx * sv;
+            let u = if mirror_x { 1.0 - sample_u } else { sample_u };
+            let pos = pos2(rect.left() + rect.width() * u as f32, rect.top() + rect.height() * v as f32);
+            mesh.colored_vertex(pos, color);
+        }
+    }
+    for x in 0..cols as u32 - 1 {
+        let i = x * 2;
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i + 1, i + 3, i + 2);
+    }
+}
+
+/// Tessellates a path gradient on an axis-aligned grid whose lines include the focus edges and
+/// every stop crossing of each axis's ramp, so each stop contour lies on grid lines.
+fn path_mesh(
+    mesh: &mut Mesh,
+    rect: Rect,
+    gradient: &GradientFill,
+    stops: &[(f64, [u8; 3])],
+    (lo_u, hi_u): (f64, f64),
+    (lo_v, hi_v): (f64, f64),
+    mirror_x: bool,
+) {
+    let path_lines = |base: usize, lo: f64, hi: f64| -> Vec<f64> {
+        let mut transitions = vec![0.0, 1.0, lo, hi];
+        for &(position, _) in stops {
+            let p = position.clamp(0.0, 1.0);
+            if p > 0.0 && p < 1.0 {
+                let left = lo - p * lo.max(1e-9);
+                let right = hi + p * (1.0 - hi).max(1e-9);
+                if left > 0.0 && left < 1.0 {
+                    transitions.push(left);
+                }
+                if right > 0.0 && right < 1.0 {
+                    transitions.push(right);
+                }
+            }
+        }
+        let uniform: Vec<f64> = (0..=base).map(|i| i as f64 / base as f64).collect();
+        let mut lines = sorted_unique(uniform.into_iter().chain(transitions.iter().copied()).collect());
+        if lines.len() > MAX_PATH_LINES {
+            // Many stops: the transition lines alone are denser than the uniform grid, so spend
+            // the budget on them instead of keeping both.
+            lines = capped_lines(transitions, MAX_PATH_LINES);
+        }
+        lines
+    };
+    let us = path_lines(segments(rect.width()), lo_u, hi_u);
+    let vs = path_lines(segments(rect.height()), lo_v, hi_v);
+    let (cols, rows) = (us.len(), vs.len());
+    mesh.vertices.reserve(cols * rows);
+    for &v in &vs {
+        for &sample_u in &us {
+            let rgb = gradient.sample_resolved(stops, sample_u, v).unwrap_or([0, 0, 0]);
+            let u = if mirror_x { 1.0 - sample_u } else { sample_u };
+            let pos = pos2(rect.left() + rect.width() * u as f32, rect.top() + rect.height() * v as f32);
             mesh.colored_vertex(pos, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
         }
     }
-    for y in 0..rows {
-        for x in 0..cols {
-            let row = cols + 1;
+    let row = cols as u32;
+    for y in 0..rows as u32 - 1 {
+        for x in 0..cols as u32 - 1 {
             let i = y * row + x;
-            mesh.add_triangle(i as u32, (i + 1) as u32, (i + row) as u32);
-            mesh.add_triangle((i + 1) as u32, (i + row + 1) as u32, (i + row) as u32);
+            mesh.add_triangle(i, i + 1, i + row);
+            mesh.add_triangle(i + 1, i + row + 1, i + row);
         }
     }
-    painter.add(mesh);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gridcraft_engine::model::{Color, GradientKind, GradientStop};
+
+    fn narrow_stops() -> Vec<GradientStop> {
+        vec![
+            GradientStop { position: 0.0, color: Color::Rgb(0xFFFFFF) },
+            GradientStop { position: 0.51, color: Color::Rgb(0xFFFFFF) },
+            GradientStop { position: 0.52, color: Color::Rgb(0x000000) },
+            GradientStop { position: 0.53, color: Color::Rgb(0xFFFFFF) },
+            GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
+        ]
+    }
+
+    #[test]
+    fn narrow_linear_stops_survive_in_the_mesh() {
+        let th = Theme::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1600.0, 800.0));
+        for degree in [0.0, 45.0, 90.0, 180.0, 270.0] {
+            let g = GradientFill::linear(degree, narrow_stops());
+            let stops = g.resolved_stops(&th);
+            let mesh = tessellate(rect, &g, &stops, false);
+            assert!(mesh.vertices.iter().any(|v| v.color == Color32::BLACK), "degree {degree}: the narrow black band keeps a vertex");
+            assert!(mesh.vertices.iter().any(|v| v.color == Color32::WHITE), "degree {degree}: the white stops keep vertices");
+        }
+    }
+
+    #[test]
+    fn narrow_path_stops_survive_in_the_mesh() {
+        let th = Theme::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1600.0, 800.0));
+        let g = GradientFill::path(0.5, 0.5, 0.5, 0.5, narrow_stops());
+        let stops = g.resolved_stops(&th);
+        let mesh = tessellate(rect, &g, &stops, false);
+        assert!(mesh.vertices.iter().any(|v| v.color == Color32::BLACK), "the narrow path stop keeps a vertex");
+    }
+
+    #[test]
+    fn tessellation_stays_bounded_with_many_stops() {
+        let th = Theme::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1600.0, 800.0));
+        let stops: Vec<GradientStop> = (0..500).map(|i| GradientStop { position: i as f64 / 499.0, color: Color::Rgb(0x010000 + i) }).collect();
+        let linear = GradientFill::linear(30.0, stops.clone());
+        let resolved = linear.resolved_stops(&th);
+        let mesh = tessellate(rect, &linear, &resolved, false);
+        assert!(mesh.vertices.len() <= MAX_LINEAR_COLUMNS * 2, "linear mesh stays bounded: {}", mesh.vertices.len());
+        let path = GradientFill::path(0.5, 0.5, 0.5, 0.5, stops);
+        let resolved = path.resolved_stops(&th);
+        let mesh = tessellate(rect, &path, &resolved, false);
+        assert!(mesh.vertices.len() <= MAX_PATH_LINES * MAX_PATH_LINES, "path mesh stays bounded: {}", mesh.vertices.len());
+    }
+
+    #[test]
+    fn mirroring_reverses_the_gradient_colours() {
+        let th = Theme::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(200.0, 50.0));
+        let g = GradientFill::linear(
+            0.0,
+            vec![GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) }],
+        );
+        let stops = g.resolved_stops(&th);
+        let at = |mirror: bool, x: f32| -> Color32 {
+            let mesh = tessellate(rect, &g, &stops, mirror);
+            mesh.vertices.iter().filter(|v| (v.pos.x - x).abs() < 0.01).min_by(|a, b| a.pos.y.total_cmp(&b.pos.y)).expect("vertex at the edge").color
+        };
+        assert_eq!(at(false, 0.0), Color32::from_rgb(255, 0, 0));
+        assert_eq!(at(false, 200.0), Color32::from_rgb(0, 0, 255));
+        assert_eq!(at(true, 0.0), Color32::from_rgb(0, 0, 255));
+        assert_eq!(at(true, 200.0), Color32::from_rgb(255, 0, 0));
+    }
 }

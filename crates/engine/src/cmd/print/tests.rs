@@ -1605,6 +1605,63 @@ fn blank_gradient_cells_are_drawn_in_the_pdf() {
     assert_eq!(text.matches(" re f").count(), 4 * 6 * 2, "blank gradient cells were skipped");
 }
 
+/// A reversed linear gradient reads `position` as `1 - u` (180°) or `1 - v` (270°), so an
+/// interior stop's sample must be placed at the mirrored coordinate: at 1/6 from the start the
+/// 180° gradient's black band is at u=5/6, not u=1/6. RTL mirrors the display axis on top.
+#[test]
+fn reversed_gradients_keep_their_interior_gradient_stop() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let horizontal = Fill::gradient(
+        GradientKind::Linear { degree: 180.0 },
+        vec![
+            GradientStop { position: 0.0, color: Color::Rgb(0xFFFFFF) },
+            GradientStop { position: 1.0 / 6.0, color: Color::Rgb(0x000000) },
+            GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
+        ],
+    );
+    let mut s = s();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": horizontal}})).unwrap();
+    let (ltr, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    assert!(fill_colours(&ltr).contains(&[0.0, 0.0, 0.0]), "the 180° gradient's black stop band is painted");
+    s.execute("view.rightToLeft", json!({"on": true})).unwrap();
+    let (rtl, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    assert!(fill_colours(&rtl).contains(&[0.0, 0.0, 0.0]), "a 180° gradient on an RTL sheet still paints its black stop");
+
+    // Ten vertical tiles (100 px is 75 pt) put the stop at 20% half a band from a tile centre.
+    let vertical = Fill::gradient(
+        GradientKind::Linear { degree: 270.0 },
+        vec![
+            GradientStop { position: 0.0, color: Color::Rgb(0xFFFFFF) },
+            GradientStop { position: 0.2, color: Color::Rgb(0x000000) },
+            GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
+        ],
+    );
+    let mut v = s();
+    v.execute("home.rowHeight", json!({"rows": "1", "height": 100})).unwrap();
+    v.execute("home.formatCells", json!({"range": "A1", "style": {"fill": vertical}})).unwrap();
+    let (pdf, _) = pdf_of(&mut v, json!({"range": "A1"}));
+    assert!(fill_colours(&pdf).contains(&[0.0, 0.0, 0.0]), "the 270° gradient's black stop band is painted");
+}
+
+/// A zero-stop gradient paints nothing, but on a merged cell with print gridlines the white
+/// underlay must still clear the merged area's internal gridlines. The empty gradient stays in
+/// the model so it round-trips.
+#[test]
+fn a_zero_stop_gradient_merged_cell_clears_its_internal_gridlines() {
+    use gridcraft_model::{Fill, GradientKind};
+    let mut s = s();
+    s.execute("home.mergeCenter", json!({"range": "A1:B2"})).unwrap();
+    let fill = Fill::gradient(GradientKind::Linear { degree: 90.0 }, vec![]);
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill}})).unwrap();
+    let wb = s.doc().unwrap().wb.clone();
+    let sh = wb.active().unwrap();
+    let saved = &wb.styles.get(sh.style_id(CellRef::new(0, 0))).fill;
+    assert!(saved.gradient.as_ref().is_some_and(|g| g.stops.is_empty()), "the empty gradient is kept in the model");
+    s.execute("pageLayout.pageSetup", json!({"gridlines": true, "printArea": "A1:B2"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(fill_colours(&pdf).contains(&[1.0, 1.0, 1.0]), "the merged cell's white underlay clears the gridlines inside it");
+}
+
 /// Printing the workbook leaves out sheets marked not to print, unless every sheet is.
 #[test]
 fn workbook_printing_skips_excluded_sheets() {

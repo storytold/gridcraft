@@ -195,7 +195,9 @@ fn paint_backgrounds(q: &mut QuadrantPaint<'_>, cells: &[CellRef], merges: &[Ran
             None => (geo.cell_rect(sh, c), c),
         };
         let (lk, cfl) = look(wb, si, sh, anchor, cf);
-        if let Some(g) = &lk.gradient {
+        // A zero-stop gradient paints nothing; skipping it lets the merged-cell white fallback
+        // below clear the internal gridlines instead of leaving them visible.
+        if let Some(g) = lk.gradient.as_ref().filter(|g| !g.stops.is_empty()) {
             crate::gradient::paint_rect(p, rect, g, &wb.theme, geo.rtl);
         } else if let Some(f) = lk.fill {
             p.rect_filled(rect.expand(0.0), 0.0, f);

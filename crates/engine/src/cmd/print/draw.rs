@@ -24,7 +24,7 @@ fn blend(fg: [u8; 4]) -> Rgb {
 pub(super) struct Look {
     pub(super) style: Style,
     fill: Option<Rgb>,
-    gradient: Option<std::sync::Arc<GradientFill>>,
+    gradient: Option<gridcraft_model::SharedGradient>,
     pub(super) cf: Option<crate::cf::CfLook>,
 }
 
@@ -268,9 +268,10 @@ fn fill_gradient(pg: &mut Page, b: &Block, x: f32, y: f32, w: f32, h: f32, g: &G
     // Resolve theme colours once per cell, not once per tile (`sample` would allocate per tile).
     let stops = g.resolved_stops(&b.wb.theme);
     let along = gradient_axis(g);
-    let knots = |axis: GradientAxis| if along == Some(axis) { g.stops.as_slice() } else { &[] };
-    let us = gradient_axis_samples(gradient_tiles(w), knots(GradientAxis::Horizontal), b.sh.right_to_left);
-    let vs = gradient_axis_samples(gradient_tiles(h), knots(GradientAxis::Vertical), false);
+    let knots = |axis: GradientAxis| if matches!(along, Some((a, _)) if a == axis) { g.stops.as_slice() } else { &[] };
+    let reversed = |axis: GradientAxis| matches!(along, Some((a, true)) if a == axis);
+    let us = gradient_axis_samples(gradient_tiles(w), knots(GradientAxis::Horizontal), reversed(GradientAxis::Horizontal), b.sh.right_to_left);
+    let vs = gradient_axis_samples(gradient_tiles(h), knots(GradientAxis::Vertical), reversed(GradientAxis::Vertical), false);
     for (iy, &v) in vs.iter().enumerate() {
         let (y0, y1) = gradient_band(&vs, iy);
         for (ix, &u) in us.iter().enumerate() {
@@ -284,7 +285,8 @@ fn fill_gradient(pg: &mut Page, b: &Block, x: f32, y: f32, w: f32, h: f32, g: &G
     }
 }
 
-/// The axis of the cell that a linear gradient's stop positions measure distance along. A path
+/// The axis of the cell that a linear gradient's stop positions measure distance along, and
+/// whether `position` decreases as that axis increases (180° horizontal, 270° vertical). A path
 /// gradient's stops run outwards from the focus rectangle, not along one axis.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GradientAxis {
@@ -292,15 +294,16 @@ enum GradientAxis {
     Vertical,
 }
 
-fn gradient_axis(g: &GradientFill) -> Option<GradientAxis> {
+fn gradient_axis(g: &GradientFill) -> Option<(GradientAxis, bool)> {
     let GradientKind::Linear { degree } = g.kind else { return None };
     let angle = degree.to_radians();
-    let (dx, dy) = (angle.cos().abs(), angle.sin().abs());
+    let (dx, dy) = (angle.cos(), angle.sin());
+    let (ax, ay) = (dx.abs(), dy.abs());
     // A diagonal gradient moves along both axes: neither one carries the stops alone.
-    if dx > dy * (1.0 + 1e-9) {
-        Some(GradientAxis::Horizontal)
-    } else if dy > dx * (1.0 + 1e-9) {
-        Some(GradientAxis::Vertical)
+    if ax > ay * (1.0 + 1e-9) {
+        Some((GradientAxis::Horizontal, dx < 0.0))
+    } else if ay > ax * (1.0 + 1e-9) {
+        Some((GradientAxis::Vertical, dy < 0.0))
     } else {
         None
     }
@@ -311,15 +314,16 @@ fn gradient_axis(g: &GradientFill) -> Option<GradientAxis> {
 /// sampled only at 1/4 and 3/4 is one flat grey; the middle stop gets its own band instead. Stops
 /// at 0 or 1 need none, and a stop within half a tile of a centre is already sampled faithfully,
 /// which bounds the samples at twice the tile count.
-fn gradient_axis_samples(tiles: usize, knots: &[GradientStop], mirror: bool) -> Vec<f64> {
+///
+/// `reverse` places the stop where the axis reads it (`position` is `1 - u` on a 180° horizontal
+/// gradient and `1 - v` on a 270° vertical one); `mirror` composes the RTL sample mirroring on
+/// top, so a reversed RTL gradient keeps the same band as the mirrored LTR one.
+fn gradient_axis_samples(tiles: usize, knots: &[GradientStop], reverse: bool, mirror: bool) -> Vec<f64> {
     let band = 1.0 / tiles as f64;
     let mut samples: Vec<f64> = (0..tiles).map(|i| (i as f64 + 0.5) * band).collect();
-    // The stops are chosen in unmirrored coordinates, so an RTL sheet picks the same bands as an
-    // LTR one: a mirrored knot can land a hair closer to a tile centre than its unmirrored twin
-    // and would be dropped, losing the stop's own colour.
     let mut stops: Vec<f64> = Vec::new();
     for stop in knots {
-        let knot = stop.position;
+        let knot = if reverse { 1.0 - stop.position } else { stop.position };
         // The comparison tolerates the rounding of the arithmetic: a stop that sits exactly half
         // a band from a tile centre must not be dropped because the two numbers differ in their
         // last bit.
@@ -500,7 +504,7 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
         if w <= 0.0 || h <= 0.0 {
             continue;
         }
-        if let Some(g) = &l.gradient {
+        if let Some(g) = l.gradient.as_ref().filter(|g| !g.stops.is_empty()) {
             fill_gradient(pg, b, b.text_x(x, w), y, w, h, g);
         } else if let Some(f) = l.fill {
             pg.fill_rect(b.text_x(x, w), y, w, h, f);

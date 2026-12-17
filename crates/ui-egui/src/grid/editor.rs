@@ -53,7 +53,8 @@ pub(super) fn in_cell_editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, s
     // and the caret contrasts with that same gradient rather than the raw style.
     let lk = look(wb, ed.sheet, sh, cell, cf).0;
     let fill = lk.fill.unwrap_or(Color32::WHITE);
-    let gradient = lk.gradient;
+    // `look` drops a zero-stop gradient: it paints nothing, so the editor keeps its opaque fill.
+    let gradient = lk.gradient.filter(|g| !g.stops.is_empty());
     let split = pos2(geo.cells.left() + geo.frozen_w, geo.cells.top() + geo.frozen_h);
     let quadrant = Rect::from_min_max(
         pos2(if cell.col >= geo.fc { split.x } else { geo.cells.left() }, if cell.row >= geo.fr { split.y } else { geo.cells.top() }),

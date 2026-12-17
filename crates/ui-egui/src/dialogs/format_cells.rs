@@ -109,47 +109,53 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             let count = g.stops.len();
             let mut remove = None;
             let mut editing = false;
-            for (i, stop) in g.stops.iter_mut().enumerate().take(count) {
-                ui.horizontal(|ui| {
-                    // Each control names the stop it edits: "×" alone says nothing in a row of stops.
-                    let stop_name = format!("{}{}", lang.tr("Gradient|Stop"), i + 1);
-                    ui.label(stop_name.as_str());
-                    gradient_color_button(ui, &mut stop.color, theme, &format!("{} {}", stop_name, lang.tr("Fill Color")));
-                    let mut pct = stop.position * 100.0;
-                    let resp = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"));
-                    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(stop_name.clone()));
-                    if resp.changed() {
-                        stop.position = pct / 100.0;
-                    }
-                    // Keyboard changes set `changed` but not `dragged`; keep the row bound to
-                    // the same stop while its slider still owns focus as well.
-                    editing |= resp.dragged() || resp.has_focus();
-                    if count > 2 {
-                        let remove_stop = ui.small_button("×");
-                        ui.ctx().accesskit_node_builder(remove_stop.id, |node| node.set_label(format!("{} {stop_name}", lang.tr("Delete"))));
-                        if remove_stop.clicked() {
-                            remove = Some(i);
+            // A long stop list scrolls inside a bounded height so it cannot push the preview and
+            // the dialog's OK/Cancel footer out of the window.
+            let max_height = (ui.available_height() - 54.0 - 48.0).max(48.0);
+            egui::ScrollArea::vertical().id_salt("gradientStops").max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
+                for (i, stop) in g.stops.iter_mut().enumerate().take(count) {
+                    ui.horizontal(|ui| {
+                        // Each control names the stop it edits: "×" alone says nothing in a row of stops.
+                        let stop_name = format!("{}{}", lang.tr("Gradient|Stop"), i + 1);
+                        ui.label(stop_name.as_str());
+                        gradient_color_button(ui, &mut stop.color, theme, &format!("{} {}", stop_name, lang.tr("Fill Color")));
+                        let mut pct = stop.position * 100.0;
+                        let resp = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"));
+                        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(stop_name.clone()));
+                        if resp.changed() {
+                            stop.position = pct / 100.0;
                         }
-                    }
-                });
-            }
-            if let Some(i) = remove {
-                g.stops.remove(i);
-            }
-            if ui.small_button(lang.tr("Add Stop")).clicked() {
-                let color = g.stops.last().map(|s| s.color).unwrap_or(CellColor::Auto);
-                g.stops.push(GradientStop { position: 0.5, color });
-            }
-            // Sorting while a stop is being dragged or keyboard-edited would move a different
-            // stop under that slider. Keep the row order until the edit ends; only the preview
-            // is sorted.
+                        // Keyboard changes set `changed` but not `dragged`; keep the row bound to
+                        // the same stop while its slider still owns focus as well.
+                        editing |= resp.dragged() || resp.has_focus();
+                        if count > 2 {
+                            let remove_stop = ui.small_button("×");
+                            ui.ctx().accesskit_node_builder(remove_stop.id, |node| node.set_label(format!("{} {stop_name}", lang.tr("Delete"))));
+                            if remove_stop.clicked() {
+                                remove = Some(i);
+                            }
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    g.stops.remove(i);
+                }
+                if ui.small_button(lang.tr("Add Stop")).clicked() {
+                    let color = g.stops.last().map(|s| s.color).unwrap_or(CellColor::Auto);
+                    g.stops.push(GradientStop { position: 0.5, color });
+                }
+            });
+            // Sorting while a stop is being dragged, keyboard-edited or has its colour popup open
+            // would move a different stop under that control (the popup is bound to its row).
+            editing |= ui.ctx().any_popup_open();
+            // Keep the row order until the edit ends; only the preview is sorted.
             let preview = GradientFill::new(g.kind, g.stops.clone());
             let (rect, _) = ui.allocate_exact_size(vec2(240.0, 54.0), Sense::hover());
             crate::gradient::paint_rect(ui.painter(), rect, &preview, theme, false);
             let t = crate::theme::Tokens::get(ui.ctx());
             ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
             *fill = if editing {
-                Fill { pattern: PatternType::None, fg: CellColor::Auto, bg: CellColor::Auto, gradient: Some(std::sync::Arc::new(g)) }
+                Fill { pattern: PatternType::None, fg: CellColor::Auto, bg: CellColor::Auto, gradient: Some(g.into()) }
             } else {
                 Fill::gradient(preview.kind, preview.stops)
             };

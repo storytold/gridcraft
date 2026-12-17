@@ -749,6 +749,21 @@ fn a_colour_filter_reads_a_gradient_dxfs_first_stop() {
     assert_eq!(af.criteria, vec![(0, FilterCriterion::FillColor(Color::Rgb(0xFF0000)))]);
 }
 
+/// An automatic first gradient stop renders black, so the reader must record the criterion as
+/// the same RGB black the engine compares the cell's automatic first stop against.
+#[test]
+fn a_colour_filter_reads_an_automatic_gradient_first_stop_as_black() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+      <dxfs count="1"><dxf><fill><gradientFill degree="90"><stop position="0"><color auto="1"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill></dxf></dxfs>
+    </styleSheet>"#;
+    let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let body = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>N</t></is></c></row><row r="2"><c r="A2"><v>1</v></c></row></sheetData>
+      <autoFilter ref="A1:A2"><filterColumn colId="0"><colorFilter dxfId="0"/></filterColumn></autoFilter>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[("xl/styles.xml", styles)], rels, "")).unwrap();
+    let af = wb.sheet(0).unwrap().autofilter.as_ref().expect("the sheet's autoFilter");
+    assert_eq!(af.criteria, vec![(0, FilterCriterion::FillColor(Color::Rgb(0)))]);
+}
+
 /// #1013: cell format 0 is the workbook's Normal cell format. A file that gives it a number
 /// format, fill, alignment or protection must keep all of it for cells that omit their style (or
 /// say s="0"), not only the font.

@@ -599,17 +599,17 @@ pub(crate) fn merge_style_json(mut base: Json, patch: &Json) -> Json {
     if let (Json::Object(b), Json::Object(p)) = (&mut base, patch)
         && let Some(fill) = p.get("fill")
     {
-        // The fill still replaces the old fill, but a partial fill patch starts from the fill the
-        // cell already has: patching `fg` alone keeps a solid or pattern fill's pattern and
-        // background, and keeps a gradient. Switching fill types starts from the default fill
-        // instead — a gradient can't take a pattern, and a pattern can't take a gradient — so an
-        // omitted `bg` then defaults to the automatic value Excel itself writes (a solid fill is
-        // patternType="solid" with fgColor and bgColor indexed="64"), holding the documented "all
-        // keys optional" contract.
+        // A partial fill patch that names no fill type starts from the fill the cell already has:
+        // patching `fg` alone keeps a solid, pattern or gradient fill's type and background.
+        // Any patch naming a fill type (`pattern` or `gradient`) replaces the destination fill
+        // from the default instead: a typed patch must not deep-merge its colour variant beside
+        // the old one (e.g. a `Theme` foreground beside an old `Rgb` one, which is no valid
+        // `Color`) or carry an old gradient into a solid fill. An omitted `bg` then defaults to
+        // the automatic value Excel itself writes (a solid fill is patternType="solid" with
+        // fgColor and bgColor indexed="64"), holding the documented "all keys optional" contract.
         let types = fill.as_object().is_some_and(|f| f.contains_key("pattern") || f.contains_key("gradient"));
-        let gradient = b.get("fill").is_some_and(|cur| cur.get("gradient").is_some_and(|g| !g.is_null()));
         let start = match b.get("fill") {
-            Some(cur) if !(types && gradient) => cur.clone(),
+            Some(cur) if !types => cur.clone(),
             _ => serde_json::to_value(Fill::default()).unwrap_or(Json::Null),
         };
         let fill = match fill {
@@ -1290,6 +1290,29 @@ mod tests {
         let got = s.execute("cell.get", json!({"cell": "A2"})).unwrap();
         let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
         assert_eq!(fill.pattern, PatternType::Solid);
+        assert!(fill.gradient.is_none());
+    }
+
+    /// Switching a patterned RGB fill to a typed `Theme` fill used to deep-merge the whole fill:
+    /// the old `{"Rgb": …}` object kept its keys beside the new `{"Theme": …}` one, which is no
+    /// valid `Color`, so the patch was skipped and the old fill stayed.
+    #[test]
+    fn a_typed_fill_patch_replaces_the_previous_colour_variant() {
+        use gridcraft_model::{Color, Fill, PatternType};
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A1", "style": {"fill": {"pattern": "LightGrid", "fg": {"Rgb": 16711680}, "bg": {"Rgb": 16777215}}}}),
+        )
+        .unwrap();
+        let solid: serde_json::Value = serde_json::to_value(Fill::solid(Color::Theme(4, 0))).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": solid}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!(fill.pattern, PatternType::Solid);
+        assert_eq!(fill.fg, Color::Theme(4, 0));
+        assert_eq!(fill.bg, Color::Auto);
         assert!(fill.gradient.is_none());
     }
 }

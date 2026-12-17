@@ -8,7 +8,7 @@ use super::{
 pub(super) struct Look {
     pub(super) style: Style,
     pub(super) fill: Option<Color32>,
-    pub(super) gradient: Option<std::sync::Arc<gridcraft_engine::model::GradientFill>>,
+    pub(super) gradient: Option<gridcraft_engine::model::SharedGradient>,
     pub(super) text_color: Color32,
 }
 
@@ -75,8 +75,10 @@ pub(super) fn look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &mut Cf
         }
     }
     // Move the gradient out of the copied style: `Look` owns it, so the style must not keep a
-    // second deep copy of every stop.
-    let mut gradient = style.fill.gradient.take();
+    // second deep copy of every stop. A zero-stop gradient paints nothing, so treat it as no
+    // gradient here and let each painter fall back to its opaque background (the editor would
+    // otherwise let the text underneath show through).
+    let mut gradient = style.fill.gradient.take().filter(|g| !g.stops.is_empty());
     let mut fill = if gradient.is_some() {
         None
     } else {

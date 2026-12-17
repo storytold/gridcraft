@@ -3,7 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::sync::Arc;
 
 use gridcraft_model::style::{DxfStated, Protection};
 use gridcraft_model::{
@@ -225,7 +224,7 @@ pub fn read_fill(e: &El, palette: &[u32], dxf: bool) -> Fill {
     }
     if let Some(g) = e.child("gradientFill") {
         let gradient = read_gradient_fill(g, palette);
-        return Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(Arc::new(gradient)) };
+        return Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(gradient.into()) };
     }
     Fill::default()
 }
@@ -994,6 +993,6 @@ mod tests {
         let styles = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
         let a = styles.xfs[0].fill.gradient.as_ref().unwrap();
         let b = styles.xfs[1].fill.gradient.as_ref().unwrap();
-        assert!(Arc::ptr_eq(a, b), "one file fill must not be copied once per cell format");
+        assert!(a.ptr_eq(b), "one file fill must not be copied once per cell format");
     }
 }
