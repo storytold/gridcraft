@@ -432,18 +432,18 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn evaluate_with(&self, expr: &BoundExpr, filters: FilterContext) -> Result<Scalar, EvalError> {
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0 };
         self.eval(expr, &mut ctx)
     }
 
     pub fn evaluate_table(&self, expr: &BoundExpr) -> Result<TableValue, EvalError> {
-        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0 };
         self.eval_table(expr, &mut ctx)
     }
 
     pub fn evaluate_measure(&self, name: &str, filters: FilterContext) -> Result<Scalar, EvalError> {
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0 };
         self.eval_measure(index, &mut ctx)
     }
 
@@ -509,9 +509,16 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn eval_measure(&self, index: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
         let expr = self.measures.get(index).ok_or_else(|| EvalError::new(format!("measure index {index} is out of range")))?;
+        // The binder proves the acyclic chain, but evaluation still recurses per link; cap the
+        // nesting so a hostile chain returns an error rather than aborting the process.
+        const MAX_MEASURE_DEPTH: usize = 256;
+        let depth = ctx.measure_depth;
+        if depth >= MAX_MEASURE_DEPTH {
+            return Err(EvalError::new("measure chain is too deep to evaluate"));
+        }
         let filters = self.transitioned_filters(ctx);
         // A measure keeps the grouping scope it is called from.
-        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone() };
+        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone(), measure_depth: depth + 1 };
         self.eval(expr, &mut inner)
     }
 
@@ -914,7 +921,13 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+                let mut inner = Context {
+                    filters,
+                    rows: Vec::new(),
+                    vars: ctx.vars.clone(),
+                    grouping_scope: ctx.grouping_scope.clone(),
+                    measure_depth: ctx.measure_depth,
+                };
                 return self.eval(&args[0], &mut inner);
             }
             "CALCULATETABLE" => return Err(EvalError::new("CALCULATETABLE returns a table and cannot be used as a scalar")),
@@ -1042,7 +1055,13 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+                let mut inner = Context {
+                    filters,
+                    rows: Vec::new(),
+                    vars: ctx.vars.clone(),
+                    grouping_scope: ctx.grouping_scope.clone(),
+                    measure_depth: ctx.measure_depth,
+                };
                 self.eval_table(&args[0], &mut inner)
             }
             "RELATEDTABLE" => {
@@ -1299,7 +1318,81 @@ impl<'a> Evaluator<'a> {
                 Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
             }
             "DATATABLE" => self.eval_datatable(args, ctx),
-            "TREATAS" => self.eval_table(args.first().ok_or_else(|| EvalError::new("TREATAS needs a table"))?, ctx),
+            "TREATAS" => {
+                // As a table function, TREATAS returns the source rows whose values exist in the
+                // target columns, with the source columns renamed to the targets.
+                let source = self.eval_table(args.first().ok_or_else(|| EvalError::new("TREATAS needs a table"))?, ctx)?;
+                let targets = &args[1..];
+                if targets.is_empty() {
+                    return Err(EvalError::new("TREATAS needs at least one target column"));
+                }
+                if source.columns.len() != targets.len() {
+                    return Err(EvalError::new("TREATAS needs one target column per table column"));
+                }
+                let mut resolved: Vec<(usize, usize)> = Vec::with_capacity(targets.len());
+                for target in targets {
+                    let Some(column) = self.resolve_column(target) else {
+                        return Err(EvalError::new("TREATAS needs column references"));
+                    };
+                    resolved.push(column);
+                }
+                let same_table = resolved.iter().all(|(table, _)| *table == resolved[0].0);
+                let mut rows = Vec::new();
+                if same_table {
+                    let (table, _) = resolved[0];
+                    let positions: Vec<usize> = resolved.iter().map(|(_, column)| *column).collect();
+                    let Some(model_table) = self.model.tables.get(table) else {
+                        return Err(EvalError::new("TREATAS targets an unknown table"));
+                    };
+                    let domain: BTreeSet<Vec<ScalarKey>> = model_table
+                        .rows
+                        .iter()
+                        .map(|row| positions.iter().map(|column| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect())
+                        .collect();
+                    for row in &source.rows {
+                        let tuple: Vec<ScalarKey> =
+                            (0..targets.len()).map(|index| folded_key(&ScalarKey::from(row.get(index).unwrap_or(&Scalar::Blank)))).collect();
+                        if domain.contains(&tuple) {
+                            rows.push(row.clone());
+                        }
+                    }
+                    let columns = positions
+                        .iter()
+                        .map(|column| TableColumn { name: model_table.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default() })
+                        .collect();
+                    return Ok(TableValue::new(columns, rows).with_lineage(table));
+                }
+                // Targets in different tables cannot be paired; each column keeps its own domain.
+                let mut domains: Vec<BTreeSet<ScalarKey>> = Vec::with_capacity(resolved.len());
+                for (table, column) in &resolved {
+                    let Some(model_table) = self.model.tables.get(*table) else {
+                        return Err(EvalError::new("TREATAS targets an unknown table"));
+                    };
+                    domains
+                        .push(model_table.rows.iter().map(|row| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect());
+                }
+                for row in &source.rows {
+                    let keep = (0..targets.len())
+                        .all(|index| domains[index].contains(&folded_key(&ScalarKey::from(row.get(index).unwrap_or(&Scalar::Blank)))));
+                    if keep {
+                        rows.push(row.clone());
+                    }
+                }
+                let columns = resolved
+                    .iter()
+                    .map(|(table, column)| {
+                        let name = self
+                            .model
+                            .tables
+                            .get(*table)
+                            .and_then(|model| model.columns.get(*column))
+                            .map(|column| column.name.clone())
+                            .unwrap_or_default();
+                        TableColumn { name }
+                    })
+                    .collect();
+                Ok(TableValue::new(columns, rows))
+            }
             _ => self.call_categories_table(name, args, ctx).unwrap_or_else(|| Err(EvalError::not_implemented(name))),
         }
     }
@@ -1937,6 +2030,9 @@ pub(crate) struct Context {
     /// and measure calls carry it along, and a fresh entry point starts with `None`. `ISINSCOPE`
     /// and the time-intelligence totals read it.
     pub(crate) grouping_scope: Option<Vec<(usize, usize)>>,
+    /// Measure-reference nesting for this evaluation, so independent evaluations do not share a
+    /// depth allowance.
+    pub(crate) measure_depth: usize,
 }
 
 fn literal_value(literal: &Literal) -> Scalar {
