@@ -191,3 +191,61 @@ fn wrapped_image_formulas_keep_value_and_sizing_after_load() {
     assert_eq!(sheet.cell_pictures[&a1].sizing, PictureSizing::Fill);
     assert_eq!(sheet.cell_pictures[&a2].sizing, PictureSizing::Custom { width: 40, height: 30 });
 }
+
+/// Opening a file without a fetcher keeps the pictures it holds: IMAGE cannot fetch, but the cell
+/// still shows the picture that came with its formula, and its alt text.
+#[test]
+fn pictures_survive_opening_a_file_without_a_fetcher() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_image_fetcher(Some(Arc::new(CannedImages)));
+    set(&mut s, "A1", "=IMAGE(\"https://img.test/logo.png\",\"Logo\")");
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _) = gridcraft_engine::io::open_bytes("logo.xlsx", &bytes).unwrap();
+    let doc = gridcraft_engine::DocState::new_with_images(wb, None, "logo".into(), gridcraft_engine::Trust::Local, None);
+    let a1 = CellRef::parse("A1").unwrap();
+    assert!(doc.wb.sheet(0).unwrap().cell_pictures.contains_key(&a1));
+    assert_eq!(doc.wb.sheet(0).unwrap().value(a1), Value::from("Logo"));
+}
+
+/// Counts the requests it answers, serving the logo for every URL.
+#[derive(Debug, Default)]
+struct Counting(std::sync::atomic::AtomicUsize);
+
+impl ImageFetcher for Counting {
+    fn get(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(PNG.to_vec())
+    }
+}
+
+/// Many cells showing one URL, recalculated again, fetch it once.
+#[test]
+fn one_url_in_many_cells_is_fetched_once() {
+    let fetcher = Arc::new(Counting::default());
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_image_fetcher(Some(fetcher.clone()));
+    for row in 1..=5 {
+        set(&mut s, &format!("A{row}"), "=IMAGE(\"https://img.test/logo.png\",\"Logo\")");
+    }
+    s.execute("formulas.calculateNow", json!({})).ok();
+    assert!((1..=5).all(|row| has_picture(&s, &format!("A{row}"))));
+    assert_eq!(fetcher.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+/// A cell shows IMAGE's picture only when its result is the picture: passed through IF it is, but
+/// compared or summed it is not.
+#[test]
+fn picture_shows_only_when_the_result_is_the_image() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_image_fetcher(Some(Arc::new(CannedImages)));
+    set(&mut s, "A1", "=IF(TRUE,IMAGE(\"https://img.test/logo.png\",\"Logo\"),\"\")");
+    set(&mut s, "A2", "=IMAGE(\"https://img.test/logo.png\",\"Logo\")=\"Logo\"");
+    set(&mut s, "A3", "=LET(x,IMAGE(\"https://img.test/logo.png\",\"Logo\"),\"y\")");
+    assert!(has_picture(&s, "A1"));
+    assert_eq!(value(&s, "A2"), Value::Bool(true));
+    assert!(!has_picture(&s, "A2"));
+    assert!(!has_picture(&s, "A3"));
+}

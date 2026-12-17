@@ -637,6 +637,10 @@ impl Session {
     pub fn set_image_fetcher(&mut self, fetcher: Option<Arc<dyn calc::ImageFetcher>>) {
         for d in &mut self.docs {
             d.calc.set_image_fetcher(fetcher.clone());
+            let cells = Calc::image_cells(&d.wb);
+            if !cells.is_empty() {
+                d.calc.cells_changed(Arc::make_mut(&mut d.wb), &cells);
+            }
         }
         self.image_fetcher = fetcher;
     }
@@ -691,7 +695,13 @@ impl Session {
     /// Opens a workbook in a new window, which becomes the active one.
     pub fn add_document(&mut self, mut d: DocState) -> usize {
         let uid = d.uid;
-        d.calc.set_image_fetcher(self.image_fetcher.clone());
+        if self.image_fetcher.is_some() {
+            d.calc.set_image_fetcher(self.image_fetcher.clone());
+            let cells = Calc::image_cells(&d.wb);
+            if !cells.is_empty() {
+                d.calc.cells_changed(Arc::make_mut(&mut d.wb), &cells);
+            }
+        }
         self.docs.push(d);
         let w = self.push_window(uid);
         self.activate_window(w);

@@ -296,7 +296,7 @@ pub trait Host {
     fn stack_exhausted(&mut self) {}
     /// The encoded picture for IMAGE (`url` is already checked: https, at most 2048 characters).
     /// `#BLOCKED!` when this host has no fetcher.
-    fn image_get(&mut self, _url: &str) -> Result<Vec<u8>, CellError> {
+    fn image_get(&mut self, _sheet: usize, _at: CellRef, _url: &str) -> Result<Vec<u8>, CellError> {
         Err(CellError::Blocked)
     }
     /// A picture IMAGE produced in the cell at `sheet`/`at`.
@@ -401,7 +401,8 @@ impl Ctx for FnCtx<'_, '_> {
         Some(v)
     }
     fn image_get(&mut self, url: &str) -> Result<Vec<u8>, CellError> {
-        self.ev.host.image_get(url)
+        let (sheet, at) = (self.ev.sheet, self.ev.at);
+        self.ev.host.image_get(sheet, at, url)
     }
     fn set_image(&mut self, picture: ImagePicture) {
         let (sheet, at) = (self.ev.sheet, self.ev.at);
