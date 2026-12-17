@@ -205,3 +205,22 @@ Example MCP client configuration:
 This implementation adapts Isaac Levine's [PR #480](https://github.com/storytold/gridcraft/pull/480) and additionally checks the
 initial `--in` file and the atomic-save temporary path, and covers the current
 command layout. Related issues: #445 and #2172.
+
+## Formula dependency trees
+
+Use `execute_command` with `formulas.dependencyTree` to inspect the calculation graph without
+changing the active sheet or selection. For example, pass
+`{"sheet":"Summary","cell":"A1","direction":"precedents","maxDepth":3,"maxNodes":50}`
+as `params`. The sheet and cell default to the active sheet and cell. A sheet-qualified cell
+may also identify the sheet. `direction` accepts `precedents` (the default) or `dependents`.
+
+The result contains `root` and `truncated`. Cell nodes contain `sheet`, `cell`, `formula`,
+`value`, `hidden`, `repeated` and `children`. Precedent ranges retain their `sheet` and
+`range` and expand only stored formula cells. Repeated cells, including cycles, are marked and
+have no children. Hidden formulas on protected sheets are not traversed or disclosed, and
+hidden dependent formulas are omitted. Python source is never included. The graph reflects
+the calculation engine's known references, so dynamically resolved references may be absent.
+
+`maxDepth` counts dependency steps from the root and accepts 0–8. `maxNodes` counts both
+cell and range nodes, including the root, and accepts 1–200. Defaults are 3 and 50.
+`truncated` indicates that a depth or node limit omitted further nodes.
