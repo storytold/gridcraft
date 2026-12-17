@@ -164,28 +164,6 @@ pub(crate) fn point_label<'a>(
     })
 }
 
-/// Applies a label text format's set properties over `style`, leaving the rest untouched.
-fn merge_label_text(style: &mut ChartTextFormat, text: &ChartTextFormat) {
-    style.name = text.name.clone().or_else(|| style.name.clone());
-    style.size = text.size.or(style.size);
-    style.color = text.color.or(style.color);
-    if text.gradient.is_some() {
-        style.gradient = text.gradient.clone();
-    }
-    if text.pattern.is_some() {
-        style.pattern = text.pattern.clone();
-    }
-    if text.picture.is_some() {
-        style.picture = text.picture.clone();
-    }
-    style.bold = text.bold.or(style.bold);
-    style.italic = text.italic.or(style.italic);
-    style.caps = text.caps || style.caps;
-    if !text.effects.is_default() {
-        style.effects = text.effects.clone();
-    }
-}
-
 struct Ctx<'a> {
     out: Vec<Prim>,
     m: &'a dyn Measure,
@@ -333,12 +311,9 @@ impl Ctx<'_> {
     /// The merged text style for data labels: the `data_labels` role, then the chart-wide label
     /// text, then the point's own formatting.
     fn label_style(&self, point: Option<&PointLabel>) -> ChartTextFormat {
-        let mut style = self.format.text_style("data_labels");
-        if let Some(options) = self.format.data_label_options.as_ref() {
-            merge_label_text(&mut style, &options.text);
-        }
+        let mut style = self.format.data_label_style();
         if let Some(text) = point.and_then(|label| label.text_format) {
-            merge_label_text(&mut style, text);
+            style.merge_label_overlay(text);
         }
         style
     }

@@ -812,13 +812,18 @@ fn read_format(
         .iter()
         .find_map(group_kind)
         .is_some_and(|kind| matches!(kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble));
-    let mut format = read_custom_format(root).unwrap_or_else(|| gridcraft_model::ChartFormat {
-        legend_overlay: root.path(&["chart", "legend"]).is_some_and(|l| bool_val(l, "overlay")),
-        ..Default::default()
+    let (mut format, option_text_picture) = read_custom_format_with_marker(root).unwrap_or_else(|| {
+        (
+            gridcraft_model::ChartFormat {
+                legend_overlay: root.path(&["chart", "legend"]).is_some_and(|l| bool_val(l, "overlay")),
+                ..Default::default()
+            },
+            false,
+        )
     });
     format.legend_overlay = root.path(&["chart", "legend"]).is_some_and(|legend| bool_val(legend, "overlay"));
     merge_native_surface_with(&mut format.legend, root.path(&["chart", "legend", "spPr"]), pictures);
-    read_data_label_options(&mut format, plot, pictures);
+    read_data_label_options(&mut format, plot, pictures, option_text_picture);
     let axis_ids: Vec<(&El, Option<&str>)> =
         plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")).map(|a| (a, a.child_val("axId"))).collect();
     let scatter_axes = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
@@ -1131,10 +1136,53 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
     }
 }
 
+/// Overlays a native `c:dLbl`'s stated surface over the stored one, property by property.
+fn merge_point_surface(stored: &gridcraft_model::ChartSurface, native: &gridcraft_model::ChartSurface) -> gridcraft_model::ChartSurface {
+    let mut merged = stored.clone();
+    if native.fill.is_some() || native.gradient.is_some() || native.pattern.is_some() || native.picture.is_some() {
+        merged.fill = native.fill;
+        merged.gradient = native.gradient.clone();
+        merged.pattern = native.pattern.clone();
+        merged.picture = native.picture.clone();
+    }
+    if native.border.is_some() {
+        merged.border = native.border;
+    }
+    if native.border_width.is_some() {
+        merged.border_width = native.border_width;
+    }
+    if !native.effects.is_default() {
+        merged.effects = native.effects.clone();
+    }
+    merged
+}
+
+/// Merges a native point label over the stored entry: native properties win, while a delete-only
+/// entry keeps the stored fill and text (the writer skips the native fill for a deleted label, so
+/// its pictures remain in the extension and must survive the read).
+fn merge_point_label(stored: &gridcraft_model::ChartPointLabels, native: gridcraft_model::ChartPointLabels) -> gridcraft_model::ChartPointLabels {
+    let mut merged = stored.clone();
+    merged.delete = native.delete;
+    merged.show_value = native.show_value.or(stored.show_value);
+    merged.show_series_name = native.show_series_name.or(stored.show_series_name);
+    merged.show_category_name = native.show_category_name.or(stored.show_category_name);
+    merged.show_percentage = native.show_percentage.or(stored.show_percentage);
+    merged.show_legend_key = native.show_legend_key.or(stored.show_legend_key);
+    merged.position = native.position.or_else(|| stored.position.clone());
+    merged.number_format = native.number_format.or_else(|| stored.number_format.clone());
+    if native.fill != gridcraft_model::ChartSurface::default() {
+        merged.fill = merge_point_surface(&stored.fill, &native.fill);
+    }
+    if native.text != gridcraft_model::ChartTextFormat::default() {
+        merge_text_props(&mut merged.text, &native.text);
+    }
+    merged
+}
+
 /// Reads chart-group data-label options into the format. Only a `dLbls` that shows labels
 /// speaks for the group options; per-point overrides are read from the chart group and from
 /// each series. A disabled group leaves the extension's stored options untouched.
-fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El, pictures: PictureLookup<'_>) {
+fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El, pictures: PictureLookup<'_>, option_text_picture: bool) {
     let groups: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).collect();
     // The first group whose `dLbls` actually shows labels speaks for the options; a later group
     // can be the visible one when an earlier chart group deletes or hides its labels.
@@ -1185,12 +1233,27 @@ fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El,
         // copying it into the label options would mask later role edits (Home ▸ Font) after a
         // reopen. Only an explicit empty effect list still clears a stored label shadow.
         let native_text = text_props_from_part_with(dl, pictures);
+        // When the writer merged the option text picture into `dLbls`, slot tracking cleared it
+        // from the extension's options while keeping the role's own picture. Restore the option
+        // picture from the native part so clearing the options reveals the role picture again;
+        // older files without the marker still carry the role picture, which marks the same case.
+        let option_picture = option_text_picture || format.text.get("data_labels").is_some_and(|text| text.picture.is_some());
+        if option_picture && native_text.picture.is_some() {
+            options.text.picture = native_text.picture.clone();
+        }
         if part_states_effects(dl) && native_text.effects.is_default() {
             options.text.effects = Default::default();
         }
     }
-    // A native point entry replaces the stored extension entry with the same index.
-    options.points.extend(points);
+    // Native point entries merge over the stored fallback entries: a deleted point's pictures
+    // live only in the extension, so replacing the entry would drop them.
+    for (index, native) in points {
+        let merged = match options.points.get(&index) {
+            Some(stored) => merge_point_label(stored, native),
+            None => native,
+        };
+        options.points.insert(index, merged);
+    }
     format.data_label_options = (!options.is_default()).then_some(options);
 }
 
@@ -1688,6 +1751,27 @@ fn merge_native_text(
         let states_effects = part_states_effects(part);
         if native == gridcraft_model::ChartTextFormat::default() && !states_effects {
             return;
+        }
+        if role == "data_labels" {
+            // Native `dLbls` text is the merged role-and-options style. When the stored role
+            // and options already explain every native property, leave the role alone: copying
+            // the merged style into it would leak option overrides (and the option picture)
+            // into the role. A file with no stored format still imports native text to the role.
+            let mut effective = format.text.get(role).cloned().unwrap_or_default();
+            if let Some(options) = format.data_label_options.as_ref() {
+                merge_text_props(&mut effective, &options.text);
+            }
+            let mut overlaid = effective.clone();
+            merge_text_props(&mut overlaid, &native);
+            if overlaid == effective {
+                if states_effects
+                    && native.effects.is_default()
+                    && let Some(target) = format.text.get_mut(role)
+                {
+                    target.effects = gridcraft_model::ChartEffects::default();
+                }
+                return;
+            }
         }
         let target = format.text.entry(role.to_string()).or_default();
         merge_text_props(target, &native);
@@ -2443,11 +2527,22 @@ fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&st
     }
 }
 
-pub(crate) fn read_custom_format(root: &El) -> Option<gridcraft_model::ChartFormat> {
+/// Extension key recording that the native `dLbls` text picture belongs to
+/// `data_label_options.text`, so readback restores the option picture even when the role has none.
+const DATA_LABEL_TEXT_PICTURE_FROM_OPTIONS: &str = "_data_label_text_picture_from_options";
+
+fn read_custom_format_with_marker(root: &El) -> Option<(gridcraft_model::ChartFormat, bool)> {
     let ext = root.child("extLst")?.kids("ext").find(|e| e.attr("uri") == Some("{CE01AC23-6FC7-453A-BE98-475249444346}"))?.child("format")?;
-    let mut format: gridcraft_model::ChartFormat = serde_json::from_str(&ext.text).ok()?;
+    let mut value: serde_json::Value = serde_json::from_str(&ext.text).ok()?;
+    let option_text_picture =
+        value.as_object_mut().and_then(|object| object.remove(DATA_LABEL_TEXT_PICTURE_FROM_OPTIONS)).and_then(|flag| flag.as_bool()).unwrap_or(false);
+    let mut format: gridcraft_model::ChartFormat = serde_json::from_value(value).ok()?;
     sanitize_chart_format(&mut format);
-    Some(format)
+    Some((format, option_text_picture))
+}
+
+pub(crate) fn read_custom_format(root: &El) -> Option<gridcraft_model::ChartFormat> {
+    read_custom_format_with_marker(root).map(|(format, _)| format)
 }
 
 /// The GridCraft extension for `format`, without picture fills: their bytes live in media parts
@@ -2455,7 +2550,7 @@ pub(crate) fn read_custom_format(root: &El) -> Option<gridcraft_model::ChartForm
 pub(crate) fn format_extension(format: &gridcraft_model::ChartFormat, prefix: &str) -> String {
     let mut stored = format.clone();
     clear_pictures(&mut stored, None);
-    extension_xml(&stored, prefix)
+    extension_xml(&stored, prefix, false)
 }
 
 /// As [`format_extension`], but keeps pictures whose native output was omitted as an extension
@@ -2463,11 +2558,20 @@ pub(crate) fn format_extension(format: &gridcraft_model::ChartFormat, prefix: &s
 fn format_extension_native(format: &gridcraft_model::ChartFormat, prefix: &str, written: &std::collections::HashSet<PictureSlot>) -> String {
     let mut stored = format.clone();
     clear_pictures(&mut stored, Some(written));
-    extension_xml(&stored, prefix)
+    extension_xml(&stored, prefix, written.contains(&PictureSlot::DataLabelText))
 }
 
-fn extension_xml(stored: &gridcraft_model::ChartFormat, prefix: &str) -> String {
-    serde_json::to_string(stored)
+fn extension_xml(stored: &gridcraft_model::ChartFormat, prefix: &str, option_text_picture: bool) -> String {
+    serde_json::to_value(stored)
+        .ok()
+        .and_then(|mut value| {
+            if option_text_picture
+                && let Some(object) = value.as_object_mut()
+            {
+                object.insert(DATA_LABEL_TEXT_PICTURE_FROM_OPTIONS.to_string(), serde_json::Value::Bool(true));
+            }
+            serde_json::to_string(&value).ok()
+        })
         .map(|format| {
             format!(
                 "<{prefix}:extLst><{prefix}:ext uri=\"{{CE01AC23-6FC7-453A-BE98-475249444346}}\"><gc:format xmlns:gc=\"urn:gridcraft:chart-format:1\">{}</gc:format></{prefix}:ext></{prefix}:extLst>",

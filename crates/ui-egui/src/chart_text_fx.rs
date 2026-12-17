@@ -28,6 +28,15 @@ use gridcraft_engine::model::{ChartEffects, ChartReflection, ChartShadow, ChartT
 const MAX_PIXELS: usize = 4 * 1024 * 1024;
 /// Textures kept for reuse before the oldest is evicted.
 const CACHE_SIZE: usize = 32;
+/// Most convolution work (pixel-kernel operations) one frame may spend across all chart labels.
+/// A label past the remaining budget falls back to plain text for that frame; cached layers cost
+/// no budget and the cache warms over subsequent frames.
+const MAX_FRAME_WORK: u64 = 64_000_000;
+
+#[cfg(test)]
+thread_local! {
+    static BLUR_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// A coverage mask in mask pixels.
 struct Mask {
@@ -47,6 +56,8 @@ impl Mask {
         if sigma <= 0.05 {
             return Mask { w: self.w, h: self.h, alpha: self.alpha.clone() };
         }
+        #[cfg(test)]
+        BLUR_CALLS.with(|calls| calls.set(calls.get() + 1));
         let reach = (sigma * 3.0).ceil().clamp(1.0, 256.0) as usize;
         let mut kernel: Vec<f32> = (0..=reach * 2).map(|i| (-((i as f32 - reach as f32).powi(2)) / (2.0 * sigma * sigma)).exp()).collect();
         let sum: f32 = kernel.iter().sum();
@@ -155,11 +166,21 @@ struct Layer {
     image: ColorImage,
 }
 
-/// A bounded texture cache keyed by pixel content, kept in egui's temporary data.
+#[derive(Clone)]
+struct CachedLayer {
+    /// The layer's rectangle relative to the text's top-left corner.
+    rect: Rect,
+    texture: TextureHandle,
+}
+
+/// A bounded cache of effect textures keyed by their inputs, checked before convolution, plus the
+/// convolution budget spent in the current frame.
 #[derive(Default, Clone)]
 struct Cache {
-    entries: HashMap<u64, TextureHandle>,
+    entries: HashMap<u64, Vec<CachedLayer>>,
     order: VecDeque<u64>,
+    frame: u64,
+    spent: u64,
 }
 
 /// Paints the mask-based effects for one text primitive. Returns `true` when it painted the text
@@ -185,15 +206,27 @@ pub(crate) fn paint(
     // chart zoom. Point-based radii and offsets scale with the zoom and are then converted to
     // mask pixels with the density, so an effect grows with the glyphs it decorates.
     let zoom = z;
-    let Some((glyph, glyph_origin)) = glyph_mask(p, galley, top_left, scale) else { return false };
+    let cache_key = layer_key(galley, color, effects, scale, zoom, rotation, pivot - top_left);
+    if let Some(layers) = cached_layers(p, cache_key) {
+        draw_cached_layers(p, &layers, top_left, pivot, rotation);
+        return true;
+    }
     let pad = effect_padding(effects);
     // The expansion must cover each effect's reach in mask pixels: pad points × zoom × density.
     let border = (pad * zoom * scale).ceil() as usize;
+    let glyph_w = (galley.rect.width() * scale).ceil() as usize + 2;
+    let glyph_h = (galley.rect.height() * scale).ceil() as usize + 2;
     // Reject oversized masks before `expand` allocates: a 3072-pixel border on a small title
     // would otherwise allocate >144 MiB before the budget check could reject it.
-    if !within_mask_budget(glyph.w, glyph.h, border) {
+    if glyph_w == 0 || glyph_h == 0 || !within_mask_budget(glyph_w, glyph_h, border) {
         return false;
     }
+    if !spend_frame_budget(p, p.ctx().cumulative_frame_nr(), effect_work(effects, glyph_w, glyph_h, border, scale, zoom)) {
+        return false;
+    }
+    // `top_left` cancels out of the mask; with the origin at zero the returned origin is
+    // relative to the text's top-left corner.
+    let Some((glyph, glyph_origin)) = glyph_mask(p, galley, Pos2::ZERO, scale) else { return false };
     let mask = expand(&glyph, border);
     let layer_origin = glyph_origin - vec2(border as f32 / scale, border as f32 / scale);
     let text_rect = Rect::from_min_size(glyph_origin, vec2(glyph.w as f32 / scale, glyph.h as f32 / scale));
@@ -225,15 +258,24 @@ pub(crate) fn paint(
     if layer.rect.width() <= 0.0 || layer.rect.height() <= 0.0 {
         return false;
     }
-    draw_layer(p, &layer, pivot, rotation);
-
+    let mut images = vec![layer];
     if let Some(reflection) = effects.reflection.as_ref() {
         // The reflection mirrors the glyph itself (so its fade spans the glyph bounds) and is
         // expanded with transparent margin only for the blur to reach through.
         if let Some(refl) = reflection_layer(&glyph, glyph_origin, text_rect, reflection, color, scale, zoom, border) {
-            draw_layer(p, &refl, pivot, rotation);
+            images.push(refl);
         }
     }
+    let layers: Vec<CachedLayer> = images
+        .into_iter()
+        .enumerate()
+        .map(|(i, layer)| CachedLayer {
+            rect: layer.rect,
+            texture: p.ctx().load_texture(format!("chart-text-fx-{cache_key}-{i}"), layer.image, TextureOptions::LINEAR),
+        })
+        .collect();
+    store_cached_layers(p, cache_key, layers.clone(), p.ctx().cumulative_frame_nr());
+    draw_cached_layers(p, &layers, top_left, pivot, rotation);
     true
 }
 
@@ -293,23 +335,19 @@ fn reflection_layer(
     Some(Layer { rect, image: mirrored.rgba(color, None) })
 }
 
-/// Draws one effect image under the text transform. `below` marks the reflection, which is
-/// already mirrored by the mask and only needs the text's own rotation.
-fn draw_layer(p: &Painter, layer: &Layer, pivot: Pos2, rotation: f32) {
-    let key = texture_key(&layer.image);
-    let texture = with_cache(p, key, || layer.image.clone());
-    let Some(texture) = texture else { return };
+/// Draws one cached effect layer under the text transform.
+fn draw_texture(p: &Painter, rect: Rect, texture: &TextureHandle, pivot: Pos2, rotation: f32) {
     if rotation == 0.0 {
-        p.image(texture.id(), layer.rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        p.image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         return;
     }
     let rot = egui::emath::Rot2::from_angle(rotation);
     let mut mesh = egui::Mesh::with_texture(texture.id());
     let corners = [
-        (layer.rect.left_top(), pos2(0.0, 0.0)),
-        (layer.rect.right_top(), pos2(1.0, 0.0)),
-        (layer.rect.right_bottom(), pos2(1.0, 1.0)),
-        (layer.rect.left_bottom(), pos2(0.0, 1.0)),
+        (rect.left_top(), pos2(0.0, 0.0)),
+        (rect.right_top(), pos2(1.0, 0.0)),
+        (rect.right_bottom(), pos2(1.0, 1.0)),
+        (rect.left_bottom(), pos2(0.0, 1.0)),
     ];
     for (pos, uv) in corners {
         let offset = rot * (pos - pivot);
@@ -320,32 +358,157 @@ fn draw_layer(p: &Painter, layer: &Layer, pivot: Pos2, rotation: f32) {
     p.add(egui::Shape::mesh(mesh));
 }
 
-fn texture_key(image: &ColorImage) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    image.size.hash(&mut hasher);
-    for pixel in &image.pixels {
-        pixel.to_array().hash(&mut hasher);
+fn draw_cached_layers(p: &Painter, layers: &[CachedLayer], top_left: Pos2, pivot: Pos2, rotation: f32) {
+    for layer in layers {
+        draw_texture(p, layer.rect.translate(top_left.to_vec2()), &layer.texture, pivot, rotation);
     }
-    hasher.finish()
 }
 
-fn with_cache(p: &Painter, key: u64, make: impl FnOnce() -> ColorImage) -> Option<TextureHandle> {
-    let id = egui::Id::unique(("chart_text_fx_cache", p.ctx().viewport_id()));
-    let mut cache = p.ctx().data_mut(|d| d.get_persisted::<Cache>(id)).unwrap_or_default();
-    if let Some(texture) = cache.entries.get(&key) {
-        return Some(texture.clone());
+fn cache_id(p: &Painter) -> egui::Id {
+    egui::Id::unique(("chart_text_fx_cache", p.ctx().viewport_id()))
+}
+
+fn cached_layers(p: &Painter, key: u64) -> Option<Vec<CachedLayer>> {
+    let id = cache_id(p);
+    p.ctx().data_mut(|data| data.get_persisted::<Cache>(id).and_then(|cache| cache.entries.get(&key).cloned()))
+}
+
+fn store_cached_layers(p: &Painter, key: u64, layers: Vec<CachedLayer>, frame: u64) {
+    let id = cache_id(p);
+    let mut cache = p.ctx().data_mut(|data| data.get_persisted::<Cache>(id)).unwrap_or_default();
+    if cache.frame != frame {
+        cache.frame = frame;
+        cache.spent = 0;
     }
-    let image = make();
-    let texture = p.ctx().load_texture(format!("chart-text-fx-{key}"), image, TextureOptions::LINEAR);
-    if cache.order.len() >= CACHE_SIZE
+    while cache.order.len() >= CACHE_SIZE
         && let Some(old) = cache.order.pop_front()
     {
         cache.entries.remove(&old);
     }
     cache.order.push_back(key);
-    cache.entries.insert(key, texture.clone());
-    p.ctx().data_mut(|d| d.insert_persisted(id, cache));
-    Some(texture)
+    cache.entries.insert(key, layers);
+    p.ctx().data_mut(|data| data.insert_persisted(id, cache));
+}
+
+/// A pre-convolution cache key over everything that shapes the effect layers. Positions relative to
+/// `pivot` are included, so scrolling the chart reuses the same textures.
+fn layer_key(galley: &egui::Galley, color: Color32, effects: &ChartEffects, scale: f32, zoom: f32, rotation: f32, pivot_offset: egui::Vec2) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    galley.job.text.hash(&mut hasher);
+    galley.job.sections.hash(&mut hasher);
+    galley.rect.width().to_bits().hash(&mut hasher);
+    galley.rect.height().to_bits().hash(&mut hasher);
+    color.to_array().hash(&mut hasher);
+    scale.to_bits().hash(&mut hasher);
+    zoom.to_bits().hash(&mut hasher);
+    rotation.to_bits().hash(&mut hasher);
+    pivot_offset.x.to_bits().hash(&mut hasher);
+    pivot_offset.y.to_bits().hash(&mut hasher);
+    match &effects.blur {
+        Some(blur) => {
+            true.hash(&mut hasher);
+            blur.radius.to_bits().hash(&mut hasher);
+        }
+        None => false.hash(&mut hasher),
+    }
+    match &effects.inner_shadow {
+        Some(shadow) => {
+            true.hash(&mut hasher);
+            shadow.color.hash(&mut hasher);
+            shadow.alpha.hash(&mut hasher);
+            shadow.blur.map(f32::to_bits).hash(&mut hasher);
+            shadow.distance.map(f32::to_bits).hash(&mut hasher);
+            shadow.direction.map(f32::to_bits).hash(&mut hasher);
+            shadow.align.hash(&mut hasher);
+            shadow.rotate_with_shape.hash(&mut hasher);
+        }
+        None => false.hash(&mut hasher),
+    }
+    match &effects.soft_edge {
+        Some(edge) => {
+            true.hash(&mut hasher);
+            edge.radius.to_bits().hash(&mut hasher);
+        }
+        None => false.hash(&mut hasher),
+    }
+    match &effects.reflection {
+        Some(reflection) => {
+            true.hash(&mut hasher);
+            reflection.blur.map(f32::to_bits).hash(&mut hasher);
+            reflection.start_alpha.hash(&mut hasher);
+            reflection.end_alpha.hash(&mut hasher);
+            reflection.start_pos.map(f32::to_bits).hash(&mut hasher);
+            reflection.end_pos.map(f32::to_bits).hash(&mut hasher);
+            reflection.distance.map(f32::to_bits).hash(&mut hasher);
+            reflection.direction.map(f32::to_bits).hash(&mut hasher);
+            reflection.size_x.map(f32::to_bits).hash(&mut hasher);
+            reflection.size_y.map(f32::to_bits).hash(&mut hasher);
+            reflection.rotate_with_shape.hash(&mut hasher);
+        }
+        None => false.hash(&mut hasher),
+    }
+    hasher.finish()
+}
+
+fn fits_frame_budget(spent: u64, work: u64) -> bool {
+    spent.checked_add(work).is_some_and(|total| total <= MAX_FRAME_WORK)
+}
+
+fn spend_frame_budget(p: &Painter, frame: u64, work: u64) -> bool {
+    let id = cache_id(p);
+    let mut cache = p.ctx().data_mut(|data| data.get_persisted::<Cache>(id)).unwrap_or_default();
+    if cache.frame != frame {
+        cache.frame = frame;
+        cache.spent = 0;
+    }
+    let allowed = fits_frame_budget(cache.spent, work);
+    if allowed {
+        cache.spent += work;
+    }
+    p.ctx().data_mut(|data| data.insert_persisted(id, cache));
+    allowed
+}
+
+fn blur_work(w: usize, h: usize, sigma: f32) -> u64 {
+    if sigma <= 0.05 {
+        return 0;
+    }
+    let reach = (sigma * 3.0).ceil().clamp(1.0, 256.0) as u64;
+    (w as u64).saturating_mul(h as u64).saturating_mul(reach.saturating_mul(2).saturating_add(1)).saturating_mul(2)
+}
+
+/// Estimated convolution work for one label, in pixel-kernel operations. Labels past the frame
+/// budget fall back to plain text for that frame and are tried again as the cache warms.
+fn effect_work(effects: &ChartEffects, glyph_w: usize, glyph_h: usize, border: usize, scale: f32, zoom: f32) -> u64 {
+    let grow = border.saturating_mul(2);
+    let w = glyph_w.saturating_add(grow);
+    let h = glyph_h.saturating_add(grow);
+    let pixels = (w as u64).saturating_mul(h as u64);
+    let mut work = pixels.saturating_mul(3);
+    if let Some(blur) = &effects.blur {
+        work = work.saturating_add(blur_work(w, h, blur.radius * 0.5 * zoom * scale));
+    } else if let Some(soft) = &effects.soft_edge {
+        work = work.saturating_add(blur_work(w, h, soft.radius * 0.5 * zoom * scale));
+    }
+    if let Some(shadow) = &effects.inner_shadow {
+        let sigma = shadow.blur.unwrap_or(0.0).max(0.0) * 0.5 * zoom * scale;
+        work = work.saturating_add(pixels).saturating_add(blur_work(w, h, sigma));
+    }
+    if let Some(reflection) = &effects.reflection {
+        let size = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
+        let mirror_h = (glyph_h as f32 * size).round() as usize;
+        if mirror_h > 0 {
+            let mirror_w = glyph_w;
+            let mw = mirror_w.saturating_add(grow);
+            let mh = mirror_h.saturating_add(grow);
+            let sigma = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0).map_or(0.0, |b| b * 0.5 * zoom * scale);
+            work = work
+                .saturating_add((mirror_w as u64).saturating_mul(mirror_h as u64))
+                .saturating_add((mw as u64).saturating_mul(mh as u64))
+                .saturating_add(blur_work(mw, mh, sigma));
+        }
+    }
+    work
 }
 
 /// Grows a mask by `border` transparent pixels on every side.
@@ -531,5 +694,50 @@ mod tests {
         assert!(within_mask_budget(32, 32, 8));
         assert!(!within_mask_budget(32, 32, 1_000_000));
         assert!(!within_mask_budget(usize::MAX, 1, 1));
+    }
+
+    #[test]
+    fn repeated_paints_reuse_the_layer_before_convolution() {
+        let ctx = egui::Context::default();
+        let format = ChartTextFormat {
+            effects: ChartEffects {
+                inner_shadow: Some(ChartShadow {
+                    color: Some([0, 0, 0, 255]),
+                    alpha: Some(100),
+                    blur: Some(2.0),
+                    distance: Some(2.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        BLUR_CALLS.with(|calls| calls.set(0));
+        let mut results = Vec::new();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let mut out = ctx.run_ui(input, |ui| {
+            let p = ui.painter().clone();
+            let galley = p.layout_no_wrap("Shadow".into(), egui::FontId::proportional(20.0), Color32::WHITE);
+            let at = pos2(20.0, 20.0);
+            let first = paint(&p, &galley, at, at, 0.0, Color32::WHITE, &format, 1.0);
+            let second = paint(&p, &galley, at, at, 0.0, Color32::WHITE, &format, 1.0);
+            results.push((first, second));
+        });
+        out.textures_delta.clear();
+        assert_eq!(results, vec![(true, true)], "the effects paint");
+        assert_eq!(BLUR_CALLS.with(|calls| calls.get()), 1, "the second paint reuses the cached layer without blurring again");
+    }
+
+    #[test]
+    fn the_frame_budget_bounds_convolution_work() {
+        let light = ChartEffects { inner_shadow: Some(ChartShadow { blur: Some(1.0), ..Default::default() }), ..Default::default() };
+        let heavy = ChartEffects { inner_shadow: Some(ChartShadow { blur: Some(80.0), ..Default::default() }), ..Default::default() };
+        let light_work = effect_work(&light, 120, 30, 20, 1.0, 1.0);
+        let heavy_work = effect_work(&heavy, 120, 30, 20, 1.0, 1.0);
+        assert!(heavy_work > light_work * 10, "a wide blur costs more: {heavy_work} vs {light_work}");
+        assert!(fits_frame_budget(0, light_work));
+        assert!(!fits_frame_budget(MAX_FRAME_WORK - light_work + 1, light_work));
+        assert!(!fits_frame_budget(0, u64::MAX), "overflow is rejected");
     }
 }

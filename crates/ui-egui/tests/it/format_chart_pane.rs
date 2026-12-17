@@ -210,6 +210,38 @@ fn the_alt_text_section_edits_the_selected_chart() {
 }
 
 #[test]
+fn a_same_frame_alt_text_commit_and_format_change_both_survive() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    h.get_by_role_and_label(Role::DisclosureTriangle, "Alt Text").click_accesskit();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Alt text description").focus();
+    h.run_steps(1);
+    for c in "Sales".chars() {
+        h.input_mut().events.push(Event::Text(c.to_string()));
+        h.run_steps(2);
+    }
+    let radio = h
+        .get_all_by_role_and_label(Role::RadioButton, "Gradient Fill")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the fill section offers Gradient Fill");
+    let pos = radio.rect().center();
+    // One frame commits the alt text (Enter) and changes the fill (pointer click).
+    h.input_mut().events.extend([
+        Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+        Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+        Event::PointerMoved(pos),
+        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+    h.run_steps(2);
+    let format = chart_format(&h, id);
+    assert_eq!(format.alt_description.as_deref(), Some("Sales"), "the committed description survives the same-frame format change");
+    assert!(format.chart_area.gradient.is_some(), "the fill change also survives");
+}
+
+#[test]
 fn legend_pane_has_its_options_section_and_alt_text() {
     let (mut h, _) = open_pane();
     select_element(&mut h, "Chart Area", "Legend");
@@ -226,6 +258,46 @@ fn series_pane_has_a_single_series_tab_and_line_and_marker_sub_tabs() {
     assert!(h.get_all_by_role_and_label(Role::Button, "Series Options").any(|n| n.rect().left() > 800.0), "the series tab is shown");
     assert!(h.get_all_by_role_and_label(Role::Button, "Marker").any(|n| n.rect().left() > 800.0), "the marker sub-tab is shown");
     assert_sections_in_order(&h, &["Line", "Alt Text"]);
+}
+
+#[test]
+fn point_no_fill_clears_an_imported_pattern() {
+    let (mut h, id) = open_pane_with("column");
+    h.state_mut()
+        .session
+        .execute(
+            "chart.set",
+            json!({"chart": id, "format": {"series": {"0": {"points": {"0": {
+                "fill_color": [10, 20, 30, 255],
+                "pattern": {"preset": "pct5", "foreground": [255, 0, 0, 255], "background": [255, 255, 255, 255]}
+            }}}}}}),
+        )
+        .unwrap();
+    h.run_steps(2);
+    select_element(&mut h, "Chart Area", "Series 1 — North");
+    pick_point(&mut h, "Point 1");
+    let sets = chart_set_count(&h);
+    h.get_all_by_role_and_label(Role::RadioButton, "No Fill")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the point fill offers No Fill")
+        .click_accesskit();
+    h.run_steps(2);
+    let format = chart_format(&h, id);
+    let point = format.series.get(&0).and_then(|series| series.points.get(&0)).expect("point 1 keeps its override");
+    assert!(point.pattern.is_none(), "choosing No Fill clears the imported pattern");
+    assert_eq!(point.fill_color, Some([0, 0, 0, 0]), "the transparent solid replaces it");
+    assert_eq!(chart_set_count(&h), sets + 1, "the change is one chart.set");
+}
+
+#[test]
+fn combo_series_formatting_follows_the_effective_series_kind() {
+    let (mut h, id) = open_pane_with("combo");
+    select_element(&mut h, "Chart Area", "Series 1 — North");
+    assert!(h.query_by_label("Gradient Fill").is_some(), "the combo's column series offers fill controls");
+    click_fill_radio(&mut h, "Gradient Fill");
+    assert!(chart_format(&h, id).series.get(&0).and_then(|series| series.gradient.as_ref()).is_some(), "the column series takes a gradient fill");
+    select_element(&mut h, "Chart Area", "Series 2 — South");
+    assert!(h.query_by_label("Gradient Fill").is_none(), "the combo's line series keeps line controls");
 }
 
 #[test]
@@ -928,6 +1000,42 @@ fn picture_fill_keeps_the_gradient_until_the_file_is_loaded() {
     assert!(format.chart_area.picture.is_some());
     assert_eq!(chart_set_count(&h), sets + 1, "the successful load is one chart.set");
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn partial_stop_transparency_is_stored_once() {
+    let (mut h, id) = open_pane();
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Gradient Fill");
+    h.state_mut()
+        .session
+        .execute(
+            "chart.set",
+            json!({"chart": id, "format": {"chart_area": {"gradient": {"stops": [
+                {"pos": 0, "color": [255, 0, 0, 128]},
+                {"pos": 1000, "color": [0, 0, 255, 255]}
+            ], "angle": 90.0}}}}),
+        )
+        .unwrap();
+    h.run_steps(2);
+    let field = h
+        .get_all_by_role_and_label(Role::TextInput, "Transparency (%)")
+        .find(|node| node.value().as_deref() == Some("50"))
+        .expect("the stop's transparency reflects its colour alpha");
+    let rect = field.rect();
+    h.get_all_by_role_and_label(Role::TextInput, "Transparency (%)").find(|node| node.rect() == rect).unwrap().focus();
+    h.run_steps(1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    for c in "40".chars() {
+        h.input_mut().events.push(Event::Text(c.to_string()));
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let gradient = chart_area_gradient(&h, id).expect("the gradient stays");
+    assert_eq!(gradient.stops[0].alpha, Some(60), "40% transparency is 60% opacity stored as the percentage");
+    assert_eq!(gradient.stops[0].color[3], 255, "the colour channel stays opaque so opacity is not applied twice");
 }
 
 #[test]

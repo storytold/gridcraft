@@ -76,6 +76,26 @@ fn shape_format_is_available_only_while_a_shape_is_selected() {
 }
 
 #[test]
+fn the_selection_pane_reorders_objects_of_the_same_kind() {
+    let mut session = Session::new();
+    session.new_workbook();
+    let first = session.execute("insert.shape", json!({"kind": "rectangle", "at": "B2"})).unwrap()["shape"].as_u64().unwrap();
+    let second = session.execute("insert.shape", json!({"kind": "rectangle", "at": "D4"})).unwrap()["shape"].as_u64().unwrap();
+    let mut h = harness(session);
+    h.state_mut().grid.pane = Some("selection".into());
+    h.run_steps(2);
+    let order =
+        |h: &Harness| -> Vec<u64> { h.state().session.doc().unwrap().wb.active().unwrap().shapes.iter().map(|shape| u64::from(shape.id)).collect() };
+    assert_eq!(order(&h), vec![first, second], "the second shape starts on top");
+    let mut buttons: Vec<_> = h.get_all_by_role_and_label(Role::Button, "▲").collect();
+    assert_eq!(buttons.len(), 2, "each row offers Bring Forward");
+    buttons.sort_by(|a, b| a.rect().top().partial_cmp(&b.rect().top()).unwrap());
+    buttons[1].click_accesskit();
+    h.run_steps(2);
+    assert_eq!(order(&h), vec![second, first], "the lower shape moves in front of its peer");
+}
+
+#[test]
 fn slicer_tab_is_available_only_while_a_slicer_is_selected() {
     let mut session = session_with_table();
     let result = session.execute("insert.slicer", json!({"table": "Table1", "column": "Name"}));

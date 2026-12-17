@@ -267,6 +267,22 @@ fn role_and_option_label_text_merge_on_export() {
 }
 
 #[test]
+fn a_role_and_option_merge_does_not_copy_option_text_into_the_role() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.text.insert("data_labels".into(), ChartTextFormat { bold: Some(true), ..Default::default() });
+    ch.format.data_label_options = Some(ChartDataLabels { text: ChartTextFormat { size: Some(12.0), ..Default::default() }, ..Default::default() });
+    let xml = written(&ch);
+    assert!(xml.contains("b=\"1\""), "the role's bold reaches Excel: {xml}");
+    assert!(xml.contains("sz=\"1200\""), "the option's size reaches Excel: {xml}");
+    let back = read(&xml);
+    let role = back.format.text.get("data_labels").expect("the role stays");
+    assert_eq!(role.bold, Some(true), "the role keeps its own bold");
+    assert_eq!(role.size, None, "the option's size stays in the options, not copied into the role");
+    assert_eq!(back.format.data_label_options.and_then(|options| options.text.size), Some(12.0));
+}
+
+#[test]
 fn source_linked_controls_whether_a_native_label_format_is_kept() {
     let xml = |num_fmt: &str| {
         format!(

@@ -7196,6 +7196,30 @@ fn box_whisker_quartile_methods_survive_xlsx() {
 }
 
 #[test]
+fn chart_picture_fills_must_decode() {
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"range": "A1:C5", "type": "column"})).unwrap();
+    let truncated = crate::io::base64_encode(b"\x89PNG\r\n\x1a\n");
+    let before = s.doc().unwrap().wb.clone();
+    for params in [
+        json!({"format": {"chart_area": {"picture": {"data": truncated, "mime": "image/png"}}}}),
+        json!({"format": {"series": {"0": {"picture": {"data": truncated, "mime": "image/png"}}}}}),
+    ] {
+        let result = s.execute("chart.set", params);
+        assert!(result.is_err(), "a signature-only picture is refused");
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before), "the current format is kept");
+    }
+    let before_charts = s.doc().unwrap().wb.active().unwrap().charts.len();
+    let result = s.execute(
+        "insert.chart",
+        json!({"range": "A1:C5", "type": "column", "format": {"chart_area": {"picture": {"data": truncated, "mime": "image/png"}}}}),
+    );
+    assert!(result.is_err(), "insert.chart validates the picture before inserting");
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().charts.len(), before_charts);
+}
+
+#[test]
 fn insert_chart_rejects_picture_fills_on_chartex_kinds() {
     let mut s = s();
     chart_data(&mut s);

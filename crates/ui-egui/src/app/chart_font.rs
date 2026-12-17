@@ -3,25 +3,26 @@
 use super::{Json, SheetApp, json};
 
 impl SheetApp {
-    fn chart_font_target(&self) -> Option<(u32, &'static str)> {
+    /// The target's chart id, text role, and whether it edits chart-wide data labels. Data labels
+    /// edit `data_label_options.text` (the slot the renderer applies over the role).
+    fn chart_font_target(&self) -> Option<(u32, &'static str, bool)> {
         use crate::chartview::ChartElement;
         let id = self.selected_chart()?;
         self.session.active()?.wb.active()?.charts.iter().find(|c| c.id == id)?;
         let element = self.chart_context.as_ref().map(|ctx| crate::chartview::selected_element(ctx, id)).unwrap_or_default();
-        Some((
-            id,
-            match element {
-                ChartElement::Title => "title",
-                ChartElement::XAxis => "x_axis",
-                ChartElement::YAxis => "y_axis",
-                ChartElement::XAxisTitle => "x_axis_title",
-                ChartElement::YAxisTitle => "y_axis_title",
-                ChartElement::Legend => "legend",
-                ChartElement::Series(_) | ChartElement::DataLabels => "data_labels",
-                ChartElement::TrendlineText => "trendline",
-                _ => "chart",
-            },
-        ))
+        let (role, data_labels) = match element {
+            ChartElement::Title => ("title", false),
+            ChartElement::XAxis => ("x_axis", false),
+            ChartElement::YAxis => ("y_axis", false),
+            ChartElement::XAxisTitle => ("x_axis_title", false),
+            ChartElement::YAxisTitle => ("y_axis_title", false),
+            ChartElement::Legend => ("legend", false),
+            ChartElement::DataLabels => ("data_labels", true),
+            ChartElement::Series(_) => ("data_labels", false),
+            ChartElement::TrendlineText => ("trendline", false),
+            _ => ("chart", false),
+        };
+        Some((id, role, data_labels))
     }
 
     /// The rendered default size for a chart text role, shared with Home's size controls.
@@ -34,9 +35,10 @@ impl SheetApp {
     }
 
     pub(crate) fn selected_chart_font(&self) -> Option<gridcraft_engine::model::ChartTextFormat> {
-        let (id, role) = self.chart_font_target()?;
+        let (id, role, data_labels) = self.chart_font_target()?;
         let doc = self.session.active()?;
-        let mut style = doc.wb.active()?.charts.iter().find(|c| c.id == id)?.format.text_style(role);
+        let chart = doc.wb.active()?.charts.iter().find(|c| c.id == id)?;
+        let mut style = if data_labels { chart.format.data_label_style() } else { chart.format.text_style(role) };
         style.size.get_or_insert(Self::chart_font_default_size(role));
         style.name.get_or_insert(doc.wb.theme.minor_font.clone());
         Some(style)
@@ -60,11 +62,12 @@ impl SheetApp {
         if ["range", "cell", "sheet"].iter().any(|key| p.get(*key).is_some_and(|value| !value.is_null())) {
             return None;
         }
-        let (id, role) = self.chart_font_target()?;
+        let (id, role, data_labels) = self.chart_font_target()?;
         let chart = self.session.active()?.wb.active()?.charts.iter().find(|c| c.id == id)?;
         let mut format = chart.format.clone();
-        let current = format.text_style(role);
-        let style = format.text.entry(role.into()).or_default();
+        let current = if data_labels { format.data_label_style() } else { format.text_style(role) };
+        let style =
+            if data_labels { &mut format.data_label_options.get_or_insert_default().text } else { format.text.entry(role.into()).or_default() };
         match command {
             "home.fontName" => style.name = p["name"].as_str().map(str::to_string),
             "home.fontSize" => {

@@ -67,6 +67,51 @@ fn chart_home_font_targets_text_without_touching_source_cells_and_supports_undo(
 }
 
 #[test]
+fn home_font_edits_the_effective_data_label_style_and_keeps_point_overrides() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "Sales"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    // An imported chart: chart-wide label text at 18 pt, and point 2 with its own 30 pt override.
+    session
+        .execute(
+            "chart.set",
+            json!({"chart": id, "dataLabels": true, "format": {
+                "data_label_options": {
+                    "text": {"size": 18.0},
+                    "points": {"1": {"text": {"size": 30.0}}}
+                }
+            }}),
+        )
+        .unwrap();
+    let mut app = SheetApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    app.follow_active_window();
+    chartview::select_element(&ctx, id, chartview::ChartElement::DataLabels);
+    app.select_object_id(Some(id));
+    assert_eq!(app.selected_chart_font().unwrap().size, Some(18.0), "Home shows the style the renderer applies");
+    app.run("home.fontSize", json!({"size": 24})).unwrap();
+    let doc = app.session.doc().unwrap();
+    let chart = &doc.wb.active().unwrap().charts[0];
+    let options = chart.format.data_label_options.as_ref().expect("label options stay");
+    assert_eq!(options.text.size, Some(24.0), "the edit lands on the slot the renderer applies over the role");
+    assert_eq!(options.points.get(&1).and_then(|point| point.text.size), Some(30.0), "the point override is preserved");
+    assert_eq!(app.selected_chart_font().unwrap().size, Some(24.0));
+    let data = gridcraft_chart::resolve(&doc.wb, 0, chart);
+    let prims = gridcraft_chart::render(chart, &data, 640.0, 400.0, &gridcraft_chart::ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, gridcraft_chart::Prim::Text { role, size, .. } if role == "data_labels" && *size == 24.0)),
+        "the renderer draws the chart-wide label size chosen in Home"
+    );
+    assert!(
+        prims.iter().any(|p| matches!(p, gridcraft_chart::Prim::Text { role, size, .. } if role == "data_labels" && *size == 30.0)),
+        "the point's own label size is still drawn"
+    );
+}
+
+#[test]
 fn explicit_cell_font_target_stays_a_cell_command_when_chart_is_selected() {
     let mut session = Session::new();
     session.new_workbook();

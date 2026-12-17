@@ -61,6 +61,30 @@ fn a_value_only_point_override_round_trips() {
 }
 
 #[test]
+fn a_deleted_point_label_keeps_its_picture_fills() {
+    use gridcraft_model::ChartPictureFill;
+    let fill = ChartPictureFill { data: std::sync::Arc::new(vec![1, 2, 3, 4]), mime: "image/png".into(), ..Default::default() };
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.data_label_options = Some(with_points(
+        2,
+        ChartPointLabels {
+            delete: true,
+            fill: ChartSurface { picture: Some(fill.clone()), ..Default::default() },
+            text: ChartTextFormat { picture: Some(fill), ..Default::default() },
+            ..Default::default()
+        },
+    ));
+    let xml = written(&ch);
+    assert!(xml.contains("<c:dLbl><c:idx val=\"2\"/><c:delete val=\"1\"/></c:dLbl>"), "{xml}");
+    let back = read(&xml);
+    let label = back.format.data_label_options.expect("data label options").points.remove(&2).expect("point 2 stays");
+    assert!(label.delete, "the deleted point stays deleted");
+    assert_eq!(label.fill.picture.as_ref().map(|p| p.data.to_vec()), Some(vec![1, 2, 3, 4]), "the fill picture survives");
+    assert_eq!(label.text.picture.as_ref().map(|p| p.data.to_vec()), Some(vec![1, 2, 3, 4]), "the text picture survives");
+}
+
+#[test]
 fn a_deleted_point_label_hides_only_that_label() {
     let mut ch = chart();
     ch.data_labels = true;

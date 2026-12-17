@@ -1083,6 +1083,32 @@ pub struct ChartTextFormat {
     pub effects: ChartEffects,
 }
 
+impl ChartTextFormat {
+    /// Applies `over`'s explicit properties over `self`, leaving the rest untouched. This is the
+    /// overlay the renderer uses for data labels: the role style, the chart-wide label options,
+    /// then a point's own formatting.
+    pub fn merge_label_overlay(&mut self, over: &Self) {
+        self.name = over.name.clone().or_else(|| self.name.clone());
+        self.size = over.size.or(self.size);
+        self.color = over.color.or(self.color);
+        if over.gradient.is_some() {
+            self.gradient = over.gradient.clone();
+        }
+        if over.pattern.is_some() {
+            self.pattern = over.pattern.clone();
+        }
+        if over.picture.is_some() {
+            self.picture = over.picture.clone();
+        }
+        self.bold = over.bold.or(self.bold);
+        self.italic = over.italic.or(self.italic);
+        self.caps = over.caps || self.caps;
+        if !over.effects.is_default() {
+            self.effects = over.effects.clone();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartSurface {
@@ -1318,6 +1344,16 @@ impl ChartFormat {
                 self.series.remove(&series);
             }
         }
+    }
+
+    /// The effective chart-wide data-label text style: the `data_labels` role with the
+    /// `data_label_options.text` overrides the renderer merges over it.
+    pub fn data_label_style(&self) -> ChartTextFormat {
+        let mut style = self.text_style("data_labels");
+        if let Some(options) = self.data_label_options.as_ref() {
+            style.merge_label_overlay(&options.text);
+        }
+        style
     }
 
     /// Resolves a text role by taking its explicit properties, then falling back to `chart`.

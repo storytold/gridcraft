@@ -5,8 +5,8 @@ use std::io::Read;
 use std::sync::Arc;
 
 use gridcraft_model::{
-    Anchor, Chart, ChartFormat, ChartKind, ChartPictureFill, ChartSeriesFormat, ChartSurface, ChartTextFormat, ChartTile, LegendPos, Series, Sheet,
-    Workbook,
+    Anchor, Chart, ChartDataLabels, ChartFormat, ChartKind, ChartPictureFill, ChartSeriesFormat, ChartSurface, ChartTextFormat, ChartTile, LegendPos,
+    Series, Sheet, Workbook,
 };
 
 use crate::{read_xlsx, write_xlsx};
@@ -19,6 +19,12 @@ fn png() -> Vec<u8> {
 
 fn picture() -> ChartPictureFill {
     ChartPictureFill { data: Arc::new(png()), mime: "image/png".into(), ..Default::default() }
+}
+
+fn picture_with(tail: u8) -> ChartPictureFill {
+    let mut data = png();
+    data.push(tail);
+    ChartPictureFill { data: Arc::new(data), mime: "image/png".into(), ..Default::default() }
 }
 
 fn chart() -> Chart {
@@ -246,6 +252,54 @@ fn a_hidden_legend_picture_sharing_bytes_with_a_visible_fill_survives() {
     let legend = format.legend.picture.as_ref().expect("the hidden legend picture survives in the extension");
     assert_eq!(legend.data.to_vec(), png());
     assert_eq!(legend.alpha, Some(50), "the hidden fill keeps its own alpha");
+}
+
+#[test]
+fn merged_data_label_text_restores_the_option_picture_over_the_role_picture() {
+    let role = picture_with(1);
+    let option = picture_with(2);
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.text.insert("data_labels".into(), ChartTextFormat { picture: Some(role.clone()), ..Default::default() });
+    let mut labels = ChartDataLabels::default();
+    labels.text.picture = Some(option.clone());
+    ch.format.data_label_options = Some(labels);
+
+    let (bytes, xml, _) = saved_chart(&ch);
+    assert!(xml.contains("blipFill"), "the effective option picture is written natively: {xml}");
+    let back = read_xlsx(&bytes).unwrap().0;
+    let format = &back.sheets[0].charts[0].format;
+    assert_eq!(
+        format.text.get("data_labels").and_then(|text| text.picture.as_ref()).map(|p| p.data.to_vec()),
+        Some(role.data.to_vec()),
+        "the role keeps its own picture"
+    );
+    assert_eq!(
+        format.data_label_options.as_ref().and_then(|options| options.text.picture.as_ref()).map(|p| p.data.to_vec()),
+        Some(option.data.to_vec()),
+        "the option picture is restored"
+    );
+}
+
+#[test]
+fn a_data_label_option_picture_without_a_role_picture_is_restored_to_the_options() {
+    let option = picture_with(3);
+    let mut ch = chart();
+    ch.data_labels = true;
+    let mut labels = ChartDataLabels::default();
+    labels.text.picture = Some(option.clone());
+    ch.format.data_label_options = Some(labels);
+
+    let (bytes, xml, _) = saved_chart(&ch);
+    assert!(xml.contains("blipFill"), "the option picture is written natively: {xml}");
+    let back = read_xlsx(&bytes).unwrap().0;
+    let format = &back.sheets[0].charts[0].format;
+    assert!(format.text.get("data_labels").and_then(|text| text.picture.as_ref()).is_none(), "native merged label text does not leak into the role");
+    assert_eq!(
+        format.data_label_options.as_ref().and_then(|options| options.text.picture.as_ref()).map(|p| p.data.to_vec()),
+        Some(option.data.to_vec()),
+        "the option picture comes back to the options"
+    );
 }
 
 #[test]

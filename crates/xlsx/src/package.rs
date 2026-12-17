@@ -133,18 +133,34 @@ fn prefix(part: &str, e: IoError) -> IoError {
 /// A zip package being written: every entry deflated, with one fixed timestamp.
 pub struct ZipOut {
     zip: craft_opc::ZipOut,
+    total: u64,
 }
 
 impl ZipOut {
     pub fn new() -> ZipOut {
-        ZipOut { zip: craft_opc::ZipOut::new() }
+        ZipOut { zip: craft_opc::ZipOut::new(), total: 0 }
     }
     pub fn add(&mut self, name: &str, data: &[u8]) -> Result<(), IoError> {
+        self.total = checked_part_size(name, data.len(), self.total)?;
         self.zip.add(name, data, craft_opc::Compression::Deflate).map_err(error)
     }
     pub fn finish(self) -> Result<Vec<u8>, IoError> {
         self.zip.finish().map_err(error)
     }
+}
+
+/// Checks one part against the reader's package limits before it enters the zip, so a save can
+/// never produce a file GridCraft itself refuses to reopen.
+fn checked_part_size(name: &str, len: usize, total: u64) -> Result<u64, IoError> {
+    let len = len as u64;
+    if len > MAX_PART {
+        return Err(IoError::TooLarge(format!("{name} would unpack to {len} bytes, over the {MAX_PART}-byte part limit")));
+    }
+    let total = total.saturating_add(len);
+    if total > MAX_TOTAL {
+        return Err(IoError::TooLarge("package would unpack to more than 1 GB".into()));
+    }
+    Ok(total)
 }
 
 #[cfg(test)]
@@ -160,5 +176,13 @@ mod tests {
         assert_eq!(resolve("a", "../../../x"), "x");
         assert_eq!(split_dir("xl/workbook.xml"), ("xl", "workbook.xml"));
         assert_eq!(split_dir("x.xml"), ("", "x.xml"));
+    }
+
+    #[test]
+    fn writer_refuses_parts_over_the_reader_limits() {
+        assert!(checked_part_size("xl/charts/chart1.xml", MAX_PART as usize, 0).is_ok());
+        assert!(matches!(checked_part_size("xl/charts/chart1.xml", MAX_PART as usize + 1, 0), Err(IoError::TooLarge(_))));
+        assert!(checked_part_size("a", 10, MAX_TOTAL - 10).is_ok());
+        assert!(matches!(checked_part_size("a", 11, MAX_TOTAL - 10), Err(IoError::TooLarge(_))));
     }
 }

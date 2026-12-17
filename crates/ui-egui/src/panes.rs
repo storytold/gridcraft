@@ -11,6 +11,15 @@ use gridcraft_engine::model::{
 use crate::SheetApp;
 use crate::theme::{self, Tokens};
 
+/// The most per-point overrides a selector offers: the point maps are keyed by `u16`, so an index
+/// past `u16::MAX` would alias an earlier point.
+const MAX_POINT_SELECTOR: usize = u16::MAX as usize + 1;
+
+/// The number of points a selector may offer, bounded by the `u16` point-override keys.
+fn point_selector_count(values: usize) -> usize {
+    values.min(MAX_POINT_SELECTOR)
+}
+
 /// Series appearance and trendline controls within the selected element's existing UI scope.
 fn chart_series_controls(
     app: &mut SheetApp,
@@ -26,10 +35,12 @@ fn chart_series_controls(
     let colors = app.session.active().map(|d| d.wb.theme.colors).unwrap_or_default();
     // The resolved series gives its point count; the selector offers the series itself or one point.
     let point_count = if page == 0 {
-        app.session
-            .active()
-            .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.get(i).map(|series| series.values.len()).unwrap_or(0))
-            .unwrap_or(0)
+        point_selector_count(
+            app.session
+                .active()
+                .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.get(i).map(|series| series.values.len()).unwrap_or(0))
+                .unwrap_or(0),
+        )
     } else {
         0
     };
@@ -64,8 +75,11 @@ fn chart_series_controls(
         });
     }
 
+    // Format the series as the renderer draws it: in a combo chart the column series take fill
+    // controls while the line series keep line controls.
+    let kind = chart.series_kind(i);
     let lines = matches!(
-        chart.kind,
+        kind,
         ChartKind::Scatter
             | ChartKind::ScatterLines
             | ChartKind::Line
@@ -73,7 +87,6 @@ fn chart_series_controls(
             | ChartKind::LineStacked
             | ChartKind::LineStacked100
             | ChartKind::LineStacked100Markers
-            | ChartKind::Combo
     );
     if page == 0 && point > 0 {
         changed |= chart_point_controls(ui, format, i, point, lines);
@@ -88,7 +101,7 @@ fn chart_series_controls(
         ui.ctx().data_mut(|d| d.insert_temp(marker_id, marker));
         if !marker {
             chart_section(ui, "Chart|Line", |ui| {
-                let mut visible = !spec.no_line && (chart.kind != ChartKind::Scatter || spec.line_width.is_some());
+                let mut visible = !spec.no_line && (kind != ChartKind::Scatter || spec.line_width.is_some());
                 if ui.checkbox(&mut visible, crate::widgets::tr(ui, "Show Line")).changed() {
                     spec.no_line = !visible;
                     if visible {
@@ -120,7 +133,7 @@ fn chart_series_controls(
             });
         }
     }
-    if page == 0 && point == 0 && !lines && chart.kind != ChartKind::Bubble {
+    if page == 0 && point == 0 && !lines && kind != ChartKind::Bubble {
         let spec = format.series.entry(i).or_default();
         chart_section(ui, "Chart Fill|Fill", |ui| {
             changed |= chart_fill_gradient(app, ui, &mut spec.fill_color, &mut spec.gradient, &mut spec.pattern, &mut spec.picture);
@@ -172,9 +185,10 @@ fn chart_point_controls(ui: &mut Ui, format: &mut gridcraft_engine::model::Chart
         } else {
             chart_section(ui, "Chart Fill|Fill", |ui| {
                 if chart_fill(ui, &mut spec.fill_color) {
-                    // The renderer ignores `fill_color` while a gradient is present, so choosing a
-                    // fill here must replace the imported gradient instead of hiding behind it.
+                    // The renderer ignores `fill_color` while a gradient or pattern is present, so
+                    // choosing a fill here must replace the imported fill instead of hiding behind it.
                     spec.gradient = None;
+                    spec.pattern = None;
                     changed = true;
                 }
             });
@@ -415,14 +429,16 @@ fn alt_text(app: &mut SheetApp, ui: &mut Ui) {
         "Describe what the chart shows and its context for someone who cannot see it. Two detailed sentences are usually enough.",
     ));
     ui.add_space(8.0);
-    chart_alt_text_fields(app, ui, &chart);
+    let mut format = chart.format.clone();
+    if chart_alt_text_fields(ui, id, &mut format) {
+        app.run_or_alert("chart.set", json!({"chart": id, "format": format}));
+    }
 }
 
 /// The chart's alt-text title, description and decorative flag, shared by the Alt Text pane and the
-/// Format pane's `Alt Text` section. One commit is one `chart.set`, so one undo step.
-fn chart_alt_text_fields(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::model::Chart) {
-    let id = chart.id;
-    let mut format = chart.format.clone();
+/// Format pane's `Alt Text` section. It mutates the caller's format snapshot, so the pane commits
+/// alt text and any same-pass format edit in one `chart.set` instead of replaying a stale snapshot.
+fn chart_alt_text_fields(ui: &mut Ui, id: u32, format: &mut gridcraft_engine::model::ChartFormat) -> bool {
     let mut changed = false;
 
     ui.label(crate::widgets::tr(ui, "Title"));
@@ -459,9 +475,7 @@ fn chart_alt_text_fields(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     if format.alt_decorative {
         format.alt_description = None;
     }
-    if changed {
-        app.run_or_alert("chart.set", json!({"chart": id, "format": format}));
-    }
+    changed
 }
 
 /// A chart alt-text field that returns the committed text on Enter or focus loss.
@@ -602,6 +616,12 @@ fn selection(app: &mut SheetApp, ui: &mut Ui) {
             let sel = obj.is_some() && app.selected_object == obj;
             if ui.selectable_label(sel, it["name"].as_str().unwrap_or("")).clicked() {
                 app.selected_object = obj;
+            }
+            if ui.small_button("▲").on_hover_text("Bring Forward").clicked() {
+                app.run_or_alert("arrange.bringForward", json!({"kind": kind, "id": id}));
+            }
+            if ui.small_button("▼").on_hover_text("Send Backward").clicked() {
+                app.run_or_alert("arrange.sendBackward", json!({"kind": kind, "id": id}));
             }
             if crate::widgets::icon_button(ui, crate::icons::Icon::Close, Tokens::get(ui.ctx()).text_dim, "Delete", vec2(18.0, 18.0)).clicked() {
                 app.run_or_alert("object.delete", json!({"kind": kind, "id": id}));
@@ -1111,10 +1131,14 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     // Data labels edit either the chart-wide options or one point's override; the selector picks
     // which, and keeps the choice while browsing the element's pages.
     let label_point_count = if selected == ChartElement::DataLabels {
-        app.session
-            .active()
-            .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.iter().map(|series| series.values.len()).max().unwrap_or(0))
-            .unwrap_or(0)
+        point_selector_count(
+            app.session
+                .active()
+                .map(|d| {
+                    gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.iter().map(|series| series.values.len()).max().unwrap_or(0)
+                })
+                .unwrap_or(0),
+        )
     } else {
         0
     };
@@ -1518,7 +1542,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
             });
         }
         if category == 0 {
-            chart_section_closed(ui, "Alt Text", |ui| chart_alt_text_fields(app, ui, chart));
+            chart_section_closed(ui, "Alt Text", |ui| changed |= chart_alt_text_fields(ui, id, &mut format));
         }
     });
     if changed {
@@ -2098,6 +2122,17 @@ fn chart_picture_mime(data: &[u8]) -> Option<&'static str> {
 fn chart_picture_from_path(path: &str) -> Result<(ChartPictureFill, String), String> {
     let bytes = std::fs::read(path).map_err(|error| format!("The picture could not be read: {error}"))?;
     let mime = chart_picture_mime(&bytes).ok_or_else(|| "Choose a PNG, JPEG, GIF, BMP or TIFF picture.".to_string())?;
+    // Decode before replacing the current fill: a signature alone does not prove the pixels
+    // decode, and a picture fill wins over the solid, gradient or pattern it would hide.
+    let format =
+        image::ImageFormat::from_mime_type(mime).ok_or_else(|| "The picture's pixels do not decode; the current fill was kept.".to_string())?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+    limits.max_image_height = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+    limits.max_alloc = Some(gridcraft_chart::MAX_PICTURE_DECODE_BYTES);
+    reader.limits(limits);
+    reader.decode().map_err(|_| "The picture's pixels do not decode; the current fill was kept.".to_string())?;
     let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or("Picture").to_string();
     Ok((ChartPictureFill { data: std::sync::Arc::new(bytes), mime: mime.to_string(), ..Default::default() }, name))
 }
@@ -2579,8 +2614,9 @@ fn chart_gradient_stops(ui: &mut Ui, gradient: &mut ChartGradient) -> bool {
     changed
 }
 
-/// Excel shows transparency, while the model stores the inverse opacity (`alpha`) and may also
-/// carry it in the stop colour. Both fields must agree on the effective opacity.
+/// Excel shows transparency, while the model stores the inverse opacity. Store the chosen opacity
+/// once: the percentage in `alpha` when partial, with a fully opaque colour channel, so the
+/// renderer and the XLSX writer agree and opacity is not multiplied twice.
 fn chart_gradient_stop_transparency(ui: &mut Ui, stop: &mut ChartGradientStop) -> bool {
     let effective = stop.alpha.unwrap_or_else(|| (u32::from(stop.color[3]) * 100 / 255).min(100) as u8);
     let mut transparency = Some(100 - effective);
@@ -2588,8 +2624,8 @@ fn chart_gradient_stop_transparency(ui: &mut Ui, stop: &mut ChartGradientStop) -
         return false;
     }
     let alpha = 100 - transparency.unwrap_or(0).min(100);
-    stop.color[3] = (u32::from(alpha) * 255 / 100).min(255) as u8;
-    stop.alpha = if alpha == 100 { None } else { Some(alpha) };
+    stop.alpha = (alpha < 100).then_some(alpha);
+    stop.color[3] = 255;
     true
 }
 
@@ -2800,6 +2836,39 @@ mod chart_numeric_tests {
         h.run_steps(2);
         assert_eq!(*h.state(), Some(1.35));
         assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Width").value().as_deref(), Some("1.35"));
+    }
+
+    #[test]
+    fn point_selectors_stop_at_the_u16_override_limit() {
+        assert_eq!(point_selector_count(7), 7);
+        assert_eq!(point_selector_count(100_000), MAX_POINT_SELECTOR);
+        let mut seen = std::collections::BTreeSet::new();
+        for point in 1..=point_selector_count(100_000) {
+            assert!(seen.insert((point - 1) as u16), "point {point} must address its own override");
+        }
+        assert_eq!(seen.len(), MAX_POINT_SELECTOR);
+    }
+
+    #[test]
+    fn chart_picture_files_must_decode_before_replacing_the_fill() {
+        let dir = std::env::temp_dir();
+        let bad = dir.join(format!("gridcraft-chart-bad-{}.png", std::process::id()));
+        std::fs::write(&bad, b"\x89PNG\r\n\x1a\n").unwrap();
+        let result = chart_picture_from_path(&bad.to_string_lossy());
+        let _ = std::fs::remove_file(&bad);
+        assert!(result.is_err(), "a signature-only PNG is rejected before it replaces the fill");
+
+        let good = dir.join(format!("gridcraft-chart-good-{}.png", std::process::id()));
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&good, &bytes).unwrap();
+        let result = chart_picture_from_path(&good.to_string_lossy());
+        let _ = std::fs::remove_file(&good);
+        let (fill, name) = result.expect("a valid PNG loads");
+        assert_eq!(fill.mime, "image/png");
+        assert_eq!(name, good.file_name().unwrap().to_str().unwrap());
     }
 
     #[test]
