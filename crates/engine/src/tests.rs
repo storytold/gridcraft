@@ -2615,6 +2615,47 @@ fn a_manually_hidden_promoted_row_stays_hidden() {
 }
 
 #[test]
+fn an_icon_criterion_does_not_count_as_filter_rejection_on_promotion() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["keep"], ["other"]]})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        sh.autofilter = Some(gridcraft_model::AutoFilter {
+            range: gridcraft_core::RangeRef::rows(0, 2),
+            criteria: vec![(0, gridcraft_model::FilterCriterion::Icon { set: "3TrafficLights1".into(), id: Some(1) })],
+        });
+        sh.rows.entry(1).or_default().hidden = true;
+    }
+
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "an unevaluable icon criterion does not prove the filter hid the promoted row");
+}
+
+#[test]
+fn filter_permission_alone_does_not_reveal_or_reformat_a_promoted_row() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["drop"], ["keep"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["keep"]})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        let row = sh.rows.entry(1).or_default();
+        row.hidden = true;
+        row.size = Some(0.0);
+    }
+    s.execute("home.lockCell", json!({"range": "1:1", "on": false})).unwrap();
+    s.execute("review.protectSheet", json!({"deleteRows": true, "autofilter": true})).unwrap();
+
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(0), "filter permission alone does not authorize changing row visibility");
+    assert_eq!(sh.rows.get(&0).and_then(|r| r.size), Some(0.0), "nor does it authorize clearing the saved height");
+}
+
+#[test]
 fn deleting_a_filter_header_respects_visibility_protection() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["drop"], ["keep"]]})).unwrap();

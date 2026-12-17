@@ -746,7 +746,9 @@ pub(crate) fn autofilter_criteria_fail(wb: &Workbook, sh: &Sheet, row: u32) -> b
         return false;
     }
     let prepared = PreparedFilter::new(sh, af.range, &af.criteria);
-    !af.criteria.iter().enumerate().all(|(i, (off, crit))| prepared.criterion_matches(wb, sh, row, i, *off, crit, false, true, None))
+    // An Icon criterion cannot be evaluated; its visibility fallback must not turn a hidden row
+    // into a criterion rejection. Other criteria still reject normally.
+    !af.criteria.iter().enumerate().all(|(i, (off, crit))| prepared.criterion_matches(wb, sh, row, i, *off, crit, false, false, None))
 }
 
 /// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.

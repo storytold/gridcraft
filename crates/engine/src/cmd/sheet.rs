@@ -486,14 +486,16 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
         }
         if af_header_deleted {
             // Deleting an active AutoFilter's header promotes the row below it. Reveal it only when
-            // the filter's criteria hid that row (not a manual hide), the sheet allows visibility
-            // changes, and it will actually show: a zero height is cleared as Unhide Rows does.
+            // the filter's criteria reject that row, the sheet allows row formatting (the
+            // permission Unhide Rows and Row Height require), and it will actually show: a zero
+            // height is cleared as Unhide Rows does. Filtering permission alone does not
+            // authorize overriding visibility or saved height.
             let reveal = if let Some(sh) = cx.wb.sheet(sheet)
                 && let Some(header) = sh.autofilter.as_ref().map(|af| af.range.start.row)
                 && sh.is_row_hidden(header)
                 && crate::cmd::data::autofilter_criteria_fail(&cx.wb, sh, header)
             {
-                sh.protection.as_ref().is_none_or(|pr| pr.format_rows || pr.autofilter)
+                sh.protection.as_ref().is_none_or(|pr| pr.format_rows)
             } else {
                 false
             };
