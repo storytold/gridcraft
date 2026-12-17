@@ -253,7 +253,8 @@ fn a_point_delete_in_one_series_does_not_reach_another() {
     let series: Vec<&str> = xml.split("<c:ser>").skip(1).map(|part| part.split("</c:ser>").next().unwrap()).collect();
     assert!(series[0].contains("<c:delete val=\"1\"/>"), "the override is written on its own series: {xml}");
     assert!(!series[1].contains("<c:delete val=\"1\"/>"), "the other series has none");
-    assert!(!xml.contains("<c:dLbl><c:idx val=\"0\"/><c:delete"), "the group did not gain it");
+    let group = xml.rsplit_once("</c:ser>").map_or("", |(_, after)| after);
+    assert!(!group.contains("<c:dLbl><c:idx val=\"0\"/><c:delete"), "the group did not gain it");
 
     let back = read(&xml);
     assert_eq!(back.format.series[&0].data_labels.as_ref().unwrap().points[&0].delete, true, "the scoped delete survives a reopen");

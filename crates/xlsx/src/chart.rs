@@ -1795,10 +1795,24 @@ pub(crate) fn part_states_effects(part: &El) -> bool {
 fn merge_native_text(format: &mut gridcraft_model::ChartFormat, root: &El, plot: &El, pictures: PictureLookup<'_>, primary: &[&str]) {
     fn merge(format: &mut gridcraft_model::ChartFormat, role: &str, part: Option<&El>, pictures: PictureLookup<'_>) {
         let Some(part) = part else { return };
-        let native = text_props_from_part_with(part, pictures);
+        let mut native = text_props_from_part_with(part, pictures);
         let states_effects = part_states_effects(part);
         if native == gridcraft_model::ChartTextFormat::default() && !states_effects {
             return;
+        }
+        // The group `dLbls` `txPr` is the flattened merge of the role and the extension's
+        // `data_label_options.text`. When it only restates the stored options colour, it is that
+        // override, not a role edit: keep any role picture/pattern/gradient stored in the
+        // extension as the fallback for when the override is cleared.
+        if role == "data_labels"
+            && native.picture.is_none()
+            && native.pattern.is_none()
+            && native.gradient.is_none()
+            && native.color.is_some()
+            && format.data_label_options.as_ref().is_some_and(|options| options.text.color == native.color)
+            && format.text.get(role).is_some_and(|style| style.picture.is_some() || style.pattern.is_some() || style.gradient.is_some())
+        {
+            native.color = None;
         }
         let target = format.text.entry(role.to_string()).or_default();
         merge_text_props(target, &native);
@@ -2128,9 +2142,11 @@ fn gradient_xml(gradient: &ChartGradient) -> String {
     let Some(gradient) = gradient.sanitized() else { return String::new() };
     let mut s = String::from("<a:gradFill><a:gsLst>");
     for stop in &gradient.stops {
-        // `a:alpha` is a multiplier on the colour's own alpha; both can be set at once.
+        // `a:alpha` is a multiplier on the colour's own alpha; both can be set at once. An
+        // explicit stop alpha is kept even at 100 so the model's `Some(100)` round-trips; an
+        // opaque stop with no explicit alpha omits the element.
         let opacity = f32::from(stop.alpha.unwrap_or(100).min(100)) * f32::from(stop.color[3]) / 255.0;
-        let alpha = (opacity < 100.0).then_some(opacity.round() as u8);
+        let alpha = (stop.alpha.is_some() || stop.color[3] != 255).then_some(opacity.round() as u8);
         let _ = write!(
             s,
             "<a:gs pos=\"{}\"><a:srgbClr val=\"{:02X}{:02X}{:02X}\"",
@@ -4012,8 +4028,13 @@ fn stored_series_format(ch: &Chart) -> gridcraft_model::ChartFormat {
             if style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some() {
                 // The record must name the colour the series has now: an override recorded before
                 // the user chose another series colour would otherwise restore the old one (or
-                // Automatic) on the next reopen.
-                style.base_fill_color = Some(series.color.unwrap_or_default());
+                // Automatic) on the next reopen. An opaque solid that already equals the series'
+                // own colour is not an override, so no base record is kept for it.
+                let base = series.color.unwrap_or_default();
+                let redundant_solid = style.gradient.is_none()
+                    && style.pattern.is_none()
+                    && style.fill_color.is_some_and(|fill| fill[3] == 255 && base == gridcraft_model::Color::rgb(fill[0], fill[1], fill[2]));
+                style.base_fill_color = (!redundant_solid).then_some(base);
             } else {
                 // Nothing to tell apart from the series colour, so no record is kept: a later
                 // native fill must not be mistaken for an override.
