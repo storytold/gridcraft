@@ -1619,6 +1619,8 @@ fn reversed_gradients_keep_their_interior_gradient_stop() {
             GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
         ],
     );
+    // Create the vertical session before the local `s` shadows the `s()` helper below.
+    let mut v = s();
     let mut s = s();
     s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": horizontal}})).unwrap();
     let (ltr, _) = pdf_of(&mut s, json!({"range": "A1"}));
@@ -1636,7 +1638,6 @@ fn reversed_gradients_keep_their_interior_gradient_stop() {
             GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
         ],
     );
-    let mut v = s();
     v.execute("home.rowHeight", json!({"rows": "1", "height": 100})).unwrap();
     v.execute("home.formatCells", json!({"range": "A1", "style": {"fill": vertical}})).unwrap();
     let (pdf, _) = pdf_of(&mut v, json!({"range": "A1"}));
