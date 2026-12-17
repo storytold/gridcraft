@@ -258,6 +258,9 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], package: bool
         spec.cache_id = next_cache_id(&cx.wb);
         gridcraft_xlsx::attach_model_pivot(&mut cx.wb, &sheet, body, &spec, &report, model_data.as_deref())
             .map_err(|error| other(format!("the PivotTable could not be written: {error}")))?;
+        // The cache carries each measure's formula (`cacheField/@formula`): the readback can prove
+        // which column an implicit measure summarizes even when the workbook has no model database.
+        store_cache_formulas(&mut cx.wb, &spec);
         let bytes = if package {
             Some(gridcraft_xlsx::write_xlsx(&cx.wb).map_err(|error| other(format!("the workbook could not be written: {error}")))?)
         } else {
@@ -321,20 +324,179 @@ fn field_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"pivots": pivots, "model": model, "selected": selected}))
 }
 
-/// The measure formulas in the workbook's `xl/model/item.data`, keyed by lowercased measure name.
+/// The measure formulas the workbook keeps, keyed by lowercased measure name.
 ///
 /// The pivot cache only names a measure; the formula is what proves which column an implicit
-/// measure summarizes (`SUM(Sales[Amount])` vs `SUM(Sales[Amount2])`). A workbook without the
-/// model database (or one whose script cannot be read) contributes none.
+/// measure summarizes (`SUM(Sales[Amount])` vs `SUM(Sales[Amount2])`). A cache definition written
+/// by this command stores it in `cacheField/@formula` (so a report without `xl/model/item.data`
+/// keeps its identity), and the model database is the fallback for caches that do not.
 fn embedded_measure_formulas(s: &Session) -> BTreeMap<String, String> {
-    let Ok(d) = s.doc() else { return BTreeMap::new() };
-    let Some(preserved) = d.wb.preserved.as_ref() else { return BTreeMap::new() };
-    let Some(part) = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(MODEL_DATA_PART)) else {
-        return BTreeMap::new();
+    let mut formulas = BTreeMap::new();
+    let Ok(d) = s.doc() else { return formulas };
+    let Some(preserved) = d.wb.preserved.as_ref() else { return formulas };
+    for part in &preserved.parts {
+        if !is_cache_definition_part(&part.name) {
+            continue;
+        }
+        if let Ok(xml) = std::str::from_utf8(&part.data) {
+            collect_cache_field_formulas(xml, &mut formulas);
+        }
+    }
+    if let Some(part) = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(MODEL_DATA_PART))
+        && let Ok(measures) = gridcraft_dax::model_file::read_measures(&part.data)
+    {
+        for measure in measures {
+            formulas.entry(measure.name.to_ascii_lowercase()).or_insert_with(|| measure.formula.trim().to_string());
+        }
+    }
+    formulas
+}
+
+/// Whether `name` is a kept pivot cache definition part (`xl/pivotCache/*.xml`, not its rels).
+fn is_cache_definition_part(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("xl/pivotcache/") && lower.contains("pivotcachedefinition") && !lower.contains("/_rels/") && lower.ends_with(".xml")
+}
+
+/// The measure name in a measure cache field's `name` (`[Measures].[Sum of Amount]`).
+fn measure_from_cache_field_name(name: &str) -> Option<&str> {
+    name.strip_prefix("[Measures].[")?.strip_suffix(']')
+}
+
+/// Records the `cacheField/@formula` of every measure field in `xml`.
+fn collect_cache_field_formulas(xml: &str, out: &mut BTreeMap<String, String>) {
+    let mut from = 0usize;
+    while let Some(found) = xml.get(from..).and_then(|rest| rest.find("<cacheField")) {
+        let after_name = from + found + "<cacheField".len();
+        let Some(rest) = xml.get(after_name..) else { break };
+        if !rest.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/') {
+            from = after_name;
+            continue;
+        }
+        let Some(tag_end) = start_tag_end(xml, after_name) else { break };
+        let attributes = tag_attributes(&xml[after_name..tag_end]);
+        if let (Some(measure), Some(formula)) =
+            (tag_attribute(&attributes, "name").and_then(measure_from_cache_field_name), tag_attribute(&attributes, "formula"))
+            && !formula.trim().is_empty()
+        {
+            out.entry(measure.to_ascii_lowercase()).or_insert_with(|| formula.trim().to_string());
+        }
+        from = tag_end + 1;
+    }
+}
+
+/// The kept cache definition part backing the named model PivotTable.
+fn pivot_cache_part_for(wb: &Workbook, name: &str) -> Option<String> {
+    let preserved = wb.preserved.as_ref()?;
+    for part in &preserved.parts {
+        if !is_pivot_table_part(&part.name) {
+            continue;
+        }
+        let Ok(xml) = std::str::from_utf8(&part.data) else { continue };
+        let Some(defined) = element_attribute(xml, "pivotTableDefinition", "name") else { continue };
+        if !defined.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        return part
+            .rels
+            .iter()
+            .find(|rel| !rel.external && rel.rel_type.ends_with("/pivotCacheDefinition"))
+            .map(|rel| rel.target.trim_start_matches('/').to_string());
+    }
+    None
+}
+
+/// Stores each measure's formula on its `cacheField` in the PivotTable's cache definition.
+///
+/// `cacheField/@formula` is a standard OOXML attribute; the readback reads it without needing
+/// `xl/model/item.data` to carry the implicit measure's formula.
+fn store_cache_formulas(wb: &mut Workbook, spec: &ModelPivotSpec) {
+    let Some(cache_part) = pivot_cache_part_for(wb, &spec.name) else { return };
+    let formulas: BTreeMap<String, String> = spec
+        .measures
+        .iter()
+        .filter(|measure| !measure.formula.trim().is_empty())
+        .map(|measure| (measure.name.to_ascii_lowercase(), measure.formula.trim().to_string()))
+        .collect();
+    if formulas.is_empty() {
+        return;
+    }
+    let Some(preserved) = wb.preserved.as_mut() else { return };
+    let preserved = Arc::make_mut(preserved);
+    let Some(part) = preserved.parts.iter_mut().find(|part| part.name.eq_ignore_ascii_case(&cache_part)) else {
+        return;
     };
-    gridcraft_dax::model_file::read_measures(&part.data)
-        .map(|measures| measures.into_iter().map(|measure| (measure.name.to_ascii_lowercase(), measure.formula)).collect())
-        .unwrap_or_default()
+    let Ok(xml) = std::str::from_utf8(&part.data) else { return };
+    if let Some(rewritten) = with_cache_formulas(xml, &formulas) {
+        part.data = Arc::from(rewritten.into_bytes());
+    }
+}
+
+/// Adds `formula="…"` to each matching measure `<cacheField>` tag in `xml`; `None` when unchanged.
+fn with_cache_formulas(xml: &str, formulas: &BTreeMap<String, String>) -> Option<String> {
+    let mut out = String::with_capacity(xml.len());
+    let mut copied = 0usize;
+    let mut from = 0usize;
+    let mut changed = false;
+    while let Some(found) = xml.get(from..).and_then(|rest| rest.find("<cacheField")) {
+        let after_name = from + found + "<cacheField".len();
+        let Some(rest) = xml.get(after_name..) else { break };
+        if !rest.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/') {
+            from = after_name;
+            continue;
+        }
+        let Some(tag_end) = start_tag_end(xml, after_name) else { break };
+        let body = &xml[after_name..tag_end];
+        let attributes = tag_attributes(body);
+        if let Some(measure) = tag_attribute(&attributes, "name").and_then(measure_from_cache_field_name)
+            && tag_attribute(&attributes, "formula").is_none()
+            && let Some(formula) = formulas.get(&measure.to_ascii_lowercase())
+        {
+            let trimmed = body.trim_end();
+            let slash = usize::from(trimmed.ends_with('/'));
+            let content = &trimmed[..trimmed.len().saturating_sub(slash)];
+            let insert_at = after_name + content.trim_end().len();
+            out.push_str(&xml[copied..insert_at]);
+            out.push_str(&format!(" formula=\"{}\"", encode_attr(formula)));
+            copied = insert_at;
+            changed = true;
+        }
+        from = tag_end + 1;
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&xml[copied..]);
+    Some(out)
+}
+
+/// `value` escaped for a double-quoted XML attribute.
+fn encode_attr(value: &str) -> String {
+    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The byte offset of the `>` ending a start tag whose body begins at `from`, skipping quoted
+/// attribute values.
+fn start_tag_end(xml: &str, from: usize) -> Option<usize> {
+    let bytes = xml.as_bytes();
+    let mut cursor = from;
+    let mut quote: Option<u8> = None;
+    while let Some(&byte) = bytes.get(cursor) {
+        match quote {
+            Some(open) => {
+                if byte == open {
+                    quote = None;
+                }
+            }
+            None => match byte {
+                b'"' | b'\'' => quote = Some(byte),
+                b'>' => return Some(cursor),
+                _ => {}
+            },
+        }
+        cursor += 1;
+    }
+    None
 }
 
 /// Every model PivotTable the workbook carries, read from its kept (pass-through) pivot parts.
@@ -448,53 +610,66 @@ fn element_attribute(xml: &str, element: &str, key: &str) -> Option<String> {
             continue;
         }
         let attributes = &rest[..rest.find('<').unwrap_or(rest.len())];
-        let bytes = attributes.as_bytes();
-        let skip_ws = |mut cursor: usize| {
-            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                cursor += 1;
-            }
-            cursor
-        };
-        let mut cursor = 0usize;
-        loop {
-            cursor = skip_ws(cursor);
-            if cursor >= bytes.len() || bytes[cursor] == b'>' {
-                return None;
-            }
-            // An attribute name runs to whitespace, `=` or the end of the tag.
-            let name_start = cursor;
-            while cursor < bytes.len()
-                && !bytes[cursor].is_ascii_whitespace()
-                && bytes[cursor] != b'='
-                && bytes[cursor] != b'>'
-                && bytes[cursor] != b'/'
-            {
-                cursor += 1;
-            }
-            let name = &attributes[name_start..cursor];
-            if name.is_empty() {
-                // `/` (the self-closing slash) or a stray byte: step over it rather than spin.
-                cursor += 1;
-                continue;
-            }
-            cursor = skip_ws(cursor);
-            if bytes.get(cursor) != Some(&b'=') {
-                continue;
-            }
-            cursor = skip_ws(cursor + 1);
-            let quote = *bytes.get(cursor)? as char;
-            if quote != '"' && quote != '\'' {
-                return None;
-            }
-            let value_start = cursor + 1;
-            let end = attributes.get(value_start..)?.find(quote)?;
-            if name == key {
-                return Some(decode_entities(&attributes[value_start..value_start + end]));
-            }
-            cursor = value_start + end + 1;
+        if let Some((_, value)) = tag_attributes(attributes).into_iter().find(|(name, _)| name == key) {
+            return Some(value);
         }
+        from = start;
     }
     None
+}
+
+/// The decoded value of `key` among a start tag's parsed attributes.
+fn tag_attribute<'a>(attributes: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    attributes.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str())
+}
+
+/// The attributes of a start tag's body (after the element name): name, optional whitespace, `=`,
+/// optional whitespace and a quoted value. Entities are decoded; malformed tails stop the scan.
+fn tag_attributes(attributes: &str) -> Vec<(String, String)> {
+    let bytes = attributes.as_bytes();
+    let skip_ws = |mut cursor: usize| {
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        cursor
+    };
+    let mut cursor = 0usize;
+    let mut parsed = Vec::new();
+    loop {
+        cursor = skip_ws(cursor);
+        if cursor >= bytes.len() || bytes[cursor] == b'>' {
+            break;
+        }
+        // An attribute name runs to whitespace, `=` or the end of the tag.
+        let name_start = cursor;
+        while cursor < bytes.len() && !bytes[cursor].is_ascii_whitespace() && bytes[cursor] != b'=' && bytes[cursor] != b'>' && bytes[cursor] != b'/'
+        {
+            cursor += 1;
+        }
+        let name = &attributes[name_start..cursor];
+        if name.is_empty() {
+            // `/` (the self-closing slash) or a stray byte: step over it rather than spin.
+            cursor += 1;
+            continue;
+        }
+        cursor = skip_ws(cursor);
+        if bytes.get(cursor) != Some(&b'=') {
+            continue;
+        }
+        cursor = skip_ws(cursor + 1);
+        let Some(&quote) = bytes.get(cursor) else { break };
+        if quote != b'"' && quote != b'\'' {
+            break;
+        }
+        let quote_char = quote as char;
+        let value_start = cursor + 1;
+        let Some(end) = attributes.get(value_start..).and_then(|rest| rest.find(quote_char)) else {
+            break;
+        };
+        parsed.push((name.to_string(), decode_entities(&attributes[value_start..value_start + end])));
+        cursor = value_start + end + 1;
+    }
+    parsed
 }
 
 /// The model as the field list shows it: tables with their columns and data types, the measures with
@@ -609,9 +784,43 @@ fn value_json(model: &DataModel, spec: &ModelPivotSpec, value: &ModelPivotValue,
 
 /// The column whose implicit measure formula matches `formula` (`SUM(Sales[Amount])`).
 fn column_from_formula<'a>(table: &'a gridcraft_dax::model::ModelTable, aggregate: Aggregate, formula: &str) -> Option<&'a ModelColumn> {
-    let normalize = |text: &str| text.chars().filter(|character| !character.is_ascii_whitespace()).flat_map(char::to_lowercase).collect::<String>();
-    let target = normalize(formula);
-    table.columns.iter().find(|column| aggregate.formula(&table.name, &column.name).is_some_and(|expected| normalize(&expected) == target))
+    let target = normalize_formula(formula);
+    table.columns.iter().find(|column| aggregate.formula(&table.name, &column.name).is_some_and(|expected| normalize_formula(&expected) == target))
+}
+
+/// `text` with whitespace outside DAX quoted or bracketed identifiers removed and letters folded to
+/// lowercase: harmless formula spacing and function case do not matter, while `[Net Amount]` and
+/// `[NetAmount]` stay distinct columns.
+fn normalize_formula(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\'' | '[' | '"' => {
+                let close = match character {
+                    '\'' => '\'',
+                    '[' => ']',
+                    _ => '"',
+                };
+                out.extend(character.to_lowercase());
+                while let Some(next) = chars.next() {
+                    out.extend(next.to_lowercase());
+                    if next == close {
+                        if chars.peek() == Some(&close) {
+                            if let Some(escaped) = chars.next() {
+                                out.extend(escaped.to_lowercase());
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            c if c.is_ascii_whitespace() => {}
+            c => out.extend(c.to_lowercase()),
+        }
+    }
+    out
 }
 
 /// The column an implicit measure's caption names (`Sum of Amount2`), when exactly one column fits.
@@ -1080,7 +1289,7 @@ fn model_data(s: &Session) -> Result<Option<Arc<[u8]>>> {
         .map_err(|error| other(format!("the workbook's embedded data model could not be read: {error}")))?;
     if !model_matches_embedded(model, &embedded) {
         return Err(other(
-            "the loaded data model does not match the workbook's embedded data model, so its measures cannot be rewritten; load the workbook's own model before creating a PivotTable",
+            "the loaded data model does not match the workbook's embedded model's tables, columns and data, so its measures cannot be rewritten; load the workbook's own model before creating a PivotTable",
         ));
     }
     let current = embedded.measures;
@@ -1103,28 +1312,64 @@ fn model_data(s: &Session) -> Result<Option<Arc<[u8]>>> {
     Ok(Some(Arc::from(written)))
 }
 
-/// Whether the session model describes the same tables and columns as the workbook's embedded
-/// model. Hidden internal tables of the embedded model (Excel's `Metrics`) are not part of the
-/// user's model, so only visible tables are compared.
+/// Whether the session model is bound to the workbook's embedded model: the same visible tables,
+/// columns and row data. Hidden internal tables of the embedded model (Excel's `Metrics`) are not
+/// part of the user's model. Matching names alone is not a binding — two unrelated models can share
+/// a schema while their data differs — so the row values must match too. Measures are not compared:
+/// the session model's measures are the edits being written.
 fn model_matches_embedded(model: &DataModel, embedded: &gridcraft_dax::model_file::ModelData) -> bool {
-    let mut embedded_tables: BTreeMap<String, Vec<String>> = embedded
-        .tables
-        .iter()
-        .filter(|table| table.visible)
-        .map(|table| {
-            let mut columns: Vec<String> = table.columns.iter().map(|column| column.name.to_ascii_lowercase()).collect();
-            columns.sort();
-            (table.name.to_ascii_lowercase(), columns)
-        })
-        .collect();
+    let mut embedded_tables: BTreeMap<String, &gridcraft_dax::model_file::ModelTableData> =
+        embedded.tables.iter().filter(|table| table.visible).map(|table| (table.name.to_ascii_lowercase(), table)).collect();
     if embedded_tables.len() != model.tables.len() {
         return false;
     }
     model.tables.iter().all(|table| {
-        let mut columns: Vec<String> = table.columns.iter().map(|column| column.name.to_ascii_lowercase()).collect();
-        columns.sort();
-        embedded_tables.remove(&table.name.to_ascii_lowercase()).is_some_and(|embedded| embedded == columns)
+        let Some(embedded) = embedded_tables.remove(&table.name.to_ascii_lowercase()) else {
+            return false;
+        };
+        if embedded.columns.len() != table.columns.len() {
+            return false;
+        }
+        let session_columns: BTreeMap<String, usize> =
+            table.columns.iter().enumerate().map(|(index, column)| (column.name.to_ascii_lowercase(), index)).collect();
+        embedded.columns.iter().all(|embedded_column| {
+            let Some(&index) = session_columns.get(&embedded_column.name.to_ascii_lowercase()) else {
+                return false;
+            };
+            if embedded_column.values.len() != table.rows.len() {
+                return false;
+            }
+            table.rows.iter().enumerate().all(|(row, values)| {
+                let Some(session) = values.get(index) else { return false };
+                same_scalar(session, &embedded_column.values[row])
+            })
+        })
     })
+}
+
+/// Whether two model scalars hold the same value; numeric variants compare by value so a JSON
+/// number and a stored column value agree.
+fn same_scalar(left: &Scalar, right: &Scalar) -> bool {
+    match (left, right) {
+        (Scalar::Blank, Scalar::Blank) => true,
+        (Scalar::Boolean(left), Scalar::Boolean(right)) => left == right,
+        (Scalar::String(left), Scalar::String(right)) => left == right,
+        _ => match (scalar_number(left), scalar_number(right)) {
+            (Some(left), Some(right)) => (left - right).abs() <= 1e-9 * left.abs().max(right.abs()).max(1.0),
+            _ => false,
+        },
+    }
+}
+
+/// A numeric model scalar as a number for comparing two representations of the same value.
+fn scalar_number(value: &Scalar) -> Option<f64> {
+    match value {
+        Scalar::Integer(value) => Some(*value as f64),
+        Scalar::Decimal(value) => Some(*value),
+        Scalar::Currency(value) => Some(*value as f64 / 10_000.0),
+        Scalar::DateTime(value) => Some(*value),
+        _ => None,
+    }
 }
 
 /// The PivotTable's name: the `name` parameter (checked against every PivotTable the workbook
@@ -1511,7 +1756,42 @@ mod tests {
     }
 
     #[test]
-    fn a_session_model_is_bound_to_the_embedded_one_only_when_tables_and_columns_match() {
+    fn formula_comparison_keeps_whitespace_inside_identifiers() {
+        let table = gridcraft_dax::model::ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Net Amount".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "NetAmount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: Vec::new(),
+        };
+        assert_eq!(
+            column_from_formula(&table, Aggregate::Sum, "SUM(Sales[NetAmount])").map(|column| column.name.as_str()),
+            Some("NetAmount"),
+            "a bracketed identifier keeps its whitespace, so `Net Amount` is a different column"
+        );
+        assert_eq!(
+            column_from_formula(&table, Aggregate::Sum, "SUM( Sales[NetAmount] )").map(|column| column.name.as_str()),
+            Some("NetAmount"),
+            "harmless spacing outside identifiers does not matter"
+        );
+        assert_eq!(column_from_formula(&table, Aggregate::Sum, "SUM(Sales[Net Amount])").map(|column| column.name.as_str()), Some("Net Amount"));
+    }
+
+    #[test]
+    fn cache_formulas_round_trip_on_measure_fields_only() {
+        let xml = r#"<pivotCacheDefinition><cacheFields count="2"><cacheField name="[Sales].[Region].[Region]" caption="Region" numFmtId="0" hierarchy="0" level="1"><sharedItems/></cacheField><cacheField name="[Measures].[Sum of Net &amp; Amount]" caption="Sum of Net &amp; Amount" numFmtId="0" hierarchy="1" level="32767"/></cacheFields></pivotCacheDefinition>"#;
+        let formulas = BTreeMap::from([("sum of net & amount".to_string(), "SUM(Sales[Net & Amount])".to_string())]);
+        let rewritten = with_cache_formulas(xml, &formulas).expect("the measure cache field gains its formula");
+        assert!(rewritten.contains(r#"level="32767" formula="SUM(Sales[Net &amp; Amount])"/>"#), "{rewritten}");
+        let mut read = BTreeMap::new();
+        collect_cache_field_formulas(&rewritten, &mut read);
+        assert_eq!(read, formulas);
+        assert_eq!(with_cache_formulas(&rewritten, &formulas), None, "a second pass changes nothing");
+    }
+
+    #[test]
+    fn a_session_model_is_bound_to_the_embedded_one_only_when_tables_columns_and_data_match() {
         let model = DataModel {
             tables: vec![gridcraft_dax::model::ModelTable {
                 name: "Sales".into(),
@@ -1519,37 +1799,59 @@ mod tests {
                     ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
                     ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
                 ],
-                rows: Vec::new(),
+                rows: vec![vec![Scalar::String("East".into()), Scalar::Integer(10)], vec![Scalar::String("West".into()), Scalar::Integer(20)]],
             }],
             relationships: Vec::new(),
             measures: Vec::new(),
         };
-        let embedded = |tables: &[(&str, bool, &[&str])]| gridcraft_dax::model_file::ModelData {
-            tables: tables
-                .iter()
-                .map(|(name, visible, columns)| gridcraft_dax::model_file::ModelTableData {
-                    name: (*name).into(),
-                    visible: *visible,
-                    columns: columns
-                        .iter()
-                        .map(|name| gridcraft_dax::model_file::ModelColumnData {
-                            name: (*name).into(),
-                            data_type: "Double".into(),
-                            values: Vec::new(),
-                        })
-                        .collect(),
-                })
-                .collect(),
+        let region = || vec![Scalar::String("East".into()), Scalar::String("West".into())];
+        let amount = || vec![Scalar::Integer(10), Scalar::Integer(20)];
+        let embedded = |table_name: &str, columns: Vec<(&str, Vec<Scalar>)>, hidden: bool| gridcraft_dax::model_file::ModelData {
+            tables: vec![gridcraft_dax::model_file::ModelTableData {
+                name: table_name.into(),
+                visible: true,
+                columns: columns
+                    .into_iter()
+                    .map(|(name, values)| gridcraft_dax::model_file::ModelColumnData { name: name.into(), data_type: "Double".into(), values })
+                    .collect(),
+            }]
+            .into_iter()
+            .chain(hidden.then(|| gridcraft_dax::model_file::ModelTableData {
+                name: "Metrics".into(),
+                visible: false,
+                columns: vec![gridcraft_dax::model_file::ModelColumnData {
+                    name: "Defect Qty".into(),
+                    data_type: "Double".into(),
+                    values: Vec::new(),
+                }],
+            }))
+            .collect(),
             ..Default::default()
         };
-        assert!(model_matches_embedded(&model, &embedded(&[("Sales", true, &["Region", "Amount"])])));
+        assert!(model_matches_embedded(&model, &embedded("Sales", vec![("Region", region()), ("Amount", amount())], false)));
         assert!(
-            model_matches_embedded(&model, &embedded(&[("Sales", true, &["Region", "Amount"]), ("Metrics", false, &["Defect Qty"])])),
+            model_matches_embedded(&model, &embedded("Sales", vec![("Region", region()), ("Amount", amount())], true)),
             "hidden internal tables are not part of the user's model"
         );
-        assert!(!model_matches_embedded(&model, &embedded(&[("Returns", true, &["Region", "Amount"])])), "an unrelated embedded model is refused");
-        assert!(!model_matches_embedded(&model, &embedded(&[("Sales", true, &["Region"])])), "a missing column is refused");
-        assert!(!model_matches_embedded(&model, &embedded(&[("Sales", true, &["Region", "Amount", "Extra"])])), "an extra column is refused");
+        assert!(
+            !model_matches_embedded(
+                &model,
+                &embedded("Sales", vec![("Region", region()), ("Amount", vec![Scalar::Integer(10), Scalar::Integer(21)])], false)
+            ),
+            "the same schema with other data is not a binding"
+        );
+        assert!(
+            !model_matches_embedded(&model, &embedded("Returns", vec![("Region", region()), ("Amount", amount())], false)),
+            "a renamed table is refused"
+        );
+        assert!(!model_matches_embedded(&model, &embedded("Sales", vec![("Region", region())], false)), "a missing column is refused");
+        assert!(
+            !model_matches_embedded(
+                &model,
+                &embedded("Sales", vec![("Region", region()), ("Amount", amount()), ("Extra", vec![Scalar::Integer(1), Scalar::Integer(2)])], false)
+            ),
+            "an extra column is refused"
+        );
     }
 
     #[test]

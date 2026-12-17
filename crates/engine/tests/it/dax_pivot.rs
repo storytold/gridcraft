@@ -15,6 +15,16 @@ const MODEL: &str = r##"{
     "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales","format":"#,##0.00"}]
 }"##;
 
+/// A model whose explicit measure takes `Sum of Amount`, so the implicit measure over `Amount`
+/// is named `Sum of Amount2` — the same caption an implicit measure over `Amount2` would get.
+const AMBIGUOUS_IMPLICIT: &str = r##"{
+    "tables": [{"name":"Sales",
+                "columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Amount2","data_type":"Double"}],
+                "rows":[["East",10,100],["East",20,200],["West",30,300],["West",40,400]]}],
+    "relationships": [],
+    "measures": [{"name":"Sum of Amount","formula":"1","table":"Sales"}]
+}"##;
+
 fn load() -> Session {
     load_json(MODEL)
 }
@@ -896,27 +906,68 @@ fn a_column_value_round_trips_through_the_field_list() {
 }
 
 #[test]
-fn an_ambiguous_implicit_measure_caption_does_not_pick_a_column() {
+fn an_implicit_measure_round_trips_even_when_its_caption_is_ambiguous() {
     // `Sum of Amount` is taken by an explicit measure, so the implicit measure over `Amount` is
-    // called `Sum of Amount2`. With a column named `Amount2` too, the caption alone cannot say
-    // which column the pivot sums: guessing would make the field list re-apply the wrong column.
-    let mut s = load_json(
-        r##"{
-        "tables": [{"name":"Sales",
-                    "columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Amount2","data_type":"Double"}],
-                    "rows":[["East",10,100],["West",20,200]]}],
-        "relationships": [],
-        "measures": [{"name":"Sum of Amount","formula":"1","table":"Sales"}]
-    }"##,
-    );
+    // called `Sum of Amount2`. A column named `Amount2` too makes the caption ambiguous; the
+    // formula stored in the pivot cache names `Amount`, so readback and an unchanged Apply keep it.
+    let mut s = load_json(AMBIGUOUS_IMPLICIT);
     let reply = create(&mut s, json!({"values": [{"column": "Sales[Amount]", "aggregate": "Sum"}], "row_fields": ["Sales[Region]"], "name": "Mine"}));
     assert_eq!(reply["values"], json!(["Sum of Amount2"]));
+    assert_eq!(
+        grid(&s, 2, 0, 3, 2),
+        vec![
+            vec!["Row Labels".to_string(), "Sum of Amount2".to_string()],
+            vec!["East".to_string(), "30".to_string()],
+            vec!["West".to_string(), "70".to_string()],
+        ],
+        "the report sums Amount, not Amount2"
+    );
     let listing = fields(&mut s, json!({"name": "Mine"}));
     assert_eq!(
         listing["selected"]["values"],
-        json!(["Sum of Amount2"]),
-        "an ambiguous caption is not resolved to a column: the field list reports the name instead of summing the wrong column"
+        json!([{"column": "Sales[Amount]", "aggregate": "Sum"}]),
+        "the cache's stored formula disambiguates the caption and keeps the source column"
     );
+    let again = create(
+        &mut s,
+        json!({
+            "measure": "",
+            "values": listing["selected"]["values"].clone(),
+            "row_fields": listing["selected"]["row_fields"].clone(),
+            "name": "Mine",
+            "replace": true,
+        }),
+    );
+    assert_eq!(again["values"], json!(["Sum of Amount2"]));
+    assert_eq!(grid(&s, 2, 0, 3, 2)[1][1], "30", "the unchanged Apply still sums Amount");
+}
+
+#[test]
+fn a_pivot_cache_without_a_formula_never_guesses_an_ambiguous_column() {
+    let mut s = load_json(AMBIGUOUS_IMPLICIT);
+    create(&mut s, json!({"values": [{"column": "Sales[Amount]", "aggregate": "Sum"}], "row_fields": ["Sales[Region]"], "name": "Mine"}));
+    // An older or foreign cache carries no `formula` on its measure cache field: with two columns
+    // fitting the caption, the field list reports the measure name instead of guessing a column.
+    {
+        let doc = s.doc_mut().expect("doc");
+        let wb = std::sync::Arc::make_mut(&mut doc.wb);
+        let preserved = std::sync::Arc::make_mut(wb.preserved.as_mut().expect("kept parts"));
+        for part in &mut preserved.parts {
+            if !part.name.to_ascii_lowercase().contains("pivotcachedefinition") {
+                continue;
+            }
+            let Ok(xml) = std::str::from_utf8(&part.data) else { continue };
+            let mut cleaned = xml.to_string();
+            while let Some(at) = cleaned.find(" formula=\"") {
+                let value_start = at + " formula=\"".len();
+                let Some(end) = cleaned.get(value_start..).and_then(|rest| rest.find('"')) else { break };
+                cleaned.replace_range(at..value_start + end + 1, "");
+            }
+            part.data = std::sync::Arc::from(cleaned.into_bytes());
+        }
+    }
+    let listing = fields(&mut s, json!({"name": "Mine"}));
+    assert_eq!(listing["selected"]["values"], json!(["Sum of Amount2"]), "without a stored formula an ambiguous caption is not resolved to a column");
 }
 
 #[test]
