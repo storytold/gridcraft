@@ -623,8 +623,10 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         }
     }
     // The agent's queued input has been applied: the frames that follow are the person's again,
-    // and the workbook snapshots kept to compare against are let go.
-    if app.synthetic.is_empty() && !app.synthetic_pending {
+    // and the workbook snapshots kept to compare against are let go. Keys a pass held for a later
+    // one (`SheetApp::hold_keys`) are queued input too: run then, they stay in the agent folders
+    // and what they change is the agent's.
+    if app.synthetic.is_empty() && !app.synthetic_pending && !app.holds_keys() {
         app.agent_input = None;
         app.agent_seen.clear();
         app.agent_seen_draft = None;

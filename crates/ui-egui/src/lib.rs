@@ -283,6 +283,8 @@ pub struct SheetApp {
     /// did not apply it (the font gate's early return) consumed the events with `begin_pass`
     /// without reaching input handling, so the hook must offer the same step again.
     pub(crate) synthetic_injected_at_pass: Option<u64>,
+    /// Keyboard input a pass left for its window's next one (`SheetApp::hold_keys`).
+    pub(crate) held_keys: app::HeldKeys,
     pub control_rx: Option<std::sync::mpsc::Receiver<ControlRequest>>,
     /// Agents in this window through the ArtCraft Launcher's switch; `None` without a settings
     /// folder, in a nightly and in tests.

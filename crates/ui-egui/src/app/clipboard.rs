@@ -45,7 +45,8 @@ impl SheetApp {
         } else {
             self.cut_text = None;
         }
-        let html = self.services.paste_html.as_mut().and_then(|read| read());
+        // A paste held for a later pass reads the HTML the clipboard had along with it then.
+        let html = self.held_paste_html(&text).unwrap_or_else(|| self.services.paste_html.as_mut().and_then(|read| read()));
         let params = match html {
             Some(html) => json!({"text": text, "html": html}),
             None => json!({"text": text}),

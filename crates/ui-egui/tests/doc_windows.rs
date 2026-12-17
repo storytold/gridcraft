@@ -20,6 +20,8 @@ thread_local! {
     static SENT: RefCell<Vec<(ViewportId, ViewportCommand)>> = const { RefCell::new(Vec::new()) };
     /// Input events for the root window's next frame (a key pressed in it).
     static EVENTS: RefCell<Vec<egui::Event>> = const { RefCell::new(Vec::new()) };
+    /// Input events for the other windows' next frame, by viewport.
+    static CHILD_EVENTS: RefCell<egui::ViewportIdMap<Vec<egui::Event>>> = RefCell::new(egui::ViewportIdMap::default());
 }
 
 fn record(mut out: egui::FullOutput) {
@@ -49,6 +51,7 @@ impl Desk {
             let mut input = RawInput { viewport_id: id, ..RawInput::default() };
             input.viewports = INFOS.with(|i| i.borrow().clone());
             input.viewports.entry(id).or_default().parent = Some(viewport.ids.parent);
+            input.events = CHILD_EVENTS.with(|e| e.borrow_mut().remove(&id).unwrap_or_default());
             let mut cb = viewport.viewport_ui_cb;
             record(ctx.run_ui(input, |ui| cb(ui)));
         });
@@ -636,4 +639,38 @@ fn quit_with_a_draft_in_one_window_and_unsaved_cells_in_another_asks_in_order_an
     assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("macroEditor"), "no Save Changes question followed");
     assert_eq!(desk.app.session.documents().len(), 2);
     assert_eq!(desk.windows.shown_windows(), [w1, w2]);
+}
+
+/// Keys a window holds for its next frame are typed into that window wherever it is drawn next,
+/// and go with it when it hides: when the root's window hides, the window that moves into the root
+/// gets the keys it held itself, and none of the hidden one's.
+#[test]
+fn held_keys_stay_with_their_window_when_another_moves_into_the_root() {
+    let mut desk = Desk::new(true);
+    desk.app.run("file.new", json!({})).unwrap();
+    desk.frames(3);
+    let (w1, w2) = (desk.window_of(0), desk.window_of(1));
+    assert_eq!(desk.windows.root_window(), Some(w1));
+    // Each window gets a letter, Enter and a letter in one frame: the Enter and the letter after
+    // it wait for the window's next frame.
+    let typed = |first: &str, second: &str| {
+        let enter =
+            |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        vec![egui::Event::Text(first.into()), enter(true), enter(false), egui::Event::Text(second.into())]
+    };
+    EVENTS.with(|e| e.borrow_mut().extend(typed("1", "2")));
+    let child = desk.viewport(w2);
+    CHILD_EVENTS.with(|e| e.borrow_mut().insert(child, typed("a", "b")));
+    desk.frame_with(|_, _| {});
+    desk.frame_with(|app, _| app.run_or_alert("view.hideWindow", json!({"window": w1})));
+    desk.frames(3);
+    assert_eq!(desk.windows.root_window(), Some(w2), "Book2's window moves into the root");
+    desk.app.enter_window(w2);
+    let a1 = desk.app.session.doc().unwrap().wb.active().unwrap().input_text(CellRef::parse("A1").unwrap());
+    assert_eq!(a1, "a", "Book2's Enter entered its letter");
+    assert_eq!(
+        desk.app.editor.as_ref().map(|ed| (ed.cell.to_string(), ed.text.clone())),
+        Some(("A2".into(), "b".into())),
+        "Book2's own keys went on in it"
+    );
 }

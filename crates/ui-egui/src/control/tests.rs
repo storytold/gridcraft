@@ -1524,7 +1524,13 @@ mod agent_input_frames {
     /// One desktop frame: the agent's queued input goes into the raw input, then `logic` and `ui`
     /// run as the desktop app runs them (`SheetApp::with_agent_input`).
     fn frame(app: &mut SheetApp, ctx: &egui::Context) {
+        frame_typed(app, ctx, Vec::new());
+    }
+
+    /// One desktop frame in which the person typed `typed`: the agent's queued input comes after it.
+    fn frame_typed(app: &mut SheetApp, ctx: &egui::Context, typed: Vec<egui::Event>) {
         let mut raw = raw_of(egui::vec2(1200.0, 800.0));
+        raw.events = typed;
         app.raw_input_hook(ctx, &mut raw);
         app.with_agent_input(|app| app.logic(ctx));
         let _ = ui_pass(ctx, raw, |ui| app.with_agent_input(|app| app.ui(ui)));
@@ -1713,5 +1719,75 @@ mod agent_input_frames {
         app.grid.last_autosave = f64::MIN;
         frame(&mut app, &ctx);
         assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own commit must still be autosaved");
+    }
+
+    /// A key press and its release, as the person types them.
+    fn typed(keys: &[egui::Key]) -> Vec<egui::Event> {
+        let key = |key, pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        keys.iter().flat_map(|k| [key(*k, true), key(*k, false)]).collect()
+    }
+
+    /// A key an agent sends can wait for a later pass behind keys the person typed in the same
+    /// frame (F2 and Enter): it still runs in the agent folders once the agent's queue has emptied.
+    /// Its Ctrl+S doesn't save the person's workbook outside them.
+    #[test]
+    fn an_agents_key_held_for_a_later_pass_stays_in_its_folders() {
+        let dir = temp("held-key");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        app.run("cell.set", json!({"cell": "C3", "input": "not saved"})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&mut app, &ctx);
+        }
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.key", json!({"key": "S", "cmd": true}))]);
+        assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+        frame_typed(&mut app, &ctx, typed(&[egui::Key::F2, egui::Key::Enter]));
+        for _ in 0..10 {
+            frame(&mut app, &ctx);
+        }
+        assert!(app.agent_input.is_none(), "the agent's input is all applied");
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "the agent's Ctrl+S saved outside its folders");
+    }
+
+    /// Text an agent types can wait for a later pass behind a key the person typed in the same
+    /// frame (Esc, which leaves their draft and changes nothing): the edit it starts is still the
+    /// agent's, and AutoSave keeps it inside the agent folders once the person enters it.
+    #[test]
+    fn text_an_agent_typed_behind_the_persons_key_stays_the_agents_edit() {
+        let dir = temp("held-text");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx);
+        app.begin_edit(Some("mine".into()), false);
+        for _ in 0..3 {
+            frame(&mut app, &ctx);
+        }
+        let replies = agent_calls(&mut app, &ctx, &dir, vec![("ui.text", json!({"text": "agent"}))]);
+        assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+        frame_typed(&mut app, &ctx, typed(&[egui::Key::Escape]));
+        for _ in 0..10 {
+            frame(&mut app, &ctx);
+        }
+        assert_eq!(app.editor.as_ref().map(|ed| ed.text.as_str()), Some("agent"), "the agent's text began an edit");
+        assert!(app.agent_input.is_none(), "the agent's input is all applied");
+        assert!(app.commit_edit(1, 0, false, false));
+        for _ in 0..3 {
+            app.grid.last_autosave = f64::MIN;
+            frame(&mut app, &ctx);
+        }
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote the agent's edit outside its folders");
     }
 }

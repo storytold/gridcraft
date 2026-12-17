@@ -39,37 +39,25 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
     // The grid owns arrows, Tab and Escape (egui would otherwise move focus between widgets).
     ctx.memory_mut(|m| m.set_focus_lock_filter(resp.id, SheetApp::OWN_KEYS));
     request_grid_ime(app, ctx, resp, geo, sh);
-    // A shortcut key that also types a character (Shift+Space sends Text(" ")) must not start an edit.
-    // Read before the frame's keys are cut short below: a browser may give the text before its key.
-    let shortcut_pressed = ctx.input(|i| {
-        i.events.iter().any(|e| {
-            matches!(e, egui::Event::Key { pressed: true, modifiers: m, key, .. }
-            if !m.alt && (m.ctrl || m.command || (m.shift && *key == egui::Key::Space)))
-        })
-    });
-    // Text that starts an edit is the grid's last key this pass: the keys after it go to the editor.
-    SheetApp::hold_keys_after(ctx, |e| matches!(e, egui::Event::Text(t) | egui::Event::Ime(egui::ImeEvent::Commit(t)) if !t.is_empty()));
     let events = grid_events(app, ctx, sh);
+    // A shortcut key that also types a character (Shift+Space sends Text(" ")) must not start an edit.
+    let shortcut_pressed = events.iter().any(|(_, e)| {
+        matches!(e, egui::Event::Key { pressed: true, modifiers: m, key, .. }
+            if !m.alt && (m.ctrl || m.command || (m.shift && *key == egui::Key::Space)))
+    });
     let page = ((geo.cells.height() / geo.z) / sh.default_row_height).floor().max(1.0) as i64;
     // Alt shortcuts type their character too on Windows and Linux (Alt+= sends Text("=")): once
     // a shortcut ran, that text must not start an edit over what it just did.
     let mut shortcut_ran = false;
-    let mut last: Option<egui::Event> = None;
-    for ev in events {
-        // A key that opened an edit (F2, Ctrl+Enter, Backspace) is the grid's last key this pass:
-        // the keys after it go to the editor in the next, instead of the next letter starting an
-        // edit over the one it opened. After a shortcut they are dropped, its own text with them
-        // (Alt+= types `=`), as they were before an edit was open.
-        if app.editor.is_some() {
-            SheetApp::hold_keys_after(ctx, |e| !shortcut_ran && Some(e) == last.as_ref());
-            SheetApp::drop_keys(ctx);
+    for (n, (_, ev)) in events.iter().enumerate() {
+        if keys_to_the_editor(app, ctx, &events[n..], shortcut_ran) {
             return;
         }
-        last = Some(ev.clone());
+        let ev = ev.clone();
         // IME events are handled outside the match to keep this loop's complexity down. Any
         // non-commit IME event (preedit, delete-surrounding) falls through to `_ => {}` below.
         if handle_ime_commit(app, &ev, shortcut_pressed, shortcut_ran) {
-            SheetApp::drop_keys(ctx);
+            keys_to_the_editor(app, ctx, &events[n + 1..], shortcut_ran);
             return;
         }
         match ev {
@@ -94,7 +82,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             egui::Event::Text(text) if text == " " && is_checkbox(sh, app) => {}
             egui::Event::Text(text) if text.chars().all(|c| !c.is_control()) && !text.is_empty() => {
                 seed_editor(app, text);
-                SheetApp::drop_keys(ctx);
+                keys_to_the_editor(app, ctx, &events[n + 1..], shortcut_ran);
                 return;
             }
             egui::Event::Key { key, physical_key, pressed: true, modifiers: m, .. } => {
@@ -177,6 +165,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                         // The same key the English table reads: Ctrl+Shift+, typing `;` is Ctrl+;.
                         let (key, shift) = crate::keymap::us_key(key, physical_key, shift).unwrap_or((key, shift));
                         crate::ribbon::shortcut(app, key, egui::Modifiers { shift, ..m });
+                        shortcut_ran = true;
                     }
                     _ => {}
                 }
@@ -184,6 +173,23 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             _ => {}
         }
     }
+    keys_to_the_editor(app, ctx, &[], shortcut_ran);
+}
+
+/// Once a key has opened an edit (typed text, F2, Ctrl+Enter, Backspace), the grid's keys end for
+/// this pass: the ones after it, `rest`, go to the editor in the next, instead of the next letter
+/// starting an edit over the one it opened. After a shortcut they are dropped, its own text with
+/// them (Alt+= types `=`), as they were before an edit was open. Says whether an edit is open.
+fn keys_to_the_editor(app: &mut SheetApp, ctx: &egui::Context, rest: &[(usize, egui::Event)], shortcut_ran: bool) -> bool {
+    if app.editor.is_none() {
+        return false;
+    }
+    if !shortcut_ran {
+        let rest: Vec<usize> = rest.iter().map(|(at, _)| *at).collect();
+        app.hold_keys_where(ctx, |at| rest.contains(&at));
+    }
+    SheetApp::drop_keys(ctx);
+    true
 }
 
 /// Open the in-cell editor with typed or committed text and put the caret after it.
@@ -328,10 +334,10 @@ fn toggle_selection_mode(app: &mut SheetApp, shift: bool) {
     let _ = app.run("ui.selectionMode", json!({"mode": mode.id()}));
 }
 
-/// This frame's input events, without those the focused form control took.
-fn grid_events(app: &mut SheetApp, ctx: &egui::Context, sh: &Sheet) -> Vec<egui::Event> {
+/// This frame's input events, each with its place in it, without those the focused form control took.
+fn grid_events(app: &mut SheetApp, ctx: &egui::Context, sh: &Sheet) -> Vec<(usize, egui::Event)> {
     let events = ctx.input(|i| i.events.clone());
-    events.into_iter().filter(|ev| !form_control_event(app, sh, ev)).collect()
+    events.into_iter().enumerate().filter(|(_, ev)| !form_control_event(app, sh, ev)).collect()
 }
 
 /// Whether the focused form control takes `ev`: arrows, Page Up and Down, Home, End, Space and

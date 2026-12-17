@@ -32,13 +32,24 @@ impl SheetApp {
     }
 }
 
-/// Keyboard events a pass left for the next one, in the order they came.
-#[derive(Clone, Default)]
-struct HeldKeys(Vec<egui::Event>);
+/// A held paste's text, and the HTML the clipboard had along with it as it came.
+type PasteHtml = (String, Option<String>);
 
-/// Where a window's held keys wait: they are its own.
-fn held_keys_id(ctx: &egui::Context) -> egui::Id {
-    egui::Id::unique("gridcraft.held_keys").with(ctx.viewport_id())
+/// One window's held keyboard events, in the order they came, and the HTML of the pastes among
+/// them.
+#[derive(Default)]
+struct Held {
+    events: Vec<egui::Event>,
+    html: Vec<PasteHtml>,
+}
+
+/// Keyboard input passes left for their window's next pass ([`SheetApp::hold_keys`]).
+#[derive(Default)]
+pub(crate) struct HeldKeys {
+    /// By the workbook window they were typed in, whichever native window draws it next.
+    windows: std::collections::HashMap<Option<u64>, Held>,
+    /// The HTML of the held pastes the window drawn now took back, for the paste that uses it.
+    replayed: Vec<PasteHtml>,
 }
 
 /// What is typed, pressed, pasted (text or a picture) or composed.
@@ -69,32 +80,45 @@ impl SheetApp {
     }
 
     /// Ends this pass's keyboard input at the first event `at` picks; the keyboard events after
-    /// it come first in the next pass. Keys typed faster than frames come arrive in one pass,
-    /// and the text that starts a cell edit, or the key that ends one, changes where the keys
+    /// it come first in this window's next pass. Keys typed faster than frames come arrive in one
+    /// pass, and the text that starts a cell edit, or the key that ends one, changes where the keys
     /// after it go: in the same pass they would go where it went.
-    pub(crate) fn hold_keys_after(ctx: &egui::Context, at: impl Fn(&egui::Event) -> bool) {
-        Self::hold_keys_from(ctx, |events| events.iter().position(at).map(|n| n + 1));
-    }
-
-    /// Holds all of this pass's keyboard input for the next pass.
-    pub(crate) fn hold_keys(ctx: &egui::Context) {
-        Self::hold_keys_from(ctx, |_| Some(0));
-    }
-
-    /// Holds the keyboard events from the one `from` picks on for the next pass.
-    fn hold_keys_from(ctx: &egui::Context, from: impl FnOnce(&[egui::Event]) -> Option<usize>) {
-        let held: Vec<egui::Event> = ctx.input_mut(|i| {
-            let Some(n) = from(&i.events) else { return Vec::new() };
-            let (held, rest): (Vec<_>, Vec<_>) = i.events.split_off(n).into_iter().partition(is_keyboard);
-            i.events.extend(rest);
-            held
-        });
-        if !held.is_empty() {
-            // Ahead of what an earlier split of this pass held: they came after these.
-            let id = held_keys_id(ctx);
-            ctx.data_mut(|d| drop(d.get_temp_mut_or_default::<HeldKeys>(id).0.splice(0..0, held)));
-            ctx.request_repaint();
+    pub(crate) fn hold_keys_after(&mut self, ctx: &egui::Context, at: impl Fn(&egui::Event) -> bool) {
+        if let Some(from) = ctx.input(|i| i.events.iter().position(at)) {
+            self.hold_keys_where(ctx, |n| n > from);
         }
+    }
+
+    /// Holds all of this pass's keyboard input for this window's next pass.
+    pub(crate) fn hold_keys(&mut self, ctx: &egui::Context) {
+        self.hold_keys_where(ctx, |_| true);
+    }
+
+    /// Holds the keyboard events at the places in this pass's input that `pick` takes for this
+    /// window's next pass. A paste among them keeps the HTML the clipboard has along with its text
+    /// now: by its turn, the clipboard may hold something else.
+    pub(crate) fn hold_keys_where(&mut self, ctx: &egui::Context, pick: impl Fn(usize) -> bool) {
+        let events: Vec<egui::Event> = ctx.input_mut(|i| {
+            let (held, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.events).into_iter().enumerate().partition(|(n, e)| is_keyboard(e) && pick(*n));
+            i.events = rest.into_iter().map(|(_, e)| e).collect();
+            held.into_iter().map(|(_, e)| e).collect()
+        });
+        if events.is_empty() {
+            return;
+        }
+        let mut html = Vec::new();
+        for event in &events {
+            if let egui::Event::Paste(text) = event {
+                // Held again, it keeps the HTML it came with.
+                let came_with = self.held_paste_html(text).unwrap_or_else(|| self.services.paste_html.as_mut().and_then(|read| read()));
+                html.push((text.clone(), came_with));
+            }
+        }
+        // Ahead of what an earlier split of this pass held: they came after these.
+        let held = self.held_keys.windows.entry(self.ui_window).or_default();
+        held.events.splice(0..0, events);
+        held.html.splice(0..0, html);
+        ctx.request_repaint();
     }
 
     /// Takes this pass's keyboard input out once it has been acted on, so a widget that takes
@@ -103,12 +127,29 @@ impl SheetApp {
         ctx.input_mut(|i| i.events.retain(|e| !is_keyboard(e)));
     }
 
-    /// Puts the keys the last pass held back ahead of this pass's input.
-    pub(crate) fn replay_held_keys(ctx: &egui::Context) {
-        let id = held_keys_id(ctx);
-        let held = ctx.data_mut(|d| d.remove_temp::<HeldKeys>(id));
-        if let Some(HeldKeys(held)) = held {
-            ctx.input_mut(|i| drop(i.events.splice(0..0, held)));
+    /// Puts the keys this window's last pass held back ahead of this pass's input. The keys of a
+    /// window that has closed or isn't drawn (hidden, or not the one shown while one window shows
+    /// at a time) go: they would be typed whenever it is shown again.
+    pub(crate) fn replay_held_keys(&mut self, ctx: &egui::Context) {
+        let (session, here, native) = (&self.session, self.ui_window, self.native_windows);
+        let drawn = |w: &Option<u64>| *w == here || native && w.and_then(|w| session.window(w)).is_some_and(|w| !w.hidden);
+        self.held_keys.windows.retain(|w, _| drawn(w));
+        let held = self.held_keys.windows.remove(&here).unwrap_or_default();
+        self.held_keys.replayed = held.html;
+        if !held.events.is_empty() {
+            ctx.input_mut(|i| drop(i.events.splice(0..0, held.events)));
         }
+    }
+
+    /// The HTML the clipboard had along with `text` when this pass's window held a paste of it,
+    /// taken by the paste that uses it.
+    pub(crate) fn held_paste_html(&mut self, text: &str) -> Option<Option<String>> {
+        let n = self.held_keys.replayed.iter().position(|(t, _)| t == text)?;
+        Some(self.held_keys.replayed.remove(n).1)
+    }
+
+    /// Whether keys a pass held still wait for a later one: input not yet applied.
+    pub(crate) fn holds_keys(&self) -> bool {
+        !self.held_keys.windows.is_empty()
     }
 }

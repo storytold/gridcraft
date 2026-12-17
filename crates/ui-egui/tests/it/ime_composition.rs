@@ -346,3 +346,112 @@ fn keys_typed_with_the_key_that_opens_an_edit_go_into_it() {
     h.run_steps(6);
     assert_eq!(input(&h, "A1"), "abcZW", "the letters went after what A1 held");
 }
+
+/// A key typed twice in a frame is acted on once: the second Backspace opened B1, and the letter
+/// after it goes in there. Held from the first Backspace, which cleared A1:B1, ArrowRight and
+/// Backspace ran again in B1's editor, which left B1 empty and put the letter over what C1 held.
+#[test]
+fn a_key_typed_twice_in_a_frame_is_acted_on_once() {
+    let mut s = crate::support::blank_session();
+    s.execute("cell.set", json!({"cell": "C1", "input": "keep"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
+    let mut h = fixture_with(s);
+    let mut typed: Vec<Event> = key(egui::Key::Backspace).into();
+    typed.extend(key(egui::Key::ArrowRight));
+    typed.extend(key(egui::Key::Backspace));
+    typed.push(Event::Text("X".into()));
+    typed.extend(key(egui::Key::Enter));
+    h.input_mut().events.extend(typed);
+    h.run_steps(8);
+    assert_eq!((input(&h, "B1"), input(&h, "C1")), ("X".into(), "keep".into()));
+}
+
+/// Ctrl+; puts today's date in an edit, and the `;` a system may type with it stays out of it
+/// (Windows and Linux, where Ctrl+; is one of the ribbon's shortcuts).
+#[test]
+fn the_text_typed_with_ctrl_semicolon_stays_out_of_its_edit() {
+    let mut h = fixture();
+    let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
+    let k = |pressed| Event::Key { key: egui::Key::Semicolon, physical_key: Some(egui::Key::Semicolon), pressed, repeat: false, modifiers: ctrl };
+    h.input_mut().events.extend([k(true), Event::Text(";".into()), k(false)]);
+    h.run_steps(4);
+    let text = editor_text(&h).expect("Ctrl+; opened an edit");
+    assert!(!text.is_empty() && !text.contains(';'), "{text}");
+}
+
+/// Letters typed in the frame of a shortcut that types its own character go with that character:
+/// after Alt+= they don't change AutoSum's formula, and after Shift+Space, which selects the row,
+/// they don't start an edit in the next frame.
+#[test]
+fn letters_typed_with_a_shortcuts_own_text_go_with_it() {
+    let mut s = crate::support::blank_session();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A3"})).unwrap();
+    let mut h = fixture_with(s);
+    let alt_equals =
+        Event::Key { key: egui::Key::Equals, physical_key: Some(egui::Key::Equals), pressed: true, repeat: false, modifiers: egui::Modifiers::ALT };
+    h.input_mut().events.extend([alt_equals, Event::Text("=".into()), Event::Text("x".into())]);
+    h.run_steps(4);
+    assert_eq!(editor_text(&h).as_deref(), Some("=SUM(A1:A2)"), "Alt+=");
+    let mut h = fixture();
+    let space = |pressed| Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    };
+    h.input_mut().events.extend([space(true), Event::Text(" ".into()), space(false), Event::Text("x".into())]);
+    h.run_steps(4);
+    assert!(h.state().editor.is_none(), "Shift+Space started an edit with {:?}", editor_text(&h));
+}
+
+/// A paste typed in the frame of a Space that toggles a checkbox goes in at once, on the sheet it
+/// was typed on: no edit began, yet it waited for the next frame and went to the sheet brought
+/// forward meanwhile.
+#[test]
+fn a_paste_typed_with_a_checkbox_space_goes_in_at_once() {
+    let mut s = crate::support::blank_session();
+    s.execute("home.insertSheet", json!({})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "FALSE"})).unwrap();
+    s.execute("insert.checkbox", json!({"range": "B2"})).unwrap();
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    let mut h = fixture_with(s);
+    let space = |pressed| Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.input_mut().events.extend([space(true), Event::Text(" ".into()), space(false), Event::Paste("pasted".into())]);
+    h.step();
+    h.state_mut().session.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    h.run_steps(4);
+    let wb = &h.state().session.active().unwrap().wb;
+    let at = |sheet: usize, a1: &str| wb.sheet(sheet).unwrap().input_text(CellRef::parse(a1).unwrap());
+    assert_eq!((at(0, "B2"), at(1, "A1"), at(1, "B2")), ("pasted".into(), String::new(), String::new()));
+}
+
+/// A paste held for a later frame takes the HTML the clipboard had along with its text, not what a
+/// copy made meanwhile put there: the same text with another number behind it doesn't give the
+/// cell that number. `a`, Enter and a paste typed in one frame paste into A2 two frames later.
+#[test]
+fn a_held_paste_takes_the_html_it_came_with() {
+    let html = |n: u32| format!(r#"<table><tr><td x:num="{n}">Rp10,000.00</td></tr></table>"#);
+    let clipboard = std::sync::Arc::new(std::sync::Mutex::new(html(10000)));
+    let read = clipboard.clone();
+    let services = gridcraft_ui_egui::Services { paste_html: Some(Box::new(move || Some(read.lock().unwrap().clone()))), ..Default::default() };
+    let builder = crate::common::builder().allow_missing_glyphs().with_size(egui::vec2(1200.0, 800.0));
+    let mut h = crate::common::harness_with(builder, crate::common::prepare(SheetApp::new(crate::support::blank_session(), services)), 4);
+    let mut typed = vec![Event::Text("a".into())];
+    typed.extend(key(egui::Key::Enter));
+    typed.push(Event::Paste("Rp10,000.00".into()));
+    h.input_mut().events.extend(typed);
+    h.step();
+    *clipboard.lock().unwrap() = html(20000);
+    h.run_steps(6);
+    let value = h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::parse("A2").unwrap());
+    assert_eq!((input(&h, "A1"), value), ("a".into(), gridcraft_engine::core::Value::number(10000.0)));
+}

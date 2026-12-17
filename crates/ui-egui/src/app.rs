@@ -19,6 +19,7 @@ pub(crate) use editing::{DRAFT_CODE_HIDDEN, DRAFT_SHEET_GONE};
 mod files;
 mod fonts;
 mod input;
+pub(crate) use input::HeldKeys;
 mod keys;
 mod prefs;
 mod print;
@@ -47,6 +48,7 @@ impl SheetApp {
             ctrl_wheel: false,
             synthetic_pending: false,
             synthetic_injected_at_pass: None,
+            held_keys: Default::default(),
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
@@ -199,7 +201,8 @@ impl SheetApp {
     /// This is a shared eframe web follow-up, not a GridCraft-local workaround, and the control
     /// protocol documents the limitation.
     fn request_hidden_paint(&self, ctx: &egui::Context) {
-        if !(self.shots.needs_hidden_paint() || self.synthetic_pending || !self.synthetic.is_empty()) {
+        // Keys a pass held for a later one are input not yet applied too.
+        if !(self.shots.needs_hidden_paint() || self.synthetic_pending || !self.synthetic.is_empty() || self.holds_keys()) {
             return;
         }
         // The web runner has no `RequestPaintWhileHidden`; sending it there only logs an
@@ -217,10 +220,10 @@ impl SheetApp {
             ctx.request_repaint();
             return;
         }
-        Self::replay_held_keys(&ctx);
         let t0 = now_ms();
         // A script may have switched windows since the last frame.
         self.follow_active_window();
+        self.replay_held_keys(&ctx);
         // This window's key tip request that waited for this frame (its tab or ribbon was just
         // shown); any other window's request was dropped before it.
         self.ui.keytip_invoke = self.ui.keytip_invoke_next.take();

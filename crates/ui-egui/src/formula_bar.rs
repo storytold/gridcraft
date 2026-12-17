@@ -175,7 +175,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                     }
                     // Keys typed with the click that began the edit wait for the bar's text field.
                     if app.editor.is_some() {
-                        SheetApp::hold_keys(ui.ctx());
+                        app.hold_keys(ui.ctx());
                     }
                     EditorInfo { lines, caret: None }
                 };
@@ -503,7 +503,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     // Keys typed as the edit began wait for the next pass: its text field takes the keyboard after
     // this pass's keys were read, and the text typed before a Tab or Enter would be lost to the cell.
     if mine && ed.request_focus && focused != Some(id) && app.dialog.is_none() {
-        SheetApp::hold_keys(ui.ctx());
+        app.hold_keys(ui.ctx());
     }
     // A key that ends the edit is its last key this pass: the keys after it go where it leads.
     if has_focus && mine {
@@ -511,7 +511,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         let ends = |e: &egui::Event| {
             matches!(e, egui::Event::Key { key: Enter | Tab | Escape | ArrowUp | ArrowDown | ArrowLeft | ArrowRight, pressed: true, .. })
         };
-        SheetApp::hold_keys_after(ui.ctx(), ends);
+        app.hold_keys_after(ui.ctx(), ends);
     }
     let EditorKeyOutcome { action, arrow, cancel, to_python } = editor_shortcuts(app, ui, id, &mut ed, mine, has_focus);
     // The text widget.
