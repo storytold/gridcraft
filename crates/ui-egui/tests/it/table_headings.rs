@@ -483,14 +483,15 @@ fn table_corner_and_shift_edges_preserve_table_scope() {
         assert_eq!(h.state().session.active().unwrap().selection.a1(), "D4:D8");
         let shift_click = |h: &mut Harness, at: Pos2| {
             let modifiers = Modifiers::SHIFT;
-            h.input_mut().modifiers = modifiers;
+            h.input_mut().events.push(Event::ModifiersChanged(modifiers));
             h.input_mut()
                 .events
                 .extend([Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers }]);
             h.step();
             h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers });
             h.run_steps(3);
-            h.input_mut().modifiers = Modifiers::NONE;
+            h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
+            h.run_steps(2);
         };
         shift_click(&mut h, edge("E3"));
         assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("D4:E{last}"));
