@@ -1,9 +1,9 @@
-#[cfg(not(target_arch = "wasm32"))]
-use super::Arc;
 use super::FontDefinitions;
 use super::font_setup::HanOrder;
 #[cfg(not(target_arch = "wasm32"))]
 use super::font_setup::{in_dirs, try_load};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{Arc, FontData};
 
 /// Loads the system non-Latin fallback faces (one file per script family) and returns their keys so
 /// every family can carry them as fallback. egui's bundled fonts have no coverage beyond Latin, so
@@ -33,9 +33,16 @@ pub(super) fn load_faces(fonts: &mut FontDefinitions, faces: Vec<(&'static str, 
     for (key, cands) in faces {
         for (path, index) in &cands {
             if loaded.contains(path) {
+                if key == "sys-latin" {
+                    // The file an earlier face loaded may not map ẞ or ự; try the next candidate.
+                    continue;
+                }
                 break; // a face loaded for an earlier script already covers this one
             }
             if let Some(mut fd) = try_load(&[(path.as_str(), *index)]) {
+                if key == "sys-latin" && !latin_covers(&fd) {
+                    continue;
+                }
                 // CJK text shares the Latin baseline; symbols and emoji keep box centering.
                 fd.tweak.set_baseline_fallback(key.starts_with("sys-cjk-"));
                 fonts.font_data.insert(key.to_string(), Arc::new(fd));
@@ -530,6 +537,15 @@ pub(super) fn symbols_more() -> Vec<(String, u32)> {
     v
 }
 
+/// Whether a face maps the two glyphs the explicit Latin Extended fallback exists for: ẞ and the
+/// Vietnamese ự.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn latin_covers(data: &FontData) -> bool {
+    use skrifa::MetadataProvider;
+    skrifa::FontRef::from_index((*data.font).as_ref(), data.index)
+        .is_ok_and(|font| ['\u{1E9E}', '\u{1EF1}'].iter().all(|&c| font.charmap().map(c).is_some()))
+}
+
 /// Loads only the explicit Latin Extended fallback face, for the pinned test set: the one host
 /// face that set may use (see `pinned_font_definitions`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -542,12 +558,12 @@ pub(super) fn load_latin_fallback(_fonts: &mut FontDefinitions) -> Vec<String> {
     Vec::new()
 }
 
-/// Whether the explicit Latin Extended fallback face is installed (tests skip their glyph checks
-/// without one).
+/// Whether the explicit Latin Extended fallback can load a face that maps ẞ and ự (tests skip
+/// their glyph checks without one).
 pub fn latin_face_installed() -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        latin().iter().any(|(p, _)| std::path::Path::new(p).exists())
+        latin().iter().any(|(p, i)| try_load(&[(p.as_str(), *i)]).is_some_and(|fd| latin_covers(&fd)))
     }
     #[cfg(target_arch = "wasm32")]
     {

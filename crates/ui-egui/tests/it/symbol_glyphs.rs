@@ -86,8 +86,11 @@ fn bundled_symbols_cover_the_rest_of_the_interface() {
 /// families. Without an installed face the gap is printed and the check is skipped: no tofu.
 fn latin_extended_fallback_covers_sharp_s_and_vietnamese() {
     if !theme::latin_face_installed() {
+        // The pinned set must not have installed an incomplete face as sys-latin either.
+        let pinned = theme::pinned_font_definitions();
+        assert!(!pinned.font_data.contains_key("sys-latin"), "an incomplete face must not be installed as the Latin fallback");
         eprintln!(
-            "skipped Latin Extended coverage: no DejaVu Sans, Noto Sans or Carlito installed; \
+            "skipped Latin Extended coverage: no installed DejaVu Sans, Noto Sans or Carlito maps ẞ and ự; \
              the bundled faces stop at Latin-1"
         );
         return;

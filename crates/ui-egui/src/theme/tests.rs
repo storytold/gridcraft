@@ -259,6 +259,37 @@ fn latin_fallback_groups_families_in_preference_order() {
 }
 
 #[test]
+/// The Latin loader rejects a readable face that lacks ẞ/ự and takes a later candidate that maps
+/// them; with no covering candidate it installs nothing.
+fn latin_fallback_checks_the_loaded_face_covers_the_glyphs() {
+    use super::font_fallback::{latin, latin_covers};
+    let dir = std::env::temp_dir().join(format!("gridcraft-latin-coverage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let incomplete_path = dir.join("incomplete.ttf");
+    std::fs::write(&incomplete_path, epaint_default_fonts::UBUNTU_LIGHT).expect("font fixture");
+    let incomplete = incomplete_path.to_string_lossy().into_owned();
+    assert!(!latin_covers(&try_load(&[(incomplete.as_str(), 0)]).expect("the fixture parses")), "the fixture lacks ẞ and ự");
+
+    let mut none = FontDefinitions::default();
+    let loaded = load_faces(&mut none, vec![("sys-latin", vec![(incomplete.clone(), 0)])], Vec::new());
+    assert!(loaded.is_empty(), "a face without ẞ/ự is not accepted");
+    assert!(!none.font_data.contains_key("sys-latin"));
+
+    let Some((good, index)) = latin().into_iter().find(|(p, i)| try_load(&[(p.as_str(), *i)]).is_some_and(|fd| latin_covers(&fd))) else {
+        eprintln!("skipped the later-candidate half: no installed Latin face maps ẞ and ự");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let mut fonts = FontDefinitions::default();
+    let loaded = load_faces(&mut fonts, vec![("sys-latin", vec![(incomplete, 0), (good, index)])], Vec::new());
+    assert_eq!(loaded, vec!["sys-latin".to_string()], "the later covering candidate is loaded");
+    let face = fonts.font_data.get("sys-latin").expect("loaded");
+    assert!(latin_covers(face), "the installed face maps ẞ and ự");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cjk_fallback_probes_flatpak_fonts_with_the_correct_locale_faces() {
     // Exercise the candidates the fallback loader actually consumes, not just the directory
     // constant. This must work on CI without an installed CJK font or a Flatpak runtime.
