@@ -1061,29 +1061,7 @@ impl<'a> Evaluator<'a> {
 
     fn call_table(&self, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
         match name.to_ascii_uppercase().as_str() {
-            "FILTER" => {
-                let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("FILTER needs a table"))?, ctx)?;
-                let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
-                let mut rows = Vec::new();
-                let mut origins = Vec::new();
-                for (row_index, row) in table.rows.iter().enumerate() {
-                    ctx.rows.push(frame_for(self, &table, row, row_index));
-                    let keep =
-                        self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
-                    ctx.rows.pop();
-                    if keep? {
-                        rows.push(row.clone());
-                        if let Some(origin) = table.model_index(row_index) {
-                            origins.push(origin);
-                        }
-                    }
-                }
-                // Keep the source lineage: CALCULATE table filters and downstream iterators need
-                // to know which model table these rows came from. Each surviving row also keeps
-                // its model row, so a visual calculation over this subset still names its own
-                // occurrence among duplicate rows.
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_row_origins(origins))
-            }
+            "FILTER" => self.eval_filter_table(args, ctx),
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
                 // Relationship overrides first: a removal modifier must see the effective
@@ -1108,56 +1086,7 @@ impl<'a> Evaluator<'a> {
                 let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
                 self.eval_table(&args[0], &mut inner)
             }
-            "RELATEDTABLE" => {
-                let argument = args.first().ok_or_else(|| EvalError::new("RELATEDTABLE needs a table"))?;
-                // A plain model table over a row context needs no materialized source table: the
-                // index gives the matching row ids directly.
-                if let BoundExpr::Table(lineage) = argument
-                    && let Some(frame) = ctx.rows.last()
-                    && let Some(frame_table) = frame.lineage
-                    && let Some(rows) = self.related_table_via_index(*lineage, frame_table, frame, &ctx.filters)
-                {
-                    let columns = self
-                        .model
-                        .tables
-                        .get(*lineage)
-                        .map(|table| table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect())
-                        .unwrap_or_default();
-                    return Ok(TableValue::new(columns, rows).with_lineage(*lineage));
-                }
-                let table = self.eval_table(argument, ctx)?;
-                let Some(frame) = ctx.rows.last() else {
-                    return Err(EvalError::new("RELATEDTABLE needs a row context"));
-                };
-                let Some(frame_table) = frame.lineage else {
-                    return Err(EvalError::new("RELATEDTABLE needs a row context over a model table"));
-                };
-                let Some(lineage) = table.lineage else {
-                    return Err(EvalError::new("RELATEDTABLE needs a model table"));
-                };
-                for relationship in &self.model.relationships {
-                    if relationship.inactive {
-                        continue;
-                    }
-                    let from = self.model.table_index(&relationship.from_table);
-                    let to = self.model.table_index(&relationship.to_table);
-                    // Many-to-one (`Sales` row -> `Products`) and one-to-many (`Products` row ->
-                    // `Sales`) both use RELATEDTABLE, so either end can be the current frame.
-                    let (key_column, row_column) = if from == Some(frame_table) && to == Some(lineage) {
-                        (&relationship.from_column, &relationship.to_column)
-                    } else if to == Some(frame_table) && from == Some(lineage) {
-                        (&relationship.to_column, &relationship.from_column)
-                    } else {
-                        continue;
-                    };
-                    let key_col = self.model.column_index(frame_table, key_column).ok_or_else(|| EvalError::new("bad relationship"))?;
-                    let row_col = self.model.column_index(lineage, row_column).ok_or_else(|| EvalError::new("bad relationship"))?;
-                    let key = frame.get(key_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
-                    let rows = table.rows.iter().filter(|row| row.get(row_col).is_some_and(|value| value.strict_eq(&key))).cloned().collect();
-                    return Ok(TableValue::new(table.columns, rows).with_lineage(lineage));
-                }
-                Err(EvalError::new("no active relationship for RELATEDTABLE"))
-            }
+            "RELATEDTABLE" => self.eval_relatedtable(args, ctx),
             "ALL" | "ALLNOBLANKROW" => {
                 // ALL removes the target's filters from the context it reads the table in; the
                 // outer filters on other tables (and the relationships they propagate through)
@@ -1313,59 +1242,7 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(TableValue::new(columns, rows))
             }
-            "TOPN" => {
-                let n = self.eval(args.first().ok_or_else(|| EvalError::new("TOPN needs N"))?, ctx)?.to_number().unwrap_or(0.0).max(0.0) as usize;
-                let table = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("TOPN needs a table"))?, ctx)?;
-                // `(expression, Order)` pairs; a missing Order word is DESC, as DAX documents.
-                let mut pairs: Vec<(&BoundExpr, bool)> = Vec::new();
-                let mut index = 2;
-                while index < args.len() {
-                    let expr = args.get(index).ok_or_else(|| EvalError::new("TOPN needs an order expression"))?;
-                    let descending = match args.get(index + 1) {
-                        Some(BoundExpr::Keyword(word)) if word.eq_ignore_ascii_case("ASC") => false,
-                        Some(BoundExpr::Keyword(word)) if word.eq_ignore_ascii_case("DESC") => true,
-                        None => true,
-                        // The catalog also accepts 0/FALSE (descending) and 1/TRUE (ascending).
-                        Some(expr) => match self.eval(expr, ctx)? {
-                            Scalar::Boolean(flag) => !flag,
-                            other => match other.to_number() {
-                                Some(number) => number == 0.0,
-                                None => return Err(EvalError::new("TOPN order must be ASC, DESC, 0 or 1")),
-                            },
-                        },
-                    };
-                    pairs.push((expr, descending));
-                    index += 2;
-                }
-                if pairs.is_empty() {
-                    return Err(EvalError::new("TOPN needs an order expression"));
-                }
-                let descending: Vec<bool> = pairs.iter().map(|(_, desc)| *desc).collect();
-                let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>, Option<usize>)> = Vec::with_capacity(table.rows.len());
-                for (row_index, row) in table.rows.iter().enumerate() {
-                    ctx.rows.push(frame_for(self, &table, row, row_index));
-                    let mut keys = Vec::with_capacity(pairs.len());
-                    for (expr, _) in &pairs {
-                        keys.push(self.eval(expr, ctx)?);
-                    }
-                    ctx.rows.pop();
-                    scored.push((keys, row.clone(), table.model_index(row_index)));
-                }
-                scored.sort_by(|(left, _, _), (right, _, _)| compare_order_keys(left, right, &descending));
-                // DAX keeps every row tied with the Nth row, not exactly N rows.
-                let limit = n.min(scored.len());
-                let mut rows = Vec::with_capacity(limit);
-                let mut origins = Vec::new();
-                for (position, (keys, row, origin)) in scored.iter().enumerate() {
-                    if position < limit || (limit > 0 && compare_order_keys(keys, &scored[limit - 1].0, &descending) == Ordering::Equal) {
-                        rows.push(row.clone());
-                        if let Some(origin) = *origin {
-                            origins.push(origin);
-                        }
-                    }
-                }
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_row_origins(origins))
-            }
+            "TOPN" => self.eval_topn(args, ctx),
             "DATATABLE" => {
                 // The final argument is a table constructor of rows; earlier pairs describe columns.
                 let Some(last) = args.last() else { return Err(EvalError::new("DATATABLE needs rows")) };
@@ -1388,6 +1265,140 @@ impl<'a> Evaluator<'a> {
             "TREATAS" => self.eval_table(args.first().ok_or_else(|| EvalError::new("TREATAS needs a table"))?, ctx),
             _ => self.call_categories_table(name, args, ctx).unwrap_or_else(|| Err(EvalError::not_implemented(name))),
         }
+    }
+
+    /// FILTER: keeps the rows whose predicate is true, preserving source lineage and model row
+    /// origins for the surviving rows.
+    fn eval_filter_table(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
+        let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("FILTER needs a table"))?, ctx)?;
+        let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
+        let mut rows = Vec::new();
+        let mut origins = Vec::new();
+        for (row_index, row) in table.rows.iter().enumerate() {
+            ctx.rows.push(frame_for(self, &table, row, row_index));
+            let keep = self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
+            ctx.rows.pop();
+            if keep? {
+                rows.push(row.clone());
+                if let Some(origin) = table.model_index(row_index) {
+                    origins.push(origin);
+                }
+            }
+        }
+        // Keep the source lineage: CALCULATE table filters and downstream iterators need to know
+        // which model table these rows came from. Each surviving row also keeps its model row, so
+        // a visual calculation over this subset still names its own occurrence among duplicate
+        // rows.
+        Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_row_origins(origins))
+    }
+
+    /// TOPN: orders the table by the given `(expression, Order)` pairs and keeps every row tied
+    /// with the Nth row.
+    fn eval_topn(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
+        let n = self.eval(args.first().ok_or_else(|| EvalError::new("TOPN needs N"))?, ctx)?.to_number().unwrap_or(0.0).max(0.0) as usize;
+        let table = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("TOPN needs a table"))?, ctx)?;
+        // `(expression, Order)` pairs; a missing Order word is DESC, as DAX documents.
+        let mut pairs: Vec<(&BoundExpr, bool)> = Vec::new();
+        let mut index = 2;
+        while index < args.len() {
+            let expr = args.get(index).ok_or_else(|| EvalError::new("TOPN needs an order expression"))?;
+            let descending = match args.get(index + 1) {
+                Some(BoundExpr::Keyword(word)) if word.eq_ignore_ascii_case("ASC") => false,
+                Some(BoundExpr::Keyword(word)) if word.eq_ignore_ascii_case("DESC") => true,
+                None => true,
+                // The catalog also accepts 0/FALSE (descending) and 1/TRUE (ascending).
+                Some(expr) => match self.eval(expr, ctx)? {
+                    Scalar::Boolean(flag) => !flag,
+                    other => match other.to_number() {
+                        Some(number) => number == 0.0,
+                        None => return Err(EvalError::new("TOPN order must be ASC, DESC, 0 or 1")),
+                    },
+                },
+            };
+            pairs.push((expr, descending));
+            index += 2;
+        }
+        if pairs.is_empty() {
+            return Err(EvalError::new("TOPN needs an order expression"));
+        }
+        let descending: Vec<bool> = pairs.iter().map(|(_, desc)| *desc).collect();
+        let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>, Option<usize>)> = Vec::with_capacity(table.rows.len());
+        for (row_index, row) in table.rows.iter().enumerate() {
+            ctx.rows.push(frame_for(self, &table, row, row_index));
+            let mut keys = Vec::with_capacity(pairs.len());
+            for (expr, _) in &pairs {
+                keys.push(self.eval(expr, ctx)?);
+            }
+            ctx.rows.pop();
+            scored.push((keys, row.clone(), table.model_index(row_index)));
+        }
+        scored.sort_by(|(left, _, _), (right, _, _)| compare_order_keys(left, right, &descending));
+        // DAX keeps every row tied with the Nth row, not exactly N rows.
+        let limit = n.min(scored.len());
+        let mut rows = Vec::with_capacity(limit);
+        let mut origins = Vec::new();
+        for (position, (keys, row, origin)) in scored.iter().enumerate() {
+            if position < limit || (limit > 0 && compare_order_keys(keys, &scored[limit - 1].0, &descending) == Ordering::Equal) {
+                rows.push(row.clone());
+                if let Some(origin) = *origin {
+                    origins.push(origin);
+                }
+            }
+        }
+        Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_row_origins(origins))
+    }
+
+    /// RELATEDTABLE: either the index answers a plain model table over a row context directly,
+    /// or the active relationships locate the related rows from the materialized table.
+    fn eval_relatedtable(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
+        let argument = args.first().ok_or_else(|| EvalError::new("RELATEDTABLE needs a table"))?;
+        // A plain model table over a row context needs no materialized source table: the
+        // index gives the matching row ids directly.
+        if let BoundExpr::Table(lineage) = argument
+            && let Some(frame) = ctx.rows.last()
+            && let Some(frame_table) = frame.lineage
+            && let Some(rows) = self.related_table_via_index(*lineage, frame_table, frame, &ctx.filters)
+        {
+            let columns = self
+                .model
+                .tables
+                .get(*lineage)
+                .map(|table| table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect())
+                .unwrap_or_default();
+            return Ok(TableValue::new(columns, rows).with_lineage(*lineage));
+        }
+        let table = self.eval_table(argument, ctx)?;
+        let Some(frame) = ctx.rows.last() else {
+            return Err(EvalError::new("RELATEDTABLE needs a row context"));
+        };
+        let Some(frame_table) = frame.lineage else {
+            return Err(EvalError::new("RELATEDTABLE needs a row context over a model table"));
+        };
+        let Some(lineage) = table.lineage else {
+            return Err(EvalError::new("RELATEDTABLE needs a model table"));
+        };
+        for relationship in &self.model.relationships {
+            if relationship.inactive {
+                continue;
+            }
+            let from = self.model.table_index(&relationship.from_table);
+            let to = self.model.table_index(&relationship.to_table);
+            // Many-to-one (`Sales` row -> `Products`) and one-to-many (`Products` row ->
+            // `Sales`) both use RELATEDTABLE, so either end can be the current frame.
+            let (key_column, row_column) = if from == Some(frame_table) && to == Some(lineage) {
+                (&relationship.from_column, &relationship.to_column)
+            } else if to == Some(frame_table) && from == Some(lineage) {
+                (&relationship.to_column, &relationship.from_column)
+            } else {
+                continue;
+            };
+            let key_col = self.model.column_index(frame_table, key_column).ok_or_else(|| EvalError::new("bad relationship"))?;
+            let row_col = self.model.column_index(lineage, row_column).ok_or_else(|| EvalError::new("bad relationship"))?;
+            let key = frame.get(key_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
+            let rows = table.rows.iter().filter(|row| row.get(row_col).is_some_and(|value| value.strict_eq(&key))).cloned().collect();
+            return Ok(TableValue::new(table.columns, rows).with_lineage(lineage));
+        }
+        Err(EvalError::new("no active relationship for RELATEDTABLE"))
     }
 
     /// Runs the family modules for table functions the core switch does not handle.
