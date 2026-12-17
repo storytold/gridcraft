@@ -16,8 +16,14 @@ use crate::{EngineError, Result, Session, io};
 
 /// A picture the adapter accepts: 16 MiB, PNG/JPEG/WebP.
 const MAX_PICTURE_BYTES: usize = 16 * 1024 * 1024;
-/// The encoded length of [`MAX_PICTURE_BYTES`]: four base64 characters carry three bytes.
-const MAX_PICTURE_BASE64: usize = MAX_PICTURE_BYTES.div_ceil(3) * 4;
+/// The base64 characters, padding excluded, that encode [`MAX_PICTURE_BYTES`]: four characters
+/// per three bytes and two or three for a trailing byte.
+const MAX_PICTURE_BASE64: usize = MAX_PICTURE_BYTES / 3 * 4
+    + match MAX_PICTURE_BYTES % 3 {
+        0 => 0,
+        1 => 2,
+        _ => 3,
+    };
 /// The most cells one preview may carry (100,000): a table that large is a document, not a
 /// picture, and a dialog cannot edit it usefully.
 const MAX_PREVIEW_CELLS: usize = 100_000;
@@ -31,7 +37,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "From Picture",
             ["Data", "Get & Transform Data"],
             None,
-            "{path | base64, mime?, at?} → {rows: [[text]], header, columns, at, sheet}; reads no workbook. A direct call without an image returns an error; the UI menu acquires a picture",
+            "{path | base64, mime?, at?} → {rows: [[text]], header, columns, at, sheet, sheetUid}; reads no workbook. A direct call without an image returns an error; the UI menu acquires a picture",
             has_doc,
             from_picture
         ),
@@ -90,7 +96,7 @@ fn from_picture(s: &mut Session, p: &Json) -> Result<Json> {
         recognizer.recognize(VisionTask::Table, &bytes, &media_type).map_err(|error| EngineError::Other(format!("From Picture: {error}")))?;
     let table = parse_table(&answer).map_err(|error| bad(CMD, error))?;
     let at = cell_param(s, p, "at")?.unwrap_or(s.doc()?.selection.active);
-    let sheet = s.doc()?.wb.active().map(|sh| sh.name.clone()).unwrap_or_default();
+    let (sheet, sheet_uid) = s.doc()?.wb.active().map(|sh| (sh.name.clone(), sh.uid.get())).unwrap_or_default();
     Ok(json!({
         "rows": table.rows,
         "header": table.header,
@@ -98,6 +104,7 @@ fn from_picture(s: &mut Session, p: &Json) -> Result<Json> {
         "rowCount": table.rows.len(),
         "at": at.a1(),
         "sheet": sheet,
+        "sheetUid": sheet_uid,
         "model": recognizer.model_hint(),
     }))
 }
@@ -279,6 +286,14 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let header = p.get("header").and_then(Json::as_bool).unwrap_or(false);
     let sheet = crate::cmd::target_sheet(s, p)?;
+    // The preview names the sheet it was opened on: another window can rename that sheet and
+    // give its old name to a new one, so the name alone must not decide where reviewed values
+    // are written. Compare the runtime identity the preview recorded.
+    if let Some(uid) = p.get("sheetUid").and_then(Json::as_u64)
+        && s.doc()?.wb.sheets.get(sheet).is_none_or(|sh| sh.uid.get() != uid)
+    {
+        return Err(bad(CMD, "the sheet the preview was opened on is gone or renamed; reopen the preview before inserting"));
+    }
     let doc = s.doc()?;
     let fallback = if sheet == doc.wb.active_sheet() {
         doc.selection.active
@@ -596,6 +611,39 @@ mod tests {
         let original = s.active().expect("doc").wb.sheets[0].name.clone();
         s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": format!("{original}!B2"), "sheet": "Target"})).expect_err("wrong sheet");
         s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": "Target!B2", "sheet": "Target"})).expect("matching sheet");
+    }
+
+    #[test]
+    fn base64_payloads_over_the_limit_report_the_size_not_bad_base64() {
+        let mut s = session(Ok(TABLE.into()));
+        // Exactly 16 MiB is not over the limit: it passes the size guard and fails as a non-picture.
+        let exact =
+            s.execute("data.fromPicture", json!({"base64": crate::io::base64_encode(&vec![0u8; MAX_PICTURE_BYTES])})).expect_err("not a picture");
+        assert!(!exact.to_string().contains("larger than 16 MiB"), "{exact}");
+        // Valid base64 of 16 MiB + 1 and 16 MiB + 2 bytes must report the size, not bad base64.
+        for over in [MAX_PICTURE_BYTES + 1, MAX_PICTURE_BYTES + 2] {
+            let error = s.execute("data.fromPicture", json!({"base64": crate::io::base64_encode(&vec![0u8; over])})).expect_err("too large");
+            assert!(error.to_string().contains("larger than 16 MiB"), "{over}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_preview_cannot_write_into_a_sheet_that_reused_its_name() {
+        let mut s = session(Ok(TABLE.into()));
+        s.execute("home.insertSheet", json!({"name": "Target"})).expect("sheet");
+        let preview = s.execute("data.fromPicture", picture()).expect("preview");
+        let sheet = preview["sheet"].as_str().expect("sheet").to_string();
+        let uid = preview["sheetUid"].as_u64().expect("sheet identity");
+        s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": "A1", "sheet": sheet, "sheetUid": uid})).expect("insert");
+        // Another window renames that sheet and gives its old name to a new one.
+        s.execute("sheet.rename", json!({"sheet": sheet, "name": "Renamed"})).expect("rename");
+        s.execute("home.insertSheet", json!({"name": sheet})).expect("new sheet with the old name");
+        let error =
+            s.execute("data.insertPictureTable", json!({"rows": [["y"]], "at": "A1", "sheet": sheet, "sheetUid": uid})).expect_err("reused name");
+        assert!(error.to_string().contains("reopen the preview"), "{error}");
+        let d = s.active().expect("doc");
+        let index = d.wb.sheet_index(&sheet).expect("index");
+        assert!(d.wb.sheet(index).expect("sheet").cells.is_empty(), "the sheet that took the old name is untouched");
     }
 
     #[test]
