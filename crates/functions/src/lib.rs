@@ -68,6 +68,7 @@ pub(crate) mod date;
 pub(crate) mod dynamic;
 pub(crate) mod engineering;
 pub(crate) mod ets;
+pub(crate) mod filterxml;
 pub(crate) mod financial;
 pub(crate) mod info;
 pub(crate) mod lift;
@@ -78,6 +79,8 @@ pub(crate) mod special;
 pub(crate) mod stat;
 pub(crate) mod text;
 pub(crate) mod util;
+pub(crate) mod xml;
+pub(crate) mod xpath;
 
 pub use ets::Timeline;
 pub use stat::{aggregate_values, aggregate_values_k};
