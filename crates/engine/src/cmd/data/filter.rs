@@ -225,8 +225,23 @@ fn filter_case_key(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
+/// Match a literal pattern using the wildcard matcher's escape rules without building masks.
+fn escaped_literal_matches(text: &str, crit: &str) -> bool {
+    let mut chars = crit.chars();
+    let literal = std::iter::from_fn(|| match chars.next()? {
+        '~' => chars.next(),
+        c => Some(c),
+    });
+    // Only ordinary spaces pad the cell. A remaining NBSP matches a space in the criterion.
+    let fold = |c: char| if c == '\u{a0}' { ' ' } else { c }.to_lowercase();
+    text.trim_matches(' ').chars().flat_map(fold).eq(literal.flat_map(fold))
+}
+
 /// Does a value pass a custom comparison (`>`, `=*abc*`, `<>x`…)?
 fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
+    if op == "<>" && crit.contains("~~") && !crit.contains(['*', '?']) {
+        return !escaped_literal_matches(text, crit);
+    }
     let num = gridcraft_core::parse::parse_number_text(crit);
     let cmp = match (v.as_f64(), num) {
         (Some(a), Some(b)) => a.partial_cmp(&b),
@@ -249,8 +264,6 @@ fn custom_ok(v: &Value, text: &str, op: &str, crit: &str) -> bool {
         "<>" => {
             if crit.contains(['*', '?']) {
                 !wild()
-            } else if crit.contains("~~") {
-                gridcraft_core::compare_text(text.trim(), crit.replace("~~", "~").trim()) != Ordering::Equal
             } else {
                 cmp != Some(Ordering::Equal)
             }

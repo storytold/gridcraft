@@ -19,10 +19,24 @@ fn filter_blanks_include_empty_text_and_formula_results() {
 fn reapply_honours_an_escaped_tilde_in_custom_inequality() {
     let mut s = Session::new();
     s.new_workbook();
-    let values = [["Title"], ["a~b"], ["a~~b"], ["a*b"], ["a?b"], ["axb"], ["a~b~c"], ["a~bc"], [" a~b "]];
-    s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
-    s.execute("data.filter", json!({"range": "A1:A9"})).unwrap();
-    for (criterion, excluded) in [("a~~b", &[1, 8][..]), (" a~~b ", &[1, 8]), ("a~~b~c", &[6])] {
+    // Synthetic rows checked by reapplying two identical AND conditions in Excel for Mac 16.105.
+    let values =
+        ["Title", "a~b", "a~~b", "a*b", "a?b", "axb", "a~b~c", "a~bc", " a~b ", " a~b", "a~b ", "a~b\t", "\ta~b", "a~b\u{a0}", "A~B", "ab~c", "a~b~"];
+    s.execute("range.setValues", json!({"range": "A1", "values": values.map(|v| [v])})).unwrap();
+    s.execute("data.filter", json!({"range": format!("A1:A{}", values.len())})).unwrap();
+    let single_tilde = &["a~b", " a~b ", " a~b", "a~b ", "A~B"][..];
+    for (criterion, excluded) in [
+        ("a~~b", single_tilde),
+        (" a~~b ", &[]),
+        (" a~~b", &[]),
+        ("a~~b ", &["a~b\u{a0}"]),
+        ("a~~b~c", &["a~bc"]),
+        ("a~~b~~c", &["a~b~c"]),
+        ("a~b~~c", &["ab~c"]),
+        ("a~~~b", single_tilde),
+        ("a~~~~b", &["a~~b"]),
+        ("a~~b~", single_tilde),
+    ] {
         let workbook = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
         let autofilter = workbook.sheet_mut(0).unwrap().autofilter.as_mut().unwrap();
         let comparison = ("<>".to_string(), criterion.to_string());
@@ -30,8 +44,8 @@ fn reapply_honours_an_escaped_tilde_in_custom_inequality() {
 
         s.execute("data.reapply", json!({})).unwrap();
         let sheet = s.doc().unwrap().wb.active().unwrap();
-        let hidden: Vec<_> = (1..9).filter(|&row| sheet.is_row_hidden(row)).collect();
-        assert_eq!(hidden, excluded, "{criterion}");
+        let hidden: Vec<_> = values.iter().enumerate().skip(1).filter_map(|(row, &value)| sheet.is_row_hidden(row as u32).then_some(value)).collect();
+        assert_eq!(hidden, excluded, "{criterion:?}");
     }
 }
 
