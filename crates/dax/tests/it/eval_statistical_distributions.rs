@@ -476,7 +476,12 @@ mod inner {
         let bracketable = eval("T.INV(1e-120, 3)").expect("a bracketable tail returns a quantile");
         let Scalar::Decimal(quantile) = bracketable else { panic!("expected a numeric quantile, got {bracketable:?}") };
         assert!(quantile < 0.0 && quantile.abs() > 1e30 && quantile.abs() < 1e50, "T.INV(1e-120, 3) = {quantile}");
-        let error = eval("T.INV(1e-300, 3)").expect_err("a tail beyond the bracket cap reports a convergence error");
-        assert!(error.contains("converge"), "{error}");
+        // The search expands past 1e60 to bracket the far tail whose quantile is still finite.
+        let far = eval("T.INV(1e-300, 3)").expect("a representable far tail returns a quantile");
+        let Scalar::Decimal(far_quantile) = far else { panic!("expected a numeric quantile, got {far:?}") };
+        assert!(far_quantile < 0.0 && far_quantile.abs() > 1e99 && far_quantile.abs() < 1e101, "T.INV(1e-300, 3) = {far_quantile}");
+        let tail = number(&format!("T.DIST.RT({:e}, 3)", -far_quantile));
+        let relative = ((tail - 1e-300) / 1e-300).abs();
+        assert!(relative < 1e-6, "T.INV(1e-300, 3) = {far_quantile} reproduces tail {tail:e}");
     }
 }

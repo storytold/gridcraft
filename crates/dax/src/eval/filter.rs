@@ -732,6 +732,22 @@ fn partition_ranges(entries: &[RowEntry]) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
+/// The model origin of each output column of a relation: the recorded origin first, the
+/// relation's table lineage second. A derived table with recorded origins keeps them even when
+/// it has no table-wide lineage.
+fn relation_column_origins(ev: &Evaluator<'_>, relation: &TableValue) -> Vec<Option<(usize, usize)>> {
+    relation
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(position, column)| {
+            relation.column_origin(position).or_else(|| {
+                relation.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column)))
+            })
+        })
+        .collect()
+}
+
 /// The model columns that identify the current row of `relation` without a row frame: the
 /// `MATCHBY` columns when the call has them, otherwise the plain-column `ORDERBY` keys (or every
 /// relation column when a key is not a column), together with the `PARTITIONBY` columns.
@@ -743,12 +759,7 @@ fn identity_columns(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowCl
         // Without `MATCHBY` or `ORDERBY` the default ordering uses every non-partition column; a
         // partition pin alone must not stand in for the row identity, or two rows in one partition
         // make every anchor ambiguous.
-        if let Some(lineage) = relation.lineage {
-            columns.extend(relation.columns.iter().filter_map(|column| {
-                let model_column = ev.model().column_index(lineage, &column.name)?;
-                (!clause.partitions.contains(&(lineage, model_column))).then_some((lineage, model_column))
-            }));
-        }
+        columns.extend(relation_column_origins(ev, relation).into_iter().flatten().filter(|column| !clause.partitions.contains(column)));
     } else {
         let mut non_column_key = false;
         for key in &clause.order {
@@ -765,13 +776,8 @@ fn identity_columns(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowCl
                 }
             }
         }
-        if non_column_key && let Some(lineage) = relation.lineage {
-            columns.extend(
-                relation
-                    .columns
-                    .iter()
-                    .filter_map(|column| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))),
-            );
+        if non_column_key {
+            columns.extend(relation_column_origins(ev, relation).into_iter().flatten());
         }
     }
     // A partition is part of the identity: two partitions can hold the same value.
@@ -1364,6 +1370,7 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
 
 /// Evaluates a result column that lives in a table related to the search table, using the same
 /// active-relationship rules as `RELATED`.
+#[allow(clippy::too_many_arguments)]
 fn related_lookup(
     ev: &Evaluator<'_>,
     search_table: usize,
@@ -1608,7 +1615,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }
         for correlation in &correlations {
-            correlation.restrict_group(&split.groups, group, &mut filters);
+            correlation.restrict_group(&split.groups, group, &mut filters)?;
         }
 
         if table_mode {
@@ -1668,7 +1675,9 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         origins.extend(expressions.iter().map(|_| None));
     }
     let (sources, _) = group_sources(&split.groups);
-    let lineage = (!table_mode && sources.len() == 1 && scans.is_empty()).then(|| sources[0]);
+    // Computed apply columns have no model origin: keeping the group table's lineage would let
+    // downstream name fallbacks interpret a computed column as a model column of the same name.
+    let lineage = (!table_mode && expressions.is_empty() && sources.len() == 1 && scans.is_empty()).then(|| sources[0]);
     Ok(TableValue::new(columns, rows).with_lineage_if(lineage).with_column_origins(origins))
 }
 
@@ -1825,7 +1834,7 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
             filters.set(*table, *column, [ScalarKey::from(value)]);
         }
         for correlation in &correlations {
-            correlation.restrict_group(&split.groups, group, &mut filters);
+            correlation.restrict_group(&split.groups, group, &mut filters)?;
         }
         if !join_scans(ev, &scans, ctx, &filters)?.rows.is_empty() {
             rows.push(group.clone());
@@ -1985,23 +1994,37 @@ impl FilterCorrelation {
 
     /// Restricts the filters on columns the group does not pin to the values the matching tuples
     /// hold, intersecting with the filters already installed so separate filter tables still AND.
-    fn restrict_group(&self, groups: &[(usize, usize)], group: &[Scalar], filters: &mut FilterContext) {
-        let mut restricted: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
+    /// Several remaining columns of one table stay together as one tuple filter, so a pair the
+    /// matching rows never held is not admitted.
+    fn restrict_group(&self, groups: &[(usize, usize)], group: &[Scalar], filters: &mut FilterContext) -> Result<(), EvalError> {
+        let matching: Vec<&Vec<Scalar>> = self.rows.iter().filter(|row| self.row_matches(groups, group, row)).collect();
+        let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
         for (index, (table, column)) in self.columns.iter().enumerate() {
             if groups.iter().any(|candidate| candidate == &(*table, *column)) {
                 continue;
             }
-            let values: BTreeSet<ScalarKey> =
-                self.rows.iter().filter(|row| self.row_matches(groups, group, row)).filter_map(|row| row.get(index).map(ScalarKey::from)).collect();
-            restricted.entry((*table, *column)).or_default().extend(values);
+            by_table.entry(*table).or_default().push((index, *column));
         }
-        for (key, values) in restricted {
-            let merged = match filters.filters.get(&key) {
-                Some(existing) => fold_intersect(existing, &values),
-                None => values,
-            };
-            filters.filters.insert(key, merged);
+        for (table, columns) in by_table {
+            if columns.len() > 1 {
+                let model_columns: Vec<usize> = columns.iter().map(|(_, column)| *column).collect();
+                let rows: Vec<Vec<ScalarKey>> = matching
+                    .iter()
+                    .map(|row| columns.iter().filter_map(|(index, _)| row.get(*index)).map(distinct_key).collect())
+                    .filter(|row: &Vec<ScalarKey>| row.len() == columns.len())
+                    .collect();
+                filters.push_tuples(table, model_columns, rows.into_iter())?;
+            } else if let Some((index, column)) = columns.first() {
+                let values: BTreeSet<ScalarKey> = matching.iter().filter_map(|row| row.get(*index)).map(distinct_key).collect();
+                let key = (table, *column);
+                let merged = match filters.filters.get(&key) {
+                    Some(existing) => fold_intersect(existing, &values),
+                    None => values,
+                };
+                filters.filters.insert(key, merged);
+            }
         }
+        Ok(())
     }
 }
 

@@ -244,15 +244,18 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
                 ExprKind::Name(name) => write_name_ref(out, name),
                 ExprKind::Unary { op, expr } => {
                     let bp = op.precedence();
-                    let parens = bp < min_bp;
+                    // `NOT (VAR ... RETURN ...)` would reparse as the function form `NOT(...)`; the
+                    // prefix form prints the `VAR` operand without parentheses, which reparses as
+                    // a unary NOT with the same operand. The parser reads the RETURN body at
+                    // binding power zero, so when the NOT expression is itself an operand it must
+                    // stay parenthesized as a whole or a following operator joins the VAR body.
+                    let var_not = matches!(op, UnaryOp::Not) && matches!(expr.kind, ExprKind::VarReturn { .. });
+                    let parens = bp < min_bp || (var_not && min_bp > 0);
                     if parens {
                         out.push('(');
                         stack.push(Task::Text(")"));
                     }
-                    // `NOT (VAR ... RETURN ...)` would reparse as the function form `NOT(...)`; the
-                    // prefix form prints the `VAR` operand without parentheses, which reparses as
-                    // a unary NOT with the same operand.
-                    let operand_bp = if matches!(op, UnaryOp::Not) && matches!(expr.kind, ExprKind::VarReturn { .. }) { 0 } else { bp };
+                    let operand_bp = if var_not { 0 } else { bp };
                     stack.push(Task::Expr(expr, operand_bp));
                     if matches!(op, UnaryOp::Plus | UnaryOp::Neg) && matches!(expr.kind, ExprKind::Unary { op: UnaryOp::Plus | UnaryOp::Neg, .. }) {
                         // `--` would start a line comment; separate repeated signs.

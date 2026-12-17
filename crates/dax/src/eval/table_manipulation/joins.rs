@@ -68,9 +68,6 @@ fn column_position(ev: &Evaluator<'_>, table: &TableValue, expr: &BoundExpr) -> 
         {
             return Ok(position);
         }
-        if let Some(position) = table.column_index(&name) {
-            return Ok(position);
-        }
         return Err(EvalError::new(format!("column `{name}` is not part of the table")));
     }
     let name = column_name(ev, expr).ok_or_else(|| EvalError::new("expected a column reference"))?;
@@ -235,6 +232,8 @@ fn currency_series_arguments(values: &[Scalar]) -> Option<(i64, i64, i64)> {
     let Scalar::Currency(end) = *values.get(1)? else { return None };
     let increment = match values.get(2) {
         Some(Scalar::Currency(increment)) => *increment,
+        // A whole-number increment is a Currency step when it scales to raw units exactly.
+        Some(Scalar::Integer(increment)) => increment.checked_mul(10_000)?,
         None => 10_000,
         _ => return None,
     };
@@ -401,25 +400,20 @@ fn natural_join_columns(ev: &Evaluator<'_>, left: &TableValue, right: &TableValu
         let Some(right_index) = right.columns.iter().position(|candidate| candidate.name.eq_ignore_ascii_case(&left_column.name)) else {
             continue;
         };
-        // A recorded model origin identifies the column even when neither side has table-wide
-        // lineage (a summary or projection). Different origins are not one join key; an active
-        // relationship key remains the documented exception, as in the base-table path below.
-        if let (Some(left_origin), Some(right_origin)) = (left.column_origin(left_index), right.column_origin(right_index)) {
+        // The effective model origin identifies the column even when neither side has table-wide
+        // lineage (a summary or a lineage table): a recorded origin, otherwise the table lineage
+        // and column name. Different origins are not one join key; an active relationship key
+        // remains the documented exception, as in the base-table path below.
+        let left_origin = resolved_origin(ev, left, left_index);
+        let right_origin = resolved_origin(ev, right, right_index);
+        if let (Some(left_origin), Some(right_origin)) = (left_origin, right_origin) {
             if left_origin != right_origin && !related_key_column(ev, left_origin.0, right_origin.0, &left_column.name) {
                 return Err(EvalError::new(format!("natural join column `{}` has a different lineage (origin) on each side", left_column.name)));
             }
-        } else {
-            match (left.lineage, right.lineage) {
-                (Some(a), Some(b)) if a == b => {}
-                // Two related model tables expose the same key column: the relationship is the
-                // expanded-table lineage the natural join compares.
-                (Some(a), Some(b)) if related_key_column(ev, a, b, &left_column.name) => {}
-                (Some(_), Some(_)) => {
-                    return Err(EvalError::new(format!("natural join column `{}` has a different lineage on each side", left_column.name)));
-                }
-                (Some(_), None) | (None, Some(_)) => continue,
-                (None, None) => {}
-            }
+        } else if left_origin.is_some() || right_origin.is_some() {
+            // A sourced column and an anonymous column are not the same key; keep the documented
+            // ignore rule for a lineage/anonymous pair.
+            continue;
         }
         right_common[right_index] = true;
         common.push((left_index, right_index));
@@ -532,7 +526,7 @@ fn sample_bins(groups: &[Vec<AxisPoint>], bins: usize, min_axis: f64, max_axis: 
     // collapsing into one bin.
     let scale = max_axis.abs().max(min_axis.abs());
     let relative = |value: f64| -> f64 {
-        if !(width > 0.0) {
+        if width <= 0.0 || width.is_nan() {
             0.0
         } else if width.is_finite() {
             (value - min_axis) / width
@@ -602,8 +596,12 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     let min_resolution = (min_resolution_value.floor() as usize).min(MAX_GENERATED_ROWS);
 
     // Optional dynamic series is a column argument; any other trailing argument is an option. A
-    // qualified reference resolves by model origin or matching lineage, not the first same name.
-    let dynamic_series = args.get(5).and_then(|expr| column_position(ev, &table, expr).ok());
+    // qualified reference resolves by model origin or matching lineage, not the first same name;
+    // a column argument that fails to resolve reports that error instead of becoming an option.
+    let dynamic_series = match args.get(5) {
+        Some(expr) if matches!(expr, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. }) => Some(column_position(ev, &table, expr)?),
+        _ => None,
+    };
     let mut option_index = if dynamic_series.is_some() { 6 } else { 5 };
     let mut take_option = |ctx: &mut Context| -> Option<Result<Scalar, EvalError>> {
         let value = args.get(option_index).map(|expr| ev.eval(expr, ctx));

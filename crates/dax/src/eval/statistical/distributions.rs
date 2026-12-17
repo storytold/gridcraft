@@ -288,8 +288,11 @@ fn confidence_norm(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
         return Err(domain("CONFIDENCE.NORM", "Size must be at least 1"));
     }
     // A tiny alpha makes `1 - alpha / 2` round to 1.0, which has no inverse: the normal is
-    // symmetric, so the upper-tail quantile comes from the lower tail instead.
-    decimal("CONFIDENCE.NORM", confidence_width(-norm_inv(alpha / 2.0), standard_deviation, size))
+    // symmetric, so the upper-tail quantile comes from the lower tail instead. When even the
+    // half-probability underflows to zero, derive the quantile from its logarithm.
+    let half = alpha / 2.0;
+    let quantile = if half > 0.0 { -norm_inv(half) } else { norm_inv_tail_from_log(alpha.ln() - 2.0_f64.ln()) };
+    decimal("CONFIDENCE.NORM", confidence_width(quantile, standard_deviation, size))
 }
 
 fn confidence_t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -309,6 +312,15 @@ fn confidence_t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     }
     if size == 1.0 {
         return Err(domain("CONFIDENCE.T", "Size must be greater than 1"));
+    }
+    if size == 2.0 {
+        // One degree of freedom is Cauchy: the quantile is `1 / tan(pi * alpha / 2)`. A tiny
+        // tail overflows that reciprocal even though the width is representable, so divide the
+        // scaled standard deviation by the tangent directly.
+        let tangent = (PI * (alpha / 2.0)).tan();
+        if tangent > 0.0 {
+            return decimal("CONFIDENCE.T", (standard_deviation / tangent) / size.sqrt());
+        }
     }
     decimal("CONFIDENCE.T", confidence_width(t_inv_upper(alpha / 2.0, size - 1.0), standard_deviation, size))
 }
@@ -679,7 +691,22 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let nf = n as f64;
     let x_bar: Vec<f64> = if constant { xs.iter().map(|column| column.iter().sum::<f64>() / nf).collect() } else { vec![0.0; k] };
     let y_bar = if constant { y.iter().sum::<f64>() / nf } else { 0.0 };
+    let magnitudes: Vec<f64> = xs
+        .iter()
+        .enumerate()
+        .map(|(column, values)| values.iter().map(|value| (value - x_bar.get(column).copied().unwrap_or(0.0)).abs()).fold(0.0, f64::max))
+        .collect();
     let mut scales = vec![1.0; k];
+    for (column, magnitude) in magnitudes.iter().copied().enumerate() {
+        if magnitude.is_finite() && magnitude > 0.0 {
+            let squared = magnitude * magnitude;
+            // Scale before squaring when the cross-product would overflow or lose its range to
+            // subnormal underflow; the zero pivot check still identifies constant predictors.
+            if !squared.is_finite() || squared < f64::MIN_POSITIVE {
+                scales[column] = magnitude;
+            }
+        }
+    }
     let build_normal = |scales: &[f64]| -> (Vec<Vec<f64>>, Vec<f64>) {
         let mut xtx = vec![vec![0.0; k]; k];
         let mut xty = vec![0.0; k];
@@ -714,9 +741,7 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     if !finite_equations(&xtx, &xty) {
         // The raw cross-products overflowed: solve in scaled predictor units so overflow is never
         // mistaken for collinearity, and transform the slopes and their errors back below.
-        for (column, values) in xs.iter().enumerate() {
-            let magnitude =
-                values.iter().enumerate().map(|(index, value)| (value - x_bar.get(column).copied().unwrap_or(0.0)).abs()).fold(0.0, f64::max);
+        for (column, magnitude) in magnitudes.iter().copied().enumerate() {
             scales[column] = if magnitude.is_finite() && magnitude > 0.0 { magnitude } else { 1.0 };
         }
         (xtx, xty) = build_normal(&scales);
@@ -767,7 +792,12 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
                 0.0
             } else {
                 let diagonal = inverse.get(i).and_then(|row| row.get(i)).copied().unwrap_or(0.0);
-                (diagonal * variance).max(0.0).sqrt() / scales.get(i).copied().unwrap_or(1.0)
+                // Take the square roots separately: the product `diagonal * variance` can overflow
+                // even when the standard error itself is representable.
+                let root = diagonal.max(0.0).sqrt();
+                let residual_root = variance.max(0.0).sqrt();
+                let scale = scales.get(i).copied().unwrap_or(1.0);
+                if scale > 1.0 { (root / scale) * residual_root } else { root * residual_root / scale }
             }
         })
         .collect();
@@ -1125,6 +1155,16 @@ fn norm_cdf(z: f64) -> f64 {
     0.5 * erfc(-z / SQRT_2)
 }
 
+/// Positive `x` with `P(Z < -x) = exp(log_p)` when the probability itself underflowed to zero.
+/// Solves `log_p = -x^2 / 2 - ln(x) - ln(2 pi) / 2` by fixed-point iteration.
+fn norm_inv_tail_from_log(log_p: f64) -> f64 {
+    let mut x = (-2.0 * log_p).max(0.0).sqrt();
+    for _ in 0..4 {
+        x = (-2.0 * (log_p + 0.5 * (2.0 * PI).ln() + x.ln())).max(0.0).sqrt();
+    }
+    x
+}
+
 /// Inverse of the standard normal CDF.
 fn norm_inv(p: f64) -> f64 {
     if !(p > 0.0 && p < 1.0) {
@@ -1189,7 +1229,7 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
     let mut expansions = 0;
     // Compare the signs directly: the product of two tiny residuals of the same sign underflows
     // to zero, which would stop the expansion with an interval that does not contain the root.
-    while same_sign(f_lo, f_hi) && hi < hi_max && expansions < 200 {
+    while same_sign(f_lo, f_hi) && hi < hi_max && expansions < 1024 {
         lo = hi;
         hi = (hi * 2.0).min(hi_max);
         f_lo = f(lo) - target;
@@ -1300,5 +1340,5 @@ fn t_inv_upper(q: f64, freedom: f64) -> f64 {
         let tail = PI * q;
         return if tail < 1.0e-8 { 1.0 / tail.tan() } else { (PI * (0.5 - q)).tan().abs() };
     }
-    invert(|t| t_upper(t, freedom), q, 0.0, 1.0, 1e60)
+    invert(|t| t_upper(t, freedom), q, 0.0, 1.0, 1e300)
 }

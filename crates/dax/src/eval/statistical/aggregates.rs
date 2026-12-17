@@ -318,12 +318,9 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                 _ => {
                     let lower = lower.number();
                     let upper = upper.number();
-                    // A same-sign midpoint `a + (b - a)/2` never overflows; splitting into halves
-                    // underflows when both subnormal values round to zero. Opposite signs keep the
-                    // half-sum, whose operands cannot overflow.
-                    let midpoint =
-                        if lower == upper || lower.signum() == upper.signum() { lower + (upper - lower) / 2.0 } else { lower / 2.0 + upper / 2.0 };
-                    Ok(Scalar::Decimal(midpoint))
+                    // `midpoint` rounds once, so two subnormal values do not lose the rounding of
+                    // the half-difference and two huge equal values stay finite.
+                    Ok(Scalar::Decimal(lower.midpoint(upper)))
                 }
             }
         }
@@ -362,38 +359,46 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             }
             let count = numbers.len() as f64;
             // The absolute mean of huge, nearly equal values is often not representable, while
-            // their deviations are: center on the first observation before averaging.
+            // their deviations are: center on the first observation before averaging. When that
+            // subtraction overflows (opposite extreme observations), normalize the observations
+            // first and restore the scale after the spread is computed.
             let origin = numbers[0];
-            let mean = numbers.iter().map(|number| number - origin).sum::<f64>() / count;
-            let denominator = if statistic.sample() { count - 1.0 } else { count };
-            let sum_squares: f64 = numbers
-                .iter()
-                .map(|number| {
-                    let deviation = (number - origin) - mean;
-                    deviation * deviation
-                })
-                .sum();
-            let variance = sum_squares / denominator;
-            // A representable standard deviation can still have an unrepresentable variance
-            // (`±1e200` squares to infinity). Scale the deviations before squaring, then restore
-            // the scale after the square root; ordinary inputs keep the direct computation.
-            let result = if !statistic.standard_deviation() {
-                variance
-            } else if sum_squares.is_finite() {
-                variance.sqrt()
+            let centered: Vec<f64> = numbers.iter().map(|number| number - origin).collect();
+            let (scale, unit): (f64, Vec<f64>) = if centered.iter().all(|value| value.is_finite()) {
+                (1.0, centered)
             } else {
-                let scale = numbers.iter().map(|number| ((number - origin) - mean).abs()).fold(0.0, f64::max);
-                if !scale.is_finite() || scale == 0.0 {
-                    f64::NAN
+                let scale = numbers.iter().map(|number| number.abs()).fold(0.0, f64::max);
+                (scale, numbers.iter().map(|number| number / scale).collect())
+            };
+            let mean = unit.iter().sum::<f64>() / count;
+            let deviations: Vec<f64> = unit.iter().map(|value| value - mean).collect();
+            let denominator = if statistic.sample() { count - 1.0 } else { count };
+            let magnitude = deviations.iter().map(|value| value.abs()).fold(0.0, f64::max);
+            // Scale the deviations before squaring: tiny units underflow their squares to zero
+            // and huge units overflow them, while the normalized sum stays within `count`.
+            let scaled_sum: f64 = if magnitude == 0.0 {
+                0.0
+            } else {
+                deviations
+                    .iter()
+                    .map(|value| {
+                        let normalized = value / magnitude;
+                        normalized * normalized
+                    })
+                    .sum()
+            };
+            let unit_variance = scaled_sum / denominator;
+            let result = if magnitude == 0.0 {
+                0.0
+            } else if statistic.standard_deviation() {
+                scale * (magnitude * unit_variance.sqrt())
+            } else {
+                let deviation = scale * magnitude;
+                if deviation.is_finite() {
+                    deviation * (deviation * unit_variance)
                 } else {
-                    let scaled: f64 = numbers
-                        .iter()
-                        .map(|number| {
-                            let deviation = ((number - origin) - mean) / scale;
-                            deviation * deviation
-                        })
-                        .sum();
-                    scale * (scaled / denominator).sqrt()
+                    let spread = scale * (magnitude * unit_variance.sqrt());
+                    spread * spread
                 }
             };
             if !result.is_finite() {

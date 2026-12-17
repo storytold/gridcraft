@@ -430,6 +430,24 @@ impl FilterContext {
         }
     }
 
+    /// Intersects the scalar filters of a `KEEPFILTERS` result into this context. Columns this
+    /// call already installed keep their sibling provenance, and columns the inner argument
+    /// installed become siblings of this call, so a later filter argument intersects them.
+    pub(crate) fn intersect_scalar_filters(&mut self, narrowed: &FilterContext) {
+        let mut siblings = self.sibling_columns.clone();
+        for (key, keys) in &narrowed.filters {
+            let merged = match self.filters.get(key) {
+                Some(existing) => fold_intersect(existing, keys),
+                None => keys.clone(),
+            };
+            self.filters.insert(*key, merged);
+            if narrowed.sibling_columns.contains(key) {
+                siblings.insert(*key);
+            }
+        }
+        self.sibling_columns = siblings;
+    }
+
     /// Adds the tuple groups `narrowed` gained that this context did not hold already. Intersecting
     /// a filter must not re-append the groups it inherited: identical groups are idempotent, and
     /// re-appending them multiplies with every filter argument while never narrowing the result.
@@ -1335,26 +1353,14 @@ impl<'a> Evaluator<'a> {
                 // Context transition comes first: an explicit `CALCULATE` inside a row context
                 // reports that row, the way a measure reference does; the filter arguments then
                 // override the transitioned filters, and the row frames are gone.
-                let mut filters = self.transitioned_filters(ctx);
-                // DAX applies the removal modifiers to the outer context before it intersects the
-                // other filters, so the answer never depends on the order of the arguments.
-                let empty = FilterContext::default();
-                for arg in &args[1..] {
-                    if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &empty, ctx)?;
-                    }
-                }
-                // The remaining arguments each replace the filters they inherited but intersect
-                // with the filters their siblings install, so keep the inherited state.
-                let mut inherited = filters.clone();
-                inherited.mark_inherited();
-                filters.mark_inherited();
-                for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &inherited, ctx)?;
-                    }
-                }
-                let window_filters = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| Rc::new(ctx.filters.clone())));
+                let selection = ctx.window_filters.as_deref().cloned().or_else(|| (!ctx.rows.is_empty()).then(|| ctx.filters.clone()));
+                let filters = self.apply_calculate_filters(&args[1..], self.transitioned_filters(ctx), ctx)?;
+                // Explicit filters apply to the inferred window relation as well as to the
+                // effective context; the row's transitioned filters are not part of the selection.
+                let window_filters = match selection {
+                    Some(selection) => Some(Rc::new(self.apply_calculate_filters(&args[1..], selection, ctx)?)),
+                    None => None,
+                };
                 let mut inner = Context {
                     filters,
                     rows: Vec::new(),
@@ -1516,26 +1522,12 @@ impl<'a> Evaluator<'a> {
                 Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins))
             }
             "CALCULATETABLE" => {
-                let mut filters = self.transitioned_filters(ctx);
-                // DAX applies the removal modifiers to the outer context before it intersects the
-                // other filters, so the answer never depends on the order of the arguments.
-                let empty = FilterContext::default();
-                for arg in &args[1..] {
-                    if is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &empty, ctx)?;
-                    }
-                }
-                // The remaining arguments each replace the filters they inherited but intersect
-                // with the filters their siblings install, so keep the inherited state.
-                let mut inherited = filters.clone();
-                inherited.mark_inherited();
-                filters.mark_inherited();
-                for arg in &args[1..] {
-                    if !is_removal_modifier(arg) {
-                        self.apply_filter(arg, &mut filters, &inherited, ctx)?;
-                    }
-                }
-                let window_filters = ctx.window_filters.clone().or_else(|| (!ctx.rows.is_empty()).then(|| Rc::new(ctx.filters.clone())));
+                let selection = ctx.window_filters.as_deref().cloned().or_else(|| (!ctx.rows.is_empty()).then(|| ctx.filters.clone()));
+                let filters = self.apply_calculate_filters(&args[1..], self.transitioned_filters(ctx), ctx)?;
+                let window_filters = match selection {
+                    Some(selection) => Some(Rc::new(self.apply_calculate_filters(&args[1..], selection, ctx)?)),
+                    None => None,
+                };
                 let mut inner = Context {
                     filters,
                     rows: Vec::new(),
@@ -2171,6 +2163,31 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Applies the filter arguments of a `CALCULATE`/`CALCULATETABLE` call to `filters`: the
+    /// removal modifiers first, then the remaining arguments with inherited and sibling
+    /// semantics. The same function serves the effective context and the saved window selection.
+    fn apply_calculate_filters(&self, args: &[BoundExpr], mut filters: FilterContext, ctx: &mut Context) -> Result<FilterContext, EvalError> {
+        // DAX applies the removal modifiers to the outer context before it intersects the other
+        // filters, so the answer never depends on the order of the arguments.
+        let empty = FilterContext::default();
+        for arg in args {
+            if is_removal_modifier(arg) {
+                self.apply_filter(arg, &mut filters, &empty, ctx)?;
+            }
+        }
+        // The remaining arguments each replace the filters they inherited but intersect with the
+        // filters their siblings install, so keep the inherited state.
+        let mut inherited = filters.clone();
+        inherited.mark_inherited();
+        filters.mark_inherited();
+        for arg in args {
+            if !is_removal_modifier(arg) {
+                self.apply_filter(arg, &mut filters, &inherited, ctx)?;
+            }
+        }
+        Ok(filters)
+    }
+
     /// Applies one `CALCULATE` filter argument. `inherited` is the filter context the arguments
     /// started from: a table or column filter replaces those inherited filters, while filters a
     /// sibling argument has already installed stay in place and are intersected with the new ones.
@@ -2308,13 +2325,7 @@ impl<'a> Evaluator<'a> {
                 };
                 let mut narrowed = filters.clone();
                 self.apply_filter(inner, &mut narrowed, inherited, ctx)?;
-                for (key, keys) in narrowed.filters {
-                    let merged = match filters.filters.get(&key) {
-                        Some(existing) => fold_intersect(existing, &keys),
-                        None => keys,
-                    };
-                    filters.set(key.0, key.1, merged);
-                }
+                filters.intersect_scalar_filters(&narrowed);
                 for (key, state) in narrowed.relationships {
                     filters.relationships.insert(key, state);
                 }
@@ -3144,7 +3155,9 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "PATHCONTAINS" => {
             let path = text(0)?;
             let needle = text(1)?;
-            Ok(Scalar::Boolean(path.split('|').any(|part| part == needle)))
+            // Path items follow the model text collation, the same identity `PATH` builds with.
+            let needle = needle.to_lowercase();
+            Ok(Scalar::Boolean(path.split('|').any(|part| part.to_lowercase() == needle)))
         }
         "PATHITEM" => {
             let path = text(0)?;

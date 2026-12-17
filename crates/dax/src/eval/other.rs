@@ -132,8 +132,13 @@ fn earlier(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Contex
     };
 
     // Frames of this column's table, ordered outermost to innermost. The innermost one is the
-    // current row context; one step further out is level 1.
-    let frames: Vec<&RowFrame> = ctx.rows.iter().filter(|frame| frame.lineage == Some(table)).collect();
+    // current row context; one step further out is level 1. A mixed-origin frame has no single
+    // lineage, so its per-column model origins decide whether it carries this table.
+    let frames: Vec<&RowFrame> = ctx
+        .rows
+        .iter()
+        .filter(|frame| frame.lineage == Some(table) || frame.model_columns.iter().any(|cell| matches!(cell, Some((origin, _)) if *origin == table)))
+        .collect();
     let target = match level {
         Some(level) => {
             let Ok(level) = usize::try_from(level) else {
@@ -152,7 +157,7 @@ fn earlier(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Contex
         }
     };
     let frame = frames.get(target).ok_or_else(|| no_outer_row_context(name, ev, table, column))?;
-    frame.get(column).cloned().ok_or_else(|| EvalError::new(format!("{name} cannot read the column in the outer row context")))
+    frame.get_in(table, column).cloned().ok_or_else(|| EvalError::new(format!("{name} cannot read the column in the outer row context")))
 }
 
 fn no_outer_row_context(name: &str, ev: &Evaluator<'_>, table: usize, column: usize) -> EvalError {
@@ -847,7 +852,10 @@ fn current_row_index(
     partition: &[&BoundExpr],
     ctx: &Context,
 ) -> Result<CurrentRow, EvalError> {
-    let frame = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(relation_table));
+    // A mixed-origin frame has no single lineage; select it by its per-column table origins.
+    let frame = ctx.rows.iter().rev().find(|frame| {
+        frame.lineage == Some(relation_table) || frame.model_columns.iter().any(|cell| matches!(cell, Some((origin, _)) if *origin == relation_table))
+    });
     // Every identity column, `MATCHBY` and `PARTITIONBY` alike, keeps BLANK apart from zero; text
     // still matches case-insensitively under the model collation.
     let mut wanted: Vec<(usize, Scalar)> = Vec::new();
@@ -868,7 +876,8 @@ fn current_row_index(
                 if match_table != relation_table {
                     return Err(EvalError::new("MATCHBY column must belong to the relation table"));
                 }
-                let value = frame.get(column).cloned().ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
+                let value =
+                    frame.get_in(relation_table, column).cloned().ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
                 wanted.push((column, value));
             }
             // `matchBy` identifies the row together with `partitionBy`, so a `MATCHBY` column only
@@ -881,7 +890,10 @@ fn current_row_index(
                 if wanted.iter().any(|(existing, _)| *existing == column) {
                     continue;
                 }
-                let value = frame.get(column).cloned().ok_or_else(|| EvalError::new("PARTITIONBY column is not part of the current row"))?;
+                let value = frame
+                    .get_in(relation_table, column)
+                    .cloned()
+                    .ok_or_else(|| EvalError::new("PARTITIONBY column is not part of the current row"))?;
                 wanted.push((column, value));
             }
         }
@@ -1067,6 +1079,15 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
     let min_radius = max_min_ratio.filter(|_| max_radius > 0.0).map(|ratio| max_radius / ratio).unwrap_or(0.0);
     let blank_radius = max_blank_ratio.filter(|_| max_radius > 0.0).map(|ratio| max_radius / ratio).unwrap_or(0.0);
     let (width, height) = (x_max - x_min, y_max - y_min);
+    // A coordinate extent that overflows to infinity still has finite endpoints: measure the
+    // cell span in scaled units so a radius covers the same number of cells as the equivalent
+    // non-overflowing axis instead of being ignored by an infinite extent.
+    let (span_width, span_height, radius_scale) = if width.is_finite() && height.is_finite() {
+        (width, height, 1.0)
+    } else {
+        let scale = x_min.abs().max(x_max.abs()).max(y_min.abs()).max(y_max.abs());
+        if scale.is_finite() && scale > 0.0 { (x_max / scale - x_min / scale, y_max / scale - y_min / scale, scale) } else { (width, height, 1.0) }
+    };
 
     let mut occupied: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut kept: Vec<Vec<Scalar>> = Vec::new();
@@ -1075,7 +1096,7 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
             break;
         }
         let radius = radius.map(|value| value.max(min_radius)).unwrap_or(blank_radius);
-        let span = cell_span(radius, width, height, cells);
+        let span = cell_span(radius / radius_scale, span_width, span_height, cells);
         let cell_x = grid_cell(*x, x_min, x_max, cells);
         let cell_y = grid_cell(*y, y_min, y_max, cells);
         let x_range = cell_x.saturating_sub(span)..=cell_x.saturating_add(span).min(cells - 1);

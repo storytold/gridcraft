@@ -304,19 +304,36 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
     let model = ev.model();
     let mut links = Vec::new();
     for (index, relationship) in model.relationships.iter().enumerate() {
-        let flow = filters
-            .relationships
-            .get(&index)
-            .copied()
-            .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-        if flow == RelationshipFlow::NONE {
+        let override_flow = filters.relationships.get(&index).copied();
+        let same_pair_activated = filters.relationships.iter().any(|(&other_index, &flow)| {
+            if other_index == index || flow == RelationshipFlow::NONE {
+                return false;
+            }
+            let Some(other) = model.relationships.get(other_index) else { return false };
+            let pair = |left: &str, right: &str| {
+                (relationship.from_table.eq_ignore_ascii_case(left) && relationship.to_table.eq_ignore_ascii_case(right))
+                    || (relationship.from_table.eq_ignore_ascii_case(right) && relationship.to_table.eq_ignore_ascii_case(left))
+            };
+            pair(&other.from_table, &other.to_table)
+        });
+        // `CROSSFILTER(..., NONE)` stops filter propagation, not row lookup: an active model
+        // relationship still provides the lookup link. An inactive relationship needs an
+        // activation override (`USERELATIONSHIP`), and a link deactivated by activating another
+        // relationship between the same pair gives way to it.
+        let eligible = if relationship.inactive {
+            matches!(override_flow, Some(flow) if flow != RelationshipFlow::NONE)
+        } else {
+            !(override_flow == Some(RelationshipFlow::NONE) && same_pair_activated)
+        };
+        if !eligible {
             continue;
         }
         let Some(from) = model.table_index(&relationship.from_table) else { continue };
         let Some(to) = model.table_index(&relationship.to_table) else { continue };
-        let (base_key, target_key, reverse) = if from == base && to == target && flow.one_to_many {
+        let reverse_allowed = relationship.bidirectional || override_flow.is_some_and(|flow| flow.many_to_one);
+        let (base_key, target_key, reverse) = if from == base && to == target {
             (&relationship.from_column, &relationship.to_column, false)
-        } else if from == target && to == base && flow.many_to_one {
+        } else if from == target && to == base && reverse_allowed {
             (&relationship.to_column, &relationship.from_column, true)
         } else {
             continue;
@@ -832,9 +849,10 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         columns.push(TableColumn { name: name.clone() });
     }
     let mut output = Vec::with_capacity(rows.len());
-    // The selection an inferred `ALLSELECTED` window relation restores: the whole table argument
-    // under the outer filters, not the current group's row filters.
-    let window_filters = Some(Rc::new(window_selection_filters(ev, &table, &ctx.filters)?));
+    // The selection an inferred `ALLSELECTED` window relation restores: the evaluated table
+    // argument's rows, not the current group's row filters. No extension evaluates it, so skip
+    // building the snapshot when there are no expression columns.
+    let window_filters = if parsed.expressions.is_empty() { None } else { Some(Rc::new(window_selection_filters(ev, &table, &ctx.filters)?)) };
     // One lineage table for the whole evaluation: every group's leak check narrows these rows
     // instead of rebuilding the table (`prepare_group` builds it on the first group that needs it).
     let mut lineage_base: Option<LineageBase> = None;
@@ -1115,15 +1133,7 @@ fn apply_filter_arg(
                 let inner = args.first().ok_or_else(|| EvalError::new("KEEPFILTERS needs a table filter"))?;
                 let mut applied = filters.clone();
                 apply_filter_arg(ev, inner, &mut applied, inherited, ctx)?;
-                for (key, values) in applied.filters {
-                    // The intersection follows the model collation: a filter for `"East"` and one
-                    // for `"east"` meet, as the row scan would match them.
-                    let merged = match filters.filters.get(&key) {
-                        Some(existing) => fold_intersect(existing, &values),
-                        None => values,
-                    };
-                    filters.filters.insert(key, merged);
-                }
+                filters.intersect_scalar_filters(&applied);
                 // The tuple representation is part of the filter too: dropping it would let the
                 // KEEPFILTERS argument widen the rows instead of narrowing them. Only the groups
                 // the inner argument added are merged; re-appending the inherited ones would
@@ -1265,30 +1275,34 @@ fn apply_table_values(
     Ok(applied)
 }
 
-/// The outer selection an inferred `ALLSELECTED` window relation restores for a `SUMMARIZE`
-/// table argument: the table's rows under the outer filters, without the current group's row
-/// filters. A full model table under the outer filters needs no extra restriction; a filtered or
-/// projected table contributes its own row restriction.
+/// The selection an inferred `ALLSELECTED` window relation restores for a `SUMMARIZE` table
+/// argument: the evaluated table argument's rows, without the current group's row filters. When
+/// the table is a full model table whose rows are exactly the ones the outer filters already
+/// select, the outer context itself is returned; equal row counts alone do not establish that.
+/// Otherwise the table's columns replace the inherited restrictions on those columns (recorded
+/// origins let a lineage-less projection contribute its own columns) and unrelated filters stay.
 fn window_selection_filters(ev: &Evaluator<'_>, table: &TableValue, base: &FilterContext) -> Result<FilterContext, EvalError> {
-    let Some(lineage) = table.lineage else { return Ok(base.clone()) };
-    let model = ev.model();
-    let model_table = model.tables.get(lineage);
-    let full = model_table.is_some_and(|model_table| {
-        model_table.columns.len() == table.columns.len()
-            && model_table.columns.iter().zip(&table.columns).all(|(model, column)| model.name.eq_ignore_ascii_case(&column.name))
-    });
-    if full {
-        let expected = if base.filters.is_empty() && base.tuples.is_empty() && base.relationships.is_empty() {
-            model_table.map_or(0, |model_table| model_table.rows.len())
-        } else {
-            ev.table(lineage, base).rows.len()
-        };
-        if table.rows.len() == expected {
-            return Ok(base.clone());
+    if let Some(lineage) = table.lineage
+        && let Some(model_table) = ev.model().tables.get(lineage)
+    {
+        let full = model_table.columns.len() == table.columns.len()
+            && model_table.columns.iter().zip(&table.columns).all(|(model, column)| model.name.eq_ignore_ascii_case(&column.name));
+        if full {
+            let same = if base.filters.is_empty() && base.tuples.is_empty() && base.relationships.is_empty() {
+                table.rows.len() == model_table.rows.len() && table.rows == model_table.rows
+            } else {
+                let visible = ev.table(lineage, base);
+                visible.rows.len() == table.rows.len() && visible.rows == table.rows
+            };
+            if same {
+                return Ok(base.clone());
+            }
         }
     }
     let mut selection = base.clone();
-    apply_table_values(ev, table, &mut selection, None, false)?;
+    selection.mark_inherited();
+    let inherited = selection.clone();
+    apply_table_values(ev, table, &mut selection, Some(&inherited), false)?;
     Ok(selection)
 }
 
@@ -1694,6 +1708,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 products = next;
             }
         }
+        let window_filters = (!parsed.expressions.is_empty()).then(|| Rc::new(selection_filters.clone()));
         for combination in products {
             // Check the projection of every table before the expressions: a combination that
             // crosses per-table values the data never held together is not a group.
@@ -1744,13 +1759,14 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 .map(|(_, column)| (column.table, column.column))
                 .collect();
             // An inferred `ALLSELECTED` window relation restores this selection's visible values:
-            // the outer and level filters without the current group's own column values.
+            // the outer and level filters without the current group's own column values. The
+            // snapshot is shared by every candidate and only taken when expressions exist.
             let mut inner = Context {
                 filters,
                 rows: Vec::new(),
                 vars: ctx.vars.clone(),
                 grouping_scope: Some(grouping_scope),
-                window_filters: Some(Rc::new(selection_filters.clone())),
+                window_filters: window_filters.clone(),
                 depth: ctx.depth,
             };
             let mut expression_values = Vec::with_capacity(parsed.expressions.len());
