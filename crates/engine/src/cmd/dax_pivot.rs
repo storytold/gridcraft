@@ -314,9 +314,27 @@ fn field_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
         .collect();
     // Names are unique case-insensitively (the command refuses a duplicate), so the first match is
     // the one asked for; a name that is not there is `null`, not an error: the pane polls.
-    let selected =
-        name.and_then(|name| parts.iter().find(|part| part.spec.name.eq_ignore_ascii_case(name))).map(|part| selected_json(data_model, part));
+    let formulas = embedded_measure_formulas(s);
+    let selected = name
+        .and_then(|name| parts.iter().find(|part| part.spec.name.eq_ignore_ascii_case(name)))
+        .map(|part| selected_json(data_model, part, &formulas));
     Ok(json!({"pivots": pivots, "model": model, "selected": selected}))
+}
+
+/// The measure formulas in the workbook's `xl/model/item.data`, keyed by lowercased measure name.
+///
+/// The pivot cache only names a measure; the formula is what proves which column an implicit
+/// measure summarizes (`SUM(Sales[Amount])` vs `SUM(Sales[Amount2])`). A workbook without the
+/// model database (or one whose script cannot be read) contributes none.
+fn embedded_measure_formulas(s: &Session) -> BTreeMap<String, String> {
+    let Ok(d) = s.doc() else { return BTreeMap::new() };
+    let Some(preserved) = d.wb.preserved.as_ref() else { return BTreeMap::new() };
+    let Some(part) = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(MODEL_DATA_PART)) else {
+        return BTreeMap::new();
+    };
+    gridcraft_dax::model_file::read_measures(&part.data)
+        .map(|measures| measures.into_iter().map(|measure| (measure.name.to_ascii_lowercase(), measure.formula)).collect())
+        .unwrap_or_default()
 }
 
 /// Every model PivotTable the workbook carries, read from its kept (pass-through) pivot parts.
@@ -520,7 +538,7 @@ fn model_json(model: &DataModel) -> Json {
 /// One model PivotTable's settings as the pane shows them: the axes as `Table[Column]` references,
 /// the filters with their allowed values (a blank as JSON `null`), the value measures, the layout
 /// and the three totals flags.
-fn selected_json(model: &DataModel, part: &ModelPivotPartInfo) -> Json {
+fn selected_json(model: &DataModel, part: &ModelPivotPartInfo, formulas: &BTreeMap<String, String>) -> Json {
     let spec = &part.spec;
     json!({
         "name": spec.name,
@@ -547,7 +565,7 @@ fn selected_json(model: &DataModel, part: &ModelPivotPartInfo) -> Json {
                 json!({"field": field, "allowed": allowed})
             })
             .collect::<Vec<_>>(),
-        "values": spec.values.iter().map(|value| value_json(model, spec, value)).collect::<Vec<_>>(),
+        "values": spec.values.iter().map(|value| value_json(model, spec, value, formulas)).collect::<Vec<_>>(),
         "layout": layout_name(spec.layout),
         "row_subtotals": spec.row_subtotals,
         "column_subtotals": spec.column_subtotals,
@@ -560,24 +578,49 @@ fn selected_json(model: &DataModel, part: &ModelPivotPartInfo) -> Json {
 /// A measure the session model declares is its name. A column put in Σ Values becomes an implicit
 /// measure that lives only in the pivot cache; reporting it as `{column, aggregate}` is what lets
 /// the field list re-apply the pivot, because the session model has no measure to name.
-fn value_json(model: &DataModel, spec: &ModelPivotSpec, value: &ModelPivotValue) -> Json {
+fn value_json(model: &DataModel, spec: &ModelPivotSpec, value: &ModelPivotValue, formulas: &BTreeMap<String, String>) -> Json {
     if model.measure_index(&value.measure).is_some() {
         return Json::String(value.measure.clone());
     }
-    let Some((aggregate, rest)) = value.measure.split_once(" of ") else {
+    let Some((aggregate_name, rest)) = value.measure.split_once(" of ") else {
         return Json::String(value.measure.clone());
     };
-    if !matches!(aggregate, "Sum" | "Average" | "Count" | "Min" | "Max") {
+    let Some(aggregate) = Aggregate::parse(aggregate_name) else {
         return Json::String(value.measure.clone());
-    }
+    };
     let table = spec
         .measures
         .iter()
         .find(|measure| measure.name.eq_ignore_ascii_case(&value.measure))
         .and_then(|measure| model.tables.iter().find(|table| table.name.eq_ignore_ascii_case(&measure.table)));
     let Some(table) = table else { return Json::String(value.measure.clone()) };
-    // `implicit_measure` appends one numeric suffix (2, 3, …) when the name is taken, so try the
-    // exact column first and then every split that leaves such a suffix — shortest suffix first.
+    // The stored formula in `xl/model/item.data` names the summarized column exactly; use it
+    // whenever the workbook carries the model database. Without it the caption is only a hint: a
+    // suffix makes it ambiguous when a column with that suffixed name exists too.
+    let column = formulas
+        .get(&value.measure.to_ascii_lowercase())
+        .and_then(|formula| column_from_formula(table, aggregate, formula))
+        .or_else(|| column_from_caption(table, rest));
+    let Some(column) = column else {
+        return Json::String(value.measure.clone());
+    };
+    json!({"column": format!("{}{}", gridcraft_dax::table_ref(&table.name), gridcraft_dax::column_ref(&column.name)), "aggregate": aggregate.label()})
+}
+
+/// The column whose implicit measure formula matches `formula` (`SUM(Sales[Amount])`).
+fn column_from_formula<'a>(table: &'a gridcraft_dax::model::ModelTable, aggregate: Aggregate, formula: &str) -> Option<&'a ModelColumn> {
+    let normalize = |text: &str| text.chars().filter(|character| !character.is_ascii_whitespace()).flat_map(char::to_lowercase).collect::<String>();
+    let target = normalize(formula);
+    table.columns.iter().find(|column| aggregate.formula(&table.name, &column.name).is_some_and(|expected| normalize(&expected) == target))
+}
+
+/// The column an implicit measure's caption names (`Sum of Amount2`), when exactly one column fits.
+///
+/// `implicit_measure` appends one numeric suffix (2, 3, …) when the name is taken, so try the exact
+/// column first and then every split that leaves such a suffix — shortest suffix first. When more
+/// than one distinct column fits, the caption alone cannot say which one was summarized: answer
+/// `None` rather than guess.
+fn column_from_caption<'a>(table: &'a gridcraft_dax::model::ModelTable, rest: &str) -> Option<&'a ModelColumn> {
     let mut candidates = vec![rest.to_string()];
     let digits = rest.len() - rest.trim_end_matches(|character: char| character.is_ascii_digit()).len();
     for cut in 1..=digits {
@@ -586,10 +629,17 @@ fn value_json(model: &DataModel, spec: &ModelPivotSpec, value: &ModelPivotValue)
             candidates.push(column.to_string());
         }
     }
-    let Some(column) = candidates.iter().find_map(|candidate| table.columns.iter().find(|column| column.name.eq_ignore_ascii_case(candidate))) else {
-        return Json::String(value.measure.clone());
-    };
-    json!({"column": format!("{}{}", gridcraft_dax::table_ref(&table.name), gridcraft_dax::column_ref(&column.name)), "aggregate": aggregate})
+    let mut found: Option<&ModelColumn> = None;
+    for candidate in &candidates {
+        let Some(column) = table.columns.iter().find(|column| column.name.eq_ignore_ascii_case(candidate)) else { continue };
+        if let Some(first) = found
+            && !std::ptr::eq(first, column)
+        {
+            return None;
+        }
+        found = Some(column);
+    }
+    found
 }
 
 /// A field reference as the DAX text `pivot_fields` reads back: `Table[Column]`, quoted when the
@@ -1020,13 +1070,26 @@ fn model_data(s: &Session) -> Result<Option<Arc<[u8]>>> {
             })
         })
         .collect();
+    if measures.is_empty() {
+        return Ok(Some(bytes));
+    }
+    // The writer replaces the cube's MDX script without touching its tables, so a session model
+    // over other tables would drop the embedded model's measures while leaving its tables behind.
+    // Only a model bound to the workbook's embedded model may rewrite those measures.
+    let embedded = gridcraft_dax::model_file::read_model(&bytes)
+        .map_err(|error| other(format!("the workbook's embedded data model could not be read: {error}")))?;
+    if !model_matches_embedded(model, &embedded) {
+        return Err(other(
+            "the loaded data model does not match the workbook's embedded data model, so its measures cannot be rewritten; load the workbook's own model before creating a PivotTable",
+        ));
+    }
+    let current = embedded.measures;
     // A rewritten script replaces every measure, so keep the ones the workbook's kept model
     // PivotTables still reference (an implicit measure written by an earlier call lives only in
     // the cache). A session measure of the same name wins.
     let (parts, _) = gridcraft_xlsx::read_kept_model_pivots(&d.wb).unwrap_or_default();
     let referenced: std::collections::BTreeSet<String> =
         parts.iter().flat_map(|part| part.spec.values.iter().map(|value| value.measure.clone())).collect();
-    let current = gridcraft_dax::model_file::read_measures(&bytes).unwrap_or_default();
     for name in referenced {
         if measures.iter().any(|measure| measure.name.eq_ignore_ascii_case(&name)) {
             continue;
@@ -1035,12 +1098,33 @@ fn model_data(s: &Session) -> Result<Option<Arc<[u8]>>> {
             measures.push(existing.clone());
         }
     }
-    if measures.is_empty() {
-        return Ok(Some(bytes));
-    }
     let written = gridcraft_dax::model_file::write_measures(&bytes, &measures)
         .map_err(|error| other(format!("the data model could not be written to the workbook: {error}")))?;
     Ok(Some(Arc::from(written)))
+}
+
+/// Whether the session model describes the same tables and columns as the workbook's embedded
+/// model. Hidden internal tables of the embedded model (Excel's `Metrics`) are not part of the
+/// user's model, so only visible tables are compared.
+fn model_matches_embedded(model: &DataModel, embedded: &gridcraft_dax::model_file::ModelData) -> bool {
+    let mut embedded_tables: BTreeMap<String, Vec<String>> = embedded
+        .tables
+        .iter()
+        .filter(|table| table.visible)
+        .map(|table| {
+            let mut columns: Vec<String> = table.columns.iter().map(|column| column.name.to_ascii_lowercase()).collect();
+            columns.sort();
+            (table.name.to_ascii_lowercase(), columns)
+        })
+        .collect();
+    if embedded_tables.len() != model.tables.len() {
+        return false;
+    }
+    model.tables.iter().all(|table| {
+        let mut columns: Vec<String> = table.columns.iter().map(|column| column.name.to_ascii_lowercase()).collect();
+        columns.sort();
+        embedded_tables.remove(&table.name.to_ascii_lowercase()).is_some_and(|embedded| embedded == columns)
+    })
 }
 
 /// The PivotTable's name: the `name` parameter (checked against every PivotTable the workbook
@@ -1398,6 +1482,74 @@ mod tests {
 
     fn filter(all: bool, allowed: Vec<ModelPivotScalar>) -> ModelPivotFilter {
         ModelPivotFilter { field: ModelPivotFieldRef { table: "Sales".into(), column: "Channel".into() }, allowed, include_blank: false, all }
+    }
+
+    #[test]
+    fn an_implicit_measure_formula_identifies_its_column_over_an_ambiguous_caption() {
+        let table = gridcraft_dax::model::ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "Amount2".into(), data_type: Some("Double".into()) },
+            ],
+            rows: Vec::new(),
+        };
+        assert_eq!(
+            column_from_formula(&table, Aggregate::Sum, "SUM(Sales[Amount])").map(|column| column.name.as_str()),
+            Some("Amount"),
+            "the stored formula names the column even when the caption ends in a column name"
+        );
+        assert_eq!(column_from_formula(&table, Aggregate::Sum, "SUM(Sales[Amount2])").map(|column| column.name.as_str()), Some("Amount2"));
+        assert_eq!(column_from_formula(&table, Aggregate::Sum, "AVERAGE(Sales[Amount])"), None, "the aggregate must match the caption");
+        // Without a formula, a caption that fits both `Amount2` and `Amount` cannot pick one.
+        assert_eq!(column_from_caption(&table, "Amount2"), None, "an ambiguous caption is not guessed");
+        assert_eq!(
+            column_from_caption(&table, "Amount3").map(|column| column.name.as_str()),
+            Some("Amount"),
+            "only one column fits a suffixed caption"
+        );
+    }
+
+    #[test]
+    fn a_session_model_is_bound_to_the_embedded_one_only_when_tables_and_columns_match() {
+        let model = DataModel {
+            tables: vec![gridcraft_dax::model::ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: Vec::new(),
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        let embedded = |tables: &[(&str, bool, &[&str])]| gridcraft_dax::model_file::ModelData {
+            tables: tables
+                .iter()
+                .map(|(name, visible, columns)| gridcraft_dax::model_file::ModelTableData {
+                    name: (*name).into(),
+                    visible: *visible,
+                    columns: columns
+                        .iter()
+                        .map(|name| gridcraft_dax::model_file::ModelColumnData {
+                            name: (*name).into(),
+                            data_type: "Double".into(),
+                            values: Vec::new(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert!(model_matches_embedded(&model, &embedded(&[("Sales", true, &["Region", "Amount"])])));
+        assert!(
+            model_matches_embedded(&model, &embedded(&[("Sales", true, &["Region", "Amount"]), ("Metrics", false, &["Defect Qty"])])),
+            "hidden internal tables are not part of the user's model"
+        );
+        assert!(!model_matches_embedded(&model, &embedded(&[("Returns", true, &["Region", "Amount"])])), "an unrelated embedded model is refused");
+        assert!(!model_matches_embedded(&model, &embedded(&[("Sales", true, &["Region"])])), "a missing column is refused");
+        assert!(!model_matches_embedded(&model, &embedded(&[("Sales", true, &["Region", "Amount", "Extra"])])), "an extra column is refused");
     }
 
     #[test]

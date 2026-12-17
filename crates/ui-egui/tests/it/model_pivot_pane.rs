@@ -304,7 +304,9 @@ fn moving_a_field_to_filters_keeps_every_value() {
     h.run_steps(2);
     h.state_mut().run("selection.set", json!({"cell": "B6"})).expect("select the filtered report");
     h.run_steps(2);
+    let before = h.state().session.journal.len();
     click(&mut h, "Apply");
+    assert!(h.state().session.journal.len() > before, "the second Apply ran createPivot");
     assert_eq!(last_command(&h, "dataModel.createPivot")["at"], json!("A3"), "the report keeps its top-left cell");
 }
 
@@ -588,7 +590,9 @@ fn opening_the_pane_outside_every_report_starts_a_new_one() {
     h.run_steps(1);
     assert!(pane_open(&h), "a single click opens the pane");
     click(&mut h, "Category");
+    let before = h.state().session.journal.len();
     click(&mut h, "Apply");
+    assert!(h.state().session.journal.len() > before, "Apply at H20 ran createPivot");
     let params = last_command(&h, "dataModel.createPivot");
     assert!(params.get("name").is_none(), "an unbound pane sends no name: {params:?}");
     assert_eq!(params["replace"], json!(false), "a new report does not replace anything");
@@ -604,8 +608,11 @@ fn opening_the_pane_outside_every_report_starts_a_new_one() {
     click(&mut h, "Show PivotTable Fields");
     assert!(pane_open(&h), "the strip brings the pane back");
     click(&mut h, "Category");
+    let before = h.state().session.journal.len();
     click(&mut h, "Apply");
+    assert!(h.state().session.journal.len() > before, "Apply at K50 ran createPivot");
     let params = last_command(&h, "dataModel.createPivot");
+    assert_eq!(params["at"], json!("K50"), "the reopened pane creates the second report at the active cell");
     assert!(params.get("name").is_none(), "a reopened pane sends no name: {params:?}");
     assert_eq!(params["replace"], json!(false), "the reopened pane does not rewrite the report it wrote before");
 }

@@ -127,15 +127,27 @@ fn clearing_the_slicer_restores_every_row() {
     click(&mut h, "Apply");
     assert_eq!(filters_of(&last_command(&h, "dataModel.createPivot")), vec![("Sales[Region]".to_string(), vec!["East".to_string()])]);
 
-    // Clicking the only selected tile clears the filter, as the engine's slicer does, and the
-    // Clear button does the same: every member allowed again.
+    // Clicking the only selected tile clears the filter, as the engine's slicer does. Apply right
+    // away so a broken tile click cannot be masked by the Clear button below.
+    let before = h.state().session.journal.len();
     click(&mut h, "East");
-    click(&mut h, "Clear Slicer Filter");
     click(&mut h, "Apply");
+    assert!(h.state().session.journal.len() > before, "clicking the selected tile applies the filter");
     let params = last_command(&h, "dataModel.createPivot");
     let filter = params["filters"][0].clone();
     assert_eq!(filter["field"], json!("Sales[Region]"));
-    assert!(filter.get("allowed").is_none(), "clearing the filter restores the page field's (All), not a member list");
+    assert!(filter.get("allowed").is_none(), "clicking the only selected tile restores the page field's (All), not a member list");
+
+    // The Clear button does the same, checked on its own after selecting a member again.
+    click(&mut h, "East");
+    let before = h.state().session.journal.len();
+    click(&mut h, "Clear Slicer Filter");
+    click(&mut h, "Apply");
+    assert!(h.state().session.journal.len() > before, "the Clear button applies the filter");
+    let params = last_command(&h, "dataModel.createPivot");
+    let filter = params["filters"][0].clone();
+    assert_eq!(filter["field"], json!("Sales[Region]"));
+    assert!(filter.get("allowed").is_none(), "the Clear button restores the page field's (All), not a member list");
 
     h.run_steps(2);
     assert_eq!(cell(&h, 2, 0), "Region");

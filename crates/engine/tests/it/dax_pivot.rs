@@ -2,7 +2,7 @@
 //! report cells, the conversion to the pivot-cache spec, and the pivot parts in the saved package.
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_engine::Session;
+use gridcraft_engine::{EngineError, Session};
 use gridcraft_xlsx::read_model_pivots;
 use serde_json::{Value as Json, json};
 
@@ -282,23 +282,28 @@ fn hostile_parameters_never_panic() {
     let mut s = load();
     let huge: Vec<String> = (0..1_000).map(|i| format!("Sales[Region{i}]")).collect();
     let cases = [
-        json!({"measure": 42}),
-        json!({"measure": null}),
-        json!({"measure": "Total Sales", "row_fields": {"a": 1}}),
-        json!({"measure": "Total Sales", "row_fields": huge}),
-        json!({"measure": "Total Sales", "column_fields": [1, 2]}),
-        json!({"measure": "Total Sales", "layout": true}),
-        json!({"measure": "Total Sales", "grand_totals": "yes"}),
-        json!({"measure": "Total Sales", "filters": [1, 2]}),
-        json!({"measure": "Total Sales", "filters": [{"field": "Sales[Region]", "allowed": {"a": 1}}]}),
-        json!({"measure": "Total Sales", "filters": [{"allowed": ["A"]}]}),
-        json!({"measure": "Total Sales", "at": "not a cell"}),
-        json!({"measure": "Total Sales", "at": "A1048576"}),
-        json!({"measure": "Total Sales", "name": 7}),
-        json!({"measure": "Total Sales", "sheet": []}),
+        (json!({"measure": 42}), "`measure` must be a string"),
+        (json!({"measure": null}), "a PivotTable needs `measure` or a column in `values`"),
+        (json!({"measure": "Total Sales", "row_fields": {"a": 1}}), "`row_fields` must be a list of field names"),
+        (json!({"measure": "Total Sales", "row_fields": huge}), "`row_fields` accepts at most 64 fields"),
+        (json!({"measure": "Total Sales", "column_fields": [1, 2]}), "`column_fields` must be a list of field names"),
+        (json!({"measure": "Total Sales", "layout": true}), "`layout` must be a string"),
+        (json!({"measure": "Total Sales", "grand_totals": "yes"}), "`grand_totals` must be true or false"),
+        (json!({"measure": "Total Sales", "filters": [1, 2]}), "a filter needs `field`"),
+        (
+            json!({"measure": "Total Sales", "filters": [{"field": "Sales[Region]", "allowed": {"a": 1}}]}),
+            "`filters` must be a list of {field, allowed} objects",
+        ),
+        (json!({"measure": "Total Sales", "filters": [{"allowed": ["A"]}]}), "a filter needs `field`"),
+        (json!({"measure": "Total Sales", "at": "not a cell"}), "not a cell: `not a cell`"),
+        (json!({"measure": "Total Sales", "at": "A1048576"}), "The PivotTable report will not fit on the sheet"),
+        (json!({"measure": "Total Sales", "name": 7}), "`name` must be a string"),
+        (json!({"measure": "Total Sales", "sheet": []}), "`sheet` must be a string"),
     ];
-    for params in cases {
-        assert!(s.execute("dataModel.createPivot", params.clone()).is_err(), "{params} must be refused");
+    for (params, expected) in cases {
+        let error = s.execute("dataModel.createPivot", params.clone()).expect_err(&format!("{params} must be refused"));
+        assert!(!matches!(error, EngineError::Internal(..)), "{params} was refused by a caught panic: {error}");
+        assert!(error.to_string().contains(expected), "{params}: expected `{expected}` in `{error}`");
         assert_eq!(cell(&s, 0, 0), "", "{params} wrote nothing");
     }
     assert!(s.doc().expect("doc").undo.is_empty(), "no failed call records an undo step");
@@ -888,6 +893,58 @@ fn a_column_value_round_trips_through_the_field_list() {
         }),
     );
     assert_eq!(again["values"], json!(["Sum of Amount"]));
+}
+
+#[test]
+fn an_ambiguous_implicit_measure_caption_does_not_pick_a_column() {
+    // `Sum of Amount` is taken by an explicit measure, so the implicit measure over `Amount` is
+    // called `Sum of Amount2`. With a column named `Amount2` too, the caption alone cannot say
+    // which column the pivot sums: guessing would make the field list re-apply the wrong column.
+    let mut s = load_json(
+        r##"{
+        "tables": [{"name":"Sales",
+                    "columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Amount2","data_type":"Double"}],
+                    "rows":[["East",10,100],["West",20,200]]}],
+        "relationships": [],
+        "measures": [{"name":"Sum of Amount","formula":"1","table":"Sales"}]
+    }"##,
+    );
+    let reply = create(&mut s, json!({"values": [{"column": "Sales[Amount]", "aggregate": "Sum"}], "row_fields": ["Sales[Region]"], "name": "Mine"}));
+    assert_eq!(reply["values"], json!(["Sum of Amount2"]));
+    let listing = fields(&mut s, json!({"name": "Mine"}));
+    assert_eq!(
+        listing["selected"]["values"],
+        json!(["Sum of Amount2"]),
+        "an ambiguous caption is not resolved to a column: the field list reports the name instead of summing the wrong column"
+    );
+}
+
+#[test]
+fn a_workbook_model_that_is_not_the_session_model_is_not_rewritten() {
+    let mut s = load();
+    // A workbook carrying an embedded model part that is not the loaded JSON model: the command
+    // must refuse before it rewrites the workbook's measures or writes any report cell.
+    {
+        let doc = s.doc_mut().expect("doc");
+        let wb = std::sync::Arc::make_mut(&mut doc.wb);
+        wb.preserved = Some(std::sync::Arc::new(gridcraft_engine::model::Preserved {
+            parts: vec![gridcraft_engine::model::PreservedPart {
+                name: "xl/model/item.data".into(),
+                data: std::sync::Arc::from(&b"not the loaded model"[..]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+    }
+    let error = s
+        .execute("dataModel.createPivot", json!({"measure": "Total Sales", "row_fields": ["Sales[Region]"], "at": "F1"}))
+        .expect_err("the workbook's embedded model is not the loaded model");
+    assert!(error.to_string().contains("embedded data model"), "{error}");
+    assert_eq!(cell(&s, 0, 0), "", "nothing was written");
+    assert!(s.doc().expect("doc").undo.is_empty(), "no undo step was recorded");
+    let part =
+        s.doc().expect("doc").wb.preserved.as_ref().and_then(|preserved| preserved.parts.iter().find(|part| part.name == "xl/model/item.data"));
+    assert_eq!(part.map(|part| part.data.as_ref()), Some(&b"not the loaded model"[..]), "the embedded model part is untouched");
 }
 
 #[test]
