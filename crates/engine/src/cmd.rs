@@ -515,6 +515,13 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(t0) = t0 {
         eprintln!("commit: + rows {:?}", since(t0));
     }
+    // An edit that shows another sheet (a new or copied one, a moved one, a deleted one's
+    // neighbour) keeps the selection of the sheet it leaves, as switching sheets does.
+    if let Some(left) = d.wb.active().map(|sh| sh.uid.get())
+        && wb.active().is_none_or(|sh| sh.uid.get() != left)
+    {
+        d.sheet_selections.insert(left, d.selection.clone());
+    }
     d.wb = std::sync::Arc::new(wb);
     d.selection = sel;
     Ok(r)

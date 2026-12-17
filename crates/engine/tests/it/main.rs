@@ -39,6 +39,7 @@ mod row_autofit;
 mod saved_formula_values;
 mod sheet_copy_spill;
 mod sheet_name_quoting;
+mod sheet_selection_memory;
 mod sparse_clear_invalidation;
 mod stored_list_shape;
 mod structural_edit_rewrite;

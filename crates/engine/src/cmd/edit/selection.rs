@@ -44,20 +44,17 @@ impl crate::DocState {
         if i >= self.wb.sheets.len() || i == self.wb.active_sheet() {
             return;
         }
-        let cur = self.wb.active_sheet();
-        if self.sheet_selections.len() < self.wb.sheets.len() {
-            self.sheet_selections.resize(self.wb.sheets.len(), crate::Selection::default());
-        }
-        if let Some(slot) = self.sheet_selections.get_mut(cur) {
-            *slot = self.selection.clone();
+        if let Some(sheet) = self.wb.active() {
+            self.sheet_selections.insert(sheet.uid.get(), self.selection.clone());
         }
         // View state: set in place, so the workbook is neither copied nor made dirty.
         self.wb.set_active_sheet(i);
         self.selection = self.remembered_sheet_selection(i);
     }
 
-    fn remembered_sheet_selection(&self, sheet: usize) -> crate::Selection {
-        let mut selection = self.sheet_selections.get(sheet).cloned().unwrap_or_default();
+    pub(crate) fn remembered_sheet_selection(&self, sheet: usize) -> crate::Selection {
+        let remembered = self.wb.sheet(sheet).and_then(|sh| self.sheet_selections.get(&sh.uid.get()));
+        let mut selection = remembered.cloned().unwrap_or_default();
         // A first visit starts at A1 and selects the whole merged cell it belongs to (#1348).
         if selection == crate::Selection::default()
             && let Some(sh) = self.wb.sheet(sheet)
