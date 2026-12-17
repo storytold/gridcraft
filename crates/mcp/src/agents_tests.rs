@@ -74,7 +74,7 @@ fn serve_with_folders(requests: Receiver<ControlRequest>, folders: Value) {
 /// The window in `dir`, signed in with its token, as `mcp --connect` reaches it.
 fn signed_in(dir: &Path, server: &Listening) -> Window {
     let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).unwrap().trim().to_owned();
-    let mut window = Window::new(server.addr.port(), token);
+    let window = Window::new(server.addr.port(), token);
     window.connect().unwrap();
     window
 }
