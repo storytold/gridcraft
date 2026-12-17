@@ -19,6 +19,10 @@ const MAX_SCAN_WORK: u64 = 1 << 28;
 /// Most points one filled path may have: more is skipped before any edge is built. Chart
 /// renderers cap and decimate their paths far below this; it only bounds direct callers.
 const MAX_FILL_POINTS: usize = 1 << 22;
+/// Aggregate edge allowance for one queued opaque batch. Each edge is 24 bytes, so a batch
+/// retains at most ~24 MiB of prepared geometry; the scan-work allowance only counts scanning,
+/// not the edge vectors a same-colour run would otherwise hold until its colour changes.
+const MAX_OPAQUE_BATCH_EDGES: usize = 1 << 20;
 
 /// Most points one stroked polyline may have: more is skipped before any segment path is built
 /// (each segment becomes its own quad). Charts hold at most 100,000 points per series and draw far
@@ -49,6 +53,8 @@ struct BatchPath {
 struct OpaqueBatch {
     color: Rgba,
     paths: Vec<BatchPath>,
+    /// Sum of `paths[i].edges.len()`, bounded by [`MAX_OPAQUE_BATCH_EDGES`].
+    edges: usize,
 }
 
 struct Canvas {
@@ -238,14 +244,23 @@ impl Canvas {
         }
         edges.sort_by(|a, b| a[0].total_cmp(&b[0]));
         let prepared = BatchPath { edges, next: 0, active: Vec::new(), x0, x1, y0, y1 };
+        let edge_count = prepared.edges.len();
         if color[3] == 255 {
-            if self.opaque.as_ref().is_some_and(|batch| batch.color != color) {
+            if self.opaque.as_ref().is_some_and(|batch| batch.color != color || batch.edges.saturating_add(edge_count) > MAX_OPAQUE_BATCH_EDGES) {
                 self.flush_cover();
             }
-            self.opaque.get_or_insert_with(|| OpaqueBatch { color, paths: Vec::new() }).paths.push(prepared);
+            if edge_count > MAX_OPAQUE_BATCH_EDGES {
+                // A single path over the aggregate allowance is scan-converted without being
+                // queued: the batch never retains more than the allowance.
+                self.scan_batch(OpaqueBatch { color, paths: vec![prepared], edges: 0 });
+            } else {
+                let batch = self.opaque.get_or_insert_with(|| OpaqueBatch { color, paths: Vec::new(), edges: 0 });
+                batch.edges += edge_count;
+                batch.paths.push(prepared);
+            }
         } else {
             self.flush_cover();
-            self.scan_batch(OpaqueBatch { color, paths: vec![prepared] });
+            self.scan_batch(OpaqueBatch { color, paths: vec![prepared], edges: 0 });
         }
     }
 }
@@ -652,6 +667,23 @@ mod tests {
         let img = rasterize(&[left, right], 4, 4, [0, 0, 0, 0]);
         let at = (2 + 4 * 2) * 4;
         assert_eq!(&img[at..at + 4], &[255, 0, 0, 255], "the shared-edge pixel is fully covered");
+    }
+
+    /// Security: a same-colour opaque run bounds the prepared geometry it queues. Previously one
+    /// batch retained every path's complete edge vector until the colour changed, so many copies
+    /// of a near-cap polygon held hundreds of megabytes before any scanning started.
+    #[test]
+    fn opaque_batch_retains_at_most_the_edge_allowance() {
+        let n = MAX_OPAQUE_BATCH_EDGES / 2 + 10;
+        let pts: Vec<[f32; 2]> = (0..=n).map(|i| [if i % 2 == 0 { 0.0 } else { 1.0 }, i as f32 * 0.01]).collect();
+        let path = vec![pts];
+        let mut cv = Canvas { w: 4, h: 4, buf: vec![0; 64], acc: Vec::new(), work: u64::MAX, opaque: None };
+        cv.fill(&path, [255, 0, 0, 255]);
+        cv.fill(&path, [255, 0, 0, 255]);
+        let queued = cv.opaque.as_ref().expect("second path is queued");
+        assert!(queued.edges <= MAX_OPAQUE_BATCH_EDGES, "queued edges {} exceed allowance", queued.edges);
+        assert_eq!(queued.edges, queued.paths.iter().map(|p| p.edges.len()).sum::<usize>());
+        assert!(cv.buf[3] > 0, "the flushed first path painted its pixels");
     }
 
     /// Identical overlapping opaque fills cover the same half of a boundary pixel twice; their

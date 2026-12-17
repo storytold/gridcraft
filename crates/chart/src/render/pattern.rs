@@ -868,17 +868,20 @@ mod tests {
     }
 
     /// Adjacent ring quads and neighbouring tiles share edges that run through pixel centres
-    /// (`x = 4.5, 13.5, …`). The rasteriser must union their coverage; blending each partial
+    /// (`x = 4.5, 9.5, …`). The rasteriser must union their coverage; blending each partial
     /// coverage separately left a 25%-transparent seam over the background.
+    ///
+    /// The surface is small enough that the pattern keeps its 4.5 px lattice: at 100×100 the
+    /// primitive budget doubles the tile to 9 px, whose holes fall on the sampled columns.
     #[test]
     fn a_dense_percent_pattern_has_no_seam_at_shared_edges() {
         let pattern = pat("pct90", [0, 0, 0, 0]);
-        let prims = rect_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &pattern, Vec::new());
-        let pixels = crate::raster::rasterize(&prims, 100, 100, [0, 0, 0, 0]);
+        let prims = rect_prims(Bx { x: 0.0, y: 0.0, w: 30.0, h: 30.0 }, &pattern, Vec::new());
+        let pixels = crate::raster::rasterize(&prims, 30, 30, [0, 0, 0, 0]);
         let mut seams = 0;
-        for x in [4usize, 13, 22, 31, 40, 49, 58, 67, 76, 85, 94] {
-            for y in 0..100 {
-                let alpha = pixels[(y * 100 + x) * 4 + 3];
+        for x in [4usize, 13, 22] {
+            for y in 0..30 {
+                let alpha = pixels[(y * 30 + x) * 4 + 3];
                 if alpha < 255 {
                     seams += 1;
                 }

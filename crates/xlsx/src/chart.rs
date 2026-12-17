@@ -3257,12 +3257,15 @@ struct SeriesStyle<'a> {
     si: usize,
     spec: Option<&'a gridcraft_model::ChartSeriesFormat>,
     stock_close: bool,
+    /// Chart-level Data Labels toggle: disabled labels must not be re-enabled by native series
+    /// flags, though the stored series content configuration is kept for a later re-enable.
+    show_labels: bool,
 }
 
 /// Series `s` in group `g`, drawn as `style.own`: a line or scatter series keeps its own markers
 /// or lines within its group.
 fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut dyn PictureSink) -> String {
-    let SeriesStyle { own, wb, si, spec, stock_close } = style;
+    let SeriesStyle { own, wb, si, spec, stock_close, show_labels } = style;
     let g = match (g, group_for(own)) {
         (G::Line { grouping, .. }, G::Line { markers, .. }) => G::Line { grouping, markers },
         (G::Scatter { .. }, mine @ G::Scatter { .. }) => mine,
@@ -3343,7 +3346,7 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
     // the group's point indices are shared by every series and cannot express a scoped delete.
     if let Some(style) = stored
         && let Some(labels) = style.data_labels.as_ref()
-        && (!style.data_labels_inherit || !labels.points.is_empty())
+        && (!labels.points.is_empty() || (show_labels && !style.data_labels_inherit))
     {
         let mut dl = String::from("<c:dLbls>");
         for (index, label) in &labels.points {
@@ -3351,10 +3354,12 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
                 dl.push_str(&point_labels_xml(*index, label, sink));
             }
         }
-        if !style.data_labels_inherit {
-            // Explicit series flags override the chart group's content natively, so a reader that
-            // ignores the GridCraft extension still sees them. A point-only block stays free of
-            // content flags and inherits the group's.
+        // Explicit series flags override the chart group's content natively, so a reader that
+        // ignores the GridCraft extension still sees them. While the chart-level Data Labels
+        // toggle is off they are suppressed natively (the group writes `showVal=0`), keeping the
+        // stored configuration in the extension so turning labels back on restores it; a
+        // point-only block stays free of content flags and inherits the group's.
+        if !style.data_labels_inherit && show_labels {
             let flags = [
                 ("showLegendKey", labels.show_legend_key),
                 ("showVal", labels.show_value),
@@ -3653,6 +3658,7 @@ fn group_xml(
                     si,
                     spec: ch.format.series.get(i),
                     stock_close: g == G::Stock && position + 1 == series.len(),
+                    show_labels: ch.data_labels,
                 },
                 sink,
             )
@@ -4140,7 +4146,7 @@ mod marker_safety_tests {
             &series,
             0,
             G::Line { grouping: "standard", markers: true },
-            SeriesStyle { own: ChartKind::LineMarkers, wb: &Workbook::default(), si: 0, spec: Some(&format), stock_close: false },
+            SeriesStyle { own: ChartKind::LineMarkers, wb: &Workbook::default(), si: 0, spec: Some(&format), stock_close: false, show_labels: true },
             &mut NoPicture,
         );
         assert!(xml.contains("<c:symbol val=\"circle\"/>"));

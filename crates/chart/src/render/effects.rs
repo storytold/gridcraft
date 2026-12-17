@@ -169,7 +169,7 @@ fn fitted_radius(shape: &Shape<'_>, radius: f32) -> f32 {
         return 0.0;
     }
     let limit = match *shape {
-        Shape::Rect { w, h } => (w.min(h) / 2.0).max(0.0),
+        Shape::Rect { w, h, .. } => (w.min(h) / 2.0).max(0.0),
         Shape::Polygon(pts) if pts.len() >= 3 => {
             let n = pts.len() as f32;
             let cx = pts.iter().map(|p| p[0]).sum::<f32>() / n;

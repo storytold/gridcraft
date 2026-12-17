@@ -243,11 +243,26 @@ fn soft_edge_feathers_an_opaque_bar_into_the_background() {
         0,
         ChartSeriesFormat { effects: ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() }, ..Default::default() },
     );
+    let plain = rendered(&chart(kind), kind);
+    let bar = plain
+        .iter()
+        .find_map(|p| match p {
+            Prim::Rect { x, y, w, h, fill: Some([20, 96, 130, 255]), .. } if *w > 10.0 && *h > 10.0 && *x > 40.0 && *y > 40.0 => {
+                Some((*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .expect("a plain bar");
     let prims = rendered(&with, kind);
     let interior = prims
         .iter()
         .find_map(|p| match p {
-            Prim::Rect { x, y, w, h, fill: Some([20, 96, 130, 255]), .. } if *w > 10.0 && *h > 10.0 && *x > 40.0 && *y > 40.0 => {
+            Prim::Rect { x, y, w, h, fill: Some([20, 96, 130, 255]), .. }
+                if (*x - (bar.0 + 4.0)).abs() < 0.01
+                    && (*y - (bar.1 + 4.0)).abs() < 0.01
+                    && (*w - (bar.2 - 8.0)).abs() < 0.01
+                    && (*h - (bar.3 - 8.0)).abs() < 0.01 =>
+            {
                 Some((*x, *y, *w, *h))
             }
             _ => None,

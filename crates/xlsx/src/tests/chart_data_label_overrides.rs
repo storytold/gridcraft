@@ -138,7 +138,7 @@ fn a_point_only_series_block_inherits_the_group_content() {
 
     ch.data_labels = true;
     let saved = written(&ch);
-    let series = saved.split("<c:ser>").nth(1).expect("series element");
+    let series = saved.split("<c:ser>").nth(1).and_then(|part| part.split("</c:ser>").next()).expect("series element");
     assert!(!series.contains("<c:showVal") && !series.contains("<c:showCatName"), "a point-only block emits no content flags: {saved}");
     let back = read(&saved);
     let style = back.format.series.get(&0).expect("series point overrides after save");
@@ -164,7 +164,7 @@ fn explicit_series_flags_are_written_natively_without_point_overrides() {
         },
     );
     let xml = written(&ch);
-    let series = xml.split("<c:ser>").nth(1).expect("series element");
+    let series = xml.split("<c:ser>").nth(1).and_then(|part| part.split("</c:ser>").next()).expect("series element");
     assert!(series.contains("<c:dLbls>"), "the series states its own label block: {xml}");
     assert!(series.contains("<c:showVal val=\"1\"/>") && series.contains("<c:showCatName val=\"0\"/>"), "series content flags are native: {xml}");
     let start = xml.find("<c:extLst>").expect("extension");
@@ -195,6 +195,45 @@ fn explicit_series_label_flags_win_over_the_group_content() {
     let labels = style.data_labels.as_ref().expect("series label block after save");
     assert!(labels.show_value && !labels.show_category_name, "series flags survive the round trip");
     assert!(labels.points[&2].delete);
+}
+
+/// Turning the chart-level Data Labels toggle off suppresses the series' native content flags
+/// while keeping the stored series configuration, so re-enabling labels restores it.
+#[test]
+fn disabling_data_labels_suppresses_series_flags_and_keeps_them_stored() {
+    let mut ch = chart();
+    ch.data_labels = false;
+    let mut labels = ChartDataLabels { show_value: true, show_category_name: false, ..Default::default() };
+    labels.points.insert(1, ChartPointLabels { delete: true, ..Default::default() });
+    ch.format.series.insert(0, ChartSeriesFormat { data_labels: Some(labels), data_labels_inherit: false, ..Default::default() });
+    let xml = written(&ch);
+    let series = xml.split("<c:ser>").nth(1).and_then(|part| part.split("</c:ser>").next()).expect("series element");
+    assert!(!series.contains("<c:showVal val=\"1\"/>"), "disabled labels emit no enabled series flags: {xml}");
+    assert!(series.contains("<c:delete val=\"1\"/>"), "point overrides stay native: {xml}");
+    assert!(xml.contains("<c:showVal val=\"0\"/>"), "the chart group states labels are off: {xml}");
+    let back = read(&xml);
+    assert!(!back.data_labels, "disabled labels stay disabled after a save: {xml}");
+    let style = back.format.series.get(&0).expect("stored series label configuration");
+    assert!(!style.data_labels_inherit);
+    let stored = style.data_labels.as_ref().expect("series labels");
+    assert!(stored.show_value && !stored.show_category_name, "the stored configuration is kept: {stored:?}");
+    assert!(stored.points[&1].delete, "the point override survives the disabled save: {stored:?}");
+
+    let mut reenabled = back;
+    reenabled.data_labels = true;
+    let xml = written(&reenabled);
+    let series = xml.split("<c:ser>").nth(1).and_then(|part| part.split("</c:ser>").next()).expect("series element");
+    assert!(
+        series.contains("<c:showVal val=\"1\"/>") && series.contains("<c:showCatName val=\"0\"/>"),
+        "re-enabling labels restores the explicit series flags: {xml}"
+    );
+    let back = read(&xml);
+    assert!(back.data_labels);
+    let style = back.format.series.get(&0).expect("series label configuration after re-enable");
+    assert!(!style.data_labels_inherit);
+    let labels = style.data_labels.as_ref().expect("series labels after re-enable");
+    assert!(labels.show_value && !labels.show_category_name, "explicit series flags survive the round trip: {labels:?}");
+    assert!(labels.points[&1].delete, "the point override survives re-enabling: {labels:?}");
 }
 
 /// Deleting one point in one series must not hide that point in the other series.

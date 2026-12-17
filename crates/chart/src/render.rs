@@ -908,7 +908,9 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
                             return None;
                         }
                         let rect = rect.map(|v| v.clamp(0.0, 1.0));
-                        (rect[2] > rect[0] && rect[3] > rect[1]).then_some(rect)
+                        // A mirrored tile has reversed endpoints (`right < left` / `bottom < top`),
+                        // which the rasteriser, SVG and print exporters sample back-to-front.
+                        (rect[2] != rect[0] && rect[3] != rect[1]).then_some(rect)
                     });
                     // Clipping trims the destination; the visible part must map to the matching part
                     // of the source instead of stretching the whole picture into the remainder.
@@ -921,7 +923,7 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
                         if fx0 > 0.0 || fx1 < 1.0 || fy0 > 0.0 || fy1 < 1.0 {
                             let (dw, dh) = (base[2] - base[0], base[3] - base[1]);
                             let rect = [base[0] + dw * fx0, base[1] + dh * fy0, base[0] + dw * fx1, base[1] + dh * fy1].map(|v| v.clamp(0.0, 1.0));
-                            if rect[2] > rect[0] && rect[3] > rect[1] {
+                            if rect[2] != rect[0] && rect[3] != rect[1] {
                                 source = Some(rect);
                             }
                         }
