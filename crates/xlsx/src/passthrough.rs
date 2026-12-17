@@ -69,6 +69,7 @@ pub use read::KeptReader;
 pub use rebase::{SheetKept, rebase_links};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
+pub(crate) use write::used_pivot_caches;
 pub use write::{
     KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, workbook_elements, write_kept_chart, write_package_rels, write_workbook,
 };

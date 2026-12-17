@@ -932,6 +932,148 @@ fn removing_a_web_connection_a_kept_pivot_cache_uses_fails_the_save() {
     });
     removed.preserved = Some(std::sync::Arc::new(kept));
     removed.web_connections.clear();
-    let err = write_xlsx(&removed).expect_err("a kept PivotTable would point at no connection").to_string();
+    // No PivotTable uses the cache any more (its sheet was deleted): the save leaves the cache out,
+    // and the connection may go.
+    assert!(write_xlsx(&removed).is_ok());
+    // A PivotTable on a sheet still uses it.
+    let mut sheet_kept = gridcraft_model::Preserved::default();
+    sheet_kept.parts.push(gridcraft_model::PreservedPart {
+        name: "xl/pivotTables/pivotTable1.xml".into(),
+        content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml".into(),
+        data: format!(r#"<pivotTableDefinition xmlns="{NS_MAIN}" name="P" cacheId="1"/>"#).into_bytes().into(),
+        rels: vec![gridcraft_model::PreservedRel {
+            id: "rId1".into(),
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition".into(),
+            target: format!("/{name}"),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    removed.sheet_mut(0).unwrap().preserved = Some(std::sync::Arc::new(sheet_kept));
+    let err = match write_xlsx(&removed) {
+        Ok(_) => panic!("a kept PivotTable would point at no connection"),
+        Err(e) => e.to_string(),
+    };
     assert!(err.contains("PivotTable") && err.contains("unlink"), "{err}");
+}
+
+#[test]
+fn a_connection_names_its_table_as_the_worksheet_writes_it() {
+    // A name a worksheet table can't have is written with `_` for the space.
+    let mut wb = workbook();
+    wb.sheet_mut(0).unwrap().tables[0].name = "Sales Data".into();
+    let (again, rep) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert!(again.web_connections.iter().filter(|c| c.format != WebFormat::Json).all(|c| c.table_id.is_some()), "{:?}", again.web_connections);
+    assert!(rep.warnings.iter().all(|w| !w.contains("not found")), "{:?}", rep.warnings);
+}
+
+#[test]
+fn a_connection_left_unread_takes_no_place_under_the_limit() {
+    // First, one of ours that is not read: no id, and settings a save would lose writing it anew.
+    let unread =
+        format!(r#"<connection name="Lead" refreshedVersion="6" saveData="0">{}</connection>"#, ext(r#"format="json" url="https://example.com/x""#));
+    let all: String = (0..MAX_WEB_CONNECTIONS)
+        .map(|i| {
+            format!(
+                r#"<connection id="{}" name="Feed {i}" refreshedVersion="6" saveData="1">{}</connection>"#,
+                1000 + i,
+                ext(&format!(r#"format="json" url="https://example.com/{i}.json""#))
+            )
+        })
+        .collect();
+    let (wb, rep) = read_xlsx(&file_with(&format!("{unread}{all}"))).unwrap();
+    assert_eq!(wb.web_connections.len(), MAX_WEB_CONNECTIONS);
+    assert!(rep.warnings.iter().all(|w| !w.contains("past the first")), "{:?}", rep.warnings);
+    // In a part pass-through drops, one with a usable id is left unread for its `saveData` alone.
+    let dropped = format!(
+        r#"<connection id="1" name="Lead" refreshedVersion="6" saveData="0">{}</connection>"#,
+        ext(r#"format="json" url="https://example.com/x""#)
+    );
+    let (wb, rep) = read_xlsx(&file_not_kept(&format!("{dropped}{all}"))).unwrap();
+    assert_eq!(wb.web_connections.len(), MAX_WEB_CONNECTIONS);
+    assert!(rep.warnings.iter().all(|w| !w.contains("past the first")), "{:?}", rep.warnings);
+}
+
+#[test]
+fn renaming_or_removing_its_table_keeps_what_the_file_held() {
+    // An HTML connection in GridCraft's own form, with a comment GridCraft does not write: written
+    // anew it would lose the comment and become a standard web query.
+    let held = format!(
+        r#"<connection id="1" name="Rates page" refreshedVersion="6" saveData="1"><!-- checked -->{}</connection>"#,
+        ext(r#"format="html" url="https://example.com/rates" pageTable="rates" occurrence="0" table="Rates""#)
+    );
+    let mut parts = unzip(&write_xlsx(&workbook()).unwrap());
+    parts.insert(PART.into(), format!(r#"<?xml version="1.0"?><connections xmlns="{NS_MAIN}">{held}</connections>"#).into_bytes());
+    let (wb, _) = read_xlsx(&rezip(&parts)).unwrap();
+    assert_eq!(wb.web_connections.len(), 1);
+    let kept = |c: &El| c.attr("type").is_none() && c.child("webPr").is_none();
+    let table = |c: &El| c.path(&["extLst", "ext", "webConnection"]).and_then(|g| g.attr("table")).map(str::to_string);
+
+    let mut renamed = wb.clone();
+    renamed.sheet_mut(0).unwrap().tables[0].name = "Rates2027".into();
+    let bytes = write_xlsx(&renamed).unwrap();
+    let text = connections_text(&bytes).unwrap();
+    let c = &saved(&bytes)[0];
+    assert!(text.contains("<!-- checked -->") && kept(c), "{text}");
+    assert_eq!(table(c).as_deref(), Some("Rates2027"));
+    let (again, _) = read_xlsx(&bytes).unwrap();
+    assert_eq!(again.web_connections[0].table_id, Some(again.sheets[0].tables[0].id));
+
+    let mut removed = wb;
+    removed.sheet_mut(0).unwrap().tables.clear();
+    let bytes = write_xlsx(&removed).unwrap();
+    let c = &saved(&bytes)[0];
+    assert!(connections_text(&bytes).unwrap().contains("<!-- checked -->") && kept(c));
+    assert_eq!(table(c), None);
+}
+
+/// A file whose connections part holds `connections` and relates to a part the package lacks:
+/// pass-through drops it, so a save writes every connection anew.
+fn file_not_kept(connections: &str) -> Vec<u8> {
+    let part = format!(
+        r#"<?xml version="1.0"?><connections xmlns="{NS_MAIN}" xmlns:xr16="http://schemas.microsoft.com/office/spreadsheetml/2017/revision16">{connections}</connections>"#
+    );
+    let part_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="urn:example:other" Target="missing.xml"/></Relationships>"#;
+    let rel = r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections" Target="connections.xml"/>"#;
+    super::minimal("<sheetData/>", &[(PART, part.as_str()), ("xl/_rels/connections.xml.rels", part_rels)], rel, "")
+}
+
+#[test]
+fn a_connection_whose_part_is_not_kept_is_not_saved_without_its_settings() {
+    let conn = |id: u32, name: &str, attrs: &str| {
+        format!(
+            r#"<connection id="{id}"{attrs} name="{name}" refreshedVersion="6">{}</connection>"#,
+            ext(r#"format="json" url="https://example.com/x""#)
+        )
+    };
+    // Excel writes a revision id on every connection: a save may drop it.
+    let excel = conn(3, "Excel", r#" xr16:uid="{0B0C2E54-0000-4000-8000-000000000001}" saveData="1""#);
+    let (wb, rep) =
+        read_xlsx(&file_not_kept(&format!("{}{}{excel}", conn(1, "Held", r#" saveData="0""#), conn(2, "Plain", r#" saveData="1""#)))).unwrap();
+    assert!(wb.preserved.as_deref().is_none_or(|p| p.parts.iter().all(|q| !q.name.ends_with("connections.xml"))), "the part is not kept");
+    assert_eq!(wb.web_connections.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Plain", "Excel"]);
+    // What is left out is counted as lost on save, not as kept in the file.
+    assert!(rep.warnings.iter().any(|w| w.starts_with('1') && w.contains("leaves them out")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().all(|w| !w.contains("keeps them") && !w.contains("Held") && !w.contains("://")), "{:?}", rep.warnings);
+    let bytes = write_xlsx(&wb).unwrap();
+    let all = saved(&bytes);
+    assert!(all.iter().any(|c| c.attr("name") == Some("Excel")), "{:?}", connections_text(&bytes));
+    assert!(all.iter().all(|c| c.attr("name") != Some("Held") || !c.flag("saveData", false)), "{:?}", connections_text(&bytes));
+}
+
+#[test]
+fn a_table_named_in_another_case_is_kept_byte_for_byte() {
+    let mut one = workbook();
+    one.web_connections.truncate(1);
+    let mut parts = unzip(&write_xlsx(&one).unwrap());
+    let text = String::from_utf8(parts.remove(PART).unwrap()).unwrap();
+    assert!(text.contains(r#"table="Rates""#), "{text}");
+    let text = text.replace(r#"table="Rates""#, r#"table="rates""#);
+    parts.insert(PART.into(), text.clone().into_bytes());
+    let (wb, _) = read_xlsx(&rezip(&parts)).unwrap();
+    assert!(wb.web_connections[0].table_id.is_some());
+    let start = text.find("<connection ").unwrap();
+    let stop = text.find("</connection>").unwrap() + "</connection>".len();
+    let again = connections_text(&write_xlsx(&wb).unwrap()).unwrap();
+    assert!(again.contains(&text[start..stop]), "{again}");
 }

@@ -146,7 +146,7 @@ impl WebConnection {
     /// next open. It does not make the address safe to fetch.
     pub fn problem(&self) -> Option<&'static str> {
         if !Self::is_name(&self.name) {
-            return Some("its name is empty, longer than 255 characters or holds a control character");
+            return Some("its name is empty, longer than 255 characters or holds a character a file can't hold");
         }
         if !Self::is_web_url(&self.url) {
             return Some("its address is not a complete http or https address");
@@ -154,7 +154,7 @@ impl WebConnection {
         if let WebFormat::Html { table, .. } = &self.format
             && !Self::is_name(table)
         {
-            return Some("its page table is empty, longer than 255 characters or holds a control character");
+            return Some("its page table is empty, longer than 255 characters or holds a character a file can't hold");
         }
         if self.interval_minutes > Self::MAX_INTERVAL_MINUTES {
             return Some("its refresh interval is longer than 32,767 minutes");
@@ -163,19 +163,25 @@ impl WebConnection {
     }
 
     /// Whether `s` can be a connection's or a page table's name: not blank, at most
-    /// [`WebConnection::MAX_NAME_CHARS`], and no control character, which a file would not give
-    /// back as it was.
+    /// [`WebConnection::MAX_NAME_CHARS`], and no control character or U+FFFE and U+FFFF, which a
+    /// file would not give back as it was.
     pub fn is_name(s: &str) -> bool {
-        !s.trim().is_empty() && s.chars().count() <= Self::MAX_NAME_CHARS && !s.chars().any(char::is_control)
+        !s.trim().is_empty() && s.chars().count() <= Self::MAX_NAME_CHARS && !s.chars().any(Self::unkept)
+    }
+
+    /// A character an XML file can't hold as it is: a control character, or U+FFFE and U+FFFF,
+    /// which XML has no place for.
+    fn unkept(c: char) -> bool {
+        c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}')
     }
 
     /// Whether `url` is a complete `http` or `https` address a connection may hold: a host after
     /// the scheme (a name, or an IPv6 address in brackets), a port of at most 65535 if any, no
-    /// whitespace or control character, and at most [`WebConnection::MAX_URL_BYTES`]. Readers use
+    /// whitespace or character a file can't hold, and at most [`WebConnection::MAX_URL_BYTES`]. Readers use
     /// it to leave an address like `https://`, `http:///path` or `https://a:1:2/` unread; it does
     /// not make an address safe to fetch.
     pub fn is_web_url(url: &str) -> bool {
-        if url.len() > Self::MAX_URL_BYTES || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        if url.len() > Self::MAX_URL_BYTES || url.chars().any(|c| c.is_whitespace() || Self::unkept(c)) {
             return false;
         }
         let scheme = ["https://", "http://"].into_iter().find(|p| url.get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p)));
@@ -1842,6 +1848,10 @@ mod tests {
             WebConnection { url: "https://".into(), ..fine.clone() },
             WebConnection { format: WebFormat::Html { table: String::new(), occurrence: 0 }, ..fine.clone() },
             WebConnection { format: WebFormat::Html { table: "Line\nbreak".into(), occurrence: 0 }, ..fine.clone() },
+            // XML has no place for U+FFFE and U+FFFF: a file would drop them.
+            WebConnection { name: "Rates\u{FFFE}".into(), ..fine.clone() },
+            WebConnection { format: WebFormat::Html { table: "rates\u{FFFF}".into(), occurrence: 0 }, ..fine.clone() },
+            WebConnection { url: "https://example.com/\u{FFFF}".into(), ..fine.clone() },
             WebConnection { interval_minutes: WebConnection::MAX_INTERVAL_MINUTES + 1, ..fine.clone() },
         ];
         for c in &broken {

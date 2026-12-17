@@ -462,16 +462,9 @@ pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels,
     drawing_rels.add("chart", &format!("/{name}"))
 }
 
-/// Writes the workbook's kept parts and relationships. Chart sheets that can't be written back
-/// (see [`chart_sheet_usable`]) are left out with the parts only they reach.
-pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> WorkbookKept {
-    let Some(p) = wb.preserved.as_deref() else { return WorkbookKept::default() };
-    let (live, dropped): (Vec<&PreservedSheet>, Vec<&PreservedSheet>) = {
-        let mut refs = HashMap::new();
-        p.sheets.iter().partition(|s| chart_sheet_usable(wb, p, s, &mut refs))
-    };
-    let root_of = |s: &PreservedSheet| p.rels.iter().find(|r| r.id == s.rel_id);
-    // Pivot caches no kept PivotTable of a sheet uses any more (their sheets were deleted).
+/// The kept pivot caches, by normalized part name, that a kept PivotTable of a sheet still uses: a
+/// save writes only these.
+pub(crate) fn used_pivot_caches(wb: &Workbook, p: &Preserved) -> HashSet<String> {
     let sheet_parts = || wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter());
     let mut used_caches: HashSet<String> = sheet_parts()
         .flat_map(|part| part.rels.iter())
@@ -495,6 +488,20 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             .filter_map(|part| xml::parse(&part.data).ok()?.attr_u32("cacheId"))
             .filter_map(|id| cache_of_id.get(&id).cloned()),
     );
+    used_caches
+}
+
+/// Writes the workbook's kept parts and relationships. Chart sheets that can't be written back
+/// (see [`chart_sheet_usable`]) are left out with the parts only they reach.
+pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> WorkbookKept {
+    let Some(p) = wb.preserved.as_deref() else { return WorkbookKept::default() };
+    let (live, dropped): (Vec<&PreservedSheet>, Vec<&PreservedSheet>) = {
+        let mut refs = HashMap::new();
+        p.sheets.iter().partition(|s| chart_sheet_usable(wb, p, s, &mut refs))
+    };
+    let root_of = |s: &PreservedSheet| p.rels.iter().find(|r| r.id == s.rel_id);
+    // Pivot caches no kept PivotTable of a sheet uses any more (their sheets were deleted).
+    let used_caches = used_pivot_caches(wb, p);
     let unused_caches: Vec<&PreservedRel> =
         p.rels.iter().filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]) && !used_caches.contains(&normalize(&r.target))).collect();
     let mut dropped_ids: HashSet<&str> = dropped.iter().map(|s| s.rel_id.as_str()).collect();

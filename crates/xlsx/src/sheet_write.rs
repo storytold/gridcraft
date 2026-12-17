@@ -1,6 +1,6 @@
 //! Writing worksheet parts and the parts they own (tables, comments, drawings, charts).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use craft_xlsx::{
@@ -88,6 +88,27 @@ fn push_fragment_kids(root: &mut craft_xml::El, xml: &str) {
     }
 }
 
+/// Whether `t` is written as a worksheet table: it has a row beyond its header and totals rows, or
+/// only a header row.
+fn written(t: &Table) -> bool {
+    t.range.height() > t.header_row as u32 + t.totals_row as u32 || (t.header_row && t.range.height() > t.totals_row as u32)
+}
+
+/// The name each worksheet table is written under, by [`Table::id`], as [`write_sheet`] names them
+/// when the sheets are written in order.
+pub(crate) fn written_table_names(wb: &Workbook) -> HashMap<u32, String> {
+    let mut names = HashMap::new();
+    let mut n = 0u32;
+    for sheet in &wb.sheets {
+        let mut used_names: HashSet<String> = HashSet::new();
+        for t in sheet.tables.iter().filter(|t| written(t)) {
+            n += 1;
+            names.insert(t.id, table_name(&t.name, &mut used_names, n));
+        }
+    }
+    names
+}
+
 pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (String, Rels) {
     let mut rels = Rels::default();
     let Some(sheet) = wb.sheet(si) else { return (String::new(), rels) };
@@ -114,11 +135,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         _ => sheet.tables.clone(),
     };
     let mut overrides: BTreeMap<CellRef, String> = BTreeMap::new();
-    let tables: Vec<(&Table, Vec<String>)> = folded
-        .iter()
-        .filter(|t| t.range.height() > t.header_row as u32 + t.totals_row as u32 || (t.header_row && t.range.height() > t.totals_row as u32))
-        .map(|t| (t, table_columns(t)))
-        .collect();
+    let tables: Vec<(&Table, Vec<String>)> = folded.iter().filter(|t| written(t)).map(|t| (t, table_columns(t))).collect();
     for (t, cols) in &tables {
         if t.header_row {
             for (i, name) in cols.iter().enumerate() {
