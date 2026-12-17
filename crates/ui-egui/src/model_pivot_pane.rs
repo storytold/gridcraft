@@ -420,7 +420,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         // workbook is another report, and its placements must not be applied to this one. The
         // workbook is kept even when no report is selected (a draft outside every report).
         if state.bound_uid != Some(uid) || state.bound != name {
-            // Another report: its own fields, a fresh error, and the pane follows it again.
+            // Another report: its own fields, a fresh error, and the pane follows it again. The
+            // open request survives the rebind: outside every report `wanted` below depends on
+            // `opened`, so clearing it here would drop the tab click that asked for the pane.
             state.bound_uid = Some(uid);
             state.bound = name.clone();
             state.draft = None;
@@ -428,7 +430,6 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             state.members = None;
             state.slicers.clear();
             state.closed = false;
-            state.opened = false;
         }
         let selected = named_selected(app, &mut state, key, name.as_deref());
         let draft = state.draft.clone().unwrap_or_else(|| selected.as_ref().map_or_else(Draft::default, Draft::from_selected));
@@ -1678,6 +1679,6 @@ mod tests {
         assert_eq!(values_formula("Sales[Amount]"), "VALUES(Sales[Amount])");
         // A table whose name holds an apostrophe round-trips, and `]]` decodes to `]`.
         assert_eq!(parse_reference("'It''s'[Amount]]2]"), Some(("It's".to_string(), "Amount]2".to_string())));
-        assert_eq!(values_formula("'It''s'[Amount]]2]"), "VALUES('It''s'[Amount]]]2])");
+        assert_eq!(values_formula("'It''s'[Amount]]2]"), "VALUES('It''s'[Amount]]2])");
     }
 }
