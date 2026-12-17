@@ -227,7 +227,9 @@ fn a_command_error_surfaces_in_the_pane() {
     click(&mut h, "Region");
     click(&mut h, "Amount");
     click(&mut h, "Apply");
-    let error = "There's already data in Sheet1!B2. Do you want to replace it? (Run again with replace: true to overwrite.)";
+    // A replacement only overwrites the cells of the PivotTable's own previous report, so the
+    // message points at what does work instead of suggesting a `replace` that cannot clear B2.
+    let error = "There's already data in Sheet1!B2. Clear that cell or choose a different location: a replacement only overwrites the cells of the PivotTable's own previous report.";
     assert!(h.query_by_label(error).is_some(), "the engine's message is printed in the pane");
     assert!(pane_open(&h), "the pane stays open on the failed report");
     assert!(shown(&h, "Sum of Amount ▾"), "the pending placement is kept for the next try");
