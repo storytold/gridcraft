@@ -10,7 +10,7 @@ use skrifa::{
 };
 use unicode_bidi::BidiInfo;
 
-use crate::{CID_FONT, EXT_FONT, Error, FONT_COUNT, Font, Run, TextDirection, n, pdf_ext_string, pdf_string, pdf_utf16_string, run_kind};
+use crate::{CID_FONT, DRAWN_FONT, EXT_FONT, Error, FONT_COUNT, Font, Run, TextDirection, n, pdf_ext_string, pdf_string, pdf_utf16_string, drawn, run_kind};
 
 include!(concat!(env!("OUT_DIR"), "/arabic_fonts.rs"));
 
@@ -216,6 +216,11 @@ pub(crate) enum Item {
         text: String,
         x: f32,
     },
+    /// Characters drawn in code ([`drawn`]), set in the face's drawn font.
+    Drawn {
+        text: String,
+        x: f32,
+    },
 }
 
 pub(crate) struct Layout {
@@ -272,6 +277,7 @@ pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result
                         layout.items.push(match run.first().map(|&ch| run_kind(ch)) {
                             Some(Run::Cid) => Item::Cid { text, x },
                             Some(Run::Ext) => Item::Ext { text, x },
+                            Some(Run::Drawn) => Item::Drawn { text, x },
                             _ => Item::Latin { text, x },
                         });
                     }
@@ -345,7 +351,7 @@ pub(crate) fn vertical_extents(font: Font, text: &str, direction: TextDirection)
                 ascent = ascent.max(y + top);
                 descent = descent.max(-y - bottom);
             }
-            Item::Latin { .. } | Item::Ext { .. } | Item::Cid { .. } => {
+            Item::Latin { .. } | Item::Ext { .. } | Item::Cid { .. } | Item::Drawn { .. } => {
                 ascent = ascent.max(800.0);
                 descent = descent.max(220.0);
             }
@@ -432,6 +438,8 @@ pub(crate) struct Subset {
     pub(crate) uses_cid: bool,
     /// The faces (by [`Font::index`]) whose Latin Extended-A font some text on the page used.
     pub(crate) uses_ext: [bool; FONT_COUNT],
+    /// The faces (by [`Font::index`]) whose drawn font some text on the page used.
+    pub(crate) uses_drawn: [bool; FONT_COUNT],
 }
 
 struct Glyph {
@@ -512,6 +520,19 @@ impl Subset {
                         n(size),
                         n(x * size / 1000.0),
                         pdf_ext_string(&text)
+                    );
+                }
+                Item::Drawn { text, x } => {
+                    if let Some(used) = self.uses_drawn.get_mut(font.index()) {
+                        *used = true;
+                    }
+                    let _ = writeln!(
+                        out,
+                        "/F{} {} Tf 1 0 0 1 {} 0 Tm {} Tj",
+                        DRAWN_FONT + font.index() + 1,
+                        n(size),
+                        n(x * size / 1000.0),
+                        drawn::pdf_string(&text)
                     );
                 }
                 Item::Cid { text, x } => {

@@ -1269,7 +1269,7 @@ fn arabic_explicit_base_changes_visual_order_and_preserves_logical_text() {
             .into_iter()
             .map(|item| match item {
                 arabic::Item::Glyph { source, .. } => source,
-                arabic::Item::Latin { text, .. } | arabic::Item::Ext { text, .. } | arabic::Item::Cid { text, .. } => text,
+                arabic::Item::Latin { text, .. } | arabic::Item::Ext { text, .. } | arabic::Item::Cid { text, .. } | arabic::Item::Drawn { text, .. } => text,
             })
             .collect::<String>()
     };
@@ -1439,4 +1439,46 @@ fn latin_extended_letters_use_each_faces_own_resource() {
         assert!(find(&pdf, format!("/F{ext} ").as_bytes()).is_some(), "{name}: resource missing");
         assert!(find(&pdf, CID_BASE_FONT.as_bytes()).is_none(), "{name}: CJK font used");
     }
+}
+
+/// The lira sign has no glyph in the standard fonts or in Adobe-GB1, so it is drawn in code in
+/// a Type3 font of the cell's face instead of falling to the CJK font, which shows nothing.
+#[test]
+fn lira_sign_is_drawn_not_set_in_the_cjk_font() -> Result<(), Box<dyn Error>> {
+    for face in [Font::Helvetica, Font::TimesBoldItalic, Font::CourierBold] {
+        let mut doc = PdfDoc::new();
+        doc.add_page(612.0, 792.0).text(10.0, 20.0, 10.0, face, [0, 0, 0], "\u{20BA} 116.02");
+        let pdf = doc.finish()?;
+        check_xref(&pdf)?;
+        let name = face.base_name();
+        assert!(find(&pdf, CID_BASE_FONT.as_bytes()).is_none(), "{name}: lira set in the CJK font");
+        assert!(find(&pdf, b"/Subtype /Type3 /Name /GridCraftDrawn").is_some(), "{name}: no drawn font");
+        assert!(find(&pdf, format!("/F{} 10 Tf\n", DRAWN_FONT + face.index() + 1).as_bytes()).is_some(), "{name}: lira not in the face's drawn font");
+        assert!(find(&pdf, b"\n<01> Tj").is_some(), "{name}: lira not encoded as the drawn glyph");
+        assert!(find(&pdf, b"<01> <20BA>").is_some(), "{name}: copied text loses the lira sign");
+        assert!(find(&pdf, b"( 116.02) Tj").is_some(), "{name}: the amount stays in the standard font");
+        // Measured like the digits it sits beside, so alignment is unchanged.
+        assert_eq!(text_width(face, 10.0, "\u{20BA}"), text_width(face, 10.0, "0"));
+    }
+    // Weight and slant follow the face.
+    let (_, regular) = drawn::outline(Font::Helvetica);
+    let (_, bold) = drawn::outline(Font::HelveticaBold);
+    let (_, oblique) = drawn::outline(Font::HelveticaOblique);
+    assert!(bold[2] - bold[0] > regular[2] - regular[0], "bold is heavier");
+    assert!(oblique[2] > regular[2], "oblique leans right");
+    assert!(regular[0] >= 0.0 && regular[2] <= f32::from(Font::Helvetica.char_width('0')), "upright glyph stays in its advance");
+    Ok(())
+}
+
+#[test]
+fn lira_sign_inside_arabic_text_is_drawn() {
+    if arabic::layout(Font::Helvetica, "مرحبا", TextDirection::Auto).is_err() && arabic::ARABIC_FONTS.is_empty() {
+        return;
+    }
+    let mut doc = PdfDoc::new();
+    doc.add_page(600.0, 300.0).text(30.0, 70.0, 20.0, Font::Helvetica, [0, 0, 0], "مرحبا \u{20BA}5");
+    let pdf = doc.finish().unwrap();
+    check_xref(&pdf).unwrap();
+    // Drawn in code, or by the Arabic face when it has the glyph; never by the CJK font.
+    assert!(find(&pdf, CID_BASE_FONT.as_bytes()).is_none());
 }
