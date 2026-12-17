@@ -121,7 +121,6 @@ fn remember_added(s: &Session, token: &str, name: &str) {
     ADDED_IN_BATCH.with(|b| b.borrow_mut().push((uid, key)));
 }
 
-
 /// Removes what the failed batch added, so the store matches the rolled-back workbook.
 fn drop_added_in_batch() {
     let added: Vec<(u64, String)> = ADDED_IN_BATCH.with(|b| std::mem::take(&mut *b.borrow_mut()));
@@ -223,6 +222,13 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
     };
     s.journal_paused = paused_before;
     s.journal.truncate(journal_len);
+    if failure.is_none()
+        && let Some((uid, _, _, _, undo_len, _)) = &before
+        && let Some(d) = s.docs.iter_mut().find(|d| d.uid == *uid)
+    {
+        // The child commands' own steps collapse into this command's single step.
+        d.undo.truncate(*undo_len);
+    }
     if failure.is_some()
         && let Some((uid, wb, sel, selections, undo_len, redo)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
@@ -472,7 +478,8 @@ fn resolve(s: &Session, path: &[Step]) -> R<Obj> {
             (Obj::Table(i, t), Step::Method { m, .. }) if m == "getDataBodyRange" => {
                 let (r, header, totals) = table_range(s, *i, *t)?;
                 let first = r.start.row + u32::from(header);
-                let last = r.end.row.checked_sub(u32::from(totals)).ok_or_else(|| OfficeError("ItemNotFound", "the table has no data rows yet".into()))?;
+                let last =
+                    r.end.row.checked_sub(u32::from(totals)).ok_or_else(|| OfficeError("ItemNotFound", "the table has no data rows yet".into()))?;
                 // A header-only table has no data body: an empty answer, not the header cell
                 // (a read would show the column names as data, a write would overwrite them).
                 if first > last {
@@ -821,13 +828,12 @@ fn load(s: &mut Session, addin: &str, obj: &Obj, props: &[String]) -> R<Json> {
             out.insert("name".into(), json!(name));
         }
         Obj::Settings => {
-            let mut settings = settings_of(s, addin);
-            if props.iter().any(|p| p == "workbookId")
-                && let Json::Object(map) = &mut settings
-            {
-                // The workbook's session identity, not its display title: two workbooks may share
-                // a file name, and a Save As keeps the same workbook open.
-                map.insert("workbookId".into(), json!(s.active().map(|d| d.uid).unwrap_or(0)));
+            let settings = settings_of(s, addin);
+            // The workbook identity travels beside the user's settings object, not as a reserved
+            // key in it: an add-in may store its own `workbookId` setting.
+            if props.iter().any(|p| p == "__craftSettings") {
+                let uid = s.active().map(|d| d.uid).unwrap_or(0);
+                return Ok(json!({"settings": settings, "workbookId": uid}));
             }
             return Ok(settings);
         }
@@ -875,7 +881,6 @@ fn grid(r: RangeRef, value: &Json) -> R<Json> {
         }
     }
 }
-
 
 /// A colour an add-in set: `#RRGGBB` (or `#RGB`) or a colour name (`"yellow"`, `"LightBlue"`), as
 /// `#RRGGBB`. A fill may also be `"none"` (`fill.clear()`).

@@ -150,11 +150,13 @@ pub fn follow(app: &mut SheetApp, plugin: &str, r: &Json) {
         if join.get("plugin").and_then(Json::as_str).is_none() {
             join["plugin"] = json!(plugin);
         }
+        // The room is created under the effective transport, which may be a delegated one.
+        let transport = join.get("plugin").and_then(Json::as_str).unwrap_or(plugin).to_string();
         match app.run("collab.join", join) {
             Ok(out) => {
                 let link = r.get("result").and_then(|x| x.get("link")).and_then(Json::as_str);
                 if let (Some(room), Some(link)) = (out.get("room").and_then(Json::as_str), link) {
-                    app.collab_invites.insert((plugin.to_string(), room.to_string()), link.to_string());
+                    app.collab_invites.insert((transport, room.to_string()), link.to_string());
                 }
             }
             Err(e) => app.alert(e),
@@ -332,80 +334,80 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
         };
         if let Some((item_count, multi)) = list {
             let visible = st.visible();
-            // Copy only rows the viewport may show: a 10,000-row list of 4,096-byte ids would
-            // move tens of MiB per frame before `show_rows` limits painting.
-            let rows: Vec<_> = match &st.dialog.content {
-                plugin::dialog::Content::List { items, .. } => visible.iter().filter_map(|&i| items.get(i).cloned()).collect(),
-                _ => Vec::new(),
-            };
-                if item_count > plugin::dialog::FILTER_AFTER {
-                    ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(lang.tr("Filter")).desired_width(f32::INFINITY));
-                    ui.add_space(4.0);
-                }
-                let row_h = 26.0;
-                egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.input_border)).fill(t.input_bg).show(ui, |ui| {
-                    egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show_rows(ui, row_h, visible.len(), |ui, range| {
-                        for slot in range {
-                            let Some(&i) = visible.get(slot) else { continue };
-                            let Some(it) = rows.get(slot) else { continue };
-                            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
-                            let on = st.selected.contains(&i);
+            if item_count > plugin::dialog::FILTER_AFTER {
+                ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(lang.tr("Filter")).desired_width(f32::INFINITY));
+                ui.add_space(4.0);
+            }
+            let row_h = 26.0;
+            egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.input_border)).fill(t.input_bg).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show_rows(ui, row_h, visible.len(), |ui, range| {
+                    for slot in range {
+                        let Some(&i) = visible.get(slot) else { continue };
+                        // Clone only the rows the viewport paints: a 10,000-row list of
+                        // 4,096-byte ids would otherwise move tens of MiB per frame.
+                        let it = match &st.dialog.content {
+                            plugin::dialog::Content::List { items, .. } => items.get(i).cloned(),
+                            _ => None,
+                        };
+                        let Some(it) = it else { continue };
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::click());
+                        let on = st.selected.contains(&i);
+                        if on {
+                            ui.painter().rect_filled(rect, 2.0, t.accent_soft);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(rect, 2.0, t.hover);
+                        }
+                        let mut x = rect.left() + 6.0;
+                        if multi {
+                            let b = egui::Rect::from_center_size(egui::pos2(x + 7.0, rect.center().y), egui::vec2(12.0, 12.0));
+                            ui.painter().rect_stroke(b, 2.0, egui::Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
                             if on {
-                                ui.painter().rect_filled(rect, 2.0, t.accent_soft);
-                            } else if resp.hovered() {
-                                ui.painter().rect_filled(rect, 2.0, t.hover);
+                                crate::icons::paint(ui.painter(), b.shrink(1.0), Icon::Check, t.accent);
                             }
-                            let mut x = rect.left() + 6.0;
-                            if multi {
-                                let b = egui::Rect::from_center_size(egui::pos2(x + 7.0, rect.center().y), egui::vec2(12.0, 12.0));
-                                ui.painter().rect_stroke(b, 2.0, egui::Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
-                                if on {
-                                    crate::icons::paint(ui.painter(), b.shrink(1.0), Icon::Check, t.accent);
-                                }
-                                x += 20.0;
-                            }
-                            let icon = icon_named(&it.icon).unwrap_or(Icon::Paper);
-                            crate::icons::paint(
-                                ui.painter(),
-                                egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 8.0), egui::vec2(16.0, 16.0)),
-                                icon,
+                            x += 20.0;
+                        }
+                        let icon = icon_named(&it.icon).unwrap_or(Icon::Paper);
+                        crate::icons::paint(
+                            ui.painter(),
+                            egui::Rect::from_min_size(egui::pos2(x, rect.center().y - 8.0), egui::vec2(16.0, 16.0)),
+                            icon,
+                            t.text_dim,
+                        );
+                        x += 24.0;
+                        let font = crate::theme::ui_font(13.0);
+                        ui.painter().text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, &it.label, font.clone(), t.text);
+                        if !it.detail.is_empty() {
+                            ui.painter().text(
+                                egui::pos2(rect.right() - 8.0, rect.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                &it.detail,
+                                crate::theme::ui_font(12.0),
                                 t.text_dim,
                             );
-                            x += 24.0;
-                            let font = crate::theme::ui_font(13.0);
-                            ui.painter().text(egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, &it.label, font.clone(), t.text);
-                            if !it.detail.is_empty() {
-                                ui.painter().text(
-                                    egui::pos2(rect.right() - 8.0, rect.center().y),
-                                    egui::Align2::RIGHT_CENTER,
-                                    &it.detail,
-                                    crate::theme::ui_font(12.0),
-                                    t.text_dim,
-                                );
+                        }
+                        let label = it.label.clone();
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
+                        if resp.double_clicked() && !multi {
+                            st.selected = vec![i];
+                            if let Some(run) = st.ok_run() {
+                                action = DialogAction::Run(run);
                             }
-                            let label = it.label.clone();
-                            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
-                            if resp.double_clicked() && !multi {
-                                st.selected = vec![i];
-                                if let Some(run) = st.ok_run() {
-                                    action = DialogAction::Run(run);
-                                }
-                            } else if resp.clicked() {
-                                if multi {
-                                    if let Some(k) = st.selected.iter().position(|s| *s == i) {
-                                        st.selected.remove(k);
-                                    } else {
-                                        st.selected.push(i);
-                                    }
+                        } else if resp.clicked() {
+                            if multi {
+                                if let Some(k) = st.selected.iter().position(|s| *s == i) {
+                                    st.selected.remove(k);
                                 } else {
-                                    st.selected = vec![i];
+                                    st.selected.push(i);
                                 }
+                            } else {
+                                st.selected = vec![i];
                             }
                         }
-                    });
+                    }
                 });
+            });
         } else if let Some(fields) = &form {
-                egui::ScrollArea::vertical().max_height((ui.available_height() - 80.0).max(120.0)).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height((ui.available_height() - 80.0).max(120.0)).show(ui, |ui| {
                 egui::Grid::new("plugin_dialog_form").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     for (i, f) in fields.iter().enumerate() {
                         ui.label(egui::RichText::new(&f.label).color(t.text));
@@ -445,11 +447,12 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                             Some(FieldValue::Choice(c)) => {
                                 let shown = f.options.iter().find(|(id, _)| id == c).map(|(_, l)| l.clone()).unwrap_or_default();
                                 let label = f.label.clone();
-                                let r = egui::ComboBox::from_id_salt(("plugin_dialog_choice", i)).selected_text(shown).width(280.0).show_ui(ui, |ui| {
-                                    for (id, label) in &f.options {
-                                        ui.selectable_value(c, id.clone(), label);
-                                    }
-                                });
+                                let r =
+                                    egui::ComboBox::from_id_salt(("plugin_dialog_choice", i)).selected_text(shown).width(280.0).show_ui(ui, |ui| {
+                                        for (id, label) in &f.options {
+                                            ui.selectable_value(c, id.clone(), label);
+                                        }
+                                    });
                                 r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
                             }
                             None => {
@@ -459,8 +462,8 @@ pub fn dialog_window(app: &mut SheetApp, ctx: &egui::Context) {
                         ui.end_row();
                     }
                 });
-                }); // scroll area
-            }
+            }); // scroll area
+        }
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let has_command = st.dialog.command.is_some();
@@ -546,7 +549,6 @@ pub fn ribbon_groups(app: &mut SheetApp, ui: &mut Ui, tab: &str, separate_first:
         }
     }
 }
-
 
 /// The icon a manifest names (`"icon": "chart"`); case and `-`/`_` don't matter.
 pub fn icon_named(name: &str) -> Option<Icon> {
@@ -959,6 +961,7 @@ fn offer_frame(app: &mut SheetApp, ui: &mut Ui) {
         install_offer(app);
     } else if dismiss {
         app.plugin_install.offer = None;
+        next_offer(app);
     }
 }
 

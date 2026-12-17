@@ -63,11 +63,15 @@ pub struct ChatState {
 
 /// Stops advertising typing in the room it was started in, even when the pane is gone.
 pub fn stop_typing(app: &mut SheetApp) {
+    let doc = app.chat.typing_room.take();
     if app.chat.typing_sent {
         app.chat.typing_sent = false;
-        let _ = app.run("chat.typing", json!({"typing": false}));
+        let mut params = json!({"typing": false});
+        if let Some(doc) = doc {
+            params["doc"] = json!(doc);
+        }
+        let _ = app.run("chat.typing", params);
     }
-    app.chat.typing_room = None;
 }
 
 fn color(hex: &str) -> Color32 {
@@ -259,8 +263,7 @@ pub fn links(text: &str) -> Vec<(usize, usize)> {
         let mut end = start + len;
         while end > start
             && (text.get(..end).and_then(|s| s.chars().next_back()).is_some_and(|c| ".,;:!?}]}'\"".contains(c))
-                || (text.get(..end).and_then(|s| s.chars().next_back()) == Some(')')
-                    && !text.get(start..end).is_some_and(|s| s.contains('('))))
+                || (text.get(..end).and_then(|s| s.chars().next_back()) == Some(')') && !text.get(start..end).is_some_and(|s| s.contains('('))))
         {
             end -= text.get(..end).and_then(|s| s.chars().next_back()).map(char::len_utf8).unwrap_or(1);
         }

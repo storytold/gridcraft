@@ -495,7 +495,7 @@ impl SheetApp {
                 self.notice = None;
             }
             "macrosVba" => developer_ui::open_macros(self),
-            "visualBasic" => developer_ui::open_editor(self, None),
+            "visualBasic" => developer_ui::open_editor(self, None, None),
             "open" => {
                 if let Some(start) = &self.services.open_async {
                     start();

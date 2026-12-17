@@ -89,6 +89,11 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
     if *confirm && let Some((id, ..)) = cmds.get(d.list_index) {
         let id = id.clone();
         app.dialog = None;
-        app.run_or_alert(&id, json!({}));
+        match id.as_str() {
+            // These two need a transport, room and options: open the live-session form.
+            "collab.share" => app.open_dialog("collabShare", json!({"mode": "share"})),
+            "collab.join" => app.open_dialog("collabShare", json!({"mode": "join"})),
+            _ => app.run_or_alert(&id, json!({})),
+        }
     }
 }

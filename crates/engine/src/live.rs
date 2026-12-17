@@ -457,10 +457,12 @@ pub struct LiveClient {
     close_deadline: Option<u64>,
     /// Messages that couldn't be decoded, for diagnostics.
     pub dropped: u64,
-    /// `saveNow` requests this client sent whose room completion (`saved`/`saveFailed`) hasn't
-    /// arrived yet. A cancelled close's request stays counted so a late `saved` can't finish a
-    /// later close.
+    /// `saveNow` requests this client sent on `save_requests_conn` whose room completion
+    /// (`saved`/`saveFailed`) hasn't arrived yet. A cancelled close's request stays counted
+    /// while that connection stays open, so a late `saved` can't finish a later close; closing
+    /// the connection drops them because its replies can never arrive.
     save_requests_pending: u32,
+    save_requests_conn: u64,
     /// The save request received during the current close (when this client is the uploader),
     /// its successful local PUT response, and the room's `saved` completion for that close.
     close_save: Option<u64>,
@@ -507,6 +509,7 @@ impl LiveClient {
             close_deadline: None,
             dropped: 0,
             save_requests_pending: 0,
+            save_requests_conn: 0,
             close_save: None,
             close_uploaded: None,
             close_saved: false,
@@ -754,6 +757,10 @@ impl LiveClient {
         }
         self.link = Link::Open;
         self.backoff = BACKOFF_MIN_MS;
+        if self.save_requests_conn != self.conn {
+            self.save_requests_pending = 0;
+            self.save_requests_conn = self.conn;
+        }
         let hello = json!({"type": "hello", "clientId": self.client_id.unwrap_or(0), "can": ["upload"], "client": format!("gridcraft-web/{}", env!("CARGO_PKG_VERSION"))});
         self.control(hello);
         // The room goes online: the engine sends its sync step 1 and awareness.
@@ -767,6 +774,10 @@ impl LiveClient {
         }
         self.link = Link::Down;
         self.push_state("offline");
+        // Replies for requests sent on this connection can never arrive now; a later close on
+        // a new connection must not wait for them.
+        self.save_requests_pending = 0;
+        self.save_requests_conn = 0;
         match code {
             4401 => {
                 self.make_read_only(s);
@@ -892,7 +903,7 @@ impl LiveClient {
                 // leaves none pending. A late acknowledgement for a cancelled close consumes its
                 // own request and must not end the new close early. Either editor uploads, and
                 // the room's completion may arrive before or after this uploader's PUT response.
-                if self.save_requests_pending > 0 {
+                if self.save_requests_conn == self.conn && self.save_requests_pending > 0 {
                     self.save_requests_pending -= 1;
                 }
                 if self.phase == Phase::Closing && !m && self.save_requests_pending == 0 {
@@ -910,7 +921,7 @@ impl LiveClient {
                     self.save_asked = false;
                     self.actions.push(shell("craft-live:saved", json!({"success": false})));
                 }
-                if self.save_requests_pending > 0 {
+                if self.save_requests_conn == self.conn && self.save_requests_pending > 0 {
                     self.save_requests_pending -= 1;
                 }
                 if self.phase == Phase::Closing && self.save_requests_pending == 0 {
@@ -1098,7 +1109,7 @@ impl LiveClient {
         }
         if self.link == Link::Open {
             self.save_asked = true;
-            self.save_requests_pending = self.save_requests_pending.saturating_add(1);
+            self.add_save_request();
             self.control(json!({"type": "saveNow"}));
             self.notice("info", "Saving in Nextcloud…");
         } else {
@@ -1121,13 +1132,22 @@ impl LiveClient {
                 // A manual save still awaiting its response may coalesce with this close's
                 // saveNow in the room: it already counts as the completion we wait for.
                 if !self.save_asked {
-                    self.save_requests_pending = self.save_requests_pending.saturating_add(1);
+                    self.add_save_request();
                 }
                 self.control(json!({"type": "saveNow"}));
                 self.notice("info", "Saving in Nextcloud before closing…");
             }
             _ => self.finish_close(s),
         }
+    }
+
+    /// Counts a `saveNow` sent on the current connection.
+    fn add_save_request(&mut self) {
+        if self.save_requests_conn != self.conn {
+            self.save_requests_conn = self.conn;
+            self.save_requests_pending = 0;
+        }
+        self.save_requests_pending = self.save_requests_pending.saturating_add(1);
     }
 
     /// A close whose pre-close save failed (or never finished) is cancelled: the workbook stays
@@ -1148,7 +1168,7 @@ impl LiveClient {
     /// Finishes the close once the room's `saved` completion and, when this client uploaded the
     /// file, the successful local PUT response have both arrived (either order).
     fn check_close_complete(&mut self, s: &mut Session) {
-        if self.phase != Phase::Closing || !self.close_saved {
+        if self.phase != Phase::Closing || !self.close_saved || self.modified == Some(true) {
             return;
         }
         if let Some(id) = self.close_save
@@ -1171,6 +1191,7 @@ impl LiveClient {
         self.close_uploaded = None;
         self.close_saved = false;
         self.save_requests_pending = 0;
+        self.save_requests_conn = 0;
         self.disconnect(1000, "closed");
         self.make_read_only(s);
         if self.close_tells_shell {

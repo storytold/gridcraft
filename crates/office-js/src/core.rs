@@ -175,17 +175,41 @@ impl Ctx {
             }
         }
         if !own.is_empty() || nested.is_empty() {
-            self.loads.push((self.queue.len(), path.to_vec()));
-            self.queue.push(json!({"op": "load", "path": path, "props": own}));
+            self.loads.push((self.queue.len(), self.pending_path(path)));
+            self.queue.push(json!({"op": "load", "path": self.with_current_names(path), "props": own}));
         }
         for (sub, list) in nested {
-            self.loads.push((self.queue.len(), sub.clone()));
-            self.queue.push(json!({"op": "load", "path": sub, "props": list}));
+            self.loads.push((self.queue.len(), self.pending_path(&sub)));
+            self.queue.push(json!({"op": "load", "path": self.with_current_names(&sub), "props": list}));
         }
+    }
+
+    /// The pending load path keeps the proxy's table-lookup epoch, so applying the reply never
+    /// replays renames that predate the lookup. A path without an epoch is stamped with the
+    /// current one: the wire request already carries its current names.
+    fn pending_path(&self, path: &[Json]) -> Path {
+        let epoch = self.next_rename_id;
+        let mut p = path.to_vec();
+        for i in 0..p.len() {
+            if i == 0 || p[i - 1].get("p").and_then(Json::as_str) != Some("tables") {
+                continue;
+            }
+            if p[i].get("m").and_then(Json::as_str) != Some("getItem") {
+                continue;
+            }
+            if p[i].get("epoch").is_none()
+                && let Some(obj) = p[i].as_object_mut()
+            {
+                obj.insert("epoch".into(), json!(epoch));
+            }
+        }
+        p
     }
 
     /// Queues setting a property; the new value is known at once.
     pub fn set(&mut self, path: &[Json], prop: &str, value: Json) {
+        let path = self.with_current_names(path);
+        let path = path.as_slice();
         let at = self.queue.len();
         let mut renamed_to = None;
         if prop == "name"
@@ -314,9 +338,7 @@ impl Ctx {
             // The epoch is library bookkeeping, never a host path step or part of a cache key;
             // strip it even while no rename exists, so the key doesn't change when one happens.
             let epoch = p[i].get("epoch").and_then(Json::as_u64).unwrap_or(0);
-            if renamed
-                && let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string)
-            {
+            if renamed && let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) {
                 let mut current = name.clone();
                 for op in self.rename_history.iter().chain(self.rename_log.iter()).filter(|o| !o.rejected && o.id >= epoch) {
                     if op.from == current {
@@ -409,9 +431,12 @@ impl Ctx {
         };
         for (i, path) in pending.loads {
             // A rename may have happened since the load was queued: its object's current path is
-            // where the properties belong now.
-            let path = if self.renames.is_empty() { path } else { self.with_current_names(&path) };
-            let props = results.get(i).and_then(Json::as_object).ok_or_else(|| OfficeError::new("GeneralException", format!("load {i} has no result object")))?;
+            // where the properties belong now. Always normalize to strip the lookup epoch.
+            let path = self.with_current_names(&path);
+            let props = results
+                .get(i)
+                .and_then(Json::as_object)
+                .ok_or_else(|| OfficeError::new("GeneralException", format!("load {i} has no result object")))?;
             // A load result queued before an assignment of the same property must not overwrite
             // it: the assignment is newer. One queued after the assignment does. A write queued
             // after the batch left the context is newer than every load in it, even if that
@@ -505,7 +530,10 @@ pub fn is_set_supported(name: &str, min: Option<&str>) -> bool {
     let Some((_, have)) = SUPPORTED_SETS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else { return false };
     let want = match min {
         None | Some("") => (1, 1, 0),
-        Some(v) => match version(v) { Some(w) => w, None => return false },
+        Some(v) => match version(v) {
+            Some(w) => w,
+            None => return false,
+        },
     };
     want <= (have.0, have.1, 0)
 }
@@ -514,7 +542,9 @@ pub fn is_set_supported(name: &str, min: Option<&str>) -> bool {
 /// would reject (malformed input), so the two implementations agree.
 fn version(v: &str) -> Option<(u32, u32, u32)> {
     let s = v.trim();
-    if s.is_empty() || s.len() > 64 { return None; }
+    if s.is_empty() || s.len() > 64 {
+        return None;
+    }
     let s = s.split_once('+').map_or(s, |(c, _)| c);
     let core = match s.split_once('-') {
         Some((c, pre)) if !pre.is_empty() => c,
@@ -527,8 +557,12 @@ fn version(v: &str) -> Option<(u32, u32, u32)> {
     }
     let mut out = [0u32; 3];
     for (i, p) in parts.iter().enumerate() {
-        if i >= 3 { break; }
-        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || (p.len() > 1 && p.starts_with('0')) { return None; }
+        if i >= 3 {
+            break;
+        }
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || (p.len() > 1 && p.starts_with('0')) {
+            return None;
+        }
         out[i] = p.parse().ok()?;
     }
     Some((out[0], out[1], out[2]))
@@ -785,53 +819,77 @@ mod tests {
     }
 }
 
-    #[test]
-    fn a_cached_table_stays_readable_after_an_unrelated_rename() {
-        let mut c = Ctx::new();
-        let tables = vec![prop("workbook"), prop("tables")];
-        let sales = c.freeze_get_item(&tables, json!("Sales"));
-        let path = c.with_current_names(&sales);
-        assert!(!path.iter().any(|s| s.get("epoch").is_some()), "the epoch never reaches the host path or cache key");
-        c.load(&path, &["name".into()]);
-        let (_, pending) = c.take();
-        c.apply(pending, &json!({"results": [{"name": "Sales"}]})).unwrap();
-        assert_eq!(c.get(&path, "name"), Some(&json!("Sales")));
-        // Renaming another table leaves a rename in the log; the Sales proxy must keep its key.
-        let other = c.freeze_get_item(&tables, json!("Costs"));
-        let other_path = c.with_current_names(&other);
-        c.set(&other_path, "name", json!("Expenses"));
-        assert!(!c.rename_log.is_empty() && c.rename_history.is_empty(), "a live rename log must not move the cache key");
-        let after = c.with_current_names(&sales);
-        assert_eq!(after, path);
-        assert_eq!(c.get(&after, "name"), Some(&json!("Sales")), "cached Sales properties survive an unrelated rename");
-    }
+#[test]
+fn a_cached_table_stays_readable_after_an_unrelated_rename() {
+    let mut c = Ctx::new();
+    let tables = vec![prop("workbook"), prop("tables")];
+    let sales = c.freeze_get_item(&tables, json!("Sales"));
+    let path = c.with_current_names(&sales);
+    assert!(!path.iter().any(|s| s.get("epoch").is_some()), "the epoch never reaches the host path or cache key");
+    c.load(&path, &["name".into()]);
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [{"name": "Sales"}]})).unwrap();
+    assert_eq!(c.get(&path, "name"), Some(&json!("Sales")));
+    // Renaming another table leaves a rename in the log; the Sales proxy must keep its key.
+    let other = c.freeze_get_item(&tables, json!("Costs"));
+    let other_path = c.with_current_names(&other);
+    c.set(&other_path, "name", json!("Expenses"));
+    assert!(!c.rename_log.is_empty() && c.rename_history.is_empty(), "a live rename log must not move the cache key");
+    let after = c.with_current_names(&sales);
+    assert_eq!(after, path);
+    assert_eq!(c.get(&after, "name"), Some(&json!("Sales")), "cached Sales properties survive an unrelated rename");
+}
 
-    #[test]
-    fn an_unsent_rename_is_not_folded_into_the_baseline() {
-        let mut c = Ctx::new();
-        let tables = vec![prop("workbook"), prop("tables")];
-        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
-        c.set(&sales, "name", json!("Revenue"));
-        let (_, a) = c.take();
-        // Queue the chained rename but do not send it yet.
-        c.set(&child(&tables, method("getItem", vec![json!("Revenue")])), "name", json!("Final"));
-        c.apply(a, &json!({"results": [null]})).unwrap();
-        assert!(c.rename_history.iter().any(|o| o.from == "Sales"), "the settled rename moved into history");
-        assert!(c.rename_log.iter().any(|o| o.from == "Revenue"), "the unsent rename stays undoable");
-        let (_, b) = c.take();
-        c.apply(b, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
-        assert_eq!(c.with_current_names(&sales), child(&tables, method("getItem", vec![json!("Revenue")])), "the rejected chain leaves the settled rename only");
-    }
+#[test]
+fn an_unsent_rename_is_not_folded_into_the_baseline() {
+    let mut c = Ctx::new();
+    let tables = vec![prop("workbook"), prop("tables")];
+    let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+    c.set(&sales, "name", json!("Revenue"));
+    let (_, a) = c.take();
+    // Queue the chained rename but do not send it yet.
+    c.set(&child(&tables, method("getItem", vec![json!("Revenue")])), "name", json!("Final"));
+    c.apply(a, &json!({"results": [null]})).unwrap();
+    assert!(c.rename_history.iter().any(|o| o.from == "Sales"), "the settled rename moved into history");
+    assert!(c.rename_log.iter().any(|o| o.from == "Revenue"), "the unsent rename stays undoable");
+    let (_, b) = c.take();
+    c.apply(b, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
+    assert_eq!(
+        c.with_current_names(&sales),
+        child(&tables, method("getItem", vec![json!("Revenue")])),
+        "the rejected chain leaves the settled rename only"
+    );
+}
 
-    #[test]
-    fn a_fresh_table_lookup_does_not_follow_an_old_proxys_rename() {
-        let mut c = Ctx::new();
-        let tables = vec![prop("workbook"), prop("tables")];
-        let old_proxy = c.freeze_get_item(&tables, json!("Sales"));
-        c.set(&old_proxy, "name", json!("Revenue"));
-        let (_, pending) = c.take();
-        c.apply(pending, &json!({"results": [null]})).unwrap();
-        let fresh = c.freeze_get_item(&tables, json!("Sales"));
-        assert_eq!(c.with_current_names(&old_proxy), child(&tables, method("getItem", vec![json!("Revenue")])));
-        assert_eq!(c.with_current_names(&fresh), child(&tables, method("getItem", vec![json!("Sales")])));
-    }
+#[test]
+fn a_fresh_table_lookup_does_not_follow_an_old_proxys_rename() {
+    let mut c = Ctx::new();
+    let tables = vec![prop("workbook"), prop("tables")];
+    let old_proxy = c.freeze_get_item(&tables, json!("Sales"));
+    c.set(&old_proxy, "name", json!("Revenue"));
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [null]})).unwrap();
+    let fresh = c.freeze_get_item(&tables, json!("Sales"));
+    assert_eq!(c.with_current_names(&old_proxy), child(&tables, method("getItem", vec![json!("Revenue")])));
+    assert_eq!(c.with_current_names(&fresh), child(&tables, method("getItem", vec![json!("Sales")])));
+}
+
+#[test]
+fn a_fresh_table_lookup_loads_under_its_own_name_after_a_rename() {
+    let mut c = Ctx::new();
+    let tables = vec![prop("workbook"), prop("tables")];
+    let old_proxy = c.freeze_get_item(&tables, json!("Sales"));
+    c.set(&old_proxy, "name", json!("Revenue"));
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [null]})).unwrap();
+    // A new table named Sales exists now: its lookup excludes the settled rename.
+    let fresh = c.freeze_get_item(&tables, json!("Sales"));
+    c.load(&fresh, &["name".into()]);
+    let (actions, pending) = c.take();
+    assert_eq!(actions[0]["path"], json!(child(&tables, method("getItem", vec![json!("Sales")]))), "the wire request names the fresh table");
+    c.apply(pending, &json!({"results": [{"name": "Sales"}]})).unwrap();
+    let fresh_path = c.with_current_names(&fresh);
+    let old_path = c.with_current_names(&old_proxy);
+    assert_eq!(c.get(&fresh_path, "name"), Some(&json!("Sales")), "the reply lands under the fresh proxy's key");
+    assert_eq!(c.get(&old_path, "name"), Some(&json!("Revenue")), "the old proxy still reads the renamed table");
+}

@@ -528,9 +528,11 @@ mod protocol_1_2 {
         assert_eq!(d.button_params(1, &["/f/1".into()], &Map::new()), Some(("browse".into(), json!({"n": 1, "id": "/f/1"}))));
         assert_eq!(d.button_params(9, &[], &Map::new()), None);
         // Overlong ids are refused; labels and details are cut to their limits.
-        assert!(Dialog::parse(&json!({"kind": "list", "command": "go", "multi": true,
+        assert!(
+            Dialog::parse(&json!({"kind": "list", "command": "go", "multi": true,
             "items": [{"id": "i".repeat(5000), "label": "l".repeat(300), "detail": "d".repeat(300)}]}))
-        .is_err());
+            .is_err()
+        );
         let long = Dialog::parse(&json!({"kind": "list", "command": "go", "multi": true,
             "items": [{"id": "i".repeat(4096), "label": "l".repeat(300), "detail": "d".repeat(300)}]}))
         .unwrap();
@@ -850,13 +852,12 @@ fn a_blocked_owner_still_reserves_its_function_names() {
     crate::unload("t.owner.b");
     let a = Manifest::parse(
         &json!({"id": "t.owner.a", "name": "A", "run": {"command": "true"}, "functions": [{"name": "OWNER.F"}],
-            "requires": {"addins": [{"id": "t.owner.missing"}]}}).to_string(),
+            "requires": {"addins": [{"id": "t.owner.missing"}]}})
+        .to_string(),
     )
     .unwrap();
-    let b = Manifest::parse(
-        &json!({"id": "t.owner.b", "name": "B", "run": {"command": "true"}, "functions": [{"name": "OWNER.F"}]}).to_string(),
-    )
-    .unwrap();
+    let b = Manifest::parse(&json!({"id": "t.owner.b", "name": "B", "run": {"command": "true"}, "functions": [{"name": "OWNER.F"}]}).to_string())
+        .unwrap();
     crate::install(a, std::env::temp_dir()).unwrap();
     assert_eq!(crate::get("t.owner.a").unwrap().state(), "blocked");
     let err = match crate::install(b, std::env::temp_dir()) {
@@ -871,10 +872,9 @@ fn a_blocked_owner_still_reserves_its_function_names() {
 #[test]
 fn blocking_a_failed_addin_keeps_its_permanent_failure() {
     crate::unload("t.failed.keep");
-    let m = Manifest::parse(
-        &json!({"id": "t.failed.keep", "name": "F", "run": {"command": "true"}, "functions": [{"name": "FAILED.KEEP"}]}).to_string(),
-    )
-    .unwrap();
+    let m =
+        Manifest::parse(&json!({"id": "t.failed.keep", "name": "F", "run": {"command": "true"}, "functions": [{"name": "FAILED.KEEP"}]}).to_string())
+            .unwrap();
     crate::install(m, std::env::temp_dir()).unwrap();
     let p = crate::get("t.failed.keep").unwrap();
     for _ in 0..3 {
@@ -892,7 +892,8 @@ fn blocking_a_failed_addin_keeps_its_permanent_failure() {
 fn blocking_a_failed_addin_through_requirements_keeps_its_state() {
     crate::unload("t.failed.req.leaf");
     crate::unload("t.failed.req.boss");
-    let leaf = Manifest::parse(&json!({"id": "t.failed.req.leaf", "name": "Leaf", "version": "1.0.0", "run": {"command": "true"}}).to_string()).unwrap();
+    let leaf =
+        Manifest::parse(&json!({"id": "t.failed.req.leaf", "name": "Leaf", "version": "1.0.0", "run": {"command": "true"}}).to_string()).unwrap();
     crate::install(leaf, std::env::temp_dir()).unwrap();
     let boss = Manifest::parse(
         &json!({"id": "t.failed.req.boss", "name": "Boss", "run": {"command": "true"},
@@ -907,7 +908,8 @@ fn blocking_a_failed_addin_through_requirements_keeps_its_state() {
     assert_eq!(p.status(), "failed: flooded the app");
     assert!(crate::unload("t.failed.req.leaf"), "unloading the required plugin blocks boss");
     assert!(p.is_blocked());
-    let leaf = Manifest::parse(&json!({"id": "t.failed.req.leaf", "name": "Leaf", "version": "1.0.0", "run": {"command": "true"}}).to_string()).unwrap();
+    let leaf =
+        Manifest::parse(&json!({"id": "t.failed.req.leaf", "name": "Leaf", "version": "1.0.0", "run": {"command": "true"}}).to_string()).unwrap();
     crate::install(leaf, std::env::temp_dir()).unwrap();
     assert!(!p.is_blocked());
     assert_eq!(p.status(), "failed: flooded the app", "blocking and unblocking must not erase the permanent failure");

@@ -26,6 +26,8 @@ thread_local! {
     /// Edits made since the last acknowledged save, including removals: they survive a failed
     /// save or a workbook switch until their own save succeeds.
     static SETTINGS_PENDING: RefCell<BTreeMap<String, Option<Json>>> = RefCell::new(BTreeMap::new());
+    /// The edits a save in flight carried: `get` keeps reading them until the host answers.
+    static SETTINGS_INFLIGHT: RefCell<BTreeMap<String, Option<Json>>> = RefCell::new(BTreeMap::new());
     /// The workbook the settings were loaded from, checked by the host before a save.
     static SETTINGS_BOOK: RefCell<Option<Json>> = const { RefCell::new(None) };
     /// Settings saves waiting for the one in flight, so each replacement builds on the previous
@@ -188,8 +190,9 @@ impl P {
         self.ctx.borrow_mut().set(&path, name, value);
     }
     fn load(&self, arg: &JsValue) {
-        let path = self.ctx.borrow().with_current_names(&self.path);
-        self.ctx.borrow_mut().load(&path, &load_props(&from_js(arg)));
+        // Keep the proxy path (with its table-lookup epoch) for the pending load record;
+        // `Ctx::load` normalizes the wire request.
+        self.ctx.borrow_mut().load(&self.path, &load_props(&from_js(arg)));
     }
     fn call(&self, name: &str, args: Vec<Json>) {
         let path = self.ctx.borrow().with_current_names(&self.path);
@@ -220,27 +223,25 @@ enum Field {
     Nested(&'static str, &'static [Field]),
 }
 
-static RANGE_FONT_FIELDS: &[Field] =
-    &[Field::Scalar("bold"), Field::Scalar("italic"), Field::Scalar("underline"), Field::Scalar("strikethrough"), Field::Scalar("color"), Field::Scalar("size"), Field::Scalar("name")];
+static RANGE_FONT_FIELDS: &[Field] = &[
+    Field::Scalar("bold"),
+    Field::Scalar("italic"),
+    Field::Scalar("underline"),
+    Field::Scalar("strikethrough"),
+    Field::Scalar("color"),
+    Field::Scalar("size"),
+    Field::Scalar("name"),
+];
 static RANGE_FILL_FIELDS: &[Field] = &[Field::Scalar("color")];
 static RANGE_FORMAT_FIELDS: &[Field] = &[Field::Nested("font", RANGE_FONT_FIELDS), Field::Nested("fill", RANGE_FILL_FIELDS)];
-static RANGE_FIELDS: &[Field] = &[
-    Field::Scalar("values"),
-    Field::Scalar("formulas"),
-    Field::Scalar("numberFormat"),
-    Field::Nested("format", RANGE_FORMAT_FIELDS),
-];
+static RANGE_FIELDS: &[Field] =
+    &[Field::Scalar("values"), Field::Scalar("formulas"), Field::Scalar("numberFormat"), Field::Nested("format", RANGE_FORMAT_FIELDS)];
 static WORKSHEET_FIELDS: &[Field] = &[Field::Scalar("name")];
 
 /// Reads `props` once into a flat list of writes `(steps, property, value)`, validating every
 /// key (nested objects included) on the way. The write pass then uses this snapshot, so a
 /// rejected setter never leaves earlier writes queued and a JS getter is never read twice.
-fn plan_fields(
-    props: &JsValue,
-    fields: &[Field],
-    steps: &mut Vec<Json>,
-    writes: &mut Vec<(Vec<Json>, String, Json)>,
-) -> Result<(), JsValue> {
+fn plan_fields(props: &JsValue, fields: &[Field], steps: &mut Vec<Json>, writes: &mut Vec<(Vec<Json>, String, Json)>) -> Result<(), JsValue> {
     if !props.is_object() {
         return Err(js_error(&OfficeError::new("InvalidArgument", "set() takes an object of properties")));
     }
@@ -558,6 +559,8 @@ pub struct TableCollection {
     p: P,
 }
 
+#[wasm_bindgen]
+impl TableCollection {
     #[wasm_bindgen(js_name = getItem)]
     pub fn get_item(&self, key: JsValue) -> Table {
         let arg = match (key.as_string(), key.as_f64()) {
@@ -677,12 +680,7 @@ impl TableColumnCollection {
 impl TableColumnCollection {
     fn columns(&self) -> Result<Vec<Json>, JsValue> {
         let path = self.table.ctx.borrow().with_current_names(&self.table.path);
-        self.table
-            .ctx
-            .borrow()
-            .get(&path, "columns")
-            .and_then(|v| v.as_array().cloned())
-            .ok_or_else(|| js_error(&OfficeError::not_loaded("columns")))
+        self.table.ctx.borrow().get(&path, "columns").and_then(|v| v.as_array().cloned()).ok_or_else(|| js_error(&OfficeError::not_loaded("columns")))
     }
 }
 
@@ -1186,11 +1184,15 @@ struct SaveRequest {
 /// `Office.context.document.settings`: kept here, saved to the host with `saveAsync`.
 fn settings() -> Object {
     let value = |name: &str| {
-        SETTINGS_PENDING.with(|p| match p.borrow().get(name) {
-            Some(Some(v)) => Some(v.clone()),
-            Some(None) => None,
-            None => SETTINGS.with(|s| s.borrow().get(name).cloned()),
-        })
+        // Newer local edits first, then the save in flight, then the acknowledged snapshot.
+        let read = |map: &RefCell<BTreeMap<String, Option<Json>>>| map.borrow().get(name).cloned();
+        match SETTINGS_PENDING.with(&read) {
+            Some(v) => v,
+            None => match SETTINGS_INFLIGHT.with(&read) {
+                Some(v) => v,
+                None => SETTINGS.with(|s| s.borrow().get(name).cloned()),
+            },
+        }
     };
     let get = Closure::<dyn Fn(String) -> JsValue>::new(move |name: String| value(&name).map(to_js).unwrap_or(JsValue::NULL));
     let set = Closure::<dyn Fn(String, JsValue)>::new(|name: String, v: JsValue| {
@@ -1233,8 +1235,14 @@ async fn save_loop() {
 /// pending edit/removal. A failed save (host error or transport) puts the edits it carried back
 /// unless a newer edit or removal for the same name exists.
 async fn run_save(book: Option<&Json>) -> Result<JsValue, OfficeError> {
+    // Without a loaded settings snapshot and its workbook id a save would replace the whole
+    // stored object for the active workbook: refuse it without consuming pending edits.
+    let Some(book) = book else {
+        return Err(OfficeError::new("GeneralException", "the add-in's settings have not loaded yet; retry after the page has started"));
+    };
     let mut all = SETTINGS.with(|s| s.borrow().clone());
     let taken = SETTINGS_PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    SETTINGS_INFLIGHT.with(|f| *f.borrow_mut() = taken.clone());
     for (name, value) in &taken {
         match value {
             Some(v) => {
@@ -1245,10 +1253,7 @@ async fn run_save(book: Option<&Json>) -> Result<JsValue, OfficeError> {
             }
         }
     }
-    let mut args = vec![Json::Object(all.clone())];
-    if let Some(book) = book {
-        args.push(json!({"workbookId": book.clone()}));
-    }
+    let args = vec![Json::Object(all.clone()), json!({"workbookId": book.clone()})];
     let outcome = match send(vec![json!({"op": "call", "path": [prop("settings")], "method": "save", "args": args})]).await {
         Ok(answer) => (|| {
             let results = crate::core::results(&answer)?;
@@ -1271,23 +1276,20 @@ async fn run_save(book: Option<&Json>) -> Result<JsValue, OfficeError> {
             }
         }),
     }
+    SETTINGS_INFLIGHT.with(|f| f.borrow_mut().clear());
     outcome
 }
 
 /// Reads the add-in's saved settings from the host, with the workbook id the host reports. It
 /// needs only the settings permission, not permission to read the workbook itself.
 async fn load_settings() {
-    let r = send(vec![json!({"op": "load", "path": [prop("settings")], "props": ["workbookId"]})]).await;
-    if let Ok(answer) = r {
-        if let Some(id) = answer.get("results").and_then(|r| r.get(0)).and_then(|s| s.get("workbookId")).filter(|id| !id.is_null()) {
-            SETTINGS_BOOK.with(|b| *b.borrow_mut() = Some(id.clone()));
-        }
-        if let Some(Json::Object(saved)) = answer.get("results").and_then(|r| r.get(0)).cloned() {
-            let mut clean = saved;
-            clean.remove("workbookId");
-            SETTINGS.with(|s| *s.borrow_mut() = clean);
-        }
-    }
+    let r = send(vec![json!({"op": "load", "path": [prop("settings")], "props": ["__craftSettings"]})]).await;
+    let Ok(answer) = r else { return };
+    let Some(result) = answer.get("results").and_then(|r| r.get(0)) else { return };
+    let Some(id) = result.get("workbookId").filter(|id| !id.is_null()).cloned() else { return };
+    let Some(Json::Object(settings)) = result.get("settings").cloned() else { return };
+    SETTINGS_BOOK.with(|b| *b.borrow_mut() = Some(id));
+    SETTINGS.with(|s| *s.borrow_mut() = settings);
 }
 
 /// Sends the host an event (`{"event": "ready"}`, `{"event": "functionDone", …}`); no answer.
@@ -1702,6 +1704,7 @@ fn install_globals() {
     }
     SETTINGS.with(|s| s.borrow_mut().clear());
     SETTINGS_PENDING.with(|p| p.borrow_mut().clear());
+    SETTINGS_INFLIGHT.with(|f| f.borrow_mut().clear());
     SETTINGS_BOOK.with(|b| *b.borrow_mut() = None);
     IS_READY.with(|r| r.set(false));
     let ready = future_to_promise(async {

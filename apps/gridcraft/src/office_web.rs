@@ -51,10 +51,15 @@ impl Library {
             dirs.push(dir.join("office-js"));
             dirs.push(dir.join("../Resources/office-js"));
         }
-        let dir = match dirs.into_iter().find(|d| d.join("office_js.js").is_file() && d.join("office_js_bg.wasm").is_file() && d.join("bootstrap.js").is_file()) {
+        let dir = match dirs
+            .into_iter()
+            .find(|d| d.join("office_js.js").is_file() && d.join("office_js_bg.wasm").is_file() && d.join("bootstrap.js").is_file())
+        {
             Some(d) => d,
             None => {
-                log::warn!("Office add-ins: no directory has all of office_js.js, office_js_bg.wasm and bootstrap.js (set GRIDCRAFT_OFFICE_JS to a complete build)");
+                log::warn!(
+                    "Office add-ins: no directory has all of office_js.js, office_js_bg.wasm and bootstrap.js (set GRIDCRAFT_OFFICE_JS to a complete build)"
+                );
                 return None;
             }
         };
@@ -159,11 +164,7 @@ impl Host {
         inner.views.retain(|_, v| !v.closed);
         let mut failed = Vec::new();
         for (key, view) in inner.views.iter_mut() {
-            let scale = view.scale.max(1.0);
-            let bounds = Rect {
-                position: PhysicalPosition::new((view.rect.min.x * scale).round() as i32, (view.rect.min.y * scale).round() as i32).into(),
-                size: PhysicalSize::new((view.rect.width().max(1.0) * scale).round() as u32, (view.rect.height().max(1.0) * scale).round() as u32).into(),
-            };
+            let bounds = view_bounds(view.rect, view.scale);
             if view.webview.is_none() {
                 let k = key.clone();
                 let inbox = inbox.clone();
@@ -171,6 +172,9 @@ impl Host {
                 let nav_inbox = inbox.clone();
                 let origin = view.origin.clone();
                 let loaded = view.url.clone();
+                // The web view's first navigation callback is its initial load of `loaded`.
+                // Later callbacks (including a return to `loaded`) are new documents.
+                let initial = Rc::new(std::cell::Cell::new(true));
                 let mut builder = WebViewBuilder::new()
                     .with_url(view.url.clone())
                     .with_bounds(bounds)
@@ -192,7 +196,7 @@ impl Host {
                         if !allowed && url.starts_with("https://") {
                             crate::open_with_system(&url);
                         }
-                        if allowed && url != loaded {
+                        if allowed && new_document(&initial, &loaded, &url) {
                             let mut q = match nav_inbox.lock() {
                                 Ok(g) => g,
                                 Err(p) => p.into_inner(),
@@ -243,6 +247,19 @@ impl Host {
         for k in failed {
             inner.evals.fail(&k, "the add-in's web view couldn't be created");
         }
+    }
+}
+
+/// Whether an allowed navigation is a new document (not the web view's initial load).
+fn new_document(initial: &std::cell::Cell<bool>, loaded: &str, url: &str) -> bool {
+    !(initial.replace(false) && url == loaded)
+}
+
+/// The web view's physical bounds for a pane rectangle at the window's effective scale.
+fn view_bounds(rect: egui::Rect, scale: f32) -> Rect {
+    Rect {
+        position: PhysicalPosition::new((rect.min.x * scale).round() as i32, (rect.min.y * scale).round() as i32).into(),
+        size: PhysicalSize::new((rect.width().max(1.0) * scale).round() as u32, (rect.height().max(1.0) * scale).round() as u32).into(),
     }
 }
 
@@ -418,6 +435,30 @@ mod tests {
         let args = super::browser_args();
         assert!(args.starts_with("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
         assert!(args.contains("MAP officeapis.public.onecdn.static.microsoft ~NOTFOUND"), "{args}");
+    }
+
+    #[test]
+    fn navigation_events_follow_new_documents_including_a_return_to_the_start_url() {
+        let initial = std::cell::Cell::new(true);
+        assert!(!super::new_document(&initial, "https://a.example/pane", "https://a.example/pane"), "the initial load is not a navigation");
+        assert!(super::new_document(&initial, "https://a.example/pane", "https://a.example/b"), "another page is a new document");
+        assert!(super::new_document(&initial, "https://a.example/pane", "https://a.example/pane"), "returning to the start URL is a new document");
+        // If the web view does not call the handler for its initial load, the first real
+        // navigation is still reported.
+        let initial = std::cell::Cell::new(true);
+        assert!(super::new_document(&initial, "https://a.example/pane", "https://a.example/b"));
+        assert!(super::new_document(&initial, "https://a.example/pane", "https://a.example/pane"));
+    }
+
+    #[test]
+    fn pane_bounds_follow_scales_below_one() {
+        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(340.0, 200.0));
+        let small = super::view_bounds(rect, 0.75);
+        assert_eq!((small.position.x, small.position.y), (75, 38));
+        assert_eq!((small.size.width, small.size.height), (255, 150));
+        let large = super::view_bounds(rect, 1.5);
+        assert_eq!((large.position.x, large.position.y), (150, 75));
+        assert_eq!((large.size.width, large.size.height), (510, 300));
     }
 
     #[test]

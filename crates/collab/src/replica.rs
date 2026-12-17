@@ -903,14 +903,7 @@ impl Replica {
             Some(id) => self.cached_style_key(txn, wb, id),
             None => None,
         };
-        LineProps {
-            size: info.size,
-            hidden: info.hidden,
-            outline: info.outline,
-            collapsed: info.collapsed,
-            custom: info.custom,
-            style,
-        }
+        LineProps { size: info.size, hidden: info.hidden, outline: info.outline, collapsed: info.collapsed, custom: info.custom, style }
     }
 
     /// Writes a sheet that isn't in the room yet; returns its ids.
@@ -1851,8 +1844,11 @@ impl Replica {
     /// limit is split at state-vector boundaries (prefixes encoded from the document) and sent
     /// as bounded updates the peer can apply in order; the delete set travels with each.
     pub fn diffs_for(&self, sv: &[u8], limit: usize) -> Result<Vec<Vec<u8>>, CollabError> {
-        let theirs = StateVector::decode_v1(sv).map_err(|e| CollabError::Corrupt(e.to_string()))?;
-        let full = self.diff_for(sv)?;
+        let decoded = StateVector::decode_v1(sv).map_err(|e| CollabError::Corrupt(e.to_string()))?;
+        // A zero clock means the peer holds no blocks from that client. Drop those entries so
+        // neither the single diff nor the split prefix encoder receives a zero clock.
+        let theirs: StateVector = decoded.iter().filter(|(_, clock)| **clock > 0).map(|(client, clock)| (*client, *clock)).collect();
+        let full = self.doc.transact().encode_state_as_update_v1(&theirs);
         if limit == 0 || full.len() <= limit {
             return Ok(vec![full]);
         }
@@ -1870,8 +1866,7 @@ impl Replica {
                 break;
             }
             // The client with the most missing clocks we can advance in one bounded prefix.
-            let clients: Vec<(yrs::ClientID, u32)> =
-                ours.iter().filter_map(|(&c, &clock)| (clock > cursor.get(&c)).then_some((c, clock))).collect();
+            let clients: Vec<(yrs::ClientID, u32)> = ours.iter().filter_map(|(&c, &clock)| (clock > cursor.get(&c)).then_some((c, clock))).collect();
             let Some(&(client, end)) = clients.first() else {
                 return Err(CollabError::TooLarge { size: rest.len(), limit });
             };

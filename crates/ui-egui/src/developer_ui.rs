@@ -51,8 +51,11 @@ pub struct MacrosWindow {
 /// Developer › Ribbon Buttons: the workbook's buttons, and the form adding one.
 #[derive(Default)]
 pub struct ButtonsWindow {
-    pub macros: Vec<String>,
+    /// Each macro's name and the add-in it belongs to.
+    pub macros: Vec<(String, Option<String>)>,
     pub macro_name: String,
+    /// The add-in of the selected macro, handed to the button so it runs the same add-in's code.
+    pub plugin: Option<String>,
     pub label: String,
     pub tab: String,
     pub group: String,
@@ -74,6 +77,8 @@ pub struct Module {
 pub struct Editor {
     /// The workbook whose modules were loaded into this editor.
     pub doc: Option<u64>,
+    /// The macro add-in whose modules are shown and saved; `None` before the first load.
+    pub plugin: Option<String>,
     pub modules: Vec<Module>,
     pub current: usize,
     pub text: String,
@@ -122,6 +127,33 @@ fn language() -> String {
     gridcraft_engine::plugin::macro_plugins().into_iter().next().map(|(_, l)| l).unwrap_or_else(|| "VBA".into())
 }
 
+/// Adds the macro add-in to command params when one is selected.
+fn plugin_params(mut params: Json, plugin: Option<&str>) -> Json {
+    if let Some(plugin) = plugin.filter(|p| !p.is_empty()) {
+        params["plugin"] = json!(plugin);
+    }
+    params
+}
+
+/// A macro's row label: its name and the add-in it belongs to, so two add-ins with the same
+/// macro name are distinguishable.
+fn macro_label(m: &Json) -> String {
+    let name = m.get("name").and_then(Json::as_str).unwrap_or("");
+    match m.get("plugin").and_then(Json::as_str).filter(|p| !p.is_empty()) {
+        Some(plugin) => format!("{name} ({plugin})"),
+        None => match m.get("language").and_then(Json::as_str).filter(|l| !l.is_empty()) {
+            Some(lang) => format!("{name} ({lang})"),
+            None => name.to_string(),
+        },
+    }
+}
+
+/// Whether the editor is open on the active workbook with unsaved module text.
+fn editor_has_drafts(app: &SheetApp) -> bool {
+    let uid = app.session.active().map(|d| d.uid);
+    app.dev.editor.as_ref().is_some_and(|e| e.doc == uid && (e.dirty || e.modules.iter().any(|m| m.dirty)))
+}
+
 /// Names a painted button for screen readers (and tests).
 fn named(resp: egui::Response, label: &str) -> egui::Response {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
@@ -130,7 +162,7 @@ fn named(resp: egui::Response, label: &str) -> egui::Response {
 
 pub fn ribbon(app: &mut SheetApp, ui: &mut Ui) {
     if named(big_button(ui, Icon::Script, "Visual\nBasic", "The workbook's code modules", false), "Visual Basic").clicked() {
-        open_editor(app, None);
+        open_editor(app, None, None);
     }
     if named(big_button(ui, Icon::Script, "Macros", "Run, edit or delete a macro", false), "Macros").clicked() {
         open_macros(app);
@@ -141,14 +173,19 @@ pub fn ribbon(app: &mut SheetApp, ui: &mut Ui) {
         if named(small_button(ui, if recording { Icon::Close } else { Icon::Plus }, label, "Record what you do as a macro in Module1", false), label)
             .clicked()
         {
-            match app.session.run("developer.recordMacro", json!({"stop": recording})) {
-                Ok(r) if recording => {
-                    let module = r.get("module").and_then(Json::as_str).unwrap_or("Module1").to_string();
-                    app.after_engine();
-                    open_editor(app, Some(&module));
+            if recording && editor_has_drafts(app) {
+                app.message =
+                    Some(("Record Macro".into(), "Save or discard the module edits in the Visual Basic editor before recording a macro.".into()));
+            } else {
+                match app.session.run("developer.recordMacro", json!({"stop": recording})) {
+                    Ok(r) if recording => {
+                        let module = r.get("module").and_then(Json::as_str).unwrap_or("Module1").to_string();
+                        app.after_engine();
+                        open_editor(app, Some(&module), None);
+                    }
+                    Ok(_) => app.after_engine(),
+                    Err(e) => app.message = Some(("Record Macro".into(), e)),
                 }
-                Ok(_) => app.after_engine(),
-                Err(e) => app.message = Some(("Record Macro".into(), e)),
             }
         }
         if named(small_button(ui, Icon::Check, "Macro Security", "Which workbooks' macros may run", false), "Macro Security").clicked() {
@@ -158,7 +195,7 @@ pub fn ribbon(app: &mut SheetApp, ui: &mut Ui) {
     if named(big_button(ui, Icon::Plus, "Ribbon\nButtons", "Buttons on the ribbon that run this workbook's macros", false), "Ribbon Buttons")
         .clicked()
     {
-        open_buttons(app, None);
+        open_buttons(app, None, None);
     }
     crate::ribbon::sep(ui);
     if named(big_button(ui, Icon::Script, "Add-ins", "Plugins and Office add-ins", false), "Add-ins").clicked() {
@@ -261,8 +298,8 @@ pub fn book_ribbon_groups(app: &mut SheetApp, ui: &mut Ui, tab: &str, separate_f
     }
 }
 
-/// Opens Developer › Ribbon Buttons, with `macro_name` filled in.
-pub fn open_buttons(app: &mut SheetApp, macro_name: Option<&str>) {
+/// Opens Developer › Ribbon Buttons, with `macro_name` (and its add-in `plugin`) filled in.
+pub fn open_buttons(app: &mut SheetApp, macro_name: Option<&str>, plugin: Option<&str>) {
     let mut w = ButtonsWindow { tab: "Macros".into(), group: "Macros".into(), image: "MacroPlay".into(), ..Default::default() };
     if let Ok(r) = app.session.run("developer.macros", json!({})) {
         w.macros = r
@@ -270,12 +307,17 @@ pub fn open_buttons(app: &mut SheetApp, macro_name: Option<&str>) {
             .and_then(Json::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|m| m.get("name").and_then(Json::as_str))
-            .map(str::to_string)
+            .filter_map(|m| {
+                let name = m.get("name").and_then(Json::as_str)?.to_string();
+                let plugin = m.get("plugin").and_then(Json::as_str).filter(|p| !p.is_empty()).map(str::to_string);
+                Some((name, plugin))
+            })
             .collect();
     }
     app.after_engine();
-    w.macro_name = macro_name.map(str::to_string).or_else(|| w.macros.first().cloned()).unwrap_or_default();
+    w.macro_name = macro_name.map(str::to_string).or_else(|| w.macros.first().map(|(name, _)| name.clone())).unwrap_or_default();
+    let inferred = w.macros.iter().find(|(name, _)| name == &w.macro_name).and_then(|(_, plugin)| plugin.clone());
+    w.plugin = plugin.map(str::to_string).or(inferred);
     app.dev.buttons = Some(w);
 }
 
@@ -320,7 +362,11 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
                             for b in &g.buttons {
                                 ui.horizontal(|ui| {
                                     ui.label(format!("{tab} › {} › {}", g.label, b.label));
-                                    ui.weak(format!("runs {}", b.on_action));
+                                    let runs = match &b.plugin {
+                                        Some(plugin) => format!("runs {} ({plugin})", b.on_action),
+                                        None => format!("runs {}", b.on_action),
+                                    };
+                                    ui.weak(runs);
                                     if editable && ui.small_button(&remove_label).clicked() {
                                         remove = Some(b.id.clone());
                                     }
@@ -342,13 +388,24 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
             egui::Grid::new("dev_button_form").num_columns(2).spacing(vec2(8.0, 4.0)).show(ui, |ui| {
                 ui.label(&macro_label);
                 egui::ComboBox::from_id_salt("dev_button_macro").selected_text(w.macro_name.clone()).width(260.0).show_ui(ui, |ui| {
-                    for m in &w.macros {
-                        ui.selectable_value(&mut w.macro_name, m.clone(), m);
+                    for (name, plugin) in &w.macros {
+                        let label = match plugin {
+                            Some(plugin) => format!("{name} ({plugin})"),
+                            None => name.clone(),
+                        };
+                        let selected = w.macro_name == *name && w.plugin == *plugin;
+                        if ui.selectable_label(selected, label).clicked() {
+                            w.macro_name = name.clone();
+                            w.plugin = plugin.clone();
+                        }
                     }
                 });
                 ui.end_row();
                 ui.label("");
-                ui.add(egui::TextEdit::singleline(&mut w.macro_name).hint_text(&type_name).desired_width(260.0));
+                let typed = ui.add(egui::TextEdit::singleline(&mut w.macro_name).hint_text(&type_name).desired_width(260.0));
+                if typed.changed() {
+                    w.plugin = None;
+                }
                 ui.end_row();
                 ui.label(&label_label);
                 ui.add(egui::TextEdit::singleline(&mut w.label).hint_text(&macro_name_hint).desired_width(260.0));
@@ -382,7 +439,10 @@ fn buttons_window(app: &mut SheetApp, ctx: &egui::Context) {
             });
             ui.horizontal(|ui| {
                 if ui.add_enabled(!w.macro_name.trim().is_empty(), egui::Button::new(&add)).clicked() {
-                    let params = json!({"macro": w.macro_name.trim(), "label": w.label.trim(), "tab": w.tab.trim(), "group": w.group.trim(), "image": w.image, "large": !w.small});
+                    let params = plugin_params(
+                        json!({"macro": w.macro_name.trim(), "label": w.label.trim(), "tab": w.tab.trim(), "group": w.group.trim(), "image": w.image, "large": !w.small}),
+                        w.plugin.as_deref(),
+                    );
                     match app.session.run("developer.addRibbonButton", params) {
                         Ok(_) => {
                             w.error = None;
@@ -420,16 +480,27 @@ pub fn open_macros(app: &mut SheetApp) {
     app.dev.macros = Some(w);
 }
 
-pub fn open_editor(app: &mut SheetApp, module: Option<&str>) {
+pub fn open_editor(app: &mut SheetApp, module: Option<&str>, plugin: Option<&str>) {
     let uid = app.session.active().map(|d| d.uid);
     if app.dev.editor.as_ref().is_some_and(|e| e.doc == uid && (e.dirty || e.modules.iter().any(|m| m.dirty))) {
-        // Reopening the editor for the same workbook must not discard its drafts.
+        // Reopening the editor for the same workbook must not discard its drafts; selecting
+        // another module keeps the current one's draft attached to it.
+        if let Some(e) = app.dev.editor.as_mut()
+            && let Some(name) = module
+            && let Some(i) = e.modules.iter().position(|m| m.name == name)
+        {
+            e.select(i);
+        }
         return;
     }
     let mut e = Editor::default();
     e.doc = uid;
-    match app.session.run("developer.modules", json!({})) {
+    e.plugin = plugin.map(str::to_string);
+    match app.session.run("developer.modules", plugin_params(json!({}), plugin)) {
         Ok(r) => {
+            if e.plugin.is_none() {
+                e.plugin = r.get("plugin").and_then(Json::as_str).filter(|p| !p.is_empty()).map(str::to_string);
+            }
             e.modules = r
                 .get("modules")
                 .and_then(Json::as_array)
@@ -480,8 +551,8 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(mut w) = app.dev.macros.take() else { return };
     let mut open = true;
     let mut close = false;
-    let mut edit: Option<String> = None;
-    let mut to_ribbon: Option<String> = None;
+    let mut edit: Option<(String, Option<String>)> = None;
+    let mut to_ribbon: Option<(String, Option<String>)> = None;
     let enabled = gridcraft_engine::cmd::developer::macros_allowed(&app.session);
     let lang = app.ui.language;
     let disabled = lang.tr("Macros are disabled for this workbook. Enable Content in the message bar, or change Macro Security.").to_string();
@@ -514,7 +585,8 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                     for (i, m) in w.list.iter().enumerate() {
                         let name = m.get("name").and_then(Json::as_str).unwrap_or("");
-                        if ui.selectable_label(i == w.selected, name).clicked() {
+                        let label = macro_label(m);
+                        if ui.selectable_label(i == w.selected, label).clicked() {
                             w.selected = i;
                             w.new_name = name.to_string();
                         }
@@ -527,10 +599,7 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
                 if ui.add_enabled(enabled && chosen.is_some(), egui::Button::new(&run)).clicked()
                     && let Some(name) = &chosen
                 {
-                    let mut params = json!({"name": name});
-                    if let Some(p) = chosen_plugin {
-                        params["plugin"] = json!(p);
-                    }
+                    let params = plugin_params(json!({"name": name}), chosen_plugin.as_deref());
                     match app.session.run("developer.runMacro", params) {
                         Ok(_) => close = true,
                         Err(e) => w.error = Some(e),
@@ -539,20 +608,27 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
                 if ui.add_enabled(chosen.is_some(), egui::Button::new(&edit_label)).clicked()
                     && let Some(m) = w.list.get(w.selected)
                 {
-                    edit = m.get("module").and_then(Json::as_str).map(str::to_string);
+                    edit = m
+                        .get("module")
+                        .and_then(Json::as_str)
+                        .map(|module| (module.to_string(), m.get("plugin").and_then(Json::as_str).map(str::to_string)));
                 }
                 if ui.add_enabled(chosen.is_some(), egui::Button::new(&add_ribbon)).clicked() {
-                    to_ribbon = chosen.clone();
+                    to_ribbon = chosen.clone().map(|name| (name, chosen_plugin.clone()));
                 }
                 let name = w.new_name.trim().to_string();
                 let valid = !name.is_empty()
                     && name.chars().all(|c| c.is_alphanumeric() || c == '_')
                     && !name.chars().next().is_some_and(|c| c.is_ascii_digit());
                 if ui.add_enabled(valid && !macro_name_taken(&w.list, &name), egui::Button::new(&create)).clicked() {
-                    // A new Sub at the end of Module1, opened in the editor.
-                    match create_macro(app, &name) {
-                        Ok(module) => edit = Some(module),
-                        Err(e) => w.error = Some(e),
+                    if editor_has_drafts(app) {
+                        w.error = Some("Save or discard the module edits in the Visual Basic editor before creating a macro.".into());
+                    } else {
+                        // A new Sub at the end of Module1, opened in the editor.
+                        match create_macro(app, &name, chosen_plugin.as_deref()) {
+                            Ok(module) => edit = Some((module, chosen_plugin.clone())),
+                            Err(e) => w.error = Some(e),
+                        }
                     }
                 }
                 if ui.button(&close_label).clicked() {
@@ -564,12 +640,12 @@ fn macros_window(app: &mut SheetApp, ctx: &egui::Context) {
             }
         });
     app.after_engine();
-    if let Some(module) = edit {
-        open_editor(app, Some(&module));
+    if let Some((module, plugin)) = edit {
+        open_editor(app, Some(&module), plugin.as_deref());
         return;
     }
-    if let Some(name) = to_ribbon {
-        open_buttons(app, Some(&name));
+    if let Some((name, plugin)) = to_ribbon {
+        open_buttons(app, Some(&name), plugin.as_deref());
         return;
     }
     if open && !close {
@@ -583,9 +659,9 @@ fn macro_name_taken(list: &[Json], name: &str) -> bool {
 }
 
 /// Adds `Sub name()` to Module1 (made when missing); the module's name.
-fn create_macro(app: &mut SheetApp, name: &str) -> Result<String, String> {
+fn create_macro(app: &mut SheetApp, name: &str, plugin: Option<&str>) -> Result<String, String> {
     let module = "Module1".to_string();
-    let read = app.session.run("developer.modules", json!({}));
+    let read = app.session.run("developer.modules", plugin_params(json!({}), plugin));
     let existing = match read {
         Ok(r) => r
             .get("modules")
@@ -598,7 +674,7 @@ fn create_macro(app: &mut SheetApp, name: &str) -> Result<String, String> {
         Err(e) => return Err(format!("{e}")),
     };
     let source = format!("{existing}Sub {name}()\r\n\r\nEnd Sub\r\n");
-    app.session.run("developer.saveModule", json!({"name": module, "source": source}))?;
+    app.session.run("developer.saveModule", plugin_params(json!({"name": module, "source": source}), plugin))?;
     Ok(module)
 }
 
@@ -626,13 +702,10 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
         .open(&mut open)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(e.dirty && bound, egui::Button::new(&save))
-                    .on_hover_text(&save_hint)
-                    .clicked()
-                {
+                if ui.add_enabled(e.dirty && bound, egui::Button::new(&save)).on_hover_text(&save_hint).clicked() {
                     let name = e.modules.get(e.current).map(|module| module.name.clone()).unwrap_or_else(|| "Module1".into());
-                    match app.session.run("developer.saveModule", json!({"name": name, "source": e.text})) {
+                    let params = plugin_params(json!({"name": name, "source": e.text.clone()}), e.plugin.as_deref());
+                    match app.session.run("developer.saveModule", params) {
                         Ok(_) => {
                             if let Some(m) = e.modules.get_mut(e.current) {
                                 m.source = e.text.clone();
@@ -653,7 +726,8 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 if ui.add_enabled(valid && bound, egui::Button::new(&insert_module)).clicked() {
                     let name = e.new_module.trim().to_string();
                     let source = format!("Attribute VB_Name = \"{name}\"\r\n");
-                    match app.session.run("developer.saveModule", json!({"name": name, "source": source})) {
+                    let params = plugin_params(json!({"name": name, "source": source}), e.plugin.as_deref());
+                    match app.session.run("developer.saveModule", params) {
                         Ok(_) => {
                             e.insert_module(name, source);
                             e.new_module.clear();
@@ -665,7 +739,8 @@ fn editor_window(app: &mut SheetApp, ctx: &egui::Context) {
                 if ui.add_enabled(standard && bound, egui::Button::new(&remove_module)).clicked()
                     && let Some(name) = e.modules.get(e.current).map(|m| m.name.clone())
                 {
-                    match app.session.run("developer.deleteModule", json!({"name": name})) {
+                    let params = plugin_params(json!({"name": name}), e.plugin.as_deref());
+                    match app.session.run("developer.deleteModule", params) {
                         Ok(_) => {
                             e.modules.remove(e.current);
                             e.current = 0;
@@ -760,11 +835,7 @@ fn security_window(app: &mut SheetApp, ctx: &egui::Context) {
         .resizable(false)
         .open(&mut open)
         .show(ctx, |ui| {
-            for (value, text) in [
-                ("disable", disable_all.as_str()),
-                ("prompt", prompt.as_str()),
-                ("enable", enable_all.as_str()),
-            ] {
+            for (value, text) in [("disable", disable_all.as_str()), ("prompt", prompt.as_str()), ("enable", enable_all.as_str())] {
                 if ui.radio(level == value, text).clicked() {
                     app.run_or_alert("developer.macroSecurity", json!({"level": value}));
                 }
@@ -833,18 +904,80 @@ mod tests {
         assert!(macro_name_taken(&list, "FOO"));
         assert!(!macro_name_taken(&list, "foobar"));
     }
-}
 
     #[test]
-    fn opening_the_editor_for_the_same_workbook_keeps_its_draft() {
+    fn macro_labels_name_their_add_in() {
+        let a = json!({"name": "Module1.Fill", "plugin": "t.addin.a", "language": "VBA"});
+        let b = json!({"name": "Module1.Fill", "plugin": "t.addin.b", "language": "VBA"});
+        assert_eq!(macro_label(&a), "Module1.Fill (t.addin.a)");
+        assert_eq!(macro_label(&b), "Module1.Fill (t.addin.b)");
+        assert_ne!(macro_label(&a), macro_label(&b), "same macro names from two add-ins stay distinguishable");
+        assert_eq!(macro_label(&json!({"name": "Only", "language": "TestBasic"})), "Only (TestBasic)");
+        assert_eq!(macro_label(&json!({"name": "Plain"})), "Plain");
+    }
+
+    #[test]
+    fn plugin_params_carry_the_selected_add_in() {
+        assert_eq!(plugin_params(json!({"name": "M"}), Some("t.addin.b")), json!({"name": "M", "plugin": "t.addin.b"}));
+        assert_eq!(plugin_params(json!({"name": "M"}), None), json!({"name": "M"}));
+        assert_eq!(plugin_params(json!({"name": "M"}), Some("")), json!({"name": "M"}));
+    }
+
+    #[test]
+    fn editor_drafts_are_detected_only_for_the_active_workbook() {
         let mut s = crate::Session::new();
         s.new_workbook();
         let uid = s.active().unwrap().uid;
         let mut app = SheetApp::new(s, crate::Services::default());
         app.dev.editor = Some(Editor { doc: Some(uid), text: "draft".into(), dirty: true, ..Editor::default() });
-        open_editor(&mut app, None);
-        assert_eq!(app.dev.editor.as_ref().unwrap().text, "draft", "reopening does not reload over a draft");
-        app.session.execute("file.new", json!({})).unwrap();
-        open_editor(&mut app, None);
-        assert_ne!(app.dev.editor.as_ref().unwrap().text, "draft", "a different workbook loads its own modules");
+        assert!(editor_has_drafts(&app));
+        app.dev.editor.as_mut().unwrap().dirty = false;
+        assert!(!editor_has_drafts(&app));
+        app.dev.editor.as_mut().unwrap().modules = vec![Module { name: "Module1".into(), dirty: true, ..Default::default() }];
+        assert!(editor_has_drafts(&app), "a draft stored on any module counts");
+        app.dev.editor.as_mut().unwrap().doc = Some(uid + 1);
+        assert!(!editor_has_drafts(&app), "another workbook's draft does not block this one");
     }
+}
+
+#[test]
+fn opening_the_editor_for_the_same_workbook_keeps_its_draft() {
+    let mut s = crate::Session::new();
+    s.new_workbook();
+    let uid = s.active().unwrap().uid;
+    let mut app = SheetApp::new(s, crate::Services::default());
+    app.dev.editor = Some(Editor { doc: Some(uid), text: "draft".into(), dirty: true, ..Editor::default() });
+    open_editor(&mut app, None, None);
+    assert_eq!(app.dev.editor.as_ref().unwrap().text, "draft", "reopening does not reload over a draft");
+    app.session.execute("file.new", json!({})).unwrap();
+    open_editor(&mut app, None, None);
+    assert_ne!(app.dev.editor.as_ref().unwrap().text, "draft", "a different workbook loads its own modules");
+}
+
+#[test]
+fn reopening_with_a_module_over_a_draft_selects_it_without_dropping_drafts() {
+    let mut s = crate::Session::new();
+    s.new_workbook();
+    let uid = s.active().unwrap().uid;
+    let mut app = SheetApp::new(s, crate::Services::default());
+    let mut e = Editor {
+        modules: vec![
+            Module { name: "Module1".into(), kind: "standard".into(), source: "Sub A()\r\nEnd Sub".into(), dirty: false },
+            Module { name: "Module2".into(), kind: "standard".into(), source: "Sub B()\r\nEnd Sub".into(), dirty: false },
+        ],
+        text: "Sub A()\r\nEnd Sub".into(),
+        ..Editor::default()
+    };
+    e.doc = Some(uid);
+    e.plugin = Some("t.addin.b".into());
+    e.text = "Sub A()\r\n' changed\r\nEnd Sub".into();
+    e.dirty = true;
+    app.dev.editor = Some(e);
+    open_editor(&mut app, Some("Module2"), Some("t.addin.b"));
+    let e = app.dev.editor.as_ref().unwrap();
+    assert_eq!(e.current, 1, "the requested module is selected");
+    assert_eq!(e.text, "Sub B()\r\nEnd Sub");
+    assert!(e.modules[0].dirty, "the first module's draft is kept with it");
+    assert_eq!(e.modules[0].source, "Sub A()\r\n' changed\r\nEnd Sub");
+    assert_eq!(e.plugin.as_deref(), Some("t.addin.b"));
+}

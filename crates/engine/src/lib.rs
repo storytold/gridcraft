@@ -429,11 +429,7 @@ impl DocState {
     /// The document as plugin functions are told (protocol 2.2): its file, name and session id.
     pub fn calling_document(&self) -> gridcraft_calc::external::CallingDocument {
         let path = self.path.as_deref().or(self.open_source.as_deref()).map(cmd::plugins::absolute_path);
-        gridcraft_calc::external::CallingDocument {
-            path,
-            name: self.display_title(),
-            id: self.session_id(),
-        }
+        gridcraft_calc::external::CallingDocument { path, name: self.display_title(), id: self.session_id() }
     }
 
     /// An id for the document that stays the same while the app runs, saved or not (`doc-3`).

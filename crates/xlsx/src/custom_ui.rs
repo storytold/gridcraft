@@ -92,6 +92,7 @@ fn button(b: &El, id: &str, large: bool) -> Option<RibbonButton> {
         screentip: s("screentip"),
         supertip: s("supertip"),
         tag: s("tag"),
+        plugin: None,
     })
 }
 

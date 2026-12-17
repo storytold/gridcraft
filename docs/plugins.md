@@ -285,6 +285,7 @@ for line in sys.stdin:
 (`commands/run`, `macros/run`…), a plugin may send requests of its own on standard output — JSON-RPC
 requests with its own ids — and read GridCraft's answers on standard input before it goes on. One
 deadline covers the whole request: an answer does not restart the timeout. Everything these requests change is part of the same
+undoable step, and is rolled back if the plugin returns an error.
 
 | Request | Params | Answer |
 |---|---|---|

@@ -310,6 +310,10 @@ fn typing_shows_in_the_others_awareness() {
     r.people[1].execute("chat.send", json!({"text": "done"})).unwrap();
     r.exchange();
     assert!(r.people[0].active_room().unwrap().typing_names().is_empty());
+    // An explicit document targets that document's room (not the active one).
+    let uid = r.people[1].doc().unwrap();
+    assert_eq!(r.people[1].execute("chat.typing", json!({"typing": false, "doc": uid})).unwrap(), json!({"on": false}));
+    assert_eq!(r.people[1].execute("chat.typing", json!({"typing": true, "doc": 9_999_999})).unwrap(), json!({"on": false}));
     // Outside a session it does nothing.
     assert_eq!(session().execute("chat.typing", json!({"on": true})).unwrap(), json!({"on": false}));
 }
@@ -323,15 +327,14 @@ fn chatting_waits_while_joining() {
 
 #[test]
 fn a_send_dropped_by_the_merged_chat_cap_is_reported() {
-    use std::sync::Arc;
     use gridcraft_engine::model::chat::{ChatAuthor, ChatMessage};
+    use std::sync::Arc;
 
     let mut s = session();
     let author = ChatAuthor { id: "u-0".into(), name: "Ann".into(), color: "#3B7DD8".into() };
     let mut chat = (*s.active().unwrap().wb.chat).clone();
     for i in 0..9_999 {
-        chat
-            .send(ChatMessage { id: format!("old{i:05}"), author: author.clone(), at: (i + 1) as i64, text: Some("x".into()), ..Default::default() })
+        chat.send(ChatMessage { id: format!("old{i:05}"), author: author.clone(), at: (i + 1) as i64, text: Some("x".into()), ..Default::default() })
             .unwrap();
     }
     Arc::make_mut(&mut s.active_mut().unwrap().wb).chat = Arc::new(chat);
@@ -340,5 +343,8 @@ fn a_send_dropped_by_the_merged_chat_cap_is_reported() {
     r.people[1].execute("chat.send", json!({"text": "from Bob"})).unwrap();
     r.exchange();
     let notices: Vec<String> = r.people.iter_mut().flat_map(|p| p.collab_take_notices()).collect();
-    assert!(notices.iter().any(|n| n.contains("10,000-message limit")), "a locally accepted send that the merge dropped must be reported: {notices:?}");
+    assert!(
+        notices.iter().any(|n| n.contains("10,000-message limit")),
+        "a locally accepted send that the merge dropped must be reported: {notices:?}"
+    );
 }

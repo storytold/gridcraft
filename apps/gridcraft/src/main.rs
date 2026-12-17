@@ -261,6 +261,11 @@ fn read_clipboard<T>(
 }
 
 fn services() -> Services {
+    // Office add-in task panes need the desktop web-view host (macOS/Windows; see office_web).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let office = Some(office_web::service());
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let office = None;
     // Keep the owner alive: X11/Wayland serve clipboard data from this handle.
     let clipboard: Rc<RefCell<Option<arboard::Clipboard>>> = Rc::default();
     let (html_clipboard, text_clipboard, image_clipboard) = (clipboard.clone(), clipboard.clone(), clipboard.clone());
@@ -317,6 +322,7 @@ fn services() -> Services {
         open_url: Some(Box::new(|url: &str| open_with_system(url))),
         printers: Some(print::discover()),
         print_native: Some(print::submit()),
+        office,
         ..Default::default()
     }
 }

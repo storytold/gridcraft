@@ -51,7 +51,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Typing in Chat",
             [],
             None,
-            "{typing?: bool (alias `on`), default true} → {on}. Tells the live session you're typing a message (awareness `typing`); nothing outside a session",
+            "{typing?: bool (alias `on`), doc?: document, default true} → {on}. Tells the live session you're typing a message (awareness `typing`); nothing outside a session",
             has_doc,
             typing
         ),
@@ -211,7 +211,10 @@ fn set_typing(s: &mut Session, room: &str, on: bool) {
 
 fn typing(s: &mut Session, p: &Json) -> Result<Json> {
     let on = bool_param(p, "typing").or_else(|| bool_param(p, "on")).unwrap_or(true);
-    let uid = s.doc()?.uid;
+    let uid = match p.get("doc").and_then(Json::as_u64) {
+        Some(doc) => doc,
+        None => s.doc()?.uid,
+    };
     let Some(room) = s.collab.room_of(uid).map(|r| r.room.clone()) else { return Ok(json!({"on": false})) };
     set_typing(s, &room, on);
     Ok(json!({"on": on}))

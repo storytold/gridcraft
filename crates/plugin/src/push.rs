@@ -56,7 +56,9 @@ struct Queue {
 }
 
 impl Default for Queue {
-    fn default() -> Self { Self { items: std::collections::VecDeque::default(), bytes: 0 } }
+    fn default() -> Self {
+        Self { items: std::collections::VecDeque::default(), bytes: 0 }
+    }
 }
 
 fn bytes_of(incoming: &Incoming) -> usize {
@@ -79,6 +81,21 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
     // An older generation's delayed event must not remove a newer generation's event.
     let lifecycle = matches!(incoming, Incoming::Flood | Incoming::Exited { .. });
     if lifecycle {
+        // A delayed event from an older generation than a queued lifecycle event is obsolete:
+        // it must neither replace nor ride along with the newer event.
+        let newer_queued = q.items.iter().any(|m| {
+            m.pushed.plugin == plugin && m.pushed.generation > generation && matches!(m.pushed.incoming, Incoming::Flood | Incoming::Exited { .. })
+        });
+        if newer_queued {
+            return;
+        }
+        // A flooding connection's Flood notice must not be replaced by that same connection's
+        // exit: the plugin has to stay failed until it is reloaded.
+        if matches!(incoming, Incoming::Exited { .. })
+            && q.items.iter().any(|m| m.pushed.plugin == plugin && m.pushed.generation == generation && m.pushed.incoming == Incoming::Flood)
+        {
+            return;
+        }
         q.items.retain(|m| {
             !(m.pushed.plugin == plugin
                 && m.pushed.generation <= generation
@@ -120,7 +137,9 @@ pub fn take_for(plugin: &str) -> Vec<Pushed> {
     }
     // recompute total for remaining
     let mut total = 0usize;
-    for m in &rest { total = total.saturating_add(m.bytes); }
+    for m in &rest {
+        total = total.saturating_add(m.bytes);
+    }
     q.items = rest;
     q.bytes = total;
     mine.into_iter().map(|m| m.pushed).collect()
@@ -230,9 +249,22 @@ mod tests {
         push("t.generations", Incoming::Exited { why: "new".into(), generation: 2 }, 2);
         push("t.generations", Incoming::Exited { why: "old".into(), generation: 1 }, 1);
         let all = super::take();
+        assert_eq!(all.len(), 1, "the obsolete older event must be discarded: {all:?}");
         assert!(
-            all.iter().any(|p| p.generation == 2 && matches!(&p.incoming, Incoming::Exited { why, .. } if why == "new")),
+            all[0].generation == 2 && matches!(&all[0].incoming, Incoming::Exited { why, .. } if why == "new"),
             "the newer generation's exit must stay queued: {all:?}"
         );
+    }
+
+    #[test]
+    fn a_flood_notice_is_not_replaced_by_the_same_connections_exit() {
+        let _one = queue_test_lock();
+        let _ = super::take();
+        push("t.flood", Incoming::Flood, 3);
+        push("t.flood", Incoming::Exited { why: "exited after the flood".into(), generation: 3 }, 3);
+        let all = super::take();
+        assert_eq!(all.len(), 1, "only the stronger lifecycle event stays queued: {all:?}");
+        assert_eq!(all[0].incoming, Incoming::Flood);
+        assert_eq!(all[0].generation, 3);
     }
 }

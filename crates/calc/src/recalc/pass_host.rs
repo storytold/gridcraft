@@ -409,8 +409,7 @@ impl PassHost<'_> {
         // of their own, which stay blank.
         // So do add-in functions that return explicit blanks (plugin protocol 2.2's `{"empty": true}`),
         // when the formula is the call itself.
-        let blank_call = blanks
-            && matches!(&*expr, Expr::Call(n, _) if blank_call_name.as_deref() == Some(&n.to_ascii_uppercase()));
+        let blank_call = blanks && matches!(&*expr, Expr::Call(n, _) if blank_call_name.as_deref() == Some(&n.to_ascii_uppercase()));
         let keep_blanks = blank_call || matches!(&*expr, Expr::Call(n, _) if matches!(n.as_str(), "GROUPBY" | "PIVOTBY"));
         let v = match v {
             Value::Array(a) => {

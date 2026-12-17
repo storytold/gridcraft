@@ -198,9 +198,7 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
             let mandatory_right = rect.right() - 8.0 - controls_w - close_w - share_w - gap - chat_w;
             // Optional controls must not push the right group so close to the center that the
             // centered title gets less than its minimum width on that side.
-            let free = (mandatory_right - left_end - gap - title_min)
-                .min(rect.center().x + title_min / 2.0 + gap - mandatory_right)
-                .max(0.0);
+            let free = title_right_budget(rect, left_end, mandatory_right, gap, title_min);
             let plan = plan_title_right(free, gap, people);
             let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if show_controls {
@@ -275,6 +273,12 @@ fn title_galleys(
 
 /// Gap kept between the title and the controls beside it.
 const TITLE_GAP: f32 = 12.0;
+
+/// Space available for optional right-hand controls: the group's room, bounded so it never
+/// crosses the centered title's right edge.
+fn title_right_budget(rect: egui::Rect, left_end: f32, mandatory_right: f32, gap: f32, title_min: f32) -> f32 {
+    (mandatory_right - left_end - gap - title_min).min(mandatory_right - (rect.center().x + title_min / 2.0 + TITLE_GAP)).max(0.0)
+}
 
 /// The widest the centred title may be without reaching the controls that end at `left_end` or
 /// start at `right_start`.
@@ -428,6 +432,16 @@ mod title_bar_tests {
     fn full_screen_drops_the_traffic_light_gap() {
         assert_eq!(title_left_pad(true), 8.0);
         assert_eq!(title_left_pad(false), if MAC { MAC_CONTENT_LEFT } else { 8.0 });
+    }
+
+    #[test]
+    fn title_budget_leaves_optional_controls_room_beside_a_centered_title() {
+        let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1400.0, 40.0));
+        let free = super::title_right_budget(rect, 400.0, 1200.0, 8.0, 80.0);
+        assert_eq!(free, 448.0, "the right group stays at least the title's minimum width from the center");
+        // A window too narrow for both yields zero, never a negative width.
+        let narrow = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(500.0, 40.0));
+        assert_eq!(super::title_right_budget(narrow, 300.0, 480.0, 8.0, 80.0), 0.0);
     }
 
     #[test]

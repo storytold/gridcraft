@@ -198,12 +198,10 @@ impl Bound {
             Op::Le => o != Ordering::Greater,
             // Cargo's `<2` does not admit `2.0.0-beta.1`; an explicit `<2.0.0` still does
             // when another comparator opens the prerelease gate.
-            Op::Lt => o == Ordering::Less
-                && !(self.partial_upper
-                    && v.is_prerelease()
-                    && v.major == self.v.major
-                    && v.minor == self.v.minor
-                    && v.patch == self.v.patch),
+            Op::Lt => {
+                o == Ordering::Less
+                    && !(self.partial_upper && v.is_prerelease() && v.major == self.v.major && v.minor == self.v.minor && v.patch == self.v.patch)
+            }
             Op::Eq => o == Ordering::Equal,
         }
     }

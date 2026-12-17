@@ -523,9 +523,8 @@ fn a_quoted_worksheet_address_round_trips() {
     let mut s = session();
     s.execute("home.insertSheet", json!({"name": "Sales Data"})).unwrap();
     s.execute("home.insertSheet", json!({"name": "O'Brien"})).unwrap();
-    let path = |sheet: &str, addr: &str| {
-        json!([{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": [sheet]}, {"m": "getRange", "a": [addr]}])
-    };
+    let path =
+        |sheet: &str, addr: &str| json!([{"p": "workbook"}, {"p": "worksheets"}, {"m": "getItem", "a": [sheet]}, {"m": "getRange", "a": [addr]}]);
     let out = sync(
         &mut s,
         &id,
@@ -568,11 +567,7 @@ fn a_huge_scalar_range_is_refused_before_allocation() {
     let _g = serial();
     let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000e", "ReadWriteDocument");
     let mut s = session();
-    let out = sync(
-        &mut s,
-        &id,
-        json!([{"op": "set", "path": range("Sheet1", "A1:XFD1048576"), "prop": "values", "value": "x".repeat(4096)}]),
-    );
+    let out = sync(&mut s, &id, json!([{"op": "set", "path": range("Sheet1", "A1:XFD1048576"), "prop": "values", "value": "x".repeat(4096)}]));
     assert!(out.get("error").is_some(), "the expanded payload must be bounded: {out}");
     assert!(gridcraft_plugin::unload(&id));
 }
@@ -582,8 +577,17 @@ fn settings_load_reports_the_workbook_without_a_workbook_read() {
     let _g = serial();
     let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000f", "ReadWriteDocument");
     let mut s = session();
-    let out = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}], "props": ["workbookId"]}]));
+    let out = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}], "props": ["__craftSettings"]}]));
     assert_eq!(out["results"][0]["workbookId"], json!(s.active().unwrap().uid), "{out}");
+    assert_eq!(out["results"][0]["settings"], json!({}), "{out}");
+    // A user setting named workbookId stays readable and does not collide with the identity.
+    let saved = sync(&mut s, &id, json!([{"op": "call", "path": [{"p": "settings"}], "method": "save", "args": [{"workbookId": "user-value"}]}]));
+    assert!(saved.get("error").is_none(), "{saved}");
+    let all = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}]}]));
+    assert_eq!(all["results"][0], json!({"workbookId": "user-value"}), "{all}");
+    let out = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}], "props": ["__craftSettings"]}]));
+    assert_eq!(out["results"][0]["workbookId"], json!(s.active().unwrap().uid), "{out}");
+    assert_eq!(out["results"][0]["settings"], json!({"workbookId": "user-value"}), "{out}");
     assert!(gridcraft_plugin::unload(&id));
 }
 
@@ -610,7 +614,7 @@ fn settings_save_checks_the_workbook_uid_not_its_title() {
     let _g = serial();
     let id = add_addin("aaaaaaaa-0000-4000-8000-000000000011", "ReadWriteDocument");
     let mut s = session();
-    let first = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}], "props": ["workbookId"]}]));
+    let first = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}], "props": ["__craftSettings"]}]));
     let book = first["results"][0]["workbookId"].clone();
     assert_eq!(book, json!(s.active().unwrap().uid), "{first}");
     let save = |theme: &str| {
@@ -665,9 +669,7 @@ fn a_failed_office_batch_does_not_evict_journal_history() {
     let _g = serial();
     let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000b", "ReadWriteDocument");
     let mut s = session();
-    s.journal = (0..crate::JOURNAL_MAX_ENTRIES - 2)
-        .map(|i| (format!("older{i}"), json!({})))
-        .collect();
+    s.journal = (0..crate::JOURNAL_MAX_ENTRIES - 2).map(|i| (format!("older{i}"), json!({}))).collect();
     let first = s.journal[0].0.clone();
     let out = sync(
         &mut s,

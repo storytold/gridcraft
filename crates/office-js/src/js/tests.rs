@@ -18,6 +18,7 @@ thread_local! {
     static ADDIN: RefCell<String> = const { RefCell::new(String::new()) };
     static EVENTS: RefCell<Vec<Json>> = const { RefCell::new(Vec::new()) };
     static FAIL_SAVE: Cell<bool> = const { Cell::new(false) };
+    static FAIL_LOAD: Cell<bool> = const { Cell::new(false) };
 }
 
 const MANIFEST: &str = r#"<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="TaskPaneApp">
@@ -38,6 +39,7 @@ fn setup() {
     s.new_workbook();
     SESSION.with(|cell| *cell.borrow_mut() = Some(s));
     FAIL_SAVE.with(|f| f.set(false));
+    FAIL_LOAD.with(|f| f.set(false));
     install_with_transport(transport);
 }
 
@@ -50,6 +52,11 @@ fn transport(request: String) -> String {
     }
     if FAIL_SAVE.with(|f| f.replace(false)) {
         let mut out = json!({"error": {"code": "GeneralException", "message": "settings are limited to 2 MB"}});
+        out["id"] = req["id"].clone();
+        return out.to_string();
+    }
+    if FAIL_LOAD.with(|f| f.get()) && req["actions"][0]["path"] == json!([{"p": "settings"}]) {
+        let mut out = json!({"error": {"code": "GeneralException", "message": "the settings load failed"}});
         out["id"] = req["id"].clone();
         return out.to_string();
     }
@@ -316,12 +323,11 @@ async fn a_setter_reads_its_object_once() {
     let reads_in = reads.clone();
     let outcome = excel_run(|ctx| async move {
         let r = range(&ctx, "Sheet1", "A1");
-        // `format` returns a different object every time it is read: the first is valid, the
-        // second would reject the whole set after `values` was already queued.
+        // A getter returning a different object on a later read would reject the whole set
+        // after `values` was queued: the one read already sees the invalid nested key.
         let getter = Closure::<dyn Fn() -> JsValue>::new(move || {
-            let n = reads_in.get();
-            reads_in.set(n + 1);
-            to_js(&if n == 0 { json!({}) } else { json!({"typo": true}) })
+            reads_in.set(reads_in.get() + 1);
+            to_js(&json!({"typo": true}))
         });
         let props = Object::new();
         let _ = Reflect::set(&props, &"values".into(), &to_js(&json!([[9]])));
@@ -339,6 +345,34 @@ async fn a_setter_reads_its_object_once() {
     let _ = outcome;
     assert_eq!(reads.get(), 1, "the input object is read exactly once");
     assert_eq!(engine("sheet.read", json!({"range": "A1"}))["values"], json!([[null]]), "the rejected setter queued nothing");
+}
+
+#[wasm_bindgen_test]
+async fn a_valid_setter_reads_the_input_once_and_writes() {
+    setup();
+    let reads = std::rc::Rc::new(Cell::new(0u32));
+    let reads_in = reads.clone();
+    excel_run(|ctx| async move {
+        let r = range(&ctx, "Sheet1", "A1");
+        let getter = Closure::<dyn Fn() -> JsValue>::new(move || {
+            reads_in.set(reads_in.get() + 1);
+            to_js(&json!({}))
+        });
+        let props = Object::new();
+        let _ = Reflect::set(&props, &"values".into(), &to_js(&json!([[9]])));
+        let desc = Object::new();
+        let _ = Reflect::set(&desc, &"get".into(), &getter.into_js_value());
+        let _ = Reflect::set(&desc, &"enumerable".into(), &true.into());
+        let _ = Reflect::define_property(&props, &"format".into(), &desc);
+        let set: Function = g(&r, "set").dyn_into().unwrap();
+        set.call1(&r, &props).unwrap();
+        sync(&ctx).await?;
+        Ok(JsValue::UNDEFINED)
+    })
+    .await
+    .unwrap();
+    assert_eq!(reads.get(), 1, "the input object is read exactly once");
+    assert_eq!(engine("sheet.read", json!({"range": "A1"}))["values"], json!([[9]]));
 }
 
 #[wasm_bindgen_test]
@@ -362,6 +396,50 @@ async fn settings_saves_are_serialized_and_acknowledged() {
     let _ = JsFuture::from(call(&office, "onReady", &[]).dyn_into::<Promise>().unwrap()).await.unwrap();
     assert_eq!(call(&settings, "get", &[s("a")]).as_string().as_deref(), Some("1"));
     assert_eq!(call(&settings, "get", &[s("b")]).as_string().as_deref(), Some("2"));
+}
+
+#[wasm_bindgen_test]
+async fn settings_get_keeps_inflight_edits_and_removals_visible() {
+    setup();
+    // Newer local edits win over the save in flight, which wins over the acknowledged snapshot.
+    super::SETTINGS.with(|s| {
+        let mut m = s.borrow_mut();
+        m.insert("theme".into(), json!("light"));
+        m.insert("zoom".into(), json!(1));
+    });
+    super::SETTINGS_INFLIGHT.with(|f| {
+        let mut m = f.borrow_mut();
+        m.insert("theme".into(), Some(json!("dark")));
+        m.insert("zoom".into(), None);
+    });
+    super::SETTINGS_PENDING.with(|p| {
+        p.borrow_mut().insert("zoom".into(), Some(json!(2)));
+    });
+    let settings: JsValue = super::settings().into();
+    assert_eq!(call(&settings, "get", &[s("theme")]).as_string().as_deref(), Some("dark"), "the in-flight edit is visible");
+    assert_eq!(call(&settings, "get", &[s("zoom")]).as_number(), Some(2.0), "a newer edit wins over the in-flight value");
+    super::SETTINGS_PENDING.with(|p| {
+        p.borrow_mut().clear();
+    });
+    assert!(call(&settings, "get", &[s("zoom")]).is_null(), "an in-flight removal hides the snapshot value");
+    super::SETTINGS_INFLIGHT.with(|f| f.borrow_mut().clear());
+    super::SETTINGS.with(|s| s.borrow_mut().clear());
+}
+
+#[wasm_bindgen_test]
+async fn a_save_without_a_loaded_settings_snapshot_is_rejected() {
+    setup();
+    FAIL_LOAD.with(|f| f.set(true));
+    install_with_transport_again();
+    let office = global("Office");
+    let _ = JsFuture::from(call(&office, "onReady", &[]).dyn_into::<Promise>().unwrap()).await.unwrap();
+    let settings = g(&g(&g(&office, "context"), "document"), "settings");
+    call(&settings, "set", &[s("zoom"), s("2")]);
+    let r = document_async_on(&settings, "saveAsync").await;
+    assert_eq!(g(&r, "status").as_string().as_deref(), Some("failed"));
+    assert_eq!(g(&g(&r, "error"), "code").as_string().as_deref(), Some("GeneralException"));
+    assert_eq!(call(&settings, "get", &[s("zoom")]).as_string().as_deref(), Some("2"), "the rejected save keeps the pending edit");
+    FAIL_LOAD.with(|f| f.set(false));
 }
 
 #[wasm_bindgen_test]

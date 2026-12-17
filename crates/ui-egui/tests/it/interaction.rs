@@ -2231,7 +2231,7 @@ fn a_workbooks_ribbon_buttons_show_on_their_tabs_and_run_their_macros() {
     assert!(said.contains("disabled"), "{said}");
     // Developer › Ribbon Buttons adds one more, saved in the workbook.
     h.state_mut().message = None;
-    gridcraft_ui_egui::developer_ui::open_buttons(h.state_mut(), Some("Module1.Report"));
+    gridcraft_ui_egui::developer_ui::open_buttons(h.state_mut(), Some("Module1.Report"), None);
     h.run_steps(2);
     h.get_by_label("Add").click();
     h.run_steps(2);

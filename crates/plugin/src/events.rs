@@ -169,7 +169,6 @@ mod native {
     }
 
     fn enqueue(event: &str, params: Json, recipients: Vec<Arc<crate::Plugin>>) {
-
         let (lock, cv) = queue();
         let mut q = crate::lock(lock);
         if !q.worker {
@@ -202,9 +201,7 @@ mod native {
             };
             let (event, params, recipients) = job;
             for plugin in recipients {
-                if !plugin.enabled()
-                    || crate::get(&plugin.manifest.id).is_none_or(|p| !Arc::ptr_eq(&p, &plugin))
-                {
+                if !plugin.enabled() || crate::get(&plugin.manifest.id).is_none_or(|p| !Arc::ptr_eq(&p, &plugin)) {
                     continue;
                 }
                 // A plugin's misbehaviour must not end the thread (the next events still go out).

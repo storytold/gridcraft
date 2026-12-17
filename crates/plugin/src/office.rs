@@ -644,7 +644,6 @@ pub enum Action {
 /// Most actions one sync may carry.
 pub const MAX_ACTIONS: usize = 10_000;
 
-
 /// The origin (`https://host[:port]`) of an `https://` URL, or `None` when it has none.
 pub fn https_origin(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;

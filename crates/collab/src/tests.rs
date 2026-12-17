@@ -688,13 +688,48 @@ fn a_column_move_keeps_the_column_ids() {
 }
 
 #[test]
+fn zero_clock_state_vector_entries_are_ignored_by_split_diffs() {
+    use yrs::StateVector;
+    use yrs::updates::decoder::Decode;
+    use yrs::updates::encoder::Encode;
+    let mut peers = room(2, 79);
+    for i in 0..40 {
+        peers[0]
+            .edit(|wb| {
+                Arc::make_mut(&mut wb.sheets[0]).set_value(CellRef::new(i, 0), Value::Text(format!("value {i} {}", "x".repeat(200)).into()));
+                vec![]
+            })
+            .expect("an update");
+    }
+    let old_sv = peers[1].rep.state_vector();
+    let theirs = StateVector::decode_v1(&old_sv).unwrap();
+    let host = StateVector::decode_v1(&peers[0].rep.state_vector()).unwrap();
+    let host_client = host.iter().next().map(|(&client, _)| client).expect("the host's client id");
+    let mut poisoned = StateVector::default();
+    for (&client, &clock) in theirs.iter() {
+        if clock > 0 && client != host_client {
+            poisoned.set_max(client, clock);
+        }
+    }
+    poisoned.set_max(host_client, 0);
+    let poisoned_sv = poisoned.encode_v1();
+    assert!(StateVector::decode_v1(&poisoned_sv).unwrap().get(&host_client) == 0, "the peer announces a zero clock");
+    let chunks = peers[0].rep.diffs_for(&poisoned_sv, 1024).expect("zero clocks are treated as no blocks, not a panic");
+    assert!(chunks.len() > 1, "the diff is still split");
+    for c in &chunks {
+        peers[1].rep.apply_update(c).expect("a bounded chunk applies");
+    }
+    peers[1].refresh();
+    assert_eq!(fingerprint(&peers[1].wb), fingerprint(&peers[0].wb), "the chunks bring the peer up to date");
+}
+
+#[test]
 fn a_large_sync_diff_is_split_into_bounded_updates() {
     let mut peers = room(2, 79);
     for i in 0..40 {
         peers[0]
             .edit(|wb| {
-                Arc::make_mut(&mut wb.sheets[0])
-                    .set_value(CellRef::new(i, 0), Value::Text(format!("value {i} {}", "x".repeat(200)).into()));
+                Arc::make_mut(&mut wb.sheets[0]).set_value(CellRef::new(i, 0), Value::Text(format!("value {i} {}", "x".repeat(200)).into()));
                 vec![]
             })
             .expect("an update");

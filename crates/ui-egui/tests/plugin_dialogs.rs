@@ -137,8 +137,7 @@ fn a_dialog_stays_for_its_workbook_across_other_windows() {
     assert_ne!(first, s.active().unwrap().uid);
     let first_window = s.windows().iter().find(|w| w.doc_uid == first).map(|w| w.id).unwrap();
     let mut app = SheetApp::new(s, Default::default());
-    let dialog =
-        gridcraft_engine::plugin::dialog::Dialog::parse(&json!({"kind": "message", "title": "First workbook", "command": "next"})).unwrap();
+    let dialog = gridcraft_engine::plugin::dialog::Dialog::parse(&json!({"kind": "message", "title": "First workbook", "command": "next"})).unwrap();
     app.plugin_dialog = Some(gridcraft_ui_egui::plugin_ui::DialogState::new("org.gridcraft.test-dialogs", dialog, Some(first)));
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
         |ui, app: &mut SheetApp| {

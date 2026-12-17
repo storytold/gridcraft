@@ -282,7 +282,7 @@ fn hosts_without_scripts_or_web_views_answer_errors() {
         assert_eq!(r["ok"], false);
         let e = r["error"].as_str().unwrap();
         assert!(e.contains("can't run scripts"), "{e}");
-        }
+    }
     gridcraft_engine::plugin::unload(&id);
 }
 

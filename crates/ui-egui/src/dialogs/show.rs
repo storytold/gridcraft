@@ -266,6 +266,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     // the Options › Add-ins page uses.
                     crate::plugin_ui::install_row(app, ui);
                     ui.add_space(4.0);
+                    // An install finished while the dialog is open (direct or dependencies):
+                    // read the list again so the new add-in and its Unload button appear.
+                    d.result = app.session.run("plugins.list", json!({})).ok();
                     let plugins = d.result.as_ref().and_then(Json::as_array);
                     if plugins.is_none_or(|plugins| plugins.is_empty()) {
                         ui.label("No add-ins are installed.");

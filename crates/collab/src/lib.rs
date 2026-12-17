@@ -49,7 +49,10 @@ pub enum CollabError {
     /// Decryption failed: wrong key, tampering, or the message was meant for another room.
     Decrypt,
     /// Larger than the protocol allows: the size and the applicable limit, for diagnostics.
-    TooLarge { size: usize, limit: usize },
+    TooLarge {
+        size: usize,
+        limit: usize,
+    },
     /// The room's state hasn't arrived yet.
     NotReady,
     Other(String),
@@ -61,7 +64,9 @@ impl std::fmt::Display for CollabError {
             CollabError::Corrupt(m) => write!(f, "a damaged update was dropped: {m}"),
             CollabError::Mismatch { app, schema } => write!(f, "This room is for {app} {schema}"),
             CollabError::Decrypt => write!(f, "a message that can't be decrypted was dropped"),
-            CollabError::TooLarge { size, limit } => write!(f, "a message of {size} bytes is larger than the {} allowed", if *limit == crate::MAX_UPDATE { "16 MiB" } else { "64 KiB" }),
+            CollabError::TooLarge { size, limit } => {
+                write!(f, "a message of {size} bytes is larger than the {} allowed", if *limit == crate::MAX_UPDATE { "16 MiB" } else { "64 KiB" })
+            }
             CollabError::NotReady => write!(f, "the room's document hasn't arrived yet"),
             CollabError::Other(m) => write!(f, "{m}"),
         }

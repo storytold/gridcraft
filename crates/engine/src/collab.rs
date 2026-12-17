@@ -756,17 +756,16 @@ fn apply_refreshed(s: &mut Session, uid: u64, out: gridcraft_collab::Refreshed, 
             calc.cells_changed(&mut wb, &out.changed);
         }
     });
-    let dropped_local = out.chat && local_author.is_some_and(|id| {
-        let before: std::collections::HashSet<&str> = d
-            .wb
-            .chat
-            .messages
-            .iter()
-            .filter(|m| m.author.id == id)
-            .map(|m| m.id.as_str())
-            .collect();
-        before.iter().any(|msg| !wb.chat.messages.iter().any(|kept| kept.id == *msg))
-    });
+    // A remote clear also removes the local author's messages; only an unchanged clear marker
+    // with a message missing from the merged chat points at the 10,000-message cap.
+    let cleared = wb.chat.cleared_at != d.wb.chat.cleared_at;
+    let dropped_local = out.chat
+        && !cleared
+        && local_author.is_some_and(|id| {
+            let kept: std::collections::HashSet<&str> = wb.chat.messages.iter().map(|m| m.id.as_str()).collect();
+            let before: std::collections::HashSet<&str> = d.wb.chat.messages.iter().filter(|m| m.author.id == id).map(|m| m.id.as_str()).collect();
+            before.iter().any(|msg| !kept.contains(msg))
+        });
     let wb = Arc::new(wb);
     let dirty = d.is_dirty();
     d.wb = wb.clone();
@@ -987,14 +986,8 @@ impl Session {
             let path = dir.join(&name);
             // Write the complete snapshot to a temporary file in the recovery directory and
             // replace the previous one atomically: a crash or full disk keeps the old file.
-            let tmp = dir.join(format!(
-                "{name}.{}-{}.tmp",
-                std::process::id(),
-                NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
-            let saved = std::fs::create_dir_all(dir)
-                .and_then(|_| std::fs::write(&tmp, body.to_string()))
-                .and_then(|_| std::fs::rename(&tmp, &path));
+            let tmp = dir.join(format!("{name}.{}-{}.tmp", std::process::id(), NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            let saved = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&tmp, body.to_string())).and_then(|_| std::fs::rename(&tmp, &path));
             if let Err(e) = saved {
                 let _ = std::fs::remove_file(&tmp);
                 log::warn!("collab: can't keep the room's state for recovery: {e}");
@@ -1116,9 +1109,7 @@ fn handle(s: &mut Session, p: Pushed) -> bool {
         Incoming::Exited { why, generation } => {
             // An exit from a connection a replacement already replaced says nothing about the
             // running one (or a replacement that hasn't started yet): ignore it.
-            if generation > 0
-                && gridcraft_plugin::get(&p.plugin).map(|plugin| plugin.latest_generation()) != Some(generation)
-            {
+            if generation > 0 && gridcraft_plugin::get(&p.plugin).map(|plugin| plugin.latest_generation()) != Some(generation) {
                 return false;
             }
             return process_exited(s, &p.plugin, &why);
@@ -1215,11 +1206,7 @@ fn handle(s: &mut Session, p: Pushed) -> bool {
                     }
                     // The asker has changes we lack: ask back.
                     if r.replica.lacks(&sv) {
-                        notify(
-                            r,
-                            "collab/sync1",
-                            json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())}),
-                        );
+                        notify(r, "collab/sync1", json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())}));
                     }
                 }
                 Err(e) => log::warn!("collab {room}: sync1: {e}"),
@@ -1410,13 +1397,14 @@ mod tests {
         s.new_workbook();
         put(&mut s, "A1", "old");
         s.collab_join_in_memory(json!({"room": "r", "mode": "share"})).unwrap();
+        let room_state = s.collab_recovery().into_iter().find(|(room, _, _)| room == "r").expect("the shared room's state").2;
 
-        let mut other = Session::new();
-        other.new_workbook();
-        put(&mut other, "A1", "fresh");
+        // A peer joins from the room's state, edits its existing sheet, and sends its update.
         let mut peer = Replica::new(12345);
-        peer.seed(other.active().unwrap().wb.clone(), "").unwrap();
-        let update = peer.full_state();
+        peer.apply_update(&room_state).unwrap();
+        let mut base = peer.refresh(&Arc::new(Workbook::new())).unwrap().expect("the room's workbook").wb;
+        Arc::make_mut(&mut base.sheets[0]).set_value(CellRef::parse("A1").unwrap(), Value::Text("fresh".into()));
+        let update = peer.commit(&Arc::new(base), &[]).unwrap().expect("an edit");
         let pushed = |method: &str, params: Json, id: Option<u64>| Pushed {
             plugin: IN_MEMORY.into(),
             incoming: Incoming::Message(match id {
@@ -1436,5 +1424,13 @@ mod tests {
         let bytes = gridcraft_collab::b64_decode(answer["result"]["file"].as_str().unwrap()).unwrap();
         let (wb, _) = crate::io::open_bytes("Budget.xlsx", &bytes).unwrap();
         assert_eq!(wb.sheet(0).unwrap().value(CellRef::parse("A1").unwrap()), Value::Text("fresh".into()));
+        // The update the answer reports reconstructs the same edit from the pre-edit room state.
+        let mut check = Replica::new(999);
+        check.apply_update(&room_state).unwrap();
+        let before = Arc::new(check.refresh(&Arc::new(Workbook::new())).unwrap().expect("the room's workbook").wb);
+        let reported = gridcraft_collab::b64_decode(answer["result"]["update"].as_str().unwrap()).unwrap();
+        check.apply_update(&reported).unwrap();
+        let after = check.refresh(&before).unwrap().expect("the reported update refreshes the workbook").wb;
+        assert_eq!(after.sheet(0).unwrap().value(CellRef::parse("A1").unwrap()), Value::Text("fresh".into()));
     }
 }

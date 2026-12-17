@@ -10,6 +10,7 @@ use gridcraft_engine::core::{CellRef, Value};
 use serde_json::{Value as Json, json};
 
 const PLUGIN: &str = "org.gridcraft.test-macros";
+const PLUGIN2: &str = "org.gridcraft.test-macros-2";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -24,12 +25,13 @@ fn main() {
         serve();
         return;
     }
-    let tests: [(&str, fn()); 5] = [
+    let tests: [(&str, fn()); 6] = [
         ("macros_run_as_one_undo_step_and_call_the_host", macros_run_as_one_undo_step_and_call_the_host),
         ("a_failing_macro_changes_nothing", a_failing_macro_changes_nothing),
         ("macro_security_gates_running", macro_security_gates_running),
         ("modules_live_in_the_workbooks_vba_project", modules_live_in_the_workbooks_vba_project),
         ("ribbon_buttons_run_their_macro_and_are_saved", ribbon_buttons_run_their_macro_and_are_saved),
+        ("ribbon_buttons_keep_their_add_in_plugin", ribbon_buttons_keep_their_add_in_plugin),
     ];
     for (name, t) in tests {
         t();
@@ -40,6 +42,8 @@ fn main() {
 /// The add-in: `Fill` writes B1 = A1 * 2 (reading A1 through the host) and says so; `Broken`
 /// writes then fails; modules are the vbaProject's bytes taken as UTF-8 text.
 fn serve() {
+    let second = std::env::args().any(|a| a == "--second");
+    let mut second_saved: Option<String> = None;
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     let mut out = std::io::stdout();
@@ -65,6 +69,21 @@ fn serve() {
         let Some(id) = msg.get("id").cloned() else { break };
         let p = msg["params"].clone();
         let answer = match msg["method"].as_str() {
+            Some("macros/list") if second => {
+                json!({"result": {"macros": [{"name": "Module1.Other", "module": "Module1", "procedure": "Other"}]}})
+            }
+            Some("macros/run") if second && p["name"] == "Module1.Other" => {
+                host(&mut out, &mut lines, "host/sync", json!({"actions": [{"op": "set", "path": b1, "prop": "values", "value": "second"}]}));
+                json!({"result": {}})
+            }
+            Some("macros/modules") if second => {
+                let source = second_saved.clone().unwrap_or_else(|| "Sub Other()\r\nEnd Sub".to_string());
+                json!({"result": {"modules": [{"name": "Module1", "kind": "standard", "source": source}]}})
+            }
+            Some("macros/saveModule") if second => {
+                second_saved = Some(p["source"].as_str().unwrap_or("").to_string());
+                json!({"result": {}})
+            }
             Some("macros/list") => {
                 json!({"result": {"macros": [{"name": "Module1.Fill", "module": "Module1", "procedure": "Fill"}, {"name": "Module1.Broken", "module": "Module1", "procedure": "Broken"}]}})
             }
@@ -129,6 +148,21 @@ fn session() -> Session {
         json!({"id": PLUGIN, "name": "Test macros", "macros": {"language": "TestBasic"}, "run": {"command": exe, "args": ["--serve-macros"]}});
     std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
     s.execute("plugins.load", json!({"path": dir})).unwrap();
+    s
+}
+
+fn session_with_second() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    let exe = std::env::current_exe().unwrap();
+    for (tag, id, args) in [("a", PLUGIN, json!(["--serve-macros"])), ("b", PLUGIN2, json!(["--serve-macros", "--second"]))] {
+        let dir = std::env::temp_dir().join(format!("gridcraft-engine-macros-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest =
+            json!({"id": id, "name": format!("Test macros {tag}"), "macros": {"language": "TestBasic"}, "run": {"command": exe, "args": args}});
+        std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+        s.execute("plugins.load", json!({"path": dir})).unwrap();
+    }
     s
 }
 
@@ -206,6 +240,45 @@ fn modules_live_in_the_workbooks_vba_project() {
     let code = s.execute("developer.recordToCode", json!({"steps": [{"command": "cell.set", "params": {"cell": "A1", "input": "5"}}]})).unwrap();
     assert!(code["source"].as_str().unwrap().contains("1 steps"));
     assert!(gridcraft_engine::plugin::unload(PLUGIN));
+}
+
+fn ribbon_buttons_keep_their_add_in_plugin() {
+    let mut s = session_with_second();
+    let list = s.execute("developer.macros", json!({})).unwrap();
+    let macros = list["macros"].as_array().unwrap();
+    assert!(macros.iter().any(|m| m["name"] == "Module1.Fill" && m["plugin"] == PLUGIN), "{list}");
+    assert!(macros.iter().any(|m| m["name"] == "Module1.Other" && m["plugin"] == PLUGIN2), "{list}");
+
+    // Modules and saves go to the selected add-in, not the first one.
+    let mods = s.execute("developer.modules", json!({"plugin": PLUGIN2})).unwrap();
+    assert_eq!(mods["plugin"], PLUGIN2);
+    assert_eq!(mods["modules"][0]["source"], "Sub Other()\r\nEnd Sub");
+    s.execute("developer.saveModule", json!({"plugin": PLUGIN2, "name": "Module1", "source": "Sub Saved()\r\nEnd Sub"})).unwrap();
+    let mods = s.execute("developer.modules", json!({"plugin": PLUGIN2})).unwrap();
+    assert_eq!(mods["modules"][0]["source"], "Sub Saved()\r\nEnd Sub");
+    let first = s.execute("developer.modules", json!({})).unwrap();
+    assert!(
+        first["modules"].as_array().is_some_and(|m| m.iter().all(|m| m["source"] != "Sub Saved()\r\nEnd Sub")),
+        "the first add-in's modules were untouched: {first}"
+    );
+
+    // A button remembers its add-in and pressing it runs that add-in's macro.
+    let id = s.execute("developer.addRibbonButton", json!({"macro": "Module1.Other", "plugin": PLUGIN2, "label": "Other"})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = s.execute("developer.ribbon", json!({})).unwrap();
+    assert_eq!(r["tabs"][0]["groups"][0]["buttons"][0]["plugin"], PLUGIN2);
+    s.execute("developer.macroSecurity", json!({"level": "enable"})).unwrap();
+    s.execute("developer.pressRibbonButton", json!({"id": id})).unwrap();
+    assert_eq!(value(&s, "B1"), Value::Text("second".into()));
+    assert!(s.execute("developer.addRibbonButton", json!({"macro": "Module1.Fill", "plugin": "no.such"})).is_err());
+
+    let id = s.execute("developer.addRibbonButton", json!({"macro": "Module1.Fill", "plugin": PLUGIN})).unwrap()["id"].as_str().unwrap().to_string();
+    s.execute("developer.pressRibbonButton", json!({"id": id})).unwrap();
+    assert_eq!(value(&s, "B1"), Value::Number(0.0), "the first add-in's Fill ran with A1 empty");
+    assert!(gridcraft_plugin::unload(PLUGIN));
+    assert!(gridcraft_plugin::unload(PLUGIN2));
 }
 
 fn ribbon_buttons_run_their_macro_and_are_saved() {

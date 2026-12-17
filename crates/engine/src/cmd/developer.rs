@@ -281,7 +281,7 @@ fn ribbon(s: &mut Session, _p: &Json) -> Result<Json> {
                         .buttons
                         .iter()
                         .map(|b| {
-                            json!({"id": b.id, "label": b.label, "macro": b.on_action, "image": b.image, "large": b.large, "screentip": b.screentip, "tag": b.tag})
+                            json!({"id": b.id, "label": b.label, "macro": b.on_action, "image": b.image, "large": b.large, "screentip": b.screentip, "tag": b.tag, "plugin": b.plugin})
                         })
                         .collect();
                     json!({"id": g.id, "label": g.label, "buttons": buttons})
@@ -333,6 +333,13 @@ fn image(id: &str, p: &Json) -> Result<Option<Option<String>>> {
 fn add_ribbon_button(s: &mut Session, p: &Json) -> Result<Json> {
     const ID: &str = "developer.addRibbonButton";
     let on_action = macro_name(ID, p)?.ok_or_else(|| bad(ID, "missing `macro`"))?;
+    let plugin = match str_param(p, "plugin").filter(|p| !p.is_empty()) {
+        Some(pid) => {
+            macro_plugin(ID, &json!({"plugin": pid}))?;
+            Some(pid.to_string())
+        }
+        None => None,
+    };
     let image = image(ID, p)?.flatten();
     let label = text(p, "label").filter(|l| !l.is_empty()).unwrap_or_else(|| on_action.rsplit(['.', '!']).next().unwrap_or(&on_action).to_string());
     let tab = text(p, "tab").filter(|t| !t.is_empty()).unwrap_or_else(|| "Macros".into());
@@ -384,6 +391,7 @@ fn add_ribbon_button(s: &mut Session, p: &Json) -> Result<Json> {
         screentip: text(p, "screentip").filter(|t| !t.is_empty()),
         supertip: None,
         tag: text(p, "tag").filter(|t| !t.is_empty()),
+        plugin,
     });
     Ok(json!({"id": button_id}))
 }
@@ -419,6 +427,10 @@ fn edit_ribbon_button(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(t) = text(p, "tag") {
         b.tag = Some(t).filter(|t| !t.is_empty());
     }
+    if let Some(pid) = str_param(p, "plugin").filter(|p| !p.is_empty()) {
+        macro_plugin(ID, &json!({"plugin": pid}))?;
+        b.plugin = Some(pid.to_string());
+    }
     Ok(json!({"id": id}))
 }
 
@@ -445,7 +457,11 @@ fn press_ribbon_button(s: &mut Session, p: &Json) -> Result<Json> {
     let b = r.button(id).ok_or_else(|| bad(ID, format!("no ribbon button `{id}`")))?;
     // Excel's form `'Book1.xlsm'!Module1.Go` names this workbook's macro.
     let name = b.on_action.rsplit('!').next().unwrap_or(&b.on_action).to_string();
-    run_macro(s, &json!({"name": name, "control": {"id": b.id, "tag": b.tag.clone().unwrap_or_default()}}))
+    let mut params = json!({"name": name, "control": {"id": b.id, "tag": b.tag.clone().unwrap_or_default()}});
+    if let Some(plugin) = &b.plugin {
+        params["plugin"] = json!(plugin);
+    }
+    run_macro(s, &params)
 }
 
 fn modules(s: &mut Session, p: &Json) -> Result<Json> {

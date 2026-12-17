@@ -28,23 +28,24 @@ pub fn defaults() -> Vec<String> {
 
 /// Whether `name` (upper case, without `_xlfn.`) is a function of the catalog. Built-ins are
 /// cached; add-in functions come and go and are checked live.
-static NAMES: LazyLock<HashSet<String>> = LazyLock::new(|| {
-    crate::cmd::formulas::builtin_function_list()
-        .iter()
-        .filter_map(|f| f["name"].as_str().map(str::to_ascii_uppercase))
-        .collect()
-});
+static NAMES: LazyLock<HashSet<String>> =
+    LazyLock::new(|| crate::cmd::formulas::builtin_function_list().iter().filter_map(|f| f["name"].as_str().map(str::to_ascii_uppercase)).collect());
 
-fn known(name: &str) -> bool {
-    NAMES.contains(name)
-        || crate::cmd::formulas::plugin_functions()
-            .iter()
-            .any(|f| f["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+/// The active add-ins' function names, upper case (built once per scan: add-ins come and go).
+fn addin_names() -> HashSet<String> {
+    crate::cmd::formulas::plugin_functions().iter().filter_map(|f| f["name"].as_str().map(str::to_ascii_uppercase)).collect()
 }
 
-/// The functions a formula calls, outermost first, known functions only. A formula is what a
-/// cell takes as one (`=…`, or `+…`/`-…` as Excel takes `+SUM(1)`).
-pub fn functions_in_formula(text: &str) -> Vec<String> {
+fn known_with(name: &str, addins: &HashSet<String>) -> bool {
+    NAMES.contains(name) || addins.contains(name)
+}
+
+#[cfg(test)]
+fn known(name: &str) -> bool {
+    known_with(name, &addin_names())
+}
+
+fn functions_in_formula_with(text: &str, addins: &HashSet<String>) -> Vec<String> {
     if !is_formula_input(text) {
         return vec![];
     }
@@ -56,12 +57,18 @@ pub fn functions_in_formula(text: &str) -> Vec<String> {
     for t in tokenize(body).unwrap_or_default() {
         if let Tok::Func(name) = t.tok {
             let name = normalize_function_name(&name);
-            if known(&name) && !out.contains(&name) {
+            if known_with(&name, addins) && !out.contains(&name) {
                 out.push(name);
             }
         }
     }
     out
+}
+
+/// The functions a formula calls, outermost first, known functions only. A formula is what a
+/// cell takes as one (`=…`, or `+…`/`-…` as Excel takes `+SUM(1)`).
+pub fn functions_in_formula(text: &str) -> Vec<String> {
+    functions_in_formula_with(text, &addin_names())
 }
 
 /// The formula texts a command's params enter, the last first, at most `budget` of them.
@@ -109,9 +116,10 @@ pub fn push(recent: &mut Vec<String>, names: &[String]) {
 /// Moves the functions that the formulas a command entered call to the front of `recent`. The
 /// last formulas are read first (they are the most recent), within [`SCAN_BUDGET`].
 pub(crate) fn note(recent: &mut Vec<String>, id: &str, params: &Json) {
+    let addins = addin_names();
     let mut names: Vec<String> = Vec::new();
     for f in formulas_newest_first(id, params, SCAN_BUDGET) {
-        for n in functions_in_formula(f) {
+        for n in functions_in_formula_with(f, &addins) {
             if !names.contains(&n) {
                 names.push(n);
             }
@@ -131,13 +139,14 @@ pub(crate) fn note(recent: &mut Vec<String>, id: &str, params: &Json) {
 pub(crate) fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     let raw = Json::deserialize(d)?;
     let Some(list) = raw.as_array() else { return Ok(defaults()) };
+    let addins = addin_names();
     let mut out = Vec::new();
     for name in list.iter().filter_map(Json::as_str) {
         if out.len() == MAX {
             break;
         }
         let name = name.to_ascii_uppercase();
-        if known(&name) && !out.contains(&name) {
+        if known_with(&name, &addins) && !out.contains(&name) {
             out.push(name);
         }
     }

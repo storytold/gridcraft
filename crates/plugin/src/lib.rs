@@ -637,14 +637,23 @@ impl Plugin {
         r
     }
 
-    fn request_inner(&self, method: &str, params: Json, timeout: Duration, deadline: std::time::Instant, host: &mut HostHandler<'_>) -> Result<Json, String> {
+    fn request_inner(
+        &self,
+        method: &str,
+        params: Json,
+        timeout: Duration,
+        deadline: std::time::Instant,
+        host: &mut HostHandler<'_>,
+    ) -> Result<Json, String> {
         let expired = || format!("{method} took longer than {} ms", timeout.as_millis());
         let left = || deadline.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero());
         let _ = left().ok_or_else(expired)?;
         let running = self.connection()?;
         let _ = left().ok_or_else(expired)?;
         let Some(mut conn) = lock_connection(&running, deadline) else {
-            return self.finish_request(&running, Err(RequestError { message: expired(), fatal: true }));
+            // Nothing was sent: another request holding the connection is not a plugin failure
+            // and must not count towards stopping it.
+            return Err(expired());
         };
         let left = left().ok_or_else(expired)?;
         let result = conn.request_with(method, params, left, host);
@@ -1404,28 +1413,35 @@ fn remove(id: &str) -> bool {
     true
 }
 
+/// Whether `p` is an installable plugin folder, not an installer's hidden staging/backup copy
+/// (`.installing-…`, `.replaced-…`).
+fn discoverable_plugin(p: &Path) -> bool {
+    if p.file_name().and_then(std::ffi::OsStr::to_str).is_some_and(|n| n.starts_with('.')) {
+        return false;
+    }
+    p.join(MANIFEST).is_file() || p.join(office::MANIFEST_FILE).is_file()
+}
+
 /// Plugin folders to load at startup: each folder in [`PATH_ENV`], then `extra`. A folder holding
 /// `plugin.json` is one plugin; otherwise each of its subfolders holding one is.
 /// Whether `root` itself or one of its immediate children holds a plugin manifest.
 pub fn yields_plugins(root: &Path) -> bool {
-    let is_plugin = |p: &Path| p.join(MANIFEST).is_file() || p.join(office::MANIFEST_FILE).is_file();
-    if is_plugin(root) {
+    if discoverable_plugin(root) {
         return true;
     }
-    std::fs::read_dir(root).ok().is_some_and(|mut it| it.any(|e| e.ok().map(|e| is_plugin(&e.path())).unwrap_or(false)))
+    std::fs::read_dir(root).ok().is_some_and(|mut it| it.any(|e| e.ok().map(|e| discoverable_plugin(&e.path())).unwrap_or(false)))
 }
 
 /// Scans `roots` (and only `roots`) for plugin folders.
 pub fn discover_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for root in roots {
-        let is_plugin = |p: &Path| p.join(MANIFEST).is_file() || p.join(office::MANIFEST_FILE).is_file();
-        if is_plugin(&root) {
+        if discoverable_plugin(root) {
             out.push(root.clone());
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&root) else { continue };
-        let mut dirs: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| is_plugin(p)).collect();
+        let mut dirs: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| discoverable_plugin(p)).collect();
         dirs.sort();
         out.extend(dirs);
     }

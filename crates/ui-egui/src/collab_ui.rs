@@ -735,11 +735,11 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
     ui.add_space(6.0);
     egui::CollapsingHeader::new(lang.tr("Room name and key")).default_open(!(can_share || can_join)).show(ui, |ui| {
         fn text(ui: &mut Ui, values: &mut serde_json::Map<String, Json>, key: &str, label: &str, password: bool) {
-            let _label = ui.label(label);
+            let label = ui.label(label);
             let mut s = values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
-            let named = label.to_string();
-            let resp = ui.add(egui::TextEdit::singleline(&mut s).password(password).desired_width(320.0));
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &named));
+            // Associate the label without replacing the widget role TextEdit chose (`password`
+            // keeps the PasswordInput role for screen readers).
+            let resp = ui.add(egui::TextEdit::singleline(&mut s).password(password).desired_width(320.0)).labelled_by(label.id);
             if resp.changed() {
                 values.insert(key.into(), json!(s));
             }

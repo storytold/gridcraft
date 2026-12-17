@@ -36,7 +36,7 @@ page becomes one `office.sync` command against the workbook.
 - The manifest is validated before the add-in is listed: `<Id>` must be a GUID in 8-4-4-4-12
   form, `<Version>` two to four dot-separated numbers, `<Hosts>` must name a host and
   `<Permissions>` must be one of the five schema values (a misspelling is refused, never loaded
-  with different rights); `<SourceLocation>` and `<AppDomain>` must be `https://` with a numeric port; a command's
+  with different rights); `<SourceLocation>` and `<AppDomain>` must be `https://` with an optional numeric port (validated when present); a command's
   `resid` must resolve to a command (its page URL is not revalidated at registration); `<VersionOverrides>` must
   be `VersionOverridesV1_0` or `V1_1`. A broken manifest shows the reason and does not load.
 - It becomes the plugin `office.<its Id>`. Its default task pane (`<DefaultSettings><SourceLocation>`)

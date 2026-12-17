@@ -113,6 +113,42 @@ fn status_and_stop_do_not_wait_for_a_running_request() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // the spawned host process and its clock exist off wasm
+fn waiting_for_a_busy_connection_is_not_a_plugin_failure() {
+    let _g = serial();
+    let dir = std::env::temp_dir().join(format!("gridcraft-plugin-test-busy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridcraft-example-plugin")).arg("--manifest").output().unwrap();
+    let mut manifest: Json = serde_json::from_slice(&out.stdout).unwrap();
+    for f in manifest["functions"].as_array_mut().unwrap() {
+        match f["name"].as_str() {
+            Some("EXAMPLE.SLEEP") => f["timeoutMs"] = json!(5_000),
+            Some("EXAMPLE.HELLO") => f["timeoutMs"] = json!(200),
+            _ => {}
+        }
+    }
+    std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+    let p = gridcraft_plugin::load(&dir).unwrap();
+    let sleep = gridcraft_calc::external::get("EXAMPLE.SLEEP").unwrap();
+    let held = std::thread::spawn(move || sleep.call(&[Value::number(3_000.0)]));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while p.status() != "running" && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(p.status(), "running");
+    std::thread::sleep(Duration::from_millis(150));
+    // The connection is held by SLEEP: this request gives up waiting for it, but without
+    // sending anything, so it must not count as a failure or stop the process.
+    assert_eq!(call("EXAMPLE.HELLO", &[Value::Text("waiting".into())]), Value::Error(CellError::Value));
+    assert!(!p.failed(), "waiting for a busy connection is not a permanent failure");
+    assert_eq!(held.join().unwrap(), Value::number(3_000.0), "the request holding the connection completes");
+    assert_eq!(call("EXAMPLE.HELLO", &[Value::Text("after".into())]), Value::Text("Hello, after!".into()));
+    assert!(gridcraft_plugin::unload("org.gridcraft.example"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn commands_reply_with_engine_commands() {
     let _g = serial();
     let (_p, dir) = load_example("commands");
@@ -144,11 +180,14 @@ fn a_missing_program_is_an_error_value() {
 fn discover_finds_plugin_folders() {
     let root = std::env::temp_dir().join(format!("gridcraft-plugin-discover-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    for d in ["b", "a", "not-a-plugin"] {
+    for d in ["b", "a", "not-a-plugin", ".installing-t.tmp-1", ".replaced-t.tmp-1"] {
         std::fs::create_dir_all(root.join(d)).unwrap();
     }
     std::fs::write(root.join("a/plugin.json"), "{}").unwrap();
     std::fs::write(root.join("b/plugin.json"), "{}").unwrap();
+    std::fs::write(root.join(".installing-t.tmp-1/plugin.json"), "{}").unwrap();
+    std::fs::write(root.join(".replaced-t.tmp-1/plugin.json"), "{}").unwrap();
+    assert!(!gridcraft_plugin::yields_plugins(&root.join(".replaced-t.tmp-1")), "a rollback copy is not a plugin folder");
     let found = gridcraft_plugin::discover(std::slice::from_ref(&root));
     assert_eq!(found, vec![root.join("a"), root.join("b")]);
     assert_eq!(gridcraft_plugin::discover(&[root.join("a")]), vec![root.join("a")]);

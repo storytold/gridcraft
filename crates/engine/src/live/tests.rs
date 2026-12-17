@@ -845,6 +845,65 @@ fn a_late_save_result_does_not_finish_the_next_close() {
 }
 
 #[test]
+fn a_save_lost_with_the_socket_does_not_block_the_next_close() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    w.set(ada, "A9", "first");
+    w.settle();
+    w.c(ada).hold_http = true;
+    let c = w.c(ada);
+    c.live.close(&mut c.s, false);
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing);
+    // The socket drops before the room's completion arrives: the cancelled close's pending
+    // save request is gone with that connection.
+    w.drop_conn(ada, 1006);
+    w.now += 1_000;
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Live, "the dropped socket cancels the close and reconnects");
+    assert!(w.c(ada).conn.is_some());
+    w.c(ada).hold_http = false;
+    let c = w.c(ada);
+    c.live.close(&mut c.s, false);
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closed, "the next close completes on its own save");
+}
+
+#[test]
+fn a_local_edit_during_close_prevents_finishing_after_saved() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    w.set(ada, "A9", "first");
+    w.settle();
+    w.c(ada).hold_http = true;
+    let c = w.c(ada);
+    c.live.close(&mut c.s, false);
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing);
+    // The relay delivers the room's `saved` before the uploader's PUT response.
+    let put = w.c(ada).held.remove(0);
+    let answer = w.room.http(&put);
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing, "the PUT response is still outstanding");
+    // An edit while the close is in flight reaches the room after the save snapshot.
+    w.set(ada, "A10", "during close");
+    w.settle();
+    assert_eq!(w.c(ada).live.modified(), Some(true), "the room reports the new unsaved edit");
+    {
+        let c = w.c(ada);
+        c.live.on_http(&mut c.s, put.id, Ok(answer));
+    }
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing, "the close must not finish while a newer edit is unsaved");
+    w.now += 10_000;
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Live, "the close is cancelled instead of dropping the edit");
+    assert!(!shell_types(w.c(ada)).contains(&"craft-live:close".to_string()));
+}
+
+#[test]
 fn a_queued_room_update_is_uploaded_before_a_save_request() {
     let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
     let ada = w.add(config("ada", "edit", true));

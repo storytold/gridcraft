@@ -172,7 +172,9 @@ impl Dialog {
                         return Err(format!("{what} must be an object"));
                     }
                     let id = match it.get("id") {
-                        Some(Json::String(s)) if s.chars().count() > MAX_ITEM_ID => return Err(format!("{what}: `id` is longer than {MAX_ITEM_ID} characters")),
+                        Some(Json::String(s)) if s.chars().count() > MAX_ITEM_ID => {
+                            return Err(format!("{what}: `id` is longer than {MAX_ITEM_ID} characters"));
+                        }
                         Some(Json::String(s)) => s.clone(),
                         Some(Json::Number(n)) => n.to_string(),
                         _ => return Err(format!("{what}: `id` is missing")),
@@ -359,7 +361,9 @@ impl Field {
             };
             for o in list.iter().take(MAX_OPTIONS) {
                 let oid = match o.get("id") {
-                    Some(Json::String(s)) if s.chars().count() > MAX_ITEM_TEXT => return Err(format!("{what}: option `id` is longer than {MAX_ITEM_TEXT} characters")),
+                    Some(Json::String(s)) if s.chars().count() > MAX_ITEM_TEXT => {
+                        return Err(format!("{what}: option `id` is longer than {MAX_ITEM_TEXT} characters"));
+                    }
                     Some(Json::Number(n)) => n.to_string(),
                     Some(Json::String(s)) => s.clone(),
                     _ => return Err(format!("{what}: each option needs an `id`")),

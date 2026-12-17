@@ -62,6 +62,10 @@ pub struct RibbonButton {
     /// Free text handed to the macro (`control.Tag`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
+    /// The macro add-in this button's macro belongs to, when it was picked from one. Excel's
+    /// RibbonX has no field for it; GridCraft uses it to run the same add-in's macro.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
 }
 
 impl Ribbon {
