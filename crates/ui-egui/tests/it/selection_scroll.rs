@@ -2,6 +2,7 @@
 //! Go To and Select over the control channel scroll the active cell into view.
 
 use egui::{Event, Key, Modifiers};
+use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_ui_egui::control::{Outcome, handle};
