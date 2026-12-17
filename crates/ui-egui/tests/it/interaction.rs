@@ -1614,6 +1614,51 @@ fn opening_a_macro_workbook_shows_a_notice() {
 }
 
 #[test]
+fn mixed_open_warning_wraps_the_advisory_and_leaves_the_macro_action_clickable() {
+    let size = egui::vec2(640.0, 700.0);
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(size), crate::common::app(blank()), 4);
+    let advisory = "Some Google Sheets formulas could not be restored and may keep returning saved fallback values when inputs change. Affected cells (4 total): 'Quarterly forecast'!A1, 'Quarterly forecast'!B1, 'Quarterly forecast'!C1, 'Quarterly forecast'!D1.";
+    h.state_mut().show_open_warnings(&json!({"warnings": [advisory, "macros (VBA project) were kept but not executed"]}));
+    h.run_steps(3);
+
+    let mut painted = Vec::new();
+    for shape in &h.output().shapes {
+        text_shapes(&shape.shape, shape.clip_rect, &mut painted);
+    }
+    let (message, message_clip) = painted.iter().find(|(t, _)| t.galley.text().contains(advisory)).expect("complete advisory painted");
+    let message_bounds = message.visual_bounding_rect();
+    let (button, button_clip) = painted.iter().find(|(t, _)| t.galley.text() == "What this means").expect("macro button painted");
+    let button_bounds = button.visual_bounding_rect();
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    assert!(message.galley.text().contains("keeps them when you save as .xlsm"));
+    assert!(message_clip.intersect(viewport).expand(1.0).contains_rect(message_bounds), "notice is clipped: {message_bounds:?}");
+    assert!(button_clip.intersect(viewport).contains_rect(button_bounds), "action is clipped: {button_bounds:?}");
+    assert!(message_bounds.right() <= button_bounds.left(), "notice overlaps action: {message_bounds:?} and {button_bounds:?}");
+
+    click(&mut h, button_bounds.center());
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("macros"));
+}
+
+#[test]
+fn a_short_notice_takes_much_less_height_than_a_long_wrapped_one() {
+    let size = egui::vec2(700.0, 900.0);
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(size), crate::common::app(blank()), 4);
+    let grid_top = |h: &crate::common::Harness| h.state().grid.rect.expect("grid drawn").top();
+    let none = grid_top(&h);
+    let notice = |text: String| gridcraft_ui_egui::Notice { text, kind: gridcraft_ui_egui::NoticeKind::Info, action: None };
+
+    h.state_mut().notice = Some(notice("The workbook has macros.".into()));
+    h.run_steps(3);
+    let short = grid_top(&h) - none;
+    h.state_mut().notice = Some(notice("A long notice that wraps over several lines. ".repeat(20)));
+    h.run_steps(3);
+    let long = grid_top(&h) - none;
+
+    assert!(short > 0.0, "the notice takes room: {short}");
+    assert!(short * 2.0 < long, "a one-line notice ({short}px) is much shorter than a wrapped one ({long}px)");
+}
+
+#[test]
 fn dropped_macro_warning_never_promises_to_keep_macros() {
     let mut h = harness(blank());
     for w in ["macros (VBA project) reference a missing part and were dropped", "macros (VBA project) could not be read and were dropped: bad zip"] {

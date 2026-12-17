@@ -37,6 +37,8 @@ pub struct Package<'a> {
     stream_names: HashMap<String, usize>,
     /// Decompressed bytes of parts that were streamed and discarded.
     streamed: u64,
+    /// The archive bytes, for questions only the zip directory can answer (a part's size).
+    bytes: &'a [u8],
 }
 
 /// A relationship.
@@ -89,7 +91,7 @@ impl<'a> Package<'a> {
                 stream_names.entry(normalize(n.as_ref())).or_insert(i);
             }
         }
-        Ok(Package { opc, craft, stream, stream_names, streamed: 0 })
+        Ok(Package { opc, craft, stream, stream_names, streamed: 0, bytes })
     }
 
     pub(crate) fn craft_mut(&mut self) -> &mut craft_xlsx::Package<'a> {
@@ -104,6 +106,20 @@ impl<'a> Package<'a> {
 
     pub fn has(&self, part: &str) -> bool {
         self.opc.has(part)
+    }
+
+    /// A part's unpacked size, read from the zip directory without decompressing it; `None` when
+    /// the package has no such part.
+    pub fn part_size(&self, part: &str) -> Option<u64> {
+        let wanted = self.opc.canonical(part)?;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(self.bytes)).ok()?;
+        (0..zip.len()).find_map(|i| {
+            let file = zip.by_index(i).ok()?;
+            // An archive may store the name with a leading slash or backslashes: compare through
+            // the same canonical lookup the reader resolves the part with, not the raw entry name.
+            let name = file.name().ok()?;
+            (self.opc.canonical(&name).as_deref() == Some(wanted.as_str())).then(|| file.size())
+        })
     }
 
     /// Reads a part's bytes; `Ok(None)` when it doesn't exist.
@@ -126,6 +142,8 @@ impl<'a> Package<'a> {
         Ok(self.read_xml_with_source(part)?.map(|(xml, _)| xml))
     }
 
+    /// Reads and parses a part, returning the bytes it was parsed from (the caller that must not
+    /// read the part again keeps them, e.g. for the data model's declaration).
     pub fn read_xml_with_source(&mut self, part: &str) -> Result<Option<(El, Vec<u8>)>, IoError> {
         self.read(part)?.map(|bytes| xml::parse(&bytes).map(|xml| (xml, bytes)).map_err(|e| prefix(part, e))).transpose()
     }
@@ -383,5 +401,22 @@ mod tests {
         // A short part still classifies from what it holds.
         assert!(!is_utf16_xml(b"<"));
         assert!(is_utf16_xml(&[0xFF, 0xFE]));
+    }
+
+    #[test]
+    fn part_size_finds_an_entry_stored_with_a_leading_slash() {
+        // A writer that stores the model as `/xl/model/item.data` still declares its size in the
+        // zip directory: the reader resolves the part (leading slash ignored), so the size lookup
+        // must answer through the same canonical names or `DroppedPart::size` comes back empty.
+        let model = b"model bytes";
+        let bytes = crate::tests::make_zip(&[
+            ("[Content_Types].xml", crate::tests::CT.as_bytes()),
+            ("_rels/.rels", crate::tests::ROOT_RELS.as_bytes()),
+            ("/xl/model/item.data", model.as_slice()),
+        ]);
+        let pkg = Package::open(&bytes).expect("the package opens");
+        assert_eq!(pkg.part_size("xl/model/item.data"), Some(model.len() as u64));
+        assert_eq!(pkg.part_size("/xl/model/item.data"), Some(model.len() as u64));
+        assert_eq!(pkg.part_size("xl/absent.xml"), None);
     }
 }

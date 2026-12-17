@@ -30,6 +30,7 @@ mod omml;
 mod package;
 mod passthrough;
 mod pivot;
+mod pivot_model;
 mod python_part;
 mod read;
 mod richdata;
@@ -54,9 +55,15 @@ use gridcraft_model::{CalcSettings, Workbook};
 
 pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns, write_tsv};
+pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
 pub use ods::read_ods;
 pub use package::{MAX_PART, MAX_STREAM_PART};
 pub use passthrough::rebase_links;
+pub use pivot_model::{
+    ModelPivotColumn, ModelPivotDataType, ModelPivotFieldRef, ModelPivotFilter, ModelPivotLayout, ModelPivotMeasure, ModelPivotPartInfo,
+    ModelPivotRelationship, ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_kept_model_pivots,
+    read_model_pivots, write_model_pivot,
+};
 pub use xls::{read_xls, read_xls_with};
 pub use xlsb::read_xlsb;
 
@@ -71,6 +78,17 @@ pub enum IoError {
     Format(String),
     #[error("the file is too large: {0}")]
     TooLarge(String),
+    /// Saving would silently lose a part the reader could not keep.
+    ///
+    /// The keep budgets are fixed and every save path refuses the same way, so no recovery
+    /// option is offered: reopening the file and saving again, or saving from the engine,
+    /// reaches this same refusal rather than a workaround.
+    #[error(
+        "the workbook's data model {} could not be kept ({}), so saving is refused: it would lose the model the PivotTables built on it need",
+        part,
+        reason
+    )]
+    DroppedPart { part: String, reason: String },
 }
 
 /// What a lenient read skipped or repaired.
@@ -87,10 +105,21 @@ pub struct ReadReport {
 }
 
 impl ReadReport {
+    const WARNING_LIMIT: usize = 1000;
+
     pub(crate) fn warn(&mut self, msg: impl Into<String>) {
         let m = msg.into();
-        if self.warnings.len() < 1000 && !self.warnings.contains(&m) {
+        if self.warnings.len() < Self::WARNING_LIMIT && !self.warnings.contains(&m) {
             self.warnings.push(m);
+        }
+    }
+
+    pub(crate) fn warn_first(&mut self, message: String) {
+        if let Some(index) = self.warnings.iter().position(|warning| *warning == message) {
+            self.warnings[..=index].rotate_right(1);
+        } else {
+            self.warnings.insert(0, message);
+            self.warnings.truncate(Self::WARNING_LIMIT);
         }
     }
 }

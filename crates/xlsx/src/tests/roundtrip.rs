@@ -328,6 +328,7 @@ fn sample() -> Workbook {
         fit_to: Some((1, 0)),
         gridlines: true,
         headings: true,
+        draft: false,
         center_h: true,
         center_v: false,
         error_print_mode: None,
