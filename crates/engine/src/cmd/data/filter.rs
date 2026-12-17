@@ -738,6 +738,17 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     apply_criteria_range(wb, sheet, af.range, &af.criteria);
 }
 
+/// Whether the active sheet AutoFilter's criteria reject `row`, evaluated on its cells even when
+/// `row` is now the filter's header row (a row promoted by deleting the old header).
+pub(crate) fn autofilter_criteria_fail(wb: &Workbook, sh: &Sheet, row: u32) -> bool {
+    let Some(af) = &sh.autofilter else { return false };
+    if af.criteria.is_empty() {
+        return false;
+    }
+    let prepared = PreparedFilter::new(sh, af.range, &af.criteria);
+    !af.criteria.iter().enumerate().all(|(i, (off, crit))| prepared.criterion_matches(wb, sh, row, i, *off, crit, false, true, None))
+}
+
 /// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.
 fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, criteria: &[(u32, FilterCriterion)]) {
     let hide: Vec<(u32, bool)> = if let Some(sh) = wb.sheet(sheet) {

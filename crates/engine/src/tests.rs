@@ -2599,6 +2599,89 @@ fn clearing_a_filter_keeps_a_manually_hidden_header() {
     assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "a header hidden by hand stays hidden");
 }
 
+#[test]
+fn a_manually_hidden_promoted_row_stays_hidden() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["keep"], ["drop"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["keep"]})).unwrap();
+    // The "keep" row passes the filter; hide it by hand.
+    s.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(1));
+
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "a manually hidden row promoted to header stays hidden");
+}
+
+#[test]
+fn deleting_a_filter_header_respects_visibility_protection() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["drop"], ["keep"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["keep"]})).unwrap();
+    // Only deletion is allowed; row formatting and filter changes are not.
+    s.execute("home.lockCell", json!({"range": "1:1", "on": false})).unwrap();
+    s.execute("review.protectSheet", json!({"deleteRows": true})).unwrap();
+
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "without format-rows or autofilter permission the promoted row stays hidden");
+}
+
+#[test]
+fn a_promoted_zero_height_row_becomes_visible() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["drop"], ["keep"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["keep"]})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        let row = sh.rows.entry(1).or_default();
+        row.hidden = true;
+        row.size = Some(0.0);
+    }
+
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(0), "the promoted filter-hidden row is revealed");
+    assert!(sh.row_height(0) > 0.0, "its zero height is cleared so grid and calculation agree it shows");
+}
+
+#[test]
+fn a_retained_filter_header_is_not_treated_as_deleted() {
+    let mut s = s();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["x", "y"],
+            ["x", "y"],
+            ["TableHead", "Qty"],
+            ["drop", "h"],
+            ["keep", "d"],
+            ["Total", ""],
+        ]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A3:B6", "header": true, "name": "T"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        sh.tables[0].totals_row = true;
+        sh.autofilter = Some(gridcraft_model::AutoFilter {
+            range: gridcraft_core::RangeRef::rows(3, 4),
+            criteria: vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["keep".into()], blanks: false, identities: vec![] })],
+        });
+        sh.rows.entry(3).or_default().hidden = true;
+    }
+
+    // Deleting the table body retains its first body row, which is also the AutoFilter header.
+    s.execute("home.deleteRows", json!({"rows": "4:5"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "a retained (not deleted) header keeps its hidden state");
+}
+
 /// A selection the filter hides entirely deletes nothing, so it changes neither the sheet nor
 /// copy mode.
 #[test]

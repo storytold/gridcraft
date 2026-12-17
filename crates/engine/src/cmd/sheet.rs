@@ -436,19 +436,11 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
             check_table_shift(sh, &Edit::DeleteCells { axis, range })?;
         }
     }
-    // Deleting an active AutoFilter's header promotes the row below it. If the filter had hidden
-    // that row, reveal it here; clearing the criteria must not be what reveals it, so a header
-    // hidden by hand stays hidden.
-    let af_header_deleted = axis == Axis::Rows
-        && s.doc()?.wb.sheet(sheet).is_some_and(|sh| {
-            sh.autofilter.as_ref().is_some_and(|af| {
-                !af.criteria.is_empty() && areas.iter().any(|&(at, count)| af.range.start.row >= at && af.range.start.row < at.saturating_add(count))
-            })
-        });
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
         let mut areas = areas;
+        let af_header_deleted;
         {
             let sh = cx.sheet_mut(sheet)?;
             if axis == Axis::Rows && preserve_table_body {
@@ -469,6 +461,13 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
                     }
                 }
             }
+            // After table-body retention has finalized `areas`: reflects the rows actually
+            // deleted, so a retained header is not mistaken for a deleted one.
+            af_header_deleted = axis == Axis::Rows
+                && sh.autofilter.as_ref().is_some_and(|af| {
+                    !af.criteria.is_empty()
+                        && areas.iter().any(|&(at, count)| af.range.start.row >= at && af.range.start.row < at.saturating_add(count))
+                });
             // Cells move once, past every deleted area above or left of them.
             let ascending: Vec<(u32, u32)> = areas.iter().rev().copied().collect();
             match axis {
@@ -485,13 +484,29 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
                 shift_sheet_features(sh, axis, at, count, false);
             }
         }
-        if af_header_deleted
-            && let Some(sh) = cx.wb.sheet_mut(sheet)
-            && let Some(header) = sh.autofilter.as_ref().map(|af| af.range.start.row)
-            && sh.is_row_hidden(header)
-            && let Some(info) = sh.rows.get_mut(&header)
-        {
-            info.hidden = false;
+        if af_header_deleted {
+            // Deleting an active AutoFilter's header promotes the row below it. Reveal it only when
+            // the filter's criteria hid that row (not a manual hide), the sheet allows visibility
+            // changes, and it will actually show: a zero height is cleared as Unhide Rows does.
+            let reveal = if let Some(sh) = cx.wb.sheet(sheet)
+                && let Some(header) = sh.autofilter.as_ref().map(|af| af.range.start.row)
+                && sh.is_row_hidden(header)
+                && crate::cmd::data::autofilter_criteria_fail(&cx.wb, sh, header)
+            {
+                sh.protection.as_ref().is_none_or(|pr| pr.format_rows || pr.autofilter)
+            } else {
+                false
+            };
+            if reveal
+                && let Some(sh) = cx.wb.sheet_mut(sheet)
+                && let Some(header) = sh.autofilter.as_ref().map(|af| af.range.start.row)
+                && let Some(info) = sh.rows.get_mut(&header)
+            {
+                info.hidden = false;
+                if info.size == Some(0.0) {
+                    info.set_size(None);
+                }
+            }
         }
         let edits: Vec<Edit> = areas.iter().map(|&(at, count)| Edit::Delete { axis, at, count }).collect();
         rewrite_many(cx, &name, &edits)?;
