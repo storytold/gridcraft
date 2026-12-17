@@ -63,6 +63,8 @@ pub use text::cell_print_text_override;
 #[cfg(test)]
 use text::{center_across_width, wrap_lines};
 
+mod note_appendix;
+
 pub(super) struct PaperCommandParams {
     pub(super) size: String,
     setup: String,
@@ -140,16 +142,18 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     doc.set_image_budget(image_bytes);
     doc.info.title = if wb.props.title.is_empty() { file.to_string() } else { wb.props.title.clone() };
     doc.info.author = wb.props.author.clone();
+    // Header/footer page fields refer to worksheet pages, excluding note appendices.
     let total: usize = layouts.iter().map(|l| l.pages.len()).sum();
     let (date, time) = hf_date_time(wb);
     let mut page_no = 0usize;
+    let mut appendix_pages = 0usize;
     let mut pending_links = Vec::new();
     let mut printed_blocks = Vec::new();
     // Decoded pictures are reused across the pages their anchor covers: a floating picture
     // spanning 40 pages was decoded 40 times (#2389). Each page still keeps its own copy in the
     // PDF, within the document's image budget.
     let mut pics = PicCache::default();
-    for lay in layouts {
+    for (layout_index, lay) in layouts.iter().enumerate() {
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
         let mut cf = crate::cf::CfCache::new();
         let k = lay.k();
@@ -216,6 +220,11 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                 time: time.clone(),
             };
             draw_header_footer(pg, lay, lay.settings.hf_page(pi == 0, page_no), &cx);
+        }
+        // Explicit print selections can produce several layouts for the same sheet.
+        // Append its notes once, after the last of its body layouts.
+        if layouts.get(layout_index + 1).is_none_or(|next| next.sheet != lay.sheet) {
+            note_appendix::append(&mut doc, sh, &printed_blocks, lay, total, &mut appendix_pages)?;
         }
     }
     for link in pending_links {
