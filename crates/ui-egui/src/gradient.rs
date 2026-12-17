@@ -60,6 +60,46 @@ fn capped_lines(lines: Vec<f64>, max: usize) -> Vec<f64> {
     out
 }
 
+/// Evenly reduces `columns` to at most `max`, keeping the two ends.
+fn capped_columns(columns: Vec<(f64, [u8; 3])>, max: usize) -> Vec<(f64, [u8; 3])> {
+    if columns.len() <= max {
+        return columns;
+    }
+    let step = (columns.len() - 1) as f64 / (max - 1) as f64;
+    (0..max).map(|i| columns[(i as f64 * step).round() as usize]).collect()
+}
+
+/// The colours immediately before and after `t`. A single stop is continuous; coincident stops at
+/// `t` yield the first and the last, so a hard colour step keeps both incident colours. At an
+/// endpoint with no stop there, the gradient clamps to the nearest stop.
+fn incident_colours(stops: &[(f64, [u8; 3])], t: f64) -> Option<([u8; 3], [u8; 3])> {
+    let mut first = None;
+    let mut last = None;
+    for &(position, color) in stops {
+        if (position.clamp(0.0, 1.0) - t).abs() <= 1e-9 {
+            first.get_or_insert(color);
+            last = Some(color);
+        }
+    }
+    match (first, last) {
+        (Some(left), Some(right)) => Some((left, right)),
+        _ => {
+            let (first_position, first_color) = *stops.first()?;
+            let (last_position, last_color) = *stops.last()?;
+            let first_position = first_position.clamp(0.0, 1.0);
+            let last_position = last_position.clamp(0.0, 1.0);
+            let color = if t <= first_position {
+                first_color
+            } else if t >= last_position {
+                last_color
+            } else {
+                return None;
+            };
+            Some((color, color))
+        }
+    }
+}
+
 fn tessellate(rect: Rect, gradient: &GradientFill, stops: &[(f64, [u8; 3])], mirror_x: bool) -> Mesh {
     let mut mesh = Mesh::default();
     match gradient.kind {
@@ -84,12 +124,26 @@ fn linear_mesh(mesh: &mut Mesh, rect: Rect, gradient: &GradientFill, stops: &[(f
     if !(span > 0.0) {
         return;
     }
-    // Position columns: both ends plus every stop transition inside the cell.
+    // Position columns: both ends plus every stop transition inside the cell. A position where
+    // coincident stops change colour gets two columns carrying the incident colours, so the step
+    // survives instead of taking the left stop's colour across the rest of the cell.
     let mut ts = vec![0.0, 1.0];
     for &(position, _) in stops {
         ts.push(position.clamp(0.0, 1.0));
     }
     let ts = capped_lines(ts, MAX_LINEAR_COLUMNS);
+    let mut columns = Vec::with_capacity(ts.len());
+    for &t in &ts {
+        let Some((left, right)) = incident_colours(stops, t) else { continue };
+        columns.push((t, left));
+        if right != left {
+            columns.push((t, right));
+        }
+    }
+    let columns = capped_columns(columns, MAX_LINEAR_COLUMNS);
+    if columns.len() < 2 {
+        return;
+    }
     // Perpendicular coordinate `s = -u' * dy + v * dx` over the unit square's corners: the
     // bounding box of the rotated cell in (t, s) space.
     let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
@@ -99,11 +153,10 @@ fn linear_mesh(mesh: &mut Mesh, rect: Rect, gradient: &GradientFill, stops: &[(f
     if !(s_lo.is_finite() && s_hi.is_finite()) {
         return;
     }
-    let cols = ts.len();
+    let cols = columns.len();
     mesh.vertices.reserve(cols * 2);
-    for &t in &ts {
+    for &(t, rgb) in &columns {
         let w = lo + t * span;
-        let rgb = gradient.sample_at(stops, t).unwrap_or([0, 0, 0]);
         let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
         for sv in [s_lo, s_hi] {
             // Inverse rotation of `(w, s)` back into normalised sample coordinates `(u', v)`.
@@ -229,6 +282,29 @@ mod tests {
         let resolved = path.resolved_stops(&th);
         let mesh = tessellate(rect, &path, &resolved, false);
         assert!(mesh.vertices.len() <= MAX_PATH_LINES * MAX_PATH_LINES, "path mesh stays bounded: {}", mesh.vertices.len());
+    }
+
+    #[test]
+    fn coincident_linear_stops_keep_both_incident_colours() {
+        let th = Theme::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(200.0, 50.0));
+        let g = GradientFill::linear(
+            0.0,
+            vec![
+                GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) },
+                GradientStop { position: 0.5, color: Color::Rgb(0xFF0000) },
+                GradientStop { position: 0.5, color: Color::Rgb(0x0000FF) },
+                GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) },
+            ],
+        );
+        let stops = g.resolved_stops(&th);
+        let mesh = tessellate(rect, &g, &stops, false);
+        let at = |x: f32| -> Vec<Color32> { mesh.vertices.iter().filter(|v| (v.pos.x - x).abs() < 0.01).map(|v| v.color).collect() };
+        let centre = at(100.0);
+        assert!(centre.contains(&Color32::from_rgb(255, 0, 0)), "the left side of the step is red: {centre:?}");
+        assert!(centre.contains(&Color32::from_rgb(0, 0, 255)), "the right side of the step is blue: {centre:?}");
+        let end = at(200.0);
+        assert!(end.iter().all(|c| *c == Color32::from_rgb(0, 0, 255)), "the right half stays blue: {end:?}");
     }
 
     #[test]

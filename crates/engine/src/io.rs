@@ -356,6 +356,8 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     match kind {
         Some(FileKind::Json) => {
             let mut wb: Workbook = craft_gridcraft_format::read(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
+            // JSON stores gradient stops in file order; repair styles before the index is built.
+            wb.normalize_styles();
             wb.styles.rebuild_index();
             if wb.sheets.is_empty() {
                 // The file's macros are read after this (`macros::load`), so they come along, and

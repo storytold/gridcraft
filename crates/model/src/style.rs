@@ -340,9 +340,15 @@ impl GradientKind {
     }
 }
 
+/// Most stops one gradient keeps. Each `<stop>` is two XML elements in the styles part, and the
+/// XLSX reader rejects a part over 1,000,000 elements, so an unbounded list could be saved into a
+/// workbook this build cannot reopen. 1024 stops is far beyond any real gradient and keeps one
+/// fill's 2048 elements well inside that budget.
+pub const MAX_GRADIENT_STOPS: usize = 1024;
+
 /// A cell gradient fill. Excel writes these as `<gradientFill>` and the UI exposes one or two
 /// endpoint colours, but the model keeps every stop so imported files round-trip.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GradientFill {
     pub kind: GradientKind,
     pub stops: Vec<GradientStop>,
@@ -357,21 +363,6 @@ impl Hash for GradientFill {
     }
 }
 
-impl<'de> Deserialize<'de> for GradientFill {
-    /// Deserialising a gradient applies the same normalisation as [`GradientFill::new`]: stop
-    /// order, clamped positions and normalised kind. Workbook JSON loaded directly (not through
-    /// `Fill::normalize`) therefore renders the same as a gradient built in the UI.
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Raw {
-            kind: GradientKind,
-            stops: Vec<GradientStop>,
-        }
-        let raw = Raw::deserialize(deserializer)?;
-        Ok(GradientFill::new(raw.kind, raw.stops))
-    }
-}
-
 impl GradientFill {
     pub fn new(kind: GradientKind, stops: Vec<GradientStop>) -> GradientFill {
         let mut stops: Vec<GradientStop> = stops
@@ -383,6 +374,12 @@ impl GradientFill {
         stops.sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap_or(std::cmp::Ordering::Equal));
         // The schema allows zero `<stop>` elements. Keep the empty list so the gradient's kind
         // (a degree or path focus) still round-trips instead of the fill disappearing.
+        // An unbounded list could be saved into a styles part the reader refuses to reopen, so
+        // keep both endpoints and sample evenly between them.
+        if stops.len() > MAX_GRADIENT_STOPS {
+            let step = (stops.len() - 1) as f64 / (MAX_GRADIENT_STOPS - 1) as f64;
+            stops = (0..MAX_GRADIENT_STOPS).map(|i| stops[(i as f64 * step).round() as usize]).collect();
+        }
         GradientFill { kind: kind.normalized(), stops }
     }
 
@@ -864,6 +861,13 @@ impl StyleTable {
     pub fn rebuild_index(&mut self) {
         self.index = self.styles.iter().enumerate().map(|(i, s)| (s.clone(), StyleId(i as u32))).collect();
     }
+    /// Applies [`Fill::normalize`] to every style: workbook JSON can arrive with gradient stops in
+    /// file order and with a gradient and pattern both active.
+    pub fn normalize_fills(&mut self) {
+        for style in &mut self.styles {
+            style.fill.normalize();
+        }
+    }
 }
 
 static DEFAULT_STYLE: std::sync::LazyLock<Style> = std::sync::LazyLock::new(Style::default);
@@ -1103,13 +1107,26 @@ mod tests {
     }
 
     #[test]
-    fn a_gradient_is_normalised_when_deserialised() {
+    fn a_gradient_is_normalised_when_a_workbook_is_loaded() {
         // Workbook JSON stores stops in whatever order the file had: descending positions used
-        // to sample as a solid first stop instead of rendering from blue to red.
-        let json = r#"{"pattern":"None","fg":"Auto","bg":"Auto","gradient":{"kind":{"Linear":{"degree":0.0}},"stops":[{"position":1.0,"color":{"Rgb":16711680}},{"position":0.0,"color":{"Rgb":255}}]}}"#;
-        let fill: Fill = serde_json::from_str(json).unwrap();
-        let g = fill.gradient.expect("gradient fill");
-        assert_eq!(g.kind, GradientKind::Linear { degree: 0.0 });
+        // to sample as a solid first stop instead of rendering from blue to red. Deserialising a
+        // draft Style keeps its stop order (the Format Cells rows rely on that), so the JSON load
+        // path repairs the styles explicitly.
+        let mut wb = crate::Workbook::new();
+        let raw = GradientFill {
+            kind: GradientKind::Linear { degree: 450.0 },
+            stops: vec![GradientStop { position: 1.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 0.0, color: Color::Rgb(0x0000FF) }],
+        };
+        let style = Style {
+            fill: Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(SharedGradient::new(raw)) },
+            ..Style::default()
+        };
+        let id = wb.styles.intern(style.clone());
+        wb.cell_styles.push(("Raw".into(), style));
+        wb.normalize_styles();
+        let g = wb.styles.get(id).fill.gradient.as_ref().expect("gradient fill");
+        // The kind is normalised too: degree 450 renders as 90.
+        assert_eq!(g.kind, GradientKind::Linear { degree: 90.0 });
         assert_eq!(g.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![0.0, 1.0]);
         assert_eq!(g.stops[0].color, Color::Rgb(0x0000FF), "the stop at 0 comes first after normalisation");
         let th = Theme::default();
@@ -1119,10 +1136,28 @@ mod tests {
         );
         assert_eq!(*g, built);
         assert_eq!(g.sample(0.25, 0.5, &th), built.sample(0.25, 0.5, &th));
+        let named = wb.cell_styles[0].1.fill.gradient.as_ref().expect("named gradient");
+        assert_eq!(named.stops[0].position, 0.0, "named cell styles are repaired too");
 
-        // The kind is normalised too: a gradient deserialised with degree 450 renders as 90.
-        let raw: GradientFill = serde_json::from_str(r#"{"kind":{"Linear":{"degree":450.0}},"stops":[]}"#).unwrap();
-        assert_eq!(raw.kind, GradientKind::Linear { degree: 90.0 });
+        // A draft deserialises without reordering so the editor's rows keep their stop identity.
+        let draft: Fill = serde_json::from_str(
+            r#"{"pattern":"None","fg":"Auto","bg":"Auto","gradient":{"kind":{"Linear":{"degree":0.0}},"stops":[{"position":1.0,"color":{"Rgb":16711680}},{"position":0.0,"color":{"Rgb":255}}]}}"#,
+        )
+        .unwrap();
+        let draft = draft.gradient.expect("draft gradient");
+        assert_eq!(draft.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_gradient_stop_list_is_bounded_to_the_reopen_budget() {
+        let total = MAX_GRADIENT_STOPS * 3;
+        let stops: Vec<GradientStop> =
+            (0..total).map(|i| GradientStop { position: i as f64 / (total - 1) as f64, color: Color::Rgb(i as u32) }).collect();
+        let g = GradientFill::linear(0.0, stops);
+        assert_eq!(g.stops.len(), MAX_GRADIENT_STOPS, "the stop list is bounded so saved files reopen");
+        assert_eq!(g.stops[0].position, 0.0);
+        assert_eq!(g.stops[MAX_GRADIENT_STOPS - 1].position, 1.0);
+        assert!(g.stops.windows(2).all(|w| w[0].position <= w[1].position));
     }
 
     #[test]

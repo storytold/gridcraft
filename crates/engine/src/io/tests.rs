@@ -1197,6 +1197,31 @@ fn the_merge_index_holds_a_bounded_number_of_cells() {
 }
 
 #[test]
+fn opening_json_normalises_gradient_stop_order() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use gridcraft_model::{Color, Fill, GradientFill, GradientKind, GradientStop, PatternType, SharedGradient, Style};
+    let mut raw = Workbook::new();
+    let gradient = GradientFill {
+        kind: GradientKind::Linear { degree: 450.0 },
+        stops: vec![GradientStop { position: 1.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 0.0, color: Color::Rgb(0x0000FF) }],
+    };
+    let style = Style {
+        fill: Fill { pattern: PatternType::None, fg: Color::Auto, bg: Color::Auto, gradient: Some(SharedGradient::new(gradient)) },
+        ..Style::default()
+    };
+    let id = raw.styles.intern(style);
+    raw.sheet_mut(0).ok_or("no sheet")?.set_style(CellRef::new(0, 0), id);
+    let bytes = save_bytes(&raw, "book.json")?;
+    let (wb, _) = open_bytes("book.json", &bytes)?;
+    let sh = wb.sheet(0).ok_or("no sheet")?;
+    let fill = &wb.styles.get(sh.style_id(CellRef::new(0, 0))).fill;
+    let g = fill.gradient.as_ref().ok_or("gradient fill")?;
+    assert_eq!(g.kind, GradientKind::Linear { degree: 90.0 });
+    assert_eq!(g.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![0.0, 1.0]);
+    assert_eq!(g.stops[0].color, Color::Rgb(0x0000FF), "the stop at 0 comes first after the JSON load");
+    Ok(())
+}
+
+#[test]
 fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<dyn std::error::Error>> {
     // Saved and opened as GridCraft JSON, with the sheet list emptied in between: the reset to a
     // new workbook carries the text defaults across with the macros.

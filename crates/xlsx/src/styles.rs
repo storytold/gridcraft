@@ -995,4 +995,19 @@ mod tests {
         let b = styles.xfs[1].fill.gradient.as_ref().unwrap();
         assert!(a.ptr_eq(b), "one file fill must not be copied once per cell format");
     }
+
+    #[test]
+    fn a_gradient_with_many_stops_stays_within_the_reopen_node_budget() {
+        let total = gridcraft_model::MAX_GRADIENT_STOPS * 4;
+        let stops: Vec<GradientStop> =
+            (0..total).map(|i| GradientStop { position: i as f64 / (total - 1) as f64, color: Color::Rgb(i as u32) }).collect();
+        let mut wb = Workbook::new();
+        let id = wb.styles.intern(Style { fill: Fill::gradient(GradientKind::Linear { degree: 90.0 }, stops), ..Style::default() });
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default());
+        assert!(xml.matches("<stop ").count() <= gridcraft_model::MAX_GRADIENT_STOPS, "the writer bounds the stop list");
+        let root = crate::xml::parse(xml.as_bytes()).expect("the styles part reopens within the node budget");
+        let reopened = read_styles(&root, &[], "Calibri");
+        let g = reopened.xfs.get(id.0 as usize).and_then(|s| s.fill.gradient.as_ref()).expect("gradient survives the round trip");
+        assert_eq!(g.stops.len(), gridcraft_model::MAX_GRADIENT_STOPS);
+    }
 }
