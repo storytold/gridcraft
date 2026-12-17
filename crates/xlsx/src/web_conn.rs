@@ -1,15 +1,18 @@
 //! Saved web connections in `xl/connections.xml` (ECMA-376 Part 1, §18.13).
 //!
 //! Each [`WebConnection`] is one `<connection>` with a GridCraft extension that holds the format,
-//! the page table and the worksheet table the connection fills, by name. An HTML table or CSV
-//! connection whose address fits Excel's limits is also a standard one: a web query (`type="4"`
-//! with `<webPr htmlTables="1">`) or a text source (`type="6"` with `<textPr>` and the
+//! the page table and the worksheet table the connection fills, by the name the worksheet writes
+//! (unique in the workbook, ignoring ASCII case). An HTML table or CSV connection GridCraft adds
+//! whose address fits Excel's limits is also a standard one: a web query (`type="4"` with
+//! `<webPr htmlTables="1">`) or a text source (`type="6"` with `<textPr>` and the
 //! `<textFields>` Excel requires, MS-OI29500 2.1.836), with the refresh interval in minutes
 //! (`interval`, left out when off) and refresh on open (`refreshOnLoad`). Everything else, a JSON
 //! connection included, names no standard type: the extension holds its address and refresh
 //! settings, so no other program refreshes it as something else. Every connection GridCraft adds
 //! says `saveData`: the cells keep the last data, and the workbook works offline. One read from the
-//! file keeps the `saveData` it had, off or left out (off by default) included.
+//! file keeps the `saveData` it had, off or left out (off by default) included, and its form: one
+//! that was in GridCraft's own form only stays so through every save and edit
+//! ([`WebConnection::extension_only`]), so a save never lets other programs refresh it.
 //!
 //! Only a `<connection>` in the SpreadsheetML namespace with that extension in the GridCraft
 //! namespace, every attribute its form needs and a complete address is read into the model. Every
@@ -40,7 +43,9 @@
 //! connection that
 //! [`WebConnection::problem`] refuses, or on more than [`MAX_WEB_CONNECTIONS`], which a reopen
 //! would not give back, and on removing a connection it read while a worksheet table or query
-//! table still refers to its id; a reference the file already left dangling does not fail it.
+//! table still refers to its id, also when pass-through dropped the part
+//! ([`Workbook::web_connections_read`]); a reference the file already left dangling does not fail
+//! it.
 //! Warnings and errors name a connection by its place in the list, never by its name, which may
 //! hold an address.
 //!
@@ -96,6 +101,7 @@ fn saved(c: &El) -> Option<Saved> {
     let name = c.attr("name")?;
     let format = gc.attr("format")?;
     let timing = |e: &El| e.attr("interval").is_some() || e.attr("refreshOnLoad").is_some();
+    let own_form = gc.attr("url").is_some();
     let (url, interval, refresh_on_open, stray_timing) = match gc.attr("url") {
         // GridCraft's own form: no standard type or source for another program to refresh.
         Some(url) => {
@@ -119,7 +125,7 @@ fn saved(c: &El) -> Option<Saved> {
         "json" => WebFormat::Json,
         _ => return None,
     };
-    let conn = WebConnection {
+    let mut conn = WebConnection {
         name: name.to_string(),
         url: url.to_string(),
         format,
@@ -127,7 +133,10 @@ fn saved(c: &El) -> Option<Saved> {
         interval_minutes: interval.unwrap_or(0).min(WebConnection::MAX_INTERVAL_MINUTES),
         refresh_on_open,
         connection_id: c.attr_u32("id"),
+        extension_only: false,
     };
+    // It keeps the form the file gave it, whatever an edit makes of it.
+    conn.extension_only = own_form;
     // What a save would refuse is not read, so the reader and the writer agree.
     if conn.problem().is_some() {
         return None;
@@ -135,7 +144,8 @@ fn saved(c: &El) -> Option<Saved> {
     Some(Saved { conn, table: gc.attr("table").map(str::to_string), stray_timing })
 }
 
-/// The id of the worksheet table named `name` (table names are unique in a workbook, in any case).
+/// The id of the worksheet table named `name` (table names are unique in a workbook, ignoring
+/// ASCII case).
 fn table_id(wb: &Workbook, name: &str) -> Option<u32> {
     wb.sheets.iter().flat_map(|s| s.tables.iter()).find(|t| t.name.eq_ignore_ascii_case(name)).map(|t| t.id)
 }
@@ -203,6 +213,7 @@ pub(crate) fn read(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) {
                 cx.warn(format!("web connection number {n}: the table it fills was not found"));
             }
         }
+        wb.web_connections_read.extend(conn.connection_id);
         wb.web_connections.push(conn);
     }
 }
@@ -240,7 +251,8 @@ fn connection_xml(out: &mut String, c: &WebConnection, id: u32, own_ns: bool, ca
     let _ = write!(out, "<connection{ns} id=\"{id}\" name=\"{}\"", esc_attr(&c.name));
     let interval = c.interval_minutes.min(WebConnection::MAX_INTERVAL_MINUTES);
     let url = esc_attr(&c.url);
-    let standard_form = standard(c);
+    // A connection read in GridCraft's own form stays so: only a new one is made a standard source.
+    let standard_form = standard(c) && !c.extension_only;
     if standard_form {
         // §18.13.1 `type`: 4 is a web query, 6 a text-based source.
         let kind = if c.format == WebFormat::Csv { 6 } else { 4 };
@@ -352,7 +364,7 @@ pub(crate) fn part(wb: &Workbook) -> Vec<u8> {
     let mut x = format!("{XML_DECL}<connections xmlns=\"{NS_MAIN}\">");
     // Ids can't run out among the model's own connections and what its sheets refer to.
     let ids = ids(&wb.web_connections, &HashSet::new(), &table_refs(wb)).unwrap_or_default();
-    let names = written_table_names(wb);
+    let names: HashMap<u32, String> = written_table_names(wb).into_iter().collect();
     for (c, &id) in wb.web_connections.iter().zip(&ids) {
         connection_xml(&mut x, c, id, false, SAVE_DATA, destination(c, &names, None));
     }
@@ -392,8 +404,28 @@ pub(crate) enum Kept {
 /// get a part of their own ([`part`]). An error when a connection can't be saved as it is.
 pub(crate) fn plan(wb: &Workbook) -> Result<Option<(String, Kept)>, IoError> {
     check(wb)?;
-    let Some((rel, part)) = kept_part(wb) else { return Ok(None) };
+    let Some((rel, part)) = kept_part(wb) else {
+        // The model's connections get a part of their own: one read from the file and removed
+        // since must not leave anything that uses it pointing at nothing.
+        let live: HashSet<u32> = wb.web_connections.iter().filter_map(|c| c.connection_id).collect();
+        removed_in_use(wb, wb.web_connections_read.iter().copied(), &live)?;
+        return Ok(None);
+    };
     Ok(Some((rel.id.clone(), merge(&part.data, wb)?)))
+}
+
+/// Refuses a save when a connection read from the file under one of `read`, and not `live` any
+/// more, is still used by a table, query table or kept PivotTable, which would point at nothing.
+/// A reference the file already left dangling is not this save's doing.
+fn removed_in_use(wb: &Workbook, mut read: impl Iterator<Item = u32>, live: &HashSet<u32>) -> Result<(), IoError> {
+    let refs = table_refs(wb);
+    if read.any(|id| refs.contains(&id) && !live.contains(&id)) {
+        return Err(IoError::Format(
+            "a web connection that was removed is still used by a table, query table or PivotTable; unlink it from the connection first, then remove the connection"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The file's connections part that pass-through keeps, with its relationship.
@@ -811,15 +843,8 @@ pub(crate) fn merge(data: &[u8], wb: &Workbook) -> Result<Kept, IoError> {
     }
     let taken: HashSet<u32> = found.blocks.iter().filter(|b| b.saved.is_none()).filter_map(|b| b.id).collect();
     let refs = table_refs(wb);
-    // A connection read from the file and removed since must not leave a table or query table
-    // that still uses it pointing at nothing. One the file already lacked is not this save's doing.
     let live: HashSet<u32> = taken.iter().copied().chain(wb.web_connections.iter().filter_map(|c| c.connection_id)).collect();
-    if found.blocks.iter().filter(|b| b.saved.is_some()).filter_map(|b| b.id).any(|id| refs.contains(&id) && !live.contains(&id)) {
-        return Err(IoError::Format(
-            "a web connection that was removed is still used by a table, query table or PivotTable; unlink it from the connection first, then remove the connection"
-                .into(),
-        ));
-    }
+    removed_in_use(wb, found.blocks.iter().filter(|b| b.saved.is_some()).filter_map(|b| b.id), &live)?;
     if wb.web_connections.is_empty() && found.blocks.iter().all(|b| b.saved.is_some()) {
         return Ok(Kept::Dropped);
     }
@@ -888,7 +913,7 @@ fn retarget(tag: &str, table: Option<&str>) -> Option<String> {
 /// lose anything else, such as another program's extension.
 fn connections(text: &str, found: &Part, wb: &Workbook, ids: &[u32]) -> Result<String, IoError> {
     let mut x = String::new();
-    let names = written_table_names(wb);
+    let names: HashMap<u32, String> = written_table_names(wb).into_iter().collect();
     for (i, (c, &id)) in wb.web_connections.iter().zip(ids).enumerate() {
         let read = found.blocks.iter().find(|b| b.saved.is_some() && b.id == Some(id) && c.connection_id == Some(id));
         let mut carried = Cow::Borrowed(SAVE_DATA);
@@ -899,7 +924,7 @@ fn connections(text: &str, found: &Part, wb: &Workbook, ids: &[u32]) -> Result<S
             unresolved = named.filter(|name| c.table_id.is_none() && table_id(wb, name).is_none());
             let same = b.saved.as_ref().is_some_and(|s| WebConnection { table_id: None, ..c.clone() } == s.conn);
             let table = destination(c, &names, unresolved);
-            // Table names match in any case, as the reader binds them.
+            // Table names match ignoring ASCII case, as the reader binds them.
             let same_table = match (table, named) {
                 (Some(t), Some(n)) => t.eq_ignore_ascii_case(n),
                 (t, n) => t == n,

@@ -61,6 +61,7 @@ fn workbook() -> Workbook {
         interval_minutes: 0,
         refresh_on_open: false,
         connection_id: None,
+        extension_only: false,
     };
     wb.web_connections = vec![
         WebConnection {
@@ -82,9 +83,10 @@ fn bound_to(wb: &Workbook, reopened: &Workbook) -> Vec<WebConnection> {
     plain(&wb.web_connections.iter().map(bound).collect::<Vec<_>>())
 }
 
-/// Connections without their file ids.
+/// Connections without what a read records of the file: their ids and whether the file held them
+/// in GridCraft's own form only.
 fn plain(conns: &[WebConnection]) -> Vec<WebConnection> {
-    conns.iter().map(|c| WebConnection { connection_id: None, ..c.clone() }).collect()
+    conns.iter().map(|c| WebConnection { connection_id: None, extension_only: false, ..c.clone() }).collect()
 }
 
 fn unzip(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
@@ -153,6 +155,9 @@ fn web_connections_come_back_from_a_save() {
     let first = write_xlsx(&wb).unwrap();
     let (again, _) = read_xlsx(&first).unwrap();
     assert_eq!(plain(&again.web_connections), bound_to(&wb, &again));
+    // Only the JSON connection, which names no standard type, was in GridCraft's own form only.
+    let own: Vec<bool> = again.web_connections.iter().map(|c| c.extension_only).collect();
+    assert_eq!(own, wb.web_connections.iter().map(|c| c.format == WebFormat::Json).collect::<Vec<_>>());
     // The table's last data is in its cells, usable without a refresh.
     assert_eq!(again.sheets[0].cells.get(CellRef::parse("B2").unwrap()).map(|c| c.value.clone()), Some(Value::Number(11.25)));
     // The second save merges into the part the file now carries, with the same result.
@@ -1076,4 +1081,113 @@ fn a_table_named_in_another_case_is_kept_byte_for_byte() {
     let stop = text.find("</connection>").unwrap() + "</connection>".len();
     let again = connections_text(&write_xlsx(&wb).unwrap()).unwrap();
     assert!(again.contains(&text[start..stop]), "{again}");
+}
+
+#[test]
+fn removing_a_connection_a_table_uses_fails_when_its_part_is_not_kept() {
+    let conn = format!(
+        r#"<connection id="1" name="Feed" refreshedVersion="6" saveData="1">{}</connection>"#,
+        ext(r#"format="json" url="https://example.com/x""#)
+    );
+    let (opened, _) = read_xlsx(&file_not_kept(&conn)).unwrap();
+    assert_eq!(opened.web_connections.len(), 1);
+    let with_table = |id: u32| {
+        let mut wb = opened.clone();
+        let mut table = workbook().sheets[0].tables[0].clone();
+        table.connection_id = Some(id);
+        wb.sheet_mut(0).unwrap().tables.push(table);
+        wb.web_connections.clear();
+        wb
+    };
+    let err = match write_xlsx(&with_table(1)) {
+        Ok(_) => panic!("the table would be left on no connection"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("unlink"), "{err}");
+    // A connection the file did not hold is not this save's to refuse.
+    assert!(write_xlsx(&with_table(7)).is_ok());
+}
+
+#[test]
+fn tables_on_different_sheets_are_written_under_different_names() {
+    // Both names are written as `Sales_Data`: the second must get another, which its connection names.
+    let mut wb = workbook();
+    wb.web_connections.truncate(1);
+    wb.sheet_mut(0).unwrap().tables[0].name = "Sales Data".into();
+    let mut second = gridcraft_model::Sheet::new("Two");
+    second.tables.push(Table { id: 2, name: "Sales_Data".into(), ..wb.sheets[0].tables[0].clone() });
+    wb.sheets.push(std::sync::Arc::new(second));
+    wb.web_connections[0].table_id = Some(2);
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let (one, two) = (&again.sheets[0].tables[0], &again.sheets[1].tables[0]);
+    assert!(!one.name.eq_ignore_ascii_case(&two.name), "{} and {}", one.name, two.name);
+    assert_eq!(again.web_connections[0].table_id, Some(two.id));
+}
+
+#[test]
+fn an_imported_connection_keeps_the_form_the_file_gave_it() {
+    // An HTML connection in GridCraft's own form, with an address short enough for a standard web
+    // query: other programs were not told how to refresh it, and a save must not tell them.
+    let own = |id: &str| {
+        format!(
+            r#"<connection{id} name="Page" refreshedVersion="6" saveData="1">{}</connection>"#,
+            ext(r#"format="html" url="https://example.com/rates" pageTable="rates" interval="5""#)
+        )
+    };
+    let standard = format!(
+        r#"<connection id="2" name="Std" type="4" refreshedVersion="6" saveData="1"><webPr url="https://example.com/std" htmlTables="1"/>{}</connection>"#,
+        ext(r#"format="html" pageTable="rates""#)
+    );
+    let form = |bytes: &[u8], name: &str| {
+        let c = saved(bytes).into_iter().find(|c| c.attr("name") == Some(name)).unwrap();
+        c.attr("type").is_some() || c.child("webPr").is_some() || c.attr("interval").is_some()
+    };
+    // Without an id, which a save gives it; when pass-through drops the part; after an edit.
+    let (no_id, _) = read_xlsx(&file_with(&own(""))).unwrap();
+    let (dropped, _) = read_xlsx(&file_not_kept(&own(r#" id="1""#))).unwrap();
+    let (mut edited, _) = read_xlsx(&file_with(&format!("{}{standard}", own(r#" id="1""#)))).unwrap();
+    for c in &mut edited.web_connections {
+        c.interval_minutes = 42;
+    }
+    for wb in [&no_id, &dropped, &edited] {
+        assert!(wb.web_connections.iter().any(|c| c.name == "Page"), "{:?}", wb.web_connections);
+        let bytes = write_xlsx(wb).unwrap();
+        assert!(!form(&bytes, "Page"), "{:?}", connections_text(&bytes));
+        let (again, _) = read_xlsx(&bytes).unwrap();
+        assert!(!form(&write_xlsx(&again).unwrap(), "Page"));
+    }
+    // A standard one stays standard.
+    assert!(form(&write_xlsx(&edited).unwrap(), "Std"));
+}
+
+#[test]
+fn an_edit_that_would_fit_a_standard_source_keeps_gridcrafts_own_form() {
+    // A JSON connection and one whose address is too long for a standard web query: both are in
+    // GridCraft's own form only, and stay so when an edit makes them fit a standard source.
+    let own = |id: u32, gc: &str| format!(r#"<connection id="{id}" name="Own {id}" refreshedVersion="6" saveData="1">{}</connection>"#, ext(gc));
+    let long = format!(r#"format="html" url="https://example.com/{}" pageTable="rates""#, "a".repeat(300));
+    let (mut wb, _) = read_xlsx(&file_with(&format!("{}{}", own(1, r#"format="json" url="https://example.com/x.json""#), own(2, &long)))).unwrap();
+    assert_eq!(wb.web_connections.len(), 2);
+    wb.web_connections[0].format = WebFormat::Csv;
+    wb.web_connections[0].url = "https://example.com/x.csv".into();
+    wb.web_connections[1].url = "https://example.com/rates".into();
+    let standard = |c: &El| c.attr("type").is_some() || c.child("webPr").is_some() || c.child("textPr").is_some();
+    let bytes = write_xlsx(&wb).unwrap();
+    assert!(saved(&bytes).iter().all(|c| !standard(c)), "{:?}", connections_text(&bytes));
+    let (again, _) = read_xlsx(&bytes).unwrap();
+    assert!(saved(&write_xlsx(&again).unwrap()).iter().all(|c| !standard(c)));
+}
+
+#[test]
+fn a_valid_table_name_keeps_its_spelling_next_to_one_made_valid() {
+    // "Sales Data" is written as `Sales_Data`, the name another sheet's table already has.
+    let mut wb = workbook();
+    wb.web_connections.clear();
+    wb.sheet_mut(0).unwrap().tables[0].name = "Sales Data".into();
+    let mut second = gridcraft_model::Sheet::new("Two");
+    second.tables.push(Table { id: 2, name: "Sales_Data".into(), ..wb.sheets[0].tables[0].clone() });
+    wb.sheets.push(std::sync::Arc::new(second));
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(again.sheets[1].tables[0].name, "Sales_Data");
+    assert!(!again.sheets[0].tables[0].name.eq_ignore_ascii_case("Sales_Data"), "{}", again.sheets[0].tables[0].name);
 }

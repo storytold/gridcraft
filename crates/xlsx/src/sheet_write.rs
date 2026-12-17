@@ -1,6 +1,6 @@
 //! Writing worksheet parts and the parts they own (tables, comments, drawings, charts).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 use craft_xlsx::{
@@ -35,8 +35,8 @@ mod rules;
 
 pub(crate) use parts::password_attrs;
 use parts::{
-    autofilter_xml, comments_xml, protected_ranges_xml, remap_query_fields, table_columns, table_filter, table_name, table_xml, thread_ids,
-    threaded_xml, vml_xml,
+    autofilter_xml, comments_xml, is_table_name, protected_ranges_xml, remap_query_fields, table_columns, table_filter, table_name, table_xml,
+    thread_ids, threaded_xml, vml_xml,
 };
 use rules::{cf_rule_xml, solid_bar_x14, validation_xml, x14_cf_rule_xml};
 
@@ -94,19 +94,17 @@ fn written(t: &Table) -> bool {
     t.range.height() > t.header_row as u32 + t.totals_row as u32 || (t.header_row && t.range.height() > t.totals_row as u32)
 }
 
-/// The name each worksheet table is written under, by [`Table::id`], as [`write_sheet`] names them
-/// when the sheets are written in order.
-pub(crate) fn written_table_names(wb: &Workbook) -> HashMap<u32, String> {
-    let mut names = HashMap::new();
-    let mut n = 0u32;
-    for sheet in &wb.sheets {
-        let mut used_names: HashSet<String> = HashSet::new();
-        for t in sheet.tables.iter().filter(|t| written(t)) {
-            n += 1;
-            names.insert(t.id, table_name(&t.name, &mut used_names, n));
-        }
-    }
-    names
+/// The [`Table::id`] and name of each worksheet table a save writes, in the order the sheets write
+/// them. Names are unique in the workbook, ignoring ASCII case, as ECMA-376 requires of a table's
+/// `displayName`; [`write_sheet`] writes these, and a web connection names its table by them. A
+/// name that is valid and the first of its spelling is kept, so another table's name made valid
+/// can't push it aside; the others are made valid and, where taken, numbered.
+pub(crate) fn written_table_names(wb: &Workbook) -> Vec<(u32, String)> {
+    let tables: Vec<&Table> = wb.sheets.iter().flat_map(|s| s.tables.iter()).filter(|t| written(t)).collect();
+    let mut used_names: HashSet<String> = HashSet::new();
+    let kept: Vec<bool> = tables.iter().map(|t| is_table_name(&t.name) && used_names.insert(t.name.to_ascii_lowercase())).collect();
+    let names = tables.iter().zip(kept).zip(1u32..);
+    names.map(|((t, kept), n)| (t.id, if kept { t.name.clone() } else { table_name(&t.name, &mut used_names, n) })).collect()
 }
 
 pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (String, Rels) {
@@ -219,12 +217,16 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     part.features.legacy_drawing = legacy_rid;
 
     if !tables.is_empty() {
-        let mut used_names: HashSet<String> = HashSet::new();
         for (t, cols) in &tables {
             out.tables += 1;
             out.table_id += 1;
             let n = out.tables;
-            let name = table_name(&t.name, &mut used_names, out.table_id);
+            debug_assert!(usize::try_from(out.table_id).is_ok_and(|n| n <= out.table_names.len()), "every written table has a name");
+            let name = usize::try_from(out.table_id - 1)
+                .ok()
+                .and_then(|i| out.table_names.get(i))
+                .cloned()
+                .unwrap_or_else(|| format!("Table{}", out.table_id));
             let filter = table_filter(sheet, t);
             let xml = table_xml(t, cols, &name, out.table_id, &filter, out);
             out.part(&format!("xl/tables/table{n}.xml"), Some(CT_TABLE), xml.into_bytes());

@@ -6,14 +6,26 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Writer};
 
-/// Valid table name: letters, digits, `_` and `.`, starting with a letter, `_` or `\`
-/// (Microsoft "Names in formulas" rules).
-pub(super) fn table_name(name: &str, used: &mut HashSet<String>, n: u32) -> String {
-    let mut s: String =
+/// `name` as a valid table name: letters, digits, `_` and `.`, starting with a letter, `_` or `\`
+/// (Microsoft "Names in formulas" rules), or `Table{n}` when it can't be one.
+fn sanitized_table_name(name: &str, n: u32) -> String {
+    let s: String =
         name.chars().enumerate().map(|(i, c)| if c.is_alphanumeric() || c == '_' || c == '.' || (i == 0 && c == '\\') { c } else { '_' }).collect();
     if s.is_empty() || !s.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '\\') || gridcraft_core::CellRef::parse(&s).is_some() {
-        s = format!("Table{n}");
+        return format!("Table{n}");
     }
+    s
+}
+
+/// Whether `name` is a valid table name as it is.
+pub(super) fn is_table_name(name: &str) -> bool {
+    sanitized_table_name(name, 0) == name
+}
+
+/// Valid table name ([`sanitized_table_name`]) that `used` does not hold, ignoring ASCII case,
+/// with a number after it when needed; added to `used`.
+pub(super) fn table_name(name: &str, used: &mut HashSet<String>, n: u32) -> String {
+    let s = sanitized_table_name(name, n);
     let mut out = s.clone();
     let mut k = 2;
     while !used.insert(out.to_ascii_lowercase()) {

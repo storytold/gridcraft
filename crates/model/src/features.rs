@@ -130,6 +130,11 @@ pub struct WebConnection {
     /// tables refer to. A save keeps it while no other connection holds it; `None` for a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<u32>,
+    /// Read from a file in GridCraft's own form only, with no standard web query or text source: a
+    /// save keeps it so through every edit, as the file did not let other programs refresh it.
+    /// `false` for a new connection, whose form a save chooses.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extension_only: bool,
 }
 
 impl WebConnection {
@@ -1838,6 +1843,7 @@ mod tests {
             interval_minutes: WebConnection::MAX_INTERVAL_MINUTES,
             refresh_on_open: false,
             connection_id: None,
+            extension_only: false,
         };
         assert_eq!(fine.problem(), None);
         let broken = [

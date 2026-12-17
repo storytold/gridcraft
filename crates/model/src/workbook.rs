@@ -327,6 +327,12 @@ pub struct Workbook {
     /// `xl/connections.xml`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub web_connections: Vec<crate::features::WebConnection>,
+    /// The ids of the web connections read from a file's connections part. A save refuses to
+    /// remove one while a table still refers to its id, also when the part itself was not kept.
+    /// Never written, so not kept through the native format either: after a round trip through it,
+    /// a save does not refuse such a removal.
+    #[serde(skip)]
+    pub web_connections_read: Vec<u32>,
     /// GridCraft macros (typed command lists, not VBA), in the order the macro list shows them.
     /// The JSON format keeps them as this field; xlsx keeps them in hidden defined names.
     #[serde(default, skip_serializing_if = "crate::macros::Macros::is_empty", skip_deserializing)]
@@ -697,6 +703,7 @@ impl Workbook {
             vba_project: None,
             csv_delimiter: None,
             web_connections: vec![],
+            web_connections_read: vec![],
             macros: crate::macros::Macros::default(),
             macros_read: vec![],
             macros_unread: Arc::default(),
@@ -1164,6 +1171,7 @@ mod tests {
             interval_minutes: 0,
             refresh_on_open: false,
             connection_id: None,
+            extension_only: false,
         });
         assert_ne!(wb.next_object_id(), 1);
         assert!(!wb.free_object_ids(3).contains(&1));
