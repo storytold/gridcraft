@@ -26,14 +26,15 @@
 //! their bytes. The model's connections take the place of the ones read, where the first of them
 //! was, each under the id it was read with while that is unique, since tables and query tables
 //! refer to connections by id; a new connection takes an id that no connection in the file, a
-//! removed one included, and no worksheet table the save writes or query table holds, a query
-//! table kept with a worksheet included. One of ours without a usable id (none, not a number, or another
-//! connection's too) is left as the file held it when it holds anything this build does not
-//! write, a `saveData` that is not on included, which writing it anew would lose. When
-//! pass-through drops the part, a save writes the model's connections anew and nothing else: one of
-//! ours whose `saveData` is not on or that holds an element this build does not write is not read
-//! and lost on save, as is every connection left unread, and one read loses the attributes this
-//! build does not write, with a warning that counts each. A connection read and not changed is
+//! removed one and one inside markup-compatibility content (`mc:AlternateContent`) included, and
+//! no worksheet table the save writes or query table holds, a query table kept with a worksheet
+//! included. One of ours without a usable id (none, not a number, or another connection's too)
+//! is left as the file held it when it holds anything this build does not write, a `saveData`
+//! that is not on included, which writing it anew would lose. When pass-through drops the part, a
+//! save writes the model's connections anew and nothing else: one of ours whose `saveData` is
+//! not on or that holds an element this build does not write is not read and lost on save, as is
+//! every connection left unread, and one read loses the attributes this build does not write,
+//! with a warning that counts each. A connection read and not changed is
 //! written back byte for byte, with anything this build does not write (a description, Excel's
 //! `background`, another program's extension), and so is one whose only change is the table it
 //! fills, with `table` set to its written name, or left out when it fills none, so its form stays
@@ -46,8 +47,8 @@
 //! [`WebConnection::problem`] refuses, or on more than [`MAX_WEB_CONNECTIONS`], which a reopen
 //! would not give back, and on removing a connection it read while a worksheet table or query
 //! table the save writes still refers to its id, also when pass-through dropped the part or the
-//! workbook went through the native format ([`Workbook::web_connections_read`]); a reference the file already left dangling does not fail
-//! it.
+//! workbook went through the native format ([`Workbook::web_connections_read`]); a reference
+//! the file already left dangling does not fail it.
 //! Warnings and errors name a connection by its place in the list, never by its name, which may
 //! hold an address.
 //!
@@ -339,9 +340,10 @@ fn is_kind(rel_type: &str, kind: &str) -> bool {
 }
 
 /// The connection ids worksheet tables, query tables and kept PivotTables refer to as a save writes
-/// them (a table it leaves out refers to nothing): an XML table's or a query table's own, the one its query table part names, which a table need not repeat, the
-/// one each query table part kept with a worksheet, which the worksheet relates to directly, names,
-/// and the one each kept pivot cache that a save writes names in its `cacheSource`. A kept part is
+/// them (a table it leaves out refers to nothing): an XML table's or a query table's own, the one
+/// its query table part names, which a table need not repeat, the one each query table part kept
+/// with a worksheet, which the worksheet relates to directly, names, and the one each kept pivot
+/// cache that a save writes names in its `cacheSource`. A kept part is
 /// read in whatever encoding the file saved it; its bytes are not changed.
 fn table_refs(wb: &Workbook) -> HashSet<u32> {
     let query = |q: &[u8]| xml::first_start(&xml::to_utf8(q), "queryTable").and_then(|e| e.attr_u32("connectionId"));
@@ -476,6 +478,9 @@ struct Part {
     /// The root holds an element other than a `<connection>`, such as an `mc:AlternateContent`
     /// whose fallback holds one: a save keeps the part for it.
     other: bool,
+    /// The ids of the `<connection>` elements inside such content, which is kept as it is: a new
+    /// connection must not take one.
+    nested: Vec<u32>,
 }
 
 /// Where an open element sits: the path to a GridCraft extension or to the source a connection
@@ -708,7 +713,7 @@ fn cap(part: &mut Part) {
 /// the root is something else.
 fn scan(text: &str) -> Option<Part> {
     let mut reader = Reader::from_str(text);
-    let mut part = Part { root: 0, blocks: vec![], end: None, prefixed: false, read: 0, excess: 0, unreadable: 0, other: false };
+    let mut part = Part { root: 0, blocks: vec![], end: None, prefixed: false, read: 0, excess: 0, unreadable: 0, other: false, nested: vec![] };
     // Each open element's namespace declarations and level.
     let mut stack: Vec<(Vec<(String, String)>, Level)> = vec![];
     let mut open: Option<Open> = None;
@@ -775,6 +780,11 @@ fn scan(text: &str) -> Option<Part> {
             }
             (Some(Level::Root), ..) => {
                 part.other = true;
+                Level::Other
+            }
+            // A connection in content around the root's own, such as an `mc:AlternateContent`.
+            (Some(Level::Other), "connection", _) if open.is_none() => {
+                part.nested.extend(attr(&e, "id").and_then(|v| v.trim().parse::<u32>().ok()));
                 Level::Other
             }
             (Some(Level::Connection), "extLst", Some(NS_MAIN)) => Level::ExtLst,
@@ -863,6 +873,7 @@ pub(crate) fn merge(data: &[u8], wb: &Workbook) -> Result<Kept, IoError> {
     };
     // A removed connection's id too: a table or query table may still refer to it.
     let mut reserved: HashSet<u32> = found.blocks.iter().filter_map(|b| b.id).collect();
+    reserved.extend(found.nested.iter().copied());
     reserved.extend(refs);
     let Some(ids) = ids(&wb.web_connections, &taken, &reserved) else { return fail("has no connection id left") };
     let ours = connections(text, &found, wb, &ids)?;

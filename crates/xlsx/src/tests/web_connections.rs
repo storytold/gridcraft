@@ -1271,18 +1271,61 @@ fn a_table_written_under_a_connections_missing_table_name_does_not_bind_it() {
 }
 
 #[test]
-fn table_names_are_not_written_as_cell_or_r1c1_references() {
-    // "abc" takes a number after "ABC", which alone would make the cell `abc2`.
+fn a_number_that_makes_a_table_name_unique_never_makes_a_reference() {
+    // "abc" and "r1c" take a number after "ABC" and "R1C", which alone would make the cell `abc2`
+    // and the R1C1 reference `r1c2`.
     let mut wb = workbook();
     wb.web_connections.clear();
     let base = wb.sheets[0].tables[0].clone();
     let sh = wb.sheet_mut(0).unwrap();
     sh.tables[0].name = "ABC".into();
-    sh.tables.push(Table { id: 2, name: "abc".into(), range: RangeRef::parse("D1:E2").unwrap(), ..base.clone() });
-    sh.tables.push(Table { id: 3, name: "R1C1".into(), range: RangeRef::parse("G1:H2").unwrap(), ..base });
+    let mut add =
+        |id: u32, name: &str, range: &str| sh.tables.push(Table { id, name: name.into(), range: RangeRef::parse(range).unwrap(), ..base.clone() });
+    add(2, "abc", "D1:E2");
+    add(3, "R1C", "G1:H2");
+    add(4, "r1c", "J1:K2");
     let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     let names: Vec<String> = again.sheets[0].tables.iter().map(|t| t.name.to_ascii_lowercase()).collect();
-    assert_eq!(names.len(), 3);
-    assert_eq!(names.iter().collect::<HashSet<_>>().len(), 3, "{names:?}");
-    assert!(names.iter().all(|n| CellRef::parse(n).is_none() && n != "r1c1"), "{names:?}");
+    assert_eq!(names.len(), 4);
+    assert_eq!(names.iter().collect::<HashSet<_>>().len(), 4, "{names:?}");
+    let numbered = [&names[1], &names[3]];
+    assert!(numbered.iter().all(|n| CellRef::parse(n).is_none() && !["r1c2", "r1c3"].contains(&n.as_str())), "{names:?}");
+}
+
+#[test]
+fn a_table_name_formulas_use_is_written_as_the_workbook_holds_it() {
+    // `R1C1` reads as an R1C1 reference, yet it was written as it is before connections named
+    // tables: formulas that name it must keep working.
+    let mut wb = workbook();
+    wb.web_connections.clear();
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.tables[0].name = "R1C1".into();
+    sh.cells.set(CellRef::parse("D1").unwrap(), Cell::formula(gridcraft_model::Formula::new("SUM(R1C1[Rate])")));
+    wb.names.push(gridcraft_model::DefinedName {
+        name: "Rates".into(),
+        scope: None,
+        formula: "R1C1[Rate]".into(),
+        comment: String::new(),
+        hidden: false,
+    });
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(again.sheets[0].tables[0].name, "R1C1");
+    let f = again.sheets[0].cells.get(CellRef::parse("D1").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone());
+    assert_eq!(f.as_deref(), Some("SUM(R1C1[Rate])"));
+    assert_eq!(again.names.iter().find(|n| n.name == "Rates").map(|n| n.formula.as_str()), Some("R1C1[Rate]"));
+}
+
+#[test]
+fn a_new_connection_does_not_take_an_id_held_in_compatibility_content() {
+    // Another program's connection held only in a markup-compatibility fallback, under id 2.
+    let alt = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><connection id="2" name="Other" type="5" refreshedVersion="6"><dbPr connection="Provider=Example" command="SELECT 17"/></connection></mc:Fallback></mc:AlternateContent>"#;
+    let (mut wb, _) = read_xlsx(&file_with(&format!("{}{alt}", feed()))).unwrap();
+    assert_eq!(wb.web_connections.len(), 1);
+    wb.web_connections.push(WebConnection { connection_id: None, extension_only: false, ..workbook().web_connections[2].clone() });
+    let bytes = write_xlsx(&wb).unwrap();
+    let text = connections_text(&bytes).unwrap();
+    assert!(text.contains(alt), "{text}");
+    let ids = file_ids(&bytes);
+    assert_eq!(ids.len(), 2, "{text}");
+    assert!(!ids[1..].iter().any(|id| [1, 2].contains(id)), "{ids:?}");
 }

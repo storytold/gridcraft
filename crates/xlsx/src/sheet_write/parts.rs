@@ -9,21 +9,13 @@ use quick_xml::{NsReader, Writer};
 /// The most characters a table name holds.
 const MAX_TABLE_NAME: usize = 255;
 
-/// `name` as a valid table name: at most [`MAX_TABLE_NAME`] letters, digits, `_` and `.`, starting
-/// with a letter, `_` or `\`, and not a cell or R1C1 reference (Microsoft "Names in formulas"
-/// rules), or `Table{n}` when it can't be one.
+/// `name` as a valid table name: letters, digits, `_` and `.`, starting with a letter, `_` or `\`,
+/// and not a cell reference (Microsoft "Names in formulas" rules), or `Table{n}` when it can't be
+/// one. A name that passes is written as the model holds it, as formulas name the table so.
 fn sanitized_table_name(name: &str, n: u32) -> String {
-    let s: String = name
-        .chars()
-        .take(MAX_TABLE_NAME)
-        .enumerate()
-        .map(|(i, c)| if c.is_alphanumeric() || c == '_' || c == '.' || (i == 0 && c == '\\') { c } else { '_' })
-        .collect();
-    if s.is_empty()
-        || !s.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '\\')
-        || gridcraft_core::CellRef::parse(&s).is_some()
-        || is_r1c1(&s)
-    {
+    let s: String =
+        name.chars().enumerate().map(|(i, c)| if c.is_alphanumeric() || c == '_' || c == '.' || (i == 0 && c == '\\') { c } else { '_' }).collect();
+    if s.is_empty() || !s.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '\\') || gridcraft_core::CellRef::parse(&s).is_some() {
         return format!("Table{n}");
     }
     s
@@ -48,8 +40,8 @@ pub(super) fn is_table_name(name: &str) -> bool {
 }
 
 /// Valid table name ([`sanitized_table_name`]) that `used` does not hold, ignoring ASCII case,
-/// with a number after it when needed, after `_` when the number alone would make a cell
-/// reference (`ABC2`); added to `used`.
+/// with a number after it when needed, within [`MAX_TABLE_NAME`] characters and after `_` when the
+/// number alone would make a cell or R1C1 reference (`ABC2`, `R2`); added to `used`.
 pub(super) fn table_name(name: &str, used: &mut HashSet<String>, n: u32) -> String {
     let s = sanitized_table_name(name, n);
     let mut out = s.clone();
@@ -58,7 +50,7 @@ pub(super) fn table_name(name: &str, used: &mut HashSet<String>, n: u32) -> Stri
         let k_text = k.to_string();
         let base: String = s.chars().take(MAX_TABLE_NAME - k_text.len() - 1).collect();
         out = format!("{base}{k_text}");
-        if !is_table_name(&out) {
+        if !is_table_name(&out) || is_r1c1(&out) {
             out = format!("{base}_{k_text}");
         }
         k += 1;

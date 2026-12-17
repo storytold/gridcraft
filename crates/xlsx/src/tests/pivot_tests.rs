@@ -1071,7 +1071,7 @@ fn trimmed_pivot_field_finds_its_header_with_spaces() {
 
 #[test]
 fn a_pivot_on_a_table_whose_name_is_rewritten_names_the_written_table() {
-    // `R2` reads as an R1C1 reference, so the table is written under another name.
+    // `R2` reads as a cell reference, so the table is written under another name.
     let mut wb = workbook();
     wb.sheet_mut(0).unwrap().tables[0].name = "R2".into();
     let report = wb.sheets.iter().position(|s| s.pivots.iter().any(|p| p.name == "Trend")).unwrap();
