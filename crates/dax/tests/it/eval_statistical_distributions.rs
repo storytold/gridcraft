@@ -461,7 +461,8 @@ mod inner {
     fn t_inv_does_not_answer_an_unbracketed_tail_with_a_wrong_quantile() {
         // The bracket test compares signs directly: multiplying two tiny residuals underflowed to
         // zero, stopped the expansion early, and answered every extreme tail with the same wrong
-        // quantile. A tail that cannot be bracketed is an error instead.
+        // quantile. A tail that cannot be bracketed is an error instead, and a bracketable tail
+        // below 1e-100 still returns a numeric quantile with the expected sign and magnitude.
         let mut answers = Vec::new();
         for probability in ["1e-150", "1e-200", "1e-250", "1e-300"] {
             match eval(&format!("T.INV({probability}, 3)")) {
@@ -472,5 +473,10 @@ mod inner {
         for pair in answers.windows(2) {
             assert_ne!(pair[0], pair[1], "distinct tail probabilities must not answer the same quantile");
         }
+        let bracketable = eval("T.INV(1e-120, 3)").expect("a bracketable tail returns a quantile");
+        let Scalar::Decimal(quantile) = bracketable else { panic!("expected a numeric quantile, got {bracketable:?}") };
+        assert!(quantile < 0.0 && quantile.abs() > 1e30 && quantile.abs() < 1e50, "T.INV(1e-120, 3) = {quantile}");
+        let error = eval("T.INV(1e-300, 3)").expect_err("a tail beyond the bracket cap reports a convergence error");
+        assert!(error.contains("converge"), "{error}");
     }
 }

@@ -315,7 +315,19 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             let upper = observations[count / 2];
             match (lower, upper) {
                 (StatValue::Blank, StatValue::Blank) => Ok(Scalar::Blank),
-                _ => Ok(Scalar::Decimal(lower.number() / 2.0 + upper.number() / 2.0)),
+                _ => {
+                    let lower = lower.number();
+                    let upper = upper.number();
+                    // A same-sign midpoint `a + (b - a)/2` never overflows; splitting into halves
+                    // underflows when both subnormal values round to zero. Opposite signs keep the
+                    // half-sum, whose operands cannot overflow.
+                    let midpoint = if lower == upper || lower.signum() == upper.signum() {
+                        lower + (upper - lower) / 2.0
+                    } else {
+                        lower / 2.0 + upper / 2.0
+                    };
+                    Ok(Scalar::Decimal(midpoint))
+                }
             }
         }
         Statistic::GeoMean => {
@@ -356,6 +368,7 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             // their deviations are: center on the first observation before averaging.
             let origin = numbers[0];
             let mean = numbers.iter().map(|number| number - origin).sum::<f64>() / count;
+            let denominator = if statistic.sample() { count - 1.0 } else { count };
             let sum_squares: f64 = numbers
                 .iter()
                 .map(|number| {
@@ -363,8 +376,29 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                     deviation * deviation
                 })
                 .sum();
-            let variance = if statistic.sample() { sum_squares / (count - 1.0) } else { sum_squares / count };
-            let result = if statistic.standard_deviation() { variance.sqrt() } else { variance };
+            let variance = sum_squares / denominator;
+            // A representable standard deviation can still have an unrepresentable variance
+            // (`±1e200` squares to infinity). Scale the deviations before squaring, then restore
+            // the scale after the square root; ordinary inputs keep the direct computation.
+            let result = if !statistic.standard_deviation() {
+                variance
+            } else if sum_squares.is_finite() {
+                variance.sqrt()
+            } else {
+                let scale = numbers.iter().map(|number| ((number - origin) - mean).abs()).fold(0.0, f64::max);
+                if !scale.is_finite() || scale == 0.0 {
+                    f64::NAN
+                } else {
+                    let scaled: f64 = numbers
+                        .iter()
+                        .map(|number| {
+                            let deviation = ((number - origin) - mean) / scale;
+                            deviation * deviation
+                        })
+                        .sum();
+                    scale * (scaled / denominator).sqrt()
+                }
+            };
             if !result.is_finite() {
                 return Err(EvalError::new(format!("{name} result is not a finite number")));
             }
@@ -647,6 +681,13 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
         return Err(EvalError::new("SAMPLE needs at least one order-by expression"));
     }
 
+    let available = table.rows.len();
+    let requested = if size_number <= 0.0 { 0 } else { size_number.trunc().min(available as f64) as usize };
+    // A zero-sized sample is the documented empty table and never evaluates the order keys.
+    if requested == 0 {
+        return Ok(TableValue::from_rows(table.columns.clone(), Vec::new(), table.lineage).with_column_origins(table.origins.clone()));
+    }
+
     let mut keys: Vec<Vec<Scalar>> = Vec::with_capacity(table.rows.len());
     for row in &table.rows {
         ctx.rows.push(frame_for(ev, &table, row));
@@ -667,8 +708,6 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
         Ordering::Equal
     });
 
-    let available = indices.len();
-    let requested = if size_number <= 0.0 { 0 } else { size_number.trunc().min(available as f64) as usize };
     let mut rows = Vec::with_capacity(requested);
     if requested > 0 && available > 0 {
         for position in 0..requested {
@@ -694,6 +733,8 @@ fn constant_order(expr: &BoundExpr) -> Option<SortOrder> {
     match expr {
         BoundExpr::Literal(Literal::Integer(0)) => Some(SortOrder::Descending),
         BoundExpr::Literal(Literal::Integer(1)) => Some(SortOrder::Ascending),
+        BoundExpr::Literal(Literal::Decimal(value)) if *value == 0.0 => Some(SortOrder::Descending),
+        BoundExpr::Literal(Literal::Decimal(value)) if *value == 1.0 => Some(SortOrder::Ascending),
         BoundExpr::Literal(Literal::Boolean(false)) => Some(SortOrder::Descending),
         BoundExpr::Literal(Literal::Boolean(true)) => Some(SortOrder::Ascending),
         BoundExpr::Literal(Literal::String(text)) | BoundExpr::Keyword(text) => {

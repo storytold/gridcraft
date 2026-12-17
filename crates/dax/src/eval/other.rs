@@ -610,7 +610,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
                     .map(|position| {
                         // A derived column that shares a name with a model column is not the model
                         // column: only a recorded origin names the identity.
-                        table.origins.get(position).copied().flatten().map(|(_, column)| column)
+                        table.origins.get(position).copied().flatten()
                     })
                     .collect(),
                 position: None,
@@ -853,8 +853,10 @@ fn current_row_index(
     let mut wanted: Vec<(usize, Scalar)> = Vec::new();
     if let Some(frame) = frame {
         if match_by.is_empty() {
-            for (position, column) in frame.model_columns.iter().enumerate() {
-                if let (Some(column), Some(value)) = (column, frame.values.get(position)) {
+            for (position, cell) in frame.model_columns.iter().enumerate() {
+                if let (Some((table, column)), Some(value)) = (cell, frame.values.get(position))
+                    && *table == relation_table
+                {
                     wanted.push((*column, value.clone()));
                 }
             }
@@ -1127,7 +1129,20 @@ fn grid_cell(value: f64, min: f64, max: f64, cells: usize) -> usize {
     if !value.is_finite() || !max.is_finite() || !min.is_finite() || max <= min {
         return 0;
     }
-    let ratio = ((value - min) / (max - min)).clamp(0.0, 1.0);
+    let span = max - min;
+    // Opposite finite extremes overflow the subtraction: normalize with scaled endpoints so they
+    // still occupy separate cells instead of both falling back to cell zero.
+    let ratio = if span.is_finite() {
+        (value - min) / span
+    } else {
+        let scale = max.abs().max(min.abs());
+        if scale.is_finite() && scale > 0.0 {
+            ((value / scale) - (min / scale)) / ((max / scale) - (min / scale))
+        } else {
+            0.0
+        }
+    };
+    let ratio = ratio.clamp(0.0, 1.0);
     let cell = (ratio * cells as f64).floor();
     if !cell.is_finite() {
         return 0;

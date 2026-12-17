@@ -48,7 +48,9 @@ pub(crate) fn call(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut
 
 pub(crate) fn call_table(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Option<Result<TableValue, EvalError>> {
     match name.to_ascii_uppercase().as_str() {
-        "ALLCROSSFILTERED" => Some(all_cross_filtered(ev, args)),
+        // `ALLCROSSFILTERED` is a modifier only: as a table expression it is invalid use, exactly
+        // as the scalar handler reports. The CALCULATE/CALCULATETABLE modifier path stays.
+        "ALLCROSSFILTERED" => Some(Err(EvalError::new("ALLCROSSFILTERED can only be used as a CALCULATE or CALCULATETABLE modifier"))),
         "ALLSELECTEDAPPLY" | "ALLSELECTEDREMOVE" | "ALWAYSAPPLY" | "NONFILTER" | "SHADOWCLUSTER" => Some(apply_wrapper(ev, name, args, ctx)),
         "DEPENDON" => Some(depend_on(ev, args, ctx)),
         "INDEX" => Some(index_table(ev, args, ctx)),
@@ -381,7 +383,10 @@ fn relation_and_clause(ev: &Evaluator<'_>, args: &[BoundExpr], start: usize, ctx
     }
     let relation = match relation {
         Some(relation) => relation,
-        None => default_relation(ev, &clause, &ctx.filters)?,
+        None => {
+            let filters = ctx.window_filters.as_deref().unwrap_or(&ctx.filters);
+            default_relation(ev, &clause, filters)?
+        }
     };
     Ok((relation, clause))
 }
@@ -468,8 +473,9 @@ fn column_ref(expr: &BoundExpr, context: &str) -> Result<(usize, usize), EvalErr
 }
 
 /// `ALLSELECTED()` of the ordering and partitioning columns, used when a window function omits
-/// its relation. This evaluator has no outer shadow filter context, so the unfiltered model table
-/// is the bounded equivalent.
+/// its relation. The caller supplies the iterator's outer selection (explicit filters only, not
+/// the current row's transitioned filters or the current group's row filters); outside an
+/// iterator that selection is the current filter context itself.
 fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause, filters: &FilterContext) -> Result<TableValue, EvalError> {
     let mut columns: Vec<(usize, usize)> = Vec::new();
     let mut seen_columns = BTreeSet::new();
@@ -733,6 +739,16 @@ fn identity_columns(ev: &Evaluator<'_>, relation: &TableValue, clause: &WindowCl
     let mut columns: Vec<(usize, usize)> = Vec::new();
     if !clause.match_by.is_empty() {
         columns.extend(clause.match_by.iter().copied());
+    } else if clause.order.is_empty() {
+        // Without `MATCHBY` or `ORDERBY` the default ordering uses every non-partition column; a
+        // partition pin alone must not stand in for the row identity, or two rows in one partition
+        // make every anchor ambiguous.
+        if let Some(lineage) = relation.lineage {
+            columns.extend(relation.columns.iter().filter_map(|column| {
+                let model_column = ev.model().column_index(lineage, &column.name)?;
+                (!clause.partitions.contains(&(lineage, model_column))).then_some((lineage, model_column))
+            }));
+        }
     } else {
         let mut non_column_key = false;
         for key in &clause.order {
@@ -1286,8 +1302,15 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         filters.filters.clear();
         filters.tuples.clear();
     }
+    let mut inherited = filters.clone();
+    inherited.mark_inherited();
+    filters.mark_inherited();
     for (_, column, value) in &pairs {
-        filters.set(search_table, *column, [ScalarKey::from(value)]);
+        // A search coordinate replaces the filter on its column, including that column's part in
+        // a multi-column filter: an inherited tuple that still constrains the searched column
+        // would reject every visible row. Restrictions on columns the search does not name stay.
+        filters.drop_column_from_tuples(search_table, *column, false);
+        filters.set_argument(&inherited, search_table, *column, [ScalarKey::from(value)]);
     }
     // The visual coordinates are the search pairs plus every filter the call did not override, so
     // the matched rows are resolved under those coordinates and not under the unfiltered source.
@@ -1307,11 +1330,13 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         BoundExpr::Column { table, column } if *table != search_table => {
             // Each visible fact row can reach a different related row; the result must be a single
             // value, so distinct answers are ambiguous rather than first-row-wins. The related
-            // table is the same for every row, so it is read once.
+            // table is the same for every row, so it is read once and each relationship's key
+            // index is built once instead of rescanning the dimension for every fact row.
             let related = ev.table(*table, &filters);
+            let mut related_indexes: BTreeMap<usize, BTreeMap<ScalarKey, usize>> = BTreeMap::new();
             let mut found: Option<Scalar> = None;
             for row in visible_rows.iter().copied() {
-                let value = related_lookup(ev, search_table, row, *table, *column, &filters, &related)?;
+                let value = related_lookup(ev, search_table, row, *table, *column, &filters, &related, &mut related_indexes)?;
                 match &found {
                     Some(previous) if !values_equal(previous, &value) => {
                         return Err(EvalError::new(format!("{name} result column matches more than one row")));
@@ -1347,6 +1372,7 @@ fn related_lookup(
     target_column: usize,
     filters: &FilterContext,
     related_table: &TableValue,
+    related_indexes: &mut BTreeMap<usize, BTreeMap<ScalarKey, usize>>,
 ) -> Result<Scalar, EvalError> {
     let model = ev.model();
     let mut linked = false;
@@ -1387,10 +1413,27 @@ fn related_lookup(
         if crate::value::is_nan_key(&lookup) {
             continue;
         }
-        for related in &related_table.rows {
-            if related.get(other_key).is_some_and(|value| !crate::value::is_nan_key(&relationship_key(value)) && relationship_key(value) == lookup) {
-                return related.get(target_column).cloned().ok_or_else(|| EvalError::new("lookup result column is out of range"));
+        // First matching row in table order wins, and a NaN key joins nothing: build the bucket
+        // once per relationship and keep the first non-NaN row for each key.
+        let index = related_indexes.entry(index).or_insert_with(|| {
+            let mut index: BTreeMap<ScalarKey, usize> = BTreeMap::new();
+            for (position, related) in related_table.rows.iter().enumerate() {
+                if let Some(value) = related.get(other_key) {
+                    let candidate = relationship_key(value);
+                    if !crate::value::is_nan_key(&candidate) {
+                        index.entry(candidate).or_insert(position);
+                    }
+                }
             }
+            index
+        });
+        if let Some(&position) = index.get(&lookup) {
+            return related_table
+                .rows
+                .get(position)
+                .and_then(|related| related.get(target_column))
+                .cloned()
+                .ok_or_else(|| EvalError::new("lookup result column is out of range"));
         }
     }
     // A relationship that reaches no related row answers BLANK, the way `RELATED` does; only a
@@ -1418,18 +1461,6 @@ fn search_equal(left: &Scalar, right: &Scalar) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Apply/cluster forms
 // ---------------------------------------------------------------------------------------------
-
-fn all_cross_filtered(ev: &Evaluator<'_>, args: &[BoundExpr]) -> Result<TableValue, EvalError> {
-    let table = match args.first() {
-        Some(BoundExpr::Table(table)) => *table,
-        _ => return Err(EvalError::new("ALLCROSSFILTERED needs a table reference")),
-    };
-    // The documented semantics also remove filters on tables that cross-filter this one. The
-    // model's active relationships are single-column and the evaluator propagates filters
-    // through them, so materialising the unfiltered table is the bounded equivalent: applying it
-    // as a CALCULATE filter replaces every filter on the target table.
-    Ok(ev.table(table, &FilterContext::default()))
-}
 
 fn apply_wrapper(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let expression = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a table expression")))?;
@@ -1547,36 +1578,37 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     // `ALL(Sales)` filter table cannot undo the grouping.
     let base = filter_context(ev, ctx, &filter_tables)?;
     // A filter table that spans several source tables keeps its rows together: the group domain
-    // holds only the tuples the table holds, not every combination of the per-source value sets.
-    let correlations = correlated_groups(ev, &filter_tables, &split.groups);
+    // holds only the tuples the table holds, and a group restricts the remaining filter columns to
+    // the values from the rows that match it.
+    let correlations = filter_correlations(ev, &filter_tables);
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, name)?
         .into_iter()
-        .filter(|group| {
-            correlations.iter().all(|rows| {
-                rows.iter().any(|row| {
-                    row.iter().all(|(position, value)| {
-                        group.get(*position).is_some_and(|candidate| folded_key(&ScalarKey::from(candidate)) == folded_key(&ScalarKey::from(value)))
-                    })
-                })
-            })
-        })
+        .filter(|group| correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group)))
         .collect();
 
     let mut columns = group_columns;
+    let mut origins: Vec<Option<(usize, usize)>> = split.groups.iter().map(|column| Some(*column)).collect();
     let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
+    let mut scan_origins: Vec<Vec<Option<(usize, usize)>>> = Vec::new();
     let mut rows: Vec<Vec<Scalar>> = Vec::new();
     if table_mode && groups.is_empty() {
         // The group loop is the only place that collects scan headers, so an empty group domain
         // would return the group columns alone. Resolve the scan schema once from the outer
-        // context so an empty result keeps the same columns as a non-empty one.
+        // context so an empty result keeps the same columns, and their model origins, as a
+        // non-empty one.
         for expression in &scans {
-            scan_columns.push(eval_table_with(ev, expression, ctx, &base)?.columns.clone());
+            let schema = eval_table_with(ev, expression, ctx, &base)?;
+            scan_columns.push(schema.columns.clone());
+            scan_origins.push(table_origins(ev, &schema));
         }
     }
     for group in &groups {
         let mut filters = base.clone();
         for ((table, column), value) in split.groups.iter().zip(group) {
             filters.set(*table, *column, [ScalarKey::from(value)]);
+        }
+        for correlation in &correlations {
+            correlation.restrict_group(&split.groups, group, &mut filters);
         }
 
         if table_mode {
@@ -1587,6 +1619,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
                 // columns to the header (not just the first one).
                 if scan_columns.len() < scans.len() {
                     scan_columns.push(table.columns.clone());
+                    scan_origins.push(table_origins(ev, &table));
                 }
                 let size = combinations.len().saturating_mul(table.rows.len());
                 if size > MAX_APPLY_ROWS || rows.len().saturating_add(size) > MAX_APPLY_ROWS {
@@ -1626,13 +1659,17 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         }
     }
     if table_mode {
-        for group in scan_columns {
+        for (group, group_origins) in scan_columns.into_iter().zip(scan_origins) {
             columns.extend(group);
+            origins.extend(group_origins);
         }
     } else {
         columns.extend(expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }));
+        origins.extend(expressions.iter().map(|_| None));
     }
-    Ok(TableValue::new(columns, rows))
+    let (sources, _) = group_sources(&split.groups);
+    let lineage = (!table_mode && sources.len() == 1 && scans.is_empty()).then(|| sources[0]);
+    Ok(TableValue::new(columns, rows).with_lineage_if(lineage).with_column_origins(origins))
 }
 
 /// Evaluates the filter-table arguments of an apply call. A `NONFILTER` wrapper is consumed here:
@@ -1774,25 +1811,21 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // and the scan payload never reaches the result (FILTERCLUSTER return value).
     let base = filter_context(ev, ctx, &filter_tables)?;
     // A filter table that spans several source tables keeps its rows together: the group domain
-    // holds only the tuples the table holds, not every combination of the per-source value sets.
-    let correlations = correlated_groups(ev, &filter_tables, &split.groups);
+    // holds only the tuples the table holds, and a group restricts the remaining filter columns to
+    // the values from the rows that match it.
+    let correlations = filter_correlations(ev, &filter_tables);
     let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER")?
         .into_iter()
-        .filter(|group| {
-            correlations.iter().all(|rows| {
-                rows.iter().any(|row| {
-                    row.iter().all(|(position, value)| {
-                        group.get(*position).is_some_and(|candidate| folded_key(&ScalarKey::from(candidate)) == folded_key(&ScalarKey::from(value)))
-                    })
-                })
-            })
-        })
+        .filter(|group| correlations.iter().all(|correlation| correlation.matches_group(&split.groups, group)))
         .collect();
     let mut rows = Vec::new();
     for group in &groups {
         let mut filters = base.clone();
         for ((table, column), value) in split.groups.iter().zip(group) {
             filters.set(*table, *column, [ScalarKey::from(value)]);
+        }
+        for correlation in &correlations {
+            correlation.restrict_group(&split.groups, group, &mut filters);
         }
         if !join_scans(ev, &scans, ctx, &filters)?.rows.is_empty() {
             rows.push(group.clone());
@@ -1911,40 +1944,95 @@ fn filter_table_origins(ev: &Evaluator<'_>, table: &TableValue) -> Vec<(usize, u
     resolved
 }
 
-/// The group tuples a filter table holds, for the filter tables whose columns come from more than
-/// one source table. Such a table is a set of rows, so the group domain must contain only the
-/// tuples the table holds and not every combination of the per-source value sets.
-fn correlated_groups(ev: &Evaluator<'_>, tables: &[TableValue], groups: &[(usize, usize)]) -> Vec<Vec<Vec<(usize, Scalar)>>> {
+/// The model origin of each output column of a derived table, for result tables that keep the
+/// source column identities.
+fn table_origins(ev: &Evaluator<'_>, table: &TableValue) -> Vec<Option<(usize, usize)>> {
+    table
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(position, column)| {
+            table.column_origin(position).or_else(|| {
+                table.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column)))
+            })
+        })
+        .collect()
+}
+
+/// A filter table whose columns come from more than one source table: its rows are correlated
+/// tuples, so the group domain must contain only the tuples the table holds and each group must
+/// restrict the remaining filter columns to the values from the tuples that match it.
+struct FilterCorrelation {
+    /// `(source table, model column)` of each position in `rows`.
+    columns: Vec<(usize, usize)>,
+    /// The table's rows projected onto `columns`.
+    rows: Vec<Vec<Scalar>>,
+}
+
+impl FilterCorrelation {
+    /// Whether `row` agrees with the group on every column of the correlation that is also a
+    /// group-by column.
+    fn row_matches(&self, groups: &[(usize, usize)], group: &[Scalar], row: &[Scalar]) -> bool {
+        self.columns.iter().zip(row).all(|((table, column), value)| {
+            let Some(position) = groups.iter().position(|candidate| candidate == &(*table, *column)) else { return true };
+            group
+                .get(position)
+                .is_some_and(|candidate| folded_key(&ScalarKey::from(candidate)) == folded_key(&ScalarKey::from(value)))
+        })
+    }
+
+    fn matches_group(&self, groups: &[(usize, usize)], group: &[Scalar]) -> bool {
+        self.rows.iter().any(|row| self.row_matches(groups, group, row))
+    }
+
+    /// Restricts the filters on columns the group does not pin to the values the matching tuples
+    /// hold, intersecting with the filters already installed so separate filter tables still AND.
+    fn restrict_group(&self, groups: &[(usize, usize)], group: &[Scalar], filters: &mut FilterContext) {
+        let mut restricted: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
+        for (index, (table, column)) in self.columns.iter().enumerate() {
+            if groups.iter().any(|candidate| candidate == &(*table, *column)) {
+                continue;
+            }
+            let values: BTreeSet<ScalarKey> = self
+                .rows
+                .iter()
+                .filter(|row| self.row_matches(groups, group, row))
+                .filter_map(|row| row.get(index).map(ScalarKey::from))
+                .collect();
+            restricted.entry((*table, *column)).or_default().extend(values);
+        }
+        for (key, values) in restricted {
+            let merged = match filters.filters.get(&key) {
+                Some(existing) => fold_intersect(existing, &values),
+                None => values,
+            };
+            filters.filters.insert(key, merged);
+        }
+    }
+}
+
+/// The filter tables whose columns come from more than one source table. A single-source filter
+/// table keeps its columns together through the tuple filter; only a multi-source table needs a
+/// correlation here.
+fn filter_correlations(ev: &Evaluator<'_>, tables: &[TableValue]) -> Vec<FilterCorrelation> {
     let mut correlations = Vec::new();
     for table in tables {
         let origins = filter_table_origins(ev, table);
-        let covered: Vec<(usize, usize)> = origins
-            .iter()
-            .filter_map(|(position, source, model_column)| {
-                let group_position = groups.iter().position(|(group_table, group_column)| group_table == source && group_column == model_column)?;
-                Some((group_position, *position))
-            })
-            .collect();
-        // A table whose columns come from one source keeps them together through the tuple
-        // filter; only a table that spans several sources needs the correlation here.
-        let sources: BTreeSet<usize> =
-            covered.iter().filter_map(|(group_position, _)| groups.get(*group_position).map(|(source, _)| *source)).collect();
+        let sources: BTreeSet<usize> = origins.iter().map(|(_, source, _)| *source).collect();
         if sources.len() < 2 {
             continue;
         }
-        let rows: Vec<Vec<(usize, Scalar)>> = table
+        let columns: Vec<(usize, usize)> = origins.iter().map(|(_, source, column)| (*source, *column)).collect();
+        let rows: Vec<Vec<Scalar>> = table
             .rows
             .iter()
             .filter_map(|row| {
-                let values: Vec<(usize, Scalar)> = covered
-                    .iter()
-                    .filter_map(|(group_position, position)| row.get(*position).map(|value| (*group_position, value.clone())))
-                    .collect();
+                let values: Vec<Scalar> = origins.iter().filter_map(|(position, _, _)| row.get(*position).cloned()).collect();
                 // A row that does not carry every covered value names no tuple.
-                (values.len() == covered.len()).then_some(values)
+                (values.len() == origins.len()).then_some(values)
             })
             .collect();
-        correlations.push(rows);
+        correlations.push(FilterCorrelation { columns, rows });
     }
     correlations
 }

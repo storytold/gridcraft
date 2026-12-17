@@ -100,15 +100,14 @@ fn frame_for_at_position(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar],
     // A grouped or projected table records where each output column came from even when it has no
     // table-wide lineage. Use that identity first; only plain model tables fall back to a name
     // lookup within their lineage.
-    let model_columns: Vec<Option<usize>> = table
+    let model_columns: Vec<Option<(usize, usize)>> = table
         .columns
         .iter()
         .enumerate()
         .map(|(index, column)| {
             table
                 .column_origin(index)
-                .map(|(_, model_column)| model_column)
-                .or_else(|| table.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name)))
+                .or_else(|| table.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))))
         })
         .collect();
     // A single-source table can answer qualified references through that source. A table mixing
@@ -156,12 +155,12 @@ pub(crate) fn table_fingerprint(rows: &[Vec<Scalar>]) -> u64 {
 pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scalar>) -> RowFrame {
     let names: Vec<String> =
         ev.model().tables.get(table).map(|table| table.columns.iter().map(|column| column.name.clone()).collect()).unwrap_or_default();
-    let model_columns: Vec<Option<usize>> = (0..names.len()).map(Some).collect();
+    let model_columns: Vec<Option<(usize, usize)>> = (0..names.len()).map(|column| Some((table, column))).collect();
     RowFrame { lineage: Some(table), names, values, model_columns, position: None, table_rows: None, table_fingerprint: None }
 }
 
 /// Builds a frame for a derived table row whose columns are given explicitly.
-pub(crate) fn derived_row_frame(lineage: Option<usize>, names: Vec<String>, values: Vec<Scalar>, model_columns: Vec<Option<usize>>) -> RowFrame {
+pub(crate) fn derived_row_frame(lineage: Option<usize>, names: Vec<String>, values: Vec<Scalar>, model_columns: Vec<Option<(usize, usize)>>) -> RowFrame {
     RowFrame { lineage, names, values, model_columns, position: None, table_rows: None, table_fingerprint: None }
 }
 
@@ -201,36 +200,97 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
         }
     }
 
-    // BLANK counts as zero, as in DAX's default comparison; every other number-class variant has
-    // a numeric value, so the NaN fallback is unreachable but keeps the function total.
-    fn number(value: &Scalar) -> f64 {
-        value.to_number().unwrap_or(f64::NAN)
+    enum ExactNumber {
+        /// An exact value in currency scale (10,000 units per 1).
+        Scaled(i128),
+        Float(f64),
     }
 
-    // A whole value in the currency scale (10,000 hundredths), or `None` when the value has a
-    // fraction and cannot be compared exactly. `Integer` and `Currency` are exact integers, so
-    // two of them keep their order however large they are: the `f64` route would report
-    // `9007199254740992` and `9007199254740993` as the same number.
-    fn scaled(value: &Scalar) -> Option<i128> {
+    // BLANK counts as zero; Integer and Currency are exact scaled integers, so they keep their
+    // order however large they are. Decimal/DateTime are binary floats: compare them against the
+    // scaled values through their exact mantissa/exponent instead of rounding the scaled value
+    // into an `f64` neighbour.
+    fn exact_number(value: &Scalar) -> Option<ExactNumber> {
         const SCALE: i128 = 10_000;
         match value {
-            Scalar::Integer(number) => Some(i128::from(*number) * SCALE),
-            Scalar::Currency(number) => Some(i128::from(*number)),
-            // A whole `f64` is an exact integer, so it stays exact for as long as the scaled value
-            // fits `i128`. A tighter bound would send large whole decimals down the `f64` route,
-            // where two exact integers could both compare equal to one decimal.
-            Scalar::Decimal(number) | Scalar::DateTime(number) if number.fract() == 0.0 && number.abs() < 1.0e30 => Some(*number as i128 * SCALE),
+            Scalar::Blank => Some(ExactNumber::Scaled(0)),
+            Scalar::Integer(number) => Some(ExactNumber::Scaled(i128::from(*number) * SCALE)),
+            Scalar::Currency(number) => Some(ExactNumber::Scaled(i128::from(*number))),
+            Scalar::Decimal(number) | Scalar::DateTime(number) => Some(ExactNumber::Float(*number)),
             _ => None,
         }
+    }
+
+    fn bit_length(value: u128) -> i64 {
+        (128 - value.leading_zeros()) as i64
+    }
+
+    /// Compares positive `a` with `b * 2^exponent` exactly. When the bit lengths agree the
+    /// required shift fits in `u128`, so the comparison never overflows.
+    fn compare_pow2(a: u128, b: u128, exponent: i32) -> Ordering {
+        if a == 0 {
+            return if b == 0 { Ordering::Equal } else { Ordering::Less };
+        }
+        if b == 0 {
+            return Ordering::Greater;
+        }
+        let a_bits = bit_length(a);
+        let b_bits = bit_length(b) + i64::from(exponent);
+        if a_bits != b_bits {
+            return a_bits.cmp(&b_bits);
+        }
+        if exponent >= 0 {
+            match b.checked_shl(exponent as u32) {
+                Some(shifted) => a.cmp(&shifted),
+                None => Ordering::Less,
+            }
+        } else {
+            match a.checked_shl((-exponent) as u32) {
+                Some(shifted) => shifted.cmp(&b),
+                None => Ordering::Greater,
+            }
+        }
+    }
+
+    /// Exact mantissa and binary exponent of a finite non-zero `f64`'s absolute value.
+    fn float_parts(value: f64) -> (u64, i32) {
+        let bits = value.to_bits();
+        let exponent_bits = ((bits >> 52) & 0x7FF) as i32;
+        let fraction = bits & ((1u64 << 52) - 1);
+        if exponent_bits == 0 { (fraction, -1074) } else { (fraction | (1u64 << 52), exponent_bits - 1075) }
+    }
+
+    /// Compares `scaled / 10,000` with `number` without rounding the exact value through `f64`.
+    fn compare_scaled_with_float(scaled: i128, number: f64) -> Ordering {
+        if number.is_nan() {
+            // Match `f64::total_cmp`'s placement: a negative NaN sorts first, a positive NaN last.
+            return if number.is_sign_negative() { Ordering::Greater } else { Ordering::Less };
+        }
+        if number.is_infinite() {
+            return if number.is_sign_positive() { Ordering::Less } else { Ordering::Greater };
+        }
+        if number == 0.0 {
+            return scaled.cmp(&0);
+        }
+        let negative = number < 0.0;
+        if (scaled < 0) != negative {
+            return if scaled < 0 { Ordering::Less } else { Ordering::Greater };
+        }
+        let (mantissa, exponent) = float_parts(number.abs());
+        let magnitude = compare_pow2(scaled.unsigned_abs(), (mantissa as u128) * 10_000, exponent);
+        if negative { magnitude.reverse() } else { magnitude }
     }
 
     match class(left).cmp(&class(right)) {
         Ordering::Equal => match (left, right) {
             (Scalar::String(a), Scalar::String(b)) => a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)),
             (Scalar::Boolean(a), Scalar::Boolean(b)) => a.cmp(b),
-            _ => match (scaled(left), scaled(right)) {
-                (Some(a), Some(b)) => a.cmp(&b),
-                _ => number(left).total_cmp(&number(right)),
+            _ => match (exact_number(left), exact_number(right)) {
+                (Some(ExactNumber::Scaled(a)), Some(ExactNumber::Scaled(b))) => a.cmp(&b),
+                (Some(ExactNumber::Scaled(a)), Some(ExactNumber::Float(b))) => compare_scaled_with_float(a, b),
+                (Some(ExactNumber::Float(a)), Some(ExactNumber::Scaled(b))) => compare_scaled_with_float(b, a).reverse(),
+                (Some(ExactNumber::Float(a)), Some(ExactNumber::Float(b))) => a.total_cmp(&b),
+                _ => Ordering::Equal,
             },
         },
         ordering => ordering,

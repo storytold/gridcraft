@@ -62,7 +62,7 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         let guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
         guard.get(&columns).cloned()
     };
-    let parents: Arc<BTreeMap<ScalarKey, ScalarKey>> = match existing {
+    let parents: Arc<ParentMap> = match existing {
         Some(Ok(map)) => map,
         Some(Err(error)) => return Err(error),
         None => {
@@ -72,41 +72,54 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         }
     };
 
-    let mut chain = vec![ScalarKey::from(&id)];
-    let mut seen: BTreeSet<ScalarKey> = chain.iter().cloned().collect();
-    let mut current = ScalarKey::from(&id);
+    // Hierarchy identity follows the model's text collation: a filter spelling `"ROOT"` names the
+    // same row as stored `"root"`. The map keeps each stored ID's spelling for the path output.
+    let mut current = hierarchy_key(&id);
+    let mut seen: BTreeSet<ScalarKey> = BTreeSet::new();
+    let mut chain: Vec<Scalar> = Vec::new();
     loop {
-        let Some(parent) = parents.get(&current).cloned() else {
-            return Err(EvalError::new(format!("{name} ID `{}` is not part of the hierarchy", current.to_scalar().to_text())));
+        let Some((spelling, parent)) = parents.get(&current) else {
+            let shown = if chain.is_empty() { id.to_text() } else { current.to_scalar().to_text() };
+            return Err(EvalError::new(format!("{name} ID `{shown}` is not part of the hierarchy")));
         };
+        if !seen.insert(current.clone()) {
+            return Err(EvalError::new(format!("{name} hierarchy has a cycle at `{}`", spelling.to_text())));
+        }
+        chain.push(spelling.clone());
         if matches!(parent, ScalarKey::Blank) {
             break;
         }
-        if !seen.insert(parent.clone()) {
-            return Err(EvalError::new(format!("{name} hierarchy has a cycle at `{}`", parent.to_scalar().to_text())));
-        }
-        chain.push(parent.clone());
-        current = parent;
+        current = parent.clone();
     }
     chain.reverse();
-    Ok(Scalar::String(chain.iter().map(|key| key.to_scalar().to_dax_text()).collect::<Vec<_>>().join(&SEPARATOR.to_string())))
+    Ok(Scalar::String(chain.iter().map(Scalar::to_dax_text).collect::<Vec<_>>().join(&SEPARATOR.to_string())))
+}
+
+/// The hierarchy identity of an ID or parent: text folds under the model collation while integers
+/// and BLANK keep their exact identity.
+fn hierarchy_key(value: &Scalar) -> ScalarKey {
+    match value {
+        Scalar::String(_) => crate::value::folded_key(&ScalarKey::from(value)),
+        other => ScalarKey::from(other),
+    }
 }
 
 /// The parent map of one hierarchy, validated once per evaluation: one parent per ID, no ID with
 /// two different parents, and every parent itself an ID of the hierarchy.
 /// The cache keeps the validation outcome, not only successful maps: a hierarchy with a bad
 /// parent fails once and every later row returns the same error instead of rebuilding the map.
-type ParentCache = Arc<Mutex<BTreeMap<(usize, usize, usize), Result<Arc<BTreeMap<ScalarKey, ScalarKey>>, EvalError>>>>;
+type ParentMap = BTreeMap<ScalarKey, (Scalar, ScalarKey)>;
+type ParentCache = Arc<Mutex<BTreeMap<(usize, usize, usize), Result<Arc<ParentMap>, EvalError>>>>;
 
 fn build_parent_map(
     name: &str,
     table: &crate::model::ModelTable,
     id_column: usize,
     parent_column: usize,
-) -> Result<BTreeMap<ScalarKey, ScalarKey>, EvalError> {
+) -> Result<ParentMap, EvalError> {
     // One parent per ID. The same ID with the same parent twice is Excel's common-parent case; a
     // second, different parent makes the hierarchy ambiguous.
-    let mut parents: BTreeMap<ScalarKey, ScalarKey> = BTreeMap::new();
+    let mut parents: ParentMap = BTreeMap::new();
     for row in &table.rows {
         let Some(key) = row.get(id_column) else { continue };
         if key.is_blank() {
@@ -131,19 +144,20 @@ fn build_parent_map(
                 if integer_id { "integer" } else { "text" }
             )));
         }
-        let parent = ScalarKey::from(parent_value);
-        let key = ScalarKey::from(key);
+        let parent = hierarchy_key(parent_value);
+        let spelling = key.clone();
+        let key = hierarchy_key(key);
         match parents.get(&key) {
-            Some(existing) if *existing != parent => {
-                return Err(EvalError::new(format!("{name} ID `{}` has more than one parent", key.to_scalar().to_text())));
+            Some((existing, existing_parent)) if *existing_parent != parent => {
+                return Err(EvalError::new(format!("{name} ID `{}` has more than one parent", existing.to_text())));
             }
             Some(_) => {}
             None => {
-                parents.insert(key, parent);
+                parents.insert(key, (spelling, parent));
             }
         }
     }
-    for parent in parents.values() {
+    for (_, parent) in parents.values() {
         if !matches!(parent, ScalarKey::Blank) && !parents.contains_key(parent) {
             return Err(EvalError::new(format!("{name} parent `{}` is not an ID of the hierarchy", parent.to_scalar().to_text())));
         }

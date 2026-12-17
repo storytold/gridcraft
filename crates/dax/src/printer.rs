@@ -249,7 +249,11 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
                         out.push('(');
                         stack.push(Task::Text(")"));
                     }
-                    stack.push(Task::Expr(expr, bp));
+                    // `NOT (VAR ... RETURN ...)` would reparse as the function form `NOT(...)`; the
+                    // prefix form prints the `VAR` operand without parentheses, which reparses as
+                    // a unary NOT with the same operand.
+                    let operand_bp = if matches!(op, UnaryOp::Not) && matches!(expr.kind, ExprKind::VarReturn { .. }) { 0 } else { bp };
+                    stack.push(Task::Expr(expr, operand_bp));
                     if matches!(op, UnaryOp::Plus | UnaryOp::Neg) && matches!(expr.kind, ExprKind::Unary { op: UnaryOp::Plus | UnaryOp::Neg, .. }) {
                         // `--` would start a line comment; separate repeated signs.
                         stack.push(Task::Text(" "));

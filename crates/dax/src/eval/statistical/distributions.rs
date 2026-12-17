@@ -289,7 +289,7 @@ fn confidence_norm(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     }
     // A tiny alpha makes `1 - alpha / 2` round to 1.0, which has no inverse: the normal is
     // symmetric, so the upper-tail quantile comes from the lower tail instead.
-    decimal("CONFIDENCE.NORM", -norm_inv(alpha / 2.0) * standard_deviation / size.sqrt())
+    decimal("CONFIDENCE.NORM", confidence_width(-norm_inv(alpha / 2.0), standard_deviation, size))
 }
 
 fn confidence_t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -310,7 +310,18 @@ fn confidence_t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     if size == 1.0 {
         return Err(domain("CONFIDENCE.T", "Size must be greater than 1"));
     }
-    decimal("CONFIDENCE.T", t_inv_upper(alpha / 2.0, size - 1.0) * standard_deviation / size.sqrt())
+    decimal("CONFIDENCE.T", confidence_width(t_inv_upper(alpha / 2.0, size - 1.0), standard_deviation, size))
+}
+
+/// `quantile * standard_deviation / sqrt(size)`, scaling the deviation first when the direct
+/// product would overflow while keeping the direct path for small inputs.
+fn confidence_width(quantile: f64, standard_deviation: f64, size: f64) -> f64 {
+    let divisor = size.sqrt();
+    if quantile.is_finite() && quantile.abs() > 1.0 && standard_deviation > f64::MAX / quantile.abs() {
+        quantile * (standard_deviation / divisor)
+    } else {
+        quantile * standard_deviation / divisor
+    }
 }
 
 fn expon_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -338,7 +349,14 @@ fn norm_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     if standard_deviation <= 0.0 {
         return Err(domain("NORM.DIST", "Standard_dev must be positive"));
     }
-    let z = (x - mean) / standard_deviation;
+    let delta = x - mean;
+    let z = if delta.is_finite() {
+        delta / standard_deviation
+    } else {
+        // Opposite finite extremes overflow the subtraction before dividing; scaling each side
+        // first keeps a finite standardized value.
+        (x / standard_deviation) - (mean / standard_deviation)
+    };
     decimal("NORM.DIST", if cumulative { norm_cdf(z) } else { norm_pdf(z) / standard_deviation })
 }
 
@@ -661,36 +679,68 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let nf = n as f64;
     let x_bar: Vec<f64> = if constant { xs.iter().map(|column| column.iter().sum::<f64>() / nf).collect() } else { vec![0.0; k] };
     let y_bar = if constant { y.iter().sum::<f64>() / nf } else { 0.0 };
-    let mut xtx = vec![vec![0.0; k]; k];
-    let mut xty = vec![0.0; k];
-    for (index, y_value) in y.iter().enumerate() {
-        let centered: Vec<f64> = xs
-            .iter()
-            .enumerate()
-            .map(|(column, values)| values.get(index).copied().unwrap_or(0.0) - x_bar.get(column).copied().unwrap_or(0.0))
-            .collect();
-        let y_centered = y_value - y_bar;
-        for (i, di) in centered.iter().enumerate() {
-            if let Some(total) = xty.get_mut(i) {
-                *total += di * y_centered;
-            }
-            for (j, dj) in centered.iter().enumerate() {
-                if let Some(row) = xtx.get_mut(i)
-                    && let Some(value) = row.get_mut(j)
-                {
-                    *value += di * dj;
+    let mut scales = vec![1.0; k];
+    let build_normal = |scales: &[f64]| -> (Vec<Vec<f64>>, Vec<f64>) {
+        let mut xtx = vec![vec![0.0; k]; k];
+        let mut xty = vec![0.0; k];
+        for (index, y_value) in y.iter().enumerate() {
+            let centered: Vec<f64> = xs
+                .iter()
+                .enumerate()
+                .map(|(column, values)| {
+                    let scale = scales.get(column).copied().unwrap_or(1.0);
+                    (values.get(index).copied().unwrap_or(0.0) - x_bar.get(column).copied().unwrap_or(0.0)) / scale
+                })
+                .collect();
+            let y_centered = y_value - y_bar;
+            for (i, di) in centered.iter().enumerate() {
+                if let Some(total) = xty.get_mut(i) {
+                    *total += di * y_centered;
+                }
+                for (j, dj) in centered.iter().enumerate() {
+                    if let Some(row) = xtx.get_mut(i)
+                        && let Some(value) = row.get_mut(j)
+                    {
+                        *value += di * dj;
+                    }
                 }
             }
         }
+        (xtx, xty)
+    };
+    let finite_equations =
+        |xtx: &[Vec<f64>], xty: &[f64]| -> bool { xty.iter().all(|value| value.is_finite()) && xtx.iter().flatten().all(|value| value.is_finite()) };
+    let (mut xtx, mut xty) = build_normal(&scales);
+    if !finite_equations(&xtx, &xty) {
+        // The raw cross-products overflowed: solve in scaled predictor units so overflow is never
+        // mistaken for collinearity, and transform the slopes and their errors back below.
+        for (column, values) in xs.iter().enumerate() {
+            let magnitude = values
+                .iter()
+                .enumerate()
+                .map(|(index, value)| (value - x_bar.get(column).copied().unwrap_or(0.0)).abs())
+                .fold(0.0, f64::max);
+            scales[column] = if magnitude.is_finite() && magnitude > 0.0 { magnitude } else { 1.0 };
+        }
+        (xtx, xty) = build_normal(&scales);
+        if !finite_equations(&xtx, &xty) {
+            return Err(domain("LINEST", "the regression produced a non-finite statistic"));
+        }
     }
     let (inverse, dropped) = inverse_symmetric(&xtx);
-    let slopes: Vec<f64> = (0..k)
+    let scaled_slopes: Vec<f64> = (0..k)
         .map(|i| {
             let row = inverse.get(i);
             (0..k).map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or(0.0)).sum()
         })
         .collect();
-    let intercept = if constant { y_bar - slopes.iter().zip(&x_bar).map(|(slope, mean)| slope * mean).sum::<f64>() } else { 0.0 };
+    let slopes: Vec<f64> = scaled_slopes.iter().zip(&scales).map(|(slope, scale)| slope / scale).collect();
+    let scaled_means: Vec<f64> = x_bar.iter().zip(&scales).map(|(mean, scale)| mean / scale).collect();
+    let intercept = if constant {
+        y_bar - scaled_slopes.iter().zip(&scaled_means).map(|(slope, mean)| slope * mean).sum::<f64>()
+    } else {
+        0.0
+    };
     let mut ssresid = 0.0;
     let mut sstot = 0.0;
     for (index, y_value) in y.iter().enumerate() {
@@ -724,17 +774,17 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
                 0.0
             } else {
                 let diagonal = inverse.get(i).and_then(|row| row.get(i)).copied().unwrap_or(0.0);
-                (diagonal * variance).max(0.0).sqrt()
+                (diagonal * variance).max(0.0).sqrt() / scales.get(i).copied().unwrap_or(1.0)
             }
         })
         .collect();
     let intercept_se = if constant {
         let mut quadratic = 0.0;
-        for (i, left) in x_bar.iter().enumerate() {
+        for (i, left) in scaled_means.iter().enumerate() {
             if dropped.get(i).copied().unwrap_or(true) {
                 continue;
             }
-            for (j, right) in x_bar.iter().enumerate() {
+            for (j, right) in scaled_means.iter().enumerate() {
                 if dropped.get(j).copied().unwrap_or(true) {
                     continue;
                 }
@@ -1175,6 +1225,11 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
             break;
         }
         let f_mid = f(mid) - target;
+        if !f_mid.is_finite() {
+            // A non-finite residual cannot be classified as above or below the target: report
+            // non-convergence instead of collapsing the bracket to a wrong finite value.
+            return f64::NAN;
+        }
         if f_mid == 0.0 {
             return mid;
         }
@@ -1198,11 +1253,38 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
 /// P(T > t) for t ≥ 0. Near zero, `freedom / (freedom + t*t)` rounds to one and loses the
 /// complementary tail; use the beta complement on `t*t / (freedom + t*t)` instead.
 fn t_upper(t: f64, freedom: f64) -> f64 {
+    if !t.is_finite() {
+        return 0.0;
+    }
     let squared = t * t;
     if squared < freedom * 1.0e-8 {
         return 0.5 * (1.0 - reg_inc_beta(squared / (freedom + squared), 0.5, freedom / 2.0));
     }
-    0.5 * reg_inc_beta(freedom / (freedom + squared), freedom / 2.0, 0.5)
+    if squared.is_finite() {
+        return 0.5 * reg_inc_beta(freedom / (freedom + squared), freedom / 2.0, 0.5);
+    }
+    // `t*t` overflows while the tail is still representable. A Cauchy tail is exact as
+    // `atan(1/t)/π`; otherwise evaluate the same beta argument `x = f/(f+t²) = (f/t)/(t+f/t)`
+    // without ever squaring `t`.
+    if freedom == 1.0 {
+        let inverse = 1.0 / t;
+        return if inverse.is_finite() { inverse.atan() / PI } else { 0.0 };
+    }
+    let ratio = freedom / t;
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return 0.0;
+    }
+    let x = ratio / (t + ratio);
+    if x > 0.0 {
+        0.5 * reg_inc_beta(x, freedom / 2.0, 0.5)
+    } else {
+        // `x` underflowed to zero while the tail is still representable: the small-x limit of
+        // the beta function uses `ln x` directly (`beta_cf(..., 0) = 1`).
+        let log_x = ratio.ln() - (t + ratio).ln();
+        let a = freedom / 2.0;
+        let front = (-ln_beta(a, 0.5) + a * log_x).exp();
+        0.5 * front / a
+    }
 }
 
 fn t_cdf(t: f64, freedom: f64) -> f64 {

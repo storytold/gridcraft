@@ -992,6 +992,13 @@ mod inner {
         let plain = run(source);
         assert!(plain.rows.iter().all(|row| row[1] == int(1)), "the disconnected table is visible");
         let filtered = run(&format!("CALCULATETABLE({source}, Flag[Value] = 2)"));
+        // The filter must leave every Sales group intact with a BLANK extension, not drop the rows.
+        assert_eq!(filtered.rows.len(), plain.rows.len(), "the disconnected filter preserves the groups");
+        let mut plain_keys: Vec<String> = plain.rows.iter().map(|row| row[0].to_text()).collect();
+        let mut filtered_keys: Vec<String> = filtered.rows.iter().map(|row| row[0].to_text()).collect();
+        plain_keys.sort();
+        filtered_keys.sort();
+        assert_eq!(filtered_keys, plain_keys, "the same group keys survive the filter");
         assert!(filtered.rows.iter().all(|row| row[1] == Scalar::Blank), "the outer filter reaches the extension");
     }
 

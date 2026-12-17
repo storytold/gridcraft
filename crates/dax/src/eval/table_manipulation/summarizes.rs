@@ -16,6 +16,7 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::super::FilterContext;
 use super::super::support::{SubtotalGuard, frame_for};
@@ -275,7 +276,7 @@ struct ColumnAccess {
 
 /// Resolves how to read `column` for every row of `table`: the direct model index, the active
 /// relationships that reach a related table, and the same-named fallback.
-fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef) -> ColumnAccess {
+fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef, filters: &FilterContext) -> ColumnAccess {
     if let Some(position) = column.derived {
         // A derived column of the input table has no model column and no relationships.
         return ColumnAccess { name: column.name.clone(), direct: None, related: Vec::new(), by_name: Some(position) };
@@ -292,23 +293,30 @@ fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef) -> 
     } else {
         (0..table.columns.len()).find(|&index| table.column_origin(index) == Some((column.table, column.column)))
     };
-    ColumnAccess { name: column.name.clone(), direct, related: related_links(ev, table, column.table, column.column), by_name }
+    ColumnAccess { name: column.name.clone(), direct, related: related_links(ev, table, column.table, column.column, filters), by_name }
 }
 
-/// The active relationships that can supply `target_column` of `target` from a row of `table`.
-fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_column: usize) -> Vec<RelatedLink> {
+/// The active relationships that can supply `target_column` of `target` from a row of `table`,
+/// using the effective calculation relationship context (`USERELATIONSHIP`/`CROSSFILTER`) for
+/// both activation and direction instead of only the model's static flags.
+fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_column: usize, filters: &FilterContext) -> Vec<RelatedLink> {
     let Some(base) = table.lineage else { return Vec::new() };
     let model = ev.model();
     let mut links = Vec::new();
     for (index, relationship) in model.relationships.iter().enumerate() {
-        if relationship.inactive {
+        let flow = filters
+            .relationships
+            .get(&index)
+            .copied()
+            .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+        if flow == RelationshipFlow::NONE {
             continue;
         }
         let Some(from) = model.table_index(&relationship.from_table) else { continue };
         let Some(to) = model.table_index(&relationship.to_table) else { continue };
-        let (base_key, target_key, reverse) = if from == base && to == target {
+        let (base_key, target_key, reverse) = if from == base && to == target && flow.one_to_many {
             (&relationship.from_column, &relationship.to_column, false)
-        } else if relationship.bidirectional && from == target && to == base {
+        } else if from == target && to == base && flow.many_to_one {
             (&relationship.to_column, &relationship.from_column, true)
         } else {
             continue;
@@ -527,10 +535,15 @@ fn group_key(values: &[Scalar]) -> Vec<ScalarKey> {
 /// Groups the rows of `table` by `columns`; each entry holds the group values and the source rows.
 #[allow(clippy::type_complexity)]
 // Each entry pairs the group's key values with the rows that fall in it.
-fn group_details(ev: &Evaluator<'_>, table: &TableValue, columns: &[ColumnRef]) -> Result<Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)>, EvalError> {
+fn group_details(
+    ev: &Evaluator<'_>,
+    table: &TableValue,
+    columns: &[ColumnRef],
+    filters: &FilterContext,
+) -> Result<Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)>, EvalError> {
     // Resolve every column and the related-table key maps once, then read them per row instead of
     // re-resolving relationships and scanning the related table for each row.
-    let accesses: Vec<ColumnAccess> = columns.iter().map(|column| column_access(ev, table, column)).collect();
+    let accesses: Vec<ColumnAccess> = columns.iter().map(|column| column_access(ev, table, column, filters)).collect();
     let mut related_keys: BTreeMap<usize, RelatedKeyMap> = BTreeMap::new();
     let mut groups: BTreeMap<Vec<ScalarKey>, (Vec<Scalar>, Vec<Vec<Scalar>>)> = BTreeMap::new();
     for row in &table.rows {
@@ -647,7 +660,7 @@ fn prepare_group(
         && !group.rows.is_empty()
     {
         let rows = TableValue::new(group.source.columns.clone(), group.rows.to_vec()).with_lineage(lineage);
-        group_sets.extend(apply_table_values(ev, &rows, &mut filters)?);
+        group_sets.extend(apply_table_values(ev, &rows, &mut filters, None, false)?);
     }
     for ((column, value), active) in group.columns.iter().zip(group.values).zip(group.active) {
         if !*active {
@@ -735,6 +748,8 @@ fn prepare_group(
             let lineage_rows = if narrowed {
                 base.get_or_insert_with(|| LineageBase::new(ev, lineage, &ctx.filters)).matching(&group_sets, group_tuples)
             } else {
+                #[cfg(test)]
+                LINEAGE_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
                 ev.table(lineage, &filters).rows
             };
             let leaked = lineage_rows.iter().any(|row| {
@@ -763,12 +778,14 @@ fn eval_in_group(
     expression: &BoundExpr,
     group_filters: &FilterContext,
     grouping_scope: &[(usize, usize)],
+    window_filters: Option<Rc<FilterContext>>,
 ) -> Result<Scalar, EvalError> {
     let mut inner = Context {
         filters: group_filters.clone(),
         rows: Vec::new(),
         vars: ctx.vars.clone(),
         grouping_scope: Some(grouping_scope.to_vec()),
+        window_filters,
         depth: ctx.depth,
     };
     ev.eval(expression, &mut inner)
@@ -786,18 +803,21 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             return Ok(table.distinct_rows());
         }
         // Without a group-by column the whole table is one group, and the name/expression pairs
-        // still have to be evaluated: returning the source rows would drop them silently.
+        // still have to be evaluated: returning the source rows would drop them silently. Only
+        // model-derived columns filter the group, never a derived column that happens to share a
+        // model column's name.
         let mut group_filters = ctx.filters.clone();
-        apply_table_values(ev, &table, &mut group_filters)?;
+        apply_table_values(ev, &table, &mut group_filters, None, false)?;
+        let window_filters = Some(Rc::new(group_filters.clone()));
         let mut row = Vec::with_capacity(parsed.expressions.len());
         for (_, expression) in &parsed.expressions {
-            row.push(eval_in_group(ev, ctx, expression, &group_filters, &[])?);
+            row.push(eval_in_group(ev, ctx, expression, &group_filters, &[], window_filters.clone())?);
         }
         let columns = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
         let origins = parsed.expressions.iter().map(|_| None).collect();
         return Ok(TableValue::new(columns, vec![row]).with_column_origins(origins));
     }
-    let details = group_details(ev, &table, &layout.columns)?;
+    let details = group_details(ev, &table, &layout.columns, &ctx.filters)?;
     let mut rows: Vec<SummaryRow> =
         details.iter().map(|(values, group_rows)| (values.clone(), vec![true; layout.columns.len()], group_rows.clone())).collect();
     if !layout.levels.is_empty() {
@@ -812,6 +832,9 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         columns.push(TableColumn { name: name.clone() });
     }
     let mut output = Vec::with_capacity(rows.len());
+    // The selection an inferred `ALLSELECTED` window relation restores: the whole table argument
+    // under the outer filters, not the current group's row filters.
+    let window_filters = Some(Rc::new(window_selection_filters(ev, &table, &ctx.filters)?));
     // One lineage table for the whole evaluation: every group's leak check narrows these rows
     // instead of rebuilding the table (`prepare_group` builds it on the first group that needs it).
     let mut lineage_base: Option<LineageBase> = None;
@@ -826,7 +849,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
                 let group = GroupContext { columns: &layout.columns, values: &values, active: &active, source: &table, rows: &group_rows };
                 let (group_filters, grouping_scope) = prepare_group(ev, ctx, &group, "SUMMARIZE", &mut lineage_base)?;
                 for (_, expression) in &parsed.expressions {
-                    row.push(eval_in_group(ev, ctx, expression, &group_filters, &grouping_scope)?);
+                    row.push(eval_in_group(ev, ctx, expression, &group_filters, &grouping_scope, window_filters.clone())?);
                 }
             }
         }
@@ -860,11 +883,13 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         let current =
             TableValue::new(table.columns.clone(), table.rows.clone()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone());
         let _guard = CurrentGroupGuard::push(current);
-        let mut group_filters = ctx.filters.clone();
-        apply_table_values(ev, &table, &mut group_filters)?;
+        // `GROUPBY` does not perform an implicit `CALCULATE` for its extension columns, including
+        // in the no-group form: the outer filter context is what they see, and only
+        // `CURRENTGROUP()` narrows to the selected rows.
+        let group_filters = ctx.filters.clone();
         let mut row = Vec::with_capacity(parsed.expressions.len());
         for (_, expression) in &parsed.expressions {
-            row.push(eval_in_group(ev, ctx, expression, &group_filters, &[])?);
+            row.push(eval_in_group(ev, ctx, expression, &group_filters, &[], None)?);
         }
         let output_columns = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
         let origins = parsed.expressions.iter().map(|_| None).collect();
@@ -875,7 +900,7 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
             return Err(EvalError::new(format!("column [{}] is specified more than once", column.name)));
         }
     }
-    let details = group_details(ev, &table, &columns)?;
+    let details = group_details(ev, &table, &columns, &ctx.filters)?;
     let mut output_columns: Vec<TableColumn> = columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect();
     for (name, _) in &parsed.expressions {
         output_columns.push(TableColumn { name: name.clone() });
@@ -895,7 +920,7 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
                     columns.iter().filter(|column| column.derived.is_none()).map(|column| (column.table, column.column)).collect();
                 let group_filters = ctx.filters.clone();
                 for (_, expression) in &parsed.expressions {
-                    row.push(eval_in_group(ev, ctx, expression, &group_filters, &grouping_scope)?);
+                    row.push(eval_in_group(ev, ctx, expression, &group_filters, &grouping_scope, None)?);
                 }
             }
         }
@@ -1166,7 +1191,7 @@ fn apply_filter_arg(
     if !filter_table_names_a_model_column(ev, &table) {
         return Err(EvalError::new("SUMMARIZECOLUMNS table filter has no source table"));
     }
-    apply_table_values(ev, &table, filters)?;
+    apply_table_values(ev, &table, filters, Some(inherited), true)?;
     Ok(())
 }
 
@@ -1183,6 +1208,13 @@ fn filter_table_names_a_model_column(ev: &Evaluator<'_>, table: &TableValue) -> 
 /// Turns a table filter into column filters. When the table keeps its lineage, its columns are
 /// model columns of that table; otherwise a column is matched by name against the model.
 ///
+/// `inherited` present installs the filter as a `SUMMARIZECOLUMNS` filter argument: it replaces
+/// the filter the evaluation inherited on those columns while intersecting with sibling filter
+/// arguments, the same contract as `TREATAS` and scalar predicates. `None` keeps the replacing
+/// installation of a group's own rows. `allow_name_fallback` controls whether a table with no
+/// recorded origin or lineage may resolve a header by a unique model column name; `SUMMARIZE`
+/// passes `false` so a derived `ROW("Region", ...)` never filters `Sales[Region]`.
+///
 /// Returns the value sets it installed, folded exactly as [`FilterContext::set`] stores them, so a
 /// caller that has already materialised the filtered table can narrow its rows with them in memory
 /// instead of rebuilding the table.
@@ -1190,6 +1222,8 @@ fn apply_table_values(
     ev: &Evaluator<'_>,
     table: &TableValue,
     filters: &mut FilterContext,
+    inherited: Option<&FilterContext>,
+    allow_name_fallback: bool,
 ) -> Result<Vec<(usize, usize, BTreeSet<ScalarKey>)>, EvalError> {
     // A table with several columns on one table is a set of *rows*, so its columns stay together as
     // a tuple filter; the per-column form below would admit value combinations the table never
@@ -1200,10 +1234,11 @@ fn apply_table_values(
         // may carry a column of that name, and the restriction would then land on the wrong one.
         let target = table.column_origin(position).or_else(|| match table.lineage {
             Some(lineage) => ev.model().column_index(lineage, &column.name).map(|index| (lineage, index)),
-            None => {
+            None if allow_name_fallback => {
                 let tables = ev.model().tables_with_column(&column.name);
                 if tables.len() == 1 { ev.model().column_index(tables[0], &column.name).map(|index| (tables[0], index)) } else { None }
             }
+            None => None,
         });
         let Some((table_index, column_index)) = target else { continue };
         by_table.entry(table_index).or_default().push((position, column_index));
@@ -1211,16 +1246,50 @@ fn apply_table_values(
     let mut applied = Vec::new();
     for (table_index, columns) in by_table {
         if columns.len() > 1 {
+            let row_columns: Vec<usize> = columns.iter().map(|(_, column)| *column).collect();
+            if let Some(inherited) = inherited {
+                filters.replace_columns(inherited, table_index, &row_columns);
+            }
             let rows = table.rows.iter().map(|row| columns.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect());
-            filters.push_tuples(table_index, columns.iter().map(|(_, column)| *column).collect(), rows)?;
+            filters.push_tuples(table_index, row_columns, rows)?;
         } else if let Some((position, column_index)) = columns.first() {
             let keys: BTreeSet<ScalarKey> =
                 table.rows.iter().filter_map(|row| row.get(*position)).map(|value| folded_key(&ScalarKey::from(value))).collect();
-            filters.set(table_index, *column_index, keys.clone());
+            match inherited {
+                Some(inherited) => filters.set_argument(inherited, table_index, *column_index, keys.clone()),
+                None => filters.set(table_index, *column_index, keys.clone()),
+            }
             applied.push((table_index, *column_index, keys));
         }
     }
     Ok(applied)
+}
+
+/// The outer selection an inferred `ALLSELECTED` window relation restores for a `SUMMARIZE`
+/// table argument: the table's rows under the outer filters, without the current group's row
+/// filters. A full model table under the outer filters needs no extra restriction; a filtered or
+/// projected table contributes its own row restriction.
+fn window_selection_filters(ev: &Evaluator<'_>, table: &TableValue, base: &FilterContext) -> Result<FilterContext, EvalError> {
+    let Some(lineage) = table.lineage else { return Ok(base.clone()) };
+    let model = ev.model();
+    let model_table = model.tables.get(lineage);
+    let full = model_table.is_some_and(|model_table| {
+        model_table.columns.len() == table.columns.len()
+            && model_table.columns.iter().zip(&table.columns).all(|(model, column)| model.name.eq_ignore_ascii_case(&column.name))
+    });
+    if full {
+        let expected = if base.filters.is_empty() && base.tuples.is_empty() && base.relationships.is_empty() {
+            model_table.map_or(0, |model_table| model_table.rows.len())
+        } else {
+            ev.table(lineage, base).rows.len()
+        };
+        if table.rows.len() == expected {
+            return Ok(base.clone());
+        }
+    }
+    let mut selection = base.clone();
+    apply_table_values(ev, table, &mut selection, None, false)?;
+    Ok(selection)
 }
 
 /// The lineage rows of the table argument under the evaluation's own filters, materialised once
@@ -1283,9 +1352,10 @@ impl LineageBase {
                         && keys.contains(&row.get(*column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
                 }) && tuple.is_none_or(|groups| {
                     groups.iter().all(|group| {
-                        group.rows.iter().any(|values| {
-                            group.columns.iter().zip(values).all(|(column, key)| row.get(*column).is_some_and(|value| distinct_key(value) == *key))
-                        })
+                        let Some(key) = group.columns.iter().map(|column| row.get(*column).map(distinct_key)).collect::<Option<Vec<_>>>() else {
+                            return false;
+                        };
+                        group.rows.contains(&key)
                     })
                 })
             })
@@ -1551,57 +1621,77 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 }
             }
         } else {
-            // The candidates are the cross product of the per-table tuples, so they are built
-            // table by table and pruned as soon as a table's columns are all assigned: building
-            // the full domain product first allocates combinations no table holds together.
-            let mut assigned: BTreeSet<usize> = BTreeSet::new();
-            let mut groups: Vec<Vec<usize>> = per_table.iter().map(|(indices, _)| indices.clone()).collect();
-            let mut pending: Vec<usize> = (0..parsed.columns.len()).filter(|index| !groups.iter().any(|indices| indices.contains(index))).collect();
-            pending.sort_unstable();
-            groups.extend(pending.into_iter().map(|index| vec![index]));
-            products.push(vec![None; parsed.columns.len()]);
-            for indices in groups {
-                for index in &indices {
-                    let domain = &domains[*index];
-                    if domain.is_empty() {
-                        products.clear();
-                        break;
+            // Build each table's candidates directly from its existing projection tuples, never
+            // from the cross product of its individual column domains: a sparse same-table
+            // projection can pass the tuple cap while its column-domain cross product is far
+            // larger, and that staging allocation must not happen before pruning.
+            let representatives: Vec<BTreeMap<ScalarKey, Scalar>> = domains
+                .iter()
+                .map(|domain| domain.iter().flatten().map(|value| (folded_key(&ScalarKey::from(value)), value.clone())).collect())
+                .collect();
+            let mut table_candidates: Vec<Vec<Vec<(usize, Scalar)>>> = Vec::new();
+            for (indices, tuples) in &per_table {
+                let mut candidates = Vec::with_capacity(tuples.len());
+                for tuple in tuples {
+                    let mut values = Vec::with_capacity(indices.len());
+                    let mut resolved = true;
+                    for (slot, &index) in indices.iter().enumerate() {
+                        let Some(value) = tuple.get(slot).and_then(|component| representatives[index].get(component)) else {
+                            resolved = false;
+                            break;
+                        };
+                        values.push((index, value.clone()));
                     }
-                    let mut next = Vec::with_capacity(products.len() * domain.len());
-                    for prefix in &products {
-                        for value in domain {
-                            let mut values = prefix.clone();
-                            values[*index] = value.clone();
-                            next.push(values);
-                        }
+                    if resolved {
+                        candidates.push(values);
                     }
-                    products = next;
                 }
-                if products.is_empty() {
+                table_candidates.push(candidates);
+            }
+            let mut pending: Vec<usize> =
+                (0..parsed.columns.len()).filter(|index| !per_table.iter().any(|(indices, _)| indices.contains(index))).collect();
+            pending.sort_unstable();
+            products.push(vec![None; parsed.columns.len()]);
+            for candidates in table_candidates {
+                if candidates.is_empty() || products.is_empty() {
+                    products.clear();
                     break;
                 }
-                assigned.extend(indices.iter().copied());
-                for (table_indices, tuples) in &per_table {
-                    if table_indices.iter().any(|index| !assigned.contains(index)) {
-                        continue;
-                    }
-                    products.retain(|combination| {
-                        let tuple: Vec<ScalarKey> = table_indices
-                            .iter()
-                            .map(|index| {
-                                combination
-                                    .get(*index)
-                                    .and_then(Option::as_ref)
-                                    .map(|value| folded_key(&ScalarKey::from(value)))
-                                    .unwrap_or(ScalarKey::Blank)
-                            })
-                            .collect();
-                        tuples.contains(&tuple)
-                    });
-                }
-                if products.len() > MAX_GROUP_ROWS {
+                let size = products.len().saturating_mul(candidates.len());
+                if size > MAX_GROUP_ROWS {
                     return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
                 }
+                let mut next = Vec::with_capacity(size);
+                for prefix in &products {
+                    for values in &candidates {
+                        let mut combination = prefix.clone();
+                        for (index, value) in values {
+                            combination[*index] = Some(value.clone());
+                        }
+                        next.push(combination);
+                    }
+                }
+                products = next;
+            }
+            for index in pending {
+                let domain = &domains[index];
+                if domain.is_empty() || products.is_empty() {
+                    products.clear();
+                    break;
+                }
+                let size = products.len().saturating_mul(domain.len());
+                if size > MAX_GROUP_ROWS {
+                    return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+                }
+                let mut next = Vec::with_capacity(size);
+                for prefix in &products {
+                    for value in domain {
+                        let mut values = prefix.clone();
+                        values[index] = value.clone();
+                        next.push(values);
+                    }
+                }
+                products = next;
             }
         }
         for combination in products {
@@ -1653,7 +1743,16 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 .filter(|(index, _)| !rolled.contains(index))
                 .map(|(_, column)| (column.table, column.column))
                 .collect();
-            let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: Some(grouping_scope), depth: ctx.depth };
+            // An inferred `ALLSELECTED` window relation restores this selection's visible values:
+            // the outer and level filters without the current group's own column values.
+            let mut inner = Context {
+                filters,
+                rows: Vec::new(),
+                vars: ctx.vars.clone(),
+                grouping_scope: Some(grouping_scope),
+                window_filters: Some(Rc::new(selection_filters.clone())),
+                depth: ctx.depth,
+            };
             let mut expression_values = Vec::with_capacity(parsed.expressions.len());
             for (_, expression, _) in &parsed.expressions {
                 expression_values.push(ev.eval(expression, &mut inner)?);
@@ -2215,7 +2314,8 @@ mod tests {
             measures: Vec::new(),
         };
         let evaluator = Evaluator::new(&model).expect("evaluator");
-        let ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, depth: 0 };
+        let ctx =
+            Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, window_filters: None, depth: 0 };
         let columns = vec![
             ColumnRef { table: 0, column: 0, name: "Region".into(), derived: None },
             ColumnRef { table: 0, column: 1, name: "Product".into(), derived: None },

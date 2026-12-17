@@ -577,23 +577,12 @@ fn storage_occurrences(rows: &BTreeMap<ScalarKey, Vec<usize>>) -> BTreeMap<Scala
         let key = crate::value::folded_key(key);
         let occurrence = merged.entry(key.clone()).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() });
         occurrence.total = occurrence.total.saturating_add(row_ids.len());
-        // The exact-key map visits spellings in key order, and a bucket can hold every row of a
-        // large table while the report shows only `MAX_REPORTED_ROWS` ids: merge the earliest ids
-        // only, instead of copying and sorting the whole bucket just to truncate it.
-        let mut taken = 0usize;
-        for &row in row_ids {
-            if taken >= MAX_REPORTED_ROWS {
-                break;
-            }
-            if occurrence.rows.contains(&row) {
-                continue;
-            }
-            occurrence.rows.push(row);
-            taken += 1;
-        }
-    }
-    for occurrence in merged.values_mut() {
+        // The exact-key map visits spellings in key order, and a bucket can hold `MAX_REPORTED_ROWS`
+        // ids; merging a bucket and truncating immediately keeps `occurrence.rows` at most
+        // `MAX_REPORTED_ROWS` long, so the duplicate check never scans a growing vector.
+        occurrence.rows.extend(row_ids.iter().copied());
         occurrence.rows.sort_unstable();
+        occurrence.rows.dedup();
         occurrence.rows.truncate(MAX_REPORTED_ROWS);
     }
     merged

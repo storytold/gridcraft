@@ -300,13 +300,13 @@ impl<'a> Binder<'a> {
         if spec.name == "SAMPLE" {
             let mut index = 2usize;
             while index < call.args.len() {
-                let direction = call
-                    .args
-                    .get(index + 1)
-                    .and_then(keyword_name)
-                    .is_some_and(|word| word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("DESC"));
+                let direction = call.args.get(index + 1).is_some_and(sample_direction);
                 if direction {
-                    sample_order_slots.push(index + 1);
+                    // Only a bare ASC/DESC word needs keyword conversion; a numeric, Boolean or
+                    // quoted direction binds as its literal and the evaluator recognizes it too.
+                    if call.args.get(index + 1).and_then(keyword_name).is_some() {
+                        sample_order_slots.push(index + 1);
+                    }
                     index += 2;
                 } else {
                     index += 1;
@@ -388,6 +388,22 @@ impl<'a> Binder<'a> {
             }
         }
         Ok(BoundExpr::Call { spec, args })
+    }
+}
+
+/// Whether a SAMPLE order slot holds the same direction spellings the evaluator's
+/// `constant_order` recognizes: `ASC`/`DESC` (bare or quoted), `1`/`TRUE` ascending and
+/// `0`/`FALSE` descending.
+fn sample_direction(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Name(name) if name.table.is_none() && name.name.style == crate::NameStyle::Bare => {
+            name.name.text.eq_ignore_ascii_case("ASC") || name.name.text.eq_ignore_ascii_case("DESC")
+        }
+        ExprKind::Literal(Literal::Boolean(_)) => true,
+        ExprKind::Literal(Literal::Integer(value)) => *value == 0 || *value == 1,
+        ExprKind::Literal(Literal::Decimal(value)) => *value == 0.0 || *value == 1.0,
+        ExprKind::Literal(Literal::String(word)) => word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("DESC"),
+        _ => false,
     }
 }
 

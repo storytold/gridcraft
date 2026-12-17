@@ -177,7 +177,10 @@ fn subset_sums_are_order_independent_and_match_scalar_arithmetic() {
     // position in the selection, so build more than `SCAN_BATCH_ROWS` ids around the split.
     // `block` repeats a nonzero value inside each 1,000-row block, so a lost or repeated
     // observation at the boundary changes the sum.
-    let crossing: Vec<usize> = (SCAN_BATCH_ROWS..SCAN_BATCH_ROWS * 2 + 100).collect();
+    // Start at 976 so the split between the two scan batches falls between rows 1999 and 2000,
+    // where `Block` changes from 1 to 2: a boundary error that drops or repeats one of them
+    // changes the sum.
+    let crossing: Vec<usize> = (976..976 + SCAN_BATCH_ROWS + 100).collect();
     assert!(crossing.len() > SCAN_BATCH_ROWS, "the selection must span two scan batches");
     let expected: i64 = crossing.iter().map(|row| block(*row)).sum();
     assert_eq!(table.sum(0, &crossing), Ok(Scalar::Integer(expected)));

@@ -47,10 +47,43 @@ fn column_name(ev: &Evaluator<'_>, expr: &BoundExpr) -> Option<String> {
     }
 }
 
-/// Resolves a column argument against the columns of an already evaluated table.
+/// Resolves a column argument against the columns of an already evaluated table. A qualified
+/// reference resolves by recorded model origin or matching base-table lineage before the name
+/// lookup, so two tables exposing the same column name stay distinguishable; an unqualified
+/// reference keeps the name lookup.
 fn column_position(ev: &Evaluator<'_>, table: &TableValue, expr: &BoundExpr) -> Result<usize, EvalError> {
+    if let BoundExpr::Column { table: source, column } = expr {
+        if let Some(position) = (0..table.columns.len()).find(|&index| table.column_origin(index) == Some((*source, *column))) {
+            return Ok(position);
+        }
+        let name = ev
+            .model()
+            .tables
+            .get(*source)
+            .and_then(|model_table| model_table.columns.get(*column))
+            .map(|column| column.name.clone())
+            .ok_or_else(|| EvalError::new("column is out of range"))?;
+        if table.lineage == Some(*source)
+            && let Some(position) = table.column_index(&name)
+        {
+            return Ok(position);
+        }
+        if let Some(position) = table.column_index(&name) {
+            return Ok(position);
+        }
+        return Err(EvalError::new(format!("column `{name}` is not part of the table")));
+    }
     let name = column_name(ev, expr).ok_or_else(|| EvalError::new("expected a column reference"))?;
     table.column_index(&name).ok_or_else(|| EvalError::new(format!("column `{name}` is not part of the table")))
+}
+
+/// The model origin of one output column, resolved from its recorded origin or its table lineage.
+fn resolved_origin(ev: &Evaluator<'_>, table: &TableValue, position: usize) -> Option<(usize, usize)> {
+    table.column_origin(position).or_else(|| {
+        let lineage = table.lineage?;
+        let column = table.columns.get(position)?;
+        ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))
+    })
 }
 
 /// `DETAILROWS(<Measure>)`: with no DetailRows expression in the model, DAX returns the entire
@@ -195,6 +228,45 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     Ok(TableValue::new(columns, rows).with_column_origins(origins))
 }
 
+/// The raw `(start, end, increment)` of a series whose arguments are all Currency. An omitted
+/// increment is the default `1` in currency units (10,000 raw units).
+fn currency_series_arguments(values: &[Scalar]) -> Option<(i64, i64, i64)> {
+    let Scalar::Currency(start) = *values.first()? else { return None };
+    let Scalar::Currency(end) = *values.get(1)? else { return None };
+    let increment = match values.get(2) {
+        Some(Scalar::Currency(increment)) => *increment,
+        None => 10_000,
+        _ => return None,
+    };
+    Some((start, end, increment))
+}
+
+fn generate_currency_series(start: i64, end: i64, increment: i64) -> Result<TableValue, EvalError> {
+    let columns = vec![TableColumn { name: "Value".into() }];
+    if increment <= 0 {
+        return Err(EvalError::new("GENERATESERIES increment must be a positive value"));
+    }
+    if end < start {
+        return Ok(TableValue::new(columns, Vec::new()));
+    }
+    let distance = i128::from(end) - i128::from(start);
+    let steps = distance / i128::from(increment);
+    if steps >= i128::from(MAX_GENERATED_ROWS as i64) {
+        return Err(EvalError::new("GENERATESERIES result is too large"));
+    }
+    let count = usize::try_from(steps).unwrap_or(usize::MAX) + 1;
+    if count > MAX_GENERATED_ROWS {
+        return Err(EvalError::new("GENERATESERIES result is too large"));
+    }
+    let mut rows = Vec::with_capacity(count);
+    for index in 0..count {
+        let raw = i128::from(start) + i128::from(increment) * index as i128;
+        let value = i64::try_from(raw).map_err(|_| EvalError::new("GENERATESERIES result is out of range"))?;
+        rows.push(vec![Scalar::Currency(value)]);
+    }
+    Ok(TableValue::new(columns, rows))
+}
+
 /// `GENERATESERIES(<Start>, <End> [, <Increment>])`: a `Value` column from start to end in
 /// positive increments (default 1). An end below the start yields an empty table.
 fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -203,6 +275,11 @@ fn generate_series(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     // numbers above 2^53 apart, so a decimal series would repeat one and drop the next.
     if let Some((start, end, increment)) = integer_series_arguments(&values) {
         return generate_integer_series(start, end, increment);
+    }
+    // Currency arguments use their scaled integers before any floating-point conversion: adjacent
+    // Currency values around 2^53 can round to the same `f64` and collapse a one-unit series.
+    if let Some((start, end, increment)) = currency_series_arguments(&values) {
+        return generate_currency_series(start, end, increment);
     }
     let call_args = super::support::args("GENERATESERIES", &values);
     let start = call_args.number(0)?;
@@ -390,8 +467,8 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
     let right = ev.eval_table(right_expr, ctx)?;
     let (common, right_only) = natural_join_columns(ev, &left, &right)?;
 
-    let mut origins = left.origins.clone();
-    origins.extend(right_only.iter().map(|index| right.origins[*index]));
+    let mut origins: Vec<Option<(usize, usize)>> = (0..left.columns.len()).map(|position| resolved_origin(ev, &left, position)).collect();
+    origins.extend(right_only.iter().map(|&index| resolved_origin(ev, &right, index)));
     let mut columns = left.columns.clone();
     columns.extend(right_only.iter().map(|index| right.columns[*index].clone()));
 
@@ -450,12 +527,27 @@ struct AxisPoint {
 /// local maximum of the measure for each series.
 fn sample_bins(groups: &[Vec<AxisPoint>], bins: usize, min_axis: f64, max_axis: f64) -> Vec<Vec<usize>> {
     let width = max_axis - min_axis;
+    // A span that overflows to infinity still has finite bounds: scale the bounds and point
+    // before subtracting so the relative positions stay meaningful instead of every point
+    // collapsing into one bin.
+    let scale = max_axis.abs().max(min_axis.abs());
+    let relative = |value: f64| -> f64 {
+        if !(width > 0.0) {
+            0.0
+        } else if width.is_finite() {
+            (value - min_axis) / width
+        } else if scale.is_finite() && scale > 0.0 {
+            ((value / scale) - (min_axis / scale)) / ((max_axis / scale) - (min_axis / scale))
+        } else {
+            0.0
+        }
+    };
     groups
         .iter()
         .map(|points| {
             let mut buckets: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
             for (index, point) in points.iter().enumerate() {
-                let raw = if width > 0.0 { ((point.axis - min_axis) / width * bins as f64).floor() } else { 0.0 };
+                let raw = (relative(point.axis) * bins as f64).floor();
                 let bin = (raw.max(0.0) as usize).min(bins.saturating_sub(1));
                 buckets
                     .entry(bin)
@@ -509,11 +601,9 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     }
     let min_resolution = (min_resolution_value.floor() as usize).min(MAX_GENERATED_ROWS);
 
-    // Optional dynamic series is a column argument; any other trailing argument is an option.
-    let dynamic_series = args.get(5).and_then(|expr| {
-        let name = column_name(ev, expr)?;
-        table.column_index(&name)
-    });
+    // Optional dynamic series is a column argument; any other trailing argument is an option. A
+    // qualified reference resolves by model origin or matching lineage, not the first same name.
+    let dynamic_series = args.get(5).and_then(|expr| column_position(ev, &table, expr).ok());
     let mut option_index = if dynamic_series.is_some() { 6 } else { 5 };
     let mut take_option = |ctx: &mut Context| -> Option<Result<Scalar, EvalError>> {
         let value = args.get(option_index).map(|expr| ev.eval(expr, ctx));
@@ -734,8 +824,10 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let dropped: BTreeSet<usize> = common.iter().map(|(left_column, _)| *left_column).collect();
     let mut columns: Vec<TableColumn> =
         table.columns.iter().enumerate().filter(|(column, _)| !dropped.contains(column)).map(|(_, column)| column.clone()).collect();
-    let mut origins: Vec<Option<(usize, usize)>> =
-        table.origins.iter().enumerate().filter(|(column, _)| !dropped.contains(column)).map(|(_, origin)| *origin).collect();
+    let mut origins: Vec<Option<(usize, usize)>> = (0..table.columns.len())
+        .filter(|column| !dropped.contains(column))
+        .map(|position| resolved_origin(ev, &table, position))
+        .collect();
     origins.push(None);
     columns.push(TableColumn { name });
 

@@ -114,8 +114,15 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     }
     // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
     // skipped, exactly like context transition does.
-    let key: Vec<(usize, Scalar)> =
-        frame.model_columns.iter().zip(frame.values.iter()).filter_map(|(column, value)| (*column).map(|column| (column, value.clone()))).collect();
+    let key: Vec<(usize, Scalar)> = frame
+        .model_columns
+        .iter()
+        .zip(frame.values.iter())
+        .filter_map(|(cell, value)| match cell {
+            Some((cell_table, column)) if *cell_table == table => Some((*column, value.clone())),
+            _ => None,
+        })
+        .collect();
     if key.is_empty() {
         return Err(EvalError::new("visual calculation cannot locate the current row: the row carries no model columns"));
     }
@@ -288,7 +295,15 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
     // The clause arguments after the expression: an `ORDERBY(...)` clause (sort keys with their
     // own direction), the axis hint (`ROWS`/`COLUMNS`), and the blanks policy. A bare expression
     // is accepted as an ascending key.
-    for arg in args.iter().skip(1) {
+    let check_reset = |ev: &Evaluator<'_>, name: &str, expr: &BoundExpr, ctx: &mut Context| -> Result<(), EvalError> {
+        let value = ev.eval(expr, ctx)?;
+        if !value.is_blank() && value.to_number().is_none_or(|number| number != 0.0) {
+            return Err(EvalError::new(format!("{name} cannot apply reset: the flat axis has no column hierarchy")));
+        }
+        Ok(())
+    };
+    for (offset, arg) in args.iter().skip(1).enumerate() {
+        let position = offset + 1;
         match arg {
             BoundExpr::Call { spec, args: inner } if spec.name.eq_ignore_ascii_case("ORDERBY") => {
                 let mut index = 0usize;
@@ -357,8 +372,10 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
                     return Err(EvalError::new(format!("{name} cannot apply reset {sign}{value}: the flat axis has no column hierarchy")));
                 }
                 BoundExpr::Literal(Literal::Integer(_)) | BoundExpr::Literal(Literal::Decimal(_)) => {}
+                _ if position == 4 => check_reset(ev, name, arg, ctx)?,
                 _ => keys.push((arg, false)),
             },
+            other if position == 4 => check_reset(ev, name, other, ctx)?,
             other => keys.push((other, false)),
         }
     }
@@ -459,6 +476,7 @@ fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut C
     charge(name, 1)?;
     let steps = positive_count(ev, args, ctx, 1, "Steps")?;
     reject_reset(name, args, 2)?;
+    validate_reset_expressions(ev, name, args, 2, ctx)?;
     let position = if name.eq_ignore_ascii_case("PREVIOUS") { axis.current.checked_sub(steps) } else { axis.current.checked_add(steps) };
     match position {
         Some(position) => eval_at(ev, expr, ctx, &axis, position),
@@ -488,6 +506,7 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
         return Err(EvalError::new("MOVINGAVERAGE needs a window size"));
     }
     reject_reset("MOVINGAVERAGE", args, 3)?;
+    validate_reset_expressions(ev, "MOVINGAVERAGE", args, 3, ctx)?;
     let window_size = positive_count(ev, args, ctx, 1, "WindowSize")?;
     let include_current = boolean_arg(ev, args, ctx, 2, true)?;
     // Charge the requested window before the axis exists, not the part of it the axis actually
@@ -543,6 +562,7 @@ fn range_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     let step = number.trunc().clamp(-(i64::MAX as f64), i64::MAX as f64) as i64;
     let include_current = boolean_arg(ev, args, ctx, 1, true)?;
     reject_reset("RANGE", args, 2)?;
+    validate_reset_expressions(ev, "RANGE", args, 2, ctx)?;
     let current = axis.current as i64;
     let (start, end) = if step < 0 {
         let end = if include_current { current } else { current.saturating_sub(1) };
