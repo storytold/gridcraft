@@ -105,6 +105,11 @@ struct OpenGroup {
     start: usize,
     wb: Arc<Workbook>,
     selection: Selection,
+    /// The data model, view and metadata when the group began. Model edits are session state
+    /// with no undo step of their own, so a rollback restores them with the workbook.
+    dax_model: Option<gridcraft_dax::DataModel>,
+    dax_view: cmd::dax::ModelView,
+    dax_metadata: gridcraft_dax::model::ModelMetadata,
     /// The redo stack when the group began (a rollback puts it back).
     redo: Vec<HistoryEntry>,
     /// Where the recording was when the group began (`None` when nothing was recording): a
@@ -997,6 +1002,9 @@ impl Session {
             start: d.undo.len(),
             wb: d.wb.clone(),
             selection: d.selection.clone(),
+            dax_model: self.dax_model.clone(),
+            dax_view: self.dax_view.clone(),
+            dax_metadata: self.dax_metadata.clone(),
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
         };
@@ -1106,6 +1114,9 @@ impl Session {
         if !kept && !self.groups.iter().any(|o| o.doc == g.doc) {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
         }
+        self.dax_model = g.dax_model;
+        self.dax_view = g.dax_view;
+        self.dax_metadata = g.dax_metadata;
         Ok(())
     }
 

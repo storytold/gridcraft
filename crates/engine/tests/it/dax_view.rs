@@ -54,6 +54,16 @@ fn view_hides_hidden_columns_and_reports_the_view_state() {
 }
 
 #[test]
+fn header_filter_values_cover_the_whole_table_even_when_filtered() {
+    let mut s = load();
+    s.execute("dataModel.setFilter", json!({"table": "Sales", "column": "Region", "values": ["East"]})).expect("filter");
+    let view = rows_of(&mut s, json!({"table": "Sales"}));
+    assert_eq!(row_numbers(&view), vec![0, 2]);
+    assert_eq!(view["filter_values"]["Region"], json!(["East", "West"]), "West is still offered after the filter hides it");
+    assert_eq!(view["filter_values"]["Amount"], json!(["10", "20", "30"]), "the filtered-out value is still a candidate");
+}
+
+#[test]
 fn sorting_orders_the_view_but_never_the_model() {
     let mut s = load();
     let reply = s.execute("dataModel.sortTable", json!({"table": "Sales", "column": "Amount", "descending": true})).expect("sort");
@@ -136,7 +146,7 @@ fn sort_by_column_needs_a_relationship_and_disambiguates_its_key() {
     let two_links = r#"{
         "tables": [
             {"name":"A","columns":[{"name":"K1"},{"name":"K2"}],"rows":[[1,10],[2,20]]},
-            {"name":"B","columns":[{"name":"K1"},{"name":"K2"},{"name":"Label"}],"rows":[[1,10,"a"],[2,20,"b"]]}
+            {"name":"B","columns":[{"name":"K1"},{"name":"K2"},{"name":"Label"}],"rows":[[1,20,"a"],[2,10,"b"]]}
         ],
         "relationships": [
             {"from_table":"A","from_column":"K1","to_table":"B","to_column":"K1"},
@@ -149,7 +159,9 @@ fn sort_by_column_needs_a_relationship_and_disambiguates_its_key() {
     let error = s.execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label"})).expect_err("ambiguous key");
     assert!(error.to_string().contains("more than one relationship"), "{error}");
     s.execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label", "column": "K2"})).expect("chosen key");
-    assert_eq!(row_numbers(&rows_of(&mut s, json!({"table": "A"}))), vec![0, 1]);
+    // K2 maps A row 0 (10) to "b" and row 1 (20) to "a", so the chosen key orders row 1 first;
+    // ignoring `column` and using K1 would leave [0, 1].
+    assert_eq!(row_numbers(&rows_of(&mut s, json!({"table": "A"}))), vec![1, 0]);
 }
 
 #[test]

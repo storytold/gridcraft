@@ -96,6 +96,11 @@ pub fn stop_recording(app: &mut SheetApp) {
                     text.push(' ');
                     text.push_str(&lang.tr_fill("without {key}: another macro took it while recording", &[("key", k)]));
                 }
+                if let Some(skipped) = v["skipped"].as_array().filter(|list| !list.is_empty()) {
+                    let commands = skipped.iter().filter_map(Json::as_str).collect::<Vec<_>>().join(", ");
+                    text.push(' ');
+                    text.push_str(&lang.tr_fill("not recorded: {commands}", &[("commands", &commands)]));
+                }
                 app.toast = Some((text, crate::now_ms()));
             }
             None => app.toast = Some((app.ui.language.tr("Recording stopped").into(), crate::now_ms())),

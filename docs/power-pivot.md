@@ -38,7 +38,7 @@ explanatory tooltip.
 | Clipboard | — | Paste, Paste Append, Paste Replace, Copy |
 | Get External Data | **Existing Connections** (connection overlay) | From Database, From Data Service, From Other Sources |
 | Refresh | **Refresh** (`dataModel.status` plus the selected table's rows) | — |
-| PivotTable | — | PivotTable (Excel's button is disabled here; the worksheet command `dataModel.createPivot` creates the report instead) |
+| PivotTable | — | PivotTable (disabled here; the worksheet command `dataModel.createPivot` and the `dataModel.pivotFields` field pane belong to the separate PivotTable Fields slice and are not registered in this checkout) |
 | Formatting | **Data Type** (selected column's type), **Format** for the selected measure (`dataModel.setFormat`), currency/percent/comma/increase/decrease decimals applied to the measure's format | — |
 | Sort and Filter | **Sort A to Z**, **Sort Z to A**, **Clear Sort**, **Filter** by value, **Clear All Filters**, **Sort by Column** (through a relationship) — all session view state | — |
 | Find | **Find** (`dataModel.find`): table/column scope, case, returns `{table, column, row, value}` matches | — |
@@ -52,8 +52,8 @@ explanatory tooltip.
   they change which rows the Data View shows and in what order; clearing restores model order.
 - The Formatting group edits the selected measure through `dataModel.setFormat`: a preset (General,
   Number, Currency, Percent, Comma) or a literal format, with optional decimals. There is no date
-  preset; pass a literal date format code instead. Currency, percent, comma and the decimal buttons
-  apply the corresponding preset.
+  preset; pass a literal date format code instead. Currency, percent and comma apply those presets;
+  the increase/decrease decimal buttons adjust the measure's current format (`decimals: ±1`).
 
 ## Design ribbon
 
@@ -100,7 +100,8 @@ Groups: Perspectives, Show Implicit Measures, Summarize By, Reporting Properties
   that measure. The last result is shown as `Scalar: …` or `Measure: …`.
 - **Grid**: row-number gutter, column headers with filter menus, striped rows, both scroll
   directions, and a green **Add Column** header that opens Add Measure. A header filter menu lists
-  up to 50 distinct values plus **All** and **Clear Filter**; it filters only the displayed rows.
+  up to 50 distinct values from the whole table plus **All** and **Clear Filter**; the filter applies
+  to every model row before the view limit, not only the displayed page.
   At most 200 rows are shown, with a count when more remain. A date column paints as ISO text
   (`2024-01-01`, with ` HH:MM:SS` when the value carries a time of day), which is also the text a
   filter lists and **Find** matches; `rows` keeps the exact serial.
@@ -155,14 +156,14 @@ All overlays are reported through `overlay` = `""` | `openModel` | `existingConn
 | --- | --- | --- |
 | `dataModel.load` | `{path}` on native hosts, or `{json}` / `{model}` (browser picker, agents) | status |
 | `dataModel.status` | `{}` | status |
-| `dataModel.evaluate` | `{formula}` or `{measure}`, `table?: bool` | `{value, display}` — plus `format` when called with `measure` — or `{columns, rows}` |
+| `dataModel.evaluate` | `{formula}` or `{measure}`, `table?: bool\|text`, `column?: text` | `{value, display}` — plus `format` when called with `measure`, and `implicit`, `aggregate`, `formula` (no `format`) for an implicit measure selected by string `table` + `column` — or `{columns, rows}` when `table: true` |
 | `dataModel.pivot` | `{measure, rows, columns?}` | `{columns, rows}` plus `display_rows` and `format` |
 | `dataModel.addMeasure` | `{name, formula, table?, format?}` | status |
 | `dataModel.updateMeasure` | `{name, formula?, format?, new_name?}` | status |
 | `dataModel.deleteMeasure` | `{name}` | status |
 | `dataModel.addRelationship` | `{from_table, from_column, to_table, to_column, bidirectional?, inactive?}` | status |
 | `dataModel.deleteRelationship` | `{from_table, from_column, to_table, to_column}` | status |
-| `dataModel.view` | `{table, show_hidden?, row?}` | `{columns, rows, text_rows, row_numbers, hidden, sort, filters, truncated}` (view state; at most 5,000 rows; `row` pages around a model row; `truncated` also covers leading rows omitted by that page) |
+| `dataModel.view` | `{table, show_hidden?, row?}` | `{columns, column_indexes, rows, text_rows, row_numbers, hidden, sort, filters, filter_values, truncated}` (view state; at most 5,000 rows; `row` pages around a model row; `truncated` also covers leading rows omitted by that page; `filter_values` lists each shown column's distinct values over all model rows) |
 | `dataModel.find` | `{query, table?, column?, case?}` | `{matches: [{table, column, row, value}], truncated}` (at most 500 matches; `truncated` says more exist) |
 | `dataModel.sortTable` | `{table, column, descending?}` | view state (session only) |
 | `dataModel.clearSort` | `{table}` | view state (session only) |
@@ -238,7 +239,7 @@ window without that slice does not register them.
 | --- | --- |
 | File/Home/Design/Advanced tabs, ribbon groups | Matches: same tab strip and group names; unsupported commands are visibly disabled with tooltips |
 | Data View and Diagram View over one canvas | Matches; the view is a `view` value, not a tab |
-| Data View formula bar, name box, row gutter, header filters, table tabs | Matches; header filters affect only the displayed rows |
+| Data View formula bar, name box, row gutter, header filters, table tabs | Matches; header filters are table-wide view filters applied before the view limit (the menu samples up to 50 values from all rows) |
 | Calculation Area with measure Name/Formula/Format | Matches; measure `format` comes from `dataModel.status` |
 | Add/Update/Delete Measure | Matches, wired to `dataModel.addMeasure` / `updateMeasure` / `deleteMeasure` |
 | Create/Manage/Delete Relationship | Matches, wired to `dataModel.addRelationship` / `deleteRelationship` |
@@ -253,7 +254,7 @@ window without that slice does not register them.
 | Undo/Redo, Find, AutoSum | Find works (`dataModel.find`) and AutoSum adds a `SUM` measure for the selected numeric column (`dataModel.addMeasure`); undo/redo are missing, so edits commit immediately |
 | Calculation Options Manual mode | Window state only; commands still commit immediately |
 | Show Hidden / Show Implicit Measures | Both work: hidden columns are model metadata, implicit measures are generated from each column's default summarization |
-| Worksheet PivotTable field list and cache | Partial: `dataModel.createPivot` writes the report cells plus `pivotTable*.xml` / `pivotCacheDefinition*.xml` / `xl/connections.xml`, keeps them on save, and the parts survive save/reopen. Excel does not yet accept the generated PivotTable cache definition, so the file opens but the PivotTable itself does not refresh. The **PivotTable Fields pane** covers model pivots (`dataModel.pivotFields`): a searchable field tree with drag-and-drop between Rows/Columns/Filters/Values, tick boxes, a Summarize by menu on column values (Sum/Average/Count/Min/Max as an implicit measure), slicer cards that drive page filters, layout and grand totals, and Apply updates the pivot in place. A real on-sheet slicer object and a timeline are not there: the slicer model resolves columns against worksheet tables only, and `slicer`/`slicercache`/`timeline` parts are not preserved — see the limits below |
+| Worksheet PivotTable field list and cache | Partial, in the separate PivotTable Fields slice (neither `dataModel.createPivot` nor `dataModel.pivotFields` is registered in this checkout): `dataModel.createPivot` writes the report cells plus `pivotTable*.xml` / `pivotCacheDefinition*.xml` / `xl/connections.xml`, keeps them on save, and the parts survive save/reopen. Excel does not yet accept the generated PivotTable cache definition, so the file opens but the PivotTable itself does not refresh. The **PivotTable Fields pane** covers model pivots (`dataModel.pivotFields`): a searchable field tree with drag-and-drop between Rows/Columns/Filters/Values, tick boxes, a Summarize by menu on column values (Sum/Average/Count/Min/Max as an implicit measure), slicer cards that drive page filters, layout and grand totals, and Apply updates the pivot in place. A real on-sheet slicer object and a timeline are not there: the slicer model resolves columns against worksheet tables only, and `slicer`/`slicercache`/`timeline` parts are not preserved — see the limits below |
 | Pivot Preview | Not present: the window has no separate preview surface |
 | Model persistence and refresh from a source | Partial: `xl/model/item.data` is kept through read and save, and `dataModel.createPivot` writes the session model's measures into it before attaching the cache. Excel reopened a written package and listed and evaluated the written measures (through `CUBEVALUE`); modified VertiPaq column *values* are not applied by Excel, so a refreshed PivotTable is not supported. The model's *tables* still come from the workbook's own model, not from the session JSON, and a model created from JSON alone has no database part to write |
 

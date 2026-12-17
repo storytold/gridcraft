@@ -166,7 +166,7 @@ fn data_type_and_summarize_by_controls_edit_model_metadata() {
     // Show Implicit Measures exposes the derived measures and evaluates them.
     assert!(click(&mut h, "Show Implicit Measures"));
     assert_eq!(values(&h)["showImplicit"], json!(true));
-    assert!(seen(&h, "Average of Amount"), "the Calculation Area lists the implicit measure");
+    assert!(seen(&h, "Sales · Average of Amount"), "the Calculation Area lists the implicit measure with its table");
     set_value(&mut h, "implicitMeasure", json!("Average of Amount"));
     enter_formula(&mut h, "[Average of Amount]");
     assert_eq!(values(&h)["resultText"], json!("20"));
@@ -198,7 +198,9 @@ fn sort_filter_find_and_hide_wire_the_data_view_to_engine_commands() {
     assert!(click(&mut h, "Clear All Filters"));
     assert_eq!(values(&h)["tableData"]["visible_rows"], json!(3));
 
-    // Find searches the model and jumps the grid to the row it found.
+    // Find searches the model and jumps the grid to the row it found, switching a Diagram view
+    // back to Data View.
+    set_value(&mut h, "view", json!("Diagram"));
     assert!(click(&mut h, "Find"), "the Find command opens its overlay");
     set_value(&mut h, "findQuery", json!("West"));
     assert!(click(&mut h, "Find"), "the overlay's Find runs dataModel.find");
@@ -207,9 +209,23 @@ fn sort_filter_find_and_hide_wire_the_data_view_to_engine_commands() {
     {
         let v = values(&h);
         assert_eq!(v["overlay"], json!(""));
+        assert_eq!(v["view"], json!("Data"), "navigating to a hit shows the Data View");
         assert_eq!(v["findRow"], json!(1));
         assert_eq!(v["findColumnIndex"], json!(0));
     }
+
+    // A hit in a hidden column keeps Find open and explains how to see it.
+    assert!(click(&mut h, "Find"));
+    set_value(&mut h, "findQuery", json!("y"));
+    assert!(click(&mut h, "Find"));
+    assert!(click(&mut h, "Sales · Secret · row 2 · y"));
+    {
+        let v = values(&h);
+        assert_eq!(v["overlay"], json!("find"), "Find stays open when the matched cell cannot be shown");
+        assert!(v["error"].as_str().is_some_and(|error| error.contains("hidden")), "{v}");
+    }
+    assert!(click(&mut h, "Close"));
+    assert_eq!(values(&h)["overlay"], json!(""));
 
     // Show Hidden re-reads the grid with the hidden column visible.
     assert_eq!(values(&h)["tableData"]["columns"], json!(["Region", "Amount"]), "the hidden column is not in the grid");

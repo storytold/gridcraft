@@ -2130,6 +2130,8 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
 
     // Engine errors replace the result and leave the dialog open.
     click_button(&mut h, "Home");
+    enter_formula(&mut h, "1 + 1");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["resultText"], json!("2"), "a scalar result is visible before the error");
     enter_formula(&mut h, "SUM(Missing[Amount])");
     let error = {
         let d = h.state().dialog.as_ref().unwrap();
@@ -2139,7 +2141,7 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
     };
     assert!(!error.is_empty(), "the engine's error is recorded");
     assert!(seen(&h, &error), "the Data View renders the error");
-    assert!(!seen(&h, "Scalar: 60"), "a failed evaluation clears the previous result");
+    assert!(!seen(&h, "Scalar: 2"), "a failed evaluation clears the previous result");
 
     h.state_mut().dialog = None;
     let _ = std::fs::remove_dir_all(&dir);

@@ -2545,6 +2545,31 @@ fn a_check_leaves_the_loaded_data_model_as_it_was() {
 }
 
 #[test]
+fn a_failed_macro_run_or_debugger_stop_rolls_back_the_data_model() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    let before = s.execute("dataModel.status", json!({})).unwrap();
+    // A real run with overwrite skips the preview: step 1 deletes the measure, step 2 fails.
+    put(
+        &mut s,
+        json!({"name": "Drop", "output": {"onConflict": "overwrite"}, "steps": [
+            {"command": "dataModel.deleteMeasure", "params": {"name": "Total"}},
+            {"command": "dataModel.evaluate", "params": {"formula": "SUM(Missing[Amount])"}}
+        ]}),
+    );
+    let error = s.execute("macro.run", json!({"name": "Drop", "overwrite": true})).unwrap_err();
+    assert!(error.to_string().contains("Nothing was changed"), "{error}");
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap(), before, "the model rolls back with the workbook");
+
+    // The debugger's Stop without Keep is the same rollback boundary.
+    s.execute("macro.debug", json!({"action": "start", "name": "Drop", "overwrite": true})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap()["measures"], json!([]), "the delete is visible mid-run");
+    s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap(), before, "Stop without Keep restores the model");
+}
+
+#[test]
 fn a_macro_cannot_load_a_model_file_without_file_permission() {
     let mut s = s();
     let dir = std::env::temp_dir().join(format!("gc-macro-model-{}", std::process::id()));

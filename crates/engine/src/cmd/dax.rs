@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gridcraft_core::date::{datetime_from_serial, serial_from_ymd};
 use gridcraft_core::{DateSystem, Value as CoreValue};
-use gridcraft_dax::model::{ColumnMetadata, ModelMetadata, summarize_by_name};
+use gridcraft_dax::model::{ColumnMetadata, ModelColumn, ModelMetadata, ModelTable, summarize_by_name};
 use gridcraft_dax::{
     Binder, DataModel, Evaluator, Expr, ExprKind, Measure, Relationship, Scalar, ScalarKey, parse_expression, pivot_cross, pivot_fields,
 };
@@ -36,7 +36,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Evaluate DAX",
             ["Data", "Data Model"],
             None,
-            "{formula?, measure?, table?: bool} → scalar or table",
+            "{formula?, measure?, table?: bool|text, column?: text} → scalar or table",
             always,
             evaluate
         ),
@@ -436,44 +436,68 @@ impl ModelType {
         matches!(self, ModelType::Int64 | ModelType::Double | ModelType::Decimal | ModelType::Currency)
     }
 
-    /// Whether one stored value can be held as this type. `dataModel.setColumnType` validates the
-    /// whole column before it commits, so a rejected value leaves the type unchanged.
-    fn accepts(self, value: &Scalar) -> bool {
+    /// The stored value a column holds after `dataModel.setColumnType`, or `None` when the value
+    /// cannot be represented as this type. `dataModel.setColumnType` converts the whole column
+    /// before it commits, so a rejected value leaves the type, the rows and the view unchanged.
+    fn convert(self, value: &Scalar) -> Option<Scalar> {
         let integral_in_range = |number: f64| number.is_finite() && number.fract() == 0.0 && number >= -(2f64.powi(63)) && number < 2f64.powi(63);
         let scaled_in_range = |number: f64| {
             let scaled = number * 10_000.0;
             scaled.is_finite() && scaled >= -(2f64.powi(63)) && scaled < 2f64.powi(63)
         };
+        let finite = |text: &str| text.trim().parse::<f64>().ok().filter(|number| number.is_finite());
         match self {
-            ModelType::String => true,
+            ModelType::String => Some(match value {
+                Scalar::Blank => Scalar::Blank,
+                other => Scalar::String(scalar_text(other)),
+            }),
             ModelType::Boolean => match value {
-                Scalar::Blank | Scalar::Boolean(_) => true,
-                Scalar::Integer(number) => *number == 0 || *number == 1,
-                Scalar::Decimal(number) => *number == 0.0 || *number == 1.0,
-                _ => false,
+                Scalar::Blank | Scalar::Boolean(_) => Some(value.clone()),
+                Scalar::Integer(0) | Scalar::Decimal(0.0) => Some(Scalar::Boolean(false)),
+                Scalar::Integer(1) | Scalar::Decimal(1.0) => Some(Scalar::Boolean(true)),
+                Scalar::String(text) => {
+                    let text = text.trim();
+                    if text.eq_ignore_ascii_case("true") || text == "1" {
+                        Some(Scalar::Boolean(true))
+                    } else if text.eq_ignore_ascii_case("false") || text == "0" {
+                        Some(Scalar::Boolean(false))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
             },
             ModelType::Int64 => match value {
-                Scalar::Blank | Scalar::Integer(_) | Scalar::Boolean(_) => true,
-                Scalar::Decimal(number) => integral_in_range(*number),
-                Scalar::Currency(number) => number % 10_000 == 0,
-                _ => false,
+                Scalar::Blank | Scalar::Integer(_) => Some(value.clone()),
+                Scalar::Boolean(flag) => Some(Scalar::Integer(i64::from(*flag))),
+                Scalar::Decimal(number) if integral_in_range(*number) => Some(Scalar::Integer(*number as i64)),
+                Scalar::Currency(number) if number % 10_000 == 0 => Some(Scalar::Integer(number / 10_000)),
+                Scalar::String(text) => text.trim().parse::<i64>().ok().map(Scalar::Integer),
+                _ => None,
             },
             ModelType::Double | ModelType::Decimal => match value {
-                Scalar::Blank | Scalar::Integer(_) | Scalar::Boolean(_) | Scalar::Currency(_) => true,
-                Scalar::Decimal(number) => number.is_finite(),
-                _ => false,
+                Scalar::Blank => Some(Scalar::Blank),
+                Scalar::Decimal(number) if number.is_finite() => Some(Scalar::Decimal(*number)),
+                Scalar::Integer(number) => Some(Scalar::Decimal(*number as f64)),
+                Scalar::Boolean(flag) => Some(Scalar::Decimal(if *flag { 1.0 } else { 0.0 })),
+                Scalar::Currency(number) => Some(Scalar::Decimal(*number as f64 / 10_000.0)),
+                Scalar::String(text) => finite(text).map(Scalar::Decimal),
+                _ => None,
             },
             ModelType::Currency => match value {
-                Scalar::Blank | Scalar::Currency(_) => true,
-                Scalar::Integer(number) => number.checked_mul(10_000).is_some(),
-                Scalar::Boolean(_) => true,
-                Scalar::Decimal(number) => scaled_in_range(*number),
-                _ => false,
+                Scalar::Blank | Scalar::Currency(_) => Some(value.clone()),
+                Scalar::Boolean(flag) => Some(Scalar::Currency(if *flag { 10_000 } else { 0 })),
+                Scalar::Integer(number) => number.checked_mul(10_000).map(Scalar::Currency),
+                Scalar::Decimal(number) if scaled_in_range(*number) => Some(Scalar::Currency((number * 10_000.0).round() as i64)),
+                Scalar::String(text) => finite(text)
+                    .filter(|number| scaled_in_range(*number))
+                    .map(|number| Scalar::Currency((number * 10_000.0).round() as i64)),
+                _ => None,
             },
             ModelType::DateTime => match value {
-                Scalar::Blank | Scalar::DateTime(_) => true,
-                Scalar::String(text) => iso_date_serial(text).is_some(),
-                _ => false,
+                Scalar::Blank | Scalar::DateTime(_) => Some(value.clone()),
+                Scalar::String(text) => iso_date_serial(text).map(Scalar::DateTime),
+                _ => None,
             },
         }
     }
@@ -555,19 +579,21 @@ fn outside_quotes(text: &str, at: usize) -> bool {
 
 fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
     let mut quoted = head.as_bytes()[..=dot].iter().filter(|&&byte| byte == b'"').count() % 2 == 1;
-    head.get(dot + 1..)
-        .map(|rest| {
-            rest.char_indices()
-                .filter_map(|(index, c)| {
-                    if c == '"' {
-                        quoted = !quoted;
-                        return None;
-                    }
-                    (matches!(c, '0' | '#' | '?') && !quoted).then_some(dot + 1 + index)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    let mut digits = Vec::new();
+    for (offset, c) in head.get(dot + 1..).unwrap_or("").char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if !quoted {
+            // The exponent section (`E+00`) has no decimal places: only the mantissa counts.
+            if matches!(c, 'E' | 'e') {
+                break;
+            }
+            if matches!(c, '0' | '#' | '?') {
+                digits.push(dot + 1 + offset);
+            }
+        }
+    }
+    digits
 }
 
 /// One more decimal place in the first format section.
@@ -637,16 +663,22 @@ struct ImplicitMeasure {
 
 /// The aggregate Excel summarises a column by when the model does not say: numbers sum,
 /// everything else counts.
-fn default_summarize(column: &gridcraft_dax::ModelColumn, metadata: Option<&ColumnMetadata>) -> &'static str {
+fn default_summarize(table: &ModelTable, column_index: usize, column: &ModelColumn, metadata: Option<&ColumnMetadata>) -> &'static str {
     if let Some(name) = metadata.and_then(|metadata| metadata.summarize_by.as_deref())
         && let Some(canonical) = summarize_by_name(name)
     {
         return canonical;
     }
-    match column.data_type.as_deref().and_then(ModelType::parse) {
-        Some(kind) if kind.is_numeric() => "Sum",
-        _ => "Count",
-    }
+    let numeric = match column.data_type.as_deref().and_then(ModelType::parse) {
+        Some(kind) => kind.is_numeric(),
+        // An untyped column follows its stored values: numbers sum, anything else counts.
+        None => {
+            let mut values = table.rows.iter().filter_map(|row| row.get(column_index)).filter(|value| !value.is_blank()).peekable();
+            values.peek().is_some()
+                && values.all(|value| matches!(value, Scalar::Integer(_) | Scalar::Decimal(_) | Scalar::Currency(_)))
+        }
+    };
+    if numeric { "Sum" } else { "Count" }
 }
 
 /// Every implicit measure the model exposes: one per visible column with a summarization other
@@ -654,12 +686,12 @@ fn default_summarize(column: &gridcraft_dax::ModelColumn, metadata: Option<&Colu
 fn implicit_measure_list(model: &DataModel, metadata: &ModelMetadata) -> Vec<ImplicitMeasure> {
     let mut out = Vec::new();
     for table in &model.tables {
-        for column in &table.columns {
+        for (column_index, column) in table.columns.iter().enumerate() {
             let column_metadata = metadata.column(&table.name, &column.name);
             if column_metadata.is_some_and(|metadata| metadata.hidden) {
                 continue;
             }
-            let aggregate = default_summarize(column, column_metadata);
+            let aggregate = default_summarize(table, column_index, column, column_metadata);
             if aggregate == "None" {
                 continue;
             }
@@ -1168,7 +1200,41 @@ fn delete_relationship(s: &mut Session, p: &Json) -> Result<Json> {
         .position(|existing| same_ends(existing, from_table, from_column, to_table, to_column))
         .ok_or_else(|| bad(CMD, format!("no relationship from {from_table}[{from_column}] to {to_table}[{to_column}]")))?;
     model.relationships.remove(index);
-    commit(s, CMD, model)
+    store_model(s, CMD, model)?;
+    // A related sort that used the deleted relationship no longer has a key to follow; drop it
+    // instead of silently ordering by an unrelated fallback. Ordinary column sorts stay.
+    if let Some(model) = s.dax_model.as_ref() {
+        drop_stale_related_sorts(&mut s.dax_view, model);
+    }
+    status(s, &Json::Null)
+}
+
+/// Drops related-column sorts whose relationship is no longer in the model.
+fn drop_stale_related_sorts(view: &mut ModelView, model: &DataModel) {
+    for (table_key, state) in view.tables.iter_mut() {
+        let Some(sort) = state.sort.as_ref() else { continue };
+        let (Some(by_table), Some(by_column)) = (sort.by_table.as_deref(), sort.by_column.as_deref()) else { continue };
+        let valid = (|| {
+            let table = model.table_index(table_key)?;
+            let key_index = model.column_index(table, &sort.column)?;
+            let by_index = model.table_index(by_table)?;
+            let by_column_index = model.column_index(by_index, by_column)?;
+            Some(model.relationships.iter().any(|relationship| {
+                let (Some(from), Some(to)) = (model.table_index(&relationship.from_table), model.table_index(&relationship.to_table)) else {
+                    return false;
+                };
+                let (Some(from_column), Some(to_column)) =
+                    (model.column_index(from, &relationship.from_column), model.column_index(to, &relationship.to_column)) else {
+                    return false;
+                };
+                (from == table && to == by_index && from_column == key_index && to_column == by_column_index)
+                    || (from == by_index && to == table && from_column == by_column_index && to_column == key_index)
+            }))
+        })();
+        if valid != Some(true) {
+            state.sort = None;
+        }
+    }
 }
 
 // ---------------------------------------------------------------- Data View (session view state)
@@ -1206,6 +1272,21 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
         })
         .collect();
     let rows = &model_table.rows;
+    // Filter candidates come from every model row, not just the page the grid paints, so a value
+    // beyond the page (or hidden by another active filter) is still offered by the header menu.
+    let filter_values: BTreeMap<&str, Vec<String>> = shown
+        .iter()
+        .map(|&column| {
+            let mut values = BTreeSet::new();
+            for row in 0..rows.len() {
+                values.insert(scalar_text(&cell(rows, row, column)));
+                if values.len() >= MAX_FILTER_VALUES {
+                    break;
+                }
+            }
+            (model_table.columns[column].name.as_str(), values.into_iter().collect())
+        })
+        .collect();
     let mut order: Vec<usize> = (0..rows.len())
         .filter(|row| active.iter().all(|(column, values)| values.contains(scalar_text(&cell(rows, *row, *column)).as_str())))
         .collect();
@@ -1270,6 +1351,7 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
         "hidden": hidden,
         "sort": sort_json(sort),
         "filters": filters_json(filters),
+        "filter_values": filter_values,
         "total_rows": total_rows,
         "visible_rows": order.len(),
         "truncated": truncated,
@@ -1468,11 +1550,12 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
             Some(name) => {
                 let column = known_column(model, CMD, &table, name)?;
                 let index = model.column_index(table_index, &column).ok_or_else(|| bad(CMD, format!("unknown column `{column}`")))?;
-                candidates
-                    .iter()
-                    .copied()
-                    .find(|(table_column, _)| *table_column == index)
-                    .ok_or_else(|| bad(CMD, format!("no relationship joins `{table}` and `{by_table}` on `{column}`")))?
+                let matching: Vec<_> = candidates.iter().copied().filter(|(table_column, _)| *table_column == index).collect();
+                match matching.as_slice() {
+                    [chosen] => *chosen,
+                    [] => return Err(bad(CMD, format!("no relationship joins `{table}` and `{by_table}` on `{column}`"))),
+                    _ => return Err(bad(CMD, format!("more than one relationship joins `{table}` and `{by_table}` on `{column}`"))),
+                }
             }
             None => candidates.first().copied().ok_or_else(|| bad(CMD, "no relationship to sort by"))?,
         };
@@ -1559,7 +1642,15 @@ fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
         if !(-10..=10).contains(&decimals) {
             return Err(bad(CMD, "`decimals` is a change of at most 10 places"));
         }
-        if decimals == 0 { current } else { Some(adjust_decimals(current.as_deref().unwrap_or("0.00"), decimals as i32)) }
+        if decimals == 0 {
+            current
+        } else {
+            let adjusted = adjust_decimals(current.as_deref().unwrap_or("0.00"), decimals as i32);
+            if adjusted.chars().count() > MAX_FORMAT_LEN {
+                return Err(bad(CMD, format!("a format code holds at most {MAX_FORMAT_LEN} characters")));
+            }
+            Some(adjusted)
+        }
     } else {
         return Err(bad(CMD, "setFormat needs `format`, `preset` or `decimals`"));
     };
@@ -1602,47 +1693,23 @@ fn set_column_type(s: &mut Session, p: &Json) -> Result<Json> {
     {
         return Err(bad(CMD, format!("unmark `{table}` as a date table (dataModel.unmarkDateTable) before changing `{column}` away from DateTime")));
     }
+    let mut text_changed = false;
     for (row, values) in model.tables[table_index].rows.iter_mut().enumerate() {
         let old = values.get(column_index).cloned().unwrap_or(Scalar::Blank);
-        let previous = old.clone();
-        if !target.accepts(&old) {
+        let Some(converted) = target.convert(&old) else {
             return Err(bad(
                 CMD,
                 format!("row {} of `{table}[{column}]` holds `{}`, which is not a valid {}", row + 1, scalar_text(&old), target.name()),
             ));
-        }
-        let converted = match target {
-            ModelType::Boolean => match old {
-                Scalar::Integer(0) => Scalar::Boolean(false),
-                Scalar::Integer(1) => Scalar::Boolean(true),
-                Scalar::Decimal(0.0) => Scalar::Boolean(false),
-                Scalar::Decimal(1.0) => Scalar::Boolean(true),
-                other => other,
-            },
-            ModelType::Int64 => match old {
-                Scalar::Boolean(flag) => Scalar::Integer(i64::from(flag)),
-                other => other,
-            },
-            ModelType::Double | ModelType::Decimal => match old {
-                Scalar::Boolean(flag) => Scalar::Decimal(if flag { 1.0 } else { 0.0 }),
-                other => other,
-            },
-            ModelType::Currency => match old {
-                Scalar::Boolean(flag) => Scalar::Currency(if flag { 10_000 } else { 0 }),
-                other => other,
-            },
-            ModelType::String => match old {
-                Scalar::Blank => old,
-                other => Scalar::String(scalar_text(&other)),
-            },
-            ModelType::DateTime => old,
         };
-        if converted != previous {
+        if converted != old {
+            text_changed |= scalar_text(&old) != scalar_text(&converted);
             values[column_index] = converted;
         }
     }
-    // Converted values no longer match a filter on the old spelling; keep the grid truthful.
-    if let Some(state) = s.dax_view.tables.get_mut(&table.to_ascii_lowercase()) {
+    // Only a conversion that changes a cell's filter text invalidates the column's active filter;
+    // reapplying the same type (or a change that keeps the text) leaves the view alone.
+    if text_changed && let Some(state) = s.dax_view.tables.get_mut(&table.to_ascii_lowercase()) {
         state.filters.retain(|filter| !filter.column.eq_ignore_ascii_case(&column));
     }
     model.tables[table_index].columns[column_index].data_type = Some(target.name().to_string());
@@ -1702,7 +1769,7 @@ fn mark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     for (row, values) in rows.iter().enumerate() {
         let value = values.get(column_index).cloned().unwrap_or(Scalar::Blank);
         match value {
-            Scalar::DateTime(serial) if serial.is_finite() => {
+            Scalar::DateTime(serial) if serial.is_finite() && datetime_from_serial(DateSystem::D1900, serial).is_some() => {
                 // A stored serial may carry a time of day, which the ISO text path already
                 // rejects; a date table's key is midnight-to-midnight dates only.
                 if !is_midnight(serial) {
@@ -2318,5 +2385,139 @@ mod tests {
         let status = s.execute("dataModel.status", json!({})).expect("status");
         assert_eq!(measure(&status, "Fixed")["formula"], "1");
         assert_eq!(s.execute("dataModel.evaluate", json!({"formula": "1"})).expect("evaluation")["value"], 1.0);
+    }
+
+    /// Reapplying a type or converting text to numbers leaves an active filter intact when the
+    /// filter text does not change; stored values become the target scalar, not just the label.
+    #[test]
+    fn changing_a_column_type_round_trips_numeric_text_and_keeps_unchanged_filters() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Int64"}],"rows":[[10],[20]]}],
+            "relationships": [], "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.setFilter", json!({"table": "Sales", "column": "Amount", "values": ["10"]})).expect("filter");
+        s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Whole Number"})).expect("same type");
+        let view = s.execute("dataModel.view", json!({"table": "Sales"})).expect("view");
+        assert_eq!(view["row_numbers"], json!([0]), "reapplying the current type keeps the filter: {view}");
+        s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "String"})).expect("to text");
+        s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Number"})).expect("text back to number");
+        let status = s.execute("dataModel.status", json!({})).expect("status");
+        assert_eq!(column_type(&status, "Sales", "Amount"), json!("Double"), "aliases store the canonical name");
+        let view = s.execute("dataModel.view", json!({"table": "Sales"})).expect("view");
+        assert_eq!(view["rows"], json!([[10.0]]), "the stored values are numbers: {view}");
+        assert_eq!(view["row_numbers"], json!([0]), "the filter text stayed `10`: {view}");
+    }
+
+    fn column_type(status: &Json, table: &str, column: &str) -> Json {
+        status["tables"]
+            .as_array()
+            .and_then(|tables| tables.iter().find(|entry| entry["name"] == table))
+            .and_then(|entry| entry["columns"].as_array())
+            .and_then(|columns| columns.iter().find(|entry| entry["name"] == column))
+            .map(|entry| entry["type"].clone())
+            .unwrap_or(Json::Null)
+    }
+
+    /// A one-day date table with a serial beyond year 9999 is rejected; a real one still marks.
+    #[test]
+    fn a_date_table_mark_rejects_a_serial_outside_the_calendar() {
+        let out_of_range = r#"{
+            "tables": [{"name":"Times","columns":[{"name":"Stamp","data_type":"DateTime"}],"rows":[[{"$dateTime":3000000}]]}],
+            "relationships": [], "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": out_of_range})).expect("load");
+        let error = s.execute("dataModel.markDateTable", json!({"table": "Times", "column": "Stamp"})).expect_err("outside the calendar");
+        assert!(error.to_string().contains("not a date"), "{error}");
+        let valid = r#"{
+            "tables": [{"name":"Times","columns":[{"name":"Stamp","data_type":"DateTime"}],"rows":[[{"$dateTime":45292}]]}],
+            "relationships": [], "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": valid})).expect("load");
+        s.execute("dataModel.markDateTable", json!({"table": "Times", "column": "Stamp"})).expect("a valid one-day table still marks");
+    }
+
+    /// Decimal adjustments leave the exponent section alone and a too-long result is rejected.
+    #[test]
+    fn decimal_adjustments_stop_at_the_exponent_and_enforce_the_format_limit() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],
+            "relationships": [],
+            "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.00E+00"})).expect("exponent format");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase");
+        assert_eq!(measure(&status, "Total")["format"], json!("0.000E+00"));
+        let long = format!("0.{}", "0".repeat(126));
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": long})).expect("128-char format");
+        let error = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect_err("over the limit");
+        assert!(error.to_string().contains("at most 128"), "{error}");
+        let status = s.execute("dataModel.status", json!({})).expect("status");
+        assert_eq!(measure(&status, "Total")["format"], json!(long), "the rejected adjustment leaves the old format");
+    }
+
+    /// A key shared by two relationships cannot disambiguate a related sort.
+    #[test]
+    fn a_related_sort_rejects_a_key_shared_by_two_relationships() {
+        let json = r#"{
+            "tables": [
+                {"name":"A","columns":[{"name":"K"}],"rows":[[1],[2]]},
+                {"name":"B","columns":[{"name":"K1"},{"name":"K2"},{"name":"Label"}],"rows":[[1,10,"a"],[2,20,"b"]]}
+            ],
+            "relationships": [
+                {"from_table":"A","from_column":"K","to_table":"B","to_column":"K1"},
+                {"from_table":"A","from_column":"K","to_table":"B","to_column":"K2"}
+            ],
+            "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let error =
+            s.execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label", "column": "K"})).expect_err("ambiguous key");
+        assert!(error.to_string().contains("more than one relationship"), "{error}");
+    }
+
+    /// Deleting the relationship a related sort followed clears that sort and keeps filters.
+    #[test]
+    fn deleting_a_relationship_drops_a_sort_that_followed_it() {
+        let json = r#"{
+            "tables": [
+                {"name":"Sales","columns":[{"name":"Region"},{"name":"Amount"}],"rows":[["East",10],["West",20],["East",30]]},
+                {"name":"Regions","columns":[{"name":"Region"},{"name":"SortKey"}],"rows":[["East",2],["West",1]]}
+            ],
+            "relationships": [{"from_table":"Sales","from_column":"Region","to_table":"Regions","to_column":"Region"}],
+            "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.setFilter", json!({"table": "Sales", "column": "Region", "values": ["East"]})).expect("filter");
+        s.execute("dataModel.sortByColumn", json!({"table": "Sales", "by_table": "Regions", "by_column": "SortKey"})).expect("related sort");
+        s.execute("dataModel.deleteRelationship", json!({"from_table": "Sales", "from_column": "Region", "to_table": "Regions", "to_column": "Region"}))
+            .expect("delete");
+        let view = s.execute("dataModel.view", json!({"table": "Sales"})).expect("view");
+        assert!(view["sort"].is_null(), "the sort followed the deleted relationship: {view}");
+        assert_eq!(view["filters"][0]["column"], json!("Region"), "unrelated filters stay: {view}");
+    }
+
+    /// An untyped column with numeric rows defaults to Sum, like a declared numeric column.
+    #[test]
+    fn implicit_measures_sum_an_untyped_numeric_column() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10],[20],[30]]}],
+            "relationships": [], "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.setShowImplicitMeasures", json!({"show": true})).expect("show implicit");
+        let status = s.execute("dataModel.status", json!({})).expect("status");
+        let names: Vec<&str> = status["implicit_measures"].as_array().expect("implicit").iter().filter_map(|m| m["name"].as_str()).collect();
+        assert!(names.contains(&"Sum of Amount"), "{names:?}");
+        let value = s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).expect("implicit sum");
+        assert_eq!(value["value"], 60.0);
     }
 }

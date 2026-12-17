@@ -76,7 +76,7 @@ fn implicit_measures_follow_the_toggle_type_and_summarization() {
     assert!(names.contains(&"Sum of Amount".to_string()), "{names:?}");
     assert!(names.contains(&"Count of Region".to_string()), "text columns count rows: {names:?}");
     assert!(names.contains(&"Count of Date".to_string()), "date columns count rows: {names:?}");
-    assert!(!names.contains(&"Sum of Secret".to_string()), "a hidden column has no implicit measure");
+    assert!(!names.contains(&"Count of Secret".to_string()), "a hidden column has no implicit measure");
     assert_eq!(status["view"]["show_implicit_measures"], json!(true));
 
     let value = s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).expect("evaluate implicit");
@@ -99,9 +99,11 @@ fn implicit_measures_follow_the_toggle_type_and_summarization() {
     s.execute("dataModel.setSummarizeBy", json!({"table": "Sales", "column": "Amount", "summarize_by": null})).expect("reset summary");
     assert!(implicit_names(&current(&mut s)).contains(&"Count of Amount".to_string()));
 
+    let value = s.execute("dataModel.evaluate", json!({"measure": "Count of Amount"})).expect("the renamed implicit measure evaluates");
+    assert_eq!(value["value"].as_f64(), Some(3.0));
     s.execute("dataModel.setShowImplicitMeasures", json!({"show": false})).expect("hide implicit");
     assert_eq!(current(&mut s)["implicit_measures"], json!([]), "hiding the implicit measures empties the list");
-    assert!(s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).is_err(), "hidden implicit measures do not resolve");
+    assert!(s.execute("dataModel.evaluate", json!({"measure": "Count of Amount"})).is_err(), "hidden implicit measures do not resolve");
 }
 
 #[test]
@@ -265,11 +267,12 @@ fn the_metadata_commands_are_disabled_without_a_model() {
     ] {
         assert!(s.commands().iter().any(|command| command.id == id && !command.enabled), "{id} is greyed out until a model loads");
     }
-    // A direct run bypasses the enabled check, so the view toggles refuse it as their siblings do
-    // rather than storing a setting for a model that is not there.
+    // A direct run bypasses the enabled check, so the view toggles themselves refuse it as their
+    // siblings do rather than storing a setting for a model that is not there.
     let mut s = Session::new();
     for id in ["dataModel.setShowHidden", "dataModel.setShowImplicitMeasures"] {
-        let error = s.execute(id, json!({"show": true})).expect_err("no model, no view setting");
+        let spec = gridcraft_engine::find_command(id).expect("registered toggle");
+        let error = (spec.run)(&mut s, &json!({"show": true})).expect_err("no model, no view setting");
         assert!(error.to_string().contains("no data model loaded"), "{id}: {error}");
     }
     s.execute("dataModel.load", json!({"json": MODEL})).expect("load");
