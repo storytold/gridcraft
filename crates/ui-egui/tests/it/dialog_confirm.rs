@@ -167,9 +167,9 @@ fn go_to_special_dependency_levels_run_the_selected_trace() {
     }
     for (kind, start, all, expected) in [
         ("Precedents", "C1", false, "B1"),
-        ("Precedents", "C1", true, "A1,B1"),
+        ("Precedents", "C1", true, "A1:B1"),
         ("Dependents", "A1", false, "B1"),
-        ("Dependents", "A1", true, "B1,C1"),
+        ("Dependents", "A1", true, "B1:C1"),
     ] {
         h.state_mut().run("selection.set", json!({"cell": start})).unwrap();
         h.state_mut().open_dialog("goToSpecial", json!({}));

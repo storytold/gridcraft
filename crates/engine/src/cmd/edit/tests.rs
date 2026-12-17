@@ -1294,9 +1294,9 @@ fn go_to_special_selects_direct_and_transitive_dependencies() {
     }
     for (kind, start, all, expected) in [
         ("precedents", "C1", false, "B1"),
-        ("precedents", "C1", true, "A1,B1"),
+        ("precedents", "C1", true, "A1:B1"),
         ("dependents", "A1", false, "B1"),
-        ("dependents", "A1", true, "B1,C1"),
+        ("dependents", "A1", true, "B1:C1"),
     ] {
         s.execute("selection.set", json!({"cell": start})).unwrap();
         s.execute("edit.goToSpecial", json!({"kind": kind, "all": all})).unwrap();
@@ -1395,4 +1395,28 @@ fn go_to_special_protection_obeys_cell_row_column_style_precedence() {
     let before = s.doc().unwrap().selection.clone();
     assert!(s.execute("edit.goToSpecial", json!({"kind": "precedents"})).is_err());
     assert_eq!(s.doc().unwrap().selection, before);
+}
+
+#[test]
+fn go_to_special_uses_a_selectable_sheet_and_copies_overlapping_references() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.insertSheet", json!({"name": "Source"})).unwrap();
+    s.execute("cell.set", json!({"cell": "Source!B1", "input": "7"})).unwrap();
+    s.execute("cell.set", json!({"cell": "Sheet1!Z10", "input": "=SUM(A1,Source!B1)"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active_sheet(), 0);
+    s.execute("home.lockCell", json!({"range": "Z10", "on": false})).unwrap();
+    s.execute("selection.set", json!({"cell": "Z10"})).unwrap();
+    s.execute("review.protectSheet", json!({"selectLockedCells": false})).unwrap();
+    s.execute("edit.goToSpecial", json!({"kind": "precedents", "all": true})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active_sheet(), 1);
+    assert_eq!(s.doc().unwrap().selection.active, CellRef::parse("B1").unwrap());
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3], [4]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "Z10", "input": "=SUM(A1:A3,A2:A4)"})).unwrap();
+    s.execute("selection.set", json!({"cell": "Z10"})).unwrap();
+    s.execute("edit.goToSpecial", json!({"kind": "precedents"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.a1(), "A1:A4");
+    let copied = s.execute("edit.copy", json!({})).unwrap();
+    assert_eq!(copied["text"].as_str().unwrap().lines().collect::<Vec<_>>(), ["1", "2", "3", "4"]);
 }

@@ -1,5 +1,7 @@
 //! Formulas tab: AutoSum, Insert Function, names, auditing, calculation.
 
+mod trace_selection;
+
 use std::collections::{HashMap, HashSet};
 
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
@@ -933,6 +935,7 @@ fn first_showing(wb: &Workbook, a: &gridcraft_calc::Area, error: CellError) -> O
 
 /// Excel's Ctrl+[ / Ctrl+]: select the precedent (or dependent) cells. When they all live on
 /// another sheet, jump there. `all` walks every level (Ctrl+Shift+[ / Ctrl+Shift+]).
+
 pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) -> Result<Json> {
     use std::collections::BTreeSet;
     let d = s.doc()?;
@@ -1008,83 +1011,43 @@ pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) ->
     }
     found.remove(&(sheet, at.a1()));
     let name = if precedents { "precedent" } else { "dependent" };
-    let Some(si) = found.iter().find(|(si, _)| *si == sheet).or_else(|| found.first()).map(|(si, _)| *si) else {
+    if found.is_empty() {
         if precedents && bool_param(p, "allowEmpty").unwrap_or(false) {
             return Ok(Json::Null);
         }
         return Err(bad("cell", format!("No {name} cells.")));
-    };
-    let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
-    let ranges: Vec<_> = found.iter().filter(|(s, _)| *s == si).filter_map(|(_, a)| RangeRef::parse(a)).collect();
-    let mut ranges = trace_selection_merges(sh, &ranges, (si == sheet).then_some(at));
-    // selection.set normalizes merges and checks the active cell's protection.
-    // Choose an allowed normalized cell before switching sheets.
-    let active =
-        ranges.last().and_then(|r| trace_selectable_cell(&d.wb, sh, *r)).or_else(|| ranges.iter().find_map(|r| trace_selectable_cell(&d.wb, sh, *r)));
-    let Some(active) = active else {
-        return Err(bad("cell", format!("No selectable {name} cells.")));
-    };
-    if let Some(i) = ranges.iter().rposition(|r| r.contains(active)) {
-        let r = ranges.remove(i);
-        ranges.push(r);
     }
-    let list: Vec<_> = ranges.iter().map(RangeRef::a1).collect();
-    let mut params = json!({ "range": list.join(","), "active": active.a1() });
-    if si != sheet {
-        params["sheet"] = json!(si);
+    let sheets: std::collections::BTreeSet<_> = found.iter().map(|(si, _)| *si).collect();
+    for si in std::iter::once(sheet).filter(|si| sheets.contains(si)).chain(sheets.iter().copied().filter(|si| *si != sheet)) {
+        let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
+        let ranges: Vec<_> = found.iter().filter(|(s, _)| *s == si).filter_map(|(_, a)| RangeRef::parse(a)).collect();
+        let normalized =
+            trace_selection::normalize(sh, &ranges, (si == sheet).then_some(at)).ok_or_else(|| bad("cell", "Overlapping merged cells."))?;
+        let probe = |(i, (r, merged)): (usize, &(RangeRef, bool))| trace_selectable_cell(&d.wb, sh, *r, *merged).map(|c| (i, c));
+        let candidate = normalized
+            .iter()
+            .enumerate()
+            .next_back()
+            .and_then(probe)
+            .or_else(|| normalized.iter().enumerate().take(normalized.len().saturating_sub(1)).find_map(probe));
+        let Some((i, active)) = candidate else { continue };
+        let mut ranges: Vec<_> = normalized.into_iter().map(|(r, _)| r).collect();
+        let last = ranges.remove(i);
+        ranges.push(last);
+        let sel = crate::Selection { active, anchor: last.start, ranges };
+        return super::edit::install_selection(s, si, si != sheet, sel);
     }
-    s.execute("selection.set", params)
-}
-
-/// Partition references around actual merges so expanding each selection area cannot
-/// fill the unrelated corners of a bounding rectangle.
-fn trace_selection_merges(sheet: &gridcraft_model::Sheet, ranges: &[RangeRef], origin: Option<CellRef>) -> Vec<RangeRef> {
-    let mut out = Vec::new();
-    let mut touched = std::collections::BTreeSet::new();
-    for &range in ranges {
-        let mut pieces = vec![range];
-        for (index, merge) in sheet.merges.iter().enumerate() {
-            if !range.intersects(merge) {
-                continue;
-            }
-            touched.insert(index);
-            let mut rest = Vec::new();
-            for r in pieces {
-                let Some(i) = r.intersection(merge) else {
-                    rest.push(r);
-                    continue;
-                };
-                if r.start.row < i.start.row {
-                    rest.push(RangeRef::new(r.start, CellRef::new(i.start.row - 1, r.end.col)));
-                }
-                if i.end.row < r.end.row {
-                    rest.push(RangeRef::new(CellRef::new(i.end.row + 1, r.start.col), r.end));
-                }
-                if r.start.col < i.start.col {
-                    rest.push(RangeRef::new(CellRef::new(i.start.row, r.start.col), CellRef::new(i.end.row, i.start.col - 1)));
-                }
-                if i.end.col < r.end.col {
-                    rest.push(RangeRef::new(CellRef::new(i.start.row, i.end.col + 1), CellRef::new(i.end.row, r.end.col)));
-                }
-            }
-            pieces = rest;
-        }
-        out.extend(pieces);
-    }
-    // A merged cell containing the origin cannot be selected without selecting the origin.
-    out.extend(touched.into_iter().map(|i| sheet.merges[i]).filter(|r| origin.is_none_or(|c| !r.contains(c))));
-    out
+    Err(bad("cell", format!("No selectable {name} cells.")))
 }
 
 /// Find a permitted active cell without crossing row and column style boundaries.
-fn trace_selectable_cell(wb: &Workbook, sheet: &gridcraft_model::Sheet, range: RangeRef) -> Option<CellRef> {
+fn trace_selectable_cell(wb: &Workbook, sheet: &gridcraft_model::Sheet, range: RangeRef, merged: bool) -> Option<CellRef> {
     let selectable = |c| super::edit::cell_selectable(wb, sheet, c);
-    let first = sheet.merge_at(range.start).map_or(range.start, |m| m.start);
-    if range.contains(first) && selectable(first) {
-        return Some(first);
+    if selectable(range.start) {
+        return Some(range.start);
     }
-    // A partitioned merge is indivisible, so only its top-left cell can be active.
-    if sheet.merge_at(range.start).is_some() {
+    // Whole merges can only be selected at their top-left cell.
+    if merged {
         return None;
     }
     let protection = sheet.protection.as_ref()?;
