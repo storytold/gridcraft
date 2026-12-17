@@ -215,8 +215,8 @@ fn the_alt_text_section_edits_the_selected_chart() {
     let (mut h, _) = open_pane();
     h.get_by_role_and_label(Role::DisclosureTriangle, "Alt Text").click();
     h.run_steps(2);
-    assert!(h.query_by_label("Title").is_some(), "the section shows the alt-text title");
-    assert!(h.query_by_label("Description").is_some(), "the section shows the description");
+    assert!(h.query_by_role_and_label(Role::TextInput, "Title").is_some(), "the section shows the alt-text title");
+    assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_some(), "the section shows the description");
 }
 
 #[test]

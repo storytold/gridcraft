@@ -805,9 +805,9 @@ mod tests {
         }
     }
 
-    fn covers(prims: &[Prim], p: [f32; 2]) -> bool {
+    fn covers(prims: &[Prim], foreground: Rgba, p: [f32; 2]) -> bool {
         prims.iter().any(|prim| match prim {
-            Prim::Polygon { pts, .. } => {
+            Prim::Polygon { pts, fill, .. } if *fill == foreground => {
                 let mut inside = false;
                 let mut j = pts.len().wrapping_sub(1);
                 for i in 0..pts.len() {
@@ -819,7 +819,7 @@ mod tests {
                 }
                 inside
             }
-            Prim::Line { pts, width, .. } => {
+            Prim::Line { pts, width, color, .. } if *color == foreground => {
                 let (a, b) = (pts[0], pts[1]);
                 let ab = [b[0] - a[0], b[1] - a[1]];
                 let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1]).max(1e-9)).clamp(0.0, 1.0);
@@ -832,14 +832,16 @@ mod tests {
 
     #[test]
     fn a_hatch_stroke_crossing_the_internal_diagonal_leaves_no_gap() {
-        let prims = area_prims(&[[0.0, 0.0], [12.0, 0.0]], &[[0.0, 6.0], [12.0, 6.0]], &pat("horz", [200, 210, 220, 255])).expect("strip");
+        let pattern = pat("horz", [200, 210, 220, 255]);
+        let prims = area_prims(&[[0.0, 0.0], [12.0, 0.0]], &[[0.0, 6.0], [12.0, 6.0]], &pattern).expect("strip");
         // The strip is two triangles meeting along (0,0)-(12,6). The `horz` stroke at y = 3 meets
         // that diagonal at (6,3): its centreline only touches the upper triangle, while its band
         // crosses it, so the upper triangle must still paint its clipped half of the stroke.
-        assert!(covers(&prims, [5.9, 2.8]), "the stroke crosses the diagonal without a gap: {prims:?}");
-        assert!(covers(&prims, [6.1, 2.8]), "and reaches the far side of the diagonal");
-        assert!(covers(&prims, [5.9, 3.2]), "the lower half of the stroke is painted");
-        assert!(covers(&prims, [6.1, 3.2]));
+        let foreground = pattern.foreground;
+        assert!(covers(&prims, foreground, [5.9, 2.8]), "the stroke crosses the diagonal without a gap: {prims:?}");
+        assert!(covers(&prims, foreground, [6.1, 2.8]), "and reaches the far side of the diagonal");
+        assert!(covers(&prims, foreground, [5.9, 3.2]), "the lower half of the stroke is painted");
+        assert!(covers(&prims, foreground, [6.1, 3.2]));
     }
 
     #[test]

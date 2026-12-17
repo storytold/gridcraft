@@ -273,18 +273,15 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
     let y0 = ((t * sh as f32) as u32).min(sh - 1);
     let y1 = ((b * sh as f32).ceil() as u32).clamp(y0 + 1, sh);
     let cropped = image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0);
-    let mut out = if mirror_x || mirror_y {
-        let mut flipped = cropped.to_image();
-        if mirror_x {
-            flipped = image::imageops::flip_horizontal(&flipped);
-        }
-        if mirror_y {
-            flipped = image::imageops::flip_vertical(&flipped);
-        }
-        image::imageops::resize(&flipped, tw, th, image::imageops::FilterType::Triangle)
-    } else {
-        image::imageops::resize(&*cropped, tw, th, image::imageops::FilterType::Triangle)
-    };
+    let mut out = image::imageops::resize(&*cropped, tw, th, image::imageops::FilterType::Triangle);
+    // Flip the small resized tile in place; mirroring the decoded crop would copy the whole
+    // picture for every mirrored tile.
+    if mirror_x {
+        image::imageops::flip_horizontal_in_place(&mut out);
+    }
+    if mirror_y {
+        image::imageops::flip_vertical_in_place(&mut out);
+    }
     if alpha < 1.0 {
         for pixel in out.pixels_mut() {
             pixel[3] = (f32::from(pixel[3]) * alpha).round() as u8;
@@ -834,6 +831,31 @@ mod image_tests {
 
     fn image_prim(mime: &str, alpha: f32, source: Option<[f32; 4]>) -> gridcraft_chart::Prim {
         image_prim_bytes(red_png(), mime, alpha, source)
+    }
+
+    /// A mirrored tile reverses its source endpoints; resizing first and flipping the small output
+    /// keeps the reversed-endpoint behaviour without copying the full decoded crop.
+    #[test]
+    fn a_reversed_source_crop_prints_the_mirrored_pixels() {
+        let image = image::RgbaImage::from_fn(2, 2, |x, y| image::Rgba([(x * 255) as u8, (y * 255) as u8, 7, 255]));
+        let at = |pixels: &[u8], x: usize, y: usize| {
+            let i = (y * 2 + x) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        };
+        let (pixels, w, h) = picture_pixels(&image, Some([1.0, 0.0, 0.0, 1.0]), 2, 2, 1.0).expect("mirrored crop");
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(at(&pixels, 0, 0), [255, 0, 7, 255], "left column shows the source's right column");
+        assert_eq!(at(&pixels, 1, 0), [0, 0, 7, 255]);
+        assert_eq!(at(&pixels, 0, 1), [255, 255, 7, 255]);
+        assert_eq!(at(&pixels, 1, 1), [0, 255, 7, 255]);
+
+        let (pixels, _, _) = picture_pixels(&image, Some([0.0, 1.0, 1.0, 0.0]), 2, 2, 1.0).expect("vertically mirrored crop");
+        assert_eq!(at(&pixels, 0, 0), [0, 255, 7, 255], "top row shows the source's bottom row");
+        assert_eq!(at(&pixels, 0, 1), [0, 0, 7, 255]);
+
+        let (pixels, _, _) = picture_pixels(&image, Some([1.0, 1.0, 0.0, 0.0]), 2, 2, 1.0).expect("both axes mirrored");
+        assert_eq!(at(&pixels, 0, 0), [255, 255, 7, 255], "both axes flip together");
+        assert_eq!(at(&pixels, 1, 1), [0, 0, 7, 255]);
     }
 
     #[test]

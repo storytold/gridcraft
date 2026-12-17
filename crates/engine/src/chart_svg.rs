@@ -23,15 +23,16 @@ impl gridcraft_chart::Measure for HelveticaMeasure {
 }
 
 /// `chart` of sheet `sheet` as an `<svg>` element placed by `style`, `None` for a degenerate size,
-/// or an error for an element longer than `budget` bytes.
-pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, style: &str, budget: usize) -> crate::Result<Option<String>> {
+/// or an error for an element longer than `budget` bytes. `chart_index` namespaces the picture
+/// symbols so several charts appended to one page keep distinct ids.
+pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, chart_index: usize, style: &str, budget: usize) -> crate::Result<Option<String>> {
     let (w, h) = (chart.anchor.width.min(MAX_SIDE), chart.anchor.height.min(MAX_SIDE));
     if !(w >= 1.0 && h >= 1.0) {
         return Ok(None);
     }
     let data = gridcraft_chart::resolve(wb, sheet, chart);
     let prims = gridcraft_chart::render(chart, &data, w, h, &HelveticaMeasure);
-    match prims_svg_within(&prims, w, h, style, budget) {
+    match prims_svg_within(&prims, w, h, style, budget, chart_index) {
         Some(svg) => Ok(Some(svg)),
         None => Err(crate::EngineError::Other(format!(
             "the charts would make the web page over {} MiB. Save as .xlsx or PDF instead.",
@@ -42,7 +43,7 @@ pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, style: &str,
 
 #[cfg(test)]
 fn prims_svg(prims: &[Prim], w: f32, h: f32, style: &str) -> String {
-    prims_svg_within(prims, w, h, style, usize::MAX).unwrap_or_default()
+    prims_svg_within(prims, w, h, style, usize::MAX, 0).unwrap_or_default()
 }
 
 /// The distinct picture payloads in `prims`, in first-use order. Tiles that share an allocation
@@ -63,7 +64,7 @@ fn shared_pictures(prims: &[Prim]) -> Vec<(&std::sync::Arc<Vec<u8>>, &str)> {
 }
 
 /// The `<svg>` element, or `None` as soon as it grows past `budget` bytes.
-fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) -> Option<String> {
+fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, chart_index: usize) -> Option<String> {
     let mut out = String::new();
     let _ = write!(
         out,
@@ -73,7 +74,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
     // in `<defs>` so the base64 text does not multiply by the tile count and exhaust the page
     // budget. Tiles that share an allocation share the symbol.
     let pictures = shared_pictures(prims);
-    let ids: Vec<String> = (0..pictures.len()).map(|i| format!("chart-pic-{i}")).collect();
+    let ids: Vec<String> = (0..pictures.len()).map(|i| format!("chart-pic-{chart_index}-{i}")).collect();
     if !pictures.is_empty() {
         let mut defs = String::from("<defs>");
         for (i, (data, mime)) in pictures.iter().enumerate() {
@@ -360,9 +361,9 @@ mod tests {
         let prims = vec![rect; 10_000];
         let full = prims_svg(&prims, 100.0, 50.0, "");
         assert!(full.len() > 100_000);
-        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", full.len()), Some(full.clone()));
-        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", full.len() - 1), None);
-        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", 1_000), None);
+        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", full.len(), 0), Some(full.clone()));
+        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", full.len() - 1, 0), None);
+        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", 1_000, 0), None);
     }
 
     #[test]
@@ -433,7 +434,7 @@ mod tests {
             clip: None,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
-        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"10\" y=\"20\" width=\"30\" height=\"40\""), "{svg}");
+        assert!(svg.contains("<use href=\"#chart-pic-0-0\" x=\"10\" y=\"20\" width=\"30\" height=\"40\""), "{svg}");
         assert!(svg.contains("preserveAspectRatio=\"none\""), "{svg}");
         assert!(svg.contains("image-rendering=\"auto\""), "{svg}");
         assert!(svg.contains(&format!("href=\"{uri}\"")), "{svg}");
@@ -458,7 +459,7 @@ mod tests {
         assert!(svg.contains("href=\"data:image/jpeg;base64,"), "{svg}");
         // The crop is half the picture's width: the whole picture is twice the box wide and
         // starts half a box to the left, so the crop lands exactly on the box.
-        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
+        assert!(svg.contains("<use href=\"#chart-pic-0-0\" x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
         assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
         assert!(svg.contains("<rect x=\"10\" y=\"20\" width=\"40\" height=\"20\"/>"), "{svg}");
         assert!(svg.contains("clip-path=\"url(#img-clip-"), "{svg}");
@@ -467,6 +468,7 @@ mod tests {
     #[test]
     fn a_clipped_picture_prim_is_masked_by_its_polygon() {
         let clip = vec![[10.0, 20.0], [50.0, 20.0], [10.0, 60.0]];
+        let poly_id = image_poly_clip_id(10.0, 20.0, 40.0, 40.0, None, &clip);
         let prim = Prim::Image {
             x: 10.0,
             y: 20.0,
@@ -481,16 +483,23 @@ mod tests {
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
         assert!(svg.contains("<polygon points=\"10,20 50,20 10,60\" clip-rule=\"evenodd\"/>"), "{svg}");
-        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"10\" y=\"20\" width=\"40\" height=\"40\""), "{svg}");
-        assert!(svg.contains("clip-path=\"url(#img-clip-"), "{svg}");
-        // A picture without a crop keeps its own box; no group is needed.
-        assert!(!svg.contains("<g "), "a clip without a crop needs no group: {svg}");
+        assert!(svg.contains("<use href=\"#chart-pic-0-0\" x=\"10\" y=\"20\" width=\"40\" height=\"40\""), "{svg}");
+        let group = format!("<g clip-path=\"url(#{poly_id})\">");
+        let at = svg.find(&group).unwrap_or_else(|| panic!("the polygon clip wraps the picture in a group: {svg}"));
+        let clipped = &svg[at..];
+        assert!(clipped.contains("<use href=\"#chart-pic-0-0\""), "the use element sits inside the polygon clip group: {svg}");
+        assert!(clipped.contains("</g>"), "{svg}");
+        assert!(!svg.contains("transform="), "a clip without a crop keeps an untransformed wrapper: {svg}");
     }
 
     #[test]
     fn a_tiled_and_cropped_picture_intersects_its_box_with_its_clip_polygon() {
         // One tile of a tiled fill: the source crop scales the picture past the box, and the
         // clip polygon masks what the box already limits.
+        let crop = [0.25, 0.0, 0.75, 0.5];
+        let clip = vec![[10.0, 20.0], [50.0, 20.0], [30.0, 40.0]];
+        let crop_id = image_clip_id(10.0, 20.0, 40.0, 20.0, crop);
+        let poly_id = image_poly_clip_id(10.0, 20.0, 40.0, 20.0, Some(crop), &clip);
         let prim = Prim::Image {
             x: 10.0,
             y: 20.0,
@@ -499,18 +508,22 @@ mod tests {
             data: std::sync::Arc::new(b"jpeg-bytes".to_vec()),
             mime: "image/jpeg".into(),
             alpha: 1.0,
-            source: Some([0.25, 0.0, 0.75, 0.5]),
-            clip: Some(vec![[10.0, 20.0], [50.0, 20.0], [30.0, 40.0]]),
+            source: Some(crop),
+            clip: Some(clip),
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert_eq!(svg.matches("<clipPath id=").count(), 2, "{svg}");
-        assert!(svg.contains("<g clip-path=\"url(#img-clip-"), "the crop becomes a group clip: {svg}");
-        assert!(svg.contains("</g>"), "{svg}");
-        assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
         assert!(svg.contains("<polygon points=\"10,20 50,20 30,40\" clip-rule=\"evenodd\"/>"), "{svg}");
-        // The use element itself carries the polygon clip, inside the crop group.
-        let image = &svg[svg.find("<use ").unwrap()..];
-        assert!(image.contains("clip-path=\"url(#img-clip-"), "{svg}");
+        assert!(svg.contains("<use href=\"#chart-pic-0-0\" x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
+        // The polygon clip is the outer untransformed group; the crop clip is the inner group
+        // that wraps the scaled picture, so both clips intersect instead of unioning.
+        let poly_group = format!("<g clip-path=\"url(#{poly_id})\">");
+        let crop_group = format!("<g clip-path=\"url(#{crop_id})\">");
+        let poly_at = svg.find(&poly_group).unwrap_or_else(|| panic!("the polygon clip is its own group: {svg}"));
+        let crop_at = svg.find(&crop_group).unwrap_or_else(|| panic!("the crop clip is its own group: {svg}"));
+        let use_at = svg.find("<use href=\"#chart-pic-0-0\"").unwrap_or_else(|| panic!("{svg}"));
+        assert!(poly_at < crop_at && crop_at < use_at, "the polygon group wraps the crop group: {svg}");
+        assert!(svg[use_at..].contains("</g></g>"), "both groups close after the picture: {svg}");
     }
 
     #[test]
@@ -537,7 +550,7 @@ mod tests {
             |x: f32| Prim::Image { x, y: 0.0, w: 10.0, h: 10.0, data: data.clone(), mime: "image/png".into(), alpha: 1.0, source: None, clip: None };
         let svg = prims_svg(&[tile(0.0), tile(10.0)], 100.0, 100.0, "");
         assert_eq!(svg.matches("image/png;base64,").count(), 1, "the payload is encoded once: {svg}");
-        assert_eq!(svg.matches("<use href=\"#chart-pic-0\"").count(), 2, "both tiles reference it: {svg}");
+        assert_eq!(svg.matches("<use href=\"#chart-pic-0-0\"").count(), 2, "both tiles reference it: {svg}");
     }
 
     #[test]
@@ -553,7 +566,7 @@ mod tests {
             source: None,
             clip: None,
         };
-        assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", 1_000), None);
+        assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", 1_000, 0), None);
         assert!(prims_svg(&[prim], 10.0, 10.0, "").contains("data:image/png;base64,"));
     }
 }

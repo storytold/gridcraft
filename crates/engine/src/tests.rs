@@ -7277,6 +7277,34 @@ fn html_export_draws_charts_as_inline_svg_with_their_text() {
     assert!(html.contains("<rect "), "{html}");
 }
 
+/// SVG ids are document-global: two charts on one page must not both name their picture symbol
+/// `chart-pic-0`, or the second chart's `<use>` resolves to the first chart's picture.
+#[test]
+fn html_export_scopes_chart_picture_symbol_ids_per_chart() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Qty", "Sold"], ["Apples", 3]]})).unwrap();
+    let first = s.execute("insert.chart", json!({"range": "A1:B2", "type": "column", "at": "D2"})).unwrap()["chart"].clone();
+    let second = s.execute("insert.chart", json!({"range": "A1:B2", "type": "column", "at": "H2"})).unwrap()["chart"].clone();
+    // Two different 1×1 PNGs: a shared symbol id would make the second chart draw the first bytes.
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    let blue = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==";
+    s.execute("chart.set", json!({"chart": first, "format": {"series": {"0": {"picture": {"data": red, "mime": "image/png"}}}}})).unwrap();
+    s.execute("chart.set", json!({"chart": second, "format": {"series": {"0": {"picture": {"data": blue, "mime": "image/png"}}}}})).unwrap();
+    let html = crate::io::to_html(&s.doc().unwrap().wb, 0).unwrap();
+    let charts: Vec<&str> = html.split("<svg ").skip(1).collect();
+    assert_eq!(charts.len(), 2, "both charts draw an svg: {html}");
+    fn symbol(svg: &str) -> &str {
+        let at = svg.find("<use href=\"#").unwrap_or_else(|| panic!("a picture use element: {svg}"));
+        let rest = &svg[at + "<use href=\"#".len()..];
+        &rest[..rest.find('"').unwrap()]
+    }
+    let (first_id, second_id) = (symbol(charts[0]), symbol(charts[1]));
+    assert_ne!(first_id, second_id, "the two charts use distinct picture symbol ids: {first_id} vs {second_id}");
+    assert!(first_id.starts_with("chart-pic-0-") && second_id.starts_with("chart-pic-1-"), "{first_id}, {second_id}");
+    assert!(charts[0].contains(&format!("id=\"{first_id}\"")), "the first chart defines its symbol: {first_id}");
+    assert!(charts[1].contains(&format!("id=\"{second_id}\"")), "the second chart defines its symbol: {second_id}");
+}
+
 #[test]
 fn html_export_draws_pie_wedges_as_svg_paths() {
     let mut s = s();
