@@ -308,7 +308,10 @@ impl SheetApp {
             #[cfg(not(target_arch = "wasm32"))]
             "options.showStartScreen" => {
                 self.ui.show_start_screen = match p.get("on") {
-                    Some(v) => v.as_bool().ok_or_else(|| "`on` must be a boolean".to_string())?,
+                    Some(v) => match v.as_bool() {
+                        Some(on) => on,
+                        None => return Some(Err("`on` must be a boolean".into())),
+                    },
                     None => !self.ui.show_start_screen,
                 };
                 Ok(json!({"on": self.ui.show_start_screen}))
