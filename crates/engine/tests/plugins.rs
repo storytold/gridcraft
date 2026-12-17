@@ -26,13 +26,14 @@ fn main() {
     if args.iter().any(|a| a == "--ignored") {
         return;
     }
-    let tests: [(&str, fn()); 8] = [
+    let tests: [(&str, fn()); 9] = [
         ("plugin_commands_see_sheets_and_names", plugin_commands_see_sheets_and_names),
         ("functions_recalculate_when_the_plugin_arrives_and_leaves", functions_recalculate_when_the_plugin_arrives_and_leaves),
         ("plugin_commands_are_one_undo_step", plugin_commands_are_one_undo_step),
         ("plugin_commands_see_the_selections_formulas", plugin_commands_see_the_selections_formulas),
         ("a_failing_plugin_command_changes_nothing", a_failing_plugin_command_changes_nothing),
         ("a_forbidden_plugin_batch_changes_nothing", a_forbidden_plugin_batch_changes_nothing),
+        ("a_batch_cannot_undo_earlier_history_or_switch_workbooks", a_batch_cannot_undo_earlier_history_or_switch_workbooks),
         ("a_bad_open_reply_changes_nothing", a_bad_open_reply_changes_nothing),
         ("plugins_turn_off_and_on_and_the_preferences_remember", plugins_turn_off_and_on_and_the_preferences_remember),
     ];
@@ -57,6 +58,11 @@ fn serve() {
                 if cmd == "forbidden" {
                     json!({"commands": [{"command": "cell.set", "params": {"cell": "A1", "input": "x"}},
                         {"command": "plugins.list", "params": {}}]})
+                } else if cmd == "undo" {
+                    json!({"commands": [{"command": "edit.undo", "params": {}}]})
+                } else if cmd == "activate" {
+                    json!({"commands": [{"command": "window.activate", "params": {"index": 0}},
+                        {"command": "cell.set", "params": {"cell": "A1", "input": "x"}}]})
                 } else if cmd == "badopen" {
                     json!({"open": {"path": "relative.xlsx"}, "commands": [{"command": "cell.set", "params": {"cell": "A1", "input": "x"}}]})
                 } else {
@@ -87,7 +93,8 @@ fn load(s: &mut Session) {
         "id": PLUGIN, "name": "Engine test", "homepage": "https://example.org/docs", "run": {"command": exe, "args": ["--serve-plugin"]},
         "functions": [{"name": "TESTPLUG.DOUBLE", "minArgs": 1, "maxArgs": 1}],
         "commands": [{"id": "fill", "label": "Fill"}, {"id": "broken", "label": "Broken"},
-            {"id": "forbidden", "label": "Forbidden"}, {"id": "badopen", "label": "Bad open"}],
+            {"id": "forbidden", "label": "Forbidden"}, {"id": "undo", "label": "Undo"},
+            {"id": "activate", "label": "Activate"}, {"id": "badopen", "label": "Bad open"}],
     });
     std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
     let info = s.execute("plugins.load", json!({"path": dir})).unwrap();
@@ -193,6 +200,26 @@ fn a_forbidden_plugin_batch_changes_nothing() {
     let e = s.execute("plugins.run", json!({"plugin": PLUGIN, "command": "forbidden"})).unwrap_err().to_string();
     assert!(e.contains("can't run"), "{e}");
     assert_eq!(value(&s, "A1"), Value::Empty, "the rejected batch restores the pre-host workbook");
+    s.execute("plugins.unload", json!({"id": PLUGIN})).unwrap();
+}
+
+fn a_batch_cannot_undo_earlier_history_or_switch_workbooks() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s);
+    s.execute("cell.set", json!({"cell": "A1", "input": "keep"})).unwrap();
+    let undo = s.active().unwrap().undo.len();
+    let e = s.execute("plugins.run", json!({"plugin": PLUGIN, "command": "undo"})).unwrap_err().to_string();
+    assert!(e.contains("can't run `edit.undo`"), "{e}");
+    assert_eq!(value(&s, "A1"), Value::from("keep"));
+    assert_eq!(s.active().unwrap().undo.len(), undo, "pre-run undo entries are kept");
+    s.execute("file.new", json!({})).unwrap();
+    let second = s.active().unwrap().uid;
+    let e = s.execute("plugins.run", json!({"plugin": PLUGIN, "command": "activate"})).unwrap_err().to_string();
+    assert!(e.contains("can't run `window.activate`"), "{e}");
+    assert_eq!(s.active().unwrap().uid, second, "the active workbook didn't change");
+    assert_eq!(value(&s, "A1"), Value::Empty, "the other workbook wasn't written");
+    assert_eq!(s.documents()[0].wb.sheets[0].value(CellRef::new(0, 0)), Value::from("keep"), "the first workbook kept its value");
     s.execute("plugins.unload", json!({"id": PLUGIN})).unwrap();
 }
 

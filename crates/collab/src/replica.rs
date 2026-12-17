@@ -10,10 +10,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 use yrs::types::{Event, PathSegment};
 use yrs::updates::decoder::Decode;
-use yrs::updates::encoder::Encode;
+use yrs::updates::encoder::{Encode, Encoder, EncoderV1};
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, DeepObservable, Doc, In, Map, MapPrelim, MapRef, Observable, Options, Origin, Out, ReadTxn, StateVector,
-    Transact, TransactionMut, UndoManager, Update, WriteTxn,
+    Any, Array, ArrayPrelim, ArrayRef, DeepObservable, Doc, In, Map, MapPrelim, MapRef, Observable, Options, Origin, Out, ReadTxn, Snapshot,
+    StateVector, Transact, TransactionMut, UndoManager, Update, WriteTxn,
 };
 
 use crate::input::{self, Input};
@@ -1107,23 +1107,43 @@ impl Replica {
     }
 
     /// Rows and columns inserted, deleted and moved: the ids move with the lines.
-    fn apply_line_ops(&mut self, txn: &mut TransactionMut, ids: &mut SheetIds, ops: &[&StructOp], rows_arr: &ArrayRef, cols_arr: &ArrayRef) {
+    #[allow(clippy::too_many_arguments)]
+    fn apply_line_ops(
+        &mut self,
+        txn: &mut TransactionMut,
+        root: &MapRef,
+        ids: &mut SheetIds,
+        ops: &[&StructOp],
+        rows_arr: &ArrayRef,
+        cols_arr: &ArrayRef,
+    ) {
         for op in ops {
             let (line, arr, limit) = match op.axis {
                 Axis::Rows => (&mut ids.rows, rows_arr, MAX_ROWS),
                 Axis::Cols => (&mut ids.cols, cols_arr, MAX_COLS),
             };
             if let Some(to) = op.move_to {
-                if op.count > 0 && op.at < line.len() {
-                    let end = op.at.saturating_add(op.count).min(line.len());
-                    let moved: Vec<Arc<str>> = line.ids[op.at as usize..end as usize].to_vec();
-                    let mut desired = line.ids.clone();
-                    desired.drain(op.at as usize..end as usize);
-                    let at = (to as usize).min(desired.len());
-                    desired.splice(at..at, moved);
-                    line.ids = desired;
-                    line.reindex();
-                    reorder(arr, txn, &line.ids);
+                if op.count > 0 {
+                    // `move_to` is the first moved line's position in the final list (the same
+                    // coordinate space as `StructOp::map`): materialise ids through both the
+                    // source and the destination before moving so the moved ids land at `to`,
+                    // not clamped to the old materialised prefix, and cells keep their keys.
+                    let source_end = op.at.saturating_add(op.count);
+                    let reach = source_end.max(to.saturating_add(op.count)).saturating_sub(1).min(limit.saturating_sub(1));
+                    if !self.ensure_line(txn, root, arr, line, reach, limit) {
+                        continue;
+                    }
+                    let end = source_end.min(line.len());
+                    if op.at < end {
+                        let moved: Vec<Arc<str>> = line.ids[op.at as usize..end as usize].to_vec();
+                        let mut desired = line.ids.clone();
+                        desired.drain(op.at as usize..end as usize);
+                        let at = (to as usize).min(desired.len());
+                        desired.splice(at..at, moved);
+                        line.ids = desired;
+                        line.reindex();
+                        reorder(arr, txn, &line.ids);
+                    }
                 }
                 continue;
             }
@@ -1180,7 +1200,7 @@ impl Replica {
 
         // Rows and columns inserted and deleted: the ids move with the lines.
         let old_ids = ids.clone();
-        Self::apply_line_ops(self, txn, ids, ops, &rows_arr, &cols_arr);
+        Self::apply_line_ops(self, txn, &root, ids, ops, &rows_arr, &cols_arr);
         let structural = !ops.is_empty();
         let map_row = |p: u32| ops.iter().filter(|o| o.axis == Axis::Rows).try_fold(p, |p, o| o.map(p));
         let map_col = |p: u32| ops.iter().filter(|o| o.axis == Axis::Cols).try_fold(p, |p, o| o.map(p));
@@ -1379,9 +1399,10 @@ impl Replica {
         if self.gap(&u) {
             if self.held.len() >= MAX_HELD {
                 let dropped = self.held.remove(0);
-                if let Ok(u) = Update::decode_v1(&dropped) {
-                    self.repair.merge(u.state_vector());
-                }
+                // `Update::state_vector()` leaves out a client whose first block starts past
+                // clock 0: record each client's highest end clock instead, so an evicted
+                // dependent edit stays a gap until the document covers it.
+                self.repair.merge(end_clocks(&dropped));
             }
             self.held.push(update.to_vec());
             return Ok(());
@@ -1826,6 +1847,68 @@ impl Replica {
         Ok(self.doc.transact().encode_state_as_update_v1(&sv))
     }
 
+    /// Sync step 2 as one or more updates, each at most `limit` bytes. A diff larger than the
+    /// limit is split at state-vector boundaries (prefixes encoded from the document) and sent
+    /// as bounded updates the peer can apply in order; the delete set travels with each.
+    pub fn diffs_for(&self, sv: &[u8], limit: usize) -> Result<Vec<Vec<u8>>, CollabError> {
+        let theirs = StateVector::decode_v1(sv).map_err(|e| CollabError::Corrupt(e.to_string()))?;
+        let full = self.diff_for(sv)?;
+        if limit == 0 || full.len() <= limit {
+            return Ok(vec![full]);
+        }
+        let doc = self.doc.clone();
+        let delete_set = doc.transact().snapshot().delete_set;
+        let ours = doc.transact().state_vector();
+        let mut cursor = theirs;
+        let mut out = Vec::new();
+        loop {
+            let rest = self.diff_for(&cursor.encode_v1())?;
+            if rest.len() <= limit {
+                if !rest.is_empty() {
+                    out.push(rest);
+                }
+                break;
+            }
+            // The client with the most missing clocks we can advance in one bounded prefix.
+            let clients: Vec<(yrs::ClientID, u32)> =
+                ours.iter().filter_map(|(&c, &clock)| (clock > cursor.get(&c)).then_some((c, clock))).collect();
+            let Some(&(client, end)) = clients.first() else {
+                return Err(CollabError::TooLarge { size: rest.len(), limit });
+            };
+            let start = cursor.get(&client).min(end);
+            let piece = |k: u32| -> Result<Vec<u8>, CollabError> {
+                let mut mid = cursor.clone();
+                mid.set_max(client, k);
+                let txn = doc.transact();
+                let mut enc = EncoderV1::new();
+                txn.encode_state_from_snapshot(&Snapshot::new(mid, delete_set.clone()), &mut enc)
+                    .map_err(|e| CollabError::Other(format!("encoding a sync prefix: {e}")))?;
+                let prefix = enc.to_vec();
+                yrs::diff_updates_v1(&prefix, &cursor.encode_v1()).map_err(|e| CollabError::Corrupt(e.to_string()))
+            };
+            let mut lo = start;
+            let mut hi = end;
+            let mut best: Option<(u32, Vec<u8>)> = None;
+            while lo < hi {
+                let mid = lo + (hi - lo).div_ceil(2);
+                match piece(mid) {
+                    Ok(chunk) if chunk.len() <= limit => {
+                        best = Some((mid, chunk));
+                        lo = mid;
+                    }
+                    _ => hi = mid.saturating_sub(1),
+                }
+            }
+            let Some((k, chunk)) = best else {
+                let smallest = piece(start.saturating_add(1))?.len();
+                return Err(CollabError::TooLarge { size: smallest, limit });
+            };
+            out.push(chunk);
+            cursor.set_max(client, k);
+        }
+        Ok(out)
+    }
+
     /// The whole document as one update (snapshots, recovery).
     pub fn full_state(&self) -> Vec<u8> {
         self.doc.transact().encode_state_as_update_v1(&StateVector::default())
@@ -1977,25 +2060,62 @@ fn reorder(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>]) {
         let mut seen = HashSet::new();
         read_ids(Some(a), txn).into_iter().filter(|s| seen.insert(s.clone())).collect()
     };
-    let mut have = distinct(a, txn);
+    let have = distinct(a, txn);
     if have == desired {
         return;
     }
-    for (i, d) in desired.iter().enumerate() {
-        if have.get(i) == Some(d) {
-            continue;
-        }
-        if have.contains(d) {
-            remove_ids(a, txn, &[d.clone()].into_iter().collect());
-        }
-        let yi = y_index(a, txn, i as u32);
-        a.insert(txn, yi, Any::String(d.clone()));
-        have = distinct(a, txn);
+    // The common prefix and suffix stay untouched; only the differing middle changes.
+    let mut pre = 0usize;
+    while pre < have.len() && pre < desired.len() && have[pre] == desired[pre] {
+        pre += 1;
     }
-    if have.len() > desired.len() {
-        let extra: HashSet<Arc<str>> = have.into_iter().skip(desired.len()).collect();
-        remove_ids(a, txn, &extra);
+    let mut suf = 0usize;
+    while suf < have.len() - pre && suf < desired.len() - pre && have[have.len() - 1 - suf] == desired[desired.len() - 1 - suf] {
+        suf += 1;
     }
+    let have_mid = &have[pre..have.len() - suf];
+    let want_mid = &desired[pre..desired.len() - suf];
+    // A single block move is a rotation of the middle: remove and insert only the moved block
+    // so the intervening ids stay in place (a drag across 16,384 columns touches one id).
+    if have_mid.len() == want_mid.len() && !have_mid.is_empty() {
+        let m = have_mid.len();
+        if let Some(k) = (1..m).find(|&k| want_mid[..m - k] == have_mid[k..] && want_mid[m - k..] == have_mid[..k]) {
+            if k <= m - k {
+                let moved: Vec<Arc<str>> = have_mid[..k].to_vec();
+                let gone: HashSet<Arc<str>> = moved.iter().cloned().collect();
+                remove_ids(a, txn, &gone);
+                let yi = y_index(a, txn, (pre + m - k) as u32);
+                a.insert_range(txn, yi, moved.into_iter().map(Any::String).collect::<Vec<_>>());
+            } else {
+                let moved: Vec<Arc<str>> = have_mid[k..].to_vec();
+                let gone: HashSet<Arc<str>> = moved.iter().cloned().collect();
+                remove_ids(a, txn, &gone);
+                let yi = y_index(a, txn, pre as u32);
+                a.insert_range(txn, yi, moved.into_iter().map(Any::String).collect::<Vec<_>>());
+            }
+            return;
+        }
+    }
+    // Any other change (several moves, inserts or deletes): replace the middle in one pass.
+    let gone: HashSet<Arc<str>> = have_mid.iter().cloned().collect();
+    remove_ids(a, txn, &gone);
+    let ins: Vec<Any> = want_mid.iter().cloned().map(Any::String).collect();
+    if !ins.is_empty() {
+        let yi = y_index(a, txn, pre as u32);
+        a.insert_range(txn, yi, ins);
+    }
+}
+
+/// The highest end-exclusive block clock per client in an update (blocks of every kind).
+fn end_clocks(update: &[u8]) -> StateVector {
+    let mut sv = StateVector::default();
+    let Ok(u) = Update::decode_v1(update) else { return sv };
+    for (client, ranges) in u.insertions(true).iter() {
+        for range in ranges.iter() {
+            sv.set_max(*client, range.end);
+        }
+    }
+    sv
 }
 
 /// What schema 1 shares of a workbook, as canonical text: equal on two peers exactly when

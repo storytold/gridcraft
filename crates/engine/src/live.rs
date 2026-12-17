@@ -457,9 +457,15 @@ pub struct LiveClient {
     close_deadline: Option<u64>,
     /// Messages that couldn't be decoded, for diagnostics.
     pub dropped: u64,
-    /// The save request received during the current close, and its successful upload.
+    /// `saveNow` requests this client sent whose room completion (`saved`/`saveFailed`) hasn't
+    /// arrived yet. A cancelled close's request stays counted so a late `saved` can't finish a
+    /// later close.
+    save_requests_pending: u32,
+    /// The save request received during the current close (when this client is the uploader),
+    /// its successful local PUT response, and the room's `saved` completion for that close.
     close_save: Option<u64>,
     close_uploaded: Option<u64>,
+    close_saved: bool,
 }
 
 fn rpc(method: &str, params: Json) -> Pushed {
@@ -500,8 +506,10 @@ impl LiveClient {
             close_tells_shell: false,
             close_deadline: None,
             dropped: 0,
+            save_requests_pending: 0,
             close_save: None,
             close_uploaded: None,
+            close_saved: false,
         }
     }
 
@@ -770,11 +778,16 @@ impl LiveClient {
                 self.end(&format!("This document can't be edited here: {why}"));
             }
             _ => match self.phase {
-                Phase::Live => {
+                Phase::Live | Phase::Closing => {
+                    if self.phase == Phase::Closing {
+                        // The socket dropped before the room confirmed the pre-close save:
+                        // keep the editing session (and its edits) instead of dropping it; the
+                        // connection is retried and synced again.
+                        self.cancel_close();
+                    }
                     self.retry_at = Some(self.now.saturating_add(self.backoff));
                     self.backoff = (self.backoff * 2).min(BACKOFF_MAX_MS);
                 }
-                Phase::Closing => self.finish_close(s),
                 _ => {}
             },
         }
@@ -875,10 +888,16 @@ impl LiveClient {
                     self.actions.push(shell("craft-live:saved", json!({"success": true})));
                     self.notice("info", "Saved in Nextcloud");
                 }
-                // A close finishes only on its own save: a late acknowledgement for a save
-                // from a close that already timed out must not end the new close early.
-                if self.phase == Phase::Closing && !m && self.close_uploaded.is_some() {
-                    self.finish_close(s);
+                // Every `saved` completes one save request; the close's own save is the one that
+                // leaves none pending. A late acknowledgement for a cancelled close consumes its
+                // own request and must not end the new close early. Either editor uploads, and
+                // the room's completion may arrive before or after this uploader's PUT response.
+                if self.save_requests_pending > 0 {
+                    self.save_requests_pending -= 1;
+                }
+                if self.phase == Phase::Closing && !m && self.save_requests_pending == 0 {
+                    self.close_saved = true;
+                    self.check_close_complete(s);
                 }
             }
             "saveFailed" => {
@@ -891,7 +910,10 @@ impl LiveClient {
                     self.save_asked = false;
                     self.actions.push(shell("craft-live:saved", json!({"success": false})));
                 }
-                if self.phase == Phase::Closing {
+                if self.save_requests_pending > 0 {
+                    self.save_requests_pending -= 1;
+                }
+                if self.phase == Phase::Closing && self.save_requests_pending == 0 {
                     // The pre-close save failed: the close is cancelled, so the page (and the
                     // edits it holds) is not dropped by a close the file couldn't honor.
                     self.cancel_close();
@@ -1007,6 +1029,7 @@ impl LiveClient {
                 };
                 if why.is_none() && self.phase == Phase::Closing && self.close_save == Some(save) {
                     self.close_uploaded = Some(save);
+                    self.check_close_complete(s);
                 }
                 if let Some(why) = why {
                     self.control(json!({"type": "saveResult", "id": save, "ok": false, "error": clip(&why, 300)}));
@@ -1075,6 +1098,7 @@ impl LiveClient {
         }
         if self.link == Link::Open {
             self.save_asked = true;
+            self.save_requests_pending = self.save_requests_pending.saturating_add(1);
             self.control(json!({"type": "saveNow"}));
             self.notice("info", "Saving in Nextcloud…");
         } else {
@@ -1093,6 +1117,12 @@ impl LiveClient {
                 self.close_deadline = Some(self.now.saturating_add(CLOSE_SAVE_MS));
                 self.close_save = None;
                 self.close_uploaded = None;
+                self.close_saved = false;
+                // A manual save still awaiting its response may coalesce with this close's
+                // saveNow in the room: it already counts as the completion we wait for.
+                if !self.save_asked {
+                    self.save_requests_pending = self.save_requests_pending.saturating_add(1);
+                }
                 self.control(json!({"type": "saveNow"}));
                 self.notice("info", "Saving in Nextcloud before closing…");
             }
@@ -1111,7 +1141,22 @@ impl LiveClient {
         self.close_tells_shell = false;
         self.close_save = None;
         self.close_uploaded = None;
+        self.close_saved = false;
         self.notice("warning", "Closing was cancelled because the save didn't finish. Your changes are kept; close again once saving works.");
+    }
+
+    /// Finishes the close once the room's `saved` completion and, when this client uploaded the
+    /// file, the successful local PUT response have both arrived (either order).
+    fn check_close_complete(&mut self, s: &mut Session) {
+        if self.phase != Phase::Closing || !self.close_saved {
+            return;
+        }
+        if let Some(id) = self.close_save
+            && self.close_uploaded != Some(id)
+        {
+            return;
+        }
+        self.finish_close(s);
     }
 
     fn finish_close(&mut self, s: &mut Session) {
@@ -1124,6 +1169,8 @@ impl LiveClient {
         self.close_deadline = None;
         self.close_save = None;
         self.close_uploaded = None;
+        self.close_saved = false;
+        self.save_requests_pending = 0;
         self.disconnect(1000, "closed");
         self.make_read_only(s);
         if self.close_tells_shell {

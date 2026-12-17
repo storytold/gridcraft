@@ -432,7 +432,6 @@ impl Manifest {
 /// with the plugin's state lock: `status()` and `stop()` don't wait for the plugin's answer.
 struct Running {
     conn: Mutex<Connection>,
-    generation: u64,
     /// Set when the plugin is stopped; a waiting request gives up instead of timing out.
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -458,6 +457,9 @@ pub struct Plugin {
     /// Incremented whenever an invalidation clears this plugin's cache, so a reply computed
     /// before it is not stored afterwards.
     invalidated: std::sync::atomic::AtomicU64,
+    /// The newest connection generation this plugin ever started (0 before the first). Kept
+    /// while idle too, so pushes from a superseded or replaced process are told apart.
+    latest_generation: std::sync::atomic::AtomicU64,
     /// Off: listed, but its functions, commands and ribbon and menu items are gone.
     enabled: std::sync::atomic::AtomicBool,
     /// Where it was installed from (`.craft-source.json`), for plugins installed from GitHub.
@@ -486,6 +488,34 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
+/// Locks a running plugin's connection without waiting past `deadline`: `None` when the budget
+/// runs out because another request (a slow event) still holds it.
+#[cfg(not(target_arch = "wasm32"))]
+fn lock_connection<'a>(running: &'a Running, deadline: std::time::Instant) -> Option<MutexGuard<'a, Connection>> {
+    loop {
+        match running.conn.try_lock() {
+            Ok(g) => return Some(g),
+            Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let left = deadline.checked_duration_since(std::time::Instant::now())?;
+                if left.is_zero() {
+                    return None;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(5)));
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn lock_connection<'a>(running: &'a Running, _deadline: std::time::Instant) -> Option<MutexGuard<'a, Connection>> {
+    match running.conn.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 impl Plugin {
     fn new(manifest: Manifest, dir: PathBuf) -> Plugin {
         Plugin {
@@ -494,6 +524,7 @@ impl Plugin {
             starting: Mutex::new(()),
             cache: Mutex::new(HashMap::new()),
             invalidated: std::sync::atomic::AtomicU64::new(0),
+            latest_generation: std::sync::atomic::AtomicU64::new(0),
             enabled: std::sync::atomic::AtomicBool::new(true),
             source: install::read_source(&dir),
             dir,
@@ -569,7 +600,20 @@ impl Plugin {
     /// [`Plugin::request`], answering the plugin's `host/…` requests with `host` meanwhile.
     fn request_with(&self, method: &str, params: Json, timeout: Duration, host: &mut HostHandler<'_>) -> Result<Json, String> {
         // The deadline starts here, before a blocked or busy connection can delay acquisition.
-        let started = std::time::Instant::now();
+        let deadline = std::time::Instant::now() + timeout;
+        self.request_until(method, params, timeout, deadline, host)
+    }
+
+    /// [`Plugin::request_with`] with an absolute deadline shared with the caller: queue waiting,
+    /// connection-mutex acquisition and delivery all use one budget (document events).
+    pub(crate) fn request_until(
+        &self,
+        method: &str,
+        params: Json,
+        timeout: Duration,
+        deadline: std::time::Instant,
+        host: &mut HostHandler<'_>,
+    ) -> Result<Json, String> {
         // A host request of this plugin's (a macro writing cells) can recalculate a formula that
         // calls the plugin again: that waits for nobody, it fails (the cell shows #VALUE!).
         if BUSY.with(|b| b.borrow().contains(&self.manifest.id)) {
@@ -579,7 +623,7 @@ impl Plugin {
         self.start_requirements()?;
         let was_failed = self.failed();
         BUSY.with(|b| b.borrow_mut().push(self.manifest.id.clone()));
-        let r = self.request_inner(method, params, timeout, started, host);
+        let r = self.request_inner(method, params, timeout, deadline, host);
         BUSY.with(|b| {
             let mut b = b.borrow_mut();
             if let Some(i) = b.iter().rposition(|x| *x == self.manifest.id) {
@@ -593,12 +637,18 @@ impl Plugin {
         r
     }
 
-    fn request_inner(&self, method: &str, params: Json, timeout: Duration, started: std::time::Instant, host: &mut HostHandler<'_>) -> Result<Json, String> {
+    fn request_inner(&self, method: &str, params: Json, timeout: Duration, deadline: std::time::Instant, host: &mut HostHandler<'_>) -> Result<Json, String> {
         let expired = || format!("{method} took longer than {} ms", timeout.as_millis());
-        let _ = remaining_timeout(started, timeout).ok_or_else(expired)?;
+        let left = || deadline.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero());
+        let _ = left().ok_or_else(expired)?;
         let running = self.connection()?;
-        let left = remaining_timeout(started, timeout).ok_or_else(expired)?;
-        let result = lock(&running.conn).request_with(method, params, left, host);
+        let _ = left().ok_or_else(expired)?;
+        let Some(mut conn) = lock_connection(&running, deadline) else {
+            return self.finish_request(&running, Err(RequestError { message: expired(), fatal: true }));
+        };
+        let left = left().ok_or_else(expired)?;
+        let result = conn.request_with(method, params, left, host);
+        drop(conn);
         self.finish_request(&running, result)
     }
 
@@ -665,6 +715,7 @@ impl Plugin {
             }
         }
         let generation = next_connection_generation();
+        self.latest_generation.store(generation, std::sync::atomic::Ordering::SeqCst);
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut conn = match Connection::start(&self.manifest, &self.dir, generation, cancel.clone()) {
             Ok(conn) => conn,
@@ -711,7 +762,7 @@ impl Plugin {
             return Err(e.message);
         }
         let notifier = conn.sender();
-        let running = Arc::new(Running { conn: Mutex::new(conn), generation, cancel });
+        let running = Arc::new(Running { conn: Mutex::new(conn), cancel });
         {
             let mut guard = lock(&self.state);
             if !self.enabled() || self.retired.load(std::sync::atomic::Ordering::Relaxed) || matches!(guard.0, State::Failed(_)) {
@@ -785,13 +836,10 @@ impl Plugin {
         }
     }
 
-    /// The generation of the process that is running, if one is: a stale exit event (from a
-    /// connection a replacement replaced) is told apart by it.
-    pub fn running_generation(&self) -> Option<u64> {
-        match &lock(&self.state).0 {
-            State::Running(r) => Some(r.generation),
-            _ => None,
-        }
+    /// The newest connection generation this plugin started (0 before any): a push or exit
+    /// event from a superseded or replaced process is told apart by it, even while idle.
+    pub fn latest_generation(&self) -> u64 {
+        self.latest_generation.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The process exited on its own: it's started again on next use.
@@ -965,6 +1013,7 @@ impl Plugin {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn remaining_timeout(started: std::time::Instant, timeout: Duration) -> Option<Duration> {
     timeout.checked_sub(started.elapsed()).filter(|left| !left.is_zero())
 }
@@ -1347,8 +1396,10 @@ fn remove(id: &str) -> bool {
     for name in lock(&plugin.registered).take().unwrap_or_default() {
         gridcraft_calc::external::unregister(&name);
     }
+    // Set before stopping: a start in flight either publishes first (and stop shuts it down) or
+    // sees the flag and refuses to publish (connection's check under the state lock).
+    plugin.retired.store(true, std::sync::atomic::Ordering::SeqCst);
     plugin.stop();
-    plugin.retired.store(true, std::sync::atomic::Ordering::Relaxed);
 
     true
 }

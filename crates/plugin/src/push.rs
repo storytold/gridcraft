@@ -227,11 +227,11 @@ mod tests {
     fn an_older_lifecycle_event_does_not_remove_a_newer_one() {
         let _one = queue_test_lock();
         let _ = super::take();
-        push("t.generations", Incoming::Exited { why: "new".into() }, 2);
-        push("t.generations", Incoming::Exited { why: "old".into() }, 1);
+        push("t.generations", Incoming::Exited { why: "new".into(), generation: 2 }, 2);
+        push("t.generations", Incoming::Exited { why: "old".into(), generation: 1 }, 1);
         let all = super::take();
         assert!(
-            all.iter().any(|p| p.generation == 2 && matches!(&p.incoming, Incoming::Exited { why } if why == "new")),
+            all.iter().any(|p| p.generation == 2 && matches!(&p.incoming, Incoming::Exited { why, .. } if why == "new")),
             "the newer generation's exit must stay queued: {all:?}"
         );
     }

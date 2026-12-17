@@ -35,6 +35,8 @@ const WRONG_KEY_AFTER: u32 = 10;
 const AWARENESS_MS: u64 = 50;
 /// A transport that exited is started again after this long.
 const RESTART_MS: u64 = 3_000;
+/// At most how often a room asks the room for missing updates while it has a gap.
+const REPAIR_MS: u64 = 1_000;
 /// Highlights of others' edits kept for the interface.
 const MAX_REMOTE_EDITS: usize = 2_000;
 /// Rooms per transport (protocol 2, section 7).
@@ -132,6 +134,8 @@ pub struct Room {
     last_awareness_at: u64,
     /// The transport exited at this time (it's started again after [`RESTART_MS`]).
     exited_at: Option<u64>,
+    /// When the room last asked for missing updates because of a gap.
+    last_repair_at: Option<u64>,
     /// Messages for a transport served in memory ([`Session::collab_serve_in_memory`]).
     outbox: std::cell::RefCell<Vec<Json>>,
     in_memory: bool,
@@ -416,6 +420,7 @@ fn join_with(s: &mut Session, p: &Json, in_memory: bool) -> Result<Json> {
         last_awareness: None,
         last_awareness_at: 0,
         exited_at: None,
+        last_repair_at: None,
         outbox: Default::default(),
         in_memory,
         notices: vec![],
@@ -821,47 +826,57 @@ impl Session {
         // Remote changes into the workbooks.
         let mut rooms = std::mem::take(&mut self.collab.rooms);
         for r in rooms.iter_mut() {
-            if r.refused.is_some() || !r.replica.has_changes() {
+            if r.refused.is_some() {
                 continue;
             }
-            flush(self, r);
-            let Some(cur) = self.docs.iter().find(|d| d.uid == r.doc).map(|d| d.wb.clone()) else { continue };
-            let rep = &mut r.replica;
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rep.refresh(&cur)));
-            match res {
-                Ok(Ok(Some(out))) => {
-                    let was_joining = r.joining;
-                    r.joining = false;
-                    let uid = r.doc;
-                    apply_refreshed(self, uid, out, Some(r));
-                    if was_joining {
-                        if let Some(d) = self.docs.iter_mut().find(|d| d.uid == uid) {
-                            d.saved = d.wb.clone();
-                            if let Some(t) = r.replica.title() {
-                                d.title = t;
+            if r.replica.has_changes() {
+                flush(self, r);
+                if let Some(cur) = self.docs.iter().find(|d| d.uid == r.doc).map(|d| d.wb.clone()) {
+                    let rep = &mut r.replica;
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rep.refresh(&cur)));
+                    match res {
+                        Ok(Ok(Some(out))) => {
+                            let was_joining = r.joining;
+                            r.joining = false;
+                            let uid = r.doc;
+                            apply_refreshed(self, uid, out, Some(r));
+                            if was_joining {
+                                if let Some(d) = self.docs.iter_mut().find(|d| d.uid == uid) {
+                                    d.saved = d.wb.clone();
+                                    if let Some(t) = r.replica.title() {
+                                        d.title = t;
+                                    }
+                                }
+                                r.last_awareness = None;
                             }
+                            changed = true;
                         }
-                        r.last_awareness = None;
+                        Ok(Ok(None)) => {}
+                        Ok(Err(e @ CollabError::Mismatch { .. })) => {
+                            r.notices.push(e.to_string());
+                            r.refused = Some(e.to_string());
+                            changed = true;
+                        }
+                        Ok(Err(e)) => {
+                            r.message = Some(e.to_string());
+                            changed = true;
+                        }
+                        Err(_) => {
+                            r.message = Some("A change from the room couldn't be applied".into());
+                            changed = true;
+                        }
                     }
-                    changed = true;
-                }
-                Ok(Ok(None)) => {}
-                Ok(Err(e @ CollabError::Mismatch { .. })) => {
-                    r.notices.push(e.to_string());
-                    r.refused = Some(e.to_string());
-                    changed = true;
-                }
-                Ok(Err(e)) => {
-                    r.message = Some(e.to_string());
-                    changed = true;
-                }
-                Err(_) => {
-                    r.message = Some("A change from the room couldn't be applied".into());
-                    changed = true;
                 }
             }
+            // A held update changes no workbook and sets no change flag: check gaps on their
+            // own, rate-limited so an unresolved gap doesn't ask every frame.
             if r.replica.has_gaps() && r.state == RoomState::Online {
-                notify(r, "collab/sync1", json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())}));
+                if r.last_repair_at.is_none_or(|t| now.saturating_sub(t) >= REPAIR_MS) {
+                    r.last_repair_at = Some(now);
+                    notify(r, "collab/sync1", json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())}));
+                }
+            } else if !r.replica.has_gaps() {
+                r.last_repair_at = None;
             }
         }
         rooms.append(&mut self.collab.rooms);
@@ -953,6 +968,7 @@ impl Session {
     /// Writes [`Session::collab_recovery`] into the recovery folder (the app does this with its
     /// AutoRecover timer).
     pub fn save_collab_recovery(&self) {
+        static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let Some(dir) = &self.collab.recovery_dir else { return };
         for r in self.collab.rooms.iter().filter(|r| r.replica.is_ready()) {
             let state = r.replica.full_state();
@@ -967,8 +983,20 @@ impl Session {
                 None => state,
             };
             let body = json!({"room": r.room, "plugin": r.plugin, "keyed": r.key.is_some(), "update": gridcraft_collab::b64_encode(&stored)});
-            let path = dir.join(recovery_name(&r.room, &r.plugin));
-            if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, body.to_string())) {
+            let name = recovery_name(&r.room, &r.plugin);
+            let path = dir.join(&name);
+            // Write the complete snapshot to a temporary file in the recovery directory and
+            // replace the previous one atomically: a crash or full disk keeps the old file.
+            let tmp = dir.join(format!(
+                "{name}.{}-{}.tmp",
+                std::process::id(),
+                NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            let saved = std::fs::create_dir_all(dir)
+                .and_then(|_| std::fs::write(&tmp, body.to_string()))
+                .and_then(|_| std::fs::rename(&tmp, &path));
+            if let Err(e) = saved {
+                let _ = std::fs::remove_file(&tmp);
                 log::warn!("collab: can't keep the room's state for recovery: {e}");
             }
         }
@@ -1074,21 +1102,22 @@ fn process_exited(s: &mut Session, plugin: &str, why: &str) -> bool {
 
 #[allow(clippy::cognitive_complexity)] // One router fans the plugin's incoming messages out; each arm stays a few lines.
 fn handle(s: &mut Session, p: Pushed) -> bool {
-    if p.generation > 0
-        && let Some(plugin) = gridcraft_plugin::get(&p.plugin)
-        && plugin.running_generation().is_some_and(|g| g != p.generation)
-    {
+    if p.generation > 0 {
         // Every push carries the connection that sent it: a queued message from a replaced
-        // process must not be applied to (or answered by) its replacement.
-        return false;
+        // process (or an unloaded add-in) must not be applied to (or answered by) its
+        // replacement — even while that replacement is idle and hasn't started a connection.
+        let current = gridcraft_plugin::get(&p.plugin).map(|plugin| plugin.latest_generation());
+        if current != Some(p.generation) {
+            return false;
+        }
     }
     let msg = match p.incoming {
         Incoming::Message(m) => m,
         Incoming::Exited { why, generation } => {
             // An exit from a connection a replacement already replaced says nothing about the
-            // running one: ignore it.
-            if let Some(plugin) = gridcraft_plugin::get(&p.plugin)
-                && plugin.running_generation().is_some_and(|g| g != generation)
+            // running one (or a replacement that hasn't started yet): ignore it.
+            if generation > 0
+                && gridcraft_plugin::get(&p.plugin).map(|plugin| plugin.latest_generation()) != Some(generation)
             {
                 return false;
             }
@@ -1168,25 +1197,31 @@ fn handle(s: &mut Session, p: Pushed) -> bool {
             if r.refused.is_some() {
                 return false;
             }
-            match r.replica.diff_for(&sv) {
-                Ok(diff) => match seal(r, "collab/sync2", &diff) {
-                    Ok(u) => {
-                        let mut out = json!({"room": r.room, "update": u});
-                        if let Some(to) = params.get("from").or_else(|| params.get("clientId")).filter(|c| c.is_u64()) {
-                            out["to"] = to.clone();
-                        }
-                        notify(r, "collab/sync2", out);
-                        // The asker has changes we lack: ask back.
-                        if r.replica.lacks(&sv) {
-                            notify(
-                                r,
-                                "collab/sync1",
-                                json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())}),
-                            );
+            match r.replica.diffs_for(&sv, gridcraft_collab::MAX_UPDATE) {
+                Ok(diffs) => {
+                    // A diff over 16 MiB comes as several bounded sync2 updates the asker
+                    // applies in order (each within the remote size limit).
+                    for diff in diffs {
+                        match seal(r, "collab/sync2", &diff) {
+                            Ok(u) => {
+                                let mut out = json!({"room": r.room, "update": u});
+                                if let Some(to) = params.get("from").or_else(|| params.get("clientId")).filter(|c| c.is_u64()) {
+                                    out["to"] = to.clone();
+                                }
+                                notify(r, "collab/sync2", out);
+                            }
+                            Err(e) => log::warn!("collab {room}: {e}"),
                         }
                     }
-                    Err(e) => log::warn!("collab {room}: {e}"),
-                },
+                    // The asker has changes we lack: ask back.
+                    if r.replica.lacks(&sv) {
+                        notify(
+                            r,
+                            "collab/sync1",
+                            json!({"room": r.room, "stateVector": gridcraft_collab::b64_encode(&r.replica.state_vector())}),
+                        );
+                    }
+                }
                 Err(e) => log::warn!("collab {room}: sync1: {e}"),
             }
             false
@@ -1286,8 +1321,16 @@ fn snapshot(s: &mut Session, plugin: &str, params: &Json) -> std::result::Result
                 // A cell update and this request can arrive in one poll: `r.replica` already has
                 // it, but the workbook has not been refreshed yet. Export the same revision.
                 let wb = s.docs.iter().find(|d| d.uid == r.doc).map(|d| d.wb.clone()).unwrap_or_default();
-                if let Ok(Some(refreshed)) = r.replica.refresh(&wb) {
-                    apply_refreshed(s, r.doc, refreshed, Some(&mut r));
+                match r.replica.refresh(&wb) {
+                    Ok(Some(refreshed)) => apply_refreshed(s, r.doc, refreshed, Some(&mut r)),
+                    Ok(None) => {}
+                    Err(e) => {
+                        if matches!(&e, CollabError::Mismatch { .. }) {
+                            r.notices.push(e.to_string());
+                            r.refused = Some(e.to_string());
+                        }
+                        return Err(err(e.to_string()));
+                    }
                 }
                 if let Some(d) = s.docs.iter().find(|d| d.uid == r.doc) {
                     // `format`: the file's own format (craft-live asks for it), written when GridCraft

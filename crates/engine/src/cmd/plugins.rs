@@ -586,6 +586,26 @@ fn restore_before_host(s: &mut Session, baseline: &Option<HostBaseline>) {
     }
 }
 
+/// Commands a plugin's returned batch can't run: plugin management, history commands that pop
+/// or rewrite entries from before the batch, and commands that open, close or switch workbooks
+/// (the batch is one atomic step on the active workbook's baseline).
+fn forbidden_batch_command(id: &str) -> bool {
+    id.starts_with("plugins.")
+        || matches!(
+            id,
+            "edit.undo"
+                | "edit.redo"
+                | "file.new"
+                | "file.open"
+                | "file.close"
+                | "window.activate"
+                | "window.close"
+                | "collab.join"
+                | "collab.share"
+                | "collab.leave"
+        )
+}
+
 fn run(s: &mut Session, p: &Json) -> Result<Json> {
     const ID: &str = "plugins.run";
     let plugin = str_param(p, "plugin").ok_or_else(|| bad(ID, "missing `plugin`"))?;
@@ -623,7 +643,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         });
         return Ok(json!({"ran": 0, "office": office}));
     }
-    if let Some((id, _)) = reply.commands.iter().find(|(id, _)| id.starts_with("plugins.")) {
+    if let Some((id, _)) = reply.commands.iter().find(|(id, _)| forbidden_batch_command(id)) {
         restore_before_host(s, &before_host);
         return Err(bad(ID, format!("a plugin command can't run `{id}`")));
     }

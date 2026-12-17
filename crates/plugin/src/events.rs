@@ -73,11 +73,12 @@ pub(crate) fn host_during_event(plugin: &str, event: &str, method: &str, params:
 /// opening recalculation (protocol 2.2): the recalculation goes ahead after it.
 pub const OPENED_BEFORE_CALC_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Sends `event` to one plugin and records what came of it.
-fn deliver(plugin: &crate::Plugin, event: &str, params: &Json, wait: Duration) {
+/// Sends `event` to one plugin and records what came of it. `deadline` is the shared budget:
+/// queue waiting, connection acquisition and the request all count against it.
+fn deliver(plugin: &crate::Plugin, event: &str, params: &Json, wait: Duration, deadline: std::time::Instant) {
     let id = plugin.manifest.id.clone();
     let method = format!("events/{event}");
-    let r = plugin.request_with(&method, params.clone(), wait, &mut |m, p| host_during_event(&id, event, m, p));
+    let r = plugin.request_until(&method, params.clone(), wait, deadline, &mut |m, p| host_during_event(&id, event, m, p));
     match r {
         Ok(answer) => {
             if let Some(text) = answer.get("message").and_then(Json::as_str).map(str::trim).filter(|t| !t.is_empty()) {
@@ -207,7 +208,10 @@ mod native {
                     continue;
                 }
                 // A plugin's misbehaviour must not end the thread (the next events still go out).
-                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| deliver(&plugin, &event, &params, timeout(&event))));
+                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let wait = timeout(&event);
+                    deliver(&plugin, &event, &params, wait, Instant::now() + wait)
+                }));
                 if ok.is_err() {
                     log::warn!("plugin {}: events/{event} failed unexpectedly", plugin.manifest.id);
                 }
@@ -228,14 +232,17 @@ mod native {
         if subs.is_empty() {
             return;
         }
-        wait_idle(wait);
+        // One deadline for the queued events and every plugin's delivery: a plugin busy with a
+        // slow event cannot push the opening wait past its documented bound.
+        let deadline = Instant::now() + wait;
+        wait_idle_until(deadline);
         let mut later = false;
         for plugin in subs {
             if crate::BUSY.with(|b| b.borrow().contains(&plugin.manifest.id)) {
                 later = true;
                 continue;
             }
-            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| deliver(&plugin, event, &params, wait)));
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| deliver(&plugin, event, &params, wait, deadline)));
             if ok.is_err() {
                 log::warn!("plugin {}: events/{event} failed unexpectedly", plugin.manifest.id);
             }
@@ -261,7 +268,10 @@ mod native {
     /// Waits until every event sent so far has been delivered, at most `timeout`. True when they
     /// all were.
     pub fn wait_idle(timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
+        wait_idle_until(Instant::now() + timeout)
+    }
+
+    fn wait_idle_until(deadline: Instant) -> bool {
         let (lock, cv) = queue();
         let mut q = crate::lock(lock);
         while q.pending > 0 {

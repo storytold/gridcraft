@@ -623,7 +623,8 @@ fn chat_clear_and_undo() {
 fn an_evicted_update_keeps_requesting_repair() {
     let mut peers = room(2, 77);
     let mut updates = Vec::new();
-    // MAX_HELD + 2: the first update is evicted after the later ones arrive out of order.
+    // MAX_HELD + 2 sequential edits: deliver the newest first, then edits 2..=1,001, then the
+    // first, so the queue evicts the newest (a dependent update whose own state vector is empty).
     for i in 0..1_002 {
         updates.push(
             peers[0]
@@ -634,24 +635,32 @@ fn an_evicted_update_keeps_requesting_repair() {
                 .expect("an update"),
         );
     }
-    for u in &updates[1..] {
+    let newest = updates.pop().expect("the newest edit");
+    let first = updates.remove(0);
+    peers[1].rep.apply_update(&newest).expect("held");
+    for u in &updates {
         peers[1].rep.apply_update(u).expect("held");
     }
-    // Filling the gap drains the queue, but the evicted change is still missing.
-    peers[1].rep.apply_update(&updates[0]).expect("the missing predecessor");
+    // Applying the first edit drains the retained queue (edits 2..=1,001); the evicted newest
+    // edit must still be reported as a gap before the full sync.
+    peers[1].rep.apply_update(&first).expect("the missing predecessor");
+    peers[1].refresh();
+    assert_eq!(peers[1].wb.sheets[0].value(CellRef::new(0, 0)), Value::Number(1000.0), "the retained edits applied");
     assert!(peers[1].rep.has_gaps(), "an evicted update must keep the repair loop asking");
     let state = peers[0].rep.full_state();
     peers[1].receive(&state);
     assert!(!peers[1].rep.has_gaps(), "a full state covers the dropped clocks");
+    assert_eq!(peers[1].wb.sheets[0].value(CellRef::new(0, 0)), Value::Number(1001.0));
 }
 
 #[test]
 fn a_column_move_keeps_the_column_ids() {
     let mut peers = room(2, 78);
+    let sel = peers[0].rep.selection_to_ids(0, &[RangeRef::cell(CellRef::new(0, 1))]).expect("B's selection ids");
     let u = peers[0]
         .edit(|wb| {
             let sh = Arc::make_mut(&mut wb.sheets[0]);
-            let moved: Vec<(CellRef, Cell)> = sh.cells.iter().filter(|(c, _)| c.col == 1).map(|(c, v)| (c, v.clone())).collect();
+            let moved = sh.take_cells(RangeRef::cols(1, 1));
             sh.cells.shift_cols(2, -1);
             for (cell, value) in moved {
                 sh.cells.set(CellRef::new(cell.row, 3), value);
@@ -660,6 +669,9 @@ fn a_column_move_keeps_the_column_ids() {
         })
         .expect("an update");
     peers[1].receive(&u);
+    let (si, ranges) = peers[1].rep.selection_from_ids(&sel).expect("the moved id resolves");
+    assert_eq!(si, 0);
+    assert_eq!(ranges, vec![RangeRef::cell(CellRef::new(0, 3))], "B's column id is at the destination, not a fresh id");
     let u = peers[1]
         .edit(|wb| {
             Arc::make_mut(&mut wb.sheets[0]).set_value(CellRef::new(0, 3), Value::Text("moved".into()));
@@ -671,5 +683,32 @@ fn a_column_move_keeps_the_column_ids() {
         let sh = &p.wb.sheets[0];
         assert_eq!(sh.value(CellRef::new(0, 3)), Value::Text("moved".into()));
         assert_eq!(sh.value(CellRef::new(1, 3)), Value::Number(1.5), "the moved column's cell followed its id");
+        assert_eq!(sh.value(CellRef::new(1, 1)), Value::Empty, "the source cells were taken out, not copied");
     }
+}
+
+#[test]
+fn a_large_sync_diff_is_split_into_bounded_updates() {
+    let mut peers = room(2, 79);
+    for i in 0..40 {
+        peers[0]
+            .edit(|wb| {
+                Arc::make_mut(&mut wb.sheets[0])
+                    .set_value(CellRef::new(i, 0), Value::Text(format!("value {i} {}", "x".repeat(200)).into()));
+                vec![]
+            })
+            .expect("an update");
+    }
+    let old_sv = peers[1].rep.state_vector();
+    let chunks = peers[0].rep.diffs_for(&old_sv, 1024).expect("chunks");
+    assert!(chunks.len() > 1, "the diff is split into bounded updates");
+    assert!(chunks.iter().all(|c| c.len() <= 1024), "{:?}", chunks.iter().map(Vec::len).collect::<Vec<_>>());
+    for c in &chunks {
+        peers[1].rep.apply_update(c).expect("a bounded chunk applies");
+    }
+    peers[1].refresh();
+    assert_eq!(fingerprint(&peers[1].wb), fingerprint(&peers[0].wb), "the chunks bring the peer up to date");
+    let current = peers[0].rep.state_vector();
+    let none = peers[0].rep.diffs_for(&current, 1024).expect("no diff");
+    assert!(none.iter().all(|c| c.len() <= 1024));
 }
