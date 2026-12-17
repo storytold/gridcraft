@@ -124,10 +124,6 @@ fn marking_the_chart_decorative_clears_the_description() {
     assert!(f.alt_decorative, "the checkbox marks the chart decorative");
     assert_eq!(f.alt_description, None, "decorative clears the saved description");
     assert_eq!(undo_len(&h), before + 1, "one chart.set, one undo step");
-    assert_eq!(
-        h.get_by_role_and_label(Role::TextInput, "Description").value().unwrap_or_default(),
-        "",
-        "decorative clears the description box"
-    );
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Description").value().unwrap_or_default(), "", "decorative clears the description box");
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Mark as decorative").accesskit_node().toggled(), Some(Toggled::True));
 }

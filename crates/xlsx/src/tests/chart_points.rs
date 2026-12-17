@@ -99,10 +99,9 @@ fn a_stale_base_colour_record_is_refreshed_and_dropped() {
     let red = [0xC8, 0x00, 0x00, 0xFF];
     let blue = gridcraft_model::Color::rgb(0x1F, 0x77, 0xB4);
     ch.series[0].color = Some(blue);
-    ch.format.series.insert(
-        0,
-        ChartSeriesFormat { fill_color: Some(red), base_fill_color: Some(gridcraft_model::Color::Auto), ..Default::default() },
-    );
+    ch.format
+        .series
+        .insert(0, ChartSeriesFormat { fill_color: Some(red), base_fill_color: Some(gridcraft_model::Color::Auto), ..Default::default() });
 
     let back = read(&write(&ch));
     assert_eq!(back.series[0].color, Some(blue), "the colour chosen after the override is not lost");
@@ -226,10 +225,7 @@ fn out_of_range_and_duplicate_indices_are_tolerated() {
     // all, so the entry is dropped instead of being clamped onto another point.
     let ser = format!("{}{}", dpt(70_000, &fill_style("ABCDEF")), "<c:val><c:numLit/></c:val>");
     let chart = read(&native_chart(&ser, None));
-    assert!(
-        chart.format.series.get(&0).is_none_or(|series| series.points.is_empty()),
-        "an unrepresentable index leaves no point override behind"
-    );
+    assert!(chart.format.series.get(&0).is_none_or(|series| series.points.is_empty()), "an unrepresentable index leaves no point override behind");
 }
 
 #[test]

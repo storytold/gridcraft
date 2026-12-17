@@ -161,9 +161,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                     (false, false) => None,
                     (true, false) => Some(format!("translate({}, 0) scale(-1, 1)", num(2.0 * (*x + *w / 2.0)))),
                     (false, true) => Some(format!("translate(0, {}) scale(1, -1)", num(2.0 * (*y + *h / 2.0)))),
-                    (true, true) => {
-                        Some(format!("translate({}, {}) scale(-1, -1)", num(2.0 * (*x + *w / 2.0)), num(2.0 * (*y + *h / 2.0))))
-                    }
+                    (true, true) => Some(format!("translate({}, {}) scale(-1, -1)", num(2.0 * (*x + *w / 2.0)), num(2.0 * (*y + *h / 2.0)))),
                 };
                 let crop_id = crop.map(|c| image_clip_id(*x, *y, *w, *h, c));
                 let poly_id = clip.map(|pts| image_poly_clip_id(*x, *y, *w, *h, crop, pts));

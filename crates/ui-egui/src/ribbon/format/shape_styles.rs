@@ -192,12 +192,7 @@ mod tests {
         // The combo column series had a hidden outline: choosing a preset restores a visible width.
         let mut format = gridcraft_engine::model::ChartFormat::default();
         format.series.insert(0, ChartSeriesFormat { border_width: Some(0.0), ..Default::default() });
-        assert!(crate::chart_tools::set_line(
-            &mut format,
-            ChartElement::Series(0),
-            [1, 2, 3, 255],
-            outline_kind(&chart, ChartElement::Series(0))
-        ));
+        assert!(crate::chart_tools::set_line(&mut format, ChartElement::Series(0), [1, 2, 3, 255], outline_kind(&chart, ChartElement::Series(0))));
         assert!(format.series[&0].border_width.unwrap() > 0.0, "a combo column series gets a visible outline");
     }
 }

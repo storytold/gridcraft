@@ -471,7 +471,15 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
         && ui
             .input(|i| i.pointer.interact_pos())
             .is_some_and(|p| crate::chart_tools::open_submenu_rect(ui.ctx(), id).is_some_and(|rect| rect.contains(p)));
-    if close || crate::framework::escape_pressed(ui.ctx()) || outside_press_dismisses(ui.input(|i| i.pointer.any_pressed()), resp.response.contains_pointer() || resp.response.hovered() || ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| resp.response.rect.contains(p)) || in_submenu)
+    if close
+        || crate::framework::escape_pressed(ui.ctx())
+        || outside_press_dismisses(
+            ui.input(|i| i.pointer.any_pressed()),
+            resp.response.contains_pointer()
+                || resp.response.hovered()
+                || ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| resp.response.rect.contains(p))
+                || in_submenu,
+        )
     {
         app.grid.object_menu = None;
     }

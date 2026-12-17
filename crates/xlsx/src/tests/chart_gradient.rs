@@ -227,8 +227,7 @@ fn a_gradient_stop_exports_the_combined_opacity() {
     let mut first = stop(0, [0xFF, 0x00, 0x00], Some(50));
     first.color[3] = 128;
     // A second stop at another position: a one-stop gradient is dropped by `sanitized`.
-    ch.format.chart_area.gradient =
-        Some(ChartGradient { stops: vec![first, stop(1000, [0x00, 0x00, 0xFF], None)], angle: Some(0.0), path: None });
+    ch.format.chart_area.gradient = Some(ChartGradient { stops: vec![first, stop(1000, [0x00, 0x00, 0xFF], None)], angle: Some(0.0), path: None });
     let xml = write(&ch);
     assert!(xml.contains(r#"<a:alpha val="25000"/>"#), "50% of 128/255 is ~25%: {xml}");
 }

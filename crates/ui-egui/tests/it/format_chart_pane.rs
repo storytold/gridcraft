@@ -1,7 +1,10 @@
 //! The Format pane's Excel-shaped frame: the element-specific title, the category tabs, the
 //! gallery tiles that select a page, the section order per element, and the Alt Text section.
 
-use egui::{Event, Key, Modifiers, accesskit::{Role, Toggled}};
+use egui::{
+    Event, Key, Modifiers,
+    accesskit::{Role, Toggled},
+};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
 use gridcraft_engine::model::{ChartEffects, ChartGradientPath};
@@ -248,10 +251,7 @@ fn series_pane_offers_a_point_selector() {
     let (mut h, _) = open_pane();
     select_element(&mut h, "Chart Area", "Series 1 — North");
     assert!(h.query_by_label("Point").is_some(), "the series page names the point selector");
-    let all = h
-        .get_all_by_role_and_label(Role::CheckBox, "All")
-        .find(|node| node.rect().left() > 800.0)
-        .expect("the point selector starts on All");
+    let all = h.get_all_by_role_and_label(Role::CheckBox, "All").find(|node| node.rect().left() > 800.0).expect("the point selector starts on All");
     assert_eq!(all.accesskit_node().toggled(), Some(Toggled::True), "the whole series is selected first");
     pick_point(&mut h, 2);
     assert_eq!(picked_point(&h), "2", "the selector shows the chosen point");
@@ -979,8 +979,7 @@ fn stop_transparency_reads_the_color_alpha_and_normalizes_both_fields() {
 /// the grid's chart-arrow handling instead of being swallowed by that focus.
 #[test]
 fn each_right_arrow_moves_the_element_while_the_pane_is_open() {
-    const ELEMENTS: [&str; 8] =
-        ["Chart Area", "Plot Area", "Chart Title", "Horizontal Axis", "Vertical Axis", "Gridlines", "Legend", "Data Series"];
+    const ELEMENTS: [&str; 8] = ["Chart Area", "Plot Area", "Chart Title", "Horizontal Axis", "Vertical Axis", "Gridlines", "Legend", "Data Series"];
     let element = |h: &Harness| {
         h.get_all_by_role(Role::ComboBox)
             .filter(|node| node.rect().left() > 800.0)
