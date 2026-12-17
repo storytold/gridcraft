@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use gridcraft_core::{DateSystem, RangeRef};
 use gridcraft_model::{
-    CalcMode, CellPicture, DefinedName, PhoneticString, Sheet, ShowObjects, Style, StyleId, StyleTable, Visibility, Workbook, WorkbookView,
+    CalcMode, CellPicture, DefinedName, IndirectReferenceSyntax, PhoneticString, Sheet, ShowObjects, Style, StyleId, StyleTable, Visibility,
+    Workbook, WorkbookView,
 };
 
 use crate::package::{Package, Rel};
@@ -29,6 +30,7 @@ pub struct Ctx<'a> {
     pub xf_map: Vec<StyleId>,
     pub dxfs: Vec<Style>,
     pub palette: Vec<u32>,
+    pub(crate) shape_outline_theme: Option<crate::drawing::OutlineTheme>,
     pub date_system: DateSystem,
     pub styles: StyleTable,
     /// Threaded-comment person id → display name.
@@ -58,6 +60,7 @@ pub struct Ctx<'a> {
     /// Whether GridCraft calculates a function, when the caller says: cell formulas wrapped by
     /// Google Sheets' export are then read as the formula inside (see [`crate::read_xlsx_with`]).
     pub known_function: Option<&'a dyn Fn(&str) -> bool>,
+    pub(crate) google_sheets_fallbacks: crate::fmla::GoogleSheetsFallbacks,
     /// The code of the workbook's Python cells, from its Python part.
     pub python: crate::python_part::ScriptsIn,
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
@@ -159,7 +162,12 @@ impl Ctx<'_> {
     }
     /// Reads and parses an optional part: problems other than size limits become warnings.
     pub fn optional_xml(&mut self, part: &str) -> Result<Option<El>, IoError> {
-        match self.pkg.read_xml(part) {
+        let read = self.pkg.read_xml(part);
+        self.optional_part(part, read)
+    }
+
+    fn optional_part<T>(&mut self, part: &str, read: Result<Option<T>, IoError>) -> Result<Option<T>, IoError> {
+        match read {
             Ok(Some(e)) => Ok(Some(e)),
             Ok(None) => {
                 self.warn(format!("missing part {part}"));
@@ -304,6 +312,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
         && let Some(x) = cx.optional_xml(&r.target)?
     {
         wb.theme = crate::theme::read_theme(&x);
+        cx.shape_outline_theme = crate::theme::read_outline_theme(&x, &wb.theme);
     }
     // Cell checkboxes live in the feature property bags, which styles refer to.
     let mut checkboxes = Vec::new();
@@ -313,8 +322,15 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
         checkboxes = crate::feature_bags::checkbox_complements(&x);
     }
     if let Some(r) = find_rel(wb_rels, "styles").cloned() {
-        if let Some(x) = cx.optional_xml(&r.target)? {
+        let part = cx.pkg.read_xml_with_source(&r.target);
+        if let Some((x, bytes)) = cx.optional_part(&r.target, part)? {
             let StylesIn { xfs, dxfs, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
+            if x.child("tableStyles").and_then(|styles| styles.child("tableStyle")).is_some() {
+                match crate::table_styles::read(&bytes, &palette) {
+                    Ok(styles) => wb.preserved_table_styles = styles.map(Arc::new),
+                    Err(e) => cx.warn(format!("skipped custom table styles in {}: {e}", r.target)),
+                }
+            }
             cx.num_fmts = num_fmts;
             // Cell format 0 is the Normal cell format: everything on it (font, number format,
             // fill, borders, alignment, protection) is what a cell without its own format shows
@@ -334,7 +350,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
 }
 
 /// Read the workbook XML selected by the package's root relationships.
-fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<(El, Option<String>), IoError> {
+fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<(El, Option<IndirectReferenceSyntax>), IoError> {
     let (part, bytes) = match pkg.read(part)? {
         Some(bytes) => (part, bytes),
         None => {
@@ -376,12 +392,7 @@ fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
             _ => CalcMode::Automatic,
         };
         wb.calc.iterative = c.flag("iterate", false);
-        if let Some(n) = c.attr_u32("iterateCount") {
-            wb.calc.set_max_iterations(n);
-        }
-        if let Some(d) = c.attr_f64("iterateDelta") {
-            wb.calc.set_max_change(d);
-        }
+        crate::import_iteration_limits(&mut wb.calc, c.attr_u32("iterateCount"), c.attr_f64("iterateDelta"), &mut cx.report);
         wb.calc.precision_as_displayed = !c.flag("fullPrecision", true);
         wb.calc.r1c1 = c.attr("refMode") == Some("R1C1");
     }
@@ -429,6 +440,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         xf_map: vec![],
         dxfs: vec![],
         palette: crate::tables::INDEXED.to_vec(),
+        shape_outline_theme: None,
         date_system: DateSystem::D1900,
         styles: StyleTable::default(),
         persons: Default::default(),
@@ -443,6 +455,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         legacy_formulas: vec![],
         shared_formula_bytes: 0,
         known_function,
+        google_sheets_fallbacks: Default::default(),
         python: Default::default(),
         chart_parts: vec![],
         cells: 0,
@@ -478,6 +491,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
 
     read_workbook_properties(&mut cx, &mut wb, &wb_xml);
+    wb.calc.indirect_reference_syntax = libreoffice_ref_syntax;
     let view_el = selected_workbook_view(&wb_xml);
     let active_tab = view_el.and_then(|v| v.attr_u32("activeTab")).unwrap_or(0) as usize;
     if let Some(v) = view_el {
@@ -566,6 +580,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
     // Defined names. Chartex parts refer to their data through hidden `_xlchart.*` names.
     let mut chart_names = Vec::new();
+    // Written in one batch after the loop: each write parses the changed definitions.
+    let mut defined = Vec::new();
     if let Some(dn) = wb_xml.child("definedNames") {
         for d in dn.kids("definedName") {
             let Some(name) = d.attr("name") else { continue };
@@ -599,7 +615,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                 }
                 continue;
             }
-            wb.names.push(DefinedName {
+            defined.push(DefinedName {
                 name: name.to_string(),
                 scope,
                 formula: crate::fmla::from_file(text),
@@ -608,6 +624,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             });
         }
     }
+    wb.names_mut().extend(defined);
 
     if !chart_names.is_empty() {
         for (si, sheet) in wb.sheets.iter_mut().enumerate().filter(|(_, s)| !s.charts.is_empty()) {
@@ -663,7 +680,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
-    wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model, libreoffice_ref_syntax.as_deref());
+    let (preserved, custom_properties) = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model, libreoffice_ref_syntax.is_some());
+    wb.preserved = preserved;
+    crate::document_properties::promote(&mut wb, custom_properties);
     let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));
     remember_imported_chart_tab(&wb, active_rel.filter(|_| matches!(file_to_model.get(active_tab), Some(None))));
     if let Some(w) = cx.python.warning() {
@@ -675,6 +694,10 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     crate::array_formula::apply_legacy(&mut wb, legacy_formulas, functions);
     wb.styles = cx.styles;
     wb.phonetics = cx.phonetics;
+    if let Some(warning) = cx.google_sheets_fallbacks.warning() {
+        // The file-open notice displays the first ordinary reader warning.
+        cx.report.warn_first(warning);
+    }
     Ok((wb, cx.report))
 }
 

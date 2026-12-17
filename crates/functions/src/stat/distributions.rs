@@ -412,6 +412,10 @@ pub(super) fn t_inv(a: &[Arg], _: C) -> R<Value> {
 pub(super) fn t_inv_2t(a: &[Arg], _: C) -> R<Value> {
     let p = num(a, 0)?;
     let v = df_arg(a, 1)?;
+    // Excel returns #DIV/0! at zero probability with one degree of freedom (#4030).
+    if p == 0.0 && v == 1.0 {
+        return Err(CellError::Div0);
+    }
     if !(p > 0.0 && p <= 1.0) {
         return Err(CellError::Num);
     }

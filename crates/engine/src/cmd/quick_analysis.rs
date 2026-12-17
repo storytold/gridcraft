@@ -279,7 +279,7 @@ fn add_sparklines(s: &mut Session, p: &Json) -> Result<Json> {
         let sh = cx.sheet_mut(sheet)?;
         for (cell, source) in sparks {
             sh.sparklines.retain(|x| x.cell != cell);
-            sh.sparklines.push(Sparkline { cell, source, kind, color: Color::Theme(4, 0), markers });
+            sh.sparklines.push(Sparkline { cell, source, kind, color: Color::Theme(4, 0), markers, group: None });
         }
         Ok(())
     })?;
