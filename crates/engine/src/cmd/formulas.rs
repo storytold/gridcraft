@@ -976,6 +976,14 @@ pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) ->
                             frontier.push((a.sheet, c));
                         }
                     }
+                    // A referenced spill output depends on its anchor even when the
+                    // anchor itself lies outside the referenced area.
+                    for (&anchor, spill) in &sh.spill_ranges {
+                        if spill.intersects(&a.range) && seen.insert((a.sheet, anchor)) {
+                            found.insert((a.sheet, anchor.a1()));
+                            frontier.push((a.sheet, anchor));
+                        }
+                    }
                 } else {
                     found.insert((a.sheet, a.range.a1()));
                 }
@@ -1006,12 +1014,145 @@ pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) ->
         }
         return Err(bad("cell", format!("No {name} cells.")));
     };
-    let list: Vec<String> = found.iter().filter(|(s, _)| *s == si).map(|(_, a)| a.clone()).collect();
-    let mut params = json!({ "range": list.join(",") });
+    let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
+    let ranges: Vec<_> = found.iter().filter(|(s, _)| *s == si).filter_map(|(_, a)| RangeRef::parse(a)).collect();
+    let mut ranges = trace_selection_merges(sh, &ranges, (si == sheet).then_some(at));
+    // selection.set normalizes merges and checks the active cell's protection.
+    // Choose an allowed normalized cell before switching sheets.
+    let active =
+        ranges.last().and_then(|r| trace_selectable_cell(&d.wb, sh, *r)).or_else(|| ranges.iter().find_map(|r| trace_selectable_cell(&d.wb, sh, *r)));
+    let Some(active) = active else {
+        return Err(bad("cell", format!("No selectable {name} cells.")));
+    };
+    if let Some(i) = ranges.iter().rposition(|r| r.contains(active)) {
+        let r = ranges.remove(i);
+        ranges.push(r);
+    }
+    let list: Vec<_> = ranges.iter().map(RangeRef::a1).collect();
+    let mut params = json!({ "range": list.join(","), "active": active.a1() });
     if si != sheet {
         params["sheet"] = json!(si);
     }
     s.execute("selection.set", params)
+}
+
+/// Partition references around actual merges so expanding each selection area cannot
+/// fill the unrelated corners of a bounding rectangle.
+fn trace_selection_merges(sheet: &gridcraft_model::Sheet, ranges: &[RangeRef], origin: Option<CellRef>) -> Vec<RangeRef> {
+    let mut out = Vec::new();
+    let mut touched = std::collections::BTreeSet::new();
+    for &range in ranges {
+        let mut pieces = vec![range];
+        for (index, merge) in sheet.merges.iter().enumerate() {
+            if !range.intersects(merge) {
+                continue;
+            }
+            touched.insert(index);
+            let mut rest = Vec::new();
+            for r in pieces {
+                let Some(i) = r.intersection(merge) else {
+                    rest.push(r);
+                    continue;
+                };
+                if r.start.row < i.start.row {
+                    rest.push(RangeRef::new(r.start, CellRef::new(i.start.row - 1, r.end.col)));
+                }
+                if i.end.row < r.end.row {
+                    rest.push(RangeRef::new(CellRef::new(i.end.row + 1, r.start.col), r.end));
+                }
+                if r.start.col < i.start.col {
+                    rest.push(RangeRef::new(CellRef::new(i.start.row, r.start.col), CellRef::new(i.end.row, i.start.col - 1)));
+                }
+                if i.end.col < r.end.col {
+                    rest.push(RangeRef::new(CellRef::new(i.start.row, i.end.col + 1), CellRef::new(i.end.row, r.end.col)));
+                }
+            }
+            pieces = rest;
+        }
+        out.extend(pieces);
+    }
+    // A merged cell containing the origin cannot be selected without selecting the origin.
+    out.extend(touched.into_iter().map(|i| sheet.merges[i]).filter(|r| origin.is_none_or(|c| !r.contains(c))));
+    out
+}
+
+/// Find a permitted active cell without crossing row and column style boundaries.
+fn trace_selectable_cell(wb: &Workbook, sheet: &gridcraft_model::Sheet, range: RangeRef) -> Option<CellRef> {
+    let selectable = |c| super::edit::cell_selectable(wb, sheet, c);
+    let first = sheet.merge_at(range.start).map_or(range.start, |m| m.start);
+    if range.contains(first) && selectable(first) {
+        return Some(first);
+    }
+    // A partitioned merge is indivisible, so only its top-left cell can be active.
+    if sheet.merge_at(range.start).is_some() {
+        return None;
+    }
+    let Some(protection) = sheet.protection.as_ref() else { return None };
+    // Stored cells override both row and column styles. Their following rows
+    // also represent gaps after rows whose eligible cells are all occupied.
+    let mut rows = std::collections::BTreeSet::from([range.start.row]);
+    for (c, _) in sheet.cells.iter_range(range) {
+        if selectable(c) {
+            return Some(c);
+        }
+        if c.row < range.end.row {
+            rows.insert(c.row + 1);
+        }
+    }
+    let allowed_style = |style| {
+        if wb.styles.get(style).protection.locked { protection.select_locked } else { protection.select_unlocked }
+    };
+    // Column styles apply only where no row style exists. Represent each constant
+    // interval by its endpoints, then retain the intervals that can be selected.
+    let mut columns = Vec::new();
+    let mut start = range.start.col;
+    for (&col, info) in sheet.cols.range(range.start.col..=range.end.col) {
+        if let Some(style) = info.style {
+            if start < col && allowed_style(Default::default()) {
+                columns.push((start, col - 1));
+            }
+            if allowed_style(style) {
+                columns.push((col, col));
+            }
+            start = col.saturating_add(1);
+        }
+    }
+    if start <= range.end.col && allowed_style(Default::default()) {
+        columns.push((start, range.end.col));
+    }
+    // Row styles override columns. A gap after each styled row represents the
+    // unstyled rows until the next boundary.
+
+    for (&row, info) in sheet.rows.range(range.start.row..=range.end.row) {
+        if info.style.is_some() {
+            rows.insert(row);
+            if row < range.end.row {
+                rows.insert(row + 1);
+            }
+        }
+    }
+    for row in rows {
+        let whole = [(range.start.col, range.end.col)];
+        let eligible = match sheet.rows.get(&row).and_then(|r| r.style) {
+            Some(style) if allowed_style(style) => &whole[..],
+            Some(_) => continue,
+            None => &columns[..],
+        };
+        for &(start, end) in eligible {
+            let mut col = start;
+            loop {
+                let c = CellRef::new(row, col);
+                if sheet.cells.get(c).is_none() {
+                    return Some(c);
+                }
+                if col == end {
+                    break;
+                }
+                col += 1;
+            }
+        }
+    }
+    None
 }
 
 fn select_precedents(s: &mut Session, p: &Json) -> Result<Json> {
