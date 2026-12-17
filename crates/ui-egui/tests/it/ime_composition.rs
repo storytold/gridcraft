@@ -331,3 +331,18 @@ fn keys_typed_with_the_click_on_the_formula_bar_go_into_it() {
         "and the key after Tab started B1"
     );
 }
+
+/// The letters typed right after F2, in one frame, go into the cell F2 opened: the grid took the
+/// first as one that starts an edit, and it replaced what the cell held (`abc`, F2, `Z` left `Z`).
+#[test]
+fn keys_typed_with_the_key_that_opens_an_edit_go_into_it() {
+    let mut s = crate::support::blank_session();
+    s.execute("cell.set", json!({"cell": "A1", "input": "abc"})).unwrap();
+    let mut h = fixture_with(s);
+    let mut typed: Vec<Event> = key(egui::Key::F2).into();
+    typed.extend([Event::Text("Z".into()), Event::Text("W".into())]);
+    typed.extend(key(egui::Key::Enter));
+    h.input_mut().events.extend(typed);
+    h.run_steps(6);
+    assert_eq!(input(&h, "A1"), "abcZW", "the letters went after what A1 held");
+}

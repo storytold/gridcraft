@@ -54,7 +54,18 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
     // Alt shortcuts type their character too on Windows and Linux (Alt+= sends Text("=")): once
     // a shortcut ran, that text must not start an edit over what it just did.
     let mut shortcut_ran = false;
+    let mut last: Option<egui::Event> = None;
     for ev in events {
+        // A key that opened an edit (F2, Ctrl+Enter, Backspace) is the grid's last key this pass:
+        // the keys after it go to the editor in the next, instead of the next letter starting an
+        // edit over the one it opened. After a shortcut they are dropped, its own text with them
+        // (Alt+= types `=`), as they were before an edit was open.
+        if app.editor.is_some() {
+            SheetApp::hold_keys_after(ctx, |e| !shortcut_ran && Some(e) == last.as_ref());
+            SheetApp::drop_keys(ctx);
+            return;
+        }
+        last = Some(ev.clone());
         // IME events are handled outside the match to keep this loop's complexity down. Any
         // non-commit IME event (preedit, delete-surrounding) falls through to `_ => {}` below.
         if handle_ime_commit(app, &ev, shortcut_pressed, shortcut_ran) {
