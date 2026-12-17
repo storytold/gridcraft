@@ -102,7 +102,11 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     // chevron), it is the height the bottom edge was dragged to. It eases only when that target
     // changes.
     let most = max_lines(ui.ctx().content_rect().height(), ui.available_rect_before_wrap().height(), row_h);
-    let lines = if app.ui.formula_bar_expanded { app.ui.formula_bar_lines.clamp(1, most) } else { last.lines.clamp(1, MAX_LINES) };
+    let lines = if app.ui.formula_bar_expanded {
+        app.formula_bar_live_lines.unwrap_or(app.ui.formula_bar_lines).clamp(1, most)
+    } else {
+        last.lines.clamp(1, MAX_LINES)
+    };
     let target = one_line(row_h) + (lines - 1) as f32 * row_h;
     let h = ui.ctx().animate_value_with_time(egui::Id::unique(("formula_bar.height", window)), target, EASE_SECONDS);
     let mut layout = BarLayout { height: h, ..Default::default() };
@@ -202,7 +206,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                 ui.allocate_space(vec2(avail, field.height()));
                 let chevron = if app.ui.formula_bar_expanded { Icon::ChevronUp } else { Icon::Chevron };
                 if crate::widgets::icon_button(ui, chevron, t.text_dim, "Expand formula bar", vec2(20.0, 24.0)).clicked() {
-                    app.ui.formula_bar_expanded = !app.ui.formula_bar_expanded;
+                    app.run_or_alert("view.expandFormulaBar", json!({}));
                 }
             });
         });
@@ -232,7 +236,7 @@ fn dragged_lines(y: f32, top: f32, row_h: f32, most: usize) -> usize {
 /// one step (one line collapses the bar).
 fn resize_handle(app: &mut SheetApp, ui: &mut egui::Ui, bar: Rect, row_h: f32, most: usize) -> Rect {
     let handle = Rect::from_x_y_ranges(bar.x_range(), (bar.bottom() - HANDLE)..=bar.bottom());
-    let resp = ui.interact(handle, egui::Id::unique("formula_bar.resize"), Sense::drag());
+    let resp = ui.interact(handle, egui::Id::unique(("formula_bar.resize", app.ui_window())), Sense::drag());
     let name = app.ui.language.tr("Resize formula bar");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if resp.hovered() || resp.dragged() {
@@ -241,21 +245,19 @@ fn resize_handle(app: &mut SheetApp, ui: &mut egui::Ui, bar: Rect, row_h: f32, m
     // The state before the drag: the preview changes it, the release puts it back for the command.
     let before = resp.id.with("before");
     if resp.drag_started() {
-        let state = (app.ui.formula_bar_expanded, app.ui.formula_bar_lines);
+        let state = (app.ui.formula_bar_expanded, app.formula_bar_live_lines);
         ui.ctx().data_mut(|d| d.insert_temp(before, state));
     }
     if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.drag_stopped()) {
         let lines = dragged_lines(p.y, bar.top(), row_h, most);
         if resp.drag_stopped() {
-            if let Some((expanded, kept)) = ui.ctx().data_mut(|d| d.remove_temp::<(bool, usize)>(before)) {
-                (app.ui.formula_bar_expanded, app.ui.formula_bar_lines) = (expanded, kept);
+            if let Some((expanded, kept)) = ui.ctx().data_mut(|d| d.remove_temp::<(bool, Option<usize>)>(before)) {
+                (app.ui.formula_bar_expanded, app.formula_bar_live_lines) = (expanded, kept);
             }
             app.run_or_alert("view.expandFormulaBar", json!({"lines": lines}));
         } else {
             app.ui.formula_bar_expanded = lines > 1;
-            if lines > 1 {
-                app.ui.formula_bar_lines = lines;
-            }
+            app.formula_bar_live_lines = (lines > 1).then_some(lines);
             ui.ctx().request_repaint();
         }
     }

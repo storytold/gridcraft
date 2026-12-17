@@ -13,8 +13,8 @@ use gridcraft_ui_egui::doc_windows::DocWindows;
 use gridcraft_ui_egui::{SaveAnswer, SheetApp};
 use serde_json::json;
 
-/// A window, its content line count, expansion flag, and remembered expanded height.
-type BarState = (u64, usize, bool, usize);
+/// A window, its content line count, and the visible manual height when expanded.
+type BarState = (u64, usize, Option<usize>);
 
 thread_local! {
     /// All viewport paints use one deterministic, monotonically advancing clock.
@@ -133,10 +133,9 @@ impl Desk {
     /// Reads a window's actual grid position and verifies that the layout cache and manual
     /// state belong to its selected content, including collapsed multiline cells.
     fn bar_position(&mut self, state: BarState) -> (f32, f32) {
-        let (window, lines, expanded, remembered) = state;
+        let (window, lines, manual_height) = state;
         self.app.enter_window(window);
-        assert_eq!(self.app.ui.formula_bar_expanded, expanded, "window {window}'s expansion");
-        assert_eq!(self.app.ui.formula_bar_lines, remembered, "window {window}'s remembered height");
+        assert_eq!(self.app.ui.formula_bar_expanded, manual_height.is_some(), "window {window}'s expansion");
         let layout = gridcraft_ui_egui::formula_bar::BarLayout::get(&self.ctx, Some(window));
         assert_eq!(layout.lines, lines, "window {window}'s cached content lines");
         (layout.height, self.app.grid.rect.unwrap().top())
@@ -146,8 +145,8 @@ impl Desk {
     /// height when expanded. The test viewport has room for every manual height used here.
     fn bar_target(&self, state: BarState) -> f32 {
         use gridcraft_ui_egui::formula_bar::{MAX_LINES, one_line};
-        let (_, lines, expanded, remembered) = state;
-        let shown = if expanded { remembered } else { lines.clamp(1, MAX_LINES) };
+        let (_, lines, manual_height) = state;
+        let shown = manual_height.unwrap_or_else(|| lines.clamp(1, MAX_LINES));
         let row = self.ctx.fonts_mut(|f| f.row_height(&gridcraft_ui_egui::theme::ui_font(13.0)));
         one_line(row) + (shown - 1) as f32 * row
     }
@@ -344,7 +343,6 @@ fn tab_strip_ratio_is_discarded_after_a_real_window_switch_or_close() {
 /// schedules, then verifies that a repainted survivor keeps its geometry after root adoption.
 #[test]
 fn formula_bar_heights_settle_independently_in_multiple_windows() {
-    use gridcraft_ui_egui::formula_bar::MAX_LINES;
     let mut desk = Desk::new(true);
     desk.ctx.set_fonts(gridcraft_ui_egui::theme::pinned_font_definitions());
     desk.app.use_prepared_fonts();
@@ -353,7 +351,7 @@ fn formula_bar_heights_settle_independently_in_multiple_windows() {
         desk.frames(1); // Register the new viewport before observing its transitions.
     }
     let windows = [desk.window_of(0), desk.window_of(1), desk.window_of(2)];
-    let mut states = windows.map(|w| (w, 1, false, MAX_LINES));
+    let mut states = windows.map(|w| (w, 1, None));
     desk.settle_bars(&states);
     for (window, text) in windows.into_iter().zip(["one\ntwo\nthree\nfour", "one", ""]) {
         desk.app.enter_window(window);
@@ -382,11 +380,10 @@ fn formula_bar_heights_settle_independently_in_multiple_windows() {
     desk.settle_bars(&states[1..]);
 }
 
-/// Checks independent expansion and remembered heights, including automatic multiline height,
-/// a second view of one workbook, root adoption, and fresh state after closing and reopening.
+/// Each window keeps its live expansion through repaints and root adoption. Expanding uses
+/// the last resize preference, including after closing a window and creating a new one.
 #[test]
-fn formula_bar_expansion_and_remembered_height_belong_to_each_window() {
-    use gridcraft_ui_egui::formula_bar::{BarLayout, MAX_LINES};
+fn formula_bar_expansion_is_local_and_resizing_sets_the_shared_preference() {
     let mut desk = Desk::new(true);
     desk.ctx.set_fonts(gridcraft_ui_egui::theme::pinned_font_definitions());
     desk.app.use_prepared_fonts();
@@ -394,46 +391,47 @@ fn formula_bar_expansion_and_remembered_height_belong_to_each_window() {
     desk.app.run("view.expandFormulaBar", json!({"lines": 8})).unwrap();
     desk.app.run("file.new", json!({})).unwrap();
     let second = desk.window_of(1);
-    assert!(!desk.app.ui.formula_bar_expanded, "a new workbook starts collapsed");
-    assert_eq!(desk.app.ui.formula_bar_lines, MAX_LINES);
+    assert!(!desk.app.ui.formula_bar_expanded);
     desk.app.run("cell.set", json!({"cell":"A1", "input":"one\ntwo\nthree"})).unwrap();
-    desk.app.run("view.expandFormulaBar", json!({"lines": 3})).unwrap();
+    desk.frames(1);
+    desk.app.run("view.expandFormulaBar", json!({})).unwrap();
+    desk.settle_bars(&[(first, 1, Some(8)), (second, 3, Some(8))]);
     desk.app.run("view.expandFormulaBar", json!({"on": false})).unwrap();
-    desk.frames(1); // Register the new viewport, then observe both windows' transitions.
-    desk.settle_bars(&[(first, 1, true, 8), (second, 3, false, 3)]);
-
     desk.app.run("view.newWindow", json!({})).unwrap();
     let third = desk.app.session.active_window().unwrap();
     assert!(!desk.app.ui.formula_bar_expanded);
-    assert_eq!(desk.app.ui.formula_bar_lines, MAX_LINES);
-    desk.frames(1); // Register this view of the same multiline cell.
+    desk.frames(1);
     desk.app.run("view.expandFormulaBar", json!({"lines": 6})).unwrap();
-    desk.settle_bars(&[(first, 1, true, 8), (second, 3, false, 3), (third, 3, true, 6)]);
+    desk.settle_bars(&[(first, 1, Some(8)), (second, 3, None), (third, 3, Some(6))]);
 
-    desk.app.enter_window(second);
-    assert_eq!(desk.app.run("view.expandFormulaBar", json!({})).unwrap(), json!({"on": true}));
+    // Resize the root after both survivors already exist. Their current geometry stays put.
     desk.app.enter_window(first);
-    assert_eq!(desk.app.run("view.expandFormulaBar", json!({"lines": 1})).unwrap(), json!({"on": false, "lines": 8}));
-    desk.app.enter_window(third);
-    desk.app.run("view.expandFormulaBar", json!({"on": false})).unwrap();
-    let survivors = [(second, 3, true, 3), (third, 3, false, 6)];
-    desk.settle_bars(&[(first, 1, false, 8), survivors[0], survivors[1]]);
+    desk.app.run("view.expandFormulaBar", json!({"lines": 3})).unwrap();
+    let survivors = [(second, 3, None), (third, 3, Some(6))];
+    desk.settle_bars(&[(first, 1, Some(3)), survivors[0], survivors[1]]);
     let before = desk.assert_bars(&survivors);
     desk.close(first);
     assert_ne!(desk.windows.root_window(), Some(first));
     assert_eq!(desk.viewport(desk.windows.root_window().unwrap()), ViewportId::ROOT);
     assert_eq!(desk.assert_bars(&survivors), before, "root adoption changed a survivor's painted geometry");
-    desk.settle_bars(&survivors);
+
+    // Both hosts serialize app.ui. Save from the untouched survivor and expand after restart.
+    desk.app.enter_window(second);
+    let saved = serde_json::to_vec(&desk.app.ui).unwrap();
 
     desk.close(second);
     desk.app.run("file.new", json!({})).unwrap();
     let fresh = desk.app.session.active_window().unwrap();
-    assert!(![first, second, third].contains(&fresh));
-    assert!(!desk.app.ui.formula_bar_expanded);
-    assert_eq!(desk.app.ui.formula_bar_lines, MAX_LINES);
-    assert_eq!(BarLayout::get(&desk.ctx, Some(fresh)), BarLayout::default(), "a new window inherited a closed window's layout");
     desk.frames(1);
-    desk.settle_bars(&[(third, 3, false, 6), (fresh, 1, false, MAX_LINES)]);
+    desk.settle_bars(&[(third, 3, Some(6)), (fresh, 1, None)]);
+    desk.app.run("view.expandFormulaBar", json!({})).unwrap();
+    desk.settle_bars(&[(third, 3, Some(6)), (fresh, 1, Some(3))]);
+
+    let mut restarted = Desk::new(true);
+    restarted.app.ui = serde_json::from_slice::<gridcraft_ui_egui::UiState>(&saved).unwrap().at_startup();
+    let restored = restarted.window_of(0);
+    restarted.app.run("view.expandFormulaBar", json!({"on": true})).unwrap();
+    restarted.settle_bars(&[(restored, 1, Some(3))]);
 }
 
 #[test]

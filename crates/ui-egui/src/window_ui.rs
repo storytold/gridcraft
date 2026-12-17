@@ -29,9 +29,9 @@ pub struct WindowUi {
     /// The ribbon tab this window shows. A contextual tab depends on this window's selection, so
     /// another window's frame must not reset it.
     ribbon_tab: String,
-    /// The formula bar's manual expansion and last dragged height belong to this window.
+    /// The current expansion and its visible height stay with this window during other windows' paints.
     formula_bar_expanded: bool,
-    formula_bar_lines: usize,
+    formula_bar_live_lines: Option<usize>,
     /// The status bar's Ready/Enter/Edit, which follows the window's cell draft.
     mode: gridcraft_engine::Mode,
     /// A key tip's control request waiting for the frame that draws this window's ribbon.
@@ -41,11 +41,10 @@ pub struct WindowUi {
 impl WindowUi {
     /// A new window's state. The last border, fill and font colour picked carry over, as they are
     /// the user's recent choices rather than the window's; so does the ribbon tab. The formula
-    /// bar starts collapsed, with the default expanded height.
+    /// bar starts collapsed and uses the shared height preference when expanded.
     fn fresh(like: &grid::GridState, ribbon_tab: &str) -> WindowUi {
         WindowUi {
             ribbon_tab: ribbon_tab.to_string(),
-            formula_bar_lines: crate::formula_bar::MAX_LINES,
             grid: grid::GridState {
                 last_border: like.last_border.clone(),
                 last_fill: like.last_fill.clone(),
@@ -89,7 +88,7 @@ impl SheetApp {
             open_switch_windows,
             ribbon_tab,
             formula_bar_expanded,
-            formula_bar_lines,
+            formula_bar_live_lines,
             mode,
             keytip_invoke_next,
         } = w;
@@ -107,8 +106,12 @@ impl SheetApp {
         std::mem::swap(&mut self.tab_run, tab_run);
         std::mem::swap(&mut self.open_switch_windows, open_switch_windows);
         std::mem::swap(&mut self.ui.ribbon_tab, ribbon_tab);
+        // A restored, already-expanded bar may be parked before its first paint.
+        if self.ui.formula_bar_expanded {
+            self.formula_bar_live_lines.get_or_insert(self.ui.formula_bar_lines);
+        }
         std::mem::swap(&mut self.ui.formula_bar_expanded, formula_bar_expanded);
-        std::mem::swap(&mut self.ui.formula_bar_lines, formula_bar_lines);
+        std::mem::swap(&mut self.formula_bar_live_lines, formula_bar_live_lines);
         std::mem::swap(&mut self.session.mode, mode);
         std::mem::swap(&mut self.ui.keytip_invoke_next, keytip_invoke_next);
     }
