@@ -445,7 +445,12 @@ fn element_attribute(xml: &str, element: &str, key: &str) -> Option<String> {
             }
             // An attribute name runs to whitespace, `=` or the end of the tag.
             let name_start = cursor;
-            while cursor < bytes.len() && !bytes[cursor].is_ascii_whitespace() && bytes[cursor] != b'=' && bytes[cursor] != b'>' && bytes[cursor] != b'/' {
+            while cursor < bytes.len()
+                && !bytes[cursor].is_ascii_whitespace()
+                && bytes[cursor] != b'='
+                && bytes[cursor] != b'>'
+                && bytes[cursor] != b'/'
+            {
                 cursor += 1;
             }
             let name = &attributes[name_start..cursor];
@@ -895,8 +900,9 @@ fn filters_param(p: &Json) -> Result<Vec<PivotFilter>> {
         }
         // An empty selection has no persisted form: the cache writer rejects a page field with no
         // member, no blank and no `(All)`, which would fail after the report was staged. Checked
-        // after the blank, because `allowed: [], include_blank: true` selects the blank alone.
-        if allowed.is_empty() {
+        // after the blank, because `allowed: [], include_blank: true` selects the blank alone, and
+        // skipped for `(All)` (`allowed: null`), whose empty list means every value.
+        if allowed.is_empty() && !all {
             return Err(bad(CMD, "`allowed` selects no value: leave it out for the filter's (All)"));
         }
         // The blank counts toward the limit the readback enforces, or a pivot created here would
