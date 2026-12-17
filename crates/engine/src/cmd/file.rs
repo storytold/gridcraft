@@ -137,7 +137,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
         None => {
-            s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({})));
+            s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": false})));
             return ok();
         }
     };
@@ -211,7 +211,7 @@ fn distinct_count_fields(wb: &gridcraft_model::Workbook) -> Vec<(usize, usize, u
 
 fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
     if str_param(p, "path").is_none() {
-        s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({})));
+        s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true})));
         return ok();
     }
     save(s, p)
@@ -270,6 +270,7 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
 fn properties(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let pr = &mut cx.wb.props;
+        let mut fields = serde_json::Map::new();
         for (k, slot) in [
             ("title", &mut pr.title),
             ("subject", &mut pr.subject),
@@ -281,8 +282,9 @@ fn properties(s: &mut Session, p: &Json) -> Result<Json> {
             if let Some(v) = str_param(p, k) {
                 *slot = v.to_string();
             }
+            fields.insert(k.to_owned(), Json::String(slot.clone()));
         }
-        Ok(serde_json::to_value(&cx.wb.props).unwrap_or_default())
+        Ok(Json::Object(fields))
     })
 }
 
