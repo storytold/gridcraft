@@ -48,6 +48,7 @@ fn workbook(categories: &str, values: &str) -> Workbook {
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
+        border: Default::default(),
         x_title: None,
         y_title: None,
         source: None,
