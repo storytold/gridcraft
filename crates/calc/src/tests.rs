@@ -3344,9 +3344,16 @@ fn formulas_reading_a_linked_workbook_keep_their_saved_value() {
     // Editing a precedent keeps the saved value too.
     t.set("A1", "Kinder");
     assert_eq!((t.num("B1"), t.num("C1")), (1485.0, 2970.0));
-    // A new formula into a linked workbook has no saved value to show.
+    // A new formula into a linked workbook has no saved value to show, and neither has a formula
+    // that is edited: it is a new one.
     t.set("D1", "='[1]Sheet1'!A1");
     assert_eq!(t.get("D1"), Value::Error(CellError::Ref));
+    t.set("B2", "='[1]Sheet1'!A1*3");
+    assert_eq!(t.get("B2"), Value::Error(CellError::Ref));
+    t.set("B2", "=4");
+    assert_eq!(t.num("B2"), 4.0);
+    t.set("B2", "='[1]Sheet1'!A1*2");
+    assert_eq!(t.get("B2"), Value::Error(CellError::Ref));
     // A branch that never reads the linked workbook calculates normally, and a calculated error
     // is not mistaken for a saved value.
     t.set("A2", "1");
