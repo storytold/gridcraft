@@ -189,6 +189,16 @@ mod tests {
     }
 
     #[test]
+    fn filterxml_survives_work_on_very_long_strings() {
+        let xml = format!("<a>{}</a>", "xy".repeat(16_000));
+        let concat = format!("concat({})", vec!["."; 16_000].join(","));
+        let spread = format!("<r>{}{}</r>", "xy".repeat(15_000), "<a/>".repeat(600));
+        for (src, path) in [(xml.as_str(), concat.as_str()), (spread.as_str(), "//a[contains(/, 'zz')]")] {
+            assert_eq!(ev("FILTERXML", vec![t(src), t(path)]), Value::Error(CellError::Value));
+        }
+    }
+
+    #[test]
     fn filterxml_errors() {
         for (xml, path) in [("<r/>", "//a"), ("<r>", "//r"), ("<r/>", "//"), ("", "//r"), ("<r/>", ""), ("<r/>", "1 div 0")] {
             assert_eq!(ev("FILTERXML", vec![t(xml), t(path)]), Value::Error(CellError::Value), "{xml} {path}");

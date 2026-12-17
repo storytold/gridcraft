@@ -11,12 +11,16 @@
 //! Expressions come from cells, so nesting is capped and evaluation spends a fixed amount of work
 //! ([`FUEL`]); past it the evaluation gives up and the caller answers `#VALUE!`.
 
+use std::collections::HashMap;
+
 use gridcraft_core::Value;
 
 use crate::xml::{Dom, Kind};
 
 /// Work units one evaluation may spend (one per node visited by an axis or predicate run).
 const FUEL: usize = 4_000_000;
+/// Longest string an expression may build, in bytes (a cell holds 32,767 characters).
+const MAX_STRING: usize = 1 << 20;
 /// Deepest nesting of parentheses, predicates and calls.
 const MAX_DEPTH: usize = 64;
 /// Binary and union operators one expression may hold in all. Each can add a level to the syntax
@@ -614,6 +618,12 @@ impl Eval<'_> {
         Some(())
     }
 
+    /// Charges for copying or scanning a string: one unit per four bytes, so work on long strings
+    /// runs out of fuel like work on many nodes.
+    fn spend_str(&mut self, len: usize) -> Option<()> {
+        self.spend(len / 4)
+    }
+
     fn string_value(&self, n: Nr) -> String {
         let (i, a) = n;
         if a > 0 {
@@ -622,6 +632,17 @@ impl Eval<'_> {
         let mut s = String::new();
         self.dom.push_text(i, &mut s);
         s
+    }
+
+    /// The string value of each node, charged for the text copied.
+    fn string_values(&mut self, nodes: &[Nr]) -> Option<Vec<String>> {
+        let mut out = Vec::with_capacity(nodes.len().min(1024));
+        for &n in nodes {
+            let text = self.string_value(n);
+            self.spend_str(text.len())?;
+            out.push(text);
+        }
+        Some(out)
     }
 
     fn qname(&self, n: Nr) -> String {
@@ -773,11 +794,13 @@ impl Eval<'_> {
         match (a, b) {
             (Val::Nodes(x), Val::Nodes(y)) => {
                 self.spend(x.len().saturating_mul(y.len()))?;
-                let ys: Vec<String> = y.iter().map(|&n| self.string_value(n)).collect();
-                Some(x.iter().any(|&n| {
-                    let s = self.string_value(n);
-                    ys.iter().any(|t| if eq_like { cmp_str_eq(op, &s, t) } else { cmp_num(op, str_to_num(&s), str_to_num(t)) })
-                }))
+                let xs = self.string_values(x)?;
+                let ys = self.string_values(y)?;
+                if eq_like {
+                    return Some(xs.iter().any(|s| ys.iter().any(|t| cmp_str_eq(op, s, t))));
+                }
+                let (xn, yn): (Vec<f64>, Vec<f64>) = (xs.iter().map(|s| str_to_num(s)).collect(), ys.iter().map(|t| str_to_num(t)).collect());
+                Some(xn.iter().any(|&v| yn.iter().any(|&w| cmp_num(op, v, w))))
             }
             (Val::Nodes(ns), other) | (other, Val::Nodes(ns)) => {
                 self.spend(ns.len())?;
@@ -786,20 +809,20 @@ impl Eval<'_> {
                     let nodes = !ns.is_empty();
                     return Some(if swapped { cmp_bool(op, *x, nodes) } else { cmp_bool(op, nodes, *x) });
                 }
-                Some(ns.iter().any(|&n| {
-                    let s = self.string_value(n);
-                    match other {
-                        Val::Num(x) => {
-                            let v = str_to_num(&s);
-                            if swapped { cmp_num(op, *x, v) } else { cmp_num(op, v, *x) }
-                        }
-                        Val::Str(x) if eq_like => cmp_str_eq(op, &s, x),
-                        Val::Str(x) => {
-                            let (v, w) = (str_to_num(&s), str_to_num(x));
-                            if swapped { cmp_num(op, w, v) } else { cmp_num(op, v, w) }
-                        }
-                        _ => false,
+                let strings = self.string_values(ns)?;
+                // A string operand is the same for every node, so read it once.
+                let operand = match other {
+                    Val::Num(x) => *x,
+                    Val::Str(x) if !eq_like => str_to_num(x),
+                    _ => f64::NAN,
+                };
+                Some(strings.iter().any(|s| match other {
+                    Val::Num(_) | Val::Str(_) if !(eq_like && matches!(other, Val::Str(_))) => {
+                        let v = str_to_num(s);
+                        if swapped { cmp_num(op, operand, v) } else { cmp_num(op, v, operand) }
                     }
+                    Val::Str(x) => cmp_str_eq(op, s, x),
+                    _ => false,
                 }))
             }
             _ if eq_like => Some(match (a, b) {
@@ -936,9 +959,15 @@ impl Eval<'_> {
         match args.get(i) {
             Some(e) => {
                 let v = self.run(e, cx)?;
-                Some(self.to_str(&v))
+                let text = self.to_str(&v);
+                self.spend_str(text.len())?;
+                Some(text)
             }
-            None => Some(self.string_value(cx.node)),
+            None => {
+                let text = self.string_value(cx.node);
+                self.spend_str(text.len())?;
+                Some(text)
+            }
         }
     }
 
@@ -974,6 +1003,9 @@ impl Eval<'_> {
                 let mut out = String::new();
                 for i in 0..args.len() {
                     out.push_str(&self.arg_str(args, i, cx)?);
+                    if out.len() > MAX_STRING {
+                        return None;
+                    }
                 }
                 s(out)
             }
@@ -1002,15 +1034,24 @@ impl Eval<'_> {
                     .collect())
             }
             Func::StringLength => Some(Val::Num(self.arg_str(args, 0, cx)?.chars().count() as f64)),
-            Func::NormalizeSpace => s(self.arg_str(args, 0, cx)?.split_whitespace().collect::<Vec<_>>().join(" ")),
+            // XPath whitespace is space, tab, CR and LF only; other Unicode spaces are ordinary text.
+            Func::NormalizeSpace => {
+                let text = self.arg_str(args, 0, cx)?;
+                s(text.split([' ', '\t', '\r', '\n']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "))
+            }
             Func::Translate => {
                 let text = self.arg_str(args, 0, cx)?;
-                let from: Vec<char> = self.arg_str(args, 1, cx)?.chars().collect();
+                let from = self.arg_str(args, 1, cx)?;
                 let to: Vec<char> = self.arg_str(args, 2, cx)?.chars().collect();
+                // The first occurrence of a character in `from` decides what it becomes.
+                let mut map: HashMap<char, Option<char>> = HashMap::new();
+                for (k, f) in from.chars().enumerate() {
+                    map.entry(f).or_insert_with(|| to.get(k).copied());
+                }
                 s(text
                     .chars()
-                    .filter_map(|c| match from.iter().position(|&f| f == c) {
-                        Some(k) => to.get(k).copied(),
+                    .filter_map(|c| match map.get(&c) {
+                        Some(mapped) => *mapped,
                         None => Some(c),
                     })
                     .collect())
@@ -1184,6 +1225,40 @@ mod tests {
         assert_eq!(texts("<a/>", "//zzz > true()"), ["false"]);
         assert_eq!(texts("<a/>", "false() < //a"), ["true"]);
         assert_eq!(texts("<a/>", "false() < //zzz"), ["false"]);
+    }
+
+    #[test]
+    fn long_strings_spend_fuel() {
+        // About 16,000 copies of a 32,000-character string would be 500 MB; the work budget stops it.
+        let big = format!("<a>{}</a>", "xy".repeat(16_000));
+        let args = vec!["."; 16_000].join(",");
+        assert!(run(&big, &format!("concat({args})")).is_none());
+        assert!(run(&big, &format!("string-length(concat({args}))")).is_none());
+        // Copying a long string once per node adds up, even where no single result is large.
+        let spread = format!("<r>{}{}</r>", "xy".repeat(15_000), "<a/>".repeat(600));
+        assert!(run(&spread, "//a[contains(/, 'zz')]").is_none());
+        assert!(run(&spread, "//a[contains(/, 'zz')][1]").is_none());
+        // A comparison of many nodes still works within the budget.
+        let many = format!("<r>{}</r>", "<a>xy</a>".repeat(300));
+        assert!(run(&many, "//a[. = //a]").is_some());
+        // Ordinary use is unaffected.
+        assert_eq!(texts(&big, "string-length(concat(., .))"), ["#64000"]);
+        assert_eq!(texts(BOOKS, "concat((//t)[1], (//t)[2], (//t)[3])"), ["ABC"]);
+    }
+
+    #[test]
+    fn translate_uses_the_first_mapping_and_drops_unmapped() {
+        assert_eq!(texts("<a/>", "translate('bar','abc','ABC')"), ["BAr"]);
+        assert_eq!(texts("<a/>", "translate('--aaa--','abc-','ABC')"), ["AAA"]);
+        assert_eq!(texts("<a/>", "translate('a','aa','xy')"), ["x"]);
+        assert_eq!(texts("<a/>", "translate('abc','','x')"), ["abc"]);
+    }
+
+    #[test]
+    fn normalize_space_only_collapses_xml_whitespace() {
+        assert_eq!(texts("<a> a\u{a0}\u{a0}b \t\n c </a>", "normalize-space(.)"), ["a\u{a0}\u{a0}b c"]);
+        assert_eq!(texts("<a>\u{2003}x\u{2003}</a>", "string-length(normalize-space(.))"), ["#3"]);
+        assert_eq!(texts("<a>  </a>", "normalize-space(.)"), [""]);
     }
 
     #[test]

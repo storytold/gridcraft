@@ -58,6 +58,14 @@ impl Dom {
 /// Parses `src` as one well-formed XML document; `None` when it isn't or is too big.
 pub(crate) fn parse(src: &str) -> Option<Dom> {
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    // XML reads CRLF and a lone CR as one line feed, before any character reference is expanded.
+    let normalized;
+    let src = if src.contains('\r') {
+        normalized = src.replace("\r\n", "\n").replace('\r', "\n");
+        normalized.as_str()
+    } else {
+        src
+    };
     let mut p = Parser {
         src,
         pos: 0,
@@ -283,12 +291,14 @@ impl<'a> Parser<'a> {
 }
 
 /// Replaces the five predefined entities and numeric character references; `None` for any other
-/// reference or a stray `&`. In attribute values, tabs and line breaks become spaces.
+/// reference or a stray `&`. In attribute values, literal tabs and line breaks become spaces, but
+/// ones written as character references (`&#9;`) are kept.
 fn decode(raw: &str, attribute: bool) -> Option<String> {
+    let literal = |s: &str| if attribute { s.replace(['\t', '\n', '\r'], " ") } else { s.to_string() };
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(at) = rest.find('&') {
-        out.push_str(rest.get(..at)?);
+        out.push_str(&literal(rest.get(..at)?));
         let after = rest.get(at + 1..)?;
         let semi = after.find(';')?;
         let entity = after.get(..semi)?;
@@ -310,10 +320,7 @@ fn decode(raw: &str, attribute: bool) -> Option<String> {
         }
         rest = after.get(semi + 1..)?;
     }
-    out.push_str(rest);
-    if attribute {
-        out = out.replace(['\t', '\n', '\r'], " ");
-    }
+    out.push_str(&literal(rest));
     Some(out)
 }
 
@@ -399,5 +406,22 @@ mod tests {
     #[test]
     fn handles_multibyte_text_without_slicing_inside_a_char() {
         assert_eq!(text_of(&parse("<é>日本語 &amp; ✓</é>").unwrap()), "日本語 & ✓");
+    }
+    #[test]
+    fn attribute_whitespace_follows_the_xml_rules() {
+        let attr = |src: &str| {
+            let dom = parse(src).unwrap();
+            dom.nodes.iter().find_map(|n| n.attrs.first().map(|(_, v)| v.clone())).unwrap()
+        };
+        // Literal tabs and line breaks become one space each; a CRLF is one line break.
+        assert_eq!(attr("<a b='x\ty\nz\r\nw'/>"), "x y z w");
+        // The same characters written as references are kept.
+        assert_eq!(attr("<a b='x&#9;y&#10;z&#13;w'/>"), "x\ty\nz\rw");
+    }
+
+    #[test]
+    fn text_line_endings_are_normalized_but_references_are_kept() {
+        let dom = parse("<a>x\r\ny\rz&#13;w</a>").unwrap();
+        assert_eq!(text_of(&dom), "x\ny\nz\rw");
     }
 }
