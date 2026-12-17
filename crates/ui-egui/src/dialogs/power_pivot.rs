@@ -1667,7 +1667,13 @@ fn power_pivot_calculations(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
     }
     if delete && selected >= 0 && (selected as usize) < measures.len() {
         let name = measures[selected as usize].get("name").and_then(Json::as_str).unwrap_or("").to_string();
-        match app.session.run("dataModel.deleteMeasure", json!({"name": name})) {
+        // The engine deletes from the current session model, which automation may have replaced
+        // while this window still showed the older one: send the revision this list came from.
+        let mut params = json!({"name": name});
+        if let Some(revision) = model.get("revision").and_then(Json::as_u64) {
+            params["revision"] = json!(revision);
+        }
+        match app.session.run("dataModel.deleteMeasure", params) {
             Ok(status) => {
                 d.values.insert("model".into(), status);
                 d.values.insert("error".into(), json!(""));

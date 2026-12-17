@@ -142,6 +142,40 @@ fn formatting_group_formats_the_selected_measure_through_the_engine() {
 }
 
 #[test]
+fn delete_measure_rejects_a_replaced_model_with_the_same_measure_name() {
+    let mut h = open();
+    assert!(click(&mut h, "Total Sales"), "the Calculation Area lists the measure");
+    assert_eq!(values(&h)["measureIndex"], json!(0));
+    let selected_revision = values(&h)["model"]["revision"].as_u64().expect("the window holds the status revision");
+    // Automation replaces the session model with one whose status schema looks the same: same
+    // tables, columns and measure name, different rows. The open window still shows the old list.
+    let replacement = r#"{
+        "tables": [
+            {"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Secret","data_type":"String","hidden":true}],
+             "rows":[["North",40,"q"],["South",60,"r"],["North",80,"s"]]},
+            {"name":"Regions","columns":[{"name":"Region","data_type":"String"},{"name":"SortKey","data_type":"Int64"}],
+             "rows":[["North",2],["South",1]]},
+            {"name":"Calendar","columns":[{"name":"Date","data_type":"DateTime"}],"rows":[["2024-01-01"],["2024-01-02"],["2024-01-03"]]}
+        ],
+        "relationships": [{"from_table":"Sales","from_column":"Region","to_table":"Regions","to_column":"Region"}],
+        "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales"}]
+    }"#;
+    h.state_mut().session.run("dataModel.load", json!({"json": replacement})).expect("replace the model");
+    h.run_steps(1);
+    assert!(click(&mut h, "Delete"), "Delete Measure is live with the measure selected");
+    let error = {
+        let d = h.state().dialog.as_ref().expect("the window stays open after the refusal");
+        d.values.get("error").and_then(|e| e.as_str()).unwrap_or("").to_string()
+    };
+    assert!(error.contains("changed since this measure was listed"), "{error}");
+    let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["measures"][0]["name"], json!("Total Sales"), "the replacement model's measure is untouched");
+    assert_ne!(status["revision"].as_u64(), Some(selected_revision), "loading the replacement bumped the revision");
+    let value = h.state_mut().session.run("dataModel.evaluate", json!({"measure": "Total Sales"})).unwrap();
+    assert_eq!(value["value"], json!(180.0), "the replacement model's rows are untouched");
+}
+
+#[test]
 fn data_type_and_summarize_by_controls_edit_model_metadata() {
     let mut h = open();
     assert!(click(&mut h, "Amount"), "select the Amount column in the grid");
