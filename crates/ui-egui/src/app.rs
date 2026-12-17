@@ -502,6 +502,41 @@ mod lifecycle_tests {
     }
 
     #[test]
+    /// #4351: a save AutoSave cannot make (it would drop a VBA project) is reported once and not
+    /// retried until the workbook changes again.
+    fn a_refused_autosave_is_reported_once_until_the_next_edit() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("gridcraft-refused-autosave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("conflict.xlsx");
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        app.ui.autosave = true;
+        let d = app.session.active_mut().unwrap();
+        d.path = Some(path.to_string_lossy().into_owned());
+        // Opened as a macro-free package that nevertheless carried a VBA project.
+        std::sync::Arc::make_mut(&mut d.wb).vba_project = Some(std::sync::Arc::new(b"inert vbaProject bytes".to_vec()));
+        d.vba_in_file = true;
+        d.package_kind = Some(gridcraft_xlsx::XlsxKind::Workbook);
+        let tick = |app: &mut SheetApp| {
+            app.grid.last_autosave = monotonic_ms() - 3000.0;
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        };
+
+        tick(&mut app);
+        assert!(!path.exists(), "the refused save writes nothing");
+        assert!(app.message.take().is_some_and(|(_, m)| m.contains("VBA project")), "the refusal is shown");
+        tick(&mut app);
+        assert!(app.message.is_none(), "the same refusal is not retried and shown again");
+        app.run("cell.set", serde_json::json!({"cell": "A2", "input": "43"})).unwrap();
+        tick(&mut app);
+        assert!(app.message.is_some(), "a new edit is tried again");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     /// The title is sent on the first tick and after a rename, but not on every unchanged frame.
     fn a_logic_only_tick_updates_the_title_once_per_change() {
         let ctx = egui::Context::default();

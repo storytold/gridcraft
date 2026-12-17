@@ -291,6 +291,9 @@ pub struct GridState {
     pub last_click: Option<(CellRef, f64)>,
     pub hover_cell: Option<CellRef>,
     pub last_autosave: f64,
+    /// The document (uid) and revision AutoSave last failed to save: reported once, and not
+    /// retried until the workbook changes again.
+    pub autosave_failed: Option<(u64, u64)>,
     pub last_border: String,
     pub last_fill: String,
     pub last_font_color: String,

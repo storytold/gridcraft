@@ -323,6 +323,29 @@ fn save_as_offers_pdf_and_leaves_the_workbook_file_alone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #4351: confirming the document's own `.xlsx` name in the Save As picker is an explicit choice of
+/// a macro-free workbook, so a macro-enabled package opened under that name loses its project.
+#[test]
+fn save_as_picker_on_the_documents_own_xlsx_writes_a_macro_free_package() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-save-as-own-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gui.xlsx");
+    let target = path.to_string_lossy().into_owned();
+    let mut h = harness(Services { pick_save: Some(Box::new(move |_| Some(target.clone()))), ..Default::default() });
+    let wb = &mut h.state_mut().session.active_mut().unwrap().wb;
+    Arc::make_mut(wb).vba_project = Some(Arc::new(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 inert vbaProject bytes".to_vec()));
+    let bytes = gridcraft_xlsx::write_xlsx_as(wb, gridcraft_xlsx::XlsxKind::MacroWorkbook).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    h.state_mut().run("file.open", serde_json::json!({"path": path})).unwrap();
+    h.state_mut().run_or_alert("file.saveAs", serde_json::json!({}));
+    h.run_steps(2);
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(gridcraft_xlsx::package_kind(&saved), Some(gridcraft_xlsx::XlsxKind::Workbook), "the picked .xlsx is written as one");
+    let (reread, _) = gridcraft_xlsx::read_xlsx(&saved).unwrap();
+    assert!(reread.vba_project.is_none(), "the explicit .xlsx choice drops the VBA project");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The window's close button (or Alt+F4, or the OS quitting the app): steps until the request
 /// has been handled and returns the viewport commands the app answered with.
 fn request_window_close(h: &mut egui_kittest::Harness<'static, SheetApp>) -> Vec<egui::ViewportCommand> {
