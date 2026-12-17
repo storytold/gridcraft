@@ -2,7 +2,7 @@
 //! fitting the card's height.
 
 use egui::accesskit::Role;
-use egui::{Event, Modifiers, PointerButton, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_ui_egui::icons::Icon;
@@ -25,6 +25,42 @@ fn app_at(width: f32, tab: &str) -> Harness {
     );
     h.run_steps(4);
     h
+}
+
+fn painted_texts<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a str>) {
+    match shape {
+        egui::Shape::Text(s) => out.push(s.galley.text()),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| painted_texts(s, out)),
+        _ => {}
+    }
+}
+
+/// The #3563 review: in a narrow window the tab row scrolls and the File badge is painted by the
+/// overflow legend; `file_menu` must not also paint its direct badge, or Alt draws two File
+/// keytips. A wide window keeps the direct badge.
+#[test]
+fn the_file_keytip_is_painted_once_in_overflow_mode() {
+    for (width, overflowed) in [(600.0, true), (1440.0, false)] {
+        let mut h = app_at(width, "Home");
+        assert_eq!(TabsOverflow::get(&h.ctx).overflows(), overflowed, "tab row overflow at {width} px");
+        h.input_mut().events.extend([
+            Event::Key { key: Key::F10, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key: Key::F10, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+        ]);
+        h.run_steps(3);
+        assert_eq!(h.state().keytips.prefix(), Some(""), "F10 arms the tab keytips");
+        let mut texts = Vec::new();
+        for clipped in &h.output().shapes {
+            painted_texts(&clipped.shape, &mut texts);
+        }
+        let mut file_badges: Vec<&str> = texts.into_iter().filter(|text| *text == "F" || *text == "F File").collect();
+        file_badges.sort_unstable();
+        if overflowed {
+            assert_eq!(file_badges, ["F File"], "overflow mode paints only the legend's named File badge");
+        } else {
+            assert_eq!(file_badges, ["F"], "a wide window paints the direct File badge once");
+        }
+    }
 }
 
 #[test]
