@@ -1459,7 +1459,14 @@ fn to_csv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
                 push_checked(&mut out, &delimiter)?;
             }
             let text = row.get(index).map(csv_value).unwrap_or_default();
-            push_csv_field(&mut out, &text, &quoting, adjacent)?;
+            // In a one-column record an empty field is the whole line, so emitting nothing
+            // would make that record indistinguishable from a zero-row export. Quote the sole
+            // empty field as `""`; multi-column records keep their empty fields unquoted.
+            if !adjacent && text.is_empty() {
+                push_checked(&mut out, "\"\"")?;
+            } else {
+                push_csv_field(&mut out, &text, &quoting, adjacent)?;
+            }
         }
         first_line = false;
     }

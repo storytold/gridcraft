@@ -292,7 +292,8 @@ fn rate_solves_a_tiny_initial_rate() {
 fn cumulative_interest_at_a_tiny_rate_matches_ipmt() {
     let cumulative = number("CUMIPMT(1e-20, 10, 1000, 1, 1, 0)");
     let single = number("IPMT(1e-20, 1, 10, 1000, 0, 0)");
-    assert!((cumulative - single).abs() < 1e-12, "CUMIPMT {cumulative} vs IPMT {single}");
+    // Relative tolerance: an absolute tolerance would accept zero at this scale.
+    assert_relative_close(cumulative, single, "CUMIPMT tiny rate vs IPMT");
 }
 
 #[test]
@@ -390,10 +391,10 @@ fn nper_keeps_the_period_count_at_a_tiny_rate() {
 #[test]
 fn cumulative_interest_prefix_does_not_cancel_at_a_tiny_rate() {
     // Period 1 has interest -pv*rate; the combined prefix form would subtract two ~100 values and
-    // lose those digits.
+    // lose those digits. A relative comparison also fails if CUMIPMT returns zero.
     let cumulative = number("CUMIPMT(1e-17, 10, 100, 1, 1, 0)");
     let single = number("IPMT(1e-17, 1, 10, 100, 0, 0)");
-    assert!((cumulative - single).abs() < 1e-14, "CUMIPMT {cumulative} vs IPMT {single}");
+    assert_relative_close(cumulative, single, "CUMIPMT tiny-rate prefix vs IPMT");
 }
 
 #[test]
@@ -523,6 +524,64 @@ fn xirr_brackets_a_long_schedule_below_the_representable_bound() {
     let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1, 44927.0 }, { 1e-310, 446427.0 } }), [Amount], [Date], 0.1, 42)"#;
     let expected = 1e-310_f64.powf(1.0 / 1100.0) - 1.0;
     assert_close(number(source), expected, "long schedule XIRR");
+}
+
+#[test]
+fn pmt_uses_the_inverse_growth_form_before_the_numerator_overflows() {
+    // The forward growth factor 2^1020 is finite, but multiplying it by the principal overflows;
+    // the inverse form returns the limiting payment.
+    assert_close(number("PMT(1, 1020, 1000)"), -1000.0, "PMT at finite large growth");
+    assert_close(number("PMT(1, 1020, 1000, 0, 1)"), -500.0, "advance PMT at finite large growth");
+}
+
+#[test]
+fn late_period_interest_comes_from_the_discounted_balance() {
+    // The final payment of `PMT(1, 60, 60, 1000)` is about -1000; the balance just before the
+    // last period is 500, so the split is about -500 interest and -500 principal. Forward
+    // growth subtracts two ~5.8e20 terms and cannot retain that balance.
+    assert_close(number("IPMT(1, 60, 60, 1000)"), -500.0, "late arrears interest");
+    assert_close(number("PPMT(1, 60, 60, 1000)"), -500.0, "late arrears principal");
+    let interest = number("IPMT(1, 60, 60, 1000)");
+    let principal = number("PPMT(1, 60, 60, 1000)");
+    assert_close(interest + principal, number("PMT(1, 60, 1000)"), "arrears split sums to payment");
+    // Advance payments: the final payment is about -500 and the balance is 250.
+    assert_close(number("IPMT(1, 60, 60, 1000, 0, 1)"), -250.0, "late advance interest");
+    assert_close(number("PPMT(1, 60, 60, 1000, 0, 1)"), -250.0, "late advance principal");
+    let interest = number("IPMT(1, 60, 60, 1000, 0, 1)");
+    let principal = number("PPMT(1, 60, 60, 1000, 0, 1)");
+    assert_close(interest + principal, number("PMT(1, 60, 1000, 0, 1)"), "advance split sums to payment");
+}
+
+#[test]
+fn rate_rejects_a_boundary_only_root_at_the_newton_guess() {
+    // The equation reduces to `1 + rate = 0`; its only root is the excluded boundary -1. At the
+    // supplied guess the residual is tiny, but Newton would step to -1.
+    assert_error("RATE(2, 1, 0, -1, 0, -0.9999999999999999)");
+}
+
+#[test]
+fn xnpv_keeps_small_bins_after_cross_bin_cancellation() {
+    // 2^1023 - 2^1022 - 2^1022 cancels exactly across exponent bins; scaling the 2^-100 bin by
+    // 2^-1123 would zero it before the cancellation.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 8.98846567431158e307, 44927.0 }, { -4.49423283715579e307, 44927.0 }, { -4.49423283715579e307, 44927.0 }, { 7.888609052210118e-31, 44927.0 } }), [Amount], [Date], 0)"#;
+    assert_relative_close(number(source), 2f64.powi(-100), "cross-bin XNPV residual");
+}
+
+#[test]
+fn xirr_keeps_a_tiny_net_payment_after_cross_bin_cancellation() {
+    // The two large bins cancel on the first date; the -2^-100 net must survive consolidation so
+    // the +2^-99 payment one year later gives a root of 1 instead of the alternate.
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { 8.98846567431158e307, 44927.0 }, { -4.49423283715579e307, 44927.0 }, { -4.49423283715579e307, 44927.0 }, { -7.888609052210118e-31, 44927.0 }, { 1.5777218104420236e-30, 45292.0 } }), [Amount], [Date], 0.1, 42)"#;
+    assert_close(number(source), 1.0, "cross-bin XIRR tiny net");
+}
+
+#[test]
+fn xirr_keeps_a_tiny_payment_next_to_a_huge_one() {
+    // -1e-100 at the first date and 1e308 1100 years later: scaling the schedule to the huge
+    // payment rounded the first one to zero and dropped it, so the solver saw one sign only.
+    let source = r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1e-100, 44927.0 }, { 1e308, 446427.0 } }), [Amount], [Date], 0.1, 42)"#;
+    let expected = 10f64.powf(408.0 / 1100.0) - 1.0;
+    assert_close(number(source), expected, "tiny payment beside a huge one");
 }
 
 #[test]

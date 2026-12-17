@@ -120,7 +120,67 @@ fn a_datetime_cell_can_add_constant_date_and_time() {
         ref other => panic!("expected a DateTime cell, got {other:?}"),
     };
     assert!((serial - 45293.6041666667).abs() < 1e-6, "unexpected serial {serial}");
+    // The exception is specifically a date call plus a time call; two calendar dates or two
+    // times are computed expressions, not the documented constant form.
+    for source in [
+        r#"DATATABLE("When", DATETIME, {{DATE(2024, 1, 1) + DATE(2024, 1, 2)}})"#,
+        r#"DATATABLE("When", DATETIME, {{TIME(1, 0, 0) + TIME(2, 0, 0)}})"#,
+    ] {
+        let error = eval_table(source).expect_err("only DATE + TIME is accepted");
+        assert!(error.contains("constant"), "{source}: {error}");
+    }
     // Ordinary arithmetic over literals is still a computed cell, not a constant.
     let error = eval_table(r#"DATATABLE("Q", INTEGER, {{1 + 1}})"#).expect_err("arithmetic is rejected");
     assert!(error.contains("constant"), "{error}");
+}
+
+#[test]
+fn datatable_validates_the_schema_and_normalizes_aliases() {
+    // Unknown types are rejected even when every cell is BLANK.
+    for source in [r#"DATATABLE("A", BOGUS, {{BLANK()}})"#, r#"DATATABLE("A", DATE, {{DATE(2024, 1, 1)}})"#] {
+        let error = eval_table(source).expect_err("unknown type is rejected");
+        assert!(error.contains("DATATABLE"), "{source}: {error}");
+    }
+    // A bare identifier in the name position is rejected rather than skipped.
+    let error = eval_table(r#"DATATABLE(Name, INTEGER, {{1}})"#).expect_err("bare column name is rejected");
+    assert!(error.contains("DATATABLE"), "{error}");
+    // Every documented alias has a conversion arm: INT64 is an integer and LOGICAL is boolean.
+    let table = eval_table(r#"DATATABLE("A", INT64, "B", LOGICAL, {{2.0, 1}})"#).expect("alias conversion");
+    assert_eq!(table.columns[0].name, "A");
+    assert_eq!(table.columns[1].name, "B");
+    assert_eq!(table.rows[0][0], Scalar::Integer(2));
+    assert_eq!(table.rows[0][1], Scalar::Boolean(true));
+    // CURRENCY and DECIMAL return the fixed-point currency value rounded to four decimals.
+    let table = eval_table(r#"DATATABLE("A", CURRENCY, "B", DECIMAL, {{1.23456, 1.23456}})"#).expect("currency conversion");
+    assert_eq!(table.rows[0][0], Scalar::Currency(12_346));
+    assert_eq!(table.rows[0][1], Scalar::Currency(12_346));
+    // DOUBLE stays on the floating-point path.
+    let table = eval_table(r#"DATATABLE("A", DOUBLE, {{1.23456}})"#).expect("double conversion");
+    assert_eq!(table.rows[0][0], Scalar::Decimal(1.23456));
+    // Integer inputs keep their exact value when converted to currency.
+    let table = eval_table(r#"DATATABLE("A", CURRENCY, {{900719925474099}})"#).expect("exact integer currency");
+    assert_eq!(table.rows[0][0], Scalar::Currency(9_007_199_254_740_990_000));
+}
+
+#[test]
+fn datatable_datetime_cells_accept_date_text() {
+    // Microsoft's DATATABLE reference lists `"2009-04-15 02:45:21"` as a valid value.
+    let table = eval_table(r#"DATATABLE("When", DATETIME, {{"2009-04-15 02:45:21"}})"#).expect("date text");
+    let serial = match table.rows[0][0] {
+        Scalar::DateTime(serial) | Scalar::Decimal(serial) => serial,
+        ref other => panic!("expected a DateTime cell, got {other:?}"),
+    };
+    let expected = eval_table(r#"DATATABLE("When", DATETIME, {{DATE(2009, 4, 15) + TIME(2, 45, 21)}})"#).expect("date + time");
+    let other = match expected.rows[0][0] {
+        Scalar::DateTime(serial) | Scalar::Decimal(serial) => serial,
+        ref other => panic!("expected a DateTime cell, got {other:?}"),
+    };
+    assert!((serial - other).abs() < 1e-9, "date text {serial} vs DATE + TIME {other}");
+    // Numeric serials and DateTime values keep working.
+    let table = eval_table(r#"DATATABLE("When", DATETIME, {{43835.5}})"#).expect("numeric serial");
+    let serial = match table.rows[0][0] {
+        Scalar::DateTime(serial) | Scalar::Decimal(serial) => serial,
+        ref other => panic!("expected a DateTime cell, got {other:?}"),
+    };
+    assert_eq!(serial, 43835.5);
 }

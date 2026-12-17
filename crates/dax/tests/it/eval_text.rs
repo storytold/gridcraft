@@ -371,6 +371,17 @@ fn to_csv_serializes_with_headers_and_escaping() {
 }
 
 #[test]
+fn to_csv_quotes_a_single_empty_field_as_a_record() {
+    // With headers off, a one-column table containing one empty string used to serialize to the
+    // empty string, which is indistinguishable from a zero-row export.
+    assert_eq!(text(r#"TOCSV(DATATABLE("C", STRING, {{""}}), 1, ",", FALSE)"#), "\"\"");
+    assert_eq!(text(r#"TOCSV(DATATABLE("C", STRING, {{""}, {"x"}}), -1, ",", FALSE)"#), "\"\"\r\nx");
+    assert_eq!(text(r#"TOCSV(DATATABLE("C", STRING, {{""}}), 0, ",", FALSE)"#), "");
+    // Empty fields in multi-column records stay unquoted.
+    assert_eq!(text(r#"TOCSV(DATATABLE("A", STRING, "B", STRING, {{"", "x"}}), 1, ",", FALSE)"#), ",x");
+}
+
+#[test]
 fn to_csv_rejects_a_delimiter_that_conflicts_with_quoting() {
     // A `"` in the delimiter cannot be told apart from a field's doubled-quote escape: the rows
     // `["", "\""]` and `["\"", ""]` would serialize to the same five quotes.

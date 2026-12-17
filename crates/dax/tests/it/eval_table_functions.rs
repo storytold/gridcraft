@@ -6,11 +6,26 @@ use gridcraft_dax::{Binder, Evaluator, parse_expression};
 
 fn model() -> DataModel {
     let mut model = DataModel {
-        tables: vec![ModelTable {
-            name: "Products".into(),
-            columns: vec![ModelColumn { name: "Color".into(), data_type: Some("String".into()) }],
-            rows: vec![vec![Scalar::String("Red".into())]],
-        }],
+        tables: vec![
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![ModelColumn { name: "Color".into(), data_type: Some("String".into()) }],
+                rows: vec![vec![Scalar::String("Red".into())]],
+            },
+            ModelTable {
+                name: "A".into(),
+                columns: vec![
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(2)], vec![Scalar::Integer(2), Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)]],
+            },
+        ],
         relationships: vec![],
         measures: vec![],
     };
@@ -42,4 +57,17 @@ fn treatas_as_a_table_function_keeps_only_values_in_the_target_domain() {
     assert_eq!(table.columns[0].name, "Color");
     assert_eq!(table.rows, vec![vec![Scalar::String("Red".into())]]);
     assert_eq!(eval_scalar(r#"COUNTROWS(TREATAS({ "Red", "Yellow" }, Products[Color]))"#).expect("evaluate"), Scalar::Integer(1));
+}
+
+#[test]
+fn treatas_mixed_tables_match_same_table_targets_as_a_tuple() {
+    // A contains (1,2) and (2,1); B[Z] contains 10. The row (x=1, y=1, z=10) must not match
+    // because no A row has the pair (1,1), even though each column's value is in its domain.
+    let miss = eval_table(r#"TREATAS(ROW("x", 1, "y", 1, "z", 10), A[X], A[Y], B[Z])"#).expect("evaluate mixed TREATAS");
+    assert!(miss.rows.is_empty(), "expected no match for (1,1,10), got {:?}", miss.rows);
+    let hit = eval_table(r#"TREATAS(ROW("x", 1, "y", 2, "z", 10), A[X], A[Y], B[Z])"#).expect("evaluate mixed TREATAS");
+    assert_eq!(hit.rows.len(), 1);
+    // The other table's domain still filters independently.
+    let other_miss = eval_table(r#"TREATAS(ROW("x", 1, "y", 2, "z", 11), A[X], A[Y], B[Z])"#).expect("evaluate mixed TREATAS");
+    assert!(other_miss.rows.is_empty(), "expected no match for z=11, got {:?}", other_miss.rows);
 }

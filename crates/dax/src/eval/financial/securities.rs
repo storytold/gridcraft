@@ -765,11 +765,16 @@ fn price_value(settle: f64, maturity: f64, rate: f64, yld: f64, redemption: f64,
         }
         return Ok(numerator / denominator - coupon * a);
     }
+    // A zero coupon is not a cash flow: skipping it avoids `0 / 0` when a negative-yield probe
+    // makes the discount factor underflow. Redemption stays in the calculation even when its
+    // discounted value overflows to infinity during bracketing.
     let mut value = redemption / factor.powf(count - 1.0 + dsc) - coupon * a;
-    let mut k = 0.0;
-    while k < count {
-        value += coupon / factor.powf(k + dsc);
-        k += 1.0;
+    if coupon != 0.0 {
+        let mut k = 0.0;
+        while k < count {
+            value += coupon / factor.powf(k + dsc);
+            k += 1.0;
+        }
     }
     Ok(value)
 }
@@ -910,6 +915,12 @@ fn duration_value(settle: f64, maturity: f64, coupon_rate: f64, yld: f64, freq: 
     }
     // Excel measures each cash flow at `k - 1 + DSC/E` coupon periods from settlement.
     let offset = to_next / period - 1.0;
+    // A zero-coupon bond has one cash flow at maturity, so its weight cancels from the ratio:
+    // the Macaulay duration is the time to maturity in coupon periods, even when the discount
+    // factor overflows at a long maturity and high yield.
+    if coupon == 0.0 {
+        return Ok((count + offset) / frequency);
+    }
     let mut weighted = 0.0;
     let mut present = 0.0;
     let mut k = 1.0;
@@ -1016,13 +1027,16 @@ fn oddfprice_value(
     let to_first = quasi_period_units(settle, first_coupon, first_coupon, months, period, basis);
 
     let remaining = coupon_schedule(first_coupon, maturity, freq)?.2 as f64;
-    let mut value = coupon * first_coupon_units / factor.powf(to_first);
-    value += redemption / factor.powf(to_first + remaining);
-    value -= coupon * accrued_units;
-    let mut j = 1.0;
-    while j <= remaining {
-        value += coupon / factor.powf(to_first + j);
-        j += 1.0;
+    // Zero coupons are skipped before exponentiation so a negative-yield probe cannot form
+    // `0 / 0` when the discount factor underflows; redemption always stays in the price.
+    let mut value = redemption / factor.powf(to_first + remaining) - coupon * accrued_units;
+    if coupon != 0.0 {
+        value += coupon * first_coupon_units / factor.powf(to_first);
+        let mut j = 1.0;
+        while j <= remaining {
+            value += coupon / factor.powf(to_first + j);
+            j += 1.0;
+        }
     }
     Ok(value)
 }

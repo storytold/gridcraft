@@ -122,15 +122,16 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
     }
     let advance_factor = if advance { 1.0 + rate } else { 1.0 };
     let factor = growth(rate, nper);
-    if factor.is_finite() {
+    if factor <= 1.0 {
         let annuity = growth_minus_one(rate, nper);
         if annuity == 0.0 {
             return Err(division_by_zero(name));
         }
         Ok(-(rate * (pv * factor + fv)) / (advance_factor * annuity))
     } else {
-        // The forward growth factor overflowed; divide it out and use the inverse (discount)
-        // factor, which underflows to zero safely instead of poisoning the quotient.
+        // Positive accumulated growth uses the inverse (discount) form. The forward numerator
+        // `pv * factor` overflows while the factor is still finite (`PMT(1, 1020, 1000)`), while
+        // the discount factor underflows to zero safely instead of poisoning the quotient.
         let discount = growth(rate, -nper);
         let annuity = -growth_minus_one(rate, -nper);
         if annuity == 0.0 {
@@ -259,15 +260,29 @@ fn interest_and_payment(name: &str, rate: f64, per: f64, nper: f64, pv: f64, fv:
     if per < 1.0 || per > nper || !per.is_finite() {
         return Err(invalid(name, "period must be between 1 and nper"));
     }
+    check_rate(name, rate)?;
     let pmt = payment(name, rate, nper, pv, fv, advance)?;
-    let interest = if per == 1.0 {
-        if advance { 0.0 } else { -pv }
-    } else if advance {
-        future_value(name, rate, per - 2.0, pmt, pv, true)? - pmt
+    if per == 1.0 {
+        // In advance the first payment is made immediately, so it accrues no interest.
+        return Ok((pmt, if advance { 0.0 } else { -pv * rate }));
+    }
+    if rate == 0.0 {
+        return Ok((pmt, 0.0));
+    }
+    // Derive the balance on which period `per` accrues interest from the discounted remaining
+    // cash flows instead of subtracting two forward-growth terms. Forward growth still carries
+    // the balance while the factor is small, but subtracting `(1+r)^nper`-scale values loses
+    // the balance completely at `IPMT(1, 60, 60, 1000)`, where the exact balance is 500.
+    let balance = if advance {
+        // Interest for period `per` accrues on the balance after the payment at the start of
+        // period `per - 1`, leaving `nper - per + 1` periods for the remaining payments.
+        let remaining = nper - per + 1.0;
+        pmt * growth_minus_one(rate, -remaining) / rate - fv * growth(rate, -(remaining + 1.0))
     } else {
-        future_value(name, rate, per - 1.0, pmt, pv, false)?
+        let remaining = nper - (per - 1.0);
+        pmt * growth_minus_one(rate, -remaining) / rate - fv * growth(rate, -remaining)
     };
-    Ok((pmt, interest * rate))
+    Ok((pmt, -balance * rate))
 }
 
 /// `CUMIPMT`/`CUMPRINC` accept only the documented 0 (end) or 1 (beginning); every other value
@@ -472,7 +487,8 @@ fn rate_iteration(nper: f64, pmt: f64, mut pv: f64, mut fv: f64, advance: bool, 
         if term.abs() < 1e-14 && rate_is_solution(nper, pmt_value, pv_original, fv_original, advance, value) {
             // An absolutely tiny residual is only a solution when it is tiny relative to the
             // equation's own terms; otherwise small monetary inputs would make the initial guess
-            // look converged.
+            // look converged. `rate_is_solution` also rejects the residual that vanishes only at
+            // the excluded boundary `rate = -1`.
             return Some(value);
         }
         let next = if derivative == 0.0 { value + 1e-14 } else { value - term / derivative };
@@ -552,8 +568,30 @@ fn rate_bracket(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool) -> Option<
 
 /// Whether `rate` actually solves the annuity equation, at the scale of its evaluated terms.
 fn rate_is_solution(nper: f64, pmt: f64, pv: f64, fv: f64, advance: bool, rate: f64) -> bool {
-    let factor = (1.0 + rate).powf(nper);
+    if rate <= -1.0 || !rate.is_finite() {
+        return false;
+    }
+    let x = 1.0 + rate;
     let series = if rate == 0.0 { nper } else { growth_minus_one(rate, nper) / rate };
+    // The residual vanishes at the excluded boundary `rate = -1` when `fv + pmt == 0` (arrears)
+    // or `fv == 0` (advance). A tiny residual near that boundary is then the boundary factor
+    // `1 + rate`, not an interior root: `RATE(2, 1, 0, -1, 0, -1 + 2^-53)` has residual `1 + rate`
+    // and its only root is -1. Factor the boundary zero out and validate the quotient instead,
+    // which stays nonzero for a boundary-only equation.
+    let boundary_limit = if advance { fv } else { fv + pmt };
+    if boundary_limit == 0.0 && rate < 0.0 {
+        let (residual, scale) = if advance {
+            let pv_term = pv * x.powf(nper - 1.0);
+            let pmt_term = pmt * series;
+            (pv_term + pmt_term, pv_term.abs() + pmt_term.abs())
+        } else {
+            let fv_term = -fv * growth_minus_one(rate, nper - 1.0) / rate;
+            let pv_term = pv * x.powf(nper - 1.0);
+            (fv_term + pv_term, fv_term.abs() + pv_term.abs())
+        };
+        return scale > 0.0 && scale.is_finite() && residual.is_finite() && residual.abs() <= 1e-9 * scale;
+    }
+    let factor = x.powf(nper);
     // The residual is the sum of these three terms. A single nonzero term is not a cancellation,
     // so the scale must come from the terms themselves rather than the raw principal: at
     // `RATE(120, 0, 1000, 0, 0, -0.3)` the only term is 1000·0.7^120 ≈ 2.6e-16, which must not
@@ -1071,6 +1109,161 @@ fn split_binary(value: f64) -> (f64, i32) {
     (value * pow2(-exponent), exponent)
 }
 
+/// A small exact nonnegative integer (little-endian 64-bit limbs) used to sum binary-exponent
+/// buckets without losing a smaller bucket before larger buckets cancel.
+#[derive(Clone, Default)]
+struct BigUint {
+    limbs: Vec<u64>,
+}
+
+impl BigUint {
+    fn is_zero(&self) -> bool {
+        self.limbs.iter().all(|&limb| limb == 0)
+    }
+
+    fn trim(&mut self) {
+        while self.limbs.last() == Some(&0) {
+            self.limbs.pop();
+        }
+    }
+
+    fn significant_len(&self) -> usize {
+        let mut len = self.limbs.len();
+        while len > 0 && self.limbs[len - 1] == 0 {
+            len -= 1;
+        }
+        len
+    }
+
+    fn add_shifted(&mut self, shift: usize, value: u64) {
+        if value == 0 {
+            return;
+        }
+        let word = shift / 64;
+        let bit = shift % 64;
+        self.add_word(word, value << bit);
+        if bit != 0 {
+            self.add_word(word + 1, value >> (64 - bit));
+        }
+    }
+
+    fn add_word(&mut self, index: usize, value: u64) {
+        if value == 0 {
+            return;
+        }
+        if self.limbs.len() <= index {
+            self.limbs.resize(index + 1, 0);
+        }
+        let mut carry = value;
+        let mut position = index;
+        while carry != 0 {
+            if position == self.limbs.len() {
+                self.limbs.push(0);
+            }
+            let (sum, overflow) = self.limbs[position].overflowing_add(carry);
+            self.limbs[position] = sum;
+            carry = u64::from(overflow);
+            position += 1;
+        }
+    }
+
+    fn shift_left(&mut self, bits: usize) {
+        if bits == 0 || self.is_zero() {
+            return;
+        }
+        let word = bits / 64;
+        let bit = bits % 64;
+        let mut shifted = vec![0u64; self.limbs.len() + word + usize::from(bit != 0)];
+        if bit == 0 {
+            shifted[word..word + self.limbs.len()].copy_from_slice(&self.limbs);
+        } else {
+            let mut carry = 0u64;
+            for (index, &limb) in self.limbs.iter().enumerate() {
+                shifted[index + word] = (limb << bit) | carry;
+                carry = limb >> (64 - bit);
+            }
+            shifted[self.limbs.len() + word] = carry;
+        }
+        self.limbs = shifted;
+        self.trim();
+    }
+
+    fn compare(&self, other: &Self) -> Ordering {
+        let left = self.significant_len();
+        let right = other.significant_len();
+        if left != right {
+            return left.cmp(&right);
+        }
+        for index in (0..left).rev() {
+            match self.limbs[index].cmp(&other.limbs[index]) {
+                Ordering::Equal => continue,
+                ordering => return ordering,
+            }
+        }
+        Ordering::Equal
+    }
+
+    fn sub_assign(&mut self, other: &Self) {
+        let mut borrow = 0u64;
+        for index in 0..self.limbs.len() {
+            let rhs = other.limbs.get(index).copied().unwrap_or(0);
+            let (without_rhs, first) = self.limbs[index].overflowing_sub(rhs);
+            let (without_borrow, second) = without_rhs.overflowing_sub(borrow);
+            self.limbs[index] = without_borrow;
+            borrow = u64::from(first || second);
+        }
+        self.trim();
+    }
+
+    fn highest_bit(&self) -> Option<i32> {
+        let len = self.significant_len();
+        if len == 0 {
+            return None;
+        }
+        Some((len - 1) as i32 * 64 + (63 - self.limbs[len - 1].leading_zeros() as i32))
+    }
+
+    fn bit(&self, index: i32) -> bool {
+        if index < 0 {
+            return false;
+        }
+        let index = index as usize;
+        ((self.limbs.get(index / 64).copied().unwrap_or(0) >> (index % 64)) & 1) != 0
+    }
+
+    fn any_bit_below(&self, index: i32) -> bool {
+        if index <= 0 {
+            return false;
+        }
+        let limit = index as usize;
+        for (word, &limb) in self.limbs.iter().enumerate() {
+            let base = word * 64;
+            if base >= limit {
+                break;
+            }
+            if base + 64 <= limit {
+                if limb != 0 {
+                    return true;
+                }
+            } else if limb & ((1u64 << (limit - base)) - 1) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn top_bits(&self, top: i32) -> u64 {
+        let start = top - 52;
+        let mut value = 0u64;
+        for offset in 0..53 {
+            if self.bit(start + offset) {
+                value |= 1u64 << offset;
+            }
+        }
+        value
+    }
+}
+
 /// A compensated sum kept in binary-exponent buckets. Opposite large payments cancel inside
 /// their bucket without overflowing, and a small payment in another bucket is not scaled through
 /// zero before it can contribute.
@@ -1104,32 +1297,104 @@ impl ExponentSum {
         }
     }
 
-    /// The total as `(mantissa, exponent)`, or `None` when the buckets cancel to zero.
+    /// The total as `(mantissa, exponent)` with `1 <= |mantissa| < 2`, or `None` when the
+    /// buckets cancel to zero. Buckets are summed exactly from the largest exponent down; an
+    /// exact cancellation of the higher buckets resets the accumulator so smaller buckets survive
+    /// independently instead of being scaled through zero.
     fn normalized(&self) -> Option<(f64, i32)> {
-        let mut top: Option<i32> = None;
+        let mut terms: Vec<(i32, u64, bool)> = Vec::with_capacity(self.bins.len());
         for &(exponent, ref sum) in &self.bins {
-            if sum.value() == 0.0 {
+            let value = sum.value();
+            if value == 0.0 || !value.is_finite() {
                 continue;
             }
-            top = Some(match top {
-                Some(current) => current.max(exponent),
-                None => exponent,
-            });
+            let bits = value.to_bits();
+            let negative = bits >> 63 != 0;
+            let raw = ((bits >> 52) & 0x7ff) as i32;
+            let fraction = bits & ((1u64 << 52) - 1);
+            let (significand, binary_exponent) = if raw == 0 {
+                let mut significand = fraction;
+                if significand == 0 {
+                    continue;
+                }
+                let top = 63 - significand.leading_zeros() as i32;
+                let shift = 52 - top;
+                significand <<= shift;
+                (significand, exponent - 1074 - shift)
+            } else {
+                (fraction | (1u64 << 52), exponent + raw - 1075)
+            };
+            terms.push((binary_exponent + 52, significand, negative));
         }
-        let top = top?;
-        let mut total = Sum::new();
-        for &(exponent, ref sum) in &self.bins {
-            let mantissa = sum.value();
-            if mantissa != 0.0 {
-                total.add(mantissa * pow2(exponent - top));
+        terms.sort_by(|left, right| right.0.cmp(&left.0));
+        // A term more than this many bits below the current high part cannot cancel it and
+        // cannot change the rounded result. The window covers every exponent difference of an
+        // `f64` (about 2100 bits), so exact cancellations stay exact.
+        const WINDOW: i32 = 2200;
+        let mut positive = BigUint::default();
+        let mut negative = BigUint::default();
+        let mut base = 0i32;
+        let mut top: Option<i32> = None;
+        for (top_bit, significand, is_negative) in terms {
+            match top {
+                Some(current) if current.saturating_sub(top_bit) > WINDOW => break,
+                Some(_) => {
+                    let term_base = top_bit - 52;
+                    if term_base < base {
+                        let shift = (base - term_base) as usize;
+                        positive.shift_left(shift);
+                        negative.shift_left(shift);
+                        base = term_base;
+                    }
+                    let offset = (term_base - base) as usize;
+                    if is_negative {
+                        negative.add_shifted(offset, significand);
+                    } else {
+                        positive.add_shifted(offset, significand);
+                    }
+                    if positive.compare(&negative) == Ordering::Equal {
+                        positive = BigUint::default();
+                        negative = BigUint::default();
+                        base = 0;
+                        top = None;
+                    }
+                }
+                None => {
+                    base = top_bit - 52;
+                    if is_negative {
+                        negative.add_shifted(0, significand);
+                    } else {
+                        positive.add_shifted(0, significand);
+                    }
+                    top = Some(top_bit);
+                }
             }
         }
-        let value = total.value();
-        if value == 0.0 || !value.is_finite() {
-            return None;
+        let (is_negative, magnitude) = match positive.compare(&negative) {
+            Ordering::Equal => return None,
+            Ordering::Greater => {
+                let mut magnitude = positive;
+                magnitude.sub_assign(&negative);
+                (false, magnitude)
+            }
+            Ordering::Less => {
+                let mut magnitude = negative;
+                magnitude.sub_assign(&positive);
+                (true, magnitude)
+            }
+        };
+        let highest = magnitude.highest_bit()?;
+        let mut exponent = base + highest;
+        let mut mantissa_bits = magnitude.top_bits(highest);
+        if magnitude.bit(highest - 53) && (magnitude.any_bit_below(highest - 53) || mantissa_bits & 1 == 1) {
+            mantissa_bits += 1;
+            if mantissa_bits == 1u64 << 53 {
+                mantissa_bits = 1u64 << 52;
+                exponent += 1;
+            }
         }
-        let (mantissa, exponent) = split_binary(value);
-        Some((mantissa, top + exponent))
+        let mantissa = mantissa_bits as f64 * 2f64.powi(-52);
+        Some((if is_negative { -mantissa } else { mantissa }, exponent))
     }
 
     fn value(&self) -> f64 {
@@ -1140,13 +1405,7 @@ impl ExponentSum {
     }
 }
 
-fn collect_cash_flows(
-    ev: &Evaluator<'_>,
-    name: &str,
-    args: &[BoundExpr],
-    ctx: &mut Context,
-    combine_same_date: bool,
-) -> Result<Vec<CashFlow>, EvalError> {
+fn collect_cash_flows(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Vec<CashFlow>, EvalError> {
     let table = eval_table(ev, args.first().ok_or_else(|| invalid(name, "needs a table"))?, ctx)?;
     let values = args.get(1).ok_or_else(|| invalid(name, "needs a values expression"))?;
     let dates = args.get(2).ok_or_else(|| invalid(name, "needs a dates expression"))?;
@@ -1183,43 +1442,7 @@ fn collect_cash_flows(
         }
         flow.offset = (flow.date - anchor) / 365.0;
     }
-    if !combine_same_date {
-        return Ok(flows);
-    }
-    // Payments on the same date have the same discount factor, so sum them before solving: a
-    // schedule whose same-date payments cancel must not look like a root at an arbitrary guess.
-    // Each date sums in exponent buckets so opposing 1e308 payments cannot overflow while being
-    // added and a much smaller payment still survives their cancellation; the net schedule is
-    // then normalised to one power-of-two scale, which leaves XIRR's root unchanged.
-    let mut consolidated: Vec<(f64, ExponentSum)> = Vec::with_capacity(flows.len());
-    let mut index: std::collections::HashMap<u64, usize> = std::collections::HashMap::with_capacity(flows.len());
-    for flow in flows {
-        // `-0.0 == 0.0` and both are accepted dates, so normalize before hashing; this keeps the
-        // merge rule identical to the linear scan it replaces without rescanning for every flow.
-        let date = if flow.date == 0.0 { 0.0 } else { flow.date };
-        let key = date.to_bits();
-        match index.get(&key) {
-            Some(&position) => consolidated[position].1.add(flow.value),
-            None => {
-                index.insert(key, consolidated.len());
-                let mut sum = ExponentSum::new();
-                sum.add(flow.value);
-                consolidated.push((flow.date, sum));
-            }
-        }
-    }
-    let nets: Vec<(f64, f64, i32)> =
-        consolidated.into_iter().filter_map(|(date, sum)| sum.normalized().map(|(mantissa, exponent)| (date, mantissa, exponent))).collect();
-    let max_exponent = nets.iter().fold(i32::MIN, |largest, &(_, _, exponent)| largest.max(exponent));
-    // A zero net payment does not change the equation; removing it keeps a far-future zero from
-    // making an otherwise solvable schedule's discount factors overflow.
-    Ok(nets
-        .into_iter()
-        .filter_map(|(date, mantissa, exponent)| {
-            let value = mantissa * pow2(exponent - max_exponent);
-            (value != 0.0).then_some(CashFlow { value, date, offset: (date - anchor) / 365.0 })
-        })
-        .collect())
+    Ok(flows)
 }
 
 /// A payment discounted to the first date as `(mantissa, exponent)`, meaning
@@ -1261,7 +1484,7 @@ fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     };
     let rate = rate.to_number().ok_or_else(|| invalid(name, "rate must be numeric"))?;
     check_rate(name, rate)?;
-    let flows = collect_cash_flows(ev, name, args, ctx, false)?;
+    let flows = collect_cash_flows(ev, name, args, ctx)?;
     if flows.is_empty() {
         return Err(invalid(name, "needs at least one cash flow"));
     }
@@ -1280,6 +1503,14 @@ fn xnpv(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     decimal(name, total.value())
 }
 
+/// A consolidated same-date payment for `XIRR`: its sign and log magnitude are kept separately
+/// so a tiny payment is never rounded to zero when another date has a much larger payment.
+struct XirrFlow {
+    sign: f64,
+    log_magnitude: f64,
+    offset: f64,
+}
+
 fn xirr(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let guess = match args.get(3) {
         Some(expr) => {
@@ -1288,10 +1519,44 @@ fn xirr(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         }
         None => 0.1,
     };
-    let flows = collect_cash_flows(ev, name, args, ctx, true)?;
-    let has_positive = flows.iter().any(|flow| flow.value > 0.0);
-    let has_negative = flows.iter().any(|flow| flow.value < 0.0);
-    let solved = if has_positive && has_negative && guess > -1.0 && guess.is_finite() { solve_xirr(&flows, guess) } else { None };
+    let flows = collect_cash_flows(ev, name, args, ctx)?;
+    let anchor = flows.first().map(|flow| flow.date).unwrap_or(0.0);
+    // Payments on the same date have the same discount factor, so sum them before solving: a
+    // schedule whose same-date payments cancel must not look like a root at an arbitrary guess.
+    // Each date sums in exponent buckets so opposing 1e308 payments cannot overflow while being
+    // added, and a much smaller net payment survives their cancellation. A date whose net
+    // payment actually cancels to zero is dropped; the others keep sign and log magnitude so
+    // scaling the schedule can never round a nonzero payment away.
+    let mut consolidated: Vec<(f64, ExponentSum)> = Vec::with_capacity(flows.len());
+    let mut index: std::collections::HashMap<u64, usize> = std::collections::HashMap::with_capacity(flows.len());
+    for flow in &flows {
+        // `-0.0 == 0.0` and both are accepted dates, so normalize before hashing; this keeps the
+        // merge rule identical to the linear scan it replaces without rescanning for every flow.
+        let date = if flow.date == 0.0 { 0.0 } else { flow.date };
+        let key = date.to_bits();
+        match index.get(&key) {
+            Some(&position) => consolidated[position].1.add(flow.value),
+            None => {
+                index.insert(key, consolidated.len());
+                let mut sum = ExponentSum::new();
+                sum.add(flow.value);
+                consolidated.push((flow.date, sum));
+            }
+        }
+    }
+    let nets: Vec<XirrFlow> = consolidated
+        .into_iter()
+        .filter_map(|(date, sum)| {
+            sum.normalized().map(|(mantissa, exponent)| XirrFlow {
+                sign: mantissa.signum(),
+                log_magnitude: mantissa.abs().ln() + f64::from(exponent) * std::f64::consts::LN_2,
+                offset: (date - anchor) / 365.0,
+            })
+        })
+        .collect();
+    let has_positive = nets.iter().any(|flow| flow.sign > 0.0);
+    let has_negative = nets.iter().any(|flow| flow.sign < 0.0);
+    let solved = if has_positive && has_negative && guess > -1.0 && guess.is_finite() { solve_xirr(&nets, guess) } else { None };
     match solved {
         Some(rate) => decimal(name, rate),
         None => {
@@ -1303,17 +1568,14 @@ fn xirr(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     }
 }
 
-fn xirr_value(flows: &[CashFlow], rate: f64) -> (f64, f64) {
+fn xirr_value(flows: &[XirrFlow], rate: f64) -> (f64, f64) {
     if rate <= -1.0 || !rate.is_finite() {
         return (f64::NAN, f64::NAN);
     }
     let log_growth = rate.ln_1p();
     let mut max_log = f64::NEG_INFINITY;
     for flow in flows {
-        if flow.value == 0.0 {
-            continue;
-        }
-        let log_magnitude = flow.value.abs().ln() - flow.offset * log_growth;
+        let log_magnitude = flow.log_magnitude - flow.offset * log_growth;
         if log_magnitude > max_log {
             max_log = log_magnitude;
         }
@@ -1328,11 +1590,8 @@ fn xirr_value(flows: &[CashFlow], rate: f64) -> (f64, f64) {
     let mut derivative = Sum::new();
     let discount = 1.0 + rate;
     for flow in flows {
-        if flow.value == 0.0 {
-            continue;
-        }
-        let log_magnitude = flow.value.abs().ln() - flow.offset * log_growth;
-        let term = (log_magnitude - max_log).exp().copysign(flow.value);
+        let log_magnitude = flow.log_magnitude - flow.offset * log_growth;
+        let term = (log_magnitude - max_log).exp().copysign(flow.sign);
         value.add(term);
         derivative.add(-flow.offset * term / discount);
     }
@@ -1340,17 +1599,14 @@ fn xirr_value(flows: &[CashFlow], rate: f64) -> (f64, f64) {
 }
 
 /// Whether `rate` is a root at the scale of the discounted terms that make up the residual.
-fn xirr_is_solution(flows: &[CashFlow], rate: f64) -> bool {
+fn xirr_is_solution(flows: &[XirrFlow], rate: f64) -> bool {
     if rate <= -1.0 || !rate.is_finite() {
         return false;
     }
     let log_growth = rate.ln_1p();
     let mut max_log = f64::NEG_INFINITY;
     for flow in flows {
-        if flow.value == 0.0 {
-            continue;
-        }
-        let log_magnitude = flow.value.abs().ln() - flow.offset * log_growth;
+        let log_magnitude = flow.log_magnitude - flow.offset * log_growth;
         if log_magnitude > max_log {
             max_log = log_magnitude;
         }
@@ -1361,20 +1617,17 @@ fn xirr_is_solution(flows: &[CashFlow], rate: f64) -> bool {
     let mut residual = Sum::new();
     let mut magnitude = Sum::new();
     for flow in flows {
-        if flow.value == 0.0 {
-            continue;
-        }
-        let log_magnitude = flow.value.abs().ln() - flow.offset * log_growth;
+        let log_magnitude = flow.log_magnitude - flow.offset * log_growth;
         let term = (log_magnitude - max_log).exp();
         magnitude.add(term);
-        residual.add(term.copysign(flow.value));
+        residual.add(term.copysign(flow.sign));
     }
     let residual = residual.value();
     let magnitude = magnitude.value();
     residual.is_finite() && magnitude > 0.0 && residual.abs() <= 1e-9 * magnitude
 }
 
-fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
+fn solve_xirr(flows: &[XirrFlow], guess: f64) -> Option<f64> {
     let tolerance = 1e-12 * flows.len().max(1) as f64;
     let mut value = guess;
     for _ in 0..100 {
@@ -1452,4 +1705,19 @@ fn solve_xirr(flows: &[CashFlow], guess: f64) -> Option<f64> {
     }
     let candidate = (lower + upper) / 2.0;
     if xirr_is_solution(flows, candidate) { Some(candidate) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exponent_sum_preserves_small_bins_after_cancellation() {
+        let mut sum = ExponentSum::new();
+        sum.add_scaled(1.3552527156068805, 66);
+        sum.add_scaled(-1.5625, 6);
+        sum.add_scaled(-1.3552527156068805, 66);
+        sum.add_scaled(1.5625, 7);
+        assert_eq!(sum.value(), 100.0);
+    }
 }

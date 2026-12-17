@@ -1337,43 +1337,36 @@ impl<'a> Evaluator<'a> {
                     resolved.push(column);
                 }
                 let same_table = resolved.iter().all(|(table, _)| *table == resolved[0].0);
-                let mut rows = Vec::new();
-                if same_table {
-                    let (table, _) = resolved[0];
-                    let positions: Vec<usize> = resolved.iter().map(|(_, column)| *column).collect();
-                    let Some(model_table) = self.model.tables.get(table) else {
+                // Group target positions by table: columns of the same table must match one
+                // model row as a tuple, while different tables keep independent domains.
+                let mut groups: Vec<(usize, Vec<(usize, usize)>)> = Vec::new();
+                for (index, &(table, column)) in resolved.iter().enumerate() {
+                    match groups.iter_mut().find(|(group_table, _)| *group_table == table) {
+                        Some((_, positions)) => positions.push((index, column)),
+                        None => groups.push((table, vec![(index, column)])),
+                    }
+                }
+                let mut domains: Vec<BTreeSet<Vec<ScalarKey>>> = Vec::with_capacity(groups.len());
+                for (table, positions) in &groups {
+                    let Some(model_table) = self.model.tables.get(*table) else {
                         return Err(EvalError::new("TREATAS targets an unknown table"));
                     };
                     let domain: BTreeSet<Vec<ScalarKey>> = model_table
                         .rows
                         .iter()
-                        .map(|row| positions.iter().map(|column| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect())
+                        .map(|row| {
+                            positions.iter().map(|(_, column)| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect()
+                        })
                         .collect();
-                    for row in &source.rows {
-                        let tuple: Vec<ScalarKey> =
-                            (0..targets.len()).map(|index| folded_key(&ScalarKey::from(row.get(index).unwrap_or(&Scalar::Blank)))).collect();
-                        if domain.contains(&tuple) {
-                            rows.push(row.clone());
-                        }
-                    }
-                    let columns = positions
-                        .iter()
-                        .map(|column| TableColumn { name: model_table.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default() })
-                        .collect();
-                    return Ok(TableValue::new(columns, rows).with_lineage(table));
+                    domains.push(domain);
                 }
-                // Targets in different tables cannot be paired; each column keeps its own domain.
-                let mut domains: Vec<BTreeSet<ScalarKey>> = Vec::with_capacity(resolved.len());
-                for (table, column) in &resolved {
-                    let Some(model_table) = self.model.tables.get(*table) else {
-                        return Err(EvalError::new("TREATAS targets an unknown table"));
-                    };
-                    domains
-                        .push(model_table.rows.iter().map(|row| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect());
-                }
+                let mut rows = Vec::new();
                 for row in &source.rows {
-                    let keep = (0..targets.len())
-                        .all(|index| domains[index].contains(&folded_key(&ScalarKey::from(row.get(index).unwrap_or(&Scalar::Blank)))));
+                    let keep = groups.iter().zip(&domains).all(|((_, positions), domain)| {
+                        let tuple: Vec<ScalarKey> =
+                            positions.iter().map(|(index, _)| folded_key(&ScalarKey::from(row.get(*index).unwrap_or(&Scalar::Blank)))).collect();
+                        domain.contains(&tuple)
+                    });
                     if keep {
                         rows.push(row.clone());
                     }
@@ -1391,7 +1384,13 @@ impl<'a> Evaluator<'a> {
                         TableColumn { name }
                     })
                     .collect();
-                Ok(TableValue::new(columns, rows))
+                let table = TableValue::new(columns, rows);
+                if same_table {
+                    let (table_id, _) = resolved[0];
+                    Ok(table.with_lineage(table_id))
+                } else {
+                    Ok(table)
+                }
             }
             _ => self.call_categories_table(name, args, ctx).unwrap_or_else(|| Err(EvalError::not_implemented(name))),
         }
@@ -1403,19 +1402,27 @@ impl<'a> Evaluator<'a> {
         let BoundExpr::TableConstructor(rows) = last else {
             return Err(EvalError::new("DATATABLE rows must be a table constructor"));
         };
-        let mut columns = Vec::new();
-        let mut types = Vec::new();
-        for pair in args[..args.len() - 1].chunks(2) {
-            if let Some(BoundExpr::Literal(Literal::String(name))) = pair.first() {
-                columns.push(TableColumn { name: name.clone() });
-                // Documented calls spell the type as a bare keyword; a quoted type string binds
-                // as a literal. Both name the same column type.
-                let ty = match pair.get(1) {
-                    Some(BoundExpr::Literal(Literal::String(ty)) | BoundExpr::Keyword(ty)) => ty.to_ascii_uppercase(),
-                    _ => String::new(),
-                };
-                types.push(ty);
-            }
+        let pairs = &args[..args.len() - 1];
+        if pairs.len() % 2 != 0 {
+            return Err(EvalError::new("DATATABLE needs a name and type for every column"));
+        }
+        let mut columns = Vec::with_capacity(pairs.len() / 2);
+        let mut types = Vec::with_capacity(pairs.len() / 2);
+        for pair in pairs.chunks(2) {
+            // A column name is a text literal, never a bare identifier; the type is either a
+            // documented type keyword or a quoted type string.
+            let BoundExpr::Literal(Literal::String(name)) = &pair[0] else {
+                return Err(EvalError::new("DATATABLE column names must be text literals"));
+            };
+            let type_name = match &pair[1] {
+                BoundExpr::Literal(Literal::String(ty)) | BoundExpr::Keyword(ty) => ty.to_ascii_uppercase(),
+                _ => return Err(EvalError::new("DATATABLE column types must be type names")),
+            };
+            let Some(ty) = DatatableType::parse(&type_name) else {
+                return Err(EvalError::new(format!("DATATABLE has an unknown column type {type_name}")));
+            };
+            columns.push(TableColumn { name: name.clone() });
+            types.push(ty);
         }
         let mut out = Vec::new();
         for row in rows {
@@ -1424,7 +1431,7 @@ impl<'a> Evaluator<'a> {
             let (BoundExpr::Tuple(values) | BoundExpr::TableConstructor(values)) = row else {
                 return Err(EvalError::new("DATATABLE rows must be tuples or table constructors"));
             };
-            if !columns.is_empty() && values.len() != columns.len() {
+            if values.len() != columns.len() {
                 return Err(EvalError::new("DATATABLE row has the wrong number of values"));
             }
             // DAX documents the data values as constants: they "cannot refer to columns,
@@ -1437,29 +1444,24 @@ impl<'a> Evaluator<'a> {
                 }
             }
             let mut row_values = Vec::with_capacity(values.len());
-            for (i, value) in values.iter().enumerate() {
+            for (value, ty) in values.iter().zip(&types) {
                 let evaluated = self.eval(value, ctx)?;
                 if evaluated.is_blank() {
                     row_values.push(evaluated);
                     continue;
                 }
-                if i < types.len() {
-                    let ty = &types[i];
-                    let converted = match ty.as_str() {
-                        "INTEGER" => match evaluated {
-                            Scalar::Integer(n) => Some(Scalar::Integer(n)),
-                            _ => evaluated.to_number().map(|n| Scalar::Integer(n as i64)),
-                        },
-                        "DOUBLE" | "DECIMAL" | "CURRENCY" => evaluated.to_number().map(Scalar::Decimal),
-                        "BOOLEAN" => evaluated.to_bool().map(Scalar::Boolean),
-                        "STRING" | "TEXT" => Some(Scalar::String(evaluated.to_text())),
-                        "DATETIME" | "DATE" => evaluated.to_number().map(Scalar::DateTime),
-                        _ => Some(evaluated),
-                    };
-                    row_values.push(converted.ok_or_else(|| EvalError::new(format!("DATATABLE cell is not a {ty}")))?);
-                } else {
-                    row_values.push(evaluated);
-                }
+                let converted = match ty {
+                    DatatableType::Integer => match &evaluated {
+                        Scalar::Integer(n) => Some(Scalar::Integer(*n)),
+                        _ => evaluated.to_number().filter(|n| n.is_finite()).map(|n| Scalar::Integer(n as i64)),
+                    },
+                    DatatableType::Double => evaluated.to_number().map(Scalar::Decimal),
+                    DatatableType::Currency => datatable_currency(&evaluated),
+                    DatatableType::Boolean => evaluated.to_bool().map(Scalar::Boolean),
+                    DatatableType::String => Some(Scalar::String(evaluated.to_text())),
+                    DatatableType::DateTime => date_value(&evaluated).map(Scalar::DateTime),
+                };
+                row_values.push(converted.ok_or_else(|| EvalError::new(format!("DATATABLE cell is not a {}", ty.name())))?);
             }
             out.push(row_values);
         }
@@ -2083,6 +2085,59 @@ fn is_removal_modifier(expr: &BoundExpr) -> bool {
             || spec.name.eq_ignore_ascii_case("ALLEXCEPT"))
 }
 
+/// The documented `DATATABLE` column types and their aliases.
+#[derive(Clone, Copy)]
+enum DatatableType {
+    Boolean,
+    Currency,
+    DateTime,
+    Double,
+    Integer,
+    String,
+}
+
+impl DatatableType {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "BOOLEAN" | "LOGICAL" => Some(Self::Boolean),
+            "CURRENCY" | "DECIMAL" => Some(Self::Currency),
+            "DATETIME" => Some(Self::DateTime),
+            "DOUBLE" => Some(Self::Double),
+            "INTEGER" | "INT64" => Some(Self::Integer),
+            "STRING" | "TEXT" => Some(Self::String),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Boolean => "BOOLEAN",
+            Self::Currency => "CURRENCY",
+            Self::DateTime => "DATETIME",
+            Self::Double => "DOUBLE",
+            Self::Integer => "INTEGER",
+            Self::String => "STRING",
+        }
+    }
+}
+
+/// Converts a nonblank cell to the fixed-point `CURRENCY` representation (scaled by 10,000),
+/// keeping an exact integer input exact and rejecting values outside the `i64` range.
+fn datatable_currency(value: &Scalar) -> Option<Scalar> {
+    match value {
+        Scalar::Integer(number) => number.checked_mul(10_000).map(Scalar::Currency),
+        Scalar::Currency(scaled) => Some(Scalar::Currency(*scaled)),
+        _ => {
+            let number = value.to_number()?;
+            let scaled = (number * 10_000.0).round();
+            if !scaled.is_finite() || scaled.abs() >= 9_223_372_036_854_775_808.0 {
+                return None;
+            }
+            Some(Scalar::Currency(scaled as i64))
+        }
+    }
+}
+
 /// Whether a `DATATABLE` data cell is one of the constant forms the function accepts.
 ///
 /// DAX documents the data values as constants: they "cannot refer to columns, tables,
@@ -2098,9 +2153,11 @@ fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
         BoundExpr::Call { spec, args } => {
             matches!(spec.name, "BLANK" | "DATE" | "TIME" | "DATEVALUE" | "TIMEVALUE") && args.iter().all(datatable_cell_is_constant)
         }
-        // Microsoft documents `DATE(...) + TIME(...)` as a DATATABLE data value. Both operands
-        // must still be constant date/time calls: ordinary arithmetic stays a computed cell.
-        BoundExpr::Binary { op: BinaryOp::Add, left, right } => datetime_constant_call(left) && datetime_constant_call(right),
+        // Microsoft documents `DATE(...) + TIME(...)` as a DATATABLE data value. Each operand
+        // must be the documented function for its side: a date call on the left and a time call
+        // on the right, with constant arguments. Ordinary arithmetic and other combinations
+        // (`DATE + DATE`, `TIME + TIME`, `1 + 1`) stay computed cells.
+        BoundExpr::Binary { op: BinaryOp::Add, left, right } => datatable_date_constant(left) && datatable_time_constant(right),
         // A sign on a numeric literal is still a literal, not a computed expression.
         BoundExpr::Unary { op: UnaryOp::Plus | UnaryOp::Neg, expr } => {
             matches!(expr.as_ref(), BoundExpr::Literal(Literal::Integer(_) | Literal::Decimal(_)))
@@ -2117,8 +2174,12 @@ fn datatable_cell_is_constant(expr: &BoundExpr) -> bool {
     }
 }
 
-fn datetime_constant_call(expr: &BoundExpr) -> bool {
-    matches!(expr, BoundExpr::Call { spec, args } if matches!(spec.name, "DATE" | "TIME" | "DATEVALUE" | "TIMEVALUE") && args.iter().all(datatable_cell_is_constant))
+fn datatable_date_constant(expr: &BoundExpr) -> bool {
+    matches!(expr, BoundExpr::Call { spec, args } if matches!(spec.name, "DATE" | "DATEVALUE") && args.iter().all(datatable_cell_is_constant))
+}
+
+fn datatable_time_constant(expr: &BoundExpr) -> bool {
+    matches!(expr, BoundExpr::Call { spec, args } if matches!(spec.name, "TIME" | "TIMEVALUE") && args.iter().all(datatable_cell_is_constant))
 }
 
 /// Whether a scalar is a NaN number. [`ScalarKey`] folds NaNs into one key while `strict_eq`
