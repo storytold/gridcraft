@@ -1329,3 +1329,30 @@ fn a_new_connection_does_not_take_an_id_held_in_compatibility_content() {
     assert_eq!(ids.len(), 2, "{text}");
     assert!(!ids[1..].iter().any(|id| [1, 2].contains(id)), "{ids:?}");
 }
+
+#[test]
+fn a_table_name_made_valid_is_written_within_the_limit() {
+    // 257 characters, the space made `_`: the name written is one the writer makes.
+    let mut wb = workbook();
+    wb.web_connections.clear();
+    wb.sheet_mut(0).unwrap().tables[0].name = format!("{} ", "a".repeat(256));
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let name = &again.sheets[0].tables[0].name;
+    assert!(name.chars().count() <= 255, "{} characters", name.chars().count());
+}
+
+#[test]
+fn a_native_connection_that_does_not_say_its_form_is_saved_in_gridcrafts_own() {
+    let standard = |c: &El| c.attr("type").is_some() || c.child("webPr").is_some() || c.child("textPr").is_some();
+    let mut json = serde_json::to_value(workbook()).unwrap();
+    // A connection GridCraft adds keeps the standard form through the native format.
+    let new: Workbook = serde_json::from_value(json.clone()).unwrap();
+    assert!(saved(&write_xlsx(&new).unwrap()).iter().any(standard));
+    // One whose native file does not say what form it had is not given the standard one.
+    for c in json["web_connections"].as_array_mut().unwrap() {
+        c.as_object_mut().unwrap().remove("extension_only");
+    }
+    let old: Workbook = serde_json::from_value(json).unwrap();
+    let bytes = write_xlsx(&old).unwrap();
+    assert!(!saved(&bytes).iter().any(standard), "{:?}", connections_text(&bytes));
+}

@@ -40,10 +40,18 @@ pub(super) fn is_table_name(name: &str) -> bool {
 }
 
 /// Valid table name ([`sanitized_table_name`]) that `used` does not hold, ignoring ASCII case,
-/// with a number after it when needed, within [`MAX_TABLE_NAME`] characters and after `_` when the
-/// number alone would make a cell or R1C1 reference (`ABC2`, `R2`); added to `used`.
+/// with a number after it when needed, after `_` when the number alone would make a cell or R1C1
+/// reference (`ABC2`, `R2`); added to `used`. A name it makes, valid or numbered, holds at most
+/// [`MAX_TABLE_NAME`] characters.
 pub(super) fn table_name(name: &str, used: &mut HashSet<String>, n: u32) -> String {
-    let s = sanitized_table_name(name, n);
+    let mut s = sanitized_table_name(name, n);
+    if s != name {
+        s = s.chars().take(MAX_TABLE_NAME).collect();
+        // Cut short, it may have lost every `_` that kept it from reading as R1C1.
+        if is_r1c1(&s) {
+            s = format!("Table{n}");
+        }
+    }
     let mut out = s.clone();
     let mut k = 2u32;
     while !used.insert(out.to_ascii_lowercase()) {

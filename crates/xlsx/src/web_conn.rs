@@ -12,7 +12,9 @@
 //! says `saveData`: the cells keep the last data, and the workbook works offline. One read from the
 //! file keeps the `saveData` it had, off or left out (off by default) included, and its form: one
 //! that was in GridCraft's own form only stays so through every save and edit
-//! ([`WebConnection::extension_only`]), so a save never lets other programs refresh it.
+//! ([`WebConnection::extension_only`]), so a save never lets other programs refresh it, and a
+//! standard one stays standard unless an edit takes its address past Excel's limits, when it is
+//! written in GridCraft's own form only.
 //!
 //! Only a `<connection>` in the SpreadsheetML namespace with that extension in the GridCraft
 //! namespace, every attribute its form needs and a complete address is read into the model. Every

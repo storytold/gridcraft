@@ -132,9 +132,15 @@ pub struct WebConnection {
     pub connection_id: Option<u32>,
     /// Read from a file in GridCraft's own form only, with no standard web query or text source: a
     /// save keeps it so through every edit, as the file did not let other programs refresh it.
-    /// `false` for a new connection, whose form a save chooses.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// `false` for a new connection, whose form a save chooses. Always written in the native format;
+    /// a native file without it reads as `true`, as nothing there let other programs refresh it.
+    #[serde(default = "own_form_only")]
     pub extension_only: bool,
+}
+
+/// [`WebConnection::extension_only`] for a native file that does not say.
+fn own_form_only() -> bool {
+    true
 }
 
 impl WebConnection {
