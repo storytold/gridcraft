@@ -66,7 +66,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     ui.checkbox(&mut regex, app.ui.language.tr("Use regular expression"));
     let mut invalid_regex = false;
     if regex {
-        let id = ui.id().with("find-regex-feedback");
+        let id = ui.scope_id().with("find-regex-feedback");
         let mut cache = ui.ctx().data(|data| data.get_temp::<Option<RegexFeedback>>(id)).unwrap_or_default();
         let error = regex_feedback(&mut cache, &what, case, whole);
         ui.ctx().data_mut(|data| data.insert_temp(id, cache));
@@ -155,20 +155,6 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 }
             }
         });
-    }
-}
-
-#[cfg(test)]
-mod regex_tests {
-    use super::regex_feedback;
-
-    #[test]
-    fn regex_feedback_tracks_invalid_and_corrected_patterns() {
-        let mut cache = None;
-        assert!(regex_feedback(&mut cache, "[", false, false).is_some());
-        assert!(regex_feedback(&mut cache, "[", false, false).is_some());
-        assert!(regex_feedback(&mut cache, "(word)", false, true).is_none());
-        assert!(regex_feedback(&mut cache, "", false, true).is_none());
     }
 }
 
@@ -274,5 +260,19 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
     }
     if !open {
         *confirm = true;
+    }
+}
+
+#[cfg(test)]
+mod regex_tests {
+    use super::regex_feedback;
+
+    #[test]
+    fn regex_feedback_tracks_invalid_and_corrected_patterns() {
+        let mut cache = None;
+        assert!(regex_feedback(&mut cache, "[", false, false).is_some());
+        assert!(regex_feedback(&mut cache, "[", false, false).is_some());
+        assert!(regex_feedback(&mut cache, "(word)", false, true).is_none());
+        assert!(regex_feedback(&mut cache, "", false, true).is_none());
     }
 }
