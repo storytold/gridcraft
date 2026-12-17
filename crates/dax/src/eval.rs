@@ -1318,81 +1318,76 @@ impl<'a> Evaluator<'a> {
                 Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
             }
             "DATATABLE" => self.eval_datatable(args, ctx),
-            "TREATAS" => {
-                // As a table function, TREATAS returns the source rows whose values exist in the
-                // target columns, with the source columns renamed to the targets.
-                let source = self.eval_table(args.first().ok_or_else(|| EvalError::new("TREATAS needs a table"))?, ctx)?;
-                let targets = &args[1..];
-                if targets.is_empty() {
-                    return Err(EvalError::new("TREATAS needs at least one target column"));
-                }
-                if source.columns.len() != targets.len() {
-                    return Err(EvalError::new("TREATAS needs one target column per table column"));
-                }
-                let mut resolved: Vec<(usize, usize)> = Vec::with_capacity(targets.len());
-                for target in targets {
-                    let Some(column) = self.resolve_column(target) else {
-                        return Err(EvalError::new("TREATAS needs column references"));
-                    };
-                    resolved.push(column);
-                }
-                let same_table = resolved.iter().all(|(table, _)| *table == resolved[0].0);
-                // Group target positions by table: columns of the same table must match one
-                // model row as a tuple, while different tables keep independent domains.
-                let mut groups: Vec<(usize, Vec<(usize, usize)>)> = Vec::new();
-                for (index, &(table, column)) in resolved.iter().enumerate() {
-                    match groups.iter_mut().find(|(group_table, _)| *group_table == table) {
-                        Some((_, positions)) => positions.push((index, column)),
-                        None => groups.push((table, vec![(index, column)])),
-                    }
-                }
-                let mut domains: Vec<BTreeSet<Vec<ScalarKey>>> = Vec::with_capacity(groups.len());
-                for (table, positions) in &groups {
-                    let Some(model_table) = self.model.tables.get(*table) else {
-                        return Err(EvalError::new("TREATAS targets an unknown table"));
-                    };
-                    let domain: BTreeSet<Vec<ScalarKey>> = model_table
-                        .rows
-                        .iter()
-                        .map(|row| {
-                            positions.iter().map(|(_, column)| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect()
-                        })
-                        .collect();
-                    domains.push(domain);
-                }
-                let mut rows = Vec::new();
-                for row in &source.rows {
-                    let keep = groups.iter().zip(&domains).all(|((_, positions), domain)| {
-                        let tuple: Vec<ScalarKey> =
-                            positions.iter().map(|(index, _)| folded_key(&ScalarKey::from(row.get(*index).unwrap_or(&Scalar::Blank)))).collect();
-                        domain.contains(&tuple)
-                    });
-                    if keep {
-                        rows.push(row.clone());
-                    }
-                }
-                let columns = resolved
-                    .iter()
-                    .map(|(table, column)| {
-                        let name = self
-                            .model
-                            .tables
-                            .get(*table)
-                            .and_then(|model| model.columns.get(*column))
-                            .map(|column| column.name.clone())
-                            .unwrap_or_default();
-                        TableColumn { name }
-                    })
-                    .collect();
-                let table = TableValue::new(columns, rows);
-                if same_table {
-                    let (table_id, _) = resolved[0];
-                    Ok(table.with_lineage(table_id))
-                } else {
-                    Ok(table)
-                }
-            }
+            "TREATAS" => self.eval_treatas(args, ctx),
             _ => self.call_categories_table(name, args, ctx).unwrap_or_else(|| Err(EvalError::not_implemented(name))),
+        }
+    }
+
+    /// As a table function, `TREATAS` returns the source rows whose values exist in the target
+    /// columns, with the source columns renamed to the targets. Target positions in the same
+    /// table are matched as one tuple against that table's rows; positions in different tables
+    /// keep independent domains.
+    fn eval_treatas(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
+        let source = self.eval_table(args.first().ok_or_else(|| EvalError::new("TREATAS needs a table"))?, ctx)?;
+        let targets = &args[1..];
+        if targets.is_empty() {
+            return Err(EvalError::new("TREATAS needs at least one target column"));
+        }
+        if source.columns.len() != targets.len() {
+            return Err(EvalError::new("TREATAS needs one target column per table column"));
+        }
+        let mut resolved: Vec<(usize, usize)> = Vec::with_capacity(targets.len());
+        for target in targets {
+            let Some(column) = self.resolve_column(target) else {
+                return Err(EvalError::new("TREATAS needs column references"));
+            };
+            resolved.push(column);
+        }
+        let same_table = resolved.iter().all(|(table, _)| *table == resolved[0].0);
+        let mut groups: Vec<(usize, Vec<(usize, usize)>)> = Vec::new();
+        for (index, &(table, column)) in resolved.iter().enumerate() {
+            match groups.iter_mut().find(|(group_table, _)| *group_table == table) {
+                Some((_, positions)) => positions.push((index, column)),
+                None => groups.push((table, vec![(index, column)])),
+            }
+        }
+        let mut domains: Vec<BTreeSet<Vec<ScalarKey>>> = Vec::with_capacity(groups.len());
+        for (table, positions) in &groups {
+            let Some(model_table) = self.model.tables.get(*table) else {
+                return Err(EvalError::new("TREATAS targets an unknown table"));
+            };
+            let domain: BTreeSet<Vec<ScalarKey>> = model_table
+                .rows
+                .iter()
+                .map(|row| positions.iter().map(|(_, column)| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect())
+                .collect();
+            domains.push(domain);
+        }
+        let mut rows = Vec::new();
+        for row in &source.rows {
+            let keep = groups.iter().zip(&domains).all(|((_, positions), domain)| {
+                let tuple: Vec<ScalarKey> =
+                    positions.iter().map(|(index, _)| folded_key(&ScalarKey::from(row.get(*index).unwrap_or(&Scalar::Blank)))).collect();
+                domain.contains(&tuple)
+            });
+            if keep {
+                rows.push(row.clone());
+            }
+        }
+        let columns = resolved
+            .iter()
+            .map(|(table, column)| {
+                let name =
+                    self.model.tables.get(*table).and_then(|model| model.columns.get(*column)).map(|column| column.name.clone()).unwrap_or_default();
+                TableColumn { name }
+            })
+            .collect();
+        let table = TableValue::new(columns, rows);
+        if same_table {
+            let (table_id, _) = resolved[0];
+            Ok(table.with_lineage(table_id))
+        } else {
+            Ok(table)
         }
     }
 
@@ -1403,7 +1398,7 @@ impl<'a> Evaluator<'a> {
             return Err(EvalError::new("DATATABLE rows must be a table constructor"));
         };
         let pairs = &args[..args.len() - 1];
-        if pairs.len() % 2 != 0 {
+        if !pairs.len().is_multiple_of(2) {
             return Err(EvalError::new("DATATABLE needs a name and type for every column"));
         }
         let mut columns = Vec::with_capacity(pairs.len() / 2);

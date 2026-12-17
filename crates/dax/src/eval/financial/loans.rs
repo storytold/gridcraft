@@ -1326,7 +1326,7 @@ impl ExponentSum {
             };
             terms.push((binary_exponent + 52, significand, negative));
         }
-        terms.sort_by(|left, right| right.0.cmp(&left.0));
+        terms.sort_by_key(|term| std::cmp::Reverse(term.0));
         // A term more than this many bits below the current high part cannot cancel it and
         // cannot change the rounded result. The window covers every exponent difference of an
         // `f64` (about 2100 bits), so exact cancellations stay exact.
