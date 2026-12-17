@@ -298,6 +298,16 @@ fn workbook_view_attrs(wb: &Workbook) -> String {
 /// textures or GridCraft-only stroke data; `None` when there is nothing to keep.
 fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
     let Some(data) = crate::ink_sheet::from_workbook(wb) else { return Ok(None) };
+    // The reader restores at most MAX_INK_PRESSURE_TOTAL partial pressure samples across the
+    // sheet's ink rows; committing more would silently drop the excess on reopen, so the save is
+    // refused before anything is written.
+    let pressure_samples: usize = data.ink.values().filter_map(|e| e.pressure.as_ref()).map(Vec::len).sum();
+    if pressure_samples > crate::ink_sheet::MAX_INK_PRESSURE_TOTAL {
+        return Err(IoError::TooLarge(format!(
+            "the stroke pressure lists total {pressure_samples} samples, more than the {} the reader restores",
+            crate::ink_sheet::MAX_INK_PRESSURE_TOTAL
+        )));
+    }
     // The reader refuses a package whose `<sheet>` count is past its own limit, and this append is
     // one more: a workbook already at the limit would be written as a file GridCraft cannot
     // reopen, so the save is refused instead.

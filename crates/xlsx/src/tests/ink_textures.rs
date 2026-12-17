@@ -54,7 +54,7 @@ fn round_trips_textures_and_extras() {
     let sheet = build(INK_SHEET_NAME, &data);
     assert_eq!(sheet.visibility, Visibility::VeryHidden);
     assert!(is_ink_sheet(&sheet));
-    let back = parse(&sheet).expect("our own sheet reads back");
+    let back = parse(&sheet).expect("our own sheet reads back").data;
     assert_eq!(back, data);
 }
 
@@ -68,7 +68,7 @@ fn a_large_texture_spans_cells() {
     let used: Vec<u32> = (6..40).filter(|c| sheet.cells.get(CellRef::new(2, *c)).is_some()).collect();
     assert!(used.len() > 1, "the payload must be split");
     assert!(used.iter().all(|c| sheet.cells.get(CellRef::new(2, *c)).is_some_and(|cell| cell.value.to_text().unwrap().len() <= 30_000)));
-    let back = parse(&sheet).expect("reads back");
+    let back = parse(&sheet).expect("reads back").data;
     assert_eq!(back.textures.len(), 1);
     assert_eq!(back.textures[0].data.as_ref(), &bytes);
 }
@@ -126,7 +126,7 @@ fn hostile_rows_are_skipped_not_fatal() {
         sheet.set_value(CellRef::new(r + i as u32, 5), Value::text(*b));
         sheet.set_value(CellRef::new(r + i as u32, 6), Value::text(data.as_str()));
     }
-    let back = parse(&sheet).expect("the sheet still reads");
+    let back = parse(&sheet).expect("the sheet still reads").data;
     assert_eq!(back.textures.len(), 2, "only the well-formed textures survive");
     assert_eq!(back.ink.len(), 2, "the malformed extra is skipped");
 }
@@ -140,13 +140,13 @@ fn extras_are_clamped_and_blank_ones_dropped() {
     sheet.set_value(CellRef::new(row, 0), Value::text("ink"));
     sheet.set_value(CellRef::new(row, 1), Value::text(key));
     sheet.set_value(CellRef::new(row, 2), Value::text(r#"{"texture":"zz","scale":-3,"tool":""}"#));
-    let back = parse(&sheet).expect("reads");
+    let back = parse(&sheet).expect("reads").data;
     assert!(!back.ink.contains_key(key), "an entry with nothing usable is dropped");
     let row = 11;
     sheet.set_value(CellRef::new(row, 0), Value::text("ink"));
     sheet.set_value(CellRef::new(row, 1), Value::text(key));
     sheet.set_value(CellRef::new(row, 2), Value::text(r#"{"texture":"abababababababababababababababab","scale":1000}"#));
-    let back = parse(&sheet).expect("reads");
+    let back = parse(&sheet).expect("reads").data;
     let extras = back.ink.get(key).expect("kept");
     assert_eq!(extras.scale, Some(512.0));
     assert_eq!(extras.texture.as_deref(), Some("abababababababababababababababab"));
@@ -163,8 +163,82 @@ fn a_long_partial_pressure_list_spans_cells() {
     let used: Vec<u32> = (3..40).filter(|c| sheet.cells.get(CellRef::new(2, *c)).is_some()).collect();
     assert!(used.len() > 1, "the pressure payload must be split");
     assert!(used.iter().all(|c| sheet.cells.get(CellRef::new(2, *c)).is_some_and(|cell| cell.value.to_text().unwrap().len() <= 30_000)));
-    let back = parse(&sheet).expect("reads back");
+    let back = parse(&sheet).expect("reads back").data;
     assert_eq!(back.ink.get(key).and_then(|e| e.pressure.as_deref()), Some(samples.as_slice()));
+}
+
+/// An over-limit pressure list costs only the pressure: the stroke's texture and scale stay and
+/// the reader says the sheet was recovered only in part.
+#[test]
+fn overflowing_pressure_keeps_the_strokes_other_extras_and_warns() {
+    let mut ink: std::collections::BTreeMap<String, InkExtras> = std::collections::BTreeMap::new();
+    // One short list plus 52 full ones reach the 1,048,576-sample limit exactly.
+    ink.insert("fits".into(), InkExtras { pressure: Some(vec![1; 8_576]), ..Default::default() });
+    for i in 0..52 {
+        ink.insert(format!("full-{i}"), InkExtras { pressure: Some(vec![1; gridcraft_model::MAX_INK_PRESSURE]), ..Default::default() });
+    }
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    ink.insert(
+        key.into(),
+        InkExtras { texture: Some("ab".repeat(16)), scale: Some(2.5), tool: Some("brushPen".into()), order: Some(4), pressure: Some(vec![3; 4]) },
+    );
+    let data = InkSheetData { textures: Vec::new(), ink };
+    let parsed = parse(&build(INK_SHEET_NAME, &data)).expect("reads");
+    assert_eq!(parsed.data.ink.len(), 54, "every stroke keeps a record");
+    assert_eq!(
+        parsed.data.ink.get("fits").and_then(|e| e.pressure.as_ref()).map(Vec::len),
+        Some(8_576),
+        "the list that reaches the limit is kept whole"
+    );
+    let kept = parsed.data.ink.get(key).expect("the overflowing stroke keeps its other data");
+    assert!(kept.pressure.is_none(), "the over-limit pressure list is dropped");
+    assert_eq!(kept.texture.as_deref(), Some("abababababababababababababababab"));
+    assert_eq!(kept.scale, Some(2.5));
+    assert_eq!(kept.tool.as_deref(), Some("brushPen"));
+    assert_eq!(kept.order, Some(4));
+    assert!(
+        parsed.warnings.iter().any(|w| w.contains("pressure") && w.contains(key)),
+        "the reader reports the partial recovery: {:?}",
+        parsed.warnings
+    );
+}
+
+/// A damaged pressure payload also leaves the stroke's other metadata readable.
+#[test]
+fn malformed_pressure_keeps_the_strokes_other_extras() {
+    let mut sheet = build(INK_SHEET_NAME, &sample());
+    let key = "{33333333-2222-3333-4444-555555555555}";
+    let row = (2..100).find(|r| sheet.cells.get(CellRef::new(*r, 0)).is_none()).expect("a free row");
+    sheet.set_value(CellRef::new(row, 0), Value::text("ink"));
+    sheet.set_value(CellRef::new(row, 1), Value::text(key));
+    sheet.set_value(CellRef::new(row, 2), Value::text(r#"{"texture":"abababababababababababababababab","scale":2.5}"#));
+    sheet.set_value(CellRef::new(row, 3), Value::text("!!!!"));
+    let parsed = parse(&sheet).expect("reads");
+    let extras = parsed.data.ink.get(key).expect("kept");
+    assert!(extras.pressure.is_none());
+    assert_eq!(extras.texture.as_deref(), Some("abababababababababababababababab"));
+    assert_eq!(extras.scale, Some(2.5));
+    assert!(parsed.warnings.iter().any(|w| w.contains("pressure")), "{:?}", parsed.warnings);
+}
+
+/// A save whose partial pressure lists exceed what the reader restores is refused instead of
+/// writing a file that would silently lose samples on reopen.
+#[test]
+fn a_pressure_total_past_the_reader_limit_refuses_the_save() {
+    let mut wb = Workbook::new();
+    let points = "0,0;".repeat(19_788);
+    let mut shapes = Vec::new();
+    for i in 0..53u32 {
+        let mut shape = ink_shape(i + 1, &format!("{{00000000-0000-4000-8000-{i:012x}}}"));
+        shape.text = points.clone();
+        shape.ink.as_mut().expect("ink").pressure = vec![100; 19_787];
+        shapes.push(shape);
+    }
+    Arc::make_mut(&mut wb.sheets[0]).shapes = shapes;
+    // 53 × 19,787 = 1,048,711 samples: one stroke's list is past the 1,048,576-sample limit.
+    let err = write_xlsx(&wb).expect_err("a save past the reader's pressure limit is refused");
+    assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+    assert!(err.to_string().contains("1048576"), "{err}");
 }
 
 /// A partial pressure list travels in the hidden sheet: the InkML trace carries one value per

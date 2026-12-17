@@ -422,7 +422,12 @@ fn read_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet) -> Option<Option<crate::ink_s
         return None;
     }
     match crate::ink_sheet::parse(sheet) {
-        Some(data) => Some(Some(data)),
+        Some(parsed) => {
+            for warning in parsed.warnings {
+                cx.warn(warning);
+            }
+            Some(Some(parsed.data))
+        }
         None => {
             cx.warn("the GridCraft ink sheet has an unknown layout; its ink data was skipped");
             Some(None)

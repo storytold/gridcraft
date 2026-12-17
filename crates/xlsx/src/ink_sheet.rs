@@ -45,8 +45,9 @@ const MAX_INK_ENTRIES: usize = 100_000;
 /// The longest stable key (a GUID is 38 characters) and name kept from a file.
 const MAX_KEY_CHARS: usize = 64;
 /// The most partial pressure samples all ink rows of one sheet may carry, so a hostile sheet
-/// cannot allocate without bound. Far past any real drawing.
-const MAX_INK_PRESSURE_TOTAL: usize = 1_048_576;
+/// cannot allocate without bound. Far past any real drawing. The writer refuses a save past it
+/// so every sample the writer commits can be restored by the reader.
+pub(crate) const MAX_INK_PRESSURE_TOTAL: usize = 1_048_576;
 
 /// The GridCraft-only data of one ink stroke, as the hidden sheet holds it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -183,9 +184,17 @@ pub fn build(name: &str, data: &InkSheetData) -> Sheet {
     sheet
 }
 
+/// The hidden sheet's data as read, and what the read had to leave out: the caller turns the
+/// messages into the workbook's read warnings so a partial recovery is never silent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParsedInkSheet {
+    pub data: InkSheetData,
+    pub warnings: Vec<String>,
+}
+
 /// Reads the hidden sheet back. Anything malformed is skipped rather than refused: a damaged
 /// extension must never stop a workbook from opening.
-pub fn parse(sheet: &Sheet) -> Option<InkSheetData> {
+pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
     if !is_ink_sheet(sheet) || sheet.cells.get(CellRef::new(0, 1)).and_then(|c| c.value.as_f64()) != Some(INK_SHEET_VERSION) {
         return None;
     }
@@ -197,6 +206,7 @@ pub fn parse(sheet: &Sheet) -> Option<InkSheetData> {
         }
     }
     let mut data = InkSheetData::default();
+    let mut warnings = Vec::new();
     // The store's total byte budget is spent as the sheet is read, so a sheet of many small
     // textures cannot grow the workbook past it any more than one huge texture can.
     let mut store_bytes = 0usize;
@@ -229,24 +239,41 @@ pub fn parse(sheet: &Sheet) -> Option<InkSheetData> {
                 }
                 let Ok(extras) = serde_json::from_str::<InkExtras>(text(2)) else { continue };
                 let chunks: Vec<&str> = row.range(3..).map(|(_, chunk)| chunk.as_str()).filter(|chunk| !chunk.is_empty()).collect();
+                let mut pressure_dropped = false;
                 let pressure = if chunks.is_empty() {
                     None
                 } else {
-                    let Some(encoded) = join_base64(chunks.into_iter(), gridcraft_model::MAX_INK_PRESSURE * 2) else { continue };
-                    let Some(bytes) = gridcraft_model::b64::decode(&encoded) else { continue };
-                    if bytes.is_empty() || bytes.len() % 2 != 0 {
-                        continue;
+                    // A damaged or over-limit pressure list costs only the pressure: the stroke's
+                    // texture, scale, tool and order still stand and are kept below.
+                    let samples = join_base64(chunks.into_iter(), gridcraft_model::MAX_INK_PRESSURE * 2)
+                        .and_then(|encoded| gridcraft_model::b64::decode(&encoded))
+                        .filter(|bytes| !bytes.is_empty() && bytes.len() % 2 == 0)
+                        .map(|bytes| {
+                            bytes
+                                .chunks_exact(2)
+                                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]).min(gridcraft_model::MAX_INK_PRESSURE_VALUE))
+                                .collect::<Vec<u16>>()
+                        });
+                    match samples {
+                        Some(samples) if pressure_samples.saturating_add(samples.len()) <= MAX_INK_PRESSURE_TOTAL => {
+                            pressure_samples += samples.len();
+                            Some(samples)
+                        }
+                        Some(_) => {
+                            pressure_dropped = true;
+                            None
+                        }
+                        None => {
+                            pressure_dropped = true;
+                            None
+                        }
                     }
-                    let samples: Vec<u16> = bytes
-                        .chunks_exact(2)
-                        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]).min(gridcraft_model::MAX_INK_PRESSURE_VALUE))
-                        .collect();
-                    if pressure_samples.saturating_add(samples.len()) > MAX_INK_PRESSURE_TOTAL {
-                        continue;
-                    }
-                    pressure_samples += samples.len();
-                    Some(samples)
                 };
+                if pressure_dropped {
+                    warnings.push(format!(
+                        "the GridCraft ink sheet's pressure data for stroke {key} was malformed or past the {MAX_INK_PRESSURE_TOTAL}-sample limit; it was skipped and the stroke's other ink data was kept"
+                    ));
+                }
                 let extras = InkExtras {
                     texture: extras.texture.filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
                     scale: extras
@@ -264,7 +291,7 @@ pub fn parse(sheet: &Sheet) -> Option<InkSheetData> {
             _ => {}
         }
     }
-    Some(data)
+    Some(ParsedInkSheet { data, warnings })
 }
 
 /// Joins the base64 chunks of one texture row, stopping as soon as they could carry more than
