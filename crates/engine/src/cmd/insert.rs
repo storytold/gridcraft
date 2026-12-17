@@ -655,6 +655,45 @@ mod tests {
     }
 
     #[test]
+    fn conditional_format_rule_styles_normalise_gradient_stops() {
+        let mut s = Session::new();
+        s.new_workbook();
+        // A gradient style arrives straight from JSON: out-of-order stops must be sorted (and
+        // the kind normalised) before rendering samples them in position order.
+        s.execute(
+            "home.conditionalFormat",
+            json!({"range": "A1:A3", "rule": {
+                "type": "expression",
+                "formula": "A1>2",
+                "style": {"fill": {
+                    "pattern": "None",
+                    "fg": "Auto",
+                    "bg": "Auto",
+                    "gradient": {
+                        "kind": {"Linear": {"degree": 450.0}},
+                        "stops": [
+                            {"position": 1.0, "color": {"Rgb": 16777215u32}},
+                            {"position": 0.8, "color": {"Rgb": 255u32}},
+                            {"position": 0.2, "color": {"Rgb": 65280u32}},
+                            {"position": 0.0, "color": {"Rgb": 16711680u32}},
+                        ]
+                    }
+                }}
+            }}),
+        )
+        .unwrap();
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let rule: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        let style = rule.style().expect("an expression rule carries its style");
+        let g = style.fill.gradient.as_ref().expect("the gradient fill survives");
+        assert_eq!(g.kind, gridcraft_model::GradientKind::Linear { degree: 90.0 });
+        assert_eq!(g.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![0.0, 0.2, 0.8, 1.0]);
+        // Between 0.2 (green) and 0.8 (blue) the sample uses those neighbouring stops.
+        let sample = g.sample_at(&g.resolved_stops(&gridcraft_model::Theme::default()), 0.5).expect("sample at 0.5");
+        assert!(sample[0] < 128 && sample[1] > 0 && sample[2] > 0, "green to blue at 0.5: {sample:?}");
+    }
+
+    #[test]
     fn manage_rules_names_itself_in_a_stop_count_error() {
         let mut s = Session::new();
         s.new_workbook();

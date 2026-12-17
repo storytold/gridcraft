@@ -150,7 +150,11 @@ fn cf_style(rule: &Json, cmd: &str) -> Result<Style> {
         Some(st) if !st.is_null() => {
             let st = cf_style_json(st, cmd)?;
             let base = serde_json::to_value(Style::default()).map_err(|e| EngineError::Other(e.to_string()))?;
-            Ok(serde_json::from_value(crate::cmd::format::merge_json(base, &st)).map_err(|e| bad(cmd, e.to_string()))?)
+            let mut style: Style = serde_json::from_value(crate::cmd::format::merge_json(base, &st)).map_err(|e| bad(cmd, e.to_string()))?;
+            // A gradient's stops may be submitted in any order; rendering samples them in
+            // position order, so normalise the differential style when the rule is parsed.
+            style.fill.normalize();
+            Ok(style)
         }
         _ => Ok(preset_style(g("preset").as_deref().unwrap_or("lightRedFillDarkRedText"))),
     }
