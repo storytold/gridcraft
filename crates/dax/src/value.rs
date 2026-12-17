@@ -457,6 +457,29 @@ impl ScalarKey {
             ScalarKey::String(value) => Scalar::String(value.clone()),
         }
     }
+
+    /// The key a relationship join normalizes this key to: an Integer, Currency amount or
+    /// DateTime serial that holds exactly as a decimal folds onto the Decimal key, so an
+    /// Integer 2 joins a Decimal 2.0. Relationship indexes store and look up this key.
+    pub fn relationship(&self) -> ScalarKey {
+        relationship_key_of(self)
+    }
+
+    /// Data View sort order. Numeric variants (`Integer`, `Currency`, `Decimal`, `DateTime`)
+    /// compare by numeric value across variants, so `Integer(2)` and `Decimal(1.5)` order 1.5
+    /// then 2 and equal numbers compare `Equal` (a stable sort keeps their stored order); every
+    /// other pair keeps [`ScalarKey`]'s variant order.
+    pub fn sort_cmp(&self, other: &ScalarKey) -> Ordering {
+        let numeric =
+            |key: &ScalarKey| matches!(key, ScalarKey::Integer(_) | ScalarKey::Currency(_) | ScalarKey::Decimal(_) | ScalarKey::DateTime(_));
+        if numeric(self)
+            && numeric(other)
+            && let Some(ordering) = self.to_scalar().compare(&other.to_scalar())
+        {
+            return ordering;
+        }
+        self.cmp(other)
+    }
 }
 
 /// A `DateTime` serial as DAX prints it: `M/D/YYYY H:MM:SS AM/PM`.
@@ -483,6 +506,62 @@ fn datetime_text(serial: f64) -> String {
     let hour12 = if hour % 12 == 0 { 12 } else { hour % 12 };
     let meridiem = if hour < 12 { "AM" } else { "PM" };
     format!("{}/{}/{} {}:{minute:02}:{second:02} {meridiem}", date.month(), date.day(), date.year(), hour12)
+}
+
+/// A calendar date and time in the DAX date system: the real Gregorian calendar counted from
+/// 1899-12-30 (day 0), without Excel's 1900 leap-year compatibility day. Serial 60 is 1900-02-28.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DaxDateTime {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub milli: u32,
+}
+
+/// The last valid day serial in the DAX calendar (9999-12-31).
+const DAX_MAX_DAY: i64 = 2_958_465;
+
+/// Decodes a DAX date serial into the real Gregorian calendar (`1899-12-30` is day 0, so serial
+/// 60 is 1900-02-28). `None` for a non-finite serial or one outside 1899-12-30..=9999-12-31.
+pub fn dax_datetime(serial: f64) -> Option<DaxDateTime> {
+    if !serial.is_finite() || !(0.0..(DAX_MAX_DAY as f64 + 1.0)).contains(&serial) {
+        return None;
+    }
+    let mut days = serial.floor() as i64;
+    let mut millis = ((serial - serial.floor()) * 86_400_000.0).round() as i64;
+    if millis >= 86_400_000 {
+        millis -= 86_400_000;
+        days += 1;
+    }
+    if !(0..=DAX_MAX_DAY).contains(&days) {
+        return None;
+    }
+    let epoch = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?;
+    let date = epoch.checked_add_signed(chrono::Duration::try_days(days)?)?;
+    use chrono::Datelike;
+    Some(DaxDateTime {
+        year: date.year(),
+        month: date.month(),
+        day: date.day(),
+        hour: (millis / 3_600_000) as u32,
+        minute: ((millis / 60_000) % 60) as u32,
+        second: ((millis / 1_000) % 60) as u32,
+        milli: (millis % 1_000) as u32,
+    })
+}
+
+/// The DAX date serial of a real Gregorian calendar date (`1899-12-30` is day 0; 1900-02-28 is
+/// serial 60, and 1900-02-29 does not exist). `None` for an impossible date or one outside the
+/// supported serial range.
+pub fn dax_serial_from_ymd(year: i64, month: i64, day: i64) -> Option<f64> {
+    let (year, month, day) = (i32::try_from(year).ok()?, u32::try_from(month).ok()?, u32::try_from(day).ok()?);
+    let date = chrono::NaiveDate::from_ymd_opt(year, month, day)?;
+    let epoch = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?;
+    let days = date.signed_duration_since(epoch).num_days();
+    (0..=DAX_MAX_DAY).contains(&days).then_some(days as f64)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -586,6 +665,30 @@ mod tests {
         assert_eq!(serde_json::to_value(Scalar::Decimal(1.5)).expect("serialize"), serde_json::json!(1.5));
         let text: Scalar = serde_json::from_value(serde_json::json!("NaN")).expect("deserialize");
         assert_eq!(text, Scalar::String("NaN".into()));
+    }
+
+    #[test]
+    fn dax_calendar_marks_serial_60_as_february_28() {
+        let sixty = dax_datetime(60.0).expect("serial 60");
+        assert_eq!((sixty.year, sixty.month, sixty.day), (1900, 2, 28));
+        assert_eq!(dax_serial_from_ymd(1900, 2, 28), Some(60.0));
+        assert_eq!(dax_serial_from_ymd(1900, 2, 29), None, "1900 is not a leap year in the DAX calendar");
+        assert_eq!(dax_serial_from_ymd(1900, 1, 1), Some(2.0));
+        assert_eq!(dax_serial_from_ymd(2024, 1, 1), Some(45_292.0));
+        assert!(dax_datetime(-1.0).is_none(), "serial dates start at 1899-12-30");
+        assert!(dax_datetime(2_958_466.0).is_none(), "serial dates end at 9999-12-31");
+        assert_eq!(Scalar::DateTime(60.0).to_dax_text(), "2/28/1900 12:00:00 AM");
+    }
+
+    #[test]
+    fn sort_keys_compare_numeric_variants_by_value() {
+        let two = ScalarKey::from(&Scalar::Integer(2));
+        let two_point_zero = ScalarKey::from(&Scalar::Decimal(2.0));
+        let one_and_half = ScalarKey::from(&Scalar::Decimal(1.5));
+        assert_eq!(one_and_half.sort_cmp(&two), Ordering::Less);
+        assert_eq!(two.sort_cmp(&two_point_zero), Ordering::Equal);
+        assert_eq!(two.sort_cmp(&one_and_half), Ordering::Greater);
+        assert_eq!(two.relationship(), two_point_zero.relationship());
     }
 
     #[test]

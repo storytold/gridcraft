@@ -57,7 +57,7 @@ pub use printer::{print_expression, print_query};
 pub use references::{column_ref, implicit_measure_formula, table_ref};
 pub use storage::{ColumnFootprint, MIN_ENCODING_SAVING, PackedCodes, SCAN_BATCH_ROWS, StorageFootprint, TableFootprint, ValueRef};
 pub use validate::{ValidationError, ValidationErrorKind, validate_call, validate_expression};
-pub use value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue};
+pub use value::{DaxDateTime, EvalError, Scalar, ScalarKey, TableColumn, TableValue, dax_datetime, dax_serial_from_ymd};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]

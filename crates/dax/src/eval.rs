@@ -60,6 +60,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::ast::{BinaryOp, Literal, UnaryOp};
 use crate::binder::{BindError, Binder, BoundExpr};
+use crate::functions::ReturnType;
 use crate::model::DataModel;
 use crate::storage::{ColumnKind, ModelStorage, StorageError, TableStorage};
 use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fold_intersect, folded_key, relationship_key_of};
@@ -454,7 +455,15 @@ impl<'a> Evaluator<'a> {
             BoundExpr::UnqualifiedColumn { name } => self.unqualified_column(name, ctx),
             BoundExpr::Measure(index) => self.eval_measure(*index, ctx),
             BoundExpr::Table(_) => Err(EvalError::new("a table expression cannot be used as a scalar")),
-            BoundExpr::Call { spec, args } => self.call(spec.name, args, ctx),
+            BoundExpr::Call { spec, args } => {
+                if spec.return_type == ReturnType::Table {
+                    return Err(EvalError::new(format!(
+                        "{} returns a table and cannot be used as a scalar; use it inside a scalar expression such as SUMX or COUNTROWS, or evaluate it as a table with `table: true`",
+                        spec.name
+                    )));
+                }
+                self.call(spec.name, args, ctx)
+            }
             BoundExpr::Unary { op, expr } => {
                 let value = self.eval(expr, ctx)?;
                 unary(*op, value)

@@ -217,6 +217,95 @@ fn view_commands_reject_unknown_tables_columns_and_bad_values() {
     assert!(s.commands().iter().any(|command| command.id == "dataModel.view" && command.enabled));
 }
 
+#[test]
+fn sorting_compares_numbers_across_variants_and_is_stable() {
+    let model = r#"{
+        "tables": [{"name":"Numbers","columns":[{"name":"Value"}],"rows":[[2],[1.5],[2.0]]}],
+        "relationships": [], "measures": []
+    }"#;
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": model})).expect("load");
+    s.execute("dataModel.sortTable", json!({"table": "Numbers", "column": "Value"})).expect("sort");
+    let view = rows_of(&mut s, json!({"table": "Numbers"}));
+    assert_eq!(row_numbers(&view), vec![1, 0, 2], "1.5 first, then the equal 2 and 2.0 in stored order: {view}");
+    let values: Vec<f64> = view["rows"].as_array().expect("rows").iter().map(|row| row[0].as_f64().expect("number")).collect();
+    assert_eq!(values, vec![1.5, 2.0, 2.0]);
+}
+
+#[test]
+fn sort_by_column_matches_relationship_keys_across_numeric_variants() {
+    let model = r#"{
+        "tables": [
+            {"name":"Fact","columns":[{"name":"Key"},{"name":"Val"}],"rows":[[2,1],[1,2]]},
+            {"name":"Dim","columns":[{"name":"Key"},{"name":"Label"}],"rows":[[1.0,"A"],[2.0,"Z"]]}
+        ],
+        "relationships": [{"from_table":"Fact","from_column":"Key","to_table":"Dim","to_column":"Key"}],
+        "measures": []
+    }"#;
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": model})).expect("load");
+    s.execute("dataModel.sortByColumn", json!({"table": "Fact", "by_table": "Dim", "by_column": "Label"})).expect("related sort");
+    let view = rows_of(&mut s, json!({"table": "Fact"}));
+    assert_eq!(row_numbers(&view), vec![1, 0], "Integer 1/2 keys match the Decimal 1.0/2.0 dimension keys: {view}");
+}
+
+#[test]
+fn deleting_an_unrelated_relationship_keeps_a_related_sort() {
+    let model = r#"{
+        "tables": [
+            {"name":"Sales","columns":[{"name":"Region"},{"name":"Amount"}],"rows":[["East",10],["West",20],["East",30]]},
+            {"name":"Regions","columns":[{"name":"Region"},{"name":"SortKey"}],"rows":[["East",2],["West",1]]},
+            {"name":"Left","columns":[{"name":"K"},{"name":"Label"}],"rows":[[1,"a"]]},
+            {"name":"Right","columns":[{"name":"K"},{"name":"Label"}],"rows":[[1,"b"]]}
+        ],
+        "relationships": [
+            {"from_table":"Sales","from_column":"Region","to_table":"Regions","to_column":"Region"},
+            {"from_table":"Left","from_column":"K","to_table":"Right","to_column":"K"}
+        ],
+        "measures": []
+    }"#;
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": model})).expect("load");
+    let reply = s.execute("dataModel.sortByColumn", json!({"table": "Sales", "by_table": "Regions", "by_column": "SortKey"})).expect("related sort");
+    assert_eq!(reply["sort"]["by_column"], json!("SortKey"));
+    assert_eq!(row_numbers(&rows_of(&mut s, json!({"table": "Sales"}))), vec![1, 0, 2]);
+    // The reverse direction validates through the same key-column check.
+    s.execute("dataModel.sortByColumn", json!({"table": "Regions", "by_table": "Sales", "by_column": "Amount"})).expect("reverse related sort");
+    // Deleting a relationship that neither sort follows leaves both sorts in place.
+    s.execute("dataModel.deleteRelationship", json!({"from_table": "Left", "from_column": "K", "to_table": "Right", "to_column": "K"}))
+        .expect("delete unrelated");
+    let view = rows_of(&mut s, json!({"table": "Sales"}));
+    assert_eq!(view["sort"]["by_column"], json!("SortKey"), "an unrelated relationship's deletion keeps the sort: {view}");
+    assert_eq!(row_numbers(&view), vec![1, 0, 2]);
+    let reverse = rows_of(&mut s, json!({"table": "Regions"}));
+    assert_eq!(reverse["sort"]["by_column"], json!("Amount"), "the reverse sort also survives: {reverse}");
+    // Deleting the relationship the sorts follow clears them.
+    s.execute("dataModel.deleteRelationship", json!({"from_table": "Sales", "from_column": "Region", "to_table": "Regions", "to_column": "Region"}))
+        .expect("delete sort relationship");
+    let view = rows_of(&mut s, json!({"table": "Sales"}));
+    assert!(view["sort"].is_null(), "the deleted sort relationship clears the sort: {view}");
+    assert_eq!(row_numbers(&view), vec![0, 1, 2]);
+    let reverse = rows_of(&mut s, json!({"table": "Regions"}));
+    assert!(reverse["sort"].is_null(), "the reverse sort is cleared too: {reverse}");
+}
+
+#[test]
+fn date_serial_60_paints_and_filters_in_the_dax_calendar() {
+    let model = r#"{
+        "tables": [{"name":"Calendar","columns":[{"name":"Date","data_type":"DateTime"}],"rows":[[{"$dateTime":60}],[{"$dateTime":61}]]}],
+        "relationships": [], "measures": []
+    }"#;
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": model})).expect("load");
+    let view = rows_of(&mut s, json!({"table": "Calendar"}));
+    assert_eq!(view["text_rows"], json!([["1900-02-28"], ["1900-03-01"]]), "serial 60 is 1900-02-28 in the DAX calendar: {view}");
+    assert_eq!(view["rows"][0][0], json!({"$dateTime": 60.0}), "the raw serial stays in rows");
+    s.execute("dataModel.setFilter", json!({"table": "Calendar", "column": "Date", "values": ["1900-02-28"]})).expect("filter");
+    assert_eq!(row_numbers(&rows_of(&mut s, json!({"table": "Calendar"}))), vec![0]);
+    let found = s.execute("dataModel.find", json!({"query": "1900-02-28", "table": "Calendar"})).expect("find");
+    assert_eq!(found["matches"][0]["row"], json!(0), "{found}");
+}
+
 /// Find can report a row past the grid's first page. The view query pages around an explicit
 /// anchor so the caller can display and scroll to the row it selected.
 #[test]

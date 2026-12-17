@@ -295,6 +295,43 @@ fn date_table_and_sort_by_column_wire_relationships_and_validation() {
     assert_eq!(added["formula"], json!("SUM(Sales[Amount])"));
 }
 
+/// The window and its ribbon entry use GridCraft's own name while the dialog id stays stable,
+/// and `dataModel.status` carries the model revision the measure dialog sends with an update.
+#[test]
+fn the_window_uses_the_gridcraft_data_model_name_and_status_revision() {
+    let h = open();
+    let d = h.state().dialog.as_ref().expect("the Data Model dialog is open");
+    assert_eq!(d.title, "Data Model", "the window title is GridCraft's own name");
+    assert_eq!(d.name(), "powerPivot", "the internal dialog id is unchanged");
+    let v = values(&h);
+    let model = &v["model"];
+    assert_eq!(model["revision"].as_u64(), Some(1), "the loaded model reports its revision: {model}");
+    assert_eq!(model["loaded"], json!(true));
+}
+
+#[test]
+fn header_filter_offers_candidates_past_the_first_fifty() {
+    let rows: Vec<Json> = (0..=50).map(|index| json!([format!("v{index:02}"), if index == 50 { "only" } else { "rest" }])).collect();
+    let model = json!({
+        "tables": [{"name":"T","columns":[{"name":"Value","data_type":"String"},{"name":"Flag","data_type":"String"}],"rows":rows}],
+        "relationships": [], "measures": []
+    });
+    let mut session = Session::new();
+    session.new_workbook();
+    session.run("dataModel.load", json!({"json": model.to_string()})).expect("load model");
+    session.run("dataModel.setFilter", json!({"table": "T", "column": "Flag", "values": ["only"]})).expect("filter Flag");
+    let mut h = crate::support::harness(session, 4);
+    h.state_mut().open_dialog("powerPivot", json!({}));
+    h.run_steps(3);
+    assert!(click_first(&mut h, "▾"), "the Value header filter menu opens");
+    assert!(click(&mut h, "v50"), "a candidate beyond the first 50 is still offered and selectable");
+    let data = values(&h)["tableData"].clone();
+    assert!(
+        data["filters"].as_array().expect("filters").iter().any(|filter| filter["column"] == json!("Value") && filter["values"] == json!(["v50"])),
+        "choosing v50 filters on it: {data}"
+    );
+}
+
 /// The window opens on the session's own view state: the toggles it was left on and the rows
 /// `dataModel.view` returns, hidden columns, filters and sort included.
 #[test]

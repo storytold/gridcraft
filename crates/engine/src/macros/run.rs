@@ -1069,6 +1069,7 @@ struct Saved {
     dax_model: Option<gridcraft_dax::DataModel>,
     dax_view: Option<crate::cmd::dax::ModelView>,
     dax_metadata: Option<gridcraft_dax::model::ModelMetadata>,
+    dax_revision: u64,
 }
 impl Saved {
     /// Takes the state and stops journaling until [`Saved::restore`].
@@ -1099,6 +1100,7 @@ impl Saved {
             dax_model: s.dax_model.clone(),
             dax_view: Some(s.dax_view.clone()),
             dax_metadata: Some(s.dax_metadata.clone()),
+            dax_revision: s.dax_revision,
         };
         s.journal_paused = s.journal_paused.saturating_add(1);
         saved
@@ -1132,6 +1134,7 @@ impl Saved {
         if let Some(metadata) = self.dax_metadata {
             s.dax_metadata = metadata;
         }
+        s.dax_revision = self.dax_revision;
         s.ui_requests.truncate(self.ui_requests);
         s.format_painter = self.format_painter;
         s.last_find = self.last_find;

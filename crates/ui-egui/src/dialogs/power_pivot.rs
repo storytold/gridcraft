@@ -324,7 +324,7 @@ pub(super) fn open(app: &mut SheetApp, params: &Json) -> Dialog {
     let show_implicit = view_state.get("show_implicit_measures").and_then(Json::as_bool).unwrap_or(false);
     let mut dialog = Dialog::custom(
         "powerPivot",
-        "Power Pivot",
+        "Data Model",
         json!({
             "tab": "Home",
             "view": "Data",
@@ -848,7 +848,7 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     });
     power_pivot_separator(ui, t);
     power_pivot_group(ui, t, "PivotTable", |ui| {
-        power_pivot_disabled_big(ui, Icon::PivotTable, "PivotTable", "Pivot tables live in the worksheet, not inside the Power Pivot window.", 70.0);
+        power_pivot_disabled_big(ui, Icon::PivotTable, "PivotTable", "Pivot tables live in the worksheet, not inside the Data Model window.", 70.0);
     });
     power_pivot_separator(ui, t);
     power_pivot_group(ui, t, "Formatting", |ui| {
@@ -1284,7 +1284,7 @@ fn power_pivot_file_menu(_app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog,
                 let tables = model.get("tables").and_then(Json::as_array).map_or(0, Vec::len);
                 let measures = model.get("measures").and_then(Json::as_array).map_or(0, Vec::len);
                 let relationships = model.get("relationships").and_then(Json::as_array).map_or(0, Vec::len);
-                ui.label(egui::RichText::new(tr(ui, "Power Pivot Data Model")).font(theme::ui_bold(14.0)).color(t.text));
+                ui.label(egui::RichText::new(tr(ui, "Data Model")).font(theme::ui_bold(14.0)).color(t.text));
                 ui.add_space(2.0);
                 let summary = if loaded {
                     format!(
@@ -1348,36 +1348,29 @@ fn power_pivot_data_view(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
 /// grid only paints them. At most 200 rows display.
 fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t: &theme::Tokens) {
     const MAX_ROWS: usize = 200;
-    let data = d.values.get("tableData").cloned().unwrap_or(Json::Null);
+    // Borrow the view and its cell text for this frame instead of cloning the whole grid JSON
+    // (rows, text_rows and up to 5,000 row entries) on every repaint; events are collected below
+    // and applied after the borrow ends.
+    let empty = Json::Null;
+    let data = d.values.get("tableData").unwrap_or(&empty);
     let table = data.get("table").and_then(Json::as_str).unwrap_or("").to_string();
-    let columns: Vec<String> = data
-        .get("columns")
-        .and_then(Json::as_array)
-        .map(|columns| columns.iter().filter_map(Json::as_str).map(str::to_string).collect())
-        .unwrap_or_default();
-    let texts = data.get("text_rows").and_then(Json::as_array).cloned().unwrap_or_default();
-    let row_numbers: Vec<u64> = data
-        .get("row_numbers")
-        .and_then(Json::as_array)
-        .map(|numbers| numbers.iter().enumerate().map(|(index, value)| value.as_u64().unwrap_or(index as u64)).collect())
-        .unwrap_or_default();
-    let column_indexes: Vec<u64> = data
-        .get("column_indexes")
-        .and_then(Json::as_array)
-        .map(|indexes| indexes.iter().enumerate().map(|(index, value)| value.as_u64().unwrap_or(index as u64)).collect())
-        .unwrap_or_default();
-    let filters = data.get("filters").and_then(Json::as_array).cloned().unwrap_or_default();
-    let sort = data.get("sort").cloned().unwrap_or(Json::Null);
+    let columns: Vec<&str> =
+        data.get("columns").and_then(Json::as_array).map(|columns| columns.iter().filter_map(Json::as_str).collect()).unwrap_or_default();
+    let texts: &[Json] = data.get("text_rows").and_then(Json::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let row_numbers: &[Json] = data.get("row_numbers").and_then(Json::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let column_indexes: &[Json] = data.get("column_indexes").and_then(Json::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let filters: &[Json] = data.get("filters").and_then(Json::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let sort = data.get("sort").unwrap_or(&empty);
     // The selected column is the model's name, so hiding another column never moves the
     // highlight: `columns` here are the displayed ones, while `columnIndex` is a model index.
     let selected_name = d.values.get("column").and_then(Json::as_str).unwrap_or("");
-    let selected = columns.iter().position(|column| column == selected_name);
+    let selected = columns.iter().position(|column| *column == selected_name);
     let filter_for = |column: usize| -> Option<Vec<String>> {
-        filters.iter().find(|filter| filter.get("column").and_then(Json::as_str) == columns.get(column).map(String::as_str)).and_then(|filter| {
+        filters.iter().find(|filter| filter.get("column").and_then(Json::as_str) == columns.get(column).copied()).and_then(|filter| {
             filter.get("values").and_then(Json::as_array).map(|values| values.iter().filter_map(Json::as_str).map(str::to_string).collect())
         })
     };
-    let sort_column = sort.get("column").and_then(Json::as_str).unwrap_or("").to_string();
+    let sort_column = sort.get("column").and_then(Json::as_str).unwrap_or("");
     let sort_descending = sort.get("descending").and_then(Json::as_bool).unwrap_or(false);
     let find_row = d.values.get("findRow").and_then(Json::as_i64).unwrap_or(-1);
     let find_column = d.values.get("findColumnIndex").and_then(Json::as_i64).unwrap_or(-1);
@@ -1400,7 +1393,7 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                 egui::Frame::NONE.fill(t.header_bg).inner_margin(egui::Margin::symmetric(5, 2)).show(ui, |ui| {
                     ui.add_sized([30.0, 18.0], egui::Label::new(""));
                 });
-                for (index, name) in columns.iter().enumerate() {
+                for (index, name) in columns.iter().copied().enumerate() {
                     let active = selected == Some(index);
                     let filtered = filter_for(index).is_some();
                     egui::Frame::NONE.fill(t.header_bg).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
@@ -1410,7 +1403,7 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                             if ui.add(egui::Button::new(text).frame(false)).clicked() {
                                 select_column = Some(index);
                             }
-                            let sorted = sort_column == *name;
+                            let sorted = sort_column == name;
                             let arrow = if filtered {
                                 "▼"
                             } else if sorted {
@@ -1424,17 +1417,17 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                                     .menu_button(arrow, |ui| {
                                         ui.set_min_width(170.0);
                                         if ui.button(tr(ui, "Sort A to Z")).clicked() {
-                                            apply_sort = Some((name.clone(), false));
+                                            apply_sort = Some((name.to_string(), false));
                                         }
                                         if ui.button(tr(ui, "Sort Z to A")).clicked() {
-                                            apply_sort = Some((name.clone(), true));
+                                            apply_sort = Some((name.to_string(), true));
                                         }
                                         ui.separator();
                                         if ui.button(tr(ui, "All")).clicked() {
-                                            apply_filter = Some((name.clone(), Vec::new()));
+                                            apply_filter = Some((name.to_string(), Vec::new()));
                                         }
                                         if ui.button(tr(ui, "Clear Filter")).clicked() {
-                                            apply_filter = Some((name.clone(), Vec::new()));
+                                            apply_filter = Some((name.to_string(), Vec::new()));
                                         }
                                         ui.separator();
                                         let current = filter_for(index);
@@ -1443,15 +1436,20 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                                             .and_then(|values| values.get(name))
                                             .and_then(Json::as_array)
                                             .map(|values| values.iter().filter_map(Json::as_str).map(str::to_string).collect())
-                                            .unwrap_or_else(|| power_pivot_distinct_values(&texts, index));
-                                        for value in menu_values.into_iter().take(50) {
-                                            let chosen = current
-                                                .as_ref()
-                                                .is_some_and(|values| values.len() == 1 && values.first().is_some_and(|first| *first == value));
-                                            if ui.selectable_label(chosen, &value).clicked() {
-                                                apply_filter = Some((name.clone(), vec![value]));
+                                            .unwrap_or_else(|| power_pivot_distinct_values(texts, index));
+                                        // Every candidate stays reachable, including values past
+                                        // the first 50: scroll rather than discarding the rest.
+                                        egui::ScrollArea::vertical().id_salt(("pp_filter_values", index)).max_height(220.0).show(ui, |ui| {
+                                            ui.set_min_width(170.0);
+                                            for value in menu_values {
+                                                let chosen = current
+                                                    .as_ref()
+                                                    .is_some_and(|values| values.len() == 1 && values.first().is_some_and(|first| *first == value));
+                                                if ui.selectable_label(chosen, &value).clicked() {
+                                                    apply_filter = Some((name.to_string(), vec![value]));
+                                                }
                                             }
-                                        }
+                                        });
                                     })
                                     .response
                                     .clicked();
@@ -1471,7 +1469,7 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                 });
                 ui.end_row();
                 for (position, row) in texts.iter().take(MAX_ROWS).enumerate() {
-                    let number = row_numbers.get(position).copied().unwrap_or(position as u64);
+                    let number = row_numbers.get(position).and_then(Json::as_u64).unwrap_or(position as u64);
                     let highlighted = find_row >= 0 && number as i64 == find_row;
                     let gutter = egui::RichText::new(format!("{}", number + 1)).small().color(t.text_dim);
                     egui::Frame::NONE.fill(t.header_bg).inner_margin(egui::Margin::symmetric(5, 1)).show(ui, |ui| {
@@ -1480,7 +1478,7 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
                     for (index, cell) in row.as_array().into_iter().flatten().enumerate() {
                         let text = cell.as_str().map(str::to_string).unwrap_or_else(|| json_scalar_text(cell));
                         let label = egui::Label::new(egui::RichText::new(text).color(t.cell_text)).selectable(false);
-                        let model_column = column_indexes.get(index).copied().unwrap_or(index as u64) as i64;
+                        let model_column = column_indexes.get(index).and_then(Json::as_u64).unwrap_or(index as u64) as i64;
                         if highlighted && find_column >= 0 && find_column == model_column {
                             egui::Frame::NONE.fill(t.accent_soft).inner_margin(egui::Margin::symmetric(2, 0)).show(ui, |ui| {
                                 ui.add(label);
@@ -1506,20 +1504,20 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
             }
         });
     });
-    if scrolled {
-        d.values.insert("findScroll".into(), json!(false));
-    }
     if let Some(index) = select_column {
-        let name = columns[index].clone();
+        let name = columns.get(index).copied().unwrap_or("").to_string();
         // `columns` are the displayed columns, so translate the clicked position back to the model
         // index `columnIndex` means everywhere else in the window.
-        let model_index = column_indexes.get(index).copied().unwrap_or(index as u64);
+        let model_index = column_indexes.get(index).and_then(Json::as_u64).unwrap_or(index as u64);
         d.values.insert("columnIndex".into(), json!(model_index));
         d.values.insert("column".into(), json!(name));
         d.values.insert("measureIndex".into(), json!(-1));
         d.values.insert("implicitMeasure".into(), json!(""));
         d.values.insert("formatInput".into(), json!(""));
         d.values.insert("error".into(), json!(""));
+    }
+    if scrolled {
+        d.values.insert("findScroll".into(), json!(false));
     }
     if let Some((column, values)) = apply_filter {
         power_pivot_run_and_refresh(app, d, "dataModel.setFilter", json!({"table": table, "column": column, "values": values}));
@@ -2034,6 +2032,7 @@ fn power_pivot_open_measure_dialog(d: &mut Dialog, mode: &str) {
         d.values.insert("measureDialogTarget".into(), json!(""));
     }
     d.values.insert("measureDialogMode".into(), json!(mode));
+    d.values.insert("measureDialogRevision".into(), model.get("revision").cloned().unwrap_or(Json::Null));
     d.values.insert("overlay".into(), json!("addMeasure"));
     d.values.insert("error".into(), json!(""));
 }
@@ -2354,7 +2353,7 @@ fn power_pivot_overlay(ctx: &egui::Context, app: &mut SheetApp, d: &mut Dialog, 
         "sortByColumn" => "Sort by Column",
         "addMeasure" if mode == "Update" => "Update Measure",
         "addMeasure" => "Add Measure",
-        _ => "Power Pivot",
+        _ => "Data Model",
     };
     let mut close = false;
     egui::Window::new(crate::i18n::current(ctx).tr(title))
@@ -3104,6 +3103,11 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
             } else {
                 let mut params = Map::new();
                 params.insert("name".into(), json!(target));
+                // The revision check on the engine side rejects an edit against a replacement model
+                // whose status looks the same as the one this draft was opened on.
+                if let Some(revision) = d.values.get("measureDialogRevision").and_then(Json::as_u64) {
+                    params.insert("revision".into(), json!(revision));
+                }
                 if !name.trim().is_empty() && name.trim() != target {
                     params.insert("new_name".into(), json!(name.trim()));
                 }

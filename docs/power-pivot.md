@@ -1,6 +1,6 @@
-# Power Pivot
+# Data Model
 
-The Data tab's **Power Pivot** button opens the data-model window (`powerPivot`). It follows
+The Data tab's **Data Model** button opens the data-model window (`powerPivot`). It follows
 Excel's Power Pivot layout, but every model operation runs through the `dataModel.*` engine
 commands, so the UI, agents and the control channel see the same model.
 
@@ -156,14 +156,14 @@ All overlays are reported through `overlay` = `""` | `openModel` | `existingConn
 | --- | --- | --- |
 | `dataModel.load` | `{path}` on native hosts, or `{json}` / `{model}` (browser picker, agents) | status |
 | `dataModel.status` | `{}` | status |
-| `dataModel.evaluate` | `{formula}` or `{measure}`, `table?: bool\|text`, `column?: text` | `{value, display}` — plus `format` when called with `measure`, and `implicit`, `aggregate`, `formula` (no `format`) for an implicit measure selected by string `table` + `column` — or `{columns, rows}` when `table: true` |
+| `dataModel.evaluate` | `{formula}` or `{measure}`, `table?: bool\|text`, `column?: text` | `{value, display}` — plus `format` for an explicit `measure`; a unique implicit measure selected by caption alone (or by string `table` + `column`) returns `{value, display, implicit, aggregate, formula}` with no `format`; `{formula, table: true}` returns `{columns, rows}` (`{measure, table: true}` still returns a scalar) |
 | `dataModel.pivot` | `{measure, rows, columns?}` | `{columns, rows}` plus `display_rows` and `format` |
 | `dataModel.addMeasure` | `{name, formula, table?, format?}` | status |
-| `dataModel.updateMeasure` | `{name, formula?, format?, new_name?}` | status |
+| `dataModel.updateMeasure` | `{name, formula?, format?, new_name?, revision?}` | status (a `revision` from `dataModel.status` must match the current model revision) |
 | `dataModel.deleteMeasure` | `{name}` | status |
 | `dataModel.addRelationship` | `{from_table, from_column, to_table, to_column, bidirectional?, inactive?}` | status |
 | `dataModel.deleteRelationship` | `{from_table, from_column, to_table, to_column}` | status |
-| `dataModel.view` | `{table, show_hidden?, row?}` | `{columns, column_indexes, rows, text_rows, row_numbers, hidden, sort, filters, filter_values, truncated}` (view state; at most 5,000 rows; `row` pages around a model row; `truncated` also covers leading rows omitted by that page; `filter_values` lists each shown column's distinct values over all model rows) |
+| `dataModel.view` | `{table, show_hidden?, row?}` | `{columns, column_indexes, rows, text_rows, row_numbers, hidden, sort, filters, filter_values, truncated}` (view state; at most 5,000 rows; `row` pages around a model row; `truncated` also covers leading rows omitted by that page; `filter_values` lists each shown column's distinct values over all model rows, capped at the first 1,000 distinct values per column — later values are omitted with no candidate-truncation flag) |
 | `dataModel.find` | `{query, table?, column?, case?}` | `{matches: [{table, column, row, value}], truncated}` (at most 500 matches; `truncated` says more exist) |
 | `dataModel.sortTable` | `{table, column, descending?}` | view state (session only) |
 | `dataModel.clearSort` | `{table}` | view state (session only) |
@@ -196,11 +196,12 @@ window without that slice does not register them.
   "tables": [{"name": "Sales", "columns": [{"name": "Amount", "type": "Double"}], "rows": 4}],
   "measures": [{"name": "Total Sales", "table": "Sales", "formula": "SUM(Sales[Amount])", "format": "Currency"}],
   "relationships": [{"from_table": "Sales", "from_column": "Region", "to_table": "Regions",
-                     "to_column": "Region", "bidirectional": false, "inactive": false}]
+                     "to_column": "Region", "bidirectional": false, "inactive": false}],
+  "revision": 3
 }
 ```
 
-- With no model loaded, `status` returns `{"loaded": false, "tables": [], "measures": []}`. Every
+- With no model loaded, `status` returns `{"loaded": false, "tables": [], "measures": [], "revision": 0}`. Every
   editing command is gated on a loaded model and appears disabled in the command catalog until
   `dataModel.load` (or a workbook adapter) fills the session model.
 - The model JSON has `tables` (name, columns with `name`/`data_type`, optional inline `rows`),
@@ -214,8 +215,13 @@ window without that slice does not register them.
   case-insensitively; stored status uses the model's spelling.
 - `addMeasure` requires `name` and a non-blank `formula`. `updateMeasure` requires `name`; an
   absent `format` leaves it unchanged, while `format: null` clears it. A `format` that is not a
-  string or `null` is a type error, as it is for `setFormat`. `deleteMeasure` requires
-  `name`. `deleteRelationship` identifies a relationship by its four endpoints.
+  string or `null` is a type error, as it is for `setFormat`. `updateMeasure` also accepts an
+  optional `revision` from `status`: when present it must match the current model revision or the
+  edit is rejected as a stale draft (the Update Measure dialog sends the revision its draft was
+  opened on, so a replacement model with the same status schema cannot be edited by accident).
+  `dataModel.load` and every model or metadata edit bump `revision`; view-state commands do not.
+  `deleteMeasure` requires `name`. `deleteRelationship` identifies a relationship by its four
+  endpoints.
 - `pivot` takes `rows` (required) and `columns` (optional) as arrays of `Table[Column]` strings; a
   non-string entry rejects the command rather than pivoting on the fields that happened to be
   strings. `setShowHidden` and `setShowImplicitMeasures` need a loaded model, like every other
@@ -224,13 +230,16 @@ window without that slice does not register them.
   `decimals` is ignored when the same call supplies `format` or `preset`. `decimals` is a change in
   decimal places (−10 to 10), not an absolute count, applied to the measure's current format
   (`0.00` when it has none); apply a preset and then adjust `decimals` in a separate call.
-- `evaluate` accepts a formula or a measure name; `table: true` asks for a table result. A bare
-  table name evaluates to its rows. The measure's format reaches `display` only on the `measure`
-  path: `{measure}` returns `{value, display, format}` with `display` formatted, while `{formula}`
-  returns `{value, display}` and `display` is the plain value text (no `format` field, no measure
-  format applied). `pivot` groups one measure by row fields and optional column fields; it returns
-  a table, not a worksheet PivotTable, and it carries both grids: `rows` stays unformatted and
-  exact for agents, while the parallel `display_rows` holds formatted text strings and `format`
+- `evaluate` accepts a formula or a measure name; `{formula, table: true}` asks for a table result
+  (`{measure, table: true}` still returns a scalar). A bare table name evaluates to its rows. The
+  measure's format reaches `display` only on the explicit `measure` path: `{measure}` returns
+  `{value, display, format}` with `display` formatted, while `{formula}` returns `{value, display}`
+  and `display` is the plain value text (no `format` field, no measure format applied). A unique
+  implicit measure selected by caption alone (or by `{measure, table, column}`) returns
+  `{value, display, implicit, aggregate, formula}` with no `format` field. `pivot` groups one
+  measure by row fields and optional column fields; it returns a table, not a worksheet PivotTable,
+  and it carries both grids: `rows` stays unformatted and exact for agents, while the parallel
+  `display_rows` holds formatted measure values (group-key cells stay plain text) and `format`
   reports the format code used.
 
 ## Parity and limits
@@ -239,7 +248,7 @@ window without that slice does not register them.
 | --- | --- |
 | File/Home/Design/Advanced tabs, ribbon groups | Matches: same tab strip and group names; unsupported commands are visibly disabled with tooltips |
 | Data View and Diagram View over one canvas | Matches; the view is a `view` value, not a tab |
-| Data View formula bar, name box, row gutter, header filters, table tabs | Matches; header filters are table-wide view filters applied before the view limit (the menu samples up to 50 values from all rows) |
+| Data View formula bar, name box, row gutter, header filters, table tabs | Matches; header filters are table-wide view filters applied before the view limit (the menu lists the global candidates, up to 1,000 per column, in a scrollable list) |
 | Calculation Area with measure Name/Formula/Format | Matches; measure `format` comes from `dataModel.status` |
 | Add/Update/Delete Measure | Matches, wired to `dataModel.addMeasure` / `updateMeasure` / `deleteMeasure` |
 | Create/Manage/Delete Relationship | Matches, wired to `dataModel.addRelationship` / `deleteRelationship` |

@@ -34,7 +34,7 @@ use gridcraft_calc::Calc;
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::Workbook;
 use serde::Serialize;
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command, register_test_command};
 pub use gridcraft_calc as calc;
@@ -110,6 +110,7 @@ struct OpenGroup {
     dax_model: Option<gridcraft_dax::DataModel>,
     dax_view: cmd::dax::ModelView,
     dax_metadata: gridcraft_dax::model::ModelMetadata,
+    dax_revision: u64,
     /// The redo stack when the group began (a rollback puts it back).
     redo: Vec<HistoryEntry>,
     /// Where the recording was when the group began (`None` when nothing was recording): a
@@ -526,6 +527,9 @@ pub struct Session {
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
     journal_sizes: Vec<usize>,
     journal_bytes: usize,
+    /// For each journal entry, the parameter names of external input its redaction removed (an
+    /// inline `dataModel.load`'s `json` or `model`). Empty for a replayable entry.
+    journal_requires: Vec<Vec<String>>,
     /// While a dry run runs (the footprint, `macro.check`), its commands are not journaled: the
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
@@ -591,6 +595,9 @@ pub struct Session {
     /// summarization). Metadata, not view state: it belongs to the model document and travels in
     /// it, but the session holds it because `dax_model` does.
     pub dax_metadata: gridcraft_dax::model::ModelMetadata,
+    /// Counts every change to the model document (rows, formulas, metadata); view state does
+    /// not bump it. `dataModel.status` reports it as `revision` for edit preconditions.
+    pub dax_revision: u64,
 }
 
 impl Session {
@@ -653,6 +660,22 @@ impl Session {
     pub fn close_document(&mut self, i: usize) {
         if i < self.docs.len() {
             let d = self.docs.remove(i);
+            // An open group on the closed workbook goes without a rollback (its token went with
+            // the workbook), so resolve the session-wide Data Model state it owns first. The run
+            // did not end with Keep, so the snapshot the outermost group took comes back instead
+            // of leaving partial model edits behind in the session.
+            if let Some((model, view, metadata, revision)) = self
+                .groups
+                .iter()
+                .filter(|g| g.doc == d.uid)
+                .min_by_key(|g| g.id)
+                .map(|g| (g.dax_model.clone(), g.dax_view.clone(), g.dax_metadata.clone(), g.dax_revision))
+            {
+                self.dax_model = model;
+                self.dax_view = view;
+                self.dax_metadata = metadata;
+                self.dax_revision = revision;
+            }
             self.groups.retain(|g| g.doc != d.uid);
             // A macro being debugged in this workbook ends with it; its group just went.
             if self.macro_debug.as_ref().is_some_and(|m| m.doc == d.uid) {
@@ -680,7 +703,7 @@ impl Session {
 
     /// Journals a command, then trims the oldest entries past either cap. A recording in progress
     /// keeps pointing at the same entry (the steps the trim dropped are lost).
-    fn push_journal(&mut self, id: &str, params: Json) {
+    fn push_journal(&mut self, id: &str, params: Json, requires: Vec<String>) {
         // Counted as it is written, without building the text: a paste's params can be MBs.
         let size = |e: &(String, Json)| {
             let mut counter = ByteCounter(0);
@@ -691,10 +714,14 @@ impl Session {
             self.journal_sizes = self.journal.iter().map(size).collect();
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
+        if self.journal_requires.len() != self.journal.len() {
+            self.journal_requires.resize(self.journal.len(), Vec::new());
+        }
         let entry = (id.to_string(), params);
         let entry_size = size(&entry);
         self.journal.push(entry);
         self.journal_sizes.push(entry_size);
+        self.journal_requires.push(requires);
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
         let len = self.journal.len();
         let mut n = if len > JOURNAL_MAX_ENTRIES { len - JOURNAL_MAX_ENTRIES / 2 } else { 0 };
@@ -709,6 +736,7 @@ impl Session {
         if n > 0 {
             self.journal.drain(..n);
             self.journal_sizes.drain(..n);
+            self.journal_requires.drain(..n);
             self.journal_bytes = kept;
             self.recording = self.recording.map(|r| r.saturating_sub(n));
         }
@@ -721,7 +749,31 @@ impl Session {
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
         self.journal.truncate(keep);
+        self.journal_requires.truncate(keep);
         self.recording = self.recording.map(|r| r.min(self.journal.len()));
+    }
+
+    /// The journal as `engine.journal` readers see it: each entry carries `replayable`, and an
+    /// entry whose payload the engine redacted carries `requires`, the external input that must
+    /// be supplied again to re-run it. An inline `dataModel.load` is an audit entry
+    /// (`replayable: false`, `requires: ["json"]` or `["model"]`); a path load stays replayable.
+    pub fn journal_records(&self) -> Vec<Json> {
+        self.journal
+            .iter()
+            .enumerate()
+            .map(|(index, (id, params))| {
+                let requires = if self.journal_requires.len() == self.journal.len() {
+                    self.journal_requires.get(index).cloned().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let mut record = json!({"command": id, "params": params, "replayable": requires.is_empty()});
+                if !requires.is_empty() {
+                    record["requires"] = json!(requires);
+                }
+                record
+            })
+            .collect()
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {
@@ -750,6 +802,15 @@ impl Session {
         let locked = self.active().is_some_and(|d| self.macro_debug.as_ref().is_some_and(|m| m.locks(d.uid) && !m.stepping()));
         if locked && !macros::debug::runs_while_locked(id, query) {
             return Err(EngineError::Disabled(id.to_string(), macros::debug::BUSY.into()));
+        }
+        // The Data Model, its view state and metadata are session-wide. While a macro debugger
+        // is paused its undo group owns them: it snapshots them at the start and Stop without
+        // Keep / a failed step restores that snapshot, while the debugged workbook's own lock
+        // only stops commands there. Refusing other model-state commands (for example on another
+        // workbook) keeps that work from being silently discarded by the rollback; ordinary
+        // workbook edits stay available. A step's nested commands run with `stepping()` true.
+        if self.macro_debug.as_ref().is_some_and(|m| !m.stepping()) && macros::debug::touches_model(id) {
+            return Err(EngineError::Disabled(id.to_string(), macros::debug::MODEL_BUSY.into()));
         }
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
@@ -876,17 +937,21 @@ impl Session {
                 }
             }
             if self.journal_paused == 0 {
-                let journal_params = if id == "dataModel.load" {
+                let (journal_params, requires) = if id == "dataModel.load" {
                     let mut redacted = cmd::journal_params(&params);
+                    let mut requires = Vec::new();
                     if let Some(entry) = redacted.as_object_mut() {
-                        entry.remove("json");
-                        entry.remove("model");
+                        for key in ["json", "model"] {
+                            if entry.remove(key).is_some() {
+                                requires.push(key.to_string());
+                            }
+                        }
                     }
-                    redacted
+                    (redacted, requires)
                 } else {
-                    cmd::journal_params(&params)
+                    (cmd::journal_params(&params), Vec::new())
                 };
-                self.push_journal(id, journal_params);
+                self.push_journal(id, journal_params, requires);
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
         }
@@ -1005,6 +1070,7 @@ impl Session {
             dax_model: self.dax_model.clone(),
             dax_view: self.dax_view.clone(),
             dax_metadata: self.dax_metadata.clone(),
+            dax_revision: self.dax_revision,
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
         };
@@ -1117,6 +1183,7 @@ impl Session {
         self.dax_model = g.dax_model;
         self.dax_view = g.dax_view;
         self.dax_metadata = g.dax_metadata;
+        self.dax_revision = g.dax_revision;
         Ok(())
     }
 

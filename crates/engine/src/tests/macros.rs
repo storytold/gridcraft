@@ -2570,6 +2570,60 @@ fn a_failed_macro_run_or_debugger_stop_rolls_back_the_data_model() {
 }
 
 #[test]
+fn a_paused_debugger_locks_the_session_wide_model_for_other_workbooks() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    let before = s.execute("dataModel.status", json!({})).unwrap();
+    put(
+        &mut s,
+        json!({"name": "Drop", "output": {"onConflict": "overwrite"}, "steps": [
+            {"command": "dataModel.deleteMeasure", "params": {"name": "Total"}},
+            {"command": "dataModel.evaluate", "params": {"formula": "SUM(Missing[Amount])"}}
+        ]}),
+    );
+    s.execute("macro.debug", json!({"action": "start", "name": "Drop", "overwrite": true})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap()["measures"], json!([]), "the step deleted the measure");
+    // Another workbook's window is not locked for ordinary edits, but the session-wide model is
+    // owned by the paused run's group: a model edit there would be silently discarded by Stop.
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "free on B"})).expect("ordinary workbook edits on B stay available");
+    let error = s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect_err("the paused run owns the model");
+    assert!(error.to_string().contains("Data Model is locked"), "{error}");
+    assert!(s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).is_err(), "another workbook cannot replace the model the run paused on");
+    // Stopping without Keep restores the snapshot taken before the run (including the revision),
+    // and the model is editable again afterwards.
+    s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap(), before, "the run's model edit rolled back");
+    s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect("the model unlocks after the run");
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap()["measures"], json!([]));
+}
+
+#[test]
+fn closing_the_debugged_workbook_rolls_back_its_model_edits() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    let before = s.execute("dataModel.status", json!({})).unwrap();
+    put(
+        &mut s,
+        json!({"name": "Drop", "output": {"onConflict": "overwrite"}, "steps": [
+            {"command": "dataModel.deleteMeasure", "params": {"name": "Total"}},
+            {"command": "dataModel.evaluate", "params": {"formula": "SUM(Missing[Amount])"}}
+        ]}),
+    );
+    s.execute("macro.debug", json!({"action": "start", "name": "Drop", "overwrite": true})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap()["measures"], json!([]), "the step deleted the measure");
+    // Closing the debugged workbook ends the run without Keep: the snapshot it owned comes back
+    // instead of leaving a partial model edit behind in the remaining session.
+    s.execute("file.close", json!({"force": true})).unwrap();
+    assert!(s.macro_debug.is_none(), "the debugger ended with its workbook");
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap(), before, "the partial model edit is gone");
+    s.new_workbook();
+    s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect("the model is editable after the close");
+}
+
+#[test]
 fn a_macro_cannot_load_a_model_file_without_file_permission() {
     let mut s = s();
     let dir = std::env::temp_dir().join(format!("gc-macro-model-{}", std::process::id()));

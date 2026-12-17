@@ -153,6 +153,38 @@ fn put_back_view(s: &mut Session) {
 /// The message for edits refused while a macro is being debugged.
 pub const BUSY: &str = "Finish or stop the macro first";
 
+/// The message for a session-wide Data Model command refused while a paused macro owns the model.
+pub const MODEL_BUSY: &str = "Finish or stop the macro first: the Data Model is locked by the macro being debugged";
+
+/// Whether command `id` changes the session-wide Data Model, its view state or metadata. The
+/// debugger's undo group snapshots all three (model edits are application state, not workbook
+/// undo history), so these commands wait while a paused run owns them and cannot be silently
+/// discarded by its rollback; the run's own steps and queries are not affected.
+pub fn touches_model(id: &str) -> bool {
+    matches!(
+        id,
+        "dataModel.load"
+            | "dataModel.addMeasure"
+            | "dataModel.updateMeasure"
+            | "dataModel.deleteMeasure"
+            | "dataModel.addRelationship"
+            | "dataModel.deleteRelationship"
+            | "dataModel.sortTable"
+            | "dataModel.clearSort"
+            | "dataModel.setFilter"
+            | "dataModel.clearFilters"
+            | "dataModel.sortByColumn"
+            | "dataModel.setShowHidden"
+            | "dataModel.setShowImplicitMeasures"
+            | "dataModel.setFormat"
+            | "dataModel.setColumnHidden"
+            | "dataModel.setColumnType"
+            | "dataModel.setSummarizeBy"
+            | "dataModel.markDateTable"
+            | "dataModel.unmarkDateTable"
+    )
+}
+
 /// Ends a debugger whose undo group is no longer open (something other than the debugger ended
 /// or rolled it back): its workbook is not locked any more. Returns the macro's name when it did.
 pub(crate) fn drop_if_ended(s: &mut Session) -> Option<String> {

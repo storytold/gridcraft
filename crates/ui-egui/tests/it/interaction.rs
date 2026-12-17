@@ -2229,7 +2229,59 @@ fn power_pivot_function_library_inserts_parseable_templates() {
             .unwrap_or_else(|error| panic!("{name} template evaluates as a table: {error}"));
         assert!(result.get("columns").and_then(|c| c.as_array()).is_some(), "{name} returns a table");
     }
+    // Pressing Enter on a table template in the formula bar explains the limitation instead of
+    // reporting a successful blank scalar result.
+    enter_formula(&mut h, "FILTER(Sales, Sales[Amount] > 0)");
+    {
+        let d = h.state().dialog.as_ref().unwrap();
+        let error = d.values.get("error").and_then(|e| e.as_str()).unwrap_or("");
+        assert!(error.contains("returns a table"), "{error}");
+        assert_eq!(d.values.get("resultKind").and_then(|v| v.as_str()).unwrap_or(""), "", "no blank scalar result kind");
+        assert_eq!(d.values.get("resultText").and_then(|v| v.as_str()).unwrap_or(""), "", "no blank scalar result text");
+    }
 
+    h.state_mut().dialog = None;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_update_measure_draft_rejects_a_replacement_model_with_the_same_schema() {
+    let (dir, path) = power_pivot_fixture("stale-draft");
+    let mut session = blank();
+    session.run("dataModel.load", json!({"path": path.to_string_lossy()})).unwrap();
+    let mut h = harness(session);
+    h.state_mut().open_dialog("powerPivot", json!({}));
+    h.run_steps(3);
+    click_button(&mut h, "Total Sales");
+    click_button(&mut h, "Update");
+    let opened_revision = h.state().dialog.as_ref().unwrap().values["measureDialogRevision"].as_u64().expect("draft revision");
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        d.values.insert("newMeasureFormula".into(), json!("SUM(Sales[Amount]) * 2"));
+    }
+    // An automation caller replaces the session model with one whose status schema looks the
+    // same: same tables, columns and measure names, different rows.
+    let replacement = r#"{
+        "tables": [
+            {"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],
+             "rows":[["East",100],["West",200],["East",300]]},
+            {"name":"Regions","columns":[{"name":"Region","data_type":"String"},{"name":"Manager","data_type":"String"}],
+             "rows":[["East","Ana"],["West","Bo"]]}
+        ],
+        "relationships": [],
+        "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales"}]
+    }"#;
+    h.state_mut().session.run("dataModel.load", json!({"json": replacement})).expect("replace the model");
+    h.run_steps(1);
+    click_button(&mut h, "Update");
+    h.run_steps(2);
+    let d = h.state().dialog.as_ref().unwrap();
+    assert_eq!(d.values["overlay"], json!("addMeasure"), "the draft stays open after the engine refuses it");
+    let error = d.values.get("error").and_then(|e| e.as_str()).unwrap_or("");
+    assert!(error.contains("changed while this draft was open"), "{error}");
+    let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["measures"][0]["formula"], json!("SUM(Sales[Amount])"), "the replacement measure is untouched");
+    assert_ne!(status["revision"].as_u64(), Some(opened_revision), "loading the replacement bumped the revision");
     h.state_mut().dialog = None;
     let _ = std::fs::remove_dir_all(&dir);
 }

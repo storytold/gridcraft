@@ -15,11 +15,11 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use gridcraft_core::date::{datetime_from_serial, serial_from_ymd};
 use gridcraft_core::{DateSystem, Value as CoreValue};
 use gridcraft_dax::model::{ColumnMetadata, ModelColumn, ModelMetadata, ModelTable, summarize_by_name};
 use gridcraft_dax::{
-    Binder, DataModel, Evaluator, Expr, ExprKind, Measure, Relationship, Scalar, ScalarKey, parse_expression, pivot_cross, pivot_fields,
+    Binder, DataModel, Evaluator, Expr, ExprKind, Measure, Relationship, Scalar, ScalarKey, dax_datetime, dax_serial_from_ymd, parse_expression,
+    pivot_cross, pivot_fields,
 };
 use gridcraft_numfmt::{NumberFormat, format_value};
 use serde_json::{Value as Json, json};
@@ -66,7 +66,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Update Measure",
             ["Data", "Data Model"],
             None,
-            "{name, formula?, format?, new_name?} → status",
+            "{name, formula?, format?, new_name?, revision?} → status",
             has_model,
             update_measure
         ),
@@ -349,12 +349,13 @@ fn scalar_text(value: &Scalar) -> String {
     }
 }
 
-/// A `DateTime` serial as the Data View paints it: ISO `YYYY-MM-DD`, with ` HH:MM:SS` when the
-/// serial carries a time of day. This is the text a filter lists and a search matches, so a date
-/// column is findable as `2024-01-01` rather than as its serial. A serial outside the calendar
-/// keeps its number text.
+/// A `DateTime` serial as the Data View paints it, in the DAX calendar (`1899-12-30` is day 0,
+/// so serial 60 is `1900-02-28`): ISO `YYYY-MM-DD`, with ` HH:MM:SS` when the serial carries a
+/// time of day. This is the text a filter lists and a search matches, so a date column is
+/// findable as `2024-01-01` rather than as its serial. A serial outside the calendar keeps its
+/// number text.
 fn date_text(serial: f64) -> String {
-    let Some(parsed) = datetime_from_serial(DateSystem::D1900, serial) else { return number_text(serial) };
+    let Some(parsed) = dax_datetime(serial) else { return number_text(serial) };
     let date = format!("{:04}-{:02}-{:02}", parsed.year, parsed.month, parsed.day);
     if parsed.hour == 0 && parsed.minute == 0 && parsed.second == 0 && parsed.milli == 0 {
         date
@@ -489,9 +490,7 @@ impl ModelType {
                 Scalar::Boolean(flag) => Some(Scalar::Currency(if *flag { 10_000 } else { 0 })),
                 Scalar::Integer(number) => number.checked_mul(10_000).map(Scalar::Currency),
                 Scalar::Decimal(number) if scaled_in_range(*number) => Some(Scalar::Currency((number * 10_000.0).round() as i64)),
-                Scalar::String(text) => finite(text)
-                    .filter(|number| scaled_in_range(*number))
-                    .map(|number| Scalar::Currency((number * 10_000.0).round() as i64)),
+                Scalar::String(text) => parse_currency_text(text).map(Scalar::Currency),
                 _ => None,
             },
             ModelType::DateTime => match value {
@@ -503,9 +502,81 @@ impl ModelType {
     }
 }
 
-/// The OLE Automation serial of an ISO `YYYY-MM-DD` date (an optional midnight time part is
-/// accepted), as a model file may store one. `None` for anything else, including an out-of-range
-/// day such as `2024-02-31`.
+/// Parses decimal text into a Currency amount scaled by 10,000 without an `f64` intermediate:
+/// every digit the text carries is kept, so `922337203685477.5807` is the exact maximum and
+/// `10.1234` is 101234. More than four fractional digits round half away from zero (matching the
+/// previous numeric conversion). `None` for text that is not a finite decimal or is out of range.
+fn parse_currency_text(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (mantissa, exponent) = match rest.find(['e', 'E']) {
+        Some(at) => (rest.get(..at)?, rest.get(at + 1..)?.parse::<i64>().ok()?),
+        None => (rest, 0),
+    };
+    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if (integer.is_empty() && fraction.is_empty())
+        || !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut digits: Vec<u8> = integer.bytes().chain(fraction.bytes()).map(|byte| byte - b'0').collect();
+    let mut scale = exponent.checked_sub(i64::try_from(fraction.len()).ok()?)?.checked_add(4)?;
+    let start = digits.iter().position(|digit| *digit != 0).unwrap_or(digits.len());
+    digits.drain(..start);
+    if digits.is_empty() {
+        return Some(0);
+    }
+    while digits.last() == Some(&0) {
+        digits.pop();
+        scale = scale.checked_add(1)?;
+    }
+    if scale >= 0 {
+        if scale > 38 || digits.len() > 38 {
+            return None;
+        }
+        let mut magnitude: i128 = 0;
+        for digit in &digits {
+            magnitude = magnitude.checked_mul(10)?.checked_add(i128::from(*digit))?;
+        }
+        let power = 10_i128.checked_pow(u32::try_from(scale).ok()?)?;
+        magnitude = magnitude.checked_mul(power)?;
+        let signed = if negative { -magnitude } else { magnitude };
+        return i64::try_from(signed).ok();
+    }
+    let shift = scale.unsigned_abs();
+    if shift > 38 {
+        return Some(0);
+    }
+    let shift = u32::try_from(shift).ok()?;
+    if digits.len() > 38 {
+        return None;
+    }
+    let mut magnitude: i128 = 0;
+    for digit in &digits {
+        magnitude = magnitude.checked_mul(10)?.checked_add(i128::from(*digit))?;
+    }
+    let divisor = 10_i128.pow(shift);
+    let mut quotient = magnitude / divisor;
+    let remainder = magnitude % divisor;
+    // `divisor` is at least 10 for a negative scale, so its half is exact.
+    if remainder >= divisor / 2 {
+        quotient += 1;
+    }
+    let signed = if negative { -quotient } else { quotient };
+    i64::try_from(signed).ok()
+}
+
+/// The DAX date serial of an ISO `YYYY-MM-DD` date (an optional midnight time part is accepted),
+/// as a model file may store one: the real Gregorian calendar counted from `1899-12-30`, so
+/// `1900-02-28` is serial 60 and the fictitious `1900-02-29` is rejected. `None` for anything
+/// else, including an out-of-range day such as `2024-02-31`.
 fn iso_date_serial(text: &str) -> Option<f64> {
     let text = text.trim();
     let date = text.get(..10)?;
@@ -516,8 +587,7 @@ fn iso_date_serial(text: &str) -> Option<f64> {
     let year: i64 = date.get(0..4)?.parse().ok()?;
     let month: i64 = date.get(5..7)?.parse().ok()?;
     let day: i64 = date.get(8..10)?.parse().ok()?;
-    // Serial dates start in 1900; `serial_from_ymd` applies DATE()'s 1900 offset below that, which
-    // would silently reinterpret an ISO year, so reject those.
+    // Serial dates start in 1900; reject earlier years instead of reinterpreting an ISO year.
     if !(1900..=9999).contains(&year) {
         return None;
     }
@@ -527,12 +597,7 @@ fn iso_date_serial(text: &str) -> Option<f64> {
             return None;
         }
     }
-    let serial = serial_from_ymd(DateSystem::D1900, year, month, day)?;
-    let parsed = datetime_from_serial(DateSystem::D1900, serial)?;
-    if parsed.year != year as i32 || parsed.month != month as u32 || parsed.day != day as u32 {
-        return None;
-    }
-    Some(serial)
+    dax_serial_from_ymd(year, month, day)
 }
 
 // ---------------------------------------------------------------- formats
@@ -674,8 +739,7 @@ fn default_summarize(table: &ModelTable, column_index: usize, column: &ModelColu
         // An untyped column follows its stored values: numbers sum, anything else counts.
         None => {
             let mut values = table.rows.iter().filter_map(|row| row.get(column_index)).filter(|value| !value.is_blank()).peekable();
-            values.peek().is_some()
-                && values.all(|value| matches!(value, Scalar::Integer(_) | Scalar::Decimal(_) | Scalar::Currency(_)))
+            values.peek().is_some() && values.all(|value| matches!(value, Scalar::Integer(_) | Scalar::Decimal(_) | Scalar::Currency(_)))
         }
     };
     if numeric { "Sum" } else { "Count" }
@@ -716,7 +780,7 @@ fn implicit_measure_list(model: &DataModel, metadata: &ModelMetadata) -> Vec<Imp
 /// implicit measures when the window shows them, and the window's display toggles.
 fn status(s: &mut Session, _: &Json) -> Result<Json> {
     let Some(model) = &s.dax_model else {
-        return Ok(json!({"loaded": false, "tables": [], "measures": []}));
+        return Ok(json!({"loaded": false, "tables": [], "measures": [], "revision": s.dax_revision}));
     };
     let model_metadata = &s.dax_metadata;
     let view = &s.dax_view;
@@ -789,6 +853,7 @@ fn status(s: &mut Session, _: &Json) -> Result<Json> {
         "relationships": relationships,
         "implicit_measures": implicit,
         "view": {"show_hidden": view.show_hidden, "show_implicit_measures": view.show_implicit_measures},
+        "revision": s.dax_revision,
     }))
 }
 
@@ -822,6 +887,7 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     // A new model starts with a fresh window: old sorts and filters name tables that may be gone.
     s.dax_view = ModelView::default();
     s.dax_metadata = metadata;
+    bump_model_revision(s);
     status(s, &Json::Null)
 }
 
@@ -927,10 +993,23 @@ fn pivot_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     // agents while the window and a reader of `display_rows` see what Excel would paint.
     if let Some(index) = model.measure_index(measure) {
         let format = model.measures[index].format.clone();
+        // Row keys come first (the row fields); the measure format applies only to the measure
+        // value cells after them, so a group key such as `2024` stays `2024`.
+        let key_cells = fields.len();
         let display: Vec<Json> = table
             .rows
             .iter()
-            .map(|row| Json::Array(row.iter().map(|value| Json::String(display_scalar(value, format.as_deref()))).collect()))
+            .map(|row| {
+                Json::Array(
+                    row.iter()
+                        .enumerate()
+                        .map(|(column, value)| {
+                            let text = if column < key_cells { scalar_text(value) } else { display_scalar(value, format.as_deref()) };
+                            Json::String(text)
+                        })
+                        .collect(),
+                )
+            })
             .collect();
         if let Some(object) = out.as_object_mut() {
             object.insert("format".into(), format.map(Json::String).unwrap_or(Json::Null));
@@ -955,7 +1034,15 @@ fn commit(s: &mut Session, cmd: &str, model: DataModel) -> Result<Json> {
 fn store_model(s: &mut Session, cmd: &str, mut model: DataModel) -> Result<()> {
     model.parse_formulas().map_err(|error| bad(cmd, error.to_string()))?;
     s.dax_model = Some(model);
+    bump_model_revision(s);
     Ok(())
+}
+
+/// Counts every change to the model document (rows, formulas and metadata) so a caller can pass
+/// `dataModel.status`'s `revision` back as an edit precondition. View-state changes do not bump
+/// it: sorting or filtering changes the window, not the model's data.
+fn bump_model_revision(s: &mut Session) {
+    s.dax_revision = s.dax_revision.wrapping_add(1);
 }
 
 /// A copy of the loaded model, or the "no model" error for a caller that skipped the enabled check.
@@ -1060,7 +1147,7 @@ fn dependents(model: &DataModel, cmd: &str, target: &str) -> Result<BTreeSet<Str
                 // A broken formula can still contain `[Target]` after the error point. Scan the
                 // parsed AST so a rename/delete cannot leave a dangling reference behind, while
                 // an unrelated broken measure does not block the edit.
-                if measure.expr.as_ref().is_some_and(|expr| references_measure(expr, target)) {
+                if measure.expr.as_ref().is_some_and(|expr| references_measure(expr, target, model)) {
                     found.insert(measure.name.clone());
                 }
             }
@@ -1070,14 +1157,32 @@ fn dependents(model: &DataModel, cmd: &str, target: &str) -> Result<BTreeSet<Str
     Ok(found)
 }
 
-/// Whether a parsed expression contains `[name]` as an unqualified measure reference.
-fn references_measure(expr: &Expr, name: &str) -> bool {
+/// Whether a parsed expression contains a reference to measure `name` under the binder's
+/// resolution rules: an unqualified `[name]` (a measure wins over a row-context column), or a
+/// table-qualified `Table[name]` when that table has no same-named column and the measure is
+/// homed on it. Used when a formula cannot bind, so a broken formula that still names the
+/// measure blocks a rename or delete while an unrelated broken formula does not.
+fn references_measure(expr: &Expr, name: &str, model: &DataModel) -> bool {
     let mut found = false;
     expr.walk(&mut |node| {
-        if let ExprKind::Name(reference) = &node.kind
-            && reference.table.is_none()
-            && reference.name.text.eq_ignore_ascii_case(name)
-        {
+        if found {
+            return;
+        }
+        let ExprKind::Name(reference) = &node.kind else { return };
+        if !reference.name.text.eq_ignore_ascii_case(name) {
+            return;
+        }
+        if let Some(table) = &reference.table {
+            let Some(table_index) = model.table_index(&table.text) else { return };
+            if model.column_index(table_index, &reference.name.text).is_some() {
+                return;
+            }
+            if let Some(index) = model.measure_index(&reference.name.text)
+                && model.measures[index].table.as_deref().and_then(|home| model.table_index(home)) == Some(table_index)
+            {
+                found = true;
+            }
+        } else {
             found = true;
         }
     });
@@ -1120,6 +1225,12 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.updateMeasure";
     let name = required_str(p, CMD, "name")?;
     let mut model = edit_model(s, CMD)?;
+    if let Some(value) = p.get("revision").filter(|value| !value.is_null()) {
+        let expected = value.as_u64().ok_or_else(|| bad(CMD, "`revision` must be the model revision from `dataModel.status`"))?;
+        if expected != s.dax_revision {
+            return Err(bad(CMD, "the data model changed while this draft was open; reopen Update Measure"));
+        }
+    }
     let before = unbindable_measures(&model);
     let index = measure_or_error(&model, CMD, name)?;
     let old_name = model.measures[index].name.clone();
@@ -1214,24 +1325,19 @@ fn drop_stale_related_sorts(view: &mut ModelView, model: &DataModel) {
     for (table_key, state) in view.tables.iter_mut() {
         let Some(sort) = state.sort.as_ref() else { continue };
         let (Some(by_table), Some(by_column)) = (sort.by_table.as_deref(), sort.by_column.as_deref()) else { continue };
+        // The sort's key column must still join the related table (in either direction), and the
+        // related sort column must still exist there. The relationship's own related column is
+        // its join key, not `by_column`: requiring them to match would clear the sort whenever
+        // any unrelated relationship was deleted.
         let valid = (|| {
             let table = model.table_index(table_key)?;
             let key_index = model.column_index(table, &sort.column)?;
             let by_index = model.table_index(by_table)?;
-            let by_column_index = model.column_index(by_index, by_column)?;
-            Some(model.relationships.iter().any(|relationship| {
-                let (Some(from), Some(to)) = (model.table_index(&relationship.from_table), model.table_index(&relationship.to_table)) else {
-                    return false;
-                };
-                let (Some(from_column), Some(to_column)) =
-                    (model.column_index(from, &relationship.from_column), model.column_index(to, &relationship.to_column)) else {
-                    return false;
-                };
-                (from == table && to == by_index && from_column == key_index && to_column == by_column_index)
-                    || (from == by_index && to == table && from_column == by_column_index && to_column == key_index)
-            }))
-        })();
-        if valid != Some(true) {
+            model.column_index(by_index, by_column)?;
+            related_key_column(model, table, key_index, by_index)
+        })()
+        .is_some();
+        if !valid {
             state.sort = None;
         }
     }
@@ -1302,12 +1408,12 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
             let key = rows.get(row)?.get(column).map(ScalarKey::from);
             match &related {
                 None => key,
-                Some(map) => key.and_then(|key| map.get(&key).cloned()),
+                Some(map) => key.and_then(|key| map.get(&key.relationship()).cloned()),
             }
         };
         order.sort_by(|left, right| {
             let ordering = match (key_of(*left), key_of(*right)) {
-                (Some(left), Some(right)) => left.cmp(&right),
+                (Some(left), Some(right)) => left.sort_cmp(&right),
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Less,
                 (Some(_), None) => Ordering::Greater,
@@ -1368,7 +1474,7 @@ fn related_sort_map(model: &DataModel, table: usize, key_column: usize, by_table
     let mut map = BTreeMap::new();
     for row in &model.tables[by_index].rows {
         if let (Some(key), Some(value)) = (row.get(by_key), row.get(by_column)) {
-            map.insert(ScalarKey::from(key), ScalarKey::from(value));
+            map.insert(ScalarKey::from(key).relationship(), ScalarKey::from(value));
         }
     }
     Some(map)
@@ -1673,6 +1779,7 @@ fn set_column_hidden(s: &mut Session, p: &Json) -> Result<Json> {
     let entry = metadata.column_mut(&table, &column).ok_or_else(|| bad(CMD, format!("no metadata for `{table}[{column}]`")))?;
     entry.hidden = hidden;
     s.dax_metadata = metadata;
+    bump_model_revision(s);
     status(s, &Json::Null)
 }
 
@@ -1740,6 +1847,7 @@ fn set_summarize_by(s: &mut Session, p: &Json) -> Result<Json> {
     let entry = metadata.column_mut(&table, &column).ok_or_else(|| bad(CMD, format!("no metadata for `{table}[{column}]`")))?;
     entry.summarize_by = summarize;
     s.dax_metadata = metadata;
+    bump_model_revision(s);
     status(s, &Json::Null)
 }
 
@@ -1769,7 +1877,7 @@ fn mark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     for (row, values) in rows.iter().enumerate() {
         let value = values.get(column_index).cloned().unwrap_or(Scalar::Blank);
         match value {
-            Scalar::DateTime(serial) if serial.is_finite() && datetime_from_serial(DateSystem::D1900, serial).is_some() => {
+            Scalar::DateTime(serial) if serial.is_finite() && dax_datetime(serial).is_some() => {
                 // A stored serial may carry a time of day, which the ISO text path already
                 // rejects; a date table's key is midnight-to-midnight dates only.
                 if !is_midnight(serial) {
@@ -1834,6 +1942,7 @@ fn unmark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     }
     entry.date_column = None;
     s.dax_metadata = metadata;
+    bump_model_revision(s);
     status(s, &Json::Null)
 }
 
@@ -2283,6 +2392,14 @@ mod tests {
         assert_eq!(id, "dataModel.load");
         assert_eq!(*params, json!({}), "{params}");
         assert!(!params.to_string().contains("Amount"), "no model rows in the journal");
+        let record = s.journal_records().into_iter().last().expect("journal record");
+        assert_eq!(record["command"], json!("dataModel.load"));
+        assert_eq!(record["params"], json!({}));
+        assert_eq!(record["replayable"], json!(false), "the redacted load is an audit entry: {record}");
+        assert_eq!(record["requires"], json!(["json"]), "the external input is named: {record}");
+        // Replaying the redacted entry through the ordinary command API is refused.
+        let mut replay = Session::new();
+        assert!(replay.execute("dataModel.load", record["params"].clone()).is_err());
     }
 
     /// A macro runs unapproved steps inside its file sandbox; the guarded reader enforces that
@@ -2368,6 +2485,9 @@ mod tests {
         assert_eq!(id, "dataModel.load");
         assert_eq!(params["path"], json!(path.to_string_lossy()), "{params}");
         assert!(params.get("json").is_none() && params.get("model").is_none() && params.get("password").is_none(), "{params}");
+        let record = s.journal_records().into_iter().last().expect("journal record");
+        assert_eq!(record["replayable"], json!(true), "a path-only load stays replayable: {record}");
+        assert!(record.get("requires").is_none(), "{record}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2477,8 +2597,9 @@ mod tests {
         }"#;
         let mut s = Session::new();
         s.execute("dataModel.load", json!({"json": json})).expect("load");
-        let error =
-            s.execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label", "column": "K"})).expect_err("ambiguous key");
+        let error = s
+            .execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label", "column": "K"}))
+            .expect_err("ambiguous key");
         assert!(error.to_string().contains("more than one relationship"), "{error}");
     }
 
@@ -2497,8 +2618,11 @@ mod tests {
         s.execute("dataModel.load", json!({"json": json})).expect("load");
         s.execute("dataModel.setFilter", json!({"table": "Sales", "column": "Region", "values": ["East"]})).expect("filter");
         s.execute("dataModel.sortByColumn", json!({"table": "Sales", "by_table": "Regions", "by_column": "SortKey"})).expect("related sort");
-        s.execute("dataModel.deleteRelationship", json!({"from_table": "Sales", "from_column": "Region", "to_table": "Regions", "to_column": "Region"}))
-            .expect("delete");
+        s.execute(
+            "dataModel.deleteRelationship",
+            json!({"from_table": "Sales", "from_column": "Region", "to_table": "Regions", "to_column": "Region"}),
+        )
+        .expect("delete");
         let view = s.execute("dataModel.view", json!({"table": "Sales"})).expect("view");
         assert!(view["sort"].is_null(), "the sort followed the deleted relationship: {view}");
         assert_eq!(view["filters"][0]["column"], json!("Region"), "unrelated filters stay: {view}");
@@ -2519,5 +2643,115 @@ mod tests {
         assert!(names.contains(&"Sum of Amount"), "{names:?}");
         let value = s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).expect("implicit sum");
         assert_eq!(value["value"], 60.0);
+    }
+
+    /// Currency text parses digit-for-digit into the scaled integer, including the i64 maximum.
+    #[test]
+    fn currency_text_converts_without_an_f64_intermediate() {
+        let json = r#"{
+            "tables": [{"name":"Money","columns":[{"name":"Amount","data_type":"String"}],
+                        "rows":[["10.1234"],["900719925474.0993"],["922337203685477.5807"],["-10.12345"]]}],
+            "relationships": [], "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.setColumnType", json!({"table": "Money", "column": "Amount", "data_type": "Currency"})).expect("currency");
+        let view = s.execute("dataModel.view", json!({"table": "Money", "show_hidden": true})).expect("view");
+        assert_eq!(view["rows"][0][0]["$currency"], json!(101_234), "10.1234 scales exactly: {view}");
+        assert_eq!(view["rows"][1][0]["$currency"], json!(900_719_925_474_0993_i64), "the low digit survives: {view}");
+        assert_eq!(view["rows"][2][0]["$currency"], json!(9_223_372_036_854_775_807_i64), "the representable maximum loads: {view}");
+        assert_eq!(view["rows"][3][0]["$currency"], json!(-101_235), "rounding stays half away from zero: {view}");
+
+        // One hundredth beyond the max is rejected atomically.
+        let over = r#"{"tables":[{"name":"Money","columns":[{"name":"Amount","data_type":"String"}],"rows":[["922337203685477.5808"]]}],"relationships":[],"measures":[]}"#;
+        s.execute("dataModel.load", json!({"json": over})).expect("load");
+        assert!(s.execute("dataModel.setColumnType", json!({"table": "Money", "column": "Amount", "data_type": "Currency"})).is_err());
+        assert!(s.execute("dataModel.view", json!({"table": "Money"})).is_ok(), "the rejected conversion left the model usable");
+    }
+
+    /// A broken formula that still names a measure through its home table blocks rename/delete;
+    /// an unrelated broken formula does not.
+    #[test]
+    fn a_broken_formula_with_a_qualified_measure_reference_blocks_rename_and_delete() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10],[20]]}],
+            "relationships": [],
+            "measures": [
+                {"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"},
+                {"name":"Broken","formula":"Missing[Value] + Sales[Total]","table":"Sales"},
+                {"name":"Unrelated","formula":"Missing[Value] + 1","table":"Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let error = s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect_err("qualified reference blocks delete");
+        assert!(error.to_string().contains("Broken"), "{error}");
+        let error =
+            s.execute("dataModel.updateMeasure", json!({"name": "Total", "new_name": "Grand"})).expect_err("qualified reference blocks rename");
+        assert!(error.to_string().contains("Broken"), "{error}");
+        // Once the formula that names it is deleted, the unrelated broken formula does not block.
+        s.execute("dataModel.deleteMeasure", json!({"name": "Broken"})).expect("delete Broken");
+        s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect("delete Total");
+    }
+
+    /// Update Measure checks the revision its draft was opened on against the current model.
+    #[test]
+    fn an_update_draft_with_a_stale_revision_is_rejected() {
+        let first = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10],[20]]}],"relationships":[],"measures":[{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]}"#;
+        let second = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[30],[40]]}],"relationships":[],"measures":[{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]}"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": first})).expect("load");
+        let opened = s.execute("dataModel.status", json!({})).expect("status");
+        let revision = opened["revision"].as_u64().expect("revision");
+        // The replacement has the same tables, columns and measure formulas (the same status
+        // schema) but different rows; only the revision distinguishes it.
+        s.execute("dataModel.load", json!({"json": second})).expect("replace");
+        let error = s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "1", "revision": revision})).expect_err("stale draft");
+        assert!(error.to_string().contains("changed while this draft was open"), "{error}");
+        assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Total"})).expect("unchanged")["value"], 70.0, "the replacement is untouched");
+        let current = s.execute("dataModel.status", json!({})).expect("status")["revision"].as_u64().expect("revision");
+        assert_ne!(current, revision, "loading another model bumps the revision");
+        s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "1", "revision": current})).expect("current revision");
+        // View-state changes do not invalidate a draft.
+        let before = s.execute("dataModel.status", json!({})).expect("status")["revision"].as_u64().expect("revision");
+        s.execute("dataModel.setFilter", json!({"table": "Sales", "column": "Amount", "values": ["30"]})).expect("filter");
+        assert_eq!(s.execute("dataModel.status", json!({})).expect("status")["revision"].as_u64(), Some(before));
+    }
+
+    /// ISO text converts in the DAX calendar: 1900-02-28 is serial 60; the fictitious 1900-02-29
+    /// does not exist.
+    #[test]
+    fn text_dates_convert_in_the_dax_calendar() {
+        let json = r#"{
+            "tables": [{"name":"Dates","columns":[{"name":"Date","data_type":"String"}],"rows":[["1900-02-28"],["1900-03-01"]]}],
+            "relationships": [], "measures": []
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.setColumnType", json!({"table": "Dates", "column": "Date", "data_type": "DateTime"})).expect("to dates");
+        let view = s.execute("dataModel.view", json!({"table": "Dates"})).expect("view");
+        assert_eq!(view["rows"][0][0]["$dateTime"].as_f64(), Some(60.0), "1900-02-28 is DAX serial 60: {view}");
+        assert_eq!(view["rows"][1][0]["$dateTime"].as_f64(), Some(61.0), "1900-03-01 is serial 61: {view}");
+        assert_eq!(view["text_rows"][0][0], json!("1900-02-28"), "serial 60 paints as 1900-02-28: {view}");
+        let leap = r#"{"tables":[{"name":"Dates","columns":[{"name":"Date","data_type":"String"}],"rows":[["1900-02-29"]]}],"relationships":[],"measures":[]}"#;
+        s.execute("dataModel.load", json!({"json": leap})).expect("load");
+        assert!(
+            s.execute("dataModel.setColumnType", json!({"table": "Dates", "column": "Date", "data_type": "DateTime"})).is_err(),
+            "1900-02-29 is not a real date"
+        );
+    }
+
+    /// A pivot's measure format applies only to value cells, not group-key cells.
+    #[test]
+    fn pivot_display_formats_only_value_cells() {
+        let json = r#"{
+            "tables": [{"name":"Sales","columns":[{"name":"Year"},{"name":"Amount"}],"rows":[[2024,1000],[2024,1024]]}],
+            "relationships": [], "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales","format":"$#,##0.00"}]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let pivot = s.execute("dataModel.pivot", json!({"measure": "Total", "rows": ["Sales[Year]"]})).expect("pivot");
+        assert_eq!(pivot["display_rows"][0][0], json!("2024"), "the group key stays plain: {pivot}");
+        assert_eq!(pivot["display_rows"][0][1], json!("$2,024.00"), "the value cell is formatted: {pivot}");
     }
 }
