@@ -456,4 +456,21 @@ mod inner {
         let se = cell(&table, "StandardErrorIntercept");
         close(se, 28_867.513_46);
     }
+
+    #[test]
+    fn t_inv_does_not_answer_an_unbracketed_tail_with_a_wrong_quantile() {
+        // The bracket test compares signs directly: multiplying two tiny residuals underflowed to
+        // zero, stopped the expansion early, and answered every extreme tail with the same wrong
+        // quantile. A tail that cannot be bracketed is an error instead.
+        let mut answers = Vec::new();
+        for probability in ["1e-150", "1e-200", "1e-250", "1e-300"] {
+            match eval(&format!("T.INV({probability}, 3)")) {
+                Ok(value) => answers.push(value),
+                Err(error) => assert!(error.contains("converge"), "{error}"),
+            }
+        }
+        for pair in answers.windows(2) {
+            assert_ne!(pair[0], pair[1], "distinct tail probabilities must not answer the same quantile");
+        }
+    }
 }

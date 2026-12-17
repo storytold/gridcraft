@@ -228,9 +228,6 @@ pub struct FilterContext {
     /// Relationship behaviour set by `USERELATIONSHIP`/`CROSSFILTER` inside CALCULATE:
     /// relationship index -> [`RelationshipFlow`].
     pub relationships: BTreeMap<usize, RelationshipFlow>,
-    /// The columns an `ALLEXCEPT` keeps, per table. A filter installed after it is projected onto
-    /// those columns, so the arguments of a call do not depend on their order.
-    except: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 impl FilterContext {
@@ -260,55 +257,29 @@ impl FilterContext {
         self.tuples.remove(&table);
     }
 
-    /// Adds one multi-column filter table for `table`: its rows stay together, and several filter
-    /// tables on the same table are ANDed rather than replacing each other.
-    ///
-    /// A row that carries fewer values than the filter has columns is incomplete: it cannot name
-    /// a row of the target table, and matching its prefix would admit rows the filter never
-    /// described. Such a row is rejected.
-    pub(crate) fn push_tuples(&mut self, table: usize, columns: Vec<usize>, rows: impl Iterator<Item = Vec<ScalarKey>>) -> Result<(), EvalError> {
-        let mut values = Vec::new();
-        for row in rows {
-            if row.len() != columns.len() {
-                return Err(EvalError::new("a multi-column filter row needs one value per column"));
-            }
-            // Normalize caller-supplied keys to the same decimal/lowercase form the model rows use.
-            values.push(row.into_iter().map(|key| crate::value::folded_key(&key)).collect());
-        }
-        let group = TupleGroup { columns, rows: values.into_iter().collect(), inherited: false };
-        // An `ALLEXCEPT` that arrived earlier keeps only some of the columns: the filter is
-        // projected onto them, so the restriction on a kept column survives.
-        let group = match self.except.get(&table) {
-            Some(keep) => match project_onto(&group, keep) {
-                Some(projected) => projected,
-                None => return Ok(()),
-            },
-            None => group,
-        };
-        self.tuples.entry(table).or_default().push(group);
-        Ok(())
+    /// Clears the filter on one column, including that column's part in every multi-column filter
+    /// of the table: `ALL(column)`/`REMOVEFILTERS(column)` remove the column's filters, and a
+    /// tuple group that still restricted it would keep the column filtered.
+    pub(crate) fn remove_column(&mut self, table: usize, column: usize) {
+        self.filters.remove(&(table, column));
+        self.drop_column_from_tuples(table, column, false);
     }
 
-    /// Installs a single-column filter from a `CALCULATE` filter argument. The argument replaces
-    /// the filter it inherited from the outer context, but a filter a sibling argument installed is
-    /// intersected with it, because the filter arguments are ANDed with each other.
-    ///
-    /// The keys keep their own variant, so a direct read of the column answers the value the
-    /// source row holds. The intersection folds both sides, so the match follows the model
-    /// collation without changing the spelling.
-    pub(crate) fn set_argument(&mut self, inherited: &FilterContext, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
-        let values: BTreeSet<ScalarKey> = values.into_iter().collect();
-        let merged = match self.filters.get(&(table, column)) {
-            Some(existing) if !inherited.filters.contains_key(&(table, column)) => fold_intersect(existing, &values),
-            _ => values,
-        };
-        self.filters.insert((table, column), merged);
-        // A single-column argument also overrides that column inside inherited tuple groups.
-        // Project it out while keeping the restriction on every other column of the group; a
-        // group whose only column was overridden disappears instead of rejecting every row.
+    /// Sets a column filter and overrides that column inside every multi-column filter of the
+    /// table. A context transition replaces the filters on the row's columns, so a tuple group
+    /// that still constrained one of them would keep rejecting the transitioned row.
+    pub(crate) fn override_column(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
+        self.filters.insert((table, column), values.into_iter().collect());
+        self.drop_column_from_tuples(table, column, false);
+    }
+
+    /// Projects `column` out of the table's tuple groups, keeping the restriction on every other
+    /// column of a group; a group left without columns disappears instead of rejecting every row.
+    /// `only_inherited` leaves the groups this call's own arguments installed alone.
+    fn drop_column_from_tuples(&mut self, table: usize, column: usize, only_inherited: bool) {
         let Some(groups) = self.tuples.get_mut(&table) else { return };
         groups.retain_mut(|group| {
-            if !group.inherited || !group.columns.contains(&column) {
+            if (only_inherited && !group.inherited) || !group.columns.contains(&column) {
                 return true;
             }
             let keep: BTreeSet<usize> = group.columns.iter().copied().filter(|candidate| *candidate != column).collect();
@@ -325,15 +296,56 @@ impl FilterContext {
         }
     }
 
+    /// Adds one multi-column filter table for `table`: its rows stay together, and several filter
+    /// tables on the same table are ANDed rather than replacing each other.
+    ///
+    /// A row that carries fewer values than the filter has columns is incomplete: it cannot name
+    /// a row of the target table, and matching its prefix would admit rows the filter never
+    /// described. Such a row is rejected.
+    pub(crate) fn push_tuples(&mut self, table: usize, columns: Vec<usize>, rows: impl Iterator<Item = Vec<ScalarKey>>) -> Result<(), EvalError> {
+        let mut values = Vec::new();
+        for row in rows {
+            if row.len() != columns.len() {
+                return Err(EvalError::new("a multi-column filter row needs one value per column"));
+            }
+            // Normalize caller-supplied keys to the same decimal/lowercase form the model rows use.
+            values.push(row.into_iter().map(|key| crate::value::folded_key(&key)).collect());
+        }
+        let group = TupleGroup { columns, rows: values.into_iter().collect(), inherited: false };
+        // The filter applies in full: `CALCULATE` applies its removal modifiers before its filter
+        // arguments, so a group pushed here is never an inherited filter an `ALLEXCEPT` of the same
+        // call should have projected.
+        self.tuples.entry(table).or_default().push(group);
+        Ok(())
+    }
+
+    /// Installs a single-column filter from a `CALCULATE` filter argument. The argument replaces
+    /// the filter it inherited from the outer context, but a filter a sibling argument installed is
+    /// intersected with it, because the filter arguments are ANDed with each other.
+    ///
+    /// The keys keep their own variant, so a direct read of the column answers the value the
+    /// source row holds. The intersection folds both sides, so the match follows the model
+    /// collation without changing the spelling.
+    pub(crate) fn set_argument(&mut self, inherited: &FilterContext, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
+        let values: BTreeSet<ScalarKey> = values.into_iter().collect();
+        // The entry is a sibling argument's filter unless it is still the one this call inherited:
+        // the arguments of a call are ANDed, so two arguments on one column intersect even when
+        // the outer context filtered that column too.
+        let merged = match self.filters.get(&(table, column)) {
+            Some(existing) if inherited.filters.get(&(table, column)) != Some(existing) => fold_intersect(existing, &values),
+            _ => values,
+        };
+        self.filters.insert((table, column), merged);
+        // A single-column argument also overrides that column inside inherited tuple groups.
+        self.drop_column_from_tuples(table, column, true);
+    }
+
     /// Keeps only the filters on the columns `keep` names and drops every other filter on
     /// `table`. A multi-column filter is projected onto the columns it shares with `keep`, so a
     /// restriction that still constrains a kept column survives: dropping the whole predicate
     /// would widen the result past what `ALLEXCEPT` asks for.
     pub(crate) fn keep_columns(&mut self, table: usize, keep: &BTreeSet<usize>) {
         self.filters.retain(|(filter_table, column), _| *filter_table != table || keep.contains(column));
-        // A filter installed after this one is projected onto the kept columns too, so the
-        // arguments of a call do not depend on their order.
-        self.except.entry(table).or_insert_with(|| keep.clone());
         let Some(groups) = self.tuples.get_mut(&table) else { return };
         groups.retain_mut(|group| match project_onto(group, keep) {
             Some(projected) => {
@@ -355,7 +367,9 @@ impl FilterContext {
     /// letting the later one delete the earlier one.
     pub(crate) fn replace_columns(&mut self, inherited: &FilterContext, table: usize, columns: &[usize]) {
         for column in columns {
-            if inherited.filters.contains_key(&(table, *column)) {
+            // Only the inherited entry gives way: a filter a sibling argument installed stays, so
+            // the row scan intersects the two instead of the later argument deleting the earlier.
+            if self.filters.get(&(table, *column)) == inherited.filters.get(&(table, *column)) {
                 self.filters.remove(&(table, *column));
             }
         }
@@ -759,7 +773,10 @@ impl<'a> Evaluator<'a> {
         {
             for (index, column) in frame.model_columns.iter().enumerate() {
                 if let (Some(column), Some(value)) = (column, frame.values.get(index)) {
-                    filters.set(table, *column, [ScalarKey::from(value)]);
+                    // The transition replaces the filters on the row's columns, including their
+                    // part in a multi-column filter: an inherited tuple group would otherwise keep
+                    // rejecting rows the transition now describes.
+                    filters.override_column(table, *column, [ScalarKey::from(value)]);
                 }
             }
         }
@@ -1501,7 +1518,7 @@ impl<'a> Evaluator<'a> {
                 let mut filters = ctx.filters.clone();
                 match arg {
                     BoundExpr::Column { table, column } => {
-                        filters.filters.remove(&(*table, *column));
+                        filters.remove_column(*table, *column);
                         let source = self.table(*table, &filters);
                         let column_name = source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default();
                         let rows =
@@ -2141,10 +2158,11 @@ impl<'a> Evaluator<'a> {
                     return Ok(());
                 }
                 if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
-                    // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters.
+                    // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters,
+                    // including the column's part in a multi-column filter of that table.
                     for arg in args {
                         if let BoundExpr::Column { table, column } = arg {
-                            filters.filters.remove(&(*table, *column));
+                            filters.remove_column(*table, *column);
                         }
                     }
                 } else if let Some(BoundExpr::Table(table)) = args.first() {
@@ -2501,7 +2519,13 @@ impl<'a> Evaluator<'a> {
 /// A whole evaluation may nest expression nodes and measure references. The parser's depth limit
 /// applies to one expression only, so this bound keeps a chain of bounded measures from exhausting
 /// the thread stack.
-const MAX_EVAL_DEPTH: usize = 4_096;
+///
+/// Every counted level also puts `eval`/`eval_inner`/`eval_measure` frames on the stack, and a
+/// measure reference clones its filter context on the way down. The bound therefore has to leave a
+/// wide margin under the smallest stack a caller may run on: at this limit the recursion stays well
+/// inside a 1 MiB thread stack (the crate's own tests assert that), while the parser still allows
+/// a 256-deep single expression on top of a measure chain.
+const MAX_EVAL_DEPTH: usize = 512;
 
 pub(crate) struct Context {
     pub(crate) filters: FilterContext,

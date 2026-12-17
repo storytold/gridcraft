@@ -550,4 +550,28 @@ mod inner {
         assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, \"LAST\"))"), Scalar::Integer(5));
         assert_eq!(run("ADDCOLUMNS(Sales, \"R\", FIRST(Sales[V], ROWS, \"FIRST\"))"), Scalar::Blank);
     }
+
+    #[test]
+    fn running_sum_rejects_a_hierarchy_reset() {
+        // The flat axis has no column hierarchy, so a hierarchy reset is rejected instead of
+        // returning the flat running sum as if no reset was asked.
+        let error =
+            eval_table("ADDCOLUMNS(Sales, \"R\", RUNNINGSUM(Sales[Amount], ROWS, KEEP, DEFAULT, LOWESTPARENT))").expect_err("hierarchy reset");
+        assert!(error.contains("hierarchy"), "{error}");
+    }
+
+    #[test]
+    fn moving_average_of_equal_values_is_exact() {
+        // Summing first and dividing once keeps six equal observations exactly equal to one of
+        // them; scaling each observation first adds rounding (6 * (1/6) is not 1).
+        let mut model = model();
+        model.tables[0].rows = (0..6).map(|index| vec![Scalar::String(format!("M{index}")), Scalar::Decimal(1.0)]).collect();
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(Sales, \"R\", MOVINGAVERAGE(Sales[Amount], 6))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        let index = table.column_index("R").expect("R column");
+        assert_eq!(table.rows[5][index], Scalar::Decimal(1.0));
+    }
 }

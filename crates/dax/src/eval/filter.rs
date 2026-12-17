@@ -393,10 +393,14 @@ fn blank_placement(word: &str) -> Result<Option<BlankPlacement>, EvalError> {
         Ok(Some(BlankPlacement::Last))
     } else if word.eq_ignore_ascii_case("DEFAULT") || word.eq_ignore_ascii_case("KEEP") {
         Ok(Some(BlankPlacement::Default))
-    } else if word.eq_ignore_ascii_case("NONE") || word.eq_ignore_ascii_case("LOWESTPARENT") || word.eq_ignore_ascii_case("HIGHESTPARENT") {
-        // `reset` is a visual-calculation slot; the evaluator has no visual shape, so it is
+    } else if word.eq_ignore_ascii_case("NONE") {
+        // `reset` is a visual-calculation slot; the evaluator has no visual shape, so `NONE` is
         // accepted and ignored without disturbing the `blanks` placement.
         Ok(None)
+    } else if word.eq_ignore_ascii_case("LOWESTPARENT") || word.eq_ignore_ascii_case("HIGHESTPARENT") {
+        // A hierarchy reset needs a column hierarchy the flat relation does not model: answering
+        // as if no reset was asked would present unsupported behaviour as a result.
+        Err(EvalError::new(format!("window functions cannot apply reset {word}: the relation has no column hierarchy")))
     } else {
         Err(EvalError::new(format!("unknown window clause value `{word}`")))
     }
@@ -476,6 +480,13 @@ fn default_relation(ev: &Evaluator<'_>, clause: &WindowClause) -> Result<TableVa
         }
     }
     for column in &clause.partitions {
+        if seen_columns.insert(*column) {
+            columns.push(*column);
+        }
+    }
+    // A `MATCHBY` column identifies the current row, so the default relation keeps it: without
+    // it `relation_position` cannot resolve the identity column and the window function errors.
+    for column in &clause.match_by {
         if seen_columns.insert(*column) {
             columns.push(*column);
         }
@@ -1024,13 +1035,33 @@ fn frame_of_relation(relation: &TableValue, ctx: &Context) -> bool {
     }
 }
 
-/// The single value an outer filter pins on a column; several values leave it open.
+/// The single value an outer filter pins on a column; several values leave it open. A column can
+/// also be pinned through a multi-column filter, which restricts it without a per-column entry.
 fn single_filter_value(ctx: &Context, table: usize, column: usize) -> Option<Scalar> {
-    let keys = ctx.filters.filters.get(&(table, column))?;
-    if keys.len() != 1 {
+    let groups = ctx.filters.tuples.get(&table).filter(|groups| groups.iter().any(|group| group.columns.contains(&column)));
+    let Some(groups) = groups else {
+        let keys = ctx.filters.filters.get(&(table, column))?;
+        if keys.len() != 1 {
+            return None;
+        }
+        return keys.iter().next().map(ScalarKey::to_scalar);
+    };
+    // Every filter on the column narrows the values it admits; the column is pinned when their
+    // intersection leaves exactly one.
+    let mut allowed: Option<BTreeSet<ScalarKey>> = ctx.filters.filters.get(&(table, column)).map(|keys| keys.iter().map(folded_key).collect());
+    for group in groups {
+        let Some(position) = group.columns.iter().position(|candidate| *candidate == column) else { continue };
+        let values: BTreeSet<ScalarKey> = group.rows.iter().filter_map(|row| row.get(position).map(folded_key)).collect();
+        allowed = Some(match allowed {
+            Some(existing) => existing.intersection(&values).cloned().collect(),
+            None => values,
+        });
+    }
+    let allowed = allowed?;
+    if allowed.len() != 1 {
         return None;
     }
-    keys.iter().next().map(ScalarKey::to_scalar)
+    allowed.into_iter().next().map(|key| key.to_scalar())
 }
 
 /// Position of the current row in the sorted relation, identified by `MATCHBY` columns or by the
@@ -1177,7 +1208,9 @@ fn lookup_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         }
         let value = row.get(result_column).cloned().unwrap_or(Scalar::Blank);
         match &found {
-            Some(previous) if !previous.strict_eq(&value) => {
+            // The search folds text, so two results that differ only in case are the same value:
+            // comparing them strictly would report an ambiguity the search never had.
+            Some(previous) if !search_equal(previous, &value) => {
                 return match alternate {
                     Some(value) => Ok(value),
                     None => Err(EvalError::new("LOOKUPVALUE found multiple different values; use an alternate result")),
@@ -1224,7 +1257,11 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
             return Err(EvalError::new("LOOKUP associated-columns behavior must be EXPLICIT or INFERRED"));
         }
         // INFERRED fills functionally determined axis columns; without a visual shape the
-        // evaluator cannot infer additional columns, so EXPLICIT is the bounded behaviour.
+        // evaluator cannot infer additional columns, so the call says so instead of answering as
+        // EXPLICIT.
+        if behavior.eq_ignore_ascii_case("INFERRED") {
+            return Err(EvalError::new("LOOKUP INFERRED behavior needs a visual shape, which this evaluator does not have"));
+        }
     }
 
     let source = ev.table(search_table, &FilterContext::default());
@@ -1267,10 +1304,12 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
     match &args[0] {
         BoundExpr::Column { table, column } if *table != search_table => {
             // Each visible fact row can reach a different related row; the result must be a single
-            // value, so distinct answers are ambiguous rather than first-row-wins.
+            // value, so distinct answers are ambiguous rather than first-row-wins. The related
+            // table is the same for every row, so it is read once.
+            let related = ev.table(*table, &filters);
             let mut found: Option<Scalar> = None;
             for row in visible_rows.iter().copied() {
-                let value = related_lookup(ev, search_table, row, *table, *column, &filters)?;
+                let value = related_lookup(ev, search_table, row, *table, *column, &filters, &related)?;
                 match &found {
                     Some(previous) if !values_equal(previous, &value) => {
                         return Err(EvalError::new(format!("{name} result column matches more than one row")));
@@ -1305,8 +1344,10 @@ fn related_lookup(
     target_table: usize,
     target_column: usize,
     filters: &FilterContext,
+    related_table: &TableValue,
 ) -> Result<Scalar, EvalError> {
     let model = ev.model();
+    let mut linked = false;
     for (index, relationship) in model.relationships.iter().enumerate() {
         // The effective flow, not the model default: `USERELATIONSHIP` inside the surrounding
         // CALCULATE can activate an inactive edge, and the edges it deactivates stay excluded.
@@ -1336,16 +1377,23 @@ fn related_lookup(
         let Some(other_key) = model.column_index(other, other_column) else {
             continue;
         };
+        linked = true;
         // The related row is matched under the model relationship key, the same identity
-        // `RELATED` uses: text folds and the numeric variants share a key.
+        // `RELATED` uses: text folds and the numeric variants share a key, and a NaN key joins
+        // nothing, exactly as `RELATED`/`RELATEDTABLE` treat it.
         let lookup = relationship_key(key);
-        for related in ev.table(other, filters).rows {
-            if related.get(other_key).is_some_and(|value| relationship_key(value) == lookup) {
+        if crate::value::is_nan_key(&lookup) {
+            continue;
+        }
+        for related in &related_table.rows {
+            if related.get(other_key).is_some_and(|value| !crate::value::is_nan_key(&relationship_key(value)) && relationship_key(value) == lookup) {
                 return related.get(target_column).cloned().ok_or_else(|| EvalError::new("lookup result column is out of range"));
             }
         }
     }
-    Err(EvalError::new("LOOKUP result column needs an active relationship to the search table"))
+    // A relationship that reaches no related row answers BLANK, the way `RELATED` does; only a
+    // result column with no relationship at all is an error.
+    if linked { Ok(Scalar::Blank) } else { Err(EvalError::new("LOOKUP result column needs an active relationship to the search table")) }
 }
 
 fn values_equal(left: &Scalar, right: &Scalar) -> bool {
@@ -1723,7 +1771,21 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // are then natural-joined and grouped, so a group is returned once when the join has a row,
     // and the scan payload never reaches the result (FILTERCLUSTER return value).
     let base = filter_context(ev, ctx, &filter_tables)?;
-    let groups = group_domain(ev, &split.groups, &base, "FILTERCLUSTER")?;
+    // A filter table that spans several source tables keeps its rows together: the group domain
+    // holds only the tuples the table holds, not every combination of the per-source value sets.
+    let correlations = correlated_groups(ev, &filter_tables, &split.groups);
+    let groups: Vec<Vec<Scalar>> = group_domain(ev, &split.groups, &base, "FILTERCLUSTER")?
+        .into_iter()
+        .filter(|group| {
+            correlations.iter().all(|rows| {
+                rows.iter().any(|row| {
+                    row.iter().all(|(position, value)| {
+                        group.get(*position).is_some_and(|candidate| folded_key(&ScalarKey::from(candidate)) == folded_key(&ScalarKey::from(value)))
+                    })
+                })
+            })
+        })
+        .collect();
     let mut rows = Vec::new();
     for group in &groups {
         let mut filters = base.clone();
@@ -1813,8 +1875,11 @@ fn apply_table_filter(ev: &Evaluator<'_>, table: &TableValue, filters: &mut Filt
             resolved.iter().filter(|(_, candidate, _)| *candidate == source).map(|(position, _, model_column)| (*position, *model_column)).collect();
         if members.len() > 1 {
             // A multi-column filter table is a set of rows: projecting it into independent column
-            // sets would admit combinations the table never held.
+            // sets would admit combinations the table never held. It replaces the inherited
+            // filters on its own columns, exactly as the single-column branch and the CALCULATE
+            // paths do.
             let columns: Vec<usize> = members.iter().map(|(_, model_column)| *model_column).collect();
+            filters.replace_columns(inherited, source, &columns);
             let rows = table.rows.iter().map(|row| members.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect());
             filters.push_tuples(source, columns, rows)?;
         } else if let Some((position, model_column)) = members.first() {

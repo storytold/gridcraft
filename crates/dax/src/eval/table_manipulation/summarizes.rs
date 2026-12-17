@@ -257,6 +257,9 @@ struct RelatedLink {
     target_table: usize,
     target_key: usize,
     target_column: usize,
+    /// True when the group-by column sits on the many side of a bidirectional relationship, so
+    /// several rows of the target table can answer one row of the summarized table.
+    reverse: bool,
 }
 
 /// A group-by column resolved against the summarized table: where a row's value comes from.
@@ -303,10 +306,10 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
         }
         let Some(from) = model.table_index(&relationship.from_table) else { continue };
         let Some(to) = model.table_index(&relationship.to_table) else { continue };
-        let (base_key, target_key) = if from == base && to == target {
-            (&relationship.from_column, &relationship.to_column)
+        let (base_key, target_key, reverse) = if from == base && to == target {
+            (&relationship.from_column, &relationship.to_column, false)
         } else if relationship.bidirectional && from == target && to == base {
-            (&relationship.to_column, &relationship.from_column)
+            (&relationship.to_column, &relationship.from_column, true)
         } else {
             continue;
         };
@@ -314,7 +317,14 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
         // key is read by name; a projection without the key skips the relationship.
         let Some(base_column) = table.column_index(base_key) else { continue };
         let Some(target_key_column) = model.column_index(target, target_key) else { continue };
-        links.push(RelatedLink { relationship: index, base_key: base_column, target_table: target, target_key: target_key_column, target_column });
+        links.push(RelatedLink {
+            relationship: index,
+            base_key: base_column,
+            target_table: target,
+            target_key: target_key_column,
+            target_column,
+            reverse,
+        });
     }
     links
 }
@@ -346,7 +356,7 @@ fn group_value(ev: &Evaluator<'_>, row: &[Scalar], access: &ColumnAccess, cache:
         // A fact row no relationship matches (blank or orphan foreign key) belongs to the related
         // table's blank member, as the pivot path already reports; never fall back to a same-named
         // base column, which would group the row under its own key.
-        return Ok(related_value(ev, row, &access.related, cache).unwrap_or(Scalar::Blank));
+        return Ok(related_value(ev, row, &access.related, cache)?.unwrap_or(Scalar::Blank));
     }
     if let Some(index) = access.by_name {
         return row.get(index).cloned().ok_or_else(|| EvalError::new("row is out of range"));
@@ -363,21 +373,31 @@ fn values_equal_for_relationship(left: &Scalar, right: &Scalar) -> bool {
 /// Follows the resolved active relationships for one row, reusing the key map each relationship
 /// built on first use. The relationships are tried in model order and the map's bucket is
 /// re-checked with `strict_eq`, matching the original row-by-row linear scan.
-fn related_value(ev: &Evaluator<'_>, row: &[Scalar], links: &[RelatedLink], cache: &mut BTreeMap<usize, RelatedKeyMap>) -> Option<Scalar> {
+fn related_value(
+    ev: &Evaluator<'_>,
+    row: &[Scalar],
+    links: &[RelatedLink],
+    cache: &mut BTreeMap<usize, RelatedKeyMap>,
+) -> Result<Option<Scalar>, EvalError> {
     let model = ev.model();
     for link in links {
         let Some(key) = row.get(link.base_key) else { continue };
         let map = cache.entry(link.relationship).or_insert_with(|| related_key_map(model, link));
         let Some(indices) = map.get(&relationship_key(key)) else { continue };
         let Some(target_table) = model.tables.get(link.target_table) else { continue };
-        for index in indices {
-            let Some(target_row) = target_table.rows.get(*index) else { continue };
-            if target_row.get(link.target_key).is_some_and(|value| values_equal_for_relationship(value, key)) {
-                return target_row.get(link.target_column).cloned();
-            }
+        let mut matching = indices
+            .iter()
+            .filter_map(|index| target_table.rows.get(*index))
+            .filter(|target_row| target_row.get(link.target_key).is_some_and(|value| values_equal_for_relationship(value, key)));
+        let Some(first) = matching.next() else { continue };
+        if link.reverse && matching.next().is_some() {
+            // The group-by column is on the many side: several rows answer this one, so picking
+            // the first would group the row under an arbitrary value and drop the other groups.
+            return Err(EvalError::new("a group-by column on the many side of a bidirectional relationship matches several rows"));
         }
+        return Ok(first.get(link.target_column).cloned());
     }
-    None
+    Ok(None)
 }
 
 fn parse_summarize_args<'a>(
@@ -762,7 +782,18 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     let parsed = parse_summarize_args(ev, args, "SUMMARIZE", None)?;
     let layout = group_layout(&parsed.group)?;
     if layout.columns.is_empty() {
-        return Ok(table.distinct_rows());
+        if parsed.expressions.is_empty() {
+            return Ok(table.distinct_rows());
+        }
+        // Without a group-by column the whole table is one group, and the name/expression pairs
+        // still have to be evaluated: returning the source rows would drop them silently.
+        let mut row = Vec::with_capacity(parsed.expressions.len());
+        for (_, expression) in &parsed.expressions {
+            row.push(eval_in_group(ev, ctx, expression, &ctx.filters, &[])?);
+        }
+        let columns = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
+        let origins = parsed.expressions.iter().map(|_| None).collect();
+        return Ok(TableValue::new(columns, vec![row]).with_column_origins(origins));
     }
     let details = group_details(ev, &table, &layout.columns)?;
     let mut rows: Vec<SummaryRow> =
@@ -819,7 +850,21 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         }
     }
     if columns.is_empty() {
-        return Ok(table.distinct_rows());
+        if parsed.expressions.is_empty() {
+            return Ok(table.distinct_rows());
+        }
+        // Without a group-by column the whole table is one group; `GROUPBY`'s extensions iterate
+        // `CURRENTGROUP()`, which is the whole table here.
+        let current =
+            TableValue::new(table.columns.clone(), table.rows.clone()).with_lineage_if(table.lineage).with_column_origins(table.origins.clone());
+        let _guard = CurrentGroupGuard::push(current);
+        let mut row = Vec::with_capacity(parsed.expressions.len());
+        for (_, expression) in &parsed.expressions {
+            row.push(eval_in_group(ev, ctx, expression, &ctx.filters, &[])?);
+        }
+        let output_columns = parsed.expressions.iter().map(|(name, _)| TableColumn { name: name.clone() }).collect();
+        let origins = parsed.expressions.iter().map(|_| None).collect();
+        return Ok(TableValue::new(output_columns, vec![row]).with_column_origins(origins));
     }
     for (index, column) in columns.iter().enumerate() {
         if columns[..index].iter().any(|other| same_group_column(other, column)) {
@@ -1112,8 +1157,23 @@ fn apply_filter_arg(
         return Ok(());
     }
     let table = ev.eval_table(expr, ctx)?;
+    // A filter table whose columns name no model column installs nothing, so the level would
+    // answer over the unfiltered domain: say so, as the CALCULATE path does.
+    if !filter_table_names_a_model_column(ev, &table) {
+        return Err(EvalError::new("SUMMARIZECOLUMNS table filter has no source table"));
+    }
     apply_table_values(ev, &table, filters)?;
     Ok(())
+}
+
+/// Whether any column of a filter table names a model column, the question
+/// [`apply_table_values`] answers column by column.
+fn filter_table_names_a_model_column(ev: &Evaluator<'_>, table: &TableValue) -> bool {
+    table.columns.iter().enumerate().any(|(position, column)| {
+        table.column_origin(position).is_some()
+            || table.lineage.and_then(|lineage| ev.model().column_index(lineage, &column.name)).is_some()
+            || ev.model().tables_with_column(&column.name).len() == 1
+    })
 }
 
 /// Turns a table filter into column filters. When the table keeps its lineage, its columns are
@@ -1487,21 +1547,57 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 }
             }
         } else {
-            products.push(Vec::new());
-            for domain in &domains {
-                if domain.is_empty() {
-                    products.clear();
+            // The candidates are the cross product of the per-table tuples, so they are built
+            // table by table and pruned as soon as a table's columns are all assigned: building
+            // the full domain product first allocates combinations no table holds together.
+            let mut assigned: BTreeSet<usize> = BTreeSet::new();
+            let mut groups: Vec<Vec<usize>> = per_table.iter().map(|(indices, _)| indices.clone()).collect();
+            let mut pending: Vec<usize> = (0..parsed.columns.len()).filter(|index| !groups.iter().any(|indices| indices.contains(index))).collect();
+            pending.sort_unstable();
+            groups.extend(pending.into_iter().map(|index| vec![index]));
+            products.push(vec![None; parsed.columns.len()]);
+            for indices in groups {
+                for index in &indices {
+                    let domain = &domains[*index];
+                    if domain.is_empty() {
+                        products.clear();
+                        break;
+                    }
+                    let mut next = Vec::with_capacity(products.len() * domain.len());
+                    for prefix in &products {
+                        for value in domain {
+                            let mut values = prefix.clone();
+                            values[*index] = value.clone();
+                            next.push(values);
+                        }
+                    }
+                    products = next;
+                }
+                if products.is_empty() {
                     break;
                 }
-                let mut next = Vec::with_capacity(products.len() * domain.len());
-                for prefix in &products {
-                    for value in domain {
-                        let mut values = prefix.clone();
-                        values.push(value.clone());
-                        next.push(values);
+                assigned.extend(indices.iter().copied());
+                for (table_indices, tuples) in &per_table {
+                    if table_indices.iter().any(|index| !assigned.contains(index)) {
+                        continue;
                     }
+                    products.retain(|combination| {
+                        let tuple: Vec<ScalarKey> = table_indices
+                            .iter()
+                            .map(|index| {
+                                combination
+                                    .get(*index)
+                                    .and_then(Option::as_ref)
+                                    .map(|value| folded_key(&ScalarKey::from(value)))
+                                    .unwrap_or(ScalarKey::Blank)
+                            })
+                            .collect();
+                        tuples.contains(&tuple)
+                    });
                 }
-                products = next;
+                if products.len() > MAX_GROUP_ROWS {
+                    return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+                }
             }
         }
         for combination in products {
@@ -1888,7 +1984,9 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
             let mut group: Option<Vec<Scalar>> = None;
             let mut skipping = false;
             for (scores, row) in scored {
-                if group.as_ref() != Some(&scores) {
+                // Ties follow the sort's own order: `total_order` treats `Integer(10)` and
+                // `Decimal(10.0)` as one key, which the derived equality does not.
+                if !group.as_ref().is_some_and(|previous| compare_scores(previous, &scores, &keys) == Ordering::Equal) {
                     group = Some(scores);
                     skipping = skipped_ranks < skip;
                     if skipping {
@@ -1912,7 +2010,7 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
                 if selected.len() < rows {
                     last = Some(scores);
                     selected.push(row);
-                } else if last.as_ref() == Some(&scores) {
+                } else if last.as_ref().is_some_and(|previous| compare_scores(previous, &scores, &keys) == Ordering::Equal) {
                     selected.push(row);
                 } else {
                     break;

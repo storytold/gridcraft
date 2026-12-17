@@ -559,9 +559,10 @@ mod inner {
     }
 
     #[test]
-    fn allexcept_projects_a_tuple_filter_onto_the_kept_columns() {
-        // The tuple filter on (A, B) keeps the `A = 1` restriction when only A is kept, so the
-        // row (1, 2) is admitted and (2, 1) is not.
+    fn allexcept_projects_an_inherited_tuple_filter_but_not_a_sibling_argument() {
+        // An inherited tuple filter on (A, B) keeps the `A = 1` restriction when only A is kept, so
+        // the row (1, 2) is admitted and (2, 1) is not. A filter argument of the same call is not
+        // inherited: CALCULATE applies its removal modifiers first, so the argument applies in full.
         let grid = ModelTable {
             name: "Grid".into(),
             columns: vec![
@@ -585,10 +586,16 @@ mod inner {
         };
         // The tuple filter keeps only the row (1, 1).
         assert_eq!(run(r#"CALCULATE(COUNTROWS(Grid), TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B]))"#), Scalar::Integer(1));
-        // ALLEXCEPT keeps the restriction on A, so the row (1, 2) is admitted as well, whichever
-        // order the two arguments come in.
-        assert_eq!(run(r#"CALCULATE(COUNTROWS(Grid), ALLEXCEPT(Grid, Grid[A]), TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B]))"#), Scalar::Integer(2));
-        assert_eq!(run(r#"CALCULATE(COUNTROWS(Grid), TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B]), ALLEXCEPT(Grid, Grid[A]))"#), Scalar::Integer(2));
+        // The outer tuple filter is inherited by the inner call, which projects it onto the kept
+        // column A and admits the row (1, 2).
+        assert_eq!(
+            run(r#"CALCULATE(CALCULATE(COUNTROWS(Grid), ALLEXCEPT(Grid, Grid[A])), TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B]))"#),
+            Scalar::Integer(2)
+        );
+        // A sibling argument of the same call is not projected onto the kept columns: both A and B
+        // restrict, whichever order the two arguments come in.
+        assert_eq!(run(r#"CALCULATE(COUNTROWS(Grid), ALLEXCEPT(Grid, Grid[A]), TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B]))"#), Scalar::Integer(1));
+        assert_eq!(run(r#"CALCULATE(COUNTROWS(Grid), TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B]), ALLEXCEPT(Grid, Grid[A]))"#), Scalar::Integer(1));
     }
 
     #[test]
@@ -666,8 +673,11 @@ mod inner {
     }
 
     #[test]
-    fn lookup_accepts_the_associated_columns_behaviour_and_errors_on_misses() {
-        assert_eq!(eval("LOOKUP([Total Amount], Sales[ProductKey], 1, INFERRED)"), Ok(Scalar::Decimal(300.0)));
+    fn lookup_accepts_explicit_behaviour_and_errors_on_misses() {
+        // INFERRED needs a visual shape to infer columns from, so it says so instead of answering
+        // as EXPLICIT.
+        let error = eval("LOOKUP([Total Amount], Sales[ProductKey], 1, INFERRED)").expect_err("inferred behaviour");
+        assert!(error.contains("INFERRED"), "{error}");
         assert_eq!(eval("LOOKUP([Total Amount], Sales[ProductKey], 1, EXPLICIT)"), Ok(Scalar::Decimal(300.0)));
 
         let error = eval("LOOKUP([Total Amount], Sales[ProductKey], 99)").expect_err("no match");
@@ -2034,5 +2044,146 @@ mod inner {
         let source = r#"TREATAS(ROW("X",1,"Y",99), A[K], B[K])"#;
         assert_eq!(run(&format!("CALCULATE(COUNTROWS(A), {source})")).expect("direct"), Scalar::Integer(1));
         assert_eq!(run(&format!("CALCULATE(COUNTROWS(A), FILTER({source}, TRUE()))")).expect("table filter"), Scalar::Integer(1));
+    }
+
+    /// A three-column fixture (A, B, V) with the rows the tuple-filter tests describe.
+    fn tuple_grid(rows: Vec<Vec<Scalar>>) -> DataModel {
+        let mut model = model();
+        model.tables.push(ModelTable {
+            name: "Grid".into(),
+            columns: vec![
+                ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+            ],
+            rows,
+        });
+        model.parse_formulas().expect("model parses");
+        model
+    }
+
+    fn eval_in(model: &DataModel, src: &str) -> Result<Scalar, String> {
+        let evaluator = evaluator(model);
+        let expr = parse_expression(src).expect("parses");
+        let bound = Binder::new(model).bind_expression(&expr).expect("binds");
+        evaluator.evaluate(&bound).map_err(|error| error.message)
+    }
+
+    fn grid_rows() -> Vec<Vec<Scalar>> {
+        vec![
+            vec![Scalar::Integer(1), Scalar::Integer(1)],
+            vec![Scalar::Integer(1), Scalar::Integer(2)],
+            vec![Scalar::Integer(2), Scalar::Integer(1)],
+            vec![Scalar::Integer(2), Scalar::Integer(2)],
+        ]
+    }
+
+    #[test]
+    fn all_column_clears_the_column_inside_a_tuple_filter() {
+        // The outer tuple filter keeps (1, 1); ALL(Grid[A]) removes the restriction on A, including
+        // its part in the tuple, so both B = 1 rows remain.
+        let model = tuple_grid(grid_rows());
+        let outer = r#"TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B])"#;
+        assert_eq!(eval_in(&model, &format!("CALCULATE(COUNTROWS(Grid), {outer})")).expect("tuple filter"), Scalar::Integer(1));
+        assert_eq!(
+            eval_in(&model, &format!("CALCULATE(CALCULATE(COUNTROWS(Grid), ALL(Grid[A])), {outer})")).expect("ALL(column)"),
+            Scalar::Integer(2)
+        );
+        assert_eq!(
+            eval_in(&model, &format!("CALCULATE(CALCULATE(COUNTROWS(Grid), REMOVEFILTERS(Grid[A])), {outer})")).expect("REMOVEFILTERS"),
+            Scalar::Integer(2)
+        );
+    }
+
+    #[test]
+    fn context_transition_overrides_a_tuple_filter_on_the_transitioned_columns() {
+        // Each row's own (A, B) values replace the outer tuple filter, so every row of ALL(Grid)
+        // counts itself; with the tuple still in force the three rows outside it would count nothing.
+        let model = tuple_grid(grid_rows());
+        let outer = r#"TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B])"#;
+        assert_eq!(
+            eval_in(&model, &format!("CALCULATE(SUMX(ALL(Grid), CALCULATE(COUNTROWS(Grid))), {outer})")).expect("transition"),
+            Scalar::Decimal(4.0)
+        );
+    }
+
+    #[test]
+    fn sibling_filters_intersect_under_an_outer_filter_on_the_column() {
+        // The outer filter restricts A to {1, 2}; the two sibling arguments are ANDed, so the
+        // answer is {2}. Letting the second replace the first would answer {1, 2}.
+        let mut model = model();
+        model.tables.push(ModelTable {
+            name: "Grid".into(),
+            columns: vec![ModelColumn { name: "A".into(), data_type: Some("Int64".into()) }],
+            rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)], vec![Scalar::Integer(3)]],
+        });
+        model.parse_formulas().expect("model parses");
+        let source = "CALCULATE(CALCULATE(COUNTROWS(Grid), FILTER(Grid, Grid[A] > 1), FILTER(Grid, Grid[A] < 3)), FILTER(Grid, Grid[A] <= 2))";
+        assert_eq!(eval_in(&model, source).expect("intersection"), Scalar::Integer(1));
+    }
+
+    #[test]
+    fn filters_reports_the_values_a_tuple_filter_admits() {
+        // The tuple filter restricts A without a per-column entry, so FILTERS(Grid[A]) reports
+        // only the value it admits.
+        let model = tuple_grid(grid_rows());
+        let outer = r#"TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B])"#;
+        assert_eq!(eval_in(&model, &format!("CALCULATE(COUNTROWS(FILTERS(Grid[A])), {outer})")).expect("filters"), Scalar::Integer(1));
+    }
+
+    #[test]
+    fn window_functions_reject_a_hierarchy_reset() {
+        // The flat relation has no column hierarchy, so a hierarchy reset is an error rather than
+        // a silently ignored clause.
+        let error =
+            eval_table("ADDCOLUMNS(Sales, \"x\", SUMX(OFFSET(-1, Sales, ORDERBY(Sales[OrderKey]), LOWESTPARENT), 1))").expect_err("hierarchy reset");
+        assert!(error.contains("hierarchy"), "{error}");
+    }
+
+    #[test]
+    fn the_default_window_relation_keeps_match_by_columns() {
+        // MATCHBY names a column of the relation, so the default relation has to project it: a
+        // relation without it cannot identify the row and the window function errors.
+        let table = eval_table("ADDCOLUMNS(Sales, \"Prev\", SUMX(OFFSET(-1, ORDERBY(Sales[Amount]), MATCHBY(Sales[OrderKey])), Sales[Amount]))")
+            .expect("default relation with MATCHBY");
+        let index = table.column_index("Prev").expect("Prev column");
+        assert!(table.rows.iter().any(|row| !row[index].is_blank()), "the default relation has an order to navigate");
+    }
+
+    #[test]
+    fn lookupvalue_does_not_report_a_case_difference_as_ambiguous() {
+        // The search folds text, so 'East' and 'east' are one result, not two different values.
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Tag".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("East".into())], vec![Scalar::Integer(1), Scalar::String("east".into())]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let value = eval_in(&model, "LOOKUPVALUE(Tag[Name], Tag[Key], 1)").expect("one folded value");
+        assert!(matches!(value, Scalar::String(_)), "{value:?}");
+    }
+
+    #[test]
+    fn lookup_by_a_related_column_answers_blank_for_an_orphan_key() {
+        // The relationship is active; no Products row matches the orphan key, so the result is
+        // BLANK the way RELATED answers, not an error.
+        let mut model = model();
+        let sales = model.table_index("Sales").expect("Sales");
+        model.tables[sales].rows.push(vec![
+            Scalar::Integer(9),
+            Scalar::Integer(999),
+            Scalar::String("East".into()),
+            Scalar::Integer(1),
+            Scalar::DateTime(45296.0),
+        ]);
+        model.parse_formulas().expect("model parses");
+        let value = eval_in(&model, "LOOKUP(Products[Name], Sales[ProductKey], 999)").expect("orphan answers blank");
+        assert_eq!(value, Scalar::Blank);
     }
 }

@@ -600,4 +600,11 @@ mod inner {
         let table = evaluator.evaluate_table(&bound).expect("sample");
         assert_eq!(table.rows[0][1], Scalar::Integer(2));
     }
+
+    #[test]
+    fn rank_eq_ignores_blank_cells() {
+        // The column form ignores BLANK: a blank cell must not rank as zero and push a positive
+        // value down one place. Sparse[Value] holds 2, blank, 4, blank.
+        assert_eq!(eval("RANK.EQ(2, Sparse[Value], \"ASC\")"), Ok(Scalar::Integer(1)));
+    }
 }

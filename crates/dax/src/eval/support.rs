@@ -181,7 +181,8 @@ pub(crate) fn args<'a>(name: &'a str, values: &'a [Scalar]) -> Args<'a> {
 ///
 /// 1. numbers (`Integer`, `Currency`, `Decimal`, `DateTime`) by numeric value, exactly for whole
 ///    values and through `f64::total_cmp` for the rest, so NaN has a fixed place (after every
-///    other number) and `-0.0` sorts before `0.0`;
+///    other number); a whole `-0.0` scales to zero and ties with `0.0`, and only a value with a
+///    fraction takes the `f64` route;
 /// 2. text, case-insensitively (Unicode lowercase, matching [`Scalar::compare`]); strings equal
 ///    under lowercasing tie-break on the raw strings, so `"A"` and `"a"` still have a fixed
 ///    order;
@@ -215,7 +216,10 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
         match value {
             Scalar::Integer(number) => Some(i128::from(*number) * SCALE),
             Scalar::Currency(number) => Some(i128::from(*number)),
-            Scalar::Decimal(number) | Scalar::DateTime(number) if number.fract() == 0.0 && number.abs() < 9.2e18 => Some(*number as i128 * SCALE),
+            // A whole `f64` is an exact integer, so it stays exact for as long as the scaled value
+            // fits `i128`. A tighter bound would send large whole decimals down the `f64` route,
+            // where two exact integers could both compare equal to one decimal.
+            Scalar::Decimal(number) | Scalar::DateTime(number) if number.fract() == 0.0 && number.abs() < 1.0e30 => Some(*number as i128 * SCALE),
             _ => None,
         }
     }
@@ -870,5 +874,16 @@ mod tests {
         assert_eq!(lcm(0, 7), Some(0));
         // Coprime operands above 2^32 overflow the product, which Excel answers with `#NUM!`.
         assert_eq!(lcm(1 << 40, (1 << 40) + 1), None);
+    }
+
+    #[test]
+    fn total_order_keeps_large_whole_values_apart() {
+        // Two exact integers must not both tie with one decimal, so the exact route covers whole
+        // values above the old `9.2e18` bound.
+        let big = Scalar::Integer(i64::MAX);
+        let near = Scalar::Integer(i64::MAX - 1);
+        let decimal = Scalar::Decimal(9_223_372_036_854_775_808.0);
+        assert_eq!(total_order(&big, &near), Ordering::Greater);
+        assert_ne!(total_order(&big, &decimal), Ordering::Equal, "a large exact integer is not tied with the f64 that rounds to it");
     }
 }

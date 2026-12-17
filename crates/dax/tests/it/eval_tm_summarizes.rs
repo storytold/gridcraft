@@ -1196,4 +1196,30 @@ mod inner {
                 .expect("auto-exist with nonvisual");
         assert_eq!(table.rows, vec![vec![text("West")]]);
     }
+
+    #[test]
+    fn summarize_without_group_columns_still_evaluates_its_expressions() {
+        // With no group-by column the whole table is one group, so the name/expression pair is
+        // evaluated once instead of being dropped with the source rows.
+        let table = eval_table("SUMMARIZE(Sales, \"Total\", SUM(Sales[Amount]))").expect("one row");
+        assert_eq!(table.rows, vec![vec![money(122.0)]]);
+        assert!(table.column_index("Total").is_some(), "the name/expression pair becomes a column");
+    }
+
+    #[test]
+    fn groupby_without_group_columns_still_evaluates_its_expressions() {
+        let table = eval_table("GROUPBY(Sales, \"Total\", SUMX(CURRENTGROUP(), Sales[Amount]))").expect("one row");
+        assert_eq!(table.rows, vec![vec![money(122.0)]]);
+    }
+
+    #[test]
+    fn summarize_columns_rejects_a_filter_table_with_no_model_column() {
+        // The filter table maps no column to a model column, so it would install nothing and the
+        // level would answer over the unfiltered domain: the call says so instead.
+        let error = eval_table(
+            "SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"RegionTotal\", FILTER(ROW(\"Nope\", 1), TRUE())), \"Amount\", SUM(Sales[Amount]))",
+        )
+        .expect_err("no source table");
+        assert!(error.contains("no source table"), "{error}");
+    }
 }

@@ -199,8 +199,9 @@ fn column_reference(expr: &BoundExpr) -> Option<(usize, usize)> {
 // EXTERNALMEASURE
 // ---------------------------------------------------------------------------------------------
 
-/// A remote measure cannot be resolved by the in-memory evaluator; the documented behavior for
-/// an unresolved external reference is BLANK.
+/// A remote measure cannot be resolved by the in-memory evaluator, and a BLANK would present
+/// missing remote data as a genuine result (`COALESCE(EXTERNALMEASURE(...), 0)` would read 0), so
+/// the call errors.
 fn external_measure(_exprs: &[BoundExpr]) -> Result<Scalar, EvalError> {
     // Without a remote model connection the measure's value is unavailable; a BLANK would present
     // missing remote data as a genuine result (`COALESCE(EXTERNALMEASURE(...), 0)` would read 0).
@@ -591,7 +592,7 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
 
     let mut order = spec.order;
     if order.is_empty() {
-        order = default_order_keys(&table, relation_table, &spec.partition);
+        order = default_order_keys(ev, &table, relation_table, &spec.partition);
     }
 
     // Evaluate the key and partition values in each relation row's context.
@@ -770,7 +771,7 @@ fn default_relation<'a>(
 
 /// When `ORDERBY` is omitted, the relation is ordered by every model column that is not part of
 /// the partition (dax.guide documents this default for the `Relation` argument).
-fn default_order_keys<'a>(table: &TableValue, relation_table: usize, partition: &[&'a BoundExpr]) -> Vec<OrderKey<'a>> {
+fn default_order_keys<'a>(ev: &Evaluator<'_>, table: &TableValue, relation_table: usize, partition: &[&'a BoundExpr]) -> Vec<OrderKey<'a>> {
     let mut excluded = BTreeSet::new();
     for expr in partition {
         if let Some((table_index, column)) = column_reference(expr)
@@ -787,13 +788,16 @@ fn default_order_keys<'a>(table: &TableValue, relation_table: usize, partition: 
     }
     let mut seen = BTreeSet::new();
     let mut keys = Vec::new();
-    for (position, _column) in table.columns.iter().enumerate() {
+    for (position, column) in table.columns.iter().enumerate() {
         // A relation column is named by its recorded model origin; a materialized model table,
-        // which carries lineage instead of per-column origins, uses its column position.
+        // which carries lineage instead of per-column origins, uses its column position. A
+        // projection of the relation's table (`ALL(column)`, `VALUES(column)`) carries the lineage
+        // but not the model layout, so its position is not a model column index: its name is.
         let Some(model_column) = table
             .column_origin(position)
             .filter(|(source, _)| *source == relation_table)
             .map(|(_, column)| column)
+            .or_else(|| (table.lineage == Some(relation_table)).then(|| ev.model().column_index(relation_table, &column.name)).flatten())
             .or_else(|| (table.lineage == Some(relation_table)).then_some(position))
         else {
             continue;
@@ -990,8 +994,9 @@ fn compare_partition(left: &[Scalar], right: &[Scalar]) -> Ordering {
 // INFO.STORAGETABLES
 // ---------------------------------------------------------------------------------------------
 
-/// The documented columns of `INFO.STORAGETABLES` (the `DISCOVER_STORAGE_TABLES` view). The
-/// in-memory evaluator has no storage layer, so the table carries the schema with no rows.
+/// `INFO.STORAGETABLES` (the `DISCOVER_STORAGE_TABLES` view) needs the storage statistics of the
+/// model, which the in-memory evaluator does not have: the call errors instead of returning an
+/// empty table that would read as a model without storage tables.
 fn storage_tables(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     // The restriction arguments are still checked, so a malformed call reports its own error.
     if !exprs.len().is_multiple_of(2) {
@@ -1006,7 +1011,6 @@ fn storage_tables(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut
     }
     // The storage statistics of a model are not available here, and an empty table would read as
     // a model without storage tables: the call says so instead.
-    let _ = (ev, name);
     Err(EvalError::new("INFO.STORAGETABLES needs the storage statistics of the model, which this evaluator does not provide"))
 }
 
@@ -1016,8 +1020,8 @@ fn storage_tables(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut
 
 /// Scatter-chart sampling: plot each row at `(XAxis, YAxis)`, optionally sized by `Radius`, and
 /// remove points that land on a grid cell already covered by a kept point. The grid has about
-/// `sqrt(Size)` cells per axis, so at most `Size` points survive and the work is bounded by the
-/// relation's row count.
+/// `sqrt(Size)` cells per axis, so at most `Size` points survive; the work is the row count times
+/// the cells each point's radius covers, which is why the span is clamped to the grid edges.
 fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     if exprs.len() < 4 {
         return Err(EvalError::new(format!("{name} needs Size, Table, XAxis and YAxis")));
@@ -1092,6 +1096,11 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
 }
 
 fn coordinate(value: &Scalar) -> Option<f64> {
+    // A BLANK coordinate is missing, not the origin: plotting it at 0 would let a blank row take
+    // the origin cell and displace a real point.
+    if value.is_blank() {
+        return None;
+    }
     value.to_number().filter(|number| number.is_finite())
 }
 
@@ -1126,8 +1135,8 @@ fn grid_cell(value: f64, min: f64, max: f64, cells: usize) -> usize {
     (cell as usize).min(cells.saturating_sub(1))
 }
 
-/// Number of neighbouring cells a point's radius covers, capped so a single point can never
-/// touch more than an 9x9 neighbourhood.
+/// Number of neighbouring cells a point's radius covers: the radius divided by the cell size,
+/// rounded up. The span itself is not capped; the caller clamps the range to the grid edges.
 fn cell_span(radius: f64, width: f64, height: f64, cells: usize) -> usize {
     let extent = width.max(height);
     if !radius.is_finite() || radius <= 0.0 || !extent.is_finite() || extent <= 0.0 {

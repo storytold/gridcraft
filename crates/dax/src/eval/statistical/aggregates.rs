@@ -523,7 +523,9 @@ fn rank_eq(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
     if value.to_number().filter(|number| number.is_finite()).is_none() {
         return Err(EvalError::new("RANK.EQ value must be numeric"));
     }
-    let column = column_values(ev, column_expr, ctx, name)?;
+    // The column form ignores BLANK, like every other column form here: a blank cell must not rank
+    // as the number zero and push every value above it down one place.
+    let column: Vec<Scalar> = column_values(ev, column_expr, ctx, name)?.into_iter().filter(|candidate| !candidate.is_blank()).collect();
     if !column.iter().any(|candidate| value.strict_eq(candidate)) {
         return Ok(Scalar::Blank);
     }

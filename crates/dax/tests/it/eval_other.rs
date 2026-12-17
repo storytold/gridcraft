@@ -652,4 +652,66 @@ mod inner {
 
         assert!(eval_table("SAMPLECARTESIANPOINTSBYCOVER(0, Sales, Sales[X], Sales[Y])").is_err());
     }
+
+    #[test]
+    fn a_blank_coordinate_is_not_plotted_at_the_origin() {
+        // A BLANK X is a missing coordinate, not zero: plotting it at the origin would let it take
+        // the origin cell and displace a real point.
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Scatter".into(),
+                columns: vec![
+                    ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Blank, Scalar::Integer(0)],
+                    vec![Scalar::Integer(0), Scalar::Integer(0)],
+                    vec![Scalar::Integer(5), Scalar::Integer(5)],
+                ],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("SAMPLECARTESIANPOINTSBYCOVER(100, Scatter, Scatter[X], Scatter[Y])").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("sample");
+        assert_eq!(table.rows.len(), 2, "the blank row is not a point");
+        assert!(table.rows.iter().all(|row| !row[0].is_blank()), "no blank coordinate is kept: {:?}", table.rows);
+    }
+
+    #[test]
+    fn the_evaluation_depth_bound_fits_a_small_thread_stack() {
+        // Every counted level puts eval/eval_inner/eval_measure frames on the stack, so a caller on
+        // a 1 MiB thread must get the bounded error, not a stack overflow that aborts the process.
+        let mut measures = Vec::new();
+        for index in 0..200 {
+            let formula = if index == 0 {
+                "1".to_string()
+            } else {
+                let mut expression = format!("[M{}]", index - 1);
+                for _ in 0..120 {
+                    expression.push_str(" + 1");
+                }
+                expression
+            };
+            measures.push(gridcraft_dax::model::Measure { name: format!("M{index}"), formula, table: None, format: None, expr: None });
+        }
+        let mut model = model();
+        model.measures = measures;
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        std::thread::scope(|scope| {
+            let handle = std::thread::Builder::new()
+                .stack_size(1024 * 1024)
+                .spawn_scoped(scope, || {
+                    evaluator.evaluate_measure("M199", gridcraft_dax::FilterContext::default()).map_err(|error| error.to_string())
+                })
+                .expect("thread");
+            let error = handle.join().expect("the bound fits the stack").expect_err("measure depth is bounded");
+            assert!(error.contains("nested too deeply"), "{error}");
+        });
+    }
 }

@@ -1131,6 +1131,12 @@ fn norm_inv(p: f64) -> f64 {
     x
 }
 
+/// Whether two residuals lie strictly on the same side of zero, without multiplying them: a
+/// product of two tiny values underflows to zero and reads as "not bracketed".
+fn same_sign(left: f64, right: f64) -> bool {
+    (left > 0.0 && right > 0.0) || (left < 0.0 && right < 0.0)
+}
+
 /// Finds `x` in `[lo, hi]` with `f(x) = target` for a monotone `f`. `hi` is expanded up to
 /// `hi_max` while the root is not bracketed. Returns NaN when no root is bracketed.
 fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) -> f64 {
@@ -1138,7 +1144,9 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
     let mut f_lo = f(lo) - target;
     let mut f_hi = f(hi) - target;
     let mut expansions = 0;
-    while f_lo * f_hi > 0.0 && hi < hi_max && expansions < 200 {
+    // Compare the signs directly: the product of two tiny residuals of the same sign underflows
+    // to zero, which would stop the expansion with an interval that does not contain the root.
+    while same_sign(f_lo, f_hi) && hi < hi_max && expansions < 200 {
         lo = hi;
         hi = (hi * 2.0).min(hi_max);
         f_lo = f(lo) - target;
@@ -1151,7 +1159,7 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
     if f_hi == 0.0 {
         return hi;
     }
-    if f_lo * f_hi > 0.0 || f_lo.is_nan() || f_hi.is_nan() {
+    if same_sign(f_lo, f_hi) || f_lo.is_nan() || f_hi.is_nan() {
         return f64::NAN;
     }
     let lo_negative = f_lo < 0.0;

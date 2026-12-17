@@ -82,6 +82,9 @@ struct Axis {
     columns: Vec<TableColumn>,
     rows: Vec<Vec<Scalar>>,
     current: usize,
+    /// The fingerprint of `rows`, computed once when the axis is built: every position evaluated
+    /// against this axis would otherwise re-hash every cell of it.
+    fingerprint: u64,
 }
 
 /// Resolves the model table of the innermost row frame, rejecting callers without one.
@@ -103,8 +106,11 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     // Charge the axis rows before copying them into the axis, so a rejected charge leaves no
     // materialization behind.
     charge(name, value.rows.len())?;
+    // The axis is hashed once here: `eval_at` hands the fingerprint to every frame it builds, and
+    // hashing it per position made one call cost O(rows x cells).
+    let fingerprint = super::support::table_fingerprint(&value.rows);
     if !locate {
-        return Ok(Axis { table, columns: value.columns, rows: value.rows, current: 0 });
+        return Ok(Axis { table, columns: value.columns, rows: value.rows, current: 0, fingerprint });
     }
     // Only model columns identify a row: computed columns added by ADDCOLUMNS/SELECTCOLUMNS are
     // skipped, exactly like context transition does.
@@ -118,7 +124,6 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
     // a derived table's index (after `FILTER` dropped rows) means nothing, and a reordered table
     // (a `TOPN` over the axis) holds the same rows in another order, so its position would point
     // at a different row. The fingerprint of the iterated table tells the two apart.
-    let fingerprint = super::support::table_fingerprint(&value.rows);
     let positioned = frame.position.filter(|position| {
         frame.table_fingerprint == Some(fingerprint) && frame.table_rows == Some(value.rows.len()) && value.rows.get(*position).is_some_and(matches)
     });
@@ -135,7 +140,7 @@ fn axis(ev: &Evaluator<'_>, ctx: &Context, name: &str, locate: bool) -> Result<A
             }
         }
     };
-    Ok(Axis { table, columns: value.columns, rows: value.rows, current })
+    Ok(Axis { table, columns: value.columns, rows: value.rows, current, fingerprint })
 }
 
 /// The blanks placement `FIRST`/`LAST` accept in their clause arguments.
@@ -174,7 +179,7 @@ fn eval_at(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, axis: &Axis,
     // axis with duplicate keys. Ordinary model iteration leaves both fields unset.
     frame.position = Some(position);
     frame.table_rows = Some(axis.rows.len());
-    frame.table_fingerprint = Some(super::support::table_fingerprint(&axis.rows));
+    frame.table_fingerprint = Some(axis.fingerprint);
     ctx.rows.push(frame);
     let result = ev.eval(expr, ctx);
     ctx.rows.pop();
@@ -465,6 +470,9 @@ fn previous_next(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut C
 fn running_sum(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let axis = axis(ev, ctx, "RUNNINGSUM", true)?;
     let expr = args.first().ok_or_else(|| EvalError::new("RUNNINGSUM needs a column"))?;
+    // A hierarchy reset needs a column hierarchy the flat axis does not model, and `validate_reset_expressions`
+    // skips keyword slots, so the keywords are rejected here.
+    reject_reset("RUNNINGSUM", args, 1)?;
     validate_reset_expressions(ev, "RUNNINGSUM", args, 1, ctx)?;
     // The window is the axis prefix through the current row.
     charge("RUNNINGSUM", axis.current.saturating_add(1))?;
@@ -498,13 +506,16 @@ fn moving_average(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     };
     let start = end.saturating_add(1).saturating_sub(window_size);
     let values = window(ev, expr, ctx, &axis, start, end)?;
-    // Halve each observation before summing: two finite 1e308 values have a finite mean, but
-    // their sum overflows. Blank rows are already excluded by `window`.
+    // Sum first and divide once, so equal observations average exactly; only when that sum
+    // overflows (two finite 1e308 values have a finite mean, their sum does not) fall back to
+    // scaling each observation. Blank rows are already excluded by `window`.
     if values.is_empty() {
         Ok(Scalar::Blank)
     } else {
         let divisor = values.len() as f64;
-        Ok(Scalar::Decimal(values.into_iter().map(|value| value / divisor).sum()))
+        let sum: f64 = values.iter().sum();
+        let mean = if sum.is_finite() { sum / divisor } else { values.into_iter().map(|value| value / divisor).sum() };
+        Ok(Scalar::Decimal(mean))
     }
 }
 

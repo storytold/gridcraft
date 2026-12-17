@@ -85,10 +85,15 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
         .ok_or_else(|| EvalError::new("FILTERS column is out of range"))?;
     let source = ev.table(*table, &FilterContext::default());
     let direct = ctx.filters.filters.get(&(*table, *column));
+    // A multi-column filter restricts the column without a per-column entry, so the rows it keeps
+    // decide the values `FILTERS` reports.
+    let tuples = ctx.filters.tuples.get(table).is_some_and(|groups| groups.iter().any(|group| group.columns.contains(column)));
     let mut seen = BTreeSet::new();
     let rows = source
-        .column(*column)
-        .into_iter()
+        .rows
+        .iter()
+        .filter(|row| !tuples || ctx.filters.matches_tuples(*table, row))
+        .filter_map(|row| row.get(*column).cloned())
         // The filter keys keep the spelling of the source row, and the column value is compared
         // with them under the model collation.
         .filter(|value| {
@@ -128,11 +133,15 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         evaluated.push((row.clone(), right));
     }
 
+    // An empty first table never evaluates the second one, so its schema would be lost and a later
+    // reference to a right-hand column would fail. Probe it once without a row frame; a second
+    // table that needs the left row cannot be probed, and the left schema stands.
+    let probe = if evaluated.is_empty() { ev.eval_table(second, ctx).ok().filter(|right| !right.columns.is_empty()) } else { None };
     // The second table's schema is the same for every row. Take it from the first evaluation that
     // produced columns (an empty result still carries its columns), together with the origins of
     // those columns: a derived table keeps its identity across `GENERATE`.
     let mut schema: Option<ScanSchema> = None;
-    for (_, right) in &evaluated {
+    for right in evaluated.iter().map(|(_, right)| right).chain(probe.iter()) {
         if right.columns.is_empty() {
             continue;
         }
@@ -680,8 +689,9 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
             _ => None,
         };
         // An omitted order sorts descending, like RANKX and SUBSTITUTEWITHINDEX's documented
-        // default; an explicit `0`/`FALSE`/`DESC` keeps that direction and `1`/`TRUE`/`ASC`
-        // reverses it.
+        // default; an explicit `0`/`FALSE` keeps that direction and `1`/`TRUE` reverses it. A
+        // quoted `ASC`/`DESC` is not a flag: it is read as the next order expression, which sorts
+        // by a constant.
         order_specs.push((&args[index], flag.unwrap_or(false)));
         index += if flag.is_some() { 2 } else { 1 };
     }
