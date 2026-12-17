@@ -206,4 +206,38 @@ mod tests {
         let dependents = s.execute("formulas.dependencyTree", json!({"sheet": "Sheet1", "cell": "B1", "direction": "dependents"})).unwrap();
         assert!(dependents["root"]["children"].as_array().unwrap().iter().all(|c| c["cell"] != "A3"));
     }
+
+    #[test]
+    fn sheet_indices_are_checked_before_conversion() {
+        let mut s = workbook();
+        for (params, expected) in [
+            (json!({}), 1),
+            (json!({"sheet": 0}), 0),
+            (json!({"sheet": 1}), 1),
+            (json!({"sheet": "Sheet1"}), 0),
+            (json!({"cell": "Sheet1!A1"}), 0),
+            (json!({"range": "Sheet1!A1:A3"}), 0),
+            (json!({"sheet": null}), 1),
+        ] {
+            assert_eq!(target_sheet(&s, &params).unwrap(), expected);
+        }
+        for index in [2, u64::from(u32::MAX), u64::MAX] {
+            let params = json!({"sheet": index, "cell": "A1"});
+            for result in [
+                target_sheet(&s, &params).map(|_| ()),
+                s.execute("formulas.dependencyTree", params.clone()).map(|_| ()),
+                s.execute("cell.get", params).map(|_| ()),
+            ] {
+                assert!(matches!(result, Err(crate::EngineError::BadParams { cmd, msg }) if cmd == "sheet" && msg == "no such sheet"));
+            }
+        }
+        let before = s.execute("document.inspect", json!({})).unwrap();
+        let by_index = s.execute("formulas.dependencyTree", json!({"sheet": 0, "cell": "A1"})).unwrap();
+        let by_name = s.execute("formulas.dependencyTree", json!({"sheet": "Sheet1", "cell": "A1"})).unwrap();
+        assert_eq!(by_index, by_name);
+        let after = s.execute("document.inspect", json!({})).unwrap();
+        for key in ["activeSheet", "selection", "dirty"] {
+            assert_eq!(before[key], after[key]);
+        }
+    }
 }
