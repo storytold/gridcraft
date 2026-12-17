@@ -20,16 +20,45 @@ fn reapply_honours_an_escaped_tilde_in_custom_inequality() {
     let mut s = Session::new();
     s.new_workbook();
     // Synthetic rows checked by reapplying two identical AND conditions in Excel for Mac 16.105.
-    let values =
-        ["Title", "a~b", "a~~b", "a*b", "a?b", "axb", "a~b~c", "a~bc", " a~b ", " a~b", "a~b ", "a~b\t", "\ta~b", "a~b\u{a0}", "A~B", "ab~c", "a~b~"];
-    s.execute("range.setValues", json!({"range": "A1", "values": values.map(|v| [v])})).unwrap();
+    let samples = ["Title", "a~b", "a~~b", "a*b", "a?b", "axb", "a~b~c", "a~bc", " a~b ", " a~b", "a~b ", "A~B", "ab~c", "a~b~"];
+    let controls = ["a~b\t", "\ta~b", "a~b\n", "a~b\u{85}", "a~b\u{2028}", "a~b\u{2029}", "a~b \u{a0}", "ΟΣ~a", "ος~a", "οσ~a"];
+    // Each non-ASCII space separator survives trimming and matches one criterion space.
+    let trailing_space = [
+        "a~b\u{a0}",
+        "a~b\u{1680}",
+        "a~b\u{2000}",
+        "a~b\u{2001}",
+        "a~b\u{2002}",
+        "a~b\u{2003}",
+        "a~b\u{2004}",
+        "a~b\u{2005}",
+        "a~b\u{2006}",
+        "a~b\u{2007}",
+        "a~b\u{2008}",
+        "a~b\u{2009}",
+        "a~b\u{200a}",
+        "a~b\u{202f}",
+        "a~b\u{205f}",
+        "a~b\u{3000}",
+        "a~b\u{a0} ",
+    ];
+    let values = [samples.as_slice(), &controls, &trailing_space].concat();
+    let rows: Vec<_> = values.iter().map(|&v| [v]).collect();
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
     s.execute("data.filter", json!({"range": format!("A1:A{}", values.len())})).unwrap();
     let single_tilde = &["a~b", " a~b ", " a~b", "a~b ", "A~B"][..];
     for (criterion, excluded) in [
         ("a~~b", single_tilde),
         (" a~~b ", &[]),
         (" a~~b", &[]),
-        ("a~~b ", &["a~b\u{a0}"]),
+        ("a~~b ", &trailing_space),
+        ("a~~b\u{a0}", &trailing_space),
+        ("a~~b~ ", &trailing_space),
+        ("a~~b  ", &["a~b \u{a0}"]),
+        ("a~~b\t", &["a~b\t"]),
+        ("a~~b~\t", &["a~b\t"]),
+        // Keep compare_text's character-wise lowercase mapping for final sigma.
+        ("ΟΣ~~a", &["ΟΣ~a", "οσ~a"]),
         ("a~~b~c", &["a~bc"]),
         ("a~~b~~c", &["a~b~c"]),
         ("a~b~~c", &["ab~c"]),

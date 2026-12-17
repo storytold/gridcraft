@@ -232,8 +232,14 @@ fn escaped_literal_matches(text: &str, crit: &str) -> bool {
         '~' => chars.next(),
         c => Some(c),
     });
-    // Only ordinary spaces pad the cell. A remaining NBSP matches a space in the criterion.
-    let fold = |c: char| if c == '\u{a0}' { ' ' } else { c }.to_lowercase();
+    // Trim only ASCII cell padding before comparing Unicode space separators (Zs) as spaces.
+    let fold = |c: char| {
+        match c {
+            '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => ' ',
+            _ => c,
+        }
+        .to_lowercase()
+    };
     text.trim_matches(' ').chars().flat_map(fold).eq(literal.flat_map(fold))
 }
 
