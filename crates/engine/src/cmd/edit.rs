@@ -76,7 +76,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "selection.row", "Select Entire Row", [], Some("Shift+Space"), "{}", has_doc, select_row),
         cmd!(noundo "selection.column", "Select Entire Column", [], Some("Ctrl+Space"), "{}", has_doc, select_col),
         cmd!(noundo "edit.goTo", "Go To…", ["Home", "Editing", "Find & Select"], Some("Ctrl+G"), "{reference: \"B5\" | \"Sheet2!A1:C3\" | name | \"Sheet2!Name\" | \"B14:C22,F19:G30\" | \"Price, Type\", record?: bool} (record: keep a reference without names among the recent ones) or {list: true} → {names, recent}", has_doc, go_to),
-        cmd!(noundo "edit.goToSpecial", "Go To Special…", ["Home", "Editing", "Find & Select"], None, "{kind: blanks|constants|formulas|comments|lastCell|currentRegion|currentArray|visible|conditionalFormats|dataValidation|errors|numbers|text}", has_doc, go_to_special),
+        cmd!(noundo "edit.goToSpecial", "Go To Special…", ["Home", "Editing", "Find & Select"], None, "{kind: blanks|constants|formulas|comments|lastCell|currentRegion|currentArray|visible|conditionalFormats|dataValidation|errors|numbers|text, valueTypes?: [numbers|text|logicals|errors]} (valueTypes applies to constants and formulas. Omit it or list all four for all results. An empty array matches nothing. Null counts as omitted.)", has_doc, go_to_special),
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{steps?: 1}", can_undo, undo),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Y"), "{steps?: 1}", can_redo, redo),
         cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{range?, html?: bool} → {range, text, html?} (html: a styled HTML table, only when requested and small enough)", has_doc, copy),
@@ -210,9 +210,12 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         super::view::keep_zoom(d, &cur_wb);
         crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection);
     }
-    super::extra::keep_watch_list(&now, &mut d.wb);
+    let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
     d.calc.rebuild(&d.wb);
+    if let Some(rewrite) = list_kept {
+        super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
+    }
     d.revision += 1;
     Ok(json!({"undone": label}))
 }
@@ -233,9 +236,12 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         super::view::keep_zoom(d, &cur_wb);
         crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
     }
-    super::extra::keep_watch_list(&now, &mut d.wb);
+    let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
     d.calc.rebuild(&d.wb);
+    if let Some(rewrite) = list_kept {
+        super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
+    }
     d.revision += 1;
     Ok(json!({"redone": label}))
 }
