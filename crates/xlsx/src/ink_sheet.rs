@@ -8,8 +8,10 @@
 //! Excel cannot tell apart (Fountain Pen and Brush Pen are identical in InkML) — travel here,
 //! keyed by the stroke's `a16:creationId` GUID, which Excel does preserve.
 //!
-//! The sheet is written only while there is such data; a workbook whose ink Excel can represent
-//! whole never gains it, so its file stays what Excel would have written.
+//! Every native stroke also keeps its editable trace here, so a workbook with ink always gains
+//! the sheet: an older GridCraft build that only reads the PNG fallback writes an ordinary picture
+//! back, and the picture's `descr` plus the trace recover the stroke. A workbook with neither ink
+//! nor textures gains no sheet.
 //!
 //! Layout (row-major, so a person opening the sheet sees a small table):
 //!
@@ -19,7 +21,14 @@
 //! A3  texture            B3  <id>       C3 …     D3 …     E3 …      F3 …       G3.. base64 chunks
 //! A4  ink                B4  <GUID>     C4 {"texture":"…","scale":0.5,"tool":"brushPen"}
 //! D4.. base64 chunks of a partial pressure list (u16 little-endian), when the stroke has one
+//! A5  trace              B5  <GUID>     C5.. base64 chunks of the stroke's editable record
 //! ```
+//!
+//! The trace row holds the shape's editable geometry and full brush. Excel keeps the InkML part
+//! and ignores the fallback picture's alt text, but an older GridCraft build only reads the
+//! fallback picture and writes it back as an ordinary picture; the fallback picture's `descr`
+//! names the stroke's key (`gridcraft:ink:<GUID>`), so when a later save replaces the InkML part
+//! with that picture the stroke is rebuilt from the trace instead of being lost.
 //!
 //! Base64 is split under the 32,767-character cell limit. Everything read back is hostile input:
 //! sizes, counts and ids are capped and re-checked through [`InkTexture::from_parts`].
@@ -28,7 +37,7 @@ use std::collections::BTreeMap;
 
 use gridcraft_core::{CellRef, Value};
 use gridcraft_model::ink::{InkTexture, MAX_INK_TEXTURE_BYTES};
-use gridcraft_model::{InkStyle, InkTool, Shape, Sheet, Visibility, Workbook};
+use gridcraft_model::{Anchor, Color, InkStyle, InkTool, Shape, ShapeKind, Sheet, Visibility, Workbook};
 use serde::{Deserialize, Serialize};
 
 /// The sheet's name, and the marker its A1 holds so a sheet of the same name that is not ours
@@ -48,6 +57,23 @@ const MAX_KEY_CHARS: usize = 64;
 /// cannot allocate without bound. Far past any real drawing. The writer refuses a save past it
 /// so every sample the writer commits can be restored by the reader.
 pub(crate) const MAX_INK_PRESSURE_TOTAL: usize = 1_048_576;
+/// The most bytes one `trace` row's JSON may decode to: enough for the model's longest stroke
+/// (20,000 points) with its full brush, without letting a hostile sheet allocate without bound.
+const MAX_INK_TRACE_BYTES: usize = 4 * 1024 * 1024;
+/// The prefix the fallback picture's `descr` (alt text) carries to name the stroke it falls back
+/// for. An older GridCraft that rewrites the picture keeps its `descr`, so reopening that save
+/// here can look up the stroke's trace in this sheet. The equation marker uses the same style.
+pub const INK_FALLBACK_PREFIX: &str = "gridcraft:ink:";
+
+/// The `descr` text of the fallback picture of the stroke keyed `key`.
+pub fn fallback_descr(key: &str) -> String {
+    format!("{INK_FALLBACK_PREFIX}{key}")
+}
+
+/// The stroke key a fallback picture's `descr` names, when it carries the marker.
+pub fn fallback_key(descr: &str) -> Option<String> {
+    gridcraft_model::ink_guid(descr.trim().strip_prefix(INK_FALLBACK_PREFIX)?)
+}
 
 /// The GridCraft-only data of one ink stroke, as the hidden sheet holds it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -84,18 +110,34 @@ impl InkExtras {
     }
 }
 
+/// The editable trace of one native ink stroke, kept so an older GridCraft save that replaces the
+/// InkML part with the PNG fallback picture can be recovered here without losing the stroke.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InkTrace {
+    pub anchor: Anchor,
+    #[serde(default)]
+    pub fill: Color,
+    pub line: Color,
+    #[serde(default)]
+    pub rotation: f32,
+    pub text: String,
+    pub style: InkStyle,
+}
+
 /// Everything the hidden sheet carries.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InkSheetData {
     pub textures: Vec<InkTexture>,
     /// Stable stroke key (`a16:creationId`) → the stroke's GridCraft-only data.
     pub ink: BTreeMap<String, InkExtras>,
+    /// Stable stroke key → the stroke's editable trace, kept for an older GridCraft round trip.
+    pub traces: BTreeMap<String, InkTrace>,
 }
 
 impl InkSheetData {
-    /// Whether a save needs the sheet: no textures and no stroke extras means nothing to keep.
+    /// Whether a save needs the sheet: no textures, stroke extras or traces means nothing to keep.
     pub fn is_empty(&self) -> bool {
-        self.textures.is_empty() && self.ink.is_empty()
+        self.textures.is_empty() && self.ink.is_empty() && self.traces.is_empty()
     }
 }
 
@@ -178,6 +220,17 @@ pub fn build(name: &str, data: &InkSheetData) -> Sheet {
                 let chunk = String::from_utf8_lossy(chunk);
                 put(&mut sheet, row, 3 + i as u32, Value::text(chunk.as_ref()));
             }
+        }
+        row += 1;
+    }
+    for (key, trace) in &data.traces {
+        let Ok(json) = serde_json::to_vec(trace) else { continue };
+        put(&mut sheet, row, 0, Value::text("trace"));
+        put(&mut sheet, row, 1, Value::text(key.as_str()));
+        let encoded = gridcraft_model::b64::encode(&json);
+        for (i, chunk) in encoded.as_bytes().chunks(CHUNK_CHARS).enumerate() {
+            let chunk = String::from_utf8_lossy(chunk);
+            put(&mut sheet, row, 2 + i as u32, Value::text(chunk.as_ref()));
         }
         row += 1;
     }
@@ -288,10 +341,43 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                     data.ink.insert(key.to_string(), extras);
                 }
             }
+            "trace" if data.traces.len() < MAX_INK_ENTRIES => {
+                let Some(key) = gridcraft_model::ink_guid(text(1)) else { continue };
+                let chunks: Vec<&str> = row.range(2..).map(|(_, chunk)| chunk.as_str()).filter(|chunk| !chunk.is_empty()).collect();
+                let Some(encoded) = join_base64(chunks.into_iter(), MAX_INK_TRACE_BYTES) else { continue };
+                let Some(bytes) = gridcraft_model::b64::decode(&encoded) else { continue };
+                if bytes.len() > MAX_INK_TRACE_BYTES {
+                    continue;
+                }
+                let Ok(mut trace) = serde_json::from_slice::<InkTrace>(&bytes) else { continue };
+                if !valid_trace(&trace) {
+                    continue;
+                }
+                trace.style.key = Some(key.clone());
+                trace.style.texture = trace.style.texture.filter(|id| InkTexture::is_valid_id(id));
+                trace.style.texture_scale = clamp_scale(trace.style.texture_scale).unwrap_or(1.0);
+                data.traces.insert(key, trace);
+            }
             _ => {}
         }
     }
     Some(ParsedInkSheet { data, warnings })
+}
+
+/// Whether a trace read from a hostile sheet has a usable anchor, rotation and point text. The
+/// brush fields are clamped by [`InkStyle`]'s own deserializers.
+fn valid_trace(trace: &InkTrace) -> bool {
+    let a = &trace.anchor;
+    a.cell.is_valid()
+        && a.dx.is_finite()
+        && a.dy.is_finite()
+        && a.width.is_finite()
+        && a.height.is_finite()
+        && (0.0..=1e7).contains(&a.width)
+        && (0.0..=1e7).contains(&a.height)
+        && trace.rotation.is_finite()
+        && !trace.text.is_empty()
+        && trace.text.len() <= MAX_INK_TRACE_BYTES
 }
 
 /// Joins the base64 chunks of one texture row, stopping as soon as they could carry more than
@@ -352,19 +438,35 @@ fn stroke_point_count(shape: &Shape) -> usize {
     shape.text.split(';').filter(|point| !point.trim().is_empty()).count()
 }
 
-/// What a save must keep that the file format itself cannot: the imported textures, and for each
-/// stroke its texture id, repeat scale, brush subtype and draw order, keyed by the stroke's stable
-/// `a16:creationId`. A pressure list shorter than the stroke's points also rides here, since the
-/// InkML `F` channel holds one value per point. `None` when there is nothing of the sort, so an
-/// Excel-representable workbook never gains the sheet.
+/// What a save must keep that the file format itself cannot: the imported textures, for each
+/// stroke its texture id, repeat scale, brush subtype and draw order, and every native stroke's
+/// editable trace, keyed by the stroke's stable `a16:creationId`. A pressure list shorter than
+/// the stroke's points also rides here, since the InkML `F` channel holds one value per point.
+/// `None` when the workbook has no textures and no native ink strokes.
 pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
-    let mut data = InkSheetData { textures: wb.ink_textures.clone(), ink: BTreeMap::new() };
+    let mut data = InkSheetData { textures: wb.ink_textures.clone(), ink: BTreeMap::new(), traces: BTreeMap::new() };
     for sheet in &wb.sheets {
         for shape in &sheet.shapes {
             let Some(ink) = &shape.ink else { continue };
             // The same id the drawing writer emits: a stored key is normalised to canonical
             // lowercase, and a missing or malformed one becomes the shape's deterministic GUID.
             let key = crate::drawing::creation_id(shape);
+            if shape.kind == ShapeKind::Ink {
+                // Every native stroke keeps its editable trace here: an older GridCraft build
+                // reads only the PNG fallback and writes it back as an ordinary picture, and the
+                // fallback's `descr` names this key so the stroke can be rebuilt on reopen.
+                data.traces.insert(
+                    key.clone(),
+                    InkTrace {
+                        anchor: shape.anchor,
+                        fill: shape.fill,
+                        line: shape.line,
+                        rotation: shape.rotation,
+                        text: shape.text.clone(),
+                        style: InkStyle { key: Some(key.clone()), ..ink.clone() },
+                    },
+                );
+            }
             let extras = InkExtras {
                 texture: ink.texture.clone().filter(|id| InkTexture::is_valid_id(id)),
                 scale: ink.texture.as_ref().and_then(|_| clamp_scale(ink.texture_scale)),
@@ -376,44 +478,90 @@ pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
                 pressure: (!ink.pressure.is_empty() && ink.pressure.len() < stroke_point_count(shape)).then(|| ink.pressure.clone()),
             };
             if !extras.is_empty() {
-                data.ink.insert(key.to_string(), extras);
+                data.ink.insert(key, extras);
             }
         }
     }
     (!data.is_empty()).then_some(data)
 }
 
-/// Puts the hidden sheet's data back on the workbook: the texture store, and each stroke's
-/// texture, repeat scale, brush subtype and draw order where its key matches.
+/// Puts the hidden sheet's data back on the workbook: the texture store, each stroke's texture,
+/// repeat scale, brush subtype, draw order and pressure where its key matches, and any fallback
+/// picture an older GridCraft saved back as an ordinary picture for a stroke whose trace is here.
 pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) {
     wb.ink_textures = data.textures.clone();
+    let mut used: std::collections::HashSet<String> =
+        wb.sheets.iter().flat_map(|s| s.shapes.iter()).filter_map(|s| s.ink.as_ref()?.key.clone()).collect();
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
         for shape in &mut sheet.shapes {
-            let Some(ink) = shape.ink.as_mut() else { continue };
-            let Some(extras) = ink.key.as_deref().and_then(|key| data.ink.get(key)) else { continue };
-            if let Some(id) = &extras.texture {
-                ink.texture = Some(id.clone());
-            }
-            if let Some(scale) = extras.scale {
-                ink.texture_scale = scale;
-            }
-            if let Some(tool) = extras.tool.as_deref().and_then(tool_from_name) {
-                ink.tool = tool;
-            }
-            if let Some(order) = extras.order {
-                ink.order = order;
-            }
-            if let Some(pressure) = &extras.pressure {
-                ink.pressure = pressure.clone();
+            let key = shape.ink.as_ref().and_then(|i| i.key.clone());
+            if let Some(extras) = key.as_deref().and_then(|k| data.ink.get(k)) {
+                apply_extras(shape, extras);
             }
         }
+        if data.traces.is_empty() || sheet.images.is_empty() {
+            continue;
+        }
+        let mut kept = Vec::with_capacity(sheet.images.len());
+        for image in std::mem::take(&mut sheet.images) {
+            let key = fallback_key(&image.alt);
+            let trace = key.as_deref().and_then(|k| data.traces.get(k));
+            let (Some(key), Some(trace)) = (key, trace) else {
+                kept.push(image);
+                continue;
+            };
+            let mut shape = Shape {
+                id: image.id,
+                kind: ShapeKind::Ink,
+                anchor: trace.anchor,
+                fill: trace.fill,
+                line: trace.line,
+                text: trace.text.clone(),
+                format: Default::default(),
+                rotation: trace.rotation,
+                math: Default::default(),
+                ink: Some(InkStyle { key: Some(key.clone()), ..trace.style.clone() }),
+            };
+            if let Some(extras) = data.ink.get(&key) {
+                apply_extras(&mut shape, extras);
+            }
+            if !used.insert(key.clone())
+                && let Some(ink) = shape.ink.as_mut()
+            {
+                let fresh = gridcraft_model::ink_creation_id_free(|k| used.contains(k));
+                ink.key = Some(fresh.clone());
+                used.insert(fresh);
+            }
+            sheet.shapes.push(shape);
+        }
+        sheet.images = kept;
+    }
+}
+
+/// Applies one stroke's GridCraft-only extras over its own brush record.
+fn apply_extras(shape: &mut Shape, extras: &InkExtras) {
+    let Some(ink) = shape.ink.as_mut() else { return };
+    if let Some(id) = &extras.texture {
+        ink.texture = Some(id.clone());
+    }
+    if let Some(scale) = extras.scale {
+        ink.texture_scale = scale;
+    }
+    if let Some(tool) = extras.tool.as_deref().and_then(tool_from_name) {
+        ink.tool = tool;
+    }
+    if let Some(order) = extras.order {
+        ink.order = order;
+    }
+    if let Some(pressure) = &extras.pressure {
+        ink.pressure = pressure.clone();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::join_base64;
+    use super::{fallback_descr, fallback_key, join_base64};
 
     /// Base64 chunks are joined only while they fit the byte cap, so an over-long payload is
     /// refused while it is collected rather than after its string is built.
@@ -424,5 +572,14 @@ mod tests {
         assert_eq!(join_base64(["AAAA", "AAAA", "A"].into_iter(), 6), None);
         assert_eq!(join_base64(["AAAAA", "AAAA"].into_iter(), 6), None, "refused as soon as the cap is passed");
         assert_eq!(join_base64(std::iter::empty(), 6).as_deref(), Some(""));
+    }
+
+    /// The fallback picture's `descr` names a canonical stroke key; any other alt text is not one.
+    #[test]
+    fn a_fallback_picture_descr_names_the_stroke_key() {
+        let key = "{11111111-2222-3333-4444-555555555555}";
+        assert_eq!(fallback_key(&fallback_descr(key)).as_deref(), Some(key));
+        assert_eq!(fallback_key("a picture"), None);
+        assert_eq!(fallback_key("gridcraft:ink:not-a-guid"), None);
     }
 }

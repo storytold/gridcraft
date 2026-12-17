@@ -163,6 +163,9 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   apart (Fountain Pen and Brush Pen — a plain Pencil is `inkEffects=pencil`, and only a Pencil
   with a built-in effect or an imported texture needs the sheet) and imported brush textures also travel in a veryHidden
   `GridCraft Ink` worksheet that Excel preserves, so they come back after an Excel round trip;
+  each native stroke's editable trace also travels there and its PNG fallback names the stroke in
+  its alt text, so an older GridCraft save that replaces the InkML part with the picture is
+  recovered as editable ink here (a workbook with neither ink nor textures writes no sheet);
   Excel itself sees the base stroke (colour plus the nearest built-in effect). A worksheet whose layout a newer
   GridCraft wrote is kept as an ordinary hidden sheet rather than dropped, so this version's save
   never deletes it. Inserted icons
@@ -205,7 +208,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-11-08 | minor | §17: brushes paint with a repeating image the person imports (PNG/JPEG, content-addressed workbook store, `draw.textureImport`/`draw.textureRemove`/`draw.textureList`), tiled along and across the stroke and tinted by the brush colour; the textures, each stroke's texture id and repeat size, the brush subtype and the draw order travel in a veryHidden `GridCraft Ink` worksheet Excel preserves, written only while such data exists and kept (not dropped) when a newer layout is opened here |
+| 2026-11-08 | minor | §17: brushes paint with a repeating image the person imports (PNG/JPEG, content-addressed workbook store, `draw.textureImport`/`draw.textureRemove`/`draw.textureList`), tiled along and across the stroke and tinted by the brush colour; the textures, each stroke's texture id and repeat size, the brush subtype and the draw order travel in a veryHidden `GridCraft Ink` worksheet Excel preserves (with each native stroke's editable trace and a `gridcraft:ink:<GUID>` marker on the PNG fallback's alt text, so an older GridCraft save that writes the fallback picture back still reopens as editable ink here), written for ink and kept (not dropped) when a newer layout is opened here |
 | 2026-11-08 | minor | §17: Excel's compact ink traces decode, its brush decides the tool (the pressure channel says nothing), `*` keeps the difference order, a damaged InkML part no longer stops the workbook opening, a multi-trace part reads as one stroke per trace, and a copied sheet's ink is rekeyed; legacy DrawingML ink is not upgraded on save and Excel drops the private draw-order brush property (the `GridCraft Ink` sheet returns it) |
 | 2026-11-07 | minor | §17: native Office InkML ink in xlsx (`xdr:contentPart` + InkML part + PNG fallback); brush kind, effect, pressure and draw order round-trip |
 | 2026-11-03 | minor | §9: key-tip sequences cover permanent ribbon tabs; Table Design, Chart Design and Header & Footer remain unbound |

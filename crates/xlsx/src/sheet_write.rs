@@ -87,13 +87,9 @@ fn push_fragment_kids(root: &mut craft_xml::El, xml: &str) {
     }
 }
 
-pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (String, Rels) {
-    let mut rels = Rels::default();
-    let Some(sheet) = wb.sheet(si) else { return (String::new(), rels) };
-    let nstyles = wb.styles.len() as u32;
-    let sid = |s: gridcraft_model::StyleId| if s.0 < nstyles { s.0 } else { 0 };
-
-    let folded: Vec<Table> = match &sheet.autofilter {
+/// The sheet's tables with the autofilter folded into them, as captured before writing.
+fn folded_tables(sheet: &Sheet) -> Vec<Table> {
+    match &sheet.autofilter {
         Some(af) if !af.criteria.is_empty() => sheet
             .tables
             .iter()
@@ -111,28 +107,45 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             })
             .collect(),
         _ => sheet.tables.clone(),
-    };
-    let mut overrides: BTreeMap<CellRef, String> = BTreeMap::new();
-    let tables: Vec<(&Table, Vec<String>)> = folded
+    }
+}
+
+/// The folded tables that are written with their parts, with their column names.
+fn writable_tables(folded: &[Table]) -> Vec<(&Table, Vec<String>)> {
+    folded
         .iter()
         .filter(|t| t.range.height() > t.header_row as u32 + t.totals_row as u32 || (t.header_row && t.range.height() > t.totals_row as u32))
         .map(|t| (t, table_columns(t)))
-        .collect();
-    for (t, cols) in &tables {
+        .collect()
+}
+
+/// The table header cells the writer overrides with the table's column names.
+fn table_header_overrides(tables: &[(&Table, Vec<String>)]) -> BTreeMap<CellRef, String> {
+    let mut overrides: BTreeMap<CellRef, String> = BTreeMap::new();
+    for (t, cols) in tables {
         if t.header_row {
             for (i, name) in cols.iter().enumerate() {
                 overrides.insert(CellRef::new(t.range.start.row, t.range.start.col + i as u32), name.clone());
             }
         }
     }
-    let dynamic: BTreeMap<CellRef, RangeRef> = sheet
+    overrides
+}
+
+/// The spill ranges written as dynamic-array metadata for their anchors.
+fn dynamic_ranges(sheet: &Sheet) -> BTreeMap<CellRef, RangeRef> {
+    sheet
         .spill_ranges
         .iter()
         .filter(|(a, r)| {
             !r.is_single() && sheet.cells.get(**a).is_some_and(|c| c.py.is_some() || c.formula.as_ref().is_some_and(|f| f.array.is_none()))
         })
         .map(|(a, r)| (*a, *r))
-        .collect();
+        .collect()
+}
+
+/// The spilled cells written in addition to the sheet's stored cells.
+fn spill_extras(sheet: &Sheet) -> BTreeMap<CellRef, Value> {
     let mut extra: BTreeMap<CellRef, Value> = BTreeMap::new();
     for (a, r) in sheet.spill_ranges.iter().filter(|(_, r)| !r.is_single()) {
         for c in r.iter().take(1_000_000) {
@@ -144,6 +157,59 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             }
         }
     }
+    extra
+}
+
+/// The number of `<c>` elements [`write_sheet`] emits for `sheet`: the union of its stored cells,
+/// pictures, spill values and table header overrides (what [`build_craft_rows`] keys). The reader
+/// charges every one against its workbook-wide cell limit, so a writer preflight can count them
+/// without materialising the XML.
+pub(crate) fn emitted_cell_count(sheet: &Sheet) -> u64 {
+    let folded = folded_tables(sheet);
+    let tables = writable_tables(&folded);
+    let overrides = table_header_overrides(&tables);
+    let extra = spill_extras(sheet);
+    let mut cells = sheet.cells.iter().map(|(c, _)| c).peekable();
+    let mut pictures = sheet.cell_pictures.keys().copied().peekable();
+    let mut header_keys = overrides.keys().copied().peekable();
+    let mut extra_keys = extra.keys().copied().peekable();
+    let mut count = 0u64;
+    let mut last: Option<CellRef> = None;
+    loop {
+        let next =
+            [cells.peek().copied(), pictures.peek().copied(), header_keys.peek().copied(), extra_keys.peek().copied()].into_iter().flatten().min();
+        let Some(key) = next else { break };
+        if last != Some(key) {
+            count += 1;
+            last = Some(key);
+        }
+        if cells.peek().copied() == Some(key) {
+            cells.next();
+        }
+        if pictures.peek() == Some(&key) {
+            pictures.next();
+        }
+        if header_keys.peek() == Some(&key) {
+            header_keys.next();
+        }
+        if extra_keys.peek() == Some(&key) {
+            extra_keys.next();
+        }
+    }
+    count
+}
+
+pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (String, Rels) {
+    let mut rels = Rels::default();
+    let Some(sheet) = wb.sheet(si) else { return (String::new(), rels) };
+    let nstyles = wb.styles.len() as u32;
+    let sid = |s: gridcraft_model::StyleId| if s.0 < nstyles { s.0 } else { 0 };
+
+    let folded = folded_tables(sheet);
+    let tables = writable_tables(&folded);
+    let overrides = table_header_overrides(&tables);
+    let dynamic = dynamic_ranges(sheet);
+    let extra = spill_extras(sheet);
 
     let mut part = CraftSheetPart { root: craft_xml::El::new("worksheet"), ..Default::default() };
     // sheetPr

@@ -6,7 +6,7 @@ use gridcraft_core::{CellRef, Value};
 use gridcraft_model::ink::InkTexture;
 use gridcraft_model::{Anchor, AnchorMode, Color, InkStyle, InkTool, Shape, ShapeKind, Sheet, Visibility, Workbook};
 
-use crate::ink_sheet::{INK_SHEET_NAME, InkExtras, InkSheetData, build, is_ink_sheet, parse, unique_name};
+use crate::ink_sheet::{INK_SHEET_NAME, InkExtras, InkSheetData, InkTrace, build, fallback_descr, is_ink_sheet, parse, unique_name};
 use crate::tests::make_zip;
 use crate::{read_xlsx, write_xlsx};
 
@@ -44,6 +44,7 @@ fn sample() -> InkSheetData {
             ),
         ]
         .into(),
+        traces: Default::default(),
     }
 }
 
@@ -63,7 +64,7 @@ fn round_trips_textures_and_extras() {
 fn a_large_texture_spans_cells() {
     // 100 KiB of base64 is four chunks under the 30,000-character cell limit.
     let bytes = png_payload(100 * 1024, 512, 512);
-    let data = InkSheetData { textures: vec![texture("big.png", 100 * 1024, 512, 512)], ink: Default::default() };
+    let data = InkSheetData { textures: vec![texture("big.png", 100 * 1024, 512, 512)], ink: Default::default(), traces: Default::default() };
     let sheet = build(INK_SHEET_NAME, &data);
     let used: Vec<u32> = (6..40).filter(|c| sheet.cells.get(CellRef::new(2, *c)).is_some()).collect();
     assert!(used.len() > 1, "the payload must be split");
@@ -157,8 +158,11 @@ fn extras_are_clamped_and_blank_ones_dropped() {
 fn a_long_partial_pressure_list_spans_cells() {
     let samples: Vec<u16> = (0..17_000).map(|i| (i % 32_768) as u16).collect();
     let key = "{11111111-2222-3333-4444-555555555555}";
-    let data =
-        InkSheetData { textures: Vec::new(), ink: [(key.to_string(), InkExtras { pressure: Some(samples.clone()), ..Default::default() })].into() };
+    let data = InkSheetData {
+        textures: Vec::new(),
+        ink: [(key.to_string(), InkExtras { pressure: Some(samples.clone()), ..Default::default() })].into(),
+        traces: Default::default(),
+    };
     let sheet = build(INK_SHEET_NAME, &data);
     let used: Vec<u32> = (3..40).filter(|c| sheet.cells.get(CellRef::new(2, *c)).is_some()).collect();
     assert!(used.len() > 1, "the pressure payload must be split");
@@ -182,7 +186,7 @@ fn overflowing_pressure_keeps_the_strokes_other_extras_and_warns() {
         key.into(),
         InkExtras { texture: Some("ab".repeat(16)), scale: Some(2.5), tool: Some("brushPen".into()), order: Some(4), pressure: Some(vec![3; 4]) },
     );
-    let data = InkSheetData { textures: Vec::new(), ink };
+    let data = InkSheetData { textures: Vec::new(), ink, traces: Default::default() };
     let parsed = parse(&build(INK_SHEET_NAME, &data)).expect("reads");
     assert_eq!(parsed.data.ink.len(), 54, "every stroke keeps a record");
     assert_eq!(
@@ -303,10 +307,102 @@ fn sheet_names(bytes: &[u8]) -> Vec<String> {
     xml.split("<sheet name=\"").skip(1).filter_map(|s| s.split('"').next()).map(str::to_string).collect()
 }
 
-/// A workbook with no textures and no stroke extras gains no hidden sheet when saved.
+/// One entry of a written package.
+fn zip_part(bytes: &[u8], name: &str) -> Vec<u8> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).expect("a zip");
+    let mut file = z.by_name(name).expect("the part exists");
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut data).expect("reads");
+    data
+}
+
+/// Rewrites a drawing the way an older GridCraft (the merge-base, which has no native ink
+/// support) saves it: the `mc:AlternateContent` ink choice is dropped and its PNG fallback
+/// picture becomes the anchor's ordinary picture. The picture's `descr` (alt text) survives, as
+/// does the hidden ink sheet.
+fn legacy_drawing_xml(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(start) = rest.find("<mc:AlternateContent") {
+        out.push_str(&rest[..start]);
+        let body_start = start + "<mc:AlternateContent".len();
+        let close = rest[body_start..].find("</mc:AlternateContent>").expect("a closed alternative") + body_start;
+        let inner = &rest[body_start..close];
+        let fb_open = inner.find("<mc:Fallback>").expect("a fallback") + "<mc:Fallback>".len();
+        let fb_close = inner[fb_open..].find("</mc:Fallback>").expect("a closed fallback") + fb_open;
+        out.push_str(&inner[fb_open..fb_close]);
+        rest = &rest[close + "</mc:AlternateContent>".len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Rewrites a written package the way an older GridCraft saves it: the drawing's ink alternative
+/// becomes its fallback picture, with the hidden ink sheet and the picture's `descr` kept.
+fn legacy_picture_save(bytes: &[u8]) -> Vec<u8> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).expect("a zip");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default();
+    for i in 0..z.len() {
+        let mut file = z.by_index(i).expect("entry");
+        let name = file.name().expect("entry name").to_string();
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut data).expect("reads");
+        if name == "xl/drawings/drawing1.xml" {
+            let xml = String::from_utf8(data).expect("drawing XML is UTF-8");
+            data = legacy_drawing_xml(&xml).into_bytes();
+        }
+        out.start_file(name, opts).expect("writes");
+        std::io::Write::write_all(&mut out, &data).expect("writes");
+    }
+    out.finish().expect("finishes").into_inner()
+}
+
+/// Sets the writer preflight's reader limits for one test and resets them on drop.
+struct OutputLimits;
+impl OutputLimits {
+    fn set(sheets: usize, cells: u64) -> Self {
+        crate::write::OUTPUT_LIMITS_FOR_TEST.with(|c| c.set(Some((sheets, cells))));
+        OutputLimits
+    }
+}
+impl Drop for OutputLimits {
+    fn drop(&mut self) {
+        crate::write::OUTPUT_LIMITS_FOR_TEST.with(|c| c.set(None));
+    }
+}
+
+/// A workbook holding a chart sheet the passthrough keeps on save.
+fn with_preserved_chart_sheet(mut wb: Workbook) -> Workbook {
+    wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
+        rels: vec![gridcraft_model::PreservedRel {
+            id: "rId9".into(),
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet".into(),
+            target: "xl/chartsheets/sheet1.xml".into(),
+            external: false,
+        }],
+        parts: vec![gridcraft_model::PreservedPart {
+            name: "xl/chartsheets/sheet1.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml".into(),
+            data: Arc::from("<chartsheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>".as_bytes()),
+            ..Default::default()
+        }],
+        sheets: vec![gridcraft_model::PreservedSheet {
+            name: "Chart1".into(),
+            visibility: Visibility::Visible,
+            rel_id: "rId9".into(),
+            before: 0,
+            sheet_id: 9,
+        }],
+        ..Default::default()
+    }));
+    wb
+}
+
+/// A workbook with no ink strokes and no textures gains no hidden sheet when saved.
 #[test]
-fn a_workbook_without_extension_data_gains_no_ink_sheet() {
-    let wb = with_shape(ink_shape(1, "{11111111-2222-3333-4444-555555555555}"));
+fn a_workbook_without_ink_or_textures_gains_no_ink_sheet() {
+    let wb = Workbook::new();
     let bytes = write_xlsx(&wb).expect("writes");
     assert!(!sheet_names(&bytes).iter().any(|n| n.starts_with(INK_SHEET_NAME)));
     let (back, _) = read_xlsx(&bytes).expect("reads");
@@ -314,21 +410,120 @@ fn a_workbook_without_extension_data_gains_no_ink_sheet() {
     assert!(back.ink_textures.is_empty());
 }
 
-/// A plain Pencil stroke is `inkEffects=pencil` in InkML, so saving must not grow the hidden
-/// sheet for it; only a Pencil carrying an effect (which replaces that marker) needs one.
+/// A plain Pencil stroke is `inkEffects=pencil` in InkML, so it needs no extras row; only a
+/// Pencil carrying an effect (which replaces that marker) writes one. Every ink stroke still
+/// writes a trace so an older GridCraft save cannot turn it into a plain picture.
 #[test]
-fn a_plain_pencil_stroke_gains_no_ink_sheet() {
-    for (effect, gains) in [(None, false), (Some(gridcraft_model::InkEffect::Rainbow), true)] {
-        let mut shape = ink_shape(1, "{11111111-2222-3333-4444-555555555555}");
+fn a_plain_pencil_keeps_its_trace_but_writes_no_extra_row() {
+    for (effect, needs_extras) in [(None, false), (Some(gridcraft_model::InkEffect::Rainbow), true)] {
+        let key = "{11111111-2222-3333-4444-555555555555}";
+        let mut shape = ink_shape(1, key);
         let ink = shape.ink.as_mut().expect("ink");
         ink.tool = InkTool::Pencil;
         ink.effect = effect;
-        let bytes = write_xlsx(&with_shape(shape)).expect("writes");
-        assert_eq!(
-            sheet_names(&bytes).iter().any(|n| n.starts_with(INK_SHEET_NAME)),
-            gains,
-            "a plain pencil is Excel-representable, a textured one is not (effect={effect:?})"
-        );
+        let wb = with_shape(shape);
+        let data = crate::ink_sheet::from_workbook(&wb).expect("the trace keeps the sheet");
+        assert_eq!(data.ink.is_empty(), !needs_extras, "effect={effect:?}");
+        assert!(data.traces.contains_key(key), "the trace is written for every ink stroke");
+        let bytes = write_xlsx(&wb).expect("writes");
+        assert!(sheet_names(&bytes).iter().any(|n| n.starts_with(INK_SHEET_NAME)));
+        let (back, _) = read_xlsx(&bytes).expect("reads");
+        assert_eq!(back.sheets.len(), 1);
+    }
+}
+
+/// An older GridCraft build saves the PNG fallback as an ordinary picture; the picture's `descr`
+/// marker and the hidden sheet's trace bring the editable stroke, its full brush and its
+/// pressure back on reopen.
+#[test]
+fn an_older_gridcraft_save_recovers_the_editable_stroke() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let texture = texture("a.png", 4, 4, 4);
+    let id = texture.id.clone();
+    let mut wb = with_shape(ink_shape(1, key));
+    wb.ink_textures.push(texture);
+    {
+        let shape = &mut Arc::make_mut(&mut wb.sheets[0]).shapes[0];
+        shape.text = "0,0;30,10;60,5;120,0".into();
+        shape.rotation = 15.0;
+        let ink = shape.ink.as_mut().expect("ink");
+        ink.tool = InkTool::FountainPen;
+        ink.width_cm = 0.12;
+        ink.height_cm = 0.24;
+        ink.effect = Some(gridcraft_model::InkEffect::Rainbow);
+        ink.anchor = [0.25, 0.5];
+        ink.scale = 1.5;
+        ink.order = 7;
+        ink.texture = Some(id.clone());
+        ink.texture_scale = 3.5;
+        ink.pressure = vec![1000, 2000, 3000, 4000];
+    }
+    let original = wb.sheets[0].shapes[0].clone();
+    let bytes = write_xlsx(&wb).expect("writes");
+    let drawing = String::from_utf8(zip_part(&bytes, "xl/drawings/drawing1.xml")).expect("UTF-8");
+    assert!(drawing.contains(&format!("descr=\"{}\"", fallback_descr(key))), "the fallback picture names the stroke");
+    let data = crate::ink_sheet::from_workbook(&wb).expect("trace data");
+    assert!(parse(&build(INK_SHEET_NAME, &data)).expect("parses").data.traces.get(key).is_some_and(|t: &InkTrace| t.text == original.text));
+
+    let legacy = legacy_picture_save(&bytes);
+    let (back, report) = read_xlsx(&legacy).expect("reads");
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(back.sheets.len(), 1, "the hidden ink sheet is consumed");
+    assert!(back.sheets[0].images.is_empty(), "the fallback picture is not left as an image");
+    assert_eq!(back.sheets[0].shapes.len(), 1, "the stroke is rebuilt from its trace");
+    let got = &back.sheets[0].shapes[0];
+    assert_eq!(got.kind, ShapeKind::Ink);
+    assert_eq!(got.text, original.text);
+    assert_eq!(got.anchor, original.anchor);
+    assert_eq!(got.line, original.line);
+    assert_eq!(got.fill, original.fill);
+    assert_eq!(got.rotation, original.rotation);
+    assert_eq!(got.ink, original.ink, "the full brush, texture, pressure and key come back");
+    assert_eq!(back.ink_textures.len(), 1);
+    assert_eq!(back.ink_textures[0].id, id);
+}
+
+/// A preserved chart sheet the passthrough keeps spends one of the reader's `<sheet>` slots, so
+/// the save preflight counts it before adding the ink sheet.
+#[test]
+fn a_preserved_chart_sheet_counts_toward_the_ink_sheet_limit() {
+    let wb = with_preserved_chart_sheet(with_shape(ink_shape(1, "{11111111-2222-3333-4444-555555555555}")));
+    assert_eq!(crate::passthrough::kept_chart_sheet_count(&wb), 1, "the chart sheet is written back");
+    {
+        let _limits = OutputLimits::set(2, u64::MAX);
+        let err = write_xlsx(&wb).expect_err("model sheet + chart sheet + ink sheet is 3, past the limit of 2");
+        assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("sheets"), "{err}");
+    }
+    {
+        let _limits = OutputLimits::set(2, u64::MAX);
+        let plain = with_shape(ink_shape(1, "{11111111-2222-3333-4444-555555555555}"));
+        write_xlsx(&plain).expect("two sheets fit the limit");
+    }
+}
+
+/// The generated hidden sheet's cells spend the workbook-wide cell budget the reader enforces
+/// before it recognizes the ink extension.
+#[test]
+fn the_ink_sheet_cells_count_toward_the_workbook_cell_limit() {
+    let mut wb = with_shape(ink_shape(1, "{11111111-2222-3333-4444-555555555555}"));
+    Arc::make_mut(&mut wb.sheets[0]).set_value(CellRef::new(0, 0), Value::text("note"));
+    let model_cells = crate::sheet_write::emitted_cell_count(&wb.sheets[0]);
+    let data = crate::ink_sheet::from_workbook(&wb).expect("an ink stroke writes the hidden sheet");
+    let hidden_cells = crate::sheet_write::emitted_cell_count(&build(INK_SHEET_NAME, &data));
+    assert!(model_cells > 0 && hidden_cells > 0);
+    let total = model_cells + hidden_cells;
+    {
+        let _limits = OutputLimits::set(usize::MAX, total - 1);
+        let err = write_xlsx(&wb).expect_err("the hidden sheet's cells push the package past the reader's limit");
+        assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("cells"), "{err}");
+    }
+    {
+        let _limits = OutputLimits::set(usize::MAX, total);
+        let bytes = write_xlsx(&wb).expect("at the limit the save is written");
+        let (back, _) = read_xlsx(&bytes).expect("the reader accepts the file it was measured against");
+        assert_eq!(back.sheets.len(), 1);
     }
 }
 
@@ -462,11 +657,13 @@ fn later_readable_ink_sheets_are_merged_not_dropped() {
         textures: vec![first_texture],
         ink: [(first_key.to_string(), InkExtras { texture: Some(first_id.clone()), scale: Some(0.5), tool: None, order: None, pressure: None })]
             .into(),
+        traces: Default::default(),
     };
     let second = InkSheetData {
         textures: vec![second_texture],
         ink: [(second_key.to_string(), InkExtras { texture: None, scale: None, tool: Some("brushPen".into()), order: Some(4), pressure: None })]
             .into(),
+        traces: Default::default(),
     };
     wb.sheets.push(Arc::new(build(INK_SHEET_NAME, &first)));
     wb.sheets.push(Arc::new(build("GridCraft Ink 2", &second)));

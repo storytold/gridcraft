@@ -294,6 +294,22 @@ fn workbook_view_attrs(wb: &Workbook) -> String {
     attrs
 }
 
+/// The reader's sheet and cell limits, with a test hook so the preflight can be exercised without
+/// building millions of cells.
+fn output_limits() -> (usize, u64) {
+    #[cfg(test)]
+    if let Some(limits) = OUTPUT_LIMITS_FOR_TEST.with(std::cell::Cell::get) {
+        return limits;
+    }
+    (MAX_SHEETS, crate::sheet_read::MAX_CELLS)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Smaller reader limits for tests of the save preflight: (sheets, cells).
+    pub(crate) static OUTPUT_LIMITS_FOR_TEST: std::cell::Cell<Option<(usize, u64)>> = const { std::cell::Cell::new(None) };
+}
+
 /// A copy of `wb` with the veryHidden `GridCraft Ink` sheet appended, when a save must keep
 /// textures or GridCraft-only stroke data; `None` when there is nothing to keep.
 fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
@@ -308,15 +324,27 @@ fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
             crate::ink_sheet::MAX_INK_PRESSURE_TOTAL
         )));
     }
-    // The reader refuses a package whose `<sheet>` count is past its own limit, and this append is
-    // one more: a workbook already at the limit would be written as a file GridCraft cannot
-    // reopen, so the save is refused instead.
-    if wb.sheets.len() >= MAX_SHEETS {
-        return Err(IoError::TooLarge(format!("the workbook's {MAX_SHEETS} worksheets leave no room for the ink sheet")));
-    }
     let name = crate::ink_sheet::unique_name(wb);
     let mut copy = wb.clone();
     copy.sheets.push(std::sync::Arc::new(crate::ink_sheet::build(&name, &data)));
+    // The reader counts every `<sheet>` in the file (model worksheets, the preserved chart sheets
+    // the passthrough keeps and this hidden one) and every `<c>` element (including the hidden
+    // sheet's) against its workbook-wide limits before it recognizes the ink extension. Refuse a
+    // save whose package would be past either limit, so a readable workbook is never replaced by
+    // one GridCraft itself cannot reopen.
+    let (max_sheets, max_cells) = output_limits();
+    let sheets = copy.sheets.len() + crate::passthrough::kept_chart_sheet_count(wb);
+    if sheets > max_sheets {
+        return Err(IoError::TooLarge(format!(
+            "the workbook's {sheets} sheets (including preserved chart sheets and the ink sheet) are more than the {max_sheets} the reader accepts"
+        )));
+    }
+    let cells = copy.sheets.iter().map(|s| crate::sheet_write::emitted_cell_count(s)).fold(0u64, |total, n| total.saturating_add(n));
+    if cells > max_cells {
+        return Err(IoError::TooLarge(format!(
+            "the workbook's {cells} cells (including the ink sheet's) are more than the {max_cells} the reader accepts"
+        )));
+    }
     Ok(Some(copy))
 }
 

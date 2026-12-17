@@ -66,9 +66,13 @@ the stroke's stable key. GridCraft-only ink data Excel would otherwise lose — 
 textures (base64, chunked under the cell limit), each stroke's texture id and repeat scale, a
 pressure list shorter than its points (chunked the same way), and the brush subtype and draw order,
 keyed by that GUID — travels in a veryHidden `GridCraft Ink`
-worksheet, written only while such data exists and read back on open; Excel preserves the sheet and
-its cell values, so a textured stroke survives save → Excel open/save → reopen here while Excel
-shows the base stroke (colour plus the nearest built-in effect or none). Legacy DrawingML polylines
+worksheet, together with each native stroke's editable trace, and read back on open; a workbook
+with neither ink nor textures gains no sheet. Each fallback picture's `descr` names its stroke's
+key (`gridcraft:ink:<GUID>`), so an older GridCraft version that only understands the picture
+writes it back as an ordinary picture with that description intact, and reopening here rebuilds
+the editable stroke from the trace instead of losing it. Excel preserves the sheet and its cell
+values, so a textured stroke survives save → Excel open/save → reopen here while Excel shows the
+base stroke (colour plus the nearest built-in effect or none). Legacy DrawingML polylines
 written by older GridCraft versions still read,
 and are written for ink shapes without an `InkStyle`; curves, filled paths, transforms and
 unsupported line styles are not interpreted as ink. A contentPart is only trusted when
@@ -194,7 +198,7 @@ refresh. Counted under features (Get & Transform, ~10% ready), not here.
 | 2026-11-10 | minor | `.xls` import: every formula except a Ctrl+Shift+Enter array is read as a legacy one with Excel's implicit `@` (a title row `=Other!A1:G1` shows its first cell instead of `#SPILL!`), one-cell Ctrl+Shift+Enter arrays stay arrays, and `@` of a 2-D range meets the formula's row and column (#410, PR #1367) |
 | 2026-11-09 | minor | Arabic PDF export no longer fails on a character the Arabic face lacks (it falls back like other text) or when no Arabic font is available (Arabic is set in the CID font, which has no Arabic glyphs, and a message says so) |
 | 2026-11-08 | minor | XLSX ink: Excel's compact traces (no whitespace before a prefixed or signed value) decode, the tool comes from the brush rather than Excel's always-present pressure channel, `*` keeps the difference order, and a damaged InkML part costs only its own budget so the fallback picture still opens |
-| 2026-11-07 | minor | Imported brush textures and the GridCraft-only brush subtype and draw order travel in a veryHidden `GridCraft Ink` worksheet (base64 textures chunked under the cell limit, per-stroke data keyed by `a16:creationId`), written only while that data exists and read back on open; Excel preserves the sheet, so a textured stroke survives an Excel round trip while Excel sees the base stroke |
+| 2026-11-07 | minor | Imported brush textures and the GridCraft-only brush subtype and draw order travel in a veryHidden `GridCraft Ink` worksheet (base64 textures chunked under the cell limit, per-stroke data keyed by `a16:creationId`), together with each native stroke's editable trace, and read back on open; each fallback picture's `descr` names its stroke's key (`gridcraft:ink:<GUID>`), so an older GridCraft save that replaces the InkML part with the picture still reopens here as an editable stroke; a workbook with neither ink nor textures gains no sheet; Excel preserves the sheet, so a textured stroke survives an Excel round trip while Excel sees the base stroke |
 | 2026-11-07 | minor | XLSX ink is native Office InkML (`xdr:contentPart` + InkML part + mandatory PNG fallback); brush, effect, pressure, draw order and the `a16:creationId` key round-trip; malformed parts fall back to the picture |
 | 2026-11-03 | trivial | The PDF row lists Arabic's shaped, embedded Noto glyphs beside the non-embedded standard faces, Symbol and the Adobe-GB1 CID font; Symbol text keeps its own encoding and is never shaped as Arabic |
 | 2026-11-02 | minor | XLSX: buttons, scroll bars and spin buttons read and written (control properties parts, `<controls>`, VML `x:ClientData`); other form controls stay with pass-through; a button's command, fixed input or output cell travels in a hidden defined name and comes back only while the file still assigns the button's macro (or none, for a command) |

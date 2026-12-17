@@ -430,6 +430,15 @@ pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels,
     drawing_rels.add("chart", &format!("/{name}"))
 }
 
+/// The number of preserved chart sheets a save will write back (the ones [`chart_sheet_usable`]
+/// keeps). The reader counts every `<sheet>` in the file against its limit, so a writer preflight
+/// must count them too.
+pub fn kept_chart_sheet_count(wb: &Workbook) -> usize {
+    let Some(p) = wb.preserved.as_deref() else { return 0 };
+    let mut refs = HashMap::new();
+    p.sheets.iter().filter(|s| chart_sheet_usable(wb, p, s, &mut refs)).count()
+}
+
 /// Writes the workbook's kept parts and relationships. Chart sheets that can't be written back
 /// (see [`chart_sheet_usable`]) are left out with the parts only they reach.
 pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> WorkbookKept {

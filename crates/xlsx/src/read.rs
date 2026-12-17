@@ -476,6 +476,9 @@ fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, from: crate::ink_sh
             }
         }
     }
+    for (key, trace) in from.traces {
+        into.traces.entry(key).or_insert(trace);
+    }
 }
 
 /// Reads the threaded-comment person names, when the workbook has that part: id → display name.
