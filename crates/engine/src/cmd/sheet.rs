@@ -490,6 +490,9 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
             // permission Unhide Rows and Row Height require), and it will actually show: a zero
             // height is cleared as Unhide Rows does. Filtering permission alone does not
             // authorize overriding visibility or saved height.
+            // The model has one `hidden` flag, so a row hidden by hand that also fails the active
+            // criteria is indistinguishable from a filter-hidden one and is treated as the latter;
+            // a manually hidden row that passes the criteria stays hidden.
             let reveal = if let Some(sh) = cx.wb.sheet(sheet)
                 && let Some(header) = sh.autofilter.as_ref().map(|af| af.range.start.row)
                 && sh.is_row_hidden(header)

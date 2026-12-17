@@ -2614,6 +2614,25 @@ fn a_manually_hidden_promoted_row_stays_hidden() {
     assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(0), "a manually hidden row promoted to header stays hidden");
 }
 
+/// The model has one `hidden` flag: a row hidden by hand that also fails the active criteria is
+/// indistinguishable from a filter-hidden row and is promoted like one.
+#[test]
+fn a_manually_hidden_row_that_fails_the_filter_is_promoted() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Status"], ["drop"], ["keep"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["keep"]})).unwrap();
+    // Also hide the filter-rejected row by hand; the stored flag is the same either way.
+    s.execute("home.hideRows", json!({"rows": "2:2"})).unwrap();
+
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    assert!(
+        !s.doc().unwrap().wb.active().unwrap().is_row_hidden(0),
+        "criteria rejection treats the single hidden flag as filter-hidden when promoting"
+    );
+}
+
 #[test]
 fn an_icon_criterion_does_not_count_as_filter_rejection_on_promotion() {
     let mut s = s();

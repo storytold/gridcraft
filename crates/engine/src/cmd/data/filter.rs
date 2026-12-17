@@ -739,7 +739,9 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
 }
 
 /// Whether the active sheet AutoFilter's criteria reject `row`, evaluated on its cells even when
-/// `row` is now the filter's header row (a row promoted by deleting the old header).
+/// `row` is now the filter's header row (a row promoted by deleting the old header). Rejection
+/// does not prove the filter hid the row: the model keeps one `hidden` flag, so a row hidden by
+/// hand that also fails the criteria is classified the same way.
 pub(crate) fn autofilter_criteria_fail(wb: &Workbook, sh: &Sheet, row: u32) -> bool {
     let Some(af) = &sh.autofilter else { return false };
     if af.criteria.is_empty() {
