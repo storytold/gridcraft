@@ -210,23 +210,7 @@ pub fn package_kind(bytes: &[u8]) -> Option<XlsxKind> {
     let root_rels = pkg.rels("").ok()?;
     let part = read::find_rel(&root_rels, "officeDocument").map_or_else(|| "xl/workbook.xml".to_string(), |r| r.target.clone());
     let types = pkg.read_limited("[Content_Types].xml", passthrough::MAX_META).ok().flatten()?;
-    let types = xml::parse(&types).ok()?;
-    let key = package::normalize(&part);
-    let content_type = types
-        .kids("Override")
-        .find(|o| o.attr("PartName").is_some_and(|p| package::normalize(p) == key))
-        .and_then(|o| o.attr("ContentType"))
-        .map(str::to_string)
-        .or_else(|| {
-            let (_, file) = package::split_dir(&key);
-            let ext = file.rsplit_once('.')?.1.to_ascii_lowercase();
-            types
-                .kids("Default")
-                .find(|d| d.attr("Extension").is_some_and(|e| e.eq_ignore_ascii_case(&ext)))
-                .and_then(|d| d.attr("ContentType"))
-                .map(str::to_string)
-        })?;
-    XlsxKind::from_content_type(&content_type)
+    XlsxKind::from_content_type(craft_opc::ContentTypes::parse(&types).of(&part)?)
 }
 
 /// Writes a workbook as an `.xlsx` package, or as an `.xlsm` one when it holds a VBA project,

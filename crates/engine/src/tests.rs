@@ -3228,6 +3228,60 @@ fn ordinary_save_refuses_to_strip_a_vba_project_it_cannot_keep() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// #4351: an ordinary Save writes the package type the file's name gives when that keeps the
+/// workbook's VBA project (or there is none to keep), whatever type the file declared when opened:
+/// a type that does not match the extension is refused by Excel on open.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn ordinary_save_writes_the_package_type_the_name_gives() {
+    use gridcraft_xlsx::XlsxKind;
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-vba-by-name-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let vba: Vec<u8> = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 inert vbaProject bytes".to_vec();
+    // A package of `kind`, with or without a VBA project, whose workbook part declares `declared`.
+    let package = |kind: XlsxKind, with_vba: bool, declared: XlsxKind| -> Vec<u8> {
+        use std::io::{Cursor, Read, Write};
+        let mut wb = (*s().doc().unwrap().wb).clone();
+        wb.vba_project = with_vba.then(|| vba.clone().into());
+        let bytes = gridcraft_xlsx::write_xlsx_as(&wb, kind).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            let mut part = zip.by_index(i).unwrap();
+            let name = part.name().to_string();
+            let mut data = Vec::new();
+            part.read_to_end(&mut data).unwrap();
+            if name == "[Content_Types].xml" {
+                data = String::from_utf8(data).unwrap().replace(kind.main_content_type(), declared.main_content_type()).into_bytes();
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(&data).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    };
+    // (file name, package written, VBA project, declared type, type after Save, VBA kept)
+    let cases = [
+        ("vba.xlsm", XlsxKind::MacroWorkbook, true, XlsxKind::Workbook, XlsxKind::MacroWorkbook, true),
+        ("plain.xlsm", XlsxKind::Workbook, false, XlsxKind::Workbook, XlsxKind::MacroWorkbook, false),
+        ("plain.xltx", XlsxKind::Workbook, false, XlsxKind::Workbook, XlsxKind::Template, false),
+        ("macro_novba.xlsx", XlsxKind::MacroWorkbook, false, XlsxKind::MacroWorkbook, XlsxKind::Workbook, false),
+    ];
+    for (name, kind, with_vba, declared, expected, kept) in cases {
+        let path = dir.join(name);
+        std::fs::write(&path, package(kind, with_vba, declared)).unwrap();
+        let mut s = s();
+        s.execute("file.open", json!({"path": path})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": "edited"})).unwrap();
+        s.execute("file.save", json!({})).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(gridcraft_xlsx::package_kind(&saved), Some(expected), "{name}: the saved type matches the name");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+        assert_eq!(zip.by_name("xl/vbaProject.bin").is_ok(), kept, "{name}: the VBA project is kept exactly when there is one");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// #4351: Save As goes by the destination's extension even on the document's own path, so an unknown one is refused rather than written as the format the file was opened as.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]

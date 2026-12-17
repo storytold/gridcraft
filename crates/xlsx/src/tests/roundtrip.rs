@@ -1691,9 +1691,6 @@ fn package_kind_sets_workbook_content_type() {
 /// declares it with an Override or a Default.
 #[test]
 fn package_kind_reads_the_workbook_content_type() {
-    for kind in [crate::XlsxKind::Workbook, crate::XlsxKind::MacroWorkbook, crate::XlsxKind::Template, crate::XlsxKind::MacroTemplate] {
-        assert_eq!(crate::XlsxKind::from_content_type(kind.main_content_type()), Some(kind));
-    }
     assert_eq!(crate::XlsxKind::from_content_type("application/xml"), None);
     // Media types are case-insensitive (RFC 2045): a package may spell `macroEnabled` differently.
     for kind in [crate::XlsxKind::Workbook, crate::XlsxKind::MacroWorkbook, crate::XlsxKind::Template, crate::XlsxKind::MacroTemplate] {

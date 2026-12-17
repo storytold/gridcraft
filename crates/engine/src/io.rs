@@ -508,9 +508,9 @@ pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
 pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind, package: Option<gridcraft_xlsx::XlsxKind>) -> Result<Vec<u8>> {
     let sheet = wb.active_sheet();
     match kind {
-        // The extension picks the package kind, unless the caller passes the kind a document's
-        // own file was opened as. Only the macro-enabled kinds (.xlsm, .xltm) carry the VBA
-        // project, so any other name saves without it, as Excel does.
+        // The caller's package kind is written whatever the name; with none, the extension picks
+        // it. Only the macro-enabled kinds carry the VBA project, so the package kind, not the
+        // file name, decides whether the project is saved.
         // Macros, and button actions xlsx has no place for, travel in hidden names.
         FileKind::Xlsx => {
             let named = crate::macros::with_names(wb)?;

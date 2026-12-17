@@ -140,15 +140,23 @@ fn save_with(s: &mut Session, p: &Json, explicit: bool) -> Result<Json> {
     // Save As (`explicit`) always goes by the extension, so an unknown one is refused (#4351).
     let own = d.path.as_deref() == Some(path.as_str());
     let kind = crate::io::FileKind::from_path(&path).or(d.content_kind.filter(|_| own && !explicit));
-    // An XLSX package's own file keeps the subtype it was opened as: a macro-enabled package
-    // named `.xlsx` or with no extension keeps its VBA project. A named destination, and Save As
-    // to any path, goes by the extension instead, an explicit choice of format (#4351).
+    // A package goes by its file name's extension, so its type matches the name. An ordinary Save
+    // to the document's own file uses the subtype it was opened as only where the name gives none
+    // (no or an unknown extension), or where it is needed to keep a loaded VBA project: a
+    // macro-enabled package named `.xlsx` keeps its project. A named destination, and Save As to
+    // any path, goes by the extension, an explicit choice of format (#4351).
     let remembered = own && !explicit;
-    let package = d.package_kind.filter(|_| remembered).unwrap_or_else(|| gridcraft_xlsx::XlsxKind::from_path(&path));
-    // An ordinary Save never silently strips a VBA project it loaded. When the package type
-    // could not be read, or declares a macro-free workbook part while a project is in memory,
-    // writing would lose the project: ask for a format instead of overwriting the file (#4351).
-    if remembered && kind == Some(crate::io::FileKind::Xlsx) && d.vba_in_file && d.wb.vba_project.is_some() && !package.is_macro_enabled() {
+    let keeps_vba = d.vba_in_file && d.wb.vba_project.is_some();
+    let named = crate::io::FileKind::from_path(&path) == Some(crate::io::FileKind::Xlsx);
+    let by_name = gridcraft_xlsx::XlsxKind::from_path(&path);
+    let package = match d.package_kind.filter(|_| remembered) {
+        Some(opened) if !named || (keeps_vba && opened.is_macro_enabled() && !by_name.is_macro_enabled()) => opened,
+        _ => by_name,
+    };
+    // An ordinary Save never silently strips a VBA project it loaded. When neither the file name
+    // nor the package type it was opened as carries one, writing would lose the project: ask for
+    // a format instead of overwriting the file (#4351).
+    if remembered && kind == Some(crate::io::FileKind::Xlsx) && keeps_vba && !package.is_macro_enabled() {
         let name = std::path::Path::new(&path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(&path);
         return Err(bad(
             "file.save",
