@@ -1275,7 +1275,8 @@ mod tests {
 
     #[test]
     fn width_units() {
-        assert_eq!(chars_to_points(8.43), 64.0);
-        assert!((points_to_chars(64.0) - 8.43).abs() < 0.01);
+        let digit = gridcraft_model::DEFAULT_DIGIT_WIDTH;
+        assert_eq!(chars_to_points(8.43, digit), 64.0);
+        assert!((points_to_chars(64.0, digit) - 8.43).abs() < 0.01);
     }
 }

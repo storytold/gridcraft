@@ -240,10 +240,32 @@ fn yes() -> bool {
 pub const DEFAULT_COL_WIDTH: f32 = 64.0;
 pub const DEFAULT_ROW_HEIGHT: f32 = 20.0;
 
-/// Column width (points) → characters of the default font's digit width (7 px), without the
-/// cell padding: the value the Column Width dialog shows.
-pub fn points_to_chars(px: f64) -> f64 {
-    if px <= 12.0 { (px / 12.0 * 100.0).round() / 100.0 } else { ((px - 5.0) / 7.0 * 100.0 + 0.5).trunc() / 100.0 }
+/// Maximum digit width (pixels at 96 dpi) of the default Normal font, Calibri 11 (ECMA-376
+/// Part 1, §18.3.1.13).
+pub const DEFAULT_DIGIT_WIDTH: f64 = 7.0;
+
+/// Maximum digit width (pixels at 96 dpi) of a Normal font of `size_pt` points: the unit in which
+/// files store column widths (ECMA-376 Part 1, §18.3.1.13).
+///
+/// Digits are taken to be 0.5068 em wide, the digit advance of Calibri's metric-compatible open
+/// counterpart Carlito, whatever the face. This gives the format's own example (Calibri 11 has
+/// 7 px digits) and scales the unit with the Normal font's size.
+pub fn max_digit_width(size_pt: f32) -> f64 {
+    let size = if size_pt.is_finite() && size_pt > 0.0 { f64::from(size_pt).min(409.0) } else { 11.0 };
+    (size * 4.0 / 3.0 * 0.5068).round().max(1.0)
+}
+
+/// Width (pixels) of the default column of a sheet whose `baseColWidth` is `base` characters of
+/// `digit`-pixel digits: the characters plus 5 px of padding, rounded up to a multiple of 8 px.
+pub fn base_col_width(base: f64, digit: f64) -> f32 {
+    (((base.clamp(0.0, 255.0) * digit + 5.0) / 8.0).ceil() * 8.0) as f32
+}
+
+/// Column width (pixels) → characters of `digit`-pixel digits (the Normal font's maximum digit
+/// width), without the cell padding: the value the Column Width dialog shows.
+pub fn points_to_chars(px: f64, digit: f64) -> f64 {
+    let digit = digit.max(1.0);
+    if px <= digit + 5.0 { (px / (digit + 5.0) * 100.0).round() / 100.0 } else { ((px - 5.0) / digit * 100.0 + 0.5).trunc() / 100.0 }
 }
 
 impl Sheet {

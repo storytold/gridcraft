@@ -819,7 +819,8 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
             }
             Drag::ResizeCol { col, start, orig, to } => {
                 let w = nan_safe_size(orig + (p.x - start) / geo.z);
-                app.toast = Some((column_width_tip(app.ui.language, w), crate::now_ms()));
+                let digit = app.session.active().map_or(gridcraft_engine::model::DEFAULT_DIGIT_WIDTH, |d| d.wb.styles.digit_width());
+                app.toast = Some((column_width_tip(app.ui.language, w, digit), crate::now_ms()));
                 // Preview on the dragged column only; the release applies it to the selection. A
                 // rejected size leaves the last shown preview (and `to`) as it was.
                 let ok = app.session.run("home.columnWidth", json!({"cols": RangeRef::cols(col, col).a1(), "width": w.round()})).is_ok();
@@ -1160,10 +1161,10 @@ fn scroll_by(app: &mut SheetApp, d: egui::Vec2) {
     }
 }
 
-/// The tip while a column border is dragged to `width` pixels: the width in characters, then in
-/// pixels (`Width: 8.43 (64 pixels)`).
-pub(crate) fn column_width_tip(lang: crate::i18n::Language, width: f32) -> String {
-    let chars = format!("{:.2}", gridcraft_engine::cmd::format::points_to_chars(f64::from(width)));
+/// The tip while a column border is dragged to `width` pixels: the width in characters of
+/// `digit`-pixel digits, then in pixels (`Width: 8.43 (64 pixels)`).
+pub(crate) fn column_width_tip(lang: crate::i18n::Language, width: f32, digit: f64) -> String {
+    let chars = format!("{:.2}", gridcraft_engine::cmd::format::points_to_chars(f64::from(width), digit));
     lang.tr_fill("Width: {chars} ({pixels} pixels)", &[("chars", &chars), ("pixels", &width.round().to_string())])
 }
 
@@ -1561,12 +1562,15 @@ mod tests {
     #[test]
     fn resize_tips_follow_the_interface_language() {
         use crate::i18n::Language;
-        assert_eq!(column_width_tip(Language::En, 64.0), "Width: 8.43 (64 pixels)");
+        assert_eq!(column_width_tip(Language::En, 64.0, gridcraft_engine::model::DEFAULT_DIGIT_WIDTH), "Width: 8.43 (64 pixels)");
         assert_eq!(row_height_tip(Language::En, 20.0), "Height: 15.00 (20 pixels)");
         let de = Language::De;
-        assert_eq!(column_width_tip(de, 64.0), de.tr("Width: {chars} ({pixels} pixels)").replace("{chars}", "8.43").replace("{pixels}", "64"));
+        assert_eq!(
+            column_width_tip(de, 64.0, gridcraft_engine::model::DEFAULT_DIGIT_WIDTH),
+            de.tr("Width: {chars} ({pixels} pixels)").replace("{chars}", "8.43").replace("{pixels}", "64")
+        );
         assert_eq!(row_height_tip(de, 20.0), de.tr("Height: {points} ({pixels} pixels)").replace("{points}", "15.00").replace("{pixels}", "20"));
-        assert!(!column_width_tip(de, 64.0).starts_with("Width"));
+        assert!(!column_width_tip(de, 64.0, gridcraft_engine::model::DEFAULT_DIGIT_WIDTH).starts_with("Width"));
     }
 
     #[test]

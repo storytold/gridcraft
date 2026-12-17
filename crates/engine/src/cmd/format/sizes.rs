@@ -95,7 +95,7 @@ pub(super) fn col_width(s: &mut Session, p: &Json) -> Result<Json> {
             if !(0.0..=255.0).contains(&c) {
                 return Err(EngineError::Other("Column width must be between 0 and 255 characters.".into()));
             }
-            chars_to_points(c)
+            chars_to_points(c, s.doc()?.wb.styles.digit_width())
         }
         _ => return Err(bad("home.columnWidth", "missing `width` (pixels) or `chars`")),
     };
@@ -114,14 +114,15 @@ pub(super) fn col_width(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
-/// Excel column width in characters (of the default font's digit width, 7 px) → pixels.
-pub fn chars_to_points(c: f64) -> f64 {
+/// Excel column width in characters of `digit`-pixel digits (the Normal font's maximum digit
+/// width) → pixels.
+pub fn chars_to_points(c: f64, digit: f64) -> f64 {
     if c <= 0.0 {
         0.0
     } else if c < 1.0 {
-        (c * 12.0).round()
+        (c * (digit + 5.0)).round()
     } else {
-        (c * 7.0 + 5.0).round()
+        (c * digit + 5.0).round()
     }
 }
 
