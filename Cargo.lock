@@ -1109,7 +1109,7 @@ dependencies = [
 [[package]]
 name = "craft-ai-vlm"
 version = "0.1.0"
-source = "git+https://github.com/alosslessdev/craft-libs?rev=3a2064dbb811692568f4dd0ef1ffc1ad1e79f9f0#3a2064dbb811692568f4dd0ef1ffc1ad1e79f9f0"
+source = "git+https://github.com/storytold/craft-libs?rev=3a2064dbb811692568f4dd0ef1ffc1ad1e79f9f0#3a2064dbb811692568f4dd0ef1ffc1ad1e79f9f0"
 dependencies = [
  "serde",
  "serde_json",
