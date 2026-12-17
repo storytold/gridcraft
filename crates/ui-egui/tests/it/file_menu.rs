@@ -1388,3 +1388,26 @@ fn a_download_asks_before_it_drops_a_print_exclusion() {
         assert_eq!((names.len(), names.first().map(|n| n.ends_with(kind.unwrap_or_default()))), (usize::from(kind.is_some()), kind.map(|_| true)));
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn start_screen_command_is_discoverable_and_changes_only_the_preference() {
+    use gridcraft_ui_egui::control::{self, Outcome};
+    use serde_json::json;
+
+    let mut h = harness(Services::default());
+    let ctx = h.ctx.clone();
+    let Outcome::Done(listed) = control::handle(h.state_mut(), &ctx, "engine.commands", &json!({"search": "options.showStartScreen"})) else {
+        panic!("command discovery returns a response");
+    };
+    assert!(listed["result"].as_array().unwrap().iter().any(|c| c["id"] == "options.showStartScreen" && c["ui"] == true));
+    let page = h.state().backstage.as_ref().map(|b| b.page.id());
+    let dirty = h.state().session.active().unwrap().is_dirty();
+    assert_eq!(h.state_mut().run("options.showStartScreen", json!({"on": true})), Ok(json!({"on": true})));
+    assert!(h.state_mut().run("options.showStartScreen", json!({"on": "false"})).is_err());
+    assert!(h.state().ui.show_start_screen);
+    assert_eq!(h.state_mut().run("options.showStartScreen", json!({})), Ok(json!({"on": false})));
+    assert_eq!(h.state_mut().run("options.showStartScreen", json!({"on": false})), Ok(json!({"on": false})));
+    assert_eq!(h.state().backstage.as_ref().map(|b| b.page.id()), page);
+    assert_eq!(h.state().session.active().unwrap().is_dirty(), dirty);
+}

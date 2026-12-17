@@ -16,7 +16,7 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     {
         let mut show_start_screen = app.ui.show_start_screen;
         if ui.checkbox(&mut show_start_screen, lang.tr("Show the start screen when this application starts")).changed() {
-            app.ui.show_start_screen = show_start_screen;
+            app.run_or_alert("options.showStartScreen", json!({"on": show_start_screen}));
         }
     }
     let mut formula_bar = app.session.prefs.formula_bar;

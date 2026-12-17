@@ -305,6 +305,14 @@ impl SheetApp {
                 Ok(json!({"on": self.ui.edit_directly_in_cells}))
             }
             "options.agents" => self.agents_option(p),
+            #[cfg(not(target_arch = "wasm32"))]
+            "options.showStartScreen" => {
+                self.ui.show_start_screen = match p.get("on") {
+                    Some(v) => v.as_bool().ok_or_else(|| "`on` must be a boolean".to_string())?,
+                    None => !self.ui.show_start_screen,
+                };
+                Ok(json!({"on": self.ui.show_start_screen}))
+            }
             "options.highlightActiveRow" => {
                 self.ui.highlight_active_row = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.highlight_active_row);
                 Ok(json!({"on": self.ui.highlight_active_row}))
