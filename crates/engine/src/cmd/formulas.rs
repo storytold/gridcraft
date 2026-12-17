@@ -1087,7 +1087,7 @@ fn trace_selectable_cell(wb: &Workbook, sheet: &gridcraft_model::Sheet, range: R
     if sheet.merge_at(range.start).is_some() {
         return None;
     }
-    let Some(protection) = sheet.protection.as_ref() else { return None };
+    let protection = sheet.protection.as_ref()?;
     // Stored cells override both row and column styles. Their following rows
     // also represent gaps after rows whose eligible cells are all occupied.
     let mut rows = std::collections::BTreeSet::from([range.start.row]);
