@@ -552,7 +552,7 @@ fn settings_load_reports_the_workbook_without_a_workbook_read() {
     let id = add_addin("aaaaaaaa-0000-4000-8000-00000000000f", "ReadWriteDocument");
     let mut s = session();
     let out = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}], "props": ["workbookId"]}]));
-    assert_eq!(out["results"][0]["workbookId"], json!(s.active().unwrap().title), "{out}");
+    assert_eq!(out["results"][0]["workbookId"], json!(s.active().unwrap().uid), "{out}");
     assert!(gridcraft_plugin::unload(&id));
 }
 
@@ -561,15 +561,49 @@ fn a_settings_save_for_another_workbook_is_refused() {
     let _g = serial();
     let id = add_addin("aaaaaaaa-0000-4000-8000-000000000010", "ReadWriteDocument");
     let mut s = session();
+    let other = s.active().unwrap().uid + 1_000;
     let out = sync(
         &mut s,
         &id,
         json!([{"op": "call", "path": [{"p": "settings"}], "method": "save",
-            "args": [{"theme": "blue"}, {"workbookId": "Another.xlsx"}]}]),
+            "args": [{"theme": "blue"}, {"workbookId": other}]}]),
     );
     assert_eq!(out["error"]["code"], "GeneralException", "{out}");
     let after = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}]}]));
     assert_eq!(after["results"][0], json!({}), "the other workbook's settings were untouched");
+    assert!(gridcraft_plugin::unload(&id));
+}
+
+#[test]
+fn settings_save_checks_the_workbook_uid_not_its_title() {
+    let _g = serial();
+    let id = add_addin("aaaaaaaa-0000-4000-8000-000000000011", "ReadWriteDocument");
+    let mut s = session();
+    let first = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}], "props": ["workbookId"]}]));
+    let book = first["results"][0]["workbookId"].clone();
+    assert_eq!(book, json!(s.active().unwrap().uid), "{first}");
+    let save = |theme: &str| {
+        json!([{"op": "call", "path": [{"p": "settings"}], "method": "save",
+            "args": [{"theme": theme}, {"workbookId": book.clone()}]}])
+    };
+    let ok = sync(&mut s, &id, save("dark"));
+    assert!(ok.get("error").is_none(), "{ok}");
+    // A title change (Save As) keeps the workbook's identity, so a later save still matches.
+    s.active_mut().unwrap().title = "Renamed.xlsx".into();
+    let ok = sync(&mut s, &id, save("light"));
+    assert!(ok.get("error").is_none(), "{ok}");
+    // A second open workbook with the same display title has its own identity: the settings
+    // loaded from the first must not overwrite its store.
+    s.new_workbook();
+    let title = s.active().unwrap().title.clone();
+    s.active_mut().unwrap().title = "Renamed.xlsx".into();
+    assert_eq!(s.active().unwrap().display_title(), "Renamed.xlsx");
+    let second = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}]}]));
+    assert_eq!(second["results"][0], json!({}), "the second workbook starts empty: {second} {title}");
+    let refused = sync(&mut s, &id, save("stolen"));
+    assert_eq!(refused["error"]["code"], "GeneralException", "{refused}");
+    let second = sync(&mut s, &id, json!([{"op": "load", "path": [{"p": "settings"}]}]));
+    assert_eq!(second["results"][0], json!({}), "the refused save left the second workbook untouched");
     assert!(gridcraft_plugin::unload(&id));
 }
 

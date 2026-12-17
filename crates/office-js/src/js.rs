@@ -2,7 +2,7 @@
 //! and the transport to the host.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
 use js_sys::{Array, Function, Object, Promise, Reflect};
@@ -23,11 +23,15 @@ thread_local! {
     static TIMERS: RefCell<HashMap<u64, (JsValue, Closure<dyn FnMut()>)>> = RefCell::new(HashMap::new());
     static NEXT_ID: Cell<u64> = const { Cell::new(1) };
     static SETTINGS: RefCell<Map<String, Json>> = RefCell::new(Map::new());
-    /// Edits made since the last load, including removals: they survive a workbook switch until
-    /// their own save succeeds or fails.
+    /// Edits made since the last acknowledged save, including removals: they survive a failed
+    /// save or a workbook switch until their own save succeeds.
     static SETTINGS_PENDING: RefCell<BTreeMap<String, Option<Json>>> = RefCell::new(BTreeMap::new());
     /// The workbook the settings were loaded from, checked by the host before a save.
-    static SETTINGS_BOOK: RefCell<String> = RefCell::new(String::new());
+    static SETTINGS_BOOK: RefCell<Option<Json>> = const { RefCell::new(None) };
+    /// Settings saves waiting for the one in flight, so each replacement builds on the previous
+    /// save's acknowledged snapshot.
+    static SETTINGS_QUEUE: RefCell<VecDeque<SaveRequest>> = RefCell::new(VecDeque::new());
+    static SETTINGS_SAVING: Cell<bool> = const { Cell::new(false) };
     static INSTALLED: Cell<bool> = const { Cell::new(false) };
     static READY: RefCell<Option<Promise>> = const { RefCell::new(None) };
     /// Whether the library is ready (`Office.initialize` assigned later is called at once).
@@ -177,8 +181,11 @@ impl P {
         self.ctx.borrow().get(&path, name).map(to_js).ok_or_else(|| js_error(&OfficeError::not_loaded(name)))
     }
     fn set(&self, name: &str, v: &JsValue) {
+        self.set_json(name, from_js(v));
+    }
+    fn set_json(&self, name: &str, value: Json) {
         let path = self.ctx.borrow().with_current_names(&self.path);
-        self.ctx.borrow_mut().set(&path, name, from_js(v));
+        self.ctx.borrow_mut().set(&path, name, value);
     }
     fn load(&self, arg: &JsValue) {
         let path = self.ctx.borrow().with_current_names(&self.path);
@@ -206,28 +213,62 @@ fn entries(props: &JsValue) -> Vec<(String, JsValue)> {
         .collect()
 }
 
-/// `proxy.set({...})`: each of `props` as if assigned, `nested` ones into the object they name
-/// (`range.set({format: {font: {bold: true}}})`).
-fn set_all(
+/// What one `set({...})` accepts: scalar properties, or nested objects with their own fields.
+#[derive(Clone, Copy)]
+enum Field {
+    Scalar(&'static str),
+    Nested(&'static str, &'static [Field]),
+}
+
+static RANGE_FONT_FIELDS: &[Field] =
+    &[Field::Scalar("bold"), Field::Scalar("italic"), Field::Scalar("underline"), Field::Scalar("strikethrough"), Field::Scalar("color"), Field::Scalar("size"), Field::Scalar("name")];
+static RANGE_FILL_FIELDS: &[Field] = &[Field::Scalar("color")];
+static RANGE_FORMAT_FIELDS: &[Field] = &[Field::Nested("font", RANGE_FONT_FIELDS), Field::Nested("fill", RANGE_FILL_FIELDS)];
+static RANGE_FIELDS: &[Field] = &[
+    Field::Scalar("values"),
+    Field::Scalar("formulas"),
+    Field::Scalar("numberFormat"),
+    Field::Nested("format", RANGE_FORMAT_FIELDS),
+];
+static WORKSHEET_FIELDS: &[Field] = &[Field::Scalar("name")];
+
+/// Reads `props` once into a flat list of writes `(steps, property, value)`, validating every
+/// key (nested objects included) on the way. The write pass then uses this snapshot, so a
+/// rejected setter never leaves earlier writes queued and a JS getter is never read twice.
+fn plan_fields(
     props: &JsValue,
-    scalar: &[&str],
-    p: &P,
-    mut nested: impl FnMut(&str, &JsValue, bool) -> Option<Result<(), JsValue>>,
-    dry: bool,
+    fields: &[Field],
+    steps: &mut Vec<Json>,
+    writes: &mut Vec<(Vec<Json>, String, Json)>,
 ) -> Result<(), JsValue> {
     if !props.is_object() {
         return Err(js_error(&OfficeError::new("InvalidArgument", "set() takes an object of properties")));
     }
     for (k, v) in entries(props) {
-        if scalar.contains(&k.as_str()) {
-            if !dry {
-                p.set(&k, &v);
+        let field = fields.iter().find(|f| match f {
+            Field::Scalar(name) | Field::Nested(name, _) => *name == k,
+        });
+        match field {
+            Some(Field::Scalar(_)) => writes.push((steps.clone(), k, from_js(&v))),
+            Some(Field::Nested(name, children)) => {
+                steps.push(prop(name));
+                plan_fields(&v, children, steps, writes)?;
+                steps.pop();
             }
-        } else if let Some(r) = nested(&k, &v, dry) {
-            r?;
-        } else {
-            return Err(js_error(&OfficeError::new("InvalidArgument", format!("the property '{k}' can't be set here"))));
+            None => return Err(js_error(&OfficeError::new("InvalidArgument", format!("the property '{k}' can't be set here")))),
         }
+    }
+    Ok(())
+}
+
+/// `proxy.set({...})`: validates the whole object first, then queues the writes from that plan.
+fn set_fields(p: &P, props: &JsValue, fields: &[Field]) -> Result<(), JsValue> {
+    let mut writes = Vec::new();
+    let mut steps = Vec::new();
+    plan_fields(props, fields, &mut steps, &mut writes)?;
+    for (steps, name, value) in writes {
+        let target = steps.iter().fold(p.clone(), |at, step| at.to(step.clone()));
+        target.set_json(&name, value);
     }
     Ok(())
 }
@@ -429,8 +470,7 @@ impl Worksheet {
     }
     /// `set({name})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(&props, &["name"], &self.p, |_, _, _| None, true)?;
-        set_all(&props, &["name"], &self.p, |_, _, _| None, false)
+        set_fields(&self.p, &props, WORKSHEET_FIELDS)
     }
 }
 
@@ -774,15 +814,7 @@ impl Range {
     }
     /// `set({values, formulas, numberFormat, format: {...}})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        let mut nested = |k: &str, v: &JsValue, dry: bool| {
-            (k == "format").then(|| if dry { self.format().set_dry(v.clone()) } else { self.format().set(v.clone()) })
-        };
-        set_all(&props, &["values", "formulas", "numberFormat"], &self.p, &mut nested, true)?;
-        set_all(&props, &["values", "formulas", "numberFormat"], &self.p, &mut nested, false)
-    }
-    /// Validates a nested `format` object without queueing any writes.
-    fn set_dry(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(&props, &["values", "formulas", "numberFormat"], &self.p, |k, v, _| (k == "format").then(|| self.format().set_dry(v.clone())), true)
+        set_fields(&self.p, &props, RANGE_FIELDS)
     }
 }
 
@@ -831,27 +863,7 @@ impl RangeFormat {
     }
     /// `set({font: {...}, fill: {...}})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        let mut nested = |k: &str, v: &JsValue, dry: bool| match k {
-            "font" => Some(if dry { self.font().set_dry(v.clone()) } else { self.font().set(v.clone()) }),
-            "fill" => Some(if dry { self.fill().set_dry(v.clone()) } else { self.fill().set(v.clone()) }),
-            _ => None,
-        };
-        set_all(&props, &[], &self.p, &mut nested, true)?;
-        set_all(&props, &[], &self.p, &mut nested, false)
-    }
-    /// Validates nested font/fill objects without queueing writes.
-    fn set_dry(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(
-            &props,
-            &[],
-            &self.p,
-            |k, v, _| match k {
-                "font" => Some(self.font().set_dry(v.clone())),
-                "fill" => Some(self.fill().set_dry(v.clone())),
-                _ => None,
-            },
-            true,
-        )
+        set_fields(&self.p, &props, RANGE_FORMAT_FIELDS)
     }
 }
 
@@ -924,11 +936,7 @@ impl RangeFont {
     }
     /// `set({bold, italic, underline, strikethrough, color, size, name})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(&props, &["bold", "italic", "underline", "strikethrough", "color", "size", "name"], &self.p, |_, _, _| None, true)?;
-        set_all(&props, &["bold", "italic", "underline", "strikethrough", "color", "size", "name"], &self.p, |_, _, _| None, false)
-    }
-    fn set_dry(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(&props, &["bold", "italic", "underline", "strikethrough", "color", "size", "name"], &self.p, |_, _, _| None, true)
+        set_fields(&self.p, &props, RANGE_FONT_FIELDS)
     }
 }
 
@@ -957,11 +965,7 @@ impl RangeFill {
     }
     /// `set({color})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(&props, &["color"], &self.p, |_, _, _| None, true)?;
-        set_all(&props, &["color"], &self.p, |_, _, _| None, false)
-    }
-    fn set_dry(&self, props: JsValue) -> Result<(), JsValue> {
-        set_all(&props, &["color"], &self.p, |_, _, _| None, true)
+        set_fields(&self.p, &props, RANGE_FILL_FIELDS)
     }
 }
 
@@ -1172,6 +1176,13 @@ fn host_event(text: String) {
     }
 }
 
+/// One queued `saveAsync` call: the workbook it targets, plus its options and callback.
+struct SaveRequest {
+    book: Option<Json>,
+    options: JsValue,
+    callback: Option<Function>,
+}
+
 /// `Office.context.document.settings`: kept here, saved to the host with `saveAsync`.
 fn settings() -> Object {
     let value = |name: &str| {
@@ -1190,45 +1201,77 @@ fn settings() -> Object {
     });
     let save = Closure::<dyn Fn(JsValue, JsValue)>::new(|a: JsValue, b: JsValue| {
         let (options, cb) = options_and_callback(a, b);
-        spawn_local(async move {
-            // The target belongs to the workbook the settings were loaded from. The host checks
-            // it before replacing anything; a switch after this point fails the save explicitly.
-            let book = SETTINGS_BOOK.with(|b| b.borrow().clone());
-            let mut all = SETTINGS.with(|s| s.borrow().clone());
-            let pending = SETTINGS_PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
-            for (name, value) in &pending {
-                match value {
-                    Some(v) => {
-                        all.insert(name.clone(), v.clone());
-                    }
-                    None => {
-                        all.remove(name);
-                    }
-                }
-            }
-            let r = match send(vec![json!({"op": "call", "path": [prop("settings")], "method": "save",
-                "args": [Json::Object(all), json!({"workbookId": book})]})]).await {
-                Ok(answer) => (|| {
-                    let r = crate::core::results(&answer)?;
-                    if r.len() != 1 {
-                        return Err(OfficeError::new("GeneralException", format!("the host answered {} results for 1 action", r.len())));
-                    }
-                    SETTINGS.with(|s| *s.borrow_mut() = match answer.get("results").and_then(|r| r.get(0)) {
-                        Some(Json::Object(saved)) => saved.clone(),
-                        _ => Map::new(),
-                    });
-                    Ok(JsValue::UNDEFINED)
-                })(),
-                Err(e) => {
-                    // Keep the edits so the caller can retry after a transport failure.
-                    SETTINGS_PENDING.with(|p| *p.borrow_mut() = pending);
-                    Err(e)
-                }
-            };
-            finish(cb, options, r);
-        });
+        // The target is the workbook the settings were loaded from; the host checks it before
+        // replacing anything. A switch after this point fails the save explicitly.
+        let book = SETTINGS_BOOK.with(|b| b.borrow().clone());
+        enqueue_save(book, options, cb);
     });
     obj(&[("get", get.into_js_value()), ("set", set.into_js_value()), ("remove", remove.into_js_value()), ("saveAsync", save.into_js_value())])
+}
+
+/// Queues a save; saves run one at a time so each replacement builds on the previous save's
+/// acknowledged snapshot, and only one request is in flight.
+fn enqueue_save(book: Option<Json>, options: JsValue, callback: Option<Function>) {
+    SETTINGS_QUEUE.with(|q| q.borrow_mut().push_back(SaveRequest { book, options, callback }));
+    if !SETTINGS_SAVING.with(|s| s.replace(true)) {
+        spawn_local(save_loop());
+    }
+}
+
+async fn save_loop() {
+    loop {
+        let Some(req) = SETTINGS_QUEUE.with(|q| q.borrow_mut().pop_front()) else {
+            SETTINGS_SAVING.with(|s| s.set(false));
+            return;
+        };
+        let r = run_save(req.book.as_ref()).await;
+        finish(req.callback, req.options, r);
+    }
+}
+
+/// Sends the settings object the host will store: the latest acknowledged snapshot plus every
+/// pending edit/removal. A failed save (host error or transport) puts the edits it carried back
+/// unless a newer edit or removal for the same name exists.
+async fn run_save(book: Option<&Json>) -> Result<JsValue, OfficeError> {
+    let mut all = SETTINGS.with(|s| s.borrow().clone());
+    let taken = SETTINGS_PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    for (name, value) in &taken {
+        match value {
+            Some(v) => {
+                all.insert(name.clone(), v.clone());
+            }
+            None => {
+                all.remove(name);
+            }
+        }
+    }
+    let mut args = vec![Json::Object(all.clone())];
+    if let Some(book) = book {
+        args.push(json!({"workbookId": book.clone()}));
+    }
+    let outcome = match send(vec![json!({"op": "call", "path": [prop("settings")], "method": "save", "args": args})]).await {
+        Ok(answer) => (|| {
+            let results = crate::core::results(&answer)?;
+            if results.len() != 1 {
+                return Err(OfficeError::new("GeneralException", format!("the host answered {} results for 1 action", results.len())));
+            }
+            Ok(JsValue::UNDEFINED)
+        })(),
+        Err(e) => Err(e),
+    };
+    match &outcome {
+        Ok(_) => SETTINGS.with(|s| *s.borrow_mut() = all),
+        Err(_) => SETTINGS_PENDING.with(|p| {
+            let mut pending = p.borrow_mut();
+            for (name, value) in taken {
+                // An edit or removal made while the save was in flight takes precedence.
+                if !pending.contains_key(&name) {
+                    pending.insert(name, value);
+                }
+            }
+        }),
+    }
+    outcome
 }
 
 /// Reads the add-in's saved settings from the host, with the workbook id the host reports. It
@@ -1236,8 +1279,8 @@ fn settings() -> Object {
 async fn load_settings() {
     let r = send(vec![json!({"op": "load", "path": [prop("settings")], "props": ["workbookId"]})]).await;
     if let Ok(answer) = r {
-        if let Some(id) = answer.get("results").and_then(|r| r.get(0)).and_then(|s| s.get("workbookId")).and_then(Json::as_str) {
-            SETTINGS_BOOK.with(|b| *b.borrow_mut() = id.to_string());
+        if let Some(id) = answer.get("results").and_then(|r| r.get(0)).and_then(|s| s.get("workbookId")).filter(|id| !id.is_null()) {
+            SETTINGS_BOOK.with(|b| *b.borrow_mut() = Some(id.clone()));
         }
         if let Some(Json::Object(saved)) = answer.get("results").and_then(|r| r.get(0)).cloned() {
             let mut clean = saved;
@@ -1659,7 +1702,7 @@ fn install_globals() {
     }
     SETTINGS.with(|s| s.borrow_mut().clear());
     SETTINGS_PENDING.with(|p| p.borrow_mut().clear());
-    SETTINGS_BOOK.with(|b| *b.borrow_mut() = String::new());
+    SETTINGS_BOOK.with(|b| *b.borrow_mut() = None);
     IS_READY.with(|r| r.set(false));
     let ready = future_to_promise(async {
         load_settings().await;

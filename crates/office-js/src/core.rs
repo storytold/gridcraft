@@ -302,10 +302,8 @@ impl Ctx {
 
     /// Rewrites a lookup only for renames that happened after the proxy was obtained.
     pub fn with_current_names(&self, path: &[Json]) -> Path {
-        if self.rename_history.is_empty() && self.rename_log.is_empty() {
-            return path.to_vec();
-        }
         let mut p = path.to_vec();
+        let renamed = !self.rename_history.is_empty() || !self.rename_log.is_empty();
         for i in 0..p.len() {
             if i == 0 || p[i - 1].get("p").and_then(Json::as_str) != Some("tables") {
                 continue;
@@ -313,21 +311,25 @@ impl Ctx {
             if p[i].get("m").and_then(Json::as_str) != Some("getItem") {
                 continue;
             }
-            let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) else { continue };
+            // The epoch is library bookkeeping, never a host path step or part of a cache key;
+            // strip it even while no rename exists, so the key doesn't change when one happens.
             let epoch = p[i].get("epoch").and_then(Json::as_u64).unwrap_or(0);
-            let mut current = name.clone();
-            for op in self.rename_history.iter().chain(self.rename_log.iter()).filter(|o| !o.rejected && o.id >= epoch) {
-                if op.from == current {
-                    current = op.to.clone();
+            if renamed
+                && let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string)
+            {
+                let mut current = name.clone();
+                for op in self.rename_history.iter().chain(self.rename_log.iter()).filter(|o| !o.rejected && o.id >= epoch) {
+                    if op.from == current {
+                        current = op.to.clone();
+                    }
+                }
+                if current != name
+                    && let Some(args) = p[i].get_mut("a").and_then(|a| a.as_array_mut())
+                {
+                    args[0] = json!(current);
                 }
             }
-            if current != name
-                && let Some(args) = p[i].get_mut("a").and_then(|a| a.as_array_mut())
-            {
-                args[0] = json!(current);
-            }
             if let Some(obj) = p[i].as_object_mut() {
-                // The epoch is library bookkeeping, never a host path step.
                 obj.remove("epoch");
             }
         }
@@ -782,6 +784,27 @@ mod tests {
         assert!(e.message.contains("load 0 has no result object"), "{}", e.message);
     }
 }
+
+    #[test]
+    fn a_cached_table_stays_readable_after_an_unrelated_rename() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = c.freeze_get_item(&tables, json!("Sales"));
+        let path = c.with_current_names(&sales);
+        assert!(!path.iter().any(|s| s.get("epoch").is_some()), "the epoch never reaches the host path or cache key");
+        c.load(&path, &["name".into()]);
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"results": [{"name": "Sales"}]})).unwrap();
+        assert_eq!(c.get(&path, "name"), Some(&json!("Sales")));
+        // Renaming another table leaves a rename in the log; the Sales proxy must keep its key.
+        let other = c.freeze_get_item(&tables, json!("Costs"));
+        let other_path = c.with_current_names(&other);
+        c.set(&other_path, "name", json!("Expenses"));
+        assert!(!c.rename_log.is_empty() && c.rename_history.is_empty(), "a live rename log must not move the cache key");
+        let after = c.with_current_names(&sales);
+        assert_eq!(after, path);
+        assert_eq!(c.get(&after, "name"), Some(&json!("Sales")), "cached Sales properties survive an unrelated rename");
+    }
 
     #[test]
     fn an_unsent_rename_is_not_folded_into_the_baseline() {

@@ -31,8 +31,13 @@ fn transcripts() -> Result<Option<Vec<PathBuf>>, String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../craft-collab"))
         .join("conformance");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        // No sibling checkout: the transcripts aren't here, so the test skips like an empty one.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => return Ok(None),
+        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
+    };
+    let mut files: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("gridcraft-1-") && n.ends_with(".jsonl")))
         .collect();

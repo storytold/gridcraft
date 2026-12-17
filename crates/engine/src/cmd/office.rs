@@ -223,15 +223,16 @@ fn sync(s: &mut Session, p: &Json) -> Result<Json> {
     };
     s.journal_paused = paused_before;
     s.journal.truncate(journal_len);
-    if let Some((uid, wb, sel, selections, undo_len, redo)) = before
+    if failure.is_some()
+        && let Some((uid, wb, sel, selections, undo_len, redo)) = before
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
     {
         d.undo.truncate(undo_len);
-            d.wb = wb;
-            d.selection = sel;
-            d.sheet_selections = selections;
-            d.calc.rebuild(&d.wb);
-            d.redo = redo;
+        d.wb = wb;
+        d.selection = sel;
+        d.sheet_selections = selections;
+        d.calc.rebuild(&d.wb);
+        d.redo = redo;
     }
     match failure {
         // A failed sync is an answer the task pane reads (the promise rejects), not a command error.
@@ -801,7 +802,9 @@ fn load(s: &mut Session, addin: &str, obj: &Obj, props: &[String]) -> R<Json> {
             if props.iter().any(|p| p == "workbookId")
                 && let Json::Object(map) = &mut settings
             {
-                map.insert("workbookId".into(), json!(s.active().map(|d| d.display_title()).unwrap_or_default()));
+                // The workbook's session identity, not its display title: two workbooks may share
+                // a file name, and a Save As keeps the same workbook open.
+                map.insert("workbookId".into(), json!(s.active().map(|d| d.uid).unwrap_or(0)));
             }
             return Ok(settings);
         }
@@ -1107,10 +1110,10 @@ fn call(s: &mut Session, addin: &str, obj: &Obj, method: &str, args: &[Json]) ->
             if all.to_string().len() > 2 << 20 {
                 return Err(invalid("settings are limited to 2 MB"));
             }
-            if let Some(expected) = args.get(1).and_then(|v| v.get("workbookId")).and_then(Json::as_str) {
-                let actual = s.active().map(|d| d.display_title()).unwrap_or_default();
-                if expected != actual {
-                    return Err(OfficeError("GeneralException", format!("the settings belong to {expected}, not {actual}")));
+            if let Some(expected) = args.get(1).and_then(|v| v.get("workbookId")) {
+                let actual = s.active().map(|d| d.uid).unwrap_or(0);
+                if expected.as_u64() != Some(actual) {
+                    return Err(OfficeError("GeneralException", format!("the settings belong to workbook {expected}, not {actual}")));
                 }
             }
             stage_settings(addin, all);

@@ -2,7 +2,7 @@
 //! against GridCraft's real engine, in-process (`office.sync` is the transport). Run with
 //! `wasm-bindgen-test-runner` (Node).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use gridcraft_engine::Session;
 use js_sys::{Array, Function, Object, Promise, Reflect};
@@ -17,6 +17,7 @@ thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
     static ADDIN: RefCell<String> = const { RefCell::new(String::new()) };
     static EVENTS: RefCell<Vec<Json>> = const { RefCell::new(Vec::new()) };
+    static FAIL_SAVE: Cell<bool> = const { Cell::new(false) };
 }
 
 const MANIFEST: &str = r#"<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="TaskPaneApp">
@@ -36,6 +37,7 @@ fn setup() {
     let mut s = Session::new();
     s.new_workbook();
     SESSION.with(|cell| *cell.borrow_mut() = Some(s));
+    FAIL_SAVE.with(|f| f.set(false));
     install_with_transport(transport);
 }
 
@@ -45,6 +47,11 @@ fn transport(request: String) -> String {
     if req.get("event").is_some() {
         EVENTS.with(|e| e.borrow_mut().push(req));
         return "{}".into();
+    }
+    if FAIL_SAVE.with(|f| f.replace(false)) {
+        let mut out = json!({"error": {"code": "GeneralException", "message": "settings are limited to 2 MB"}});
+        out["id"] = req["id"].clone();
+        return out.to_string();
     }
     let addin = ADDIN.with(|a| a.borrow().clone());
     let answer = SESSION.with(|cell| {
@@ -290,13 +297,90 @@ async fn settings_save_and_come_back_and_requirements_answer() {
     assert!(global("Office").is_object());
 }
 
-async fn document_async_on(o: &JsValue, name: &str) -> JsValue {
+fn document_async_start(o: &JsValue, name: &str) -> Promise {
     let o = o.clone();
     let name = name.to_string();
-    let p = Promise::new(&mut |resolve, _| {
+    Promise::new(&mut |resolve, _| {
         let _ = call(&o, &name, &[resolve.into()]);
-    });
-    JsFuture::from(p).await.unwrap()
+    })
+}
+
+async fn document_async_on(o: &JsValue, name: &str) -> JsValue {
+    JsFuture::from(document_async_start(o, name)).await.unwrap()
+}
+
+#[wasm_bindgen_test]
+async fn a_setter_reads_its_object_once() {
+    setup();
+    let reads = std::rc::Rc::new(Cell::new(0u32));
+    let reads_in = reads.clone();
+    let outcome = excel_run(|ctx| async move {
+        let r = range(&ctx, "Sheet1", "A1");
+        // `format` returns a different object every time it is read: the first is valid, the
+        // second would reject the whole set after `values` was already queued.
+        let getter = Closure::<dyn Fn() -> JsValue>::new(move || {
+            let n = reads_in.get();
+            reads_in.set(n + 1);
+            to_js(&if n == 0 { json!({}) } else { json!({"typo": true}) })
+        });
+        let props = Object::new();
+        let _ = Reflect::set(&props, &"values".into(), &to_js(&json!([[9]])));
+        let desc = Object::new();
+        let _ = Reflect::set(&desc, &"get".into(), &getter.into_js_value());
+        let _ = Reflect::set(&desc, &"enumerable".into(), &true.into());
+        let _ = Reflect::define_property(&props, &"format".into(), &desc);
+        let set: Function = g(&r, "set").dyn_into().unwrap();
+        let err = set.call1(&r, &props).unwrap_err();
+        assert_eq!(code(&err), "InvalidArgument");
+        Ok(JsValue::UNDEFINED)
+    })
+    .await
+    .unwrap();
+    let _ = outcome;
+    assert_eq!(reads.get(), 1, "the input object is read exactly once");
+    assert_eq!(engine("sheet.read", json!({"range": "A1"}))["values"], json!([[null]]), "the rejected setter queued nothing");
+}
+
+#[wasm_bindgen_test]
+async fn settings_saves_are_serialized_and_acknowledged() {
+    setup();
+    let office = global("Office");
+    let _ = JsFuture::from(call(&office, "onReady", &[]).dyn_into::<Promise>().unwrap()).await.unwrap();
+    let settings = g(&g(&g(&office, "context"), "document"), "settings");
+    call(&settings, "set", &[s("a"), s("1")]);
+    let first = document_async_start(&settings, "saveAsync");
+    call(&settings, "set", &[s("b"), s("2")]);
+    let second = document_async_start(&settings, "saveAsync");
+    let r1 = JsFuture::from(first).await.unwrap();
+    let r2 = JsFuture::from(second).await.unwrap();
+    assert_eq!(g(&r1, "status").as_string().as_deref(), Some("succeeded"));
+    assert_eq!(g(&r2, "status").as_string().as_deref(), Some("succeeded"));
+    assert_eq!(call(&settings, "get", &[s("a")]).as_string().as_deref(), Some("1"), "the acknowledged snapshot stays readable");
+    assert_eq!(call(&settings, "get", &[s("b")]).as_string().as_deref(), Some("2"));
+    // Both values reached the host: the second save built on the first one's snapshot.
+    install_with_transport_again();
+    let _ = JsFuture::from(call(&office, "onReady", &[]).dyn_into::<Promise>().unwrap()).await.unwrap();
+    assert_eq!(call(&settings, "get", &[s("a")]).as_string().as_deref(), Some("1"));
+    assert_eq!(call(&settings, "get", &[s("b")]).as_string().as_deref(), Some("2"));
+}
+
+#[wasm_bindgen_test]
+async fn a_failed_settings_save_keeps_pending_edits() {
+    setup();
+    let office = global("Office");
+    let _ = JsFuture::from(call(&office, "onReady", &[]).dyn_into::<Promise>().unwrap()).await.unwrap();
+    let settings = g(&g(&g(&office, "context"), "document"), "settings");
+    call(&settings, "set", &[s("theme"), s("dark")]);
+    FAIL_SAVE.with(|f| f.set(true));
+    let r = document_async_on(&settings, "saveAsync").await;
+    assert_eq!(g(&r, "status").as_string().as_deref(), Some("failed"));
+    assert_eq!(call(&settings, "get", &[s("theme")]).as_string().as_deref(), Some("dark"), "the failed edit is still pending");
+    let r = document_async_on(&settings, "saveAsync").await;
+    assert_eq!(g(&r, "status").as_string().as_deref(), Some("succeeded"));
+    assert_eq!(call(&settings, "get", &[s("theme")]).as_string().as_deref(), Some("dark"));
+    install_with_transport_again();
+    let _ = JsFuture::from(call(&office, "onReady", &[]).dyn_into::<Promise>().unwrap()).await.unwrap();
+    assert_eq!(call(&settings, "get", &[s("theme")]).as_string().as_deref(), Some("dark"));
 }
 
 /// Reinstalls over the same session (the settings stay in the host).
