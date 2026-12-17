@@ -74,6 +74,7 @@ impl SheetApp {
             selected_object: None,
             chart_cache: Default::default(),
             spark_cache: Default::default(),
+            name_volatility: Default::default(),
             clipboard_text_at_copy: None,
             cut_text: None,
             accepted_losses: Default::default(),

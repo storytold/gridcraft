@@ -90,13 +90,14 @@ fn quantize(v: f32) -> f32 {
 /// painted (`None` when it is not the active document's own, which cannot be tied to a uid).
 pub(crate) struct Sparks<'a> {
     cache: &'a Mutex<SparkCache>,
+    names: &'a Mutex<crate::namevolatile::NameVolatility>,
     doc: Option<(u64, &'a Arc<Workbook>)>,
 }
 
 impl<'a> Sparks<'a> {
     pub(crate) fn of(app: &'a SheetApp, wb: &Workbook) -> Self {
         let doc = app.session.active().filter(|d| std::ptr::eq(Arc::as_ptr(&d.wb), wb)).map(|d| (d.uid, &d.wb));
-        Sparks { cache: &app.spark_cache, doc }
+        Sparks { cache: &app.spark_cache, names: &app.name_volatility, doc }
     }
 
     /// Calls `paint` with the primitives of sparkline `index` of sheet `si`, laid out for `size`.
@@ -111,7 +112,10 @@ impl<'a> Sparks<'a> {
             doc_wb,
             (si, index),
             size,
-            || gridcraft_chart::formula_is_volatile(wb, si, &sp.source),
+            || {
+                let mut names = || self.names.lock().unwrap_or_else(PoisonError::into_inner).get(doc_wb);
+                gridcraft_chart::formula_is_volatile_with(wb, si, &sp.source, &mut names)
+            },
             || render(wb, si, sp, size),
         );
         paint(&prims);

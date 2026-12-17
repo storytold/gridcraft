@@ -187,7 +187,15 @@ fn eval_list_in(wb: &Workbook, sheet: usize, formula: &str, limit: usize, depth:
 /// the workbook has a defined name that is volatile, as such a target can reach volatility only
 /// through a name.
 pub fn has_volatile_series(wb: &Workbook, sheet: usize, ch: &Chart) -> bool {
-    let mut scan = Scan::new(true);
+    has_volatile_series_with(wb, sheet, ch, &mut || has_volatile_name(wb))
+}
+
+/// [`has_volatile_series`] with the answer to "does the workbook have a volatile defined name"
+/// supplied by `names` (see [`has_volatile_name`]), so a caller that checks many formulas of one
+/// workbook can work it out once. `names` is called at most once, and only when a computed
+/// `INDIRECT` target makes it matter.
+pub fn has_volatile_series_with(wb: &Workbook, sheet: usize, ch: &Chart, names: &mut dyn FnMut() -> bool) -> bool {
+    let mut scan = Scan::new(true, names);
     ch.series.iter().any(|s| {
         [s.name.as_deref(), s.categories.as_deref(), Some(s.values.as_str()), s.bubble_sizes.as_deref()]
             .into_iter()
@@ -200,7 +208,13 @@ pub fn has_volatile_series(wb: &Workbook, sheet: usize, ch: &Chart) -> bool {
 /// `RANDBETWEEN`, `RANDARRAY`), directly or through the defined names it uses, with the same
 /// rules as [`has_volatile_series`]: a result evaluated from it earlier may be stale.
 pub fn formula_is_volatile(wb: &Workbook, sheet: usize, f: &str) -> bool {
-    formula_volatile(wb, sheet, f, 0, &mut Scan::new(true))
+    formula_is_volatile_with(wb, sheet, f, &mut || has_volatile_name(wb))
+}
+
+/// [`formula_is_volatile`] with the answer of [`has_volatile_name`] supplied by `names`, as for
+/// [`has_volatile_series_with`].
+pub fn formula_is_volatile_with(wb: &Workbook, sheet: usize, f: &str, names: &mut dyn FnMut() -> bool) -> bool {
+    formula_volatile(wb, sheet, f, 0, &mut Scan::new(true, names))
 }
 
 /// Names followed inside names before a formula counts as volatile.
@@ -212,7 +226,7 @@ const MAX_NAMES_FOLLOWED: usize = 64;
 type Seen<'a> = Vec<(&'a gridcraft_model::DefinedName, usize)>;
 
 /// State of one volatility check.
-struct Scan<'a> {
+struct Scan<'a, 'n> {
     seen: Seen<'a>,
     /// Whether a computed `INDIRECT` target counts (when the workbook has a volatile name). Off
     /// while the names themselves are checked: a name over `INDIRECT(cell)` is not volatile of
@@ -220,26 +234,30 @@ struct Scan<'a> {
     computed_counts: bool,
     /// Whether the workbook has a volatile name, once worked out.
     name_volatile: Option<bool>,
+    /// Works out whether the workbook has a volatile name.
+    names: &'n mut dyn FnMut() -> bool,
 }
 
-impl Scan<'_> {
-    fn new(computed_counts: bool) -> Self {
-        Scan { seen: Vec::new(), computed_counts, name_volatile: None }
+impl<'n> Scan<'_, 'n> {
+    fn new(computed_counts: bool, names: &'n mut dyn FnMut() -> bool) -> Self {
+        Scan { seen: Vec::new(), computed_counts, name_volatile: None, names }
     }
 }
 
 /// Whether any defined name of `wb` is volatile or cannot be shown stable, leaving out the
-/// computed `INDIRECT` targets inside names.
-fn has_volatile_name(wb: &Workbook) -> bool {
+/// computed `INDIRECT` targets inside names. The answer holds for the workbook as it is: a caller
+/// that keeps it must drop it when the workbook is written.
+pub fn has_volatile_name(wb: &Workbook) -> bool {
     wb.names.iter().any(|n| {
         let at = n.scope.unwrap_or(0);
-        let mut scan = Scan::new(false);
+        let mut unused = || false;
+        let mut scan = Scan::new(false, &mut unused);
         scan.seen.push((n, at));
         formula_volatile(wb, at, &n.formula, 1, &mut scan)
     })
 }
 
-fn formula_volatile<'a>(wb: &'a Workbook, sheet: usize, f: &str, depth: u32, scan: &mut Scan<'a>) -> bool {
+fn formula_volatile<'a>(wb: &'a Workbook, sheet: usize, f: &str, depth: u32, scan: &mut Scan<'a, '_>) -> bool {
     if calls_volatile(f) {
         return true;
     }
@@ -247,7 +265,7 @@ fn formula_volatile<'a>(wb: &'a Workbook, sheet: usize, f: &str, depth: u32, sca
     // literal text argument are followed like the ones written directly.
     let (literals, computed) = indirect_literals(f);
     // A computed reference can resolve to a volatile name without mentioning it in the formula.
-    if computed && scan.computed_counts && *scan.name_volatile.get_or_insert_with(|| has_volatile_name(wb)) {
+    if computed && scan.computed_counts && *scan.name_volatile.get_or_insert_with(&mut *scan.names) {
         return true;
     }
     name_tokens(f).into_iter().chain(literals.iter().flat_map(|l| name_tokens(l))).any(|t| {

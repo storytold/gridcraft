@@ -185,6 +185,28 @@ mod tests {
     }
 
     #[test]
+    fn the_name_scan_runs_once_per_workbook_allocation() {
+        use crate::namevolatile::NameVolatility;
+        let name = |formula: &str| gridcraft_engine::model::DefinedName {
+            name: "Clock".into(),
+            scope: None,
+            formula: formula.into(),
+            comment: String::new(),
+            hidden: false,
+        };
+        let mut memo = NameVolatility::default();
+        let mut w = wb();
+        assert!(!memo.get(&w));
+        assert!(!memo.get(&w));
+        assert_eq!(memo.scans, 1, "the same workbook is not scanned again");
+        // Sole owner of the Arc: without the Weak this write would happen in place.
+        Arc::make_mut(&mut w).names.push(name("NOW()"));
+        assert!(memo.get(&w), "a written workbook is scanned again");
+        assert!(memo.get(&w));
+        assert_eq!(memo.scans, 2);
+    }
+
+    #[test]
     fn a_workbook_written_after_caching_is_never_taken_for_the_cached_one() {
         let mut cache = ChartCache::default();
         let mut w = wb();
@@ -502,6 +524,8 @@ mod tests {
         h.run_steps(4);
         let n = rendered_after(&mut h, |h| h.run_steps(20));
         assert_eq!(n, 0, "no name is volatile: both charts stay cached");
+        let scans = h.state().name_volatility.lock().unwrap().scans;
+        assert_eq!(scans, 1, "the names are scanned once for the workbook, not on every frame or chart");
         // A volatile name anywhere in the workbook could be the one the target picks.
         define(&mut h, "Clock", "NOW()");
         h.run_steps(4);
