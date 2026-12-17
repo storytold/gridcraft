@@ -67,7 +67,7 @@ fn french_shows_the_dialog_translated_and_none_as_the_operation() {
         "Aucune",
         "Ignorer les cellules vides",
         "Transposer (E)",
-        "Coller avec liaison",
+        "Coller la liaison",
     ] {
         assert!(h.query_by_label(label).is_some(), "no {label}");
     }
