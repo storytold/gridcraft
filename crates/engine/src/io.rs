@@ -16,6 +16,11 @@ pub const XLSX_FUNCTIONS: gridcraft_xlsx::FunctionInfo = gridcraft_xlsx::Functio
     is_scalar_arg: |name, i| gridcraft_functions::lookup(name).is_none_or(|s| s.is_scalar_arg(i)),
 };
 
+/// Most cells (rows × columns, blanks included) a delimited-text open, paste or Get Data import
+/// accepts. Parsing stops with `TooLarge` past it, so a hostile file cannot allocate without bound
+/// and a few sparse records or one far-away CSV cell cannot expand into a rectangle of billions of slots.
+pub(crate) const MAX_IMPORT_CELLS: u64 = 10_000_000;
+
 /// File formats GridCraft reads or writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
@@ -386,7 +391,12 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             Ok((wb, warnings))
         }
         Some(FileKind::Tsv) => {
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: b'\t', parse_values: !csv_as_text, ..Default::default() };
+            let opts = gridcraft_xlsx::CsvOptions {
+                delimiter: b'\t',
+                parse_values: !csv_as_text,
+                max_used_cells: Some(MAX_IMPORT_CELLS),
+                ..Default::default()
+            };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
             // Tab is what makes it a .tsv/.txt; saved as .csv it gets the CSV default.
             wb.csv_delimiter = None;
@@ -394,7 +404,12 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             Ok((wb, report.warnings))
         }
         _ => {
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_as_text, ..Default::default() };
+            let opts = gridcraft_xlsx::CsvOptions {
+                delimiter: 0,
+                parse_values: !csv_as_text,
+                max_used_cells: Some(MAX_IMPORT_CELLS),
+                ..Default::default()
+            };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
             if let Some(sh) = wb.sheet_mut(0)
                 && report.fields > sh.used_range().map_or(1, |range| range.end.col + 1)
@@ -498,7 +513,12 @@ fn read_html_table(name: &str, kind: Option<FileKind>, bytes: &[u8], csv_as_text
         tsv.push_str(&fields.join("\t"));
         tsv.push('\n');
     }
-    let opts = gridcraft_xlsx::CsvOptions { delimiter: b'\t', parse_values: !csv_as_text, ..Default::default() };
+    let opts = gridcraft_xlsx::CsvOptions {
+        delimiter: b'\t',
+        parse_values: !csv_as_text,
+        max_used_cells: Some(MAX_IMPORT_CELLS),
+        ..Default::default()
+    };
     let read = gridcraft_xlsx::read_csv_with_report(tsv.as_bytes(), &opts).map_err(|e| EngineError::Other(e.to_string()));
     Some(read.map(|(mut wb, report)| {
         wb.csv_delimiter = None;
