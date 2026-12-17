@@ -1407,78 +1407,58 @@ struct ElementSpan {
     end: usize,
 }
 
-/// The index just past the `>` closing the tag that starts at `open`, skipping quoted attribute
-/// values (a `>` may appear inside one).
-fn tag_end(bytes: &[u8], open: usize) -> Option<usize> {
-    let mut index = open + 1;
-    let mut closing: Option<u8> = None;
-    while let Some(byte) = bytes.get(index).copied() {
-        match closing {
-            Some(quote) if byte == quote => closing = None,
-            Some(_) => {}
-            None => match byte {
-                b'"' | b'\'' => closing = Some(byte),
-                b'>' => return Some(index + 1),
-                _ => {}
-            },
-        }
-        index += 1;
-    }
-    None
+/// Whether an XML name's local part matches `name`, so a namespace-prefixed tag names the same
+/// element.
+fn local_matches(qname: &str, name: &str) -> bool {
+    qname.rsplit(':').next().unwrap_or(qname) == name
 }
 
-/// The end of the `</name>` tag matching an element whose content starts at `from`.
-fn end_tag(text: &str, name: &str, from: usize) -> Option<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let mut index = from;
-    while index < bytes.len() {
-        let close = index + text.get(index..)?.find("</")?;
-        let tail = text.get(close + 2..)?;
-        let name_end = close + 2 + tail.find(|c: char| c.is_whitespace() || c == '>')?;
-        let end = tag_end(bytes, close)?;
-        if local_name(text.get(close + 2..name_end)?) == name {
-            return Some((close, end));
-        }
-        index = end;
-    }
-    None
-}
-
-/// The first `<name>` element at or after `from`, matched by local name so a namespace-prefixed
-/// tag names the same element and attribute quoting does not matter.
+/// The first `<name>` element at or after byte offset `from`, matched by local name. The event
+/// stream decides where tags begin and end, so a `</Size>` or `<Size>` inside a comment or CDATA
+/// is never mistaken for markup.
 fn element_span(text: &str, name: &str, from: usize) -> Option<ElementSpan> {
-    let bytes = text.as_bytes();
-    let mut index = from;
-    while index < bytes.len() {
-        let open = index + text.get(index..)?.find('<')?;
-        let tail = text.get(open + 1..)?;
-        if tail.starts_with("!--") {
-            index = open + text.get(open..)?.find("-->")? + 3;
-            continue;
+    let rest = text.get(from..)?;
+    let mut reader = Reader::from_str(rest);
+    reader.config_mut().trim_text(false);
+    let mut position = 0usize;
+    // (start, content_start) of the matched element once opened, relative to `rest`.
+    let mut open: Option<(usize, usize)> = None;
+    let mut depth = 0usize;
+    loop {
+        let event = reader.read_event().ok()?;
+        let end = usize::try_from(reader.buffer_position()).ok()?;
+        let start = position;
+        position = end;
+        match event {
+            Event::Eof => return None,
+            Event::Start(tag) if local_matches(tag.name().as_ref(), name) => {
+                if open.is_none() {
+                    open = Some((start, end));
+                    depth = 1;
+                } else {
+                    depth = depth.saturating_add(1);
+                }
+            }
+            Event::Empty(tag) if open.is_none() && local_matches(tag.name().as_ref(), name) => {
+                // A self-closing tag has no content and no end tag.
+                let after = from.checked_add(end)?;
+                return Some(ElementSpan { start: from.checked_add(start)?, content_start: after, content_end: after, end: after });
+            }
+            Event::End(tag) if open.is_some() && local_matches(tag.name().as_ref(), name) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let (element_start, content_start) = open?;
+                    return Some(ElementSpan {
+                        start: from.checked_add(element_start)?,
+                        content_start: from.checked_add(content_start)?,
+                        content_end: from.checked_add(start)?,
+                        end: from.checked_add(end)?,
+                    });
+                }
+            }
+            _ => {}
         }
-        if tail.starts_with("![CDATA[") {
-            index = open + text.get(open..)?.find("]]>")? + 3;
-            continue;
-        }
-        // Declarations, doctypes and end tags carry no element to match.
-        if tail.starts_with('?') || tail.starts_with('!') || tail.starts_with('/') {
-            index = tag_end(bytes, open)?;
-            continue;
-        }
-        let name_end = open + 1 + tail.find(|c: char| c.is_whitespace() || c == '/' || c == '>')?;
-        let start_tag_end = tag_end(bytes, open)?;
-        if local_name(text.get(open + 1..name_end)?) != name {
-            index = start_tag_end;
-            continue;
-        }
-        // A self-closing tag has no content and no end tag.
-        if bytes.get(start_tag_end.checked_sub(2)?) == Some(&b'/') {
-            return Some(ElementSpan { start: open, content_start: start_tag_end, content_end: start_tag_end, end: start_tag_end });
-        }
-        let (content_end, end) = end_tag(text, name, start_tag_end)?;
-        return Some(ElementSpan { start: open, content_start: start_tag_end, content_end, end });
     }
-    None
 }
 
 /// The decoded, trimmed text of `text`'s first `name` element.
@@ -1717,6 +1697,27 @@ mod tests {
         let mut content = vec![0xFF, 0xFE];
         content.extend_from_slice(&encode_utf16(log));
         assert!(update_log_content(&content, "SCRIPT", 42).is_err(), "a self-closing <Size/> has no content to replace");
+    }
+
+    #[test]
+    fn backup_log_end_tag_ignores_comments_and_cdata() -> Result<()> {
+        // A `</Size>` inside an XML comment or CDATA is not the element's closing tag: splicing at
+        // the false tag kept it and the real closing tag, leaving invalid XML in the log.
+        let commented = "<BackupLog><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath>SCRIPT</StoragePath>\
+                         <Size><!-- old </Size> -->10</Size></BackupFile></BackupLog>";
+        let cdata = "<BackupLog><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath>SCRIPT</StoragePath>\
+                     <Size><![CDATA[</Size>]]>10</Size></BackupFile></BackupLog>";
+        for log in [commented, cdata] {
+            let mut content = vec![0xFF, 0xFE];
+            content.extend_from_slice(&encode_utf16(log));
+            let updated = update_log_content(&content, "SCRIPT", 42)?.ok_or_else(|| ModelFileError::Corrupt("no update".into()))?;
+            let text = decode_utf16(updated.strip_prefix(&[0xFF, 0xFE]).unwrap_or(&updated), true)?;
+            assert!(text.contains("<Size>42</Size>"), "the size replaces the whole element content once: {text}");
+            assert_eq!(text.matches("</Size>").count(), 1, "no stray closing tag survives: {text}");
+            let parsed = parse_xml(&text)?;
+            assert!(parsed.find_descendant("BackupFile").is_some(), "{text}");
+        }
+        Ok(())
     }
 
     #[test]

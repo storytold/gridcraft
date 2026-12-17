@@ -836,6 +836,38 @@ fn connection_names_are_resolved_from_the_kept_connections_part() {
     assert!(!wb_xml.contains("connection=\"\""), "{wb_xml}");
 }
 
+#[test]
+fn connection_names_with_xml_entities_are_saved_once_encoded() {
+    let kept = r#"<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="1" keepAlive="1" name="ThisWorkbookDataModel" description="Data Model" type="5"><dbPr connection="Data Model Connection" command="Model" commandType="1"/></connection><connection id="2" name="Data &amp; Ops!Sales" type="102"/></connections>"#;
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: crate::pivot_model::CT_CONNECTIONS.into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut spec = spec();
+    for table in &mut spec.tables {
+        table.connection.clear();
+    }
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    let wb_xml = text(&parts, "xl/workbook.xml");
+    assert!(wb_xml.contains("connection=\"Data &amp; Ops!Sales\""), "the connection name is encoded once: {wb_xml}");
+    assert!(!wb_xml.contains("&amp;amp;"), "the entity must not be double-encoded: {wb_xml}");
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots.len(), 1);
+    assert!(
+        pivots[0].spec.tables.iter().any(|table| table.name == "Sales" && table.connection == "Data & Ops!Sales"),
+        "the decoded name is kept: {:?}",
+        pivots[0].spec.tables
+    );
+}
+
 /// A package with a workbook-level data-model database and its `powerPivotData` relationship.
 fn with_model_part() -> Vec<u8> {
     with_model_part_data(b"the model database")
@@ -1594,6 +1626,28 @@ fn a_new_model_connection_does_not_reuse_a_non_model_id() {
 }
 
 #[test]
+fn a_namespace_prefixed_connections_part_is_patched() {
+    let mut wb = workbook();
+    let kept = r#"<?xml version="1.0"?><s:connections xmlns:s="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><s:connection id="4" name="Query - Sales" type="1"/></s:connections>"#;
+    wb.preserved = Some(Arc::new(Preserved {
+        parts: vec![PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: crate::pivot_model::CT_CONNECTIONS.into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect("a prefixed connections part is patched");
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    let connections = text(&parts, "xl/connections.xml");
+    assert!(connections.contains("Query - Sales"), "{connections}");
+    assert!(connections.contains("name=\"ThisWorkbookDataModel\""), "{connections}");
+    assert!(connections.contains("</s:connections>"), "{connections}");
+    assert!(text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml").contains("connectionId=\"1\""), "the new connection id is used");
+}
+
+#[test]
 fn a_fresh_pivot_name_is_reserved_across_sheet_owned_definitions() {
     let mut wb = workbook();
     attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
@@ -1872,6 +1926,49 @@ fn a_structured_blank_member_uses_its_own_shared_item() {
     let table = text(&parts, "xl/pivotTables/pivotTable1.xml");
     let body = table.split("<colItems count=\"1\">").nth(1).unwrap_or_else(|| panic!("{table}")).split("</colItems>").next().unwrap();
     assert_eq!(body, "<i><x v=\"1\"/></i>", "the blank member is shared item 1, not the text spelled (blank): {table}");
+}
+
+#[test]
+fn structured_members_fill_missing_shared_items_and_keep_blank_distinct() {
+    // The caller leaves the member lists empty; the structured report metadata still names its
+    // members. The writer must build the shared items from it instead of emitting the unknown
+    // index sentinel for an ordinary data item.
+    let mut spec = spec();
+    spec.row_fields = vec![field("Sales", "Region")];
+    spec.row_members.clear();
+    spec.column_fields = vec![field("Products", "Category")];
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.grand_totals = false;
+    let report = ModelPivotReport {
+        cells: vec![
+            vec![Value::text("Region"), Value::text("(blank)"), Value::text("(blank)")],
+            vec![Value::text("(blank)"), Value::number(10.0), Value::number(20.0)],
+            vec![Value::text("(blank)"), Value::number(30.0), Value::number(40.0)],
+        ],
+        rows: vec![
+            ModelPivotRow { kind: ModelPivotRowKind::Header, members: Vec::new() },
+            ModelPivotRow { kind: ModelPivotRowKind::Data, members: vec![Some(ModelPivotScalar::Blank)] },
+            ModelPivotRow { kind: ModelPivotRowKind::Data, members: vec![Some(ModelPivotScalar::Text("(blank)".into()))] },
+        ],
+        columns: vec![
+            ModelPivotRow { kind: ModelPivotRowKind::Data, members: vec![Some(ModelPivotScalar::Blank)] },
+            ModelPivotRow { kind: ModelPivotRowKind::Data, members: vec![Some(ModelPivotScalar::Text("(blank)".into()))] },
+        ],
+        header_row: Some(0),
+        data_start: Some(1),
+        data_col: Some(1),
+    };
+    let bytes = write_model_pivot_report(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
+    let parts = entries(&bytes);
+    let cache = text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml");
+    assert!(cache.contains("<m/><s v=\"(blank)\"/>"), "blank and the text spelled (blank) are two shared items: {cache}");
+    let table = text(&parts, "xl/pivotTables/pivotTable1.xml");
+    assert!(!table.contains("4294967295"), "no unknown-item index may be written: {table}");
+    let rows = table.split("<rowItems count=\"2\">").nth(1).unwrap_or_else(|| panic!("{table}")).split("</rowItems>").next().unwrap();
+    assert_eq!(rows, "<i><x/></i><i><x v=\"1\"/></i>", "typed rows select shared items 0 and 1: {table}");
+    let cols = table.split("<colItems count=\"2\">").nth(1).unwrap_or_else(|| panic!("{table}")).split("</colItems>").next().unwrap();
+    assert_eq!(cols, "<i><x/></i><i><x v=\"1\"/></i>", "typed columns select shared items 0 and 1: {table}");
 }
 
 /// A kept PivotTable definition naming its cache only by `cacheId`, as a workbook that was

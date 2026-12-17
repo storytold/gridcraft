@@ -56,6 +56,8 @@ use std::sync::Arc;
 
 use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text};
 use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedXml, Workbook};
+use quick_xml::Reader;
+use quick_xml::events::Event;
 
 use crate::IoError;
 use crate::ReadReport;
@@ -520,6 +522,30 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
     Ok(())
 }
 
+/// Adds the members structured report metadata names to the axis member lists, so a caller that
+/// leaves `row_members`/`column_members` empty (or lists only some members) still gets a shared
+/// item for every typed item index the PivotTable writes. Typed equality keeps `Blank` distinct
+/// from `Text("(blank)")`.
+fn enrich_axis_members(axis: &[ModelPivotFieldRef], members: &mut Vec<Vec<ModelPivotScalar>>, rows: &[ModelPivotRow]) -> Result<(), IoError> {
+    if members.is_empty() {
+        members.resize_with(axis.len(), Vec::new);
+    }
+    for row in rows {
+        for (field, member) in row.members.iter().enumerate().take(axis.len()) {
+            let Some(member) = member else { continue };
+            let Some(list) = members.get_mut(field) else { continue };
+            if list.iter().any(|existing| existing == member) {
+                continue;
+            }
+            if list.len() >= MAX_ITEMS {
+                return Err(IoError::Format("the model PivotTable has too many shared items".into()));
+            }
+            list.push(member.clone());
+        }
+    }
+    Ok(())
+}
+
 /// One hierarchy in the cache: a table column or a measure.
 struct Hierarchy {
     unique_name: String,
@@ -873,17 +899,17 @@ fn axis_item_cache(
     kinds: Option<&[ModelPivotRowKind]>,
     data_fields: Option<&[usize]>,
     totals: (bool, bool),
-) -> String {
+) -> Result<String, IoError> {
     if field_indices.is_empty() {
         // A values-only axis has no grouping field, but its physical measure columns still need an
         // item each: without them the column names no data field and Excel shows the wrong measure.
-        let Some(data_fields) = data_fields.filter(|fields| !fields.is_empty()) else { return String::new() };
+        let Some(data_fields) = data_fields.filter(|fields| !fields.is_empty()) else { return Ok(String::new()) };
         let count = data_fields.len().min(labels.len().max(1));
         let mut out = String::new();
         for field in data_fields.iter().take(count) {
             let _ = write!(out, "<i i=\"{field}\"/>");
         }
-        return format!("<{tag} count=\"{count}\">{out}</{tag}>");
+        return Ok(format!("<{tag} count=\"{count}\">{out}</{tag}>"));
     }
     let (grand_totals, subtotals) = totals;
     let known: Vec<Vec<String>> = (0..field_indices.len())
@@ -937,7 +963,7 @@ fn axis_item_cache(
             None => !named && (first.eq_ignore_ascii_case("Grand Total") || first.to_ascii_lowercase().starts_with("grand total | ")),
         };
         let indexes: Vec<u32> = (0..field_indices.len())
-            .map(|field| {
+            .map(|field| -> Result<u32, IoError> {
                 let list = members
                     .get(field)
                     .filter(|list| !list.is_empty())
@@ -947,11 +973,19 @@ fn axis_item_cache(
                 // blank shared item, not the text item spelled `(blank)`. Label matching is for the
                 // reports that carry no structured metadata.
                 match typed.and_then(|rows| rows.get(position)).and_then(|row| row.get(field)).and_then(Option::as_ref) {
-                    Some(member) => typed_member_index(list.unwrap_or(&[]), member),
-                    None => member_index(list.unwrap_or(&[]), row.get(field).and_then(Option::as_deref)),
+                    Some(member) => {
+                        let index = typed_member_index(list.unwrap_or(&[]), member);
+                        if index == UNKNOWN_ITEM {
+                            return Err(IoError::Format(
+                                "the structured report names a member that is not among the pivot field's shared items".into(),
+                            ));
+                        }
+                        Ok(index)
+                    }
+                    None => Ok(member_index(list.unwrap_or(&[]), row.get(field).and_then(Option::as_deref))),
                 }
             })
-            .collect();
+            .collect::<Result<Vec<u32>, IoError>>()?;
         let data_field = data_fields.and_then(|fields| fields.get(position).copied());
         if grand {
             grand_written = true;
@@ -993,7 +1027,7 @@ fn axis_item_cache(
             None => push(Some("grand"), &zeros, None, &mut out, &mut count),
         }
     }
-    format!("<{tag} count=\"{count}\">{out}</{tag}>")
+    Ok(format!("<{tag} count=\"{count}\">{out}</{tag}>"))
 }
 
 /// A report cell's label, trimmed; blank cells do not name a member.
@@ -1038,7 +1072,7 @@ impl<'a> ReportView<'a> {
 }
 
 #[allow(clippy::cognitive_complexity)] // One flat XML builder: splitting it hides the output order.
-fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_>) -> String {
+fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_>) -> Result<String, IoError> {
     let (hierarchies, fields, _) = plan_fields(spec);
     let rows = report.cells.len();
     let cols = report.cells.iter().map(Vec::len).max().unwrap_or(0);
@@ -1254,7 +1288,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
         row_kinds.as_deref(),
         None,
         (spec.grand_totals, spec.row_subtotals),
-    ));
+    )?);
     s.push_str(&axis_xml("colFields", &col_x, values_on_columns));
     // The renderer lays headers out as one physical column per member/measure pair: the data field
     // cycles through the values in that order, and each column gets exactly one item.
@@ -1269,7 +1303,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
         col_kinds.as_deref(),
         Some(&column_data_fields),
         (spec.grand_totals, spec.column_subtotals),
-    ));
+    )?);
 
     if !spec.filters.is_empty() {
         let _ = write!(s, "<pageFields count=\"{}\">", spec.filters.len());
@@ -1341,7 +1375,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, report: ReportView<'_
     s.push_str(&usages("rowHierarchiesUsage", "rowHierarchyUsage", &row_x, false));
     s.push_str(&usages("colHierarchiesUsage", "colHierarchyUsage", &col_x, values_on_columns));
     s.push_str("</pivotTableDefinition>");
-    s
+    Ok(s)
 }
 
 // ---------------------------------------------------------------- attaching to a workbook
@@ -1464,8 +1498,11 @@ fn append_xml_before(xml: &mut String, close: &str, insert: &str) -> bool {
 }
 
 fn model_connection_xml(id: u32) -> String {
+    // Declare the default namespace on the connection itself: the connections part it is inserted
+    // into may use a namespace prefix (`<s:connections>`), and an unprefixed child would otherwise
+    // land in no namespace.
     format!(
-        "<connection id=\"{id}\" keepAlive=\"1\" name=\"{MODEL_CONNECTION_NAME}\" description=\"Data Model\" type=\"5\" refreshedVersion=\"8\" minRefreshableVersion=\"5\" background=\"1\"><dbPr connection=\"Data Model Connection\" command=\"Model\" commandType=\"1\"/><olapPr sendLocale=\"1\" rowDrillCount=\"1000\"/><extLst><ext uri=\"{{DE250136-89BD-433C-8126-D09CA5730AF9}}\" xmlns:x15=\"{NS_X15}\"><x15:connection id=\"\" model=\"1\"/></ext></extLst></connection>"
+        "<connection id=\"{id}\" keepAlive=\"1\" name=\"{MODEL_CONNECTION_NAME}\" description=\"Data Model\" type=\"5\" refreshedVersion=\"8\" minRefreshableVersion=\"5\" background=\"1\" xmlns=\"{NS_MAIN}\"><dbPr connection=\"Data Model Connection\" command=\"Model\" commandType=\"1\"/><olapPr sendLocale=\"1\" rowDrillCount=\"1000\"/><extLst><ext uri=\"{{DE250136-89BD-433C-8126-D09CA5730AF9}}\" xmlns:x15=\"{NS_X15}\"><x15:connection id=\"\" model=\"1\"/></ext></extLst></connection>"
     )
 }
 
@@ -1516,6 +1553,60 @@ fn connections_part(p: &Preserved) -> Option<&PreservedPart> {
     p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&name))
 }
 
+/// Inserts `insert` just before the matching end tag of the document's root element, keeping the
+/// original namespace prefix and formatting; an empty root (`<connections/>`) is expanded. `None`
+/// when the XML is malformed, its root is not `root_name`, or it has no closing tag.
+fn insert_in_root(xml: &str, root_name: &str, insert: &str) -> Option<String> {
+    let mut reader = Reader::from_str(xml);
+    let mut offset = 0usize;
+    let mut depth = 0usize;
+    loop {
+        let event = reader.read_event().ok()?;
+        let end = usize::try_from(reader.buffer_position()).ok()?;
+        let start = offset;
+        offset = end;
+        match event {
+            Event::Eof => return None,
+            Event::Start(tag) => {
+                if depth == 0 && tag.name().as_ref().rsplit(':').next() != Some(root_name) {
+                    return None;
+                }
+                depth = depth.saturating_add(1);
+            }
+            Event::Empty(tag) => {
+                if depth == 0 {
+                    if tag.name().as_ref().rsplit(':').next() != Some(root_name) {
+                        return None;
+                    }
+                    let raw = xml.get(start..end)?;
+                    let open = raw.strip_suffix("/>")?.trim_end();
+                    let name = tag.name().as_ref().to_string();
+                    let replacement = format!("{open}>{insert}</{name}>");
+                    let mut patched = String::with_capacity(xml.len() + replacement.len());
+                    patched.push_str(xml.get(..start)?);
+                    patched.push_str(&replacement);
+                    patched.push_str(xml.get(end..)?);
+                    return Some(patched);
+                }
+            }
+            Event::End(_) => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    let mut patched = String::with_capacity(xml.len() + insert.len());
+                    patched.push_str(xml.get(..start)?);
+                    patched.push_str(insert);
+                    patched.push_str(xml.get(start..)?);
+                    return Some(patched);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Makes sure the workbook's connections part declares the model connection; returns the `id` it
 /// has there (the cache must point at it). A kept part that cannot be patched must fail, or the
 /// cache would name a connection the package does not declare.
@@ -1534,8 +1625,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Result<u32, IoEr
         while ids.contains(&wanted) {
             wanted = wanted.checked_add(1).ok_or_else(|| IoError::Format("no free connection id".into()))?;
         }
-        let mut patched = text;
-        if append_xml_before(&mut patched, "</connections>", &model_connection_xml(wanted)) {
+        if let Some(patched) = insert_in_root(&text, "connections", &model_connection_xml(wanted)) {
             part.data = Arc::from(patched.into_bytes());
             return Ok(wanted);
         }
@@ -1560,8 +1650,10 @@ fn resolve_connections(p: &Preserved, spec: &ModelPivotSpec) -> ModelPivotSpec {
         return spec.clone();
     }
     let Some(part) = connections_part(p) else { return spec.clone() };
-    let text = String::from_utf8_lossy(&part.data);
-    let names: Vec<&str> = text.split("name=\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+    // Read the names through the XML parser: `Data &amp; Ops!Sales` is the connection named
+    // `Data & Ops!Sales`, which `esc_attr` encodes once when it writes the model extension.
+    let Ok(root) = crate::xml::parse(&part.data) else { return spec.clone() };
+    let names: Vec<String> = root.kids("connection").filter_map(|connection| connection.attr("name").map(str::to_string)).collect();
     let mut out = spec.clone();
     for table in &mut out.tables {
         if !table.connection.trim().is_empty() {
@@ -1569,7 +1661,7 @@ fn resolve_connections(p: &Preserved, spec: &ModelPivotSpec) -> ModelPivotSpec {
         }
         let suffix = format!("!{}", table.name);
         if let Some(name) = names.iter().find(|n| n.ends_with(&suffix)) {
-            table.connection = (*name).to_string();
+            table.connection = name.clone();
         }
     }
     out
@@ -1970,8 +2062,12 @@ fn attach_model_pivot_view(
     // pivot), so a caller's placeholder id is clamped instead of failing; a real id is kept as is.
     let mut spec = spec.clone();
     spec.cache_id = spec.cache_id.max(1);
+    validate_spec(&spec)?;
+    // Build the shared items missing from the axis lists out of the structured report metadata, so
+    // a typed member never resolves to the unknown-item sentinel in the written table.
+    enrich_axis_members(&spec.row_fields, &mut spec.row_members, report.rows)?;
+    enrich_axis_members(&spec.column_fields, &mut spec.column_members, report.columns)?;
     let spec = &spec;
-    validate_spec(spec)?;
     let sheet_index = wb.sheet_index(sheet).ok_or_else(|| IoError::Format(format!("there is no sheet named \"{sheet}\"")))?;
     if !location.is_valid() {
         return Err(IoError::Format(format!("PivotTable location {} is outside the sheet", location.a1())));
@@ -2008,7 +2104,7 @@ fn attach_model_pivot_view(
         built.cache_id = if shared { free_cache_id(wb.preserved.as_deref())? } else { *cache_id };
     }
     let built = &built;
-    let table_xml = build_table_xml(built, location, report);
+    let table_xml = build_table_xml(built, location, report)?;
     let mut staged = wb.preserved.as_deref().cloned().unwrap_or_default();
     let connection_id = ensure_connections(&mut staged, built.connection_id)?;
     let cache_xml = build_cache_xml(built, connection_id)?;

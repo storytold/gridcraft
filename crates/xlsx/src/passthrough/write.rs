@@ -35,31 +35,47 @@ pub struct KeptOut {
 struct WrittenPart {
     content_type: String,
     data: Arc<[u8]>,
-    /// The part's own relationships. Two parts can share a source name and their bytes and still
-    /// point at different targets; writing them under one name skipped the second rels part and
-    /// left its owner pointing at the first part's targets.
-    rels: Vec<PreservedRel>,
+    /// The relationships XML emitted with the part, targets already resolved to written names. Two
+    /// parts can share a source name and their bytes and still point at different output parts;
+    /// writing them under one name skipped the second rels part and left its owner pointing at the
+    /// first part's targets.
+    rels_xml: String,
+    /// The style references the part was written with; a part with different style mappings is
+    /// not the same output part even when its bytes match.
+    dxfs: Vec<(u32, gridcraft_model::Style)>,
+    num_fmts: Vec<(u32, String)>,
 }
 
 impl KeptOut {
     /// Whether the part emitted as `name` is this part: the same source part can be kept by several
     /// owners, while two different parts can reuse a source name when sheets come from different
-    /// workbooks.
-    fn same_part(&self, name: &str, part: &PreservedPart) -> bool {
+    /// workbooks. The comparison covers what would be written, including relationships resolved
+    /// through `resolved` to their actual output names.
+    fn same_part(&self, name: &str, part: &PreservedPart, resolved: &NameMap) -> bool {
         self.written.get(name).is_some_and(|written| {
             written.content_type.eq_ignore_ascii_case(&part.content_type)
                 && (Arc::ptr_eq(&written.data, &part.data) || written.data == part.data)
-                && written.rels == part.rels
+                && written.dxfs == part.dxfs
+                && written.num_fmts == part.num_fmts
+                && written.rels_xml == part_rels_xml(&part.rels, resolved)
         })
     }
 
     /// Records `part` as emitted under `name`; false when that name already holds an equal part.
-    fn write_once(&mut self, name: &str, part: &PreservedPart) -> bool {
+    fn write_once(&mut self, name: &str, part: &PreservedPart, resolved: &NameMap) -> bool {
         if self.written.contains_key(name) {
             return false;
         }
-        self.written
-            .insert(name.to_string(), WrittenPart { content_type: part.content_type.clone(), data: part.data.clone(), rels: part.rels.clone() });
+        self.written.insert(
+            name.to_string(),
+            WrittenPart {
+                content_type: part.content_type.clone(),
+                data: part.data.clone(),
+                rels_xml: part_rels_xml(&part.rels, resolved),
+                dxfs: part.dxfs.clone(),
+                num_fmts: part.num_fmts.clone(),
+            },
+        );
         true
     }
 
@@ -86,24 +102,29 @@ impl KeptOut {
     /// A part name for a kept part: its original name when that can't collide with anything
     /// written, otherwise a fresh one in the same folder.
     pub(crate) fn claim(&mut self, original: &str) -> String {
-        let lower = original.to_ascii_lowercase();
-        let own = OWN_DIRS.iter().any(|d| lower.starts_with(d));
-        if own && self.used.insert(lower) {
-            return original.to_string();
-        }
-        let (dir, file) = package::split_dir(original);
-        let (stem, ext) = match file.rsplit_once('.') {
-            Some((s, e)) => (s, format!(".{e}")),
-            None => (file, String::new()),
-        };
-        let stem = if own { format!("{stem}_") } else { "kept".to_string() };
-        loop {
-            self.n = self.n.saturating_add(1);
-            let file = format!("{stem}{}{ext}", self.n);
-            let cand = if dir.is_empty() { file } else { format!("{dir}/{file}") };
-            if self.used.insert(cand.to_ascii_lowercase()) || self.n == u32::MAX {
-                return cand;
-            }
+        claim_name(&mut self.used, &mut self.n, original)
+    }
+}
+
+/// [`KeptOut::claim`] over the naming state, so names can be settled before they are committed.
+fn claim_name(used: &mut HashSet<String>, n: &mut u32, original: &str) -> String {
+    let lower = original.to_ascii_lowercase();
+    let own = OWN_DIRS.iter().any(|d| lower.starts_with(d));
+    if own && used.insert(lower) {
+        return original.to_string();
+    }
+    let (dir, file) = package::split_dir(original);
+    let (stem, ext) = match file.rsplit_once('.') {
+        Some((s, e)) => (s, format!(".{e}")),
+        None => (file, String::new()),
+    };
+    let stem = if own { format!("{stem}_") } else { "kept".to_string() };
+    loop {
+        *n = n.saturating_add(1);
+        let file = format!("{stem}{}{ext}", n);
+        let cand = if dir.is_empty() { file } else { format!("{dir}/{file}") };
+        if used.insert(cand.to_ascii_lowercase()) || *n == u32::MAX {
+            return cand;
         }
     }
 }
@@ -211,20 +232,51 @@ pub(super) fn write_parts(out: &mut Out, parts: &[PreservedPart]) -> NameMap {
 }
 
 /// [`write_parts`] with some parts' new names already chosen in `names`.
-fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap) -> NameMap {
+fn write_parts_named(out: &mut Out, parts: &[PreservedPart], names: NameMap) -> NameMap {
     // The caller's choices win; every other source name resolves to the part already emitted under
-    // it when that is the same part, and to a fresh name when a different part reuses the name.
+    // it when the emitted output (bytes, styles and resolved relationships) matches, and to a fresh
+    // name when a different part reuses the name.
+    let caller_keys: HashSet<String> = names.keys().cloned().collect();
+    let mut names = names;
+    // A fresh target name changes what its owners' relationships resolve to, so settle the names to
+    // a fixed point before writing anything: a part that looked shareable can need its own name
+    // once the part it points at gets one.
+    let mut used = out.kept.used.clone();
+    let mut n = out.kept.n;
+    let mut fresh: HashMap<String, String> = HashMap::new();
+    loop {
+        let mut resolved = out.kept.names.clone();
+        resolved.extend(names.iter().map(|(k, v)| (k.clone(), v.clone())));
+        resolved.extend(fresh.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let mut changed = false;
+        for p in parts {
+            let key = normalize(&p.name);
+            if caller_keys.contains(&key) || fresh.contains_key(&key) {
+                continue;
+            }
+            let reusable = out.kept.names.get(&key).is_some_and(|existing| out.kept.same_part(existing, p, &resolved));
+            if !reusable {
+                let claimed = claim_name(&mut used, &mut n, &p.name);
+                fresh.insert(key, claimed);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    out.kept.used = used;
+    out.kept.n = n;
     for p in parts {
         let key = normalize(&p.name);
         if names.contains_key(&key) {
             continue;
         }
-        let existing = out.kept.names.get(&key).cloned();
-        let name = match existing {
-            Some(existing) if out.kept.same_part(&existing, p) => existing,
-            _ => out.kept.claim(&p.name),
-        };
-        names.insert(key, name);
+        if let Some(claimed) = fresh.get(&key) {
+            names.insert(key, claimed.clone());
+        } else if let Some(existing) = out.kept.names.get(&key) {
+            names.insert(key, existing.clone());
+        }
     }
     for (k, v) in &names {
         out.kept.names.entry(k.clone()).or_insert_with(|| v.clone());
@@ -236,7 +288,7 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
     resolved.extend(names.iter().map(|(k, v)| (k.clone(), v.clone())));
     for p in parts {
         let Some(new) = resolved.get(&normalize(&p.name)).cloned() else { continue };
-        if !out.kept.write_once(&new, p) {
+        if !out.kept.write_once(&new, p, &resolved) {
             continue;
         }
         // The model database is found by extension, as Excel writes it (`Default

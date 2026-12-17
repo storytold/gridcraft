@@ -966,9 +966,9 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         })
         .collect::<Result<_, _>>()?;
     let groups = distinct_group_values(ev, group_table, &split.groups)?;
-    // The filter tables do not depend on the group, so build their key sets once instead of
+    // The filter tables do not depend on the group, so build their restrictions once instead of
     // rescanning every filter table for every group.
-    let filter_keys = applied_filter_keys(ev, &filter_tables);
+    let applied = applied_filter_keys(ev, &filter_tables)?;
 
     let mut columns = group_columns;
     let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
@@ -978,9 +978,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         // The filter tables are cross-joined first; the group-by filter then intersects with the
         // group's own columns, so `ALL(Sales)` in a filter table cannot undo the grouping and an
         // ALWAYSAPPLY filter that allows no member stays empty.
-        for ((table, column), keys) in &filter_keys {
-            filters.set(*table, *column, keys.clone());
-        }
+        install_applied_filters(&mut filters, &applied)?;
         for ((table, column), value) in split.groups.iter().zip(group) {
             apply_group_filter(&mut filters, *table, *column, ScalarKey::from(value));
         }
@@ -1095,16 +1093,14 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
         })
         .collect::<Result<_, _>>()?;
     let groups = distinct_group_values(ev, group_table, &split.groups)?;
-    let filter_keys = applied_filter_keys(ev, &filter_tables);
+    let applied = applied_filter_keys(ev, &filter_tables)?;
 
     let mut columns = group_columns;
     let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
     let mut rows = Vec::new();
     for group in &groups {
         let mut filters = ctx.filters.clone();
-        for ((table, column), keys) in &filter_keys {
-            filters.set(*table, *column, keys.clone());
-        }
+        install_applied_filters(&mut filters, &applied)?;
         for ((table, column), value) in split.groups.iter().zip(group) {
             apply_group_filter(&mut filters, *table, *column, ScalarKey::from(value));
         }
@@ -1145,17 +1141,125 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     Ok(TableValue::new(columns, rows))
 }
 
-/// The keys every filter table applies together. Tables that restrict the same column are
+/// What the apply filter tables restrict together: per-column key sets (for column-filter
+/// consumers and the group intersection) and, for multi-column tables, the row combinations that
+/// must survive as a whole.
+#[derive(Default)]
+struct AppliedFilters {
+    columns: Vec<((usize, usize), BTreeSet<ScalarKey>)>,
+    tuples: BTreeMap<usize, RowFilter>,
+}
+
+/// The restrictions every filter table applies together. Tables that restrict the same column are
 /// intersected, never replaced: one filter table's empty set must stay empty whichever filter
-/// table comes last.
-fn applied_filter_keys(ev: &Evaluator<'_>, tables: &[TableValue]) -> Vec<((usize, usize), BTreeSet<ScalarKey>)> {
+/// table comes last. A multi-column table is a set of row combinations, not independent column
+/// filters: the diagonal rows `(1,1),(2,2)` must not also admit `(1,2)`.
+fn applied_filter_keys(ev: &Evaluator<'_>, tables: &[TableValue]) -> Result<AppliedFilters, EvalError> {
     let mut combined: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
+    let mut tuples: BTreeMap<usize, RowFilter> = BTreeMap::new();
     for table in tables {
         for (key, keys) in table_filter_keys(ev, table) {
             combined.entry(key).and_modify(|existing| *existing = fold_intersect(existing, &keys)).or_insert(keys);
         }
+        let Some(lineage) = table.lineage else { continue };
+        // Map the exposed columns to model columns by name: a table expression can expose a
+        // subset or a reordering of the model columns (VALUES, DATESMTD, SELECTCOLUMNS).
+        let exposed: Vec<(usize, usize)> = table
+            .columns
+            .iter()
+            .enumerate()
+            .filter_map(|(position, column)| ev.model().column_index(lineage, &column.name).map(|model_column| (position, model_column)))
+            .collect();
+        if exposed.len() <= 1 {
+            continue;
+        }
+        let columns: Vec<usize> = exposed.iter().map(|(_, model_column)| *model_column).collect();
+        let rows: BTreeSet<Vec<ScalarKey>> = table
+            .rows
+            .iter()
+            .map(|row| {
+                exposed
+                    .iter()
+                    .map(|(position, _)| row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                    .collect()
+            })
+            .collect();
+        let incoming = RowFilter { columns, rows };
+        let merged = match tuples.remove(&lineage) {
+            Some(existing) => intersect_row_filters(&existing, &incoming)?,
+            None => incoming,
+        };
+        tuples.insert(lineage, merged);
     }
-    combined.into_iter().collect()
+    Ok(AppliedFilters { columns: combined.into_iter().collect(), tuples })
+}
+
+/// Intersects two multi-column restrictions on one table. Shared columns must agree; the result
+/// constrains the union of their columns. The joined combinations are bounded like every other
+/// apply row set, so two unrelated large filter tables can't expand without limit.
+fn intersect_row_filters(left: &RowFilter, right: &RowFilter) -> Result<RowFilter, EvalError> {
+    if left.columns == right.columns {
+        return Ok(RowFilter { columns: left.columns.clone(), rows: left.rows.intersection(&right.rows).cloned().collect() });
+    }
+    let mut columns = left.columns.clone();
+    for column in &right.columns {
+        if !columns.contains(column) {
+            columns.push(*column);
+        }
+    }
+    let left_positions: Vec<usize> = left.columns.iter().map(|column| columns.iter().position(|c| c == column).unwrap_or(0)).collect();
+    let right_positions: Vec<usize> = right.columns.iter().map(|column| columns.iter().position(|c| c == column).unwrap_or(0)).collect();
+    let shared: Vec<(usize, usize)> = left
+        .columns
+        .iter()
+        .enumerate()
+        .filter_map(|(left_index, column)| right.columns.iter().position(|c| c == column).map(|right_index| (left_index, right_index)))
+        .collect();
+    // Index the right rows by the values on the columns both restrictions constrain.
+    let mut by_shared: BTreeMap<Vec<ScalarKey>, Vec<&Vec<ScalarKey>>> = BTreeMap::new();
+    for row in &right.rows {
+        let key: Vec<ScalarKey> = shared.iter().map(|(_, right_index)| row.get(*right_index).cloned().unwrap_or(ScalarKey::Blank)).collect();
+        by_shared.entry(key).or_default().push(row);
+    }
+    let mut rows = BTreeSet::new();
+    for left_row in &left.rows {
+        let key: Vec<ScalarKey> = shared.iter().map(|(left_index, _)| left_row.get(*left_index).cloned().unwrap_or(ScalarKey::Blank)).collect();
+        let Some(matches) = by_shared.get(&key) else { continue };
+        for right_row in matches {
+            let mut row = vec![ScalarKey::Blank; columns.len()];
+            for (index, value) in left_row.iter().enumerate() {
+                if let Some(slot) = row.get_mut(left_positions[index]) {
+                    *slot = value.clone();
+                }
+            }
+            for (index, value) in right_row.iter().enumerate() {
+                if let Some(slot) = row.get_mut(right_positions[index]) {
+                    *slot = value.clone();
+                }
+            }
+            rows.insert(row);
+            if rows.len() > MAX_APPLY_ROWS {
+                return Err(EvalError::new("apply filter row combinations are too large"));
+            }
+        }
+    }
+    Ok(RowFilter { columns, rows })
+}
+
+/// Installs the combined filter tables on a group's filter context. A multi-column restriction
+/// intersects with any tuple filter already in context instead of replacing it.
+fn install_applied_filters(filters: &mut FilterContext, applied: &AppliedFilters) -> Result<(), EvalError> {
+    for ((table, column), keys) in &applied.columns {
+        filters.set(*table, *column, keys.clone());
+    }
+    for (table, row_filter) in &applied.tuples {
+        let merged = match filters.tuples.get(table) {
+            Some(existing) => intersect_row_filters(existing, row_filter)?,
+            None => row_filter.clone(),
+        };
+        filters.tuples.insert(*table, merged);
+    }
+    Ok(())
 }
 
 /// Applies a table expression as a CALCULATE filter: every column of its lineage is restricted to

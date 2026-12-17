@@ -822,3 +822,49 @@ fn filter_tables_that_restrict_one_column_intersect() {
         assert!(table.rows.is_empty(), "{expr}: {:?}", table.rows);
     }
 }
+
+#[test]
+fn apply_filter_tables_preserve_multi_column_row_combinations() {
+    let mut model = model();
+    let sales = model.table_index("Sales").expect("Sales");
+    // The rows form a diagonal: (1,1), (1,2), (2,1), (2,2). A table filter selecting the two
+    // diagonal rows is a set of row combinations, not independent `OrderKey ∈ {1,2}` and
+    // `ProductKey ∈ {1,2}` sets, which would also admit the off-diagonal rows.
+    model.tables[sales].rows = vec![
+        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(100), Scalar::DateTime(45292.0)],
+        vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::String("East".into()), Scalar::Integer(200), Scalar::DateTime(45293.0)],
+        vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::String("West".into()), Scalar::Integer(300), Scalar::DateTime(45294.0)],
+        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::String("West".into()), Scalar::Integer(400), Scalar::DateTime(45295.0)],
+    ];
+    let evaluator = evaluator(&model);
+    let eval_table = |src: &str| {
+        let expr = parse_expression(src).map_err(|error| error.to_string())?;
+        let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.to_string())?;
+        evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
+    };
+    let grouped = eval_table("GROUPCROSSAPPLY(Sales[OrderKey], FILTER(Sales, Sales[OrderKey] = Sales[ProductKey]), \"N\", COUNTROWS(Sales))")
+        .expect("GROUPCROSSAPPLY");
+    assert_eq!(column(&grouped, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(2)]);
+    assert_eq!(column(&grouped, "N"), vec![Scalar::Integer(1), Scalar::Integer(1)]);
+
+    let crossed =
+        eval_table("GROUPCROSSAPPLYTABLE(Sales[OrderKey], FILTER(Sales, Sales[OrderKey] = Sales[ProductKey]), \"\", VALUES(Sales[ProductKey]))")
+            .expect("GROUPCROSSAPPLYTABLE");
+    assert_eq!(column(&crossed, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(2)]);
+    assert_eq!(column(&crossed, "ProductKey"), vec![Scalar::Integer(1), Scalar::Integer(2)]);
+
+    let clustered = eval_table("FILTERCLUSTER(Sales[OrderKey], FILTER(Sales, Sales[OrderKey] = Sales[ProductKey]), \"\", VALUES(Sales[ProductKey]))")
+        .expect("FILTERCLUSTER");
+    assert_eq!(column(&clustered, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(2)]);
+    assert_eq!(column(&clustered, "ProductKey"), vec![Scalar::Integer(1), Scalar::Integer(2)]);
+
+    // Two multi-column filter tables fold on their shared columns: one selects the diagonal rows
+    // and the other keeps ProductKey 2, leaving only (2,2).
+    let folded = eval_table(
+        "GROUPCROSSAPPLYTABLE(Sales[OrderKey], FILTER(Sales, Sales[OrderKey] = Sales[ProductKey]), \
+         FILTER(Sales, Sales[ProductKey] = 2), \"\", VALUES(Sales[ProductKey]))",
+    )
+    .expect("GROUPCROSSAPPLYTABLE folded");
+    assert_eq!(column(&folded, "OrderKey"), vec![Scalar::Integer(2)]);
+    assert_eq!(column(&folded, "ProductKey"), vec![Scalar::Integer(2)]);
+}

@@ -2212,6 +2212,65 @@ fn parts_that_share_a_name_and_bytes_keep_their_own_relationships() {
 }
 
 #[test]
+fn parts_with_identical_rels_resolve_to_their_own_targets() {
+    // Same source name, identical bytes and identical relationship records, but the target part
+    // has different bytes in each sheet, so it resolves to different written names: deduplicating
+    // the owner on its raw rels made the second sheet show the first sheet's image.
+    const FIRST: &[u8] = &[1, 2, 3, 4];
+    const SECOND: &[u8] = &[9, 8, 7, 6];
+    let sheet = |name: &str, image: &'static [u8]| {
+        let settings = gridcraft_model::preserved::PreservedPart {
+            name: "xl/printerSettings/printerSettings1.bin".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings".into(),
+            data: Arc::from(PRINTER),
+            rels: vec![gridcraft_model::preserved::PreservedRel {
+                id: "rId9".into(),
+                rel_type: format!("{NS_R}/image"),
+                target: "xl/media/image1.png".into(),
+                external: false,
+            }],
+            ..Default::default()
+        };
+        let media = gridcraft_model::preserved::PreservedPart {
+            name: "xl/media/image1.png".into(),
+            content_type: "image/png".into(),
+            data: Arc::from(image),
+            ..Default::default()
+        };
+        let mut sheet = Sheet::new(name);
+        sheet.preserved = Some(Arc::new(gridcraft_model::preserved::Preserved {
+            parts: vec![settings, media],
+            rels: vec![gridcraft_model::preserved::PreservedRel {
+                id: "rId1".into(),
+                rel_type: format!("{NS_R}/printerSettings"),
+                target: "xl/printerSettings/printerSettings1.bin".into(),
+                external: false,
+            }],
+            elements: vec![gridcraft_model::preserved::PreservedXml { slot: "pageSetup".into(), xml: "rId1".into() }],
+            ..Default::default()
+        }));
+        Arc::new(sheet)
+    };
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.sheet_mut(0).unwrap().name = "First".into();
+    if let Some(first) = wb.sheet_mut(0) {
+        first.preserved = sheet("First", FIRST).preserved.clone();
+    }
+    wb.sheets.push(sheet("Second", SECOND));
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    for (name, expected) in [("First", FIRST), ("Second", SECOND)] {
+        let part = sheet_part(&u, name);
+        let setup = attr_of(&u.text(&part), "pageSetup", "r:id");
+        let (_, settings) = u.target(&part, &setup);
+        let (_, image) = u.target(&settings, "rId9");
+        assert_eq!(u.parts.get(&image).map(Vec::as_slice), Some(expected), "{name} resolves its own image ({settings} -> {image})");
+    }
+    assert_eq!(u.find(FIRST).len(), 1);
+    assert_eq!(u.find(SECOND).len(), 1);
+}
+
+#[test]
 fn kept_pivot_tables_naming_their_cache_by_id_resolve_it() {
     // The kept inspector must resolve a cache named only by `cacheId` like the package reader:
     // without it a reopened pivot looked cacheless and reapplying it under its id failed.
