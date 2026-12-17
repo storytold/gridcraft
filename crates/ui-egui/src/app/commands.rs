@@ -307,6 +307,9 @@ impl SheetApp {
             "options.agents" => self.agents_option(p),
             #[cfg(not(target_arch = "wasm32"))]
             "options.showStartScreen" => {
+                if gridcraft_engine::file_access::current().is_some() {
+                    return Some(Err("agents can't change the start screen preference".into()));
+                }
                 self.ui.show_start_screen = match p.get("on") {
                     Some(v) => match v.as_bool() {
                         Some(on) => on,

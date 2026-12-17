@@ -1406,6 +1406,12 @@ fn start_screen_command_is_discoverable_and_changes_only_the_preference() {
     assert_eq!(h.state_mut().run("options.showStartScreen", json!({"on": true})), Ok(json!({"on": true})));
     assert!(h.state_mut().run("options.showStartScreen", json!({"on": "false"})).is_err());
     assert!(h.state().ui.show_start_screen);
+    let roots = gridcraft_engine::file_access::AutomationRoots::none();
+    for params in [json!({"on": false}), json!({})] {
+        let result = gridcraft_engine::file_access::confine(Some(&roots), || h.state_mut().run("options.showStartScreen", params));
+        assert!(result.is_err());
+        assert!(h.state().ui.show_start_screen);
+    }
     assert_eq!(h.state_mut().run("options.showStartScreen", json!({})), Ok(json!({"on": false})));
     assert_eq!(h.state_mut().run("options.showStartScreen", json!({"on": false})), Ok(json!({"on": false})));
     assert_eq!(h.state().backstage.as_ref().map(|b| b.page.id()), page);
