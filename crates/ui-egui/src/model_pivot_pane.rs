@@ -1063,7 +1063,7 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
                         if let Some(current) = aggregate {
                             // The engine summarizes a column that holds no numbers by Count
                             // alone; offering the others would fail on Apply.
-                            let numeric = fields.iter().flat_map(|table| &table.columns).any(|field| field.reference == reference && field.numeric);
+                            let numeric = fields.iter().flat_map(|table| &table.columns).any(|field| field.reference == *reference && field.numeric);
                             for candidate in AGGREGATES {
                                 if !numeric && candidate != "Count" {
                                     continue;
