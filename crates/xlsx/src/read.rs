@@ -349,8 +349,10 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
     Ok(())
 }
 
-/// Read the workbook XML selected by the package's root relationships.
-fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<(El, Option<IndirectReferenceSyntax>), IoError> {
+/// Read the workbook XML selected by the package's root relationships, with the bytes it was
+/// parsed from (the data model's declaration is cut from them instead of rereading the part) and
+/// the LibreOffice reference syntax it declares.
+fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<(El, Vec<u8>, Option<IndirectReferenceSyntax>), IoError> {
     let (part, bytes) = match pkg.read(part)? {
         Some(bytes) => (part, bytes),
         None => {
@@ -368,7 +370,7 @@ fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<(El, Option<Indirec
         return Err(IoError::Format(format!("unexpected root element <{}> in workbook part", xml.name)));
     }
     let ref_syntax = crate::extlist::libreoffice_ref_syntax(&xml, &bytes);
-    Ok((xml, ref_syntax))
+    Ok((xml, bytes, ref_syntax))
 }
 
 /// Read workbook-level settings before processing the individual sheets.
@@ -462,7 +464,12 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
-    let (wb_xml, libreoffice_ref_syntax) = workbook_xml(&mut cx.pkg, &wb_part)?;
+    let (wb_xml, wb_bytes, libreoffice_ref_syntax) = workbook_xml(&mut cx.pkg, &wb_part)?;
+    // The data model's declaration is cut from the text just read: rereading the part here would
+    // be charged to the package's byte budget again, and a spent budget would drop the
+    // declaration of a model the save still keeps.
+    let data_model = crate::extlist::data_model_ext(&wb_bytes);
+    drop(wb_bytes);
     let wb_rels = cx.pkg.rels(&wb_part)?;
     let mut kept = crate::passthrough::KeptReader::new(&mut cx);
     cx.cell_pictures = match crate::richdata::read(&mut cx, &wb_rels) {
@@ -680,8 +687,11 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
-    let (preserved, custom_properties) = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model, libreoffice_ref_syntax.is_some());
+    let (preserved, custom_properties) =
+        kept.workbook(&mut cx, &wb_part, data_model.as_deref(), &wb_xml, &file_to_model, libreoffice_ref_syntax.is_some());
     wb.preserved = preserved;
+    // A model part too large to keep makes saving refuse: losing it silently is never acceptable.
+    wb.dropped_model = kept.dropped_model();
     crate::document_properties::promote(&mut wb, custom_properties);
     let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));
     remember_imported_chart_tab(&wb, active_rel.filter(|_| matches!(file_to_model.get(active_tab), Some(None))));
