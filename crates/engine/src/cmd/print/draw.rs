@@ -92,6 +92,10 @@ impl gridcraft_chart::Measure for PdfMeasure<'_> {
             gridcraft_pdf::text_width(if bold { Font::HelveticaBold } else { Font::Helvetica }, size, text)
         }
     }
+
+    fn merge_subpixel_marks(&self) -> bool {
+        false
+    }
 }
 
 /// Maps chart-space coordinates to the page.
@@ -467,7 +471,11 @@ pub(super) fn draw_block(
             continue;
         }
         if let Some(picture) = sh.cell_pictures.get(c) {
-            draw_cell_picture(pg, pics, (b.si, *c), &picture.data, (b.text_x(x, w), y, w, h), b.k);
+            // Draft omits the picture. The check stays inside this branch so that the cell's #VALUE!
+            // fallback does not print as text in its place.
+            if !sh.print.draft {
+                draw_cell_picture(pg, pics, (b.si, *c), &picture.data, (b.text_x(x, w), y, w, h), b.k);
+            }
         } else if let Some(on) = checkbox_state(l, &sh.value(*c)) {
             draw_checkbox(pg, (b.text_x(x, w), y, w, h), b.k, on);
         } else {

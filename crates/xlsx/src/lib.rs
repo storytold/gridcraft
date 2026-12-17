@@ -17,6 +17,7 @@ mod chartex;
 mod controls;
 mod crypto;
 mod csv;
+mod document_properties;
 mod drawing;
 mod extlist;
 mod feature_bags;
@@ -32,6 +33,7 @@ mod richdata;
 mod sheet_read;
 mod sheet_write;
 mod styles;
+mod table_styles;
 mod tables;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
@@ -49,6 +51,7 @@ use gridcraft_model::{CalcSettings, Workbook};
 
 pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns, write_tsv};
+pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
 pub use ods::read_ods;
 pub use package::MAX_PART;
 pub use passthrough::rebase_links;
@@ -82,10 +85,21 @@ pub struct ReadReport {
 }
 
 impl ReadReport {
+    const WARNING_LIMIT: usize = 1000;
+
     pub(crate) fn warn(&mut self, msg: impl Into<String>) {
         let m = msg.into();
-        if self.warnings.len() < 1000 && !self.warnings.contains(&m) {
+        if self.warnings.len() < Self::WARNING_LIMIT && !self.warnings.contains(&m) {
             self.warnings.push(m);
+        }
+    }
+
+    pub(crate) fn warn_first(&mut self, message: String) {
+        if let Some(index) = self.warnings.iter().position(|warning| *warning == message) {
+            self.warnings[..=index].rotate_right(1);
+        } else {
+            self.warnings.insert(0, message);
+            self.warnings.truncate(Self::WARNING_LIMIT);
         }
     }
 }
