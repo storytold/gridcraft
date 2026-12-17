@@ -126,6 +126,21 @@ impl SheetApp {
                 None => self.notice = Some(Notice { text: scan.into(), kind: NoticeKind::Warning, action: None }),
             }
         }
+        // Formatting that is kept but not drawn would otherwise look like it did nothing.
+        if id == "home.formatCells"
+            && let Ok(r) = &r
+            && let Some(warning) = r.get("warnings").and_then(|w| w.get(0)).and_then(Json::as_str)
+        {
+            let text = self.ui.language.tr(warning).to_string();
+            match self.notice.as_mut() {
+                Some(n) if n.text.contains(&text) => {}
+                Some(n) => {
+                    n.text = format!("{} {text}", n.text);
+                    n.kind = NoticeKind::Warning;
+                }
+                None => self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: None }),
+            }
+        }
         r
     }
 
@@ -285,6 +300,10 @@ impl SheetApp {
             "options.autoComplete" => {
                 self.ui.autocomplete = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.autocomplete);
                 Ok(json!({"on": self.ui.autocomplete}))
+            }
+            "options.editDirectlyInCells" => {
+                self.ui.edit_directly_in_cells = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.edit_directly_in_cells);
+                Ok(json!({"on": self.ui.edit_directly_in_cells}))
             }
             "options.agents" => self.agents_option(p),
             "options.highlightActiveRow" => {

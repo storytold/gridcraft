@@ -1,6 +1,95 @@
 use super::*;
 
 #[test]
+fn go_to_special_filters_constants_and_formulas_by_value_type() {
+    let mut s = Session::new();
+    s.new_workbook();
+    for (cell, input) in [
+        ("A1", "17"),
+        ("A2", "hello"),
+        ("A3", "TRUE"),
+        ("A4", "#N/A"),
+        ("B1", "=17"),
+        ("B2", "=\"hello\""),
+        ("B3", "=TRUE()"),
+        ("B4", "=NA()"),
+        ("B5", "=\"\""),
+    ] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    for (kind, types, expected, count) in [
+        ("constants", json!(["numbers"]), "A1", 1),
+        ("constants", json!(["text"]), "A2", 1),
+        ("constants", json!(["logicals", "errors"]), "A3:A4", 2),
+        ("formulas", json!(["numbers", "errors"]), "B1,B4", 2),
+        ("formulas", json!(["logicals"]), "B3", 1),
+        ("formulas", json!(["text", "text"]), "B2,B5", 2),
+        ("constants", Json::Null, "A1:A4", 4),
+        ("formulas", Json::Null, "B1:B5", 5),
+        ("numbers", Json::Null, "A1,B1", 2),
+        ("text", Json::Null, "A2,B2,B5", 3),
+        ("errors", Json::Null, "A4,B4", 2),
+        ("blanks", Json::Null, "A5,C1:C5", 6),
+    ] {
+        s.execute("selection.set", json!({"range": "A1:C5"})).unwrap();
+        let mut params = json!({"kind": kind});
+        if !types.is_null() {
+            params["valueTypes"] = types;
+        }
+        assert_eq!(s.execute("edit.goToSpecial", params).unwrap(), json!({"selection": expected, "count": count}), "{kind}",);
+    }
+
+    s.execute("selection.set", json!({"range":"A1:C5"})).unwrap();
+    let selection = s.doc().unwrap().selection.a1();
+    for (kind, value_types, message) in [
+        ("constants", json!([]), "No cells were found"),
+        ("formulas", json!("numbers"), "must be an array"),
+        ("formulas", json!(["blanks"]), "entries must be"),
+        ("text", json!(["text"]), "only to constants or formulas"),
+    ] {
+        let error = s.execute("edit.goToSpecial", json!({"kind":kind, "valueTypes":value_types})).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+        assert_eq!(s.doc().unwrap().selection.a1(), selection);
+    }
+}
+
+#[test]
+fn go_to_special_all_four_types_include_blank_formula_results_like_omission() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:C3", "values": [["a", "x", 1], ["b", "x", 2], ["a", "y", 3]]})).unwrap();
+    for (cell, input) in [("K1", "=PIVOTBY(A1:A3,B1:B3,C1:C3,LAMBDA(x,SUM(x)))"), ("K8", "=17"), ("K9", "=\"\"")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    let blank = CellRef::parse("K1").unwrap();
+    assert!(sheet.cell(blank).unwrap().formula.is_some());
+    assert_eq!(sheet.value(blank), Value::Empty);
+
+    let scope = json!({"range": "K1:K9"});
+    s.execute("selection.set", scope.clone()).unwrap();
+    let omitted = s.execute("edit.goToSpecial", json!({"kind": "formulas"})).unwrap();
+    assert_eq!(omitted, json!({"selection": "K1,K8:K9", "count": 3}));
+
+    s.execute("selection.set", scope.clone()).unwrap();
+    let all = json!({"kind": "formulas", "valueTypes": ["errors", "numbers", "text", "logicals"]});
+    assert_eq!(s.execute("edit.goToSpecial", all).unwrap(), omitted);
+
+    s.execute("selection.set", scope.clone()).unwrap();
+    assert_eq!(s.execute("edit.goToSpecial", json!({"kind": "formulas", "valueTypes": ["text"]})).unwrap(), json!({"selection": "K9", "count": 1}));
+
+    s.execute("selection.set", scope).unwrap();
+    let selection = s.doc().unwrap().selection.clone();
+    let error = s.execute("edit.goToSpecial", json!({"kind": "formulas", "valueTypes": []})).unwrap_err();
+    assert!(error.to_string().contains("No cells were found."), "{error}");
+    assert_eq!(s.doc().unwrap().selection, selection);
+
+    assert_eq!(s.execute("edit.goToSpecial", json!({"kind": "formulas", "valueTypes": null})).unwrap(), omitted);
+    s.execute("selection.set", json!({"range": "K1:K9"})).unwrap();
+    assert!(s.execute("edit.goToSpecial", json!({"kind": "blanks", "valueTypes": null})).is_ok());
+}
+
+#[test]
 fn markdown_copy_preserves_table_shape_and_workbook_history() {
     let mut s = Session::new();
     s.new_workbook();
@@ -60,7 +149,7 @@ fn go_to_workbook() -> Session {
     define(&mut s, "Rate", "=0.07", "Workbook");
     define(&mut s, "Total", "=SUM(Sheet1!$B$2:$B$5)", "Workbook");
     let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
-    wb.names.push(gridcraft_model::DefinedName {
+    wb.names_mut().push(gridcraft_model::DefinedName {
         name: "Secret".into(),
         scope: None,
         formula: "Sheet1!$Z$9".into(),
@@ -91,10 +180,8 @@ fn go_to_lists_many_aliases_and_follows_them() {
     let mut s = go_to_workbook();
     let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
     let alias = |name: String, formula: String| gridcraft_model::DefinedName { name, scope: None, formula, comment: String::new(), hidden: false };
-    wb.names.push(alias("Chain0".into(), "Areas".into()));
-    for i in 1..20_000 {
-        wb.names.push(alias(format!("Chain{i}"), format!("Chain{},price", i - 1)));
-    }
+    wb.names_mut().push(alias("Chain0".into(), "Areas".into()));
+    wb.names_mut().extend((1..20_000).map(|i| alias(format!("Chain{i}"), format!("Chain{},price", i - 1))));
     let list = s.execute("edit.goTo", json!({"list": true})).unwrap();
     let names: Vec<&str> = list["names"].as_array().unwrap().iter().filter_map(|n| n.as_str()).collect();
     // Chain0..Chain6 are within the name depth Go To follows; longer chains are not ranges.
@@ -430,6 +517,94 @@ fn array_entering_a_constant_grows_an_autofilter_below_it() {
     s.execute("cell.set", json!({"cell": "A4", "input": "new", "array": true})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert_eq!(sh.autofilter.as_ref().map(|f| f.range.a1()), Some("A1:B5".to_string()));
+}
+
+#[test]
+fn current_array_selects_the_legacy_range_containing_the_active_cell() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("selection.set", json!({"range": "C1:C3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=SEQUENCE(3,1,20,20)", "array": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "E1", "input": "=SEQUENCE(3,1,20,20)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "H5", "input": "Outside"})).unwrap();
+    let book = s.execute("document.inspect", json!({})).unwrap();
+    for cell in ["C1", "C2", "C3"] {
+        s.execute("selection.set", json!({"cell": cell})).unwrap();
+        let selected = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap();
+        assert_eq!(selected["selection"], "C1:C3");
+        assert_eq!(selected["active"], cell);
+    }
+    let values = s.execute("sheet.read", json!({"range": "C1:E3"})).unwrap();
+    assert_eq!(values["values"], json!([[20.0, null, 20.0], [40.0, null, 40.0], [60.0, null, 60.0]]));
+    for active in ["E1", "E2", "H5"] {
+        // Even when another area overlaps the array, lookup starts from the active cell.
+        s.execute("selection.set", json!({"range": format!("C1:C3,{active}"), "active": active})).unwrap();
+        let before = s.doc().unwrap().selection.clone();
+        let err = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap_err();
+        assert_eq!(err.to_string(), "No cells were found.");
+        assert_eq!(s.doc().unwrap().selection, before);
+    }
+    let after = s.execute("document.inspect", json!({})).unwrap();
+    for key in ["dirty", "undo", "redo"] {
+        assert_eq!(book[key], after[key]);
+    }
+}
+
+#[test]
+fn current_array_selects_the_realized_legacy_spill_when_an_overlap_is_blocked() {
+    use gridcraft_model::{Cell, Formula, Workbook};
+
+    let at = |name| CellRef::parse(name).unwrap();
+    let mut wb = Workbook::new();
+    let mut owner = Formula::new("=SEQUENCE(1,3,10,10)");
+    owner.array = RangeRef::parse("B2:D2");
+    wb.sheet_mut(0).unwrap().cells.set(at("B2"), Cell::formula(owner));
+    // Establish B2's spill first, as in a workbook that already showed this array.
+    gridcraft_calc::Calc::new().recalc_all(&mut wb);
+    let mut blocked = Formula::new("=SEQUENCE(3,1,100,100)");
+    blocked.array = RangeRef::parse("C1:C3");
+    wb.sheet_mut(0).unwrap().cells.set(at("C1"), Cell::formula(blocked));
+
+    let mut s = Session::new();
+    s.add_document(crate::DocState::new(wb, None, "Overlap".into(), crate::Trust::FromFile));
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.value(at("C1")), Value::Error(gridcraft_core::CellError::Spill));
+    assert_eq!(sh.value(at("C2")), Value::number(20.0));
+    assert_eq!(sh.spill_anchor(at("C2")), Some(at("B2")));
+    assert!(!sh.spill_ranges.contains_key(&at("C1")));
+    s.execute("selection.set", json!({"cell": "C2"})).unwrap();
+    let result = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap();
+    assert_eq!(result["selection"], "B2:D2");
+    assert_eq!(result["active"], "C2");
+}
+
+#[test]
+fn current_array_ignores_malformed_anchor_metadata_and_keeps_a_single_cell_array() {
+    use gridcraft_model::{Cell, Formula, Workbook};
+
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    for (cell, range) in [("A1", "B1:B2"), ("E1", "E1")] {
+        let mut formula = Formula::new("=2+3");
+        formula.array = RangeRef::parse(range);
+        sh.cells.set(CellRef::parse(cell).unwrap(), Cell::formula(formula));
+    }
+
+    let mut s = Session::new();
+    s.add_document(crate::DocState::new(wb, None, "Misanchored".into(), crate::Trust::FromFile));
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.spill_anchor(CellRef::parse("A2").unwrap()), CellRef::parse("A1"));
+    for active in ["A1", "A2", "B1"] {
+        s.execute("selection.set", json!({"range": format!("{active},H5"), "active": active})).unwrap();
+        let before = s.doc().unwrap().selection.clone();
+        let err = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap_err();
+        assert_eq!(err.to_string(), "No cells were found.");
+        assert_eq!(s.doc().unwrap().selection, before);
+    }
+    s.execute("selection.set", json!({"cell": "E1"})).unwrap();
+    let result = s.execute("edit.goToSpecial", json!({"kind": "currentArray"})).unwrap();
+    assert_eq!(result["selection"], "E1");
+    assert_eq!(result["active"], "E1");
 }
 
 #[test]
@@ -879,6 +1054,43 @@ fn next_corner_skips_corners_the_sheet_protection_does_not_let_you_select() {
     let r = s.execute("selection.nextCorner", json!({})).unwrap();
     assert_eq!((r["active"].as_str(), r["selection"].as_str()), (Some("B3"), Some("B2:D3")), "D2 and D3 are locked");
     assert_eq!(s.execute("selection.nextCorner", json!({})).unwrap()["active"], "B2");
+}
+
+#[test]
+fn a_refused_cross_sheet_selection_preserves_both_sheets_selections() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.insertSheet", json!({"name": "Source"})).unwrap();
+    s.execute("home.lockCell", json!({"range": "D4:E4", "on": false})).unwrap();
+    s.execute("selection.set", json!({"range": "D4:E4"})).unwrap();
+    s.execute("review.protectSheet", json!({"selectLockedCells": false})).unwrap();
+    s.execute("selection.set", json!({"cell": "Sheet1!C3"})).unwrap();
+    let current = s.doc().unwrap().selection.clone();
+    let remembered = s.doc().unwrap().sheet_selections.clone();
+
+    let e = s.execute("selection.set", json!({"cell": "Source!B14"})).unwrap_err();
+    assert!(e.to_string().contains("does not allow selecting"));
+    let d = s.doc().unwrap();
+    assert_eq!(d.wb.active_sheet(), 0);
+    assert_eq!(d.selection, current);
+    assert_eq!(d.sheet_selections, remembered);
+
+    // An omitted range still uses the destination's remembered range, and a qualified active cell works there.
+    let r = s.execute("selection.set", json!({"sheet": "Source", "active": "Source!E4"})).unwrap();
+    assert_eq!(r, json!({"selection": "D4:E4", "active": "E4"}));
+    assert_eq!(s.doc().unwrap().wb.active_sheet(), 1);
+}
+
+#[test]
+fn an_empty_precedent_selection_is_silent_only_when_requested() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=1+2"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    assert!(matches!(s.execute("formulas.selectPrecedents", json!({})), Err(EngineError::BadParams { msg, .. }) if msg == "No precedent cells."));
+    assert_eq!(s.execute("formulas.selectPrecedents", json!({"allowEmpty": true})).unwrap(), Json::Null);
+    assert_eq!(s.doc().unwrap().selection.active.a1(), "A1");
+    assert!(s.execute("formulas.selectPrecedents", json!({"cell": "?", "allowEmpty": true})).is_err());
 }
 
 #[test]

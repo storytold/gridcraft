@@ -2,8 +2,7 @@ use super::controls::{act, anchor_keytip, checkbox_on, control_keytip, invoke, k
 use super::{Color32, Icon, Sense, SheetApp, Tokens, Ui, big_button, json, keytip_table, vec2};
 
 pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
-    let lang = app.ui.language;
-    let th = big_button(ui, Icon::Theme, lang.tr("Themes"), lang.tr("Themes"), true);
+    let th = big_button(ui, Icon::Theme, "Themes", "Themes", true);
     anchor_keytip(app, ui, &th, &["pageLayout.theme"]);
     egui::Popup::menu(&th).show(|ui| {
         for (name, colors) in gridcraft_engine::cmd::view::themes() {
@@ -12,14 +11,14 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
                     let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                     ui.painter().rect_filled(r, 1.0, Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, *c as u8));
                 }
-                if ui.button(lang.tr(name)).clicked() {
+                if ui.button(name).clicked() {
                     act(app, "pageLayout.theme", json!({"name": name}));
                 }
             });
         }
     });
     sep(ui);
-    let m = big_button(ui, Icon::Margins, lang.tr("Margins"), lang.tr("Margins"), true);
+    let m = big_button(ui, Icon::Margins, "Margins", "Margins", true);
     for sequence in keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["pageLayout.margins", "dialog:pageSetup"]) {
         keytip(app, ui, sequence, m.rect.center_bottom());
     }
@@ -35,7 +34,7 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
             ],
         );
     });
-    let o = big_button(ui, Icon::Orient, lang.tr("Page Layout|Orientation"), lang.tr("Page Layout|Orientation"), true);
+    let o = big_button(ui, Icon::Orient, "Page Layout|Orientation", "Page Layout|Orientation", true);
     control_keytip(app, ui, &o, "pageLayout.orientation");
     egui::Popup::menu(&o).show(|ui| {
         menu_items(
@@ -47,41 +46,24 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
             ],
         );
     });
-    let s = big_button(ui, Icon::Paper, lang.tr("Size"), lang.tr("Paper Size"), true);
+    let s = big_button(ui, Icon::Paper, "Size", "Paper Size", true);
     control_keytip(app, ui, &s, "pageLayout.size");
-    egui::Popup::menu(&s).show(|ui| {
-        // B4/B5/B6 are the JIS sizes Japanese Excel uses; the ISO ones stay selectable by name.
-        for p in [
-            "Letter",
-            "Legal",
-            "Tabloid",
-            "Executive",
-            "A0",
-            "A1",
-            "A2",
-            "A3",
-            "A4",
-            "A5",
-            "A6",
-            "B4",
-            "B5",
-            "B6",
-            "Japanese Postcard",
-            "Japanese Double Postcard",
-            "Japanese Envelope #3",
-            "Japanese Envelope #4",
-            "Japanese Envelope Kaku #2",
-            "Japanese Envelope Kaku #3",
-            "B4 (ISO)",
-            "B5 (ISO)",
-            "B6 (ISO)",
-        ] {
-            if ui.button(lang.tr(p)).clicked() {
-                act(app, "pageLayout.size", json!({"paper": p}));
+    egui::Popup::menu(&s).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).max_height_from_constrain(true).show(|ui| {
+        let lang = app.ui.language;
+        egui::ScrollArea::vertical().vertical_scroll_bar_label(lang.tr("Paper Size")).show(ui, |ui| {
+            for (paper, _, _) in gridcraft_engine::model::paper::PAPERS {
+                let row = ui.button(lang.tr(paper));
+                if row.gained_focus() && !ui.clip_rect().contains_rect(row.rect) {
+                    row.scroll_to_me(None);
+                }
+                if row.clicked() {
+                    ui.close();
+                    act(app, "pageLayout.size", json!({"paper": paper}));
+                }
             }
-        }
+        });
     });
-    let pa = big_button(ui, Icon::PrintArea, lang.tr("Print\nArea"), lang.tr("Print Area"), true);
+    let pa = big_button(ui, Icon::PrintArea, "Print\nArea", "Print Area", true);
     anchor_keytip(app, ui, &pa, &["pageLayout.printArea"]);
     egui::Popup::menu(&pa).show(|ui| {
         menu_items(
@@ -90,7 +72,7 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
             &[("Set Print Area", "pageLayout.printArea", json!({})), ("Clear Print Area", "pageLayout.printArea", json!({"clear": true}))],
         );
     });
-    let br = big_button(ui, Icon::PageBreak, lang.tr("Breaks"), lang.tr("Page Breaks"), true);
+    let br = big_button(ui, Icon::PageBreak, "Breaks", "Page Breaks", true);
     for sequence in keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["pageLayout.breaks"]) {
         keytip(app, ui, sequence, br.rect.center_bottom());
     }
@@ -105,7 +87,7 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
             ],
         );
     });
-    let __k = big_button(ui, Icon::Sheet, lang.tr("Print\nTitles"), lang.tr("Print Titles"), false);
+    let __k = big_button(ui, Icon::Sheet, "Print\nTitles", "Print Titles", false);
     control_keytip(app, ui, &__k, "pageLayout.printTitles");
     if __k.clicked() {
         app.open_dialog("pageSetup", json!({"tab": "Sheet"}));
@@ -151,7 +133,7 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
         }
     });
     let rtl = app.session.active().and_then(|d| d.wb.active()).is_some_and(|s| s.right_to_left);
-    let r = big_button(ui, Icon::SheetRtl, lang.tr("Sheet\nRight-to-Left"), lang.tr("Sheet Right-to-Left"), false);
+    let r = big_button(ui, Icon::SheetRtl, "Sheet\nRight-to-Left", "Sheet Right-to-Left", false);
     if rtl {
         let t = Tokens::get(ui.ctx());
         ui.painter().rect_stroke(r.rect, 5.0, egui::Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
