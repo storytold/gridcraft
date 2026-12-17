@@ -27,12 +27,8 @@ fn mark_manual_hides(wb: &mut Workbook) {
             continue;
         }
         let af = sh.autofilter.clone();
-        let tables: Vec<(RangeRef, Vec<(u32, gridcraft_model::FilterCriterion)>)> = sh
-            .tables
-            .iter()
-            .filter(|t| !t.filter.is_empty())
-            .filter_map(|t| t.filter_range().map(|r| (r, t.filter.clone())))
-            .collect();
+        let tables: Vec<(RangeRef, Vec<(u32, gridcraft_model::FilterCriterion)>)> =
+            sh.tables.iter().filter(|t| !t.filter.is_empty()).filter_map(|t| t.filter_range().map(|r| (r, t.filter.clone()))).collect();
         // The rows the filters exclude were hidden by a filter; the rest were hidden by hand.
         // Each filter is prepared once over its own range and evaluated for the hidden rows only:
         // a sparse file can declare tables over the whole sheet, and reading it must not cost
@@ -388,11 +384,11 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
         // Google Sheets' export wrapper is read as the formula inside when GridCraft calculates it (#2871).
         let (mut wb, report) = gridcraft_xlsx::read_xlsx_with(bytes, (XLSX_FUNCTIONS, &gridcraft_calc::is_known_function as &dyn Fn(&str) -> bool))
             .map_err(|e| {
-                EngineError::Other(match (&e, gridcraft_xlsx::oversized_part(bytes)) {
-                    (gridcraft_xlsx::IoError::TooLarge(_), Some((part, size))) => part_too_large_message(name, &part, size),
-                    _ => format!("We can't open '{name}': {e}"),
-                })
-            })?;
+            EngineError::Other(match (&e, gridcraft_xlsx::oversized_part(bytes)) {
+                (gridcraft_xlsx::IoError::TooLarge(_), Some((part, size))) => part_too_large_message(name, &part, size),
+                _ => format!("We can't open '{name}': {e}"),
+            })
+        })?;
         // The legacy criteria migration must run first: it reveals the rows its unmigrated
         // criteria used to hide, and those rows are not the user's to keep hidden.
         crate::cmd::data::migrate_loaded_autofilters(&mut wb);
