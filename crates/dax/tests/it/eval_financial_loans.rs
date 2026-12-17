@@ -588,8 +588,17 @@ fn xirr_keeps_a_tiny_payment_next_to_a_huge_one() {
 fn pmt_scales_the_future_value_when_the_discount_underflows() {
     // 2^-1100 underflows to zero alone, but 1e308 * 2^-1100 is still representable.
     let expected = -(1e308_f64 * f64::from_bits(1) * 2f64.powi(-26));
-    assert_close(number("PMT(1, 1100, 0, 1e308)"), expected, "PMT with an underflowing discount");
+    assert_relative_close(number("PMT(1, 1100, 0, 1e308)"), expected, "PMT with an underflowing discount");
     assert_eq!(number("PMT(1, 1100, 0, 0)"), 0.0, "zero future value stays zero");
+    // At 1074.5 periods the standalone discount is subnormal (rounded to 2^-1074 instead of
+    // 2^-1074.5), so multiplying it directly overstates the payment by ~41%; scale in the log
+    // domain instead.
+    let expected = -((1e308_f64.ln() - 1074.5 * std::f64::consts::LN_2).exp());
+    assert_relative_close(number("PMT(1, 1074.5, 0, 1e308)"), expected, "PMT with a subnormal discount");
+    // A future value discounted below half the smallest subnormal is negligible, not an error.
+    assert_close(number("PMT(1, 1e10, 1000, 1)"), -1000.0, "PMT with a negligible future value");
+    assert_close(number("IPMT(1, 1, 1e10, 1000, 1)"), -1000.0, "IPMT with a negligible future value");
+    assert_close(number("PPMT(1, 1, 1e10, 1000, 1)"), 0.0, "PPMT with a negligible future value");
 }
 
 #[test]
@@ -621,10 +630,24 @@ fn xnpv_and_xirr_keep_the_bin_compensation() {
 
 #[test]
 fn xirr_brackets_a_root_close_to_the_negative_boundary() {
-    // The root is -1 + 2^-40, below the old -1 + 1e-12 fallback start.
+    // The root is -1 + 2^-40, below the old -1 + 1e-12 fallback start. Compare the distance
+    // from -1: an absolute tolerance on the rate would accept the first representable rate
+    // -1 + 2^-53, which sits within 1e-9 of the expected -1 + 2^-40.
     let source =
         r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1, 44927.0 }, { 9.094947017729282e-13, 45292.0 } }), [Amount], [Date], 0.1, 42)"#;
-    assert_close(number(source), -1.0 + 2f64.powi(-40), "XIRR near -1");
+    let rate = number(source);
+    let distance = 1.0 + rate;
+    assert!((distance - 2f64.powi(-40)).abs() <= 2f64.powi(-52), "XIRR near -1: expected 1 + rate ≈ 2^-40, got {rate}");
+}
+
+#[test]
+fn xirr_accepts_a_root_at_the_first_representable_rate() {
+    // -1 up front and 2^-53 exactly 365 days later: the exact root is -1 + 2^-53, the first
+    // representable rate above -1. The fallback must validate that lower endpoint instead of
+    // stepping past it, where the next representable neighbor fails the residual check.
+    let source =
+        r#"XIRR(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1, 44927.0 }, { 1.1102230246251565e-16, 45292.0 } }), [Amount], [Date], 0.1, 42)"#;
+    assert_eq!(number(source), -1.0 + 2f64.powi(-53), "XIRR at the first representable rate");
 }
 
 #[test]

@@ -370,6 +370,15 @@ fn price_and_oddfprice_scale_an_overflowing_discount_power() {
 }
 
 #[test]
+fn oddfyield_discounts_the_prorated_first_coupon_as_one_amount() {
+    // At a tiny yield the discount power is subnormal: dividing 1.0 by it overflows while the
+    // small prorated coupon divided by the same power stays finite. The solver must still
+    // recover the ~-0.505 yield instead of returning its bracket midpoint.
+    let recovered = value("ODDFYIELD(DATE(2024,1,1), DATE(3049,1,1), DATE(2023,1,1), DATE(3048,1,1), 1e-310, 54433194.35997368, 1e-310, 1, 0)");
+    close(recovered, -0.505, 1e-3);
+}
+
+#[test]
 fn zero_coupon_yield_and_duration_survive_underflow() {
     // Negative-yield probes discount a zero coupon through an underflowing factor; skipping the
     // zero cash flow avoids 0/0 while redemption keeps the price bracket.

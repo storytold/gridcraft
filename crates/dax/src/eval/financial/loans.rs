@@ -137,12 +137,13 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
         if annuity == 0.0 {
             return Err(division_by_zero(name));
         }
-        // When the discount factor itself underflows to zero, form `fv * discount` in the log
-        // domain so a representable product with a large future value (`PMT(1, 1100, 0, 1e308)`)
-        // is not rounded to zero.
-        let fv_discount = if discount == 0.0 && fv != 0.0 {
+        // When the discount factor underflows to zero or stays subnormal, form `fv * discount` in
+        // the log domain so a representable product with a large future value
+        // (`PMT(1, 1100, 0, 1e308)`, `PMT(1, 1074.5, 0, 1e308)`) is not rounded to zero or to the
+        // nearest subnormal; a normal discount keeps the exact direct product.
+        let fv_discount = if discount < f64::MIN_POSITIVE && fv != 0.0 {
             let (mantissa, exponent) = discounted_term_parts(fv, nper, rate).unwrap_or((f64::NAN, 0));
-            mantissa * pow2(exponent)
+            scale_pow2(mantissa, exponent)
         } else {
             fv * discount
         };
@@ -1119,6 +1120,18 @@ fn pow2(exponent: i32) -> f64 {
     }
 }
 
+/// `mantissa * 2^exponent`, folding an exponent below the smallest representable power of two
+/// into the mantissa so a subnormal result rounds to `f64` rather than collapsing to zero.
+fn scale_pow2(mantissa: f64, exponent: i32) -> f64 {
+    if exponent >= -1074 {
+        mantissa * pow2(exponent)
+    } else if exponent == -1075 {
+        mantissa * 0.5 * f64::from_bits(1)
+    } else {
+        0.0
+    }
+}
+
 /// Splits a finite nonzero value into `(mantissa, exponent)` with `value == mantissa * 2^exponent`.
 /// Normal values have `1 <= |mantissa| < 2`; subnormals share exponent `-1022` with a smaller
 /// mantissa so the power-of-two scaling never overflows.
@@ -1490,7 +1503,15 @@ fn discounted_term_parts(value: f64, offset: f64, rate: f64) -> Option<(f64, i32
         return Some((0.0, 0));
     }
     let log2 = log_magnitude / std::f64::consts::LN_2;
-    if !log2.is_finite() || log2.abs() > 1e9 {
+    if !log2.is_finite() {
+        return None;
+    }
+    if log2 < -1075.0 {
+        // Below half the smallest subnormal every f64 consumer rounds the term to zero, so a
+        // negligible future value (`PMT(1, 1e10, 1000, 1)`) must not become a nonfinite error.
+        return Some((0.0, 0));
+    }
+    if log2 > 1e9 {
         return None;
     }
     let exponent = log2.floor();
@@ -1693,6 +1714,12 @@ fn solve_xirr(flows: &[XirrFlow], guess: f64) -> Option<f64> {
         if !lower_value.is_finite() {
             return None;
         }
+    }
+    if lower_value.abs() < tolerance && xirr_is_solution(flows, lower) {
+        // A root exactly at the first representable rate above -1 (`-1 + 2^-53`) cannot be
+        // reached by bisection, whose midpoint rounds below the endpoint, so accept it here
+        // before stepping the bracket past it.
+        return Some(lower);
     }
     let mut step = 1e-6;
     let mut upper = lower;

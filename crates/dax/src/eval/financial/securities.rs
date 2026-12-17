@@ -1045,7 +1045,9 @@ fn oddfprice_value(
     // `0 / 0` when the discount factor underflows; redemption always stays in the price.
     let mut value = discounted_value(redemption, factor, to_first + remaining) - coupon * accrued_units;
     if coupon != 0.0 {
-        value += coupon * first_coupon_units * discounted_value(1.0, factor, to_first);
+        // Discount the prorated coupon as one amount: at a tiny yield the discount power can be
+        // subnormal, and dividing `1.0` by it first overflows while `coupon / power` stays finite.
+        value += discounted_value(coupon * first_coupon_units, factor, to_first);
         let mut j = 1.0;
         while j <= remaining {
             value += discounted_value(coupon, factor, to_first + j);
