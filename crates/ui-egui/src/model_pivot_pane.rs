@@ -15,6 +15,8 @@
 //! cached answer survives it (and the parts are not parsed again). The field list's `VALUES()`
 //! members are model data, so their cache does take the revision.
 
+use std::collections::HashSet;
+
 use egui::{Color32, Sense, Ui, vec2};
 use gridcraft_dax::DataModel;
 use gridcraft_engine::model::Workbook;
@@ -36,6 +38,9 @@ const ACTIONS: &str = "model_pivot_actions";
 const MAX_SEARCH_CHARS: usize = 80;
 /// The aggregations `dataModel.createPivot` accepts for a column in Σ Values, in Excel's order.
 const AGGREGATES: [&str; 5] = ["Sum", "Average", "Count", "Min", "Max"];
+/// The most values one page filter may select: the command refuses more, so the pane must not
+/// show a selection its own Apply would reject.
+const MAX_FILTER_VALUES: usize = 10_000;
 
 /// What `dataModel.pivotFields` reads: the open workbook, the model's contents and the kept
 /// PivotTable parts the command parses. Deliberately not the document revision: a cell edit
@@ -296,8 +301,9 @@ struct State {
     all: Option<(CacheKey, Result<Json, String>)>,
     /// `dataModel.pivotFields {name}`: the pivot's `selected` placements.
     one: Option<(NamedKey, Result<Json, String>)>,
-    /// The PivotTable the draft belongs to; a different report starts from its own fields.
-    bound: Option<String>,
+    /// The workbook and PivotTable the draft belongs to; another report — or the same report name
+    /// in another workbook — starts from its own fields.
+    bound: Option<(u64, String)>,
     /// The PivotTable this pane wrote last. It keeps the pane on that report for the frame after
     /// Apply, when the selection has not moved into it yet; opening the pane outside every report
     /// does not use it, so it starts a new report instead of rewriting the last one.
@@ -408,9 +414,12 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             .and_then(|pivot| pivot["name"].as_str())
             .map(str::to_string)
             .or_else(|| state.written.clone().filter(|written| pivots.iter().any(|pivot| pivot["name"].as_str() == Some(written))));
-        if state.bound != name {
+        // A pending draft belongs to one report in one workbook: the same report name in another
+        // workbook is another report, and its placements must not be applied to this one.
+        let bound = name.as_ref().map(|name| (uid, name.clone()));
+        if state.bound != bound {
             // Another report: its own fields, a fresh error, and the pane follows it again.
-            state.bound = name.clone();
+            state.bound = bound;
             state.draft = None;
             state.error = None;
             state.members = None;
@@ -859,7 +868,7 @@ fn draw(app: &mut SheetApp, ui: &mut Ui, state: &mut State, draft: &Draft, view:
                 changed |= options(ui, &lang, &mut draft);
                 if !state.slicers.is_empty() {
                     ui.separator();
-                    changed |= slicer_cards(ui, &t, &lang, &mut draft, &mut state.slicers);
+                    changed |= slicer_cards(ui, &t, &lang, &mut draft, &mut state.slicers, &mut error);
                 }
             }
         });
@@ -908,7 +917,7 @@ fn draw(app: &mut SheetApp, ui: &mut Ui, state: &mut State, draft: &Draft, view:
                 state.opened = true;
                 state.closed = false;
                 if let Some(name) = reply["name"].as_str() {
-                    state.bound = Some(name.to_string());
+                    state.bound = Some((key.uid, name.to_string()));
                     state.written = Some(name.to_string());
                 }
             }
@@ -1052,7 +1061,13 @@ fn areas(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, fiel
                     let aggregate = draft.value(reference).and_then(|value| value.aggregate);
                     egui::Popup::menu(&placed).show(|ui| {
                         if let Some(current) = aggregate {
+                            // The engine summarizes a column that holds no numbers by Count
+                            // alone; offering the others would fail on Apply.
+                            let numeric = fields.iter().flat_map(|table| &table.columns).any(|field| field.reference == reference && field.numeric);
                             for candidate in AGGREGATES {
+                                if !numeric && candidate != "Count" {
+                                    continue;
+                                }
                                 let title = format!("{} {candidate}", lang.tr("Summarize by"));
                                 if ui.selectable_label(current == candidate, title).clicked() && current != candidate {
                                     if let Some(value) = draft.value_mut(reference) {
@@ -1154,7 +1169,9 @@ fn place(draft: &mut Draft, drag: &FieldDrag, area: Area, index: usize, fields: 
     match area {
         Area::Filters => {
             if draft.entries(Area::Filters).iter().any(|placed| placed == &drag.reference) {
-                return DropAction::Nothing;
+                // Already a page field: the drop moves it to the gap and keeps its `allowed` list,
+                // where rebuilding it would silently reset the selection to `(All)`.
+                return if reorder(draft, area, &drag.reference, index) { DropAction::Moved } else { DropAction::Nothing };
             }
             DropAction::Filter(drag.reference.clone())
         }
@@ -1177,7 +1194,7 @@ fn reorder(draft: &mut Draft, area: Area, reference: &str, index: usize) -> bool
         Area::Rows => reorder_entry(&mut draft.rows, |placed| placed.as_str(), reference, index),
         Area::Columns => reorder_entry(&mut draft.columns, |placed| placed.as_str(), reference, index),
         Area::Values => reorder_entry(&mut draft.values, |value| value.reference.as_str(), reference, index),
-        Area::Filters => false,
+        Area::Filters => reorder_entry(&mut draft.filters, |filter| filter["field"].as_str().unwrap_or_default(), reference, index),
     }
 }
 
@@ -1247,7 +1264,7 @@ fn slicer_card(app: &mut SheetApp, state: &mut State, key: CacheKey, reference: 
 /// PivotTable's page filter with exactly the tiles that are on — the grid shrinks to those
 /// members, and "Clear Slicer Filter" removes the list again, which is the page field's `(All)`:
 /// every tile on, every row back.
-fn slicer_cards(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, cards: &mut Vec<SlicerCard>) -> bool {
+fn slicer_cards(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draft, cards: &mut Vec<SlicerCard>, error: &mut Option<String>) -> bool {
     // A card whose filter left the draft has nothing to drive: drop it.
     cards.retain(|card| draft.filters.iter().any(|filter| filter["field"].as_str() == Some(card.field.as_str())));
     if cards.is_empty() {
@@ -1281,32 +1298,48 @@ fn slicer_cards(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draf
             let mut card_changed = false;
             let mut clear = false;
             let mut allowed: Vec<Json> = filter["allowed"].as_array().cloned().unwrap_or_else(|| values.clone());
+            // Membership is looked up, not scanned: an explicit selection of thousands of members
+            // would otherwise compare every tile against the whole list on every repaint.
+            let mut selected: HashSet<String> = allowed.iter().map(member_key).collect();
             // Excel's slicer click: a plain click selects exactly that tile (the rest turn off) and
             // clicking the only selected tile clears the filter, while Ctrl/Cmd-click toggles one
             // tile at a time.
             let multi = ui.input(|input| input.modifiers.command || input.modifiers.ctrl);
             ui.horizontal_wrapped(|ui| {
                 for value in &values {
-                    let on = all_on || allowed.iter().any(|kept| kept == value);
+                    let on = all_on || selected.contains(&member_key(value));
                     if ui.selectable_label(on, egui::RichText::new(tile_text(value)).font(theme::ui_font(12.0))).clicked() {
-                        all_on = false;
-                        card_changed = true;
+                        // What the click would store, before the draft changes: toggling one tile
+                        // keeps the rest, a plain click keeps only this one, and clicking the only
+                        // selected tile clears the filter back to `(All)`.
                         let only = allowed.len() == 1 && allowed.first() == Some(value);
-                        if multi {
+                        let next: Vec<Json> = if multi {
                             if on {
-                                allowed.retain(|kept| kept != value);
-                                // Deselecting the last member is `(All)`, like clicking it alone:
-                                // an empty list keeps no rows and the writer rejects it.
-                                if allowed.is_empty() {
-                                    clear = true;
-                                }
+                                allowed.iter().filter(|kept| *kept != value).cloned().collect()
                             } else {
-                                allowed.push(value.clone());
+                                allowed.iter().cloned().chain(std::iter::once(value.clone())).collect()
                             }
                         } else if only {
-                            clear = true;
+                            Vec::new()
                         } else {
-                            allowed = vec![value.clone()];
+                            vec![value.clone()]
+                        };
+                        // An empty list keeps no rows and the writer rejects it: it is the `(All)`
+                        // the caller removes the key for.
+                        let clears = next.is_empty();
+                        // The command refuses a filter with more values than an axis may hold, so
+                        // the selection is reported rather than truncated.
+                        if !clears && next.len() > MAX_FILTER_VALUES {
+                            *error =
+                                Some(format!("A filter accepts at most {MAX_FILTER_VALUES} values: `{caption}` already has that many selected."));
+                            continue;
+                        }
+                        all_on = false;
+                        card_changed = true;
+                        clear = clears;
+                        if !clears {
+                            allowed = next;
+                            selected = allowed.iter().map(member_key).collect();
                         }
                         changed = true;
                     }
@@ -1339,6 +1372,12 @@ fn slicer_cards(ui: &mut Ui, t: &Tokens, lang: &i18n::Language, draft: &mut Draf
     changed
 }
 
+/// A member as a lookup key: `Json` equality keeps a number, its text spelling and a blank apart,
+/// and so does the form this spells.
+fn member_key(value: &Json) -> String {
+    format!("{value:?}")
+}
+
 /// A member as its tile shows it: text as it is, a blank as `(Blank)`, a number as JSON spells it.
 fn tile_text(value: &Json) -> String {
     match value {
@@ -1354,26 +1393,25 @@ fn apply_params(view: &View<'_>, draft: &Draft) -> Json {
     // lets the command take the first column's table (an empty `measure` is that request).
     // Falling back to the model's first measure would group from another table whenever the
     // values area holds only summarized columns.
-    let measure = draft
-        .values
-        .iter()
-        .find_map(ValueField::measure_name)
-        .map(str::to_string)
-        .or_else(|| view.selected.and_then(|selected| selected["measure"].as_str().or(selected["source"].as_str())).map(str::to_string))
-        .or_else(|| {
-            // A summarized column supplies the grouping table, so no measure is needed there; with
-            // no value field at all the report still needs one to group by.
-            if draft.values.is_empty() {
+    let measure = match draft.values.first() {
+        // The first Σ Values entry supplies the grouping table: a later entry from an unrelated
+        // table would make the engine refuse row fields that never changed. A summarized column is
+        // not a measure name — an empty `measure` asks the command to take that column's table.
+        Some(first) => first.measure_name().map(str::to_string).unwrap_or_default(),
+        // With no value field at all the report still needs a measure to group by.
+        None => view
+            .selected
+            .and_then(|selected| selected["measure"].as_str().or(selected["source"].as_str()))
+            .map(str::to_string)
+            .or_else(|| {
                 view.model["measures"]
                     .as_array()
                     .and_then(|measures| measures.first())
                     .and_then(|measure| measure["name"].as_str())
                     .map(str::to_string)
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default();
+            })
+            .unwrap_or_default(),
+    };
     let mut params = json!({
         "measure": measure,
         "values": draft.values.iter().map(ValueField::json).collect::<Vec<Json>>(),
@@ -1554,5 +1592,57 @@ mod tests {
             inactive: false,
         });
         assert_ne!(before, model_hash(&related), "the relationships are in the field list");
+    }
+
+    /// `Sales[Region]` on Rows, a summarized `Sales[Amount]` first in Σ Values and a `Products`
+    /// measure behind it.
+    fn draft_with_two_values() -> Draft {
+        Draft {
+            rows: vec!["Sales[Region]".to_string()],
+            columns: Vec::new(),
+            filters: Vec::new(),
+            values: vec![ValueField { reference: "Sales[Amount]".to_string(), aggregate: Some("Sum") }, ValueField::measure("Product Count")],
+            layout: "compact".to_string(),
+            grand_totals: false,
+        }
+    }
+
+    #[test]
+    fn apply_groups_from_the_first_values_entry() {
+        let model = json!({"measures": [{"name": "Product Count", "table": "Products"}]});
+        let fields: Vec<TableFields> = Vec::new();
+        let view = View { name: Some("PivotTable1"), selected: None, model: &model, fields: &fields, read_error: None, sheet: "Sheet1", at: "A3" };
+        // The first Σ Values entry is a summarized column, so no measure is sent and the command
+        // takes that column's table — the unrelated Products measure behind it would make the
+        // engine refuse the `Sales[Region]` row field that never changed.
+        assert_eq!(apply_params(&view, &draft_with_two_values())["measure"], json!(""));
+        // A measure first in Σ Values is the grouping source.
+        let mut draft = draft_with_two_values();
+        draft.values.swap(0, 1);
+        assert_eq!(apply_params(&view, &draft)["measure"], json!("Product Count"));
+    }
+
+    #[test]
+    fn reordering_a_filter_keeps_its_selection() {
+        let mut draft = Draft {
+            rows: Vec::new(),
+            columns: Vec::new(),
+            filters: vec![json!({"field": "Sales[Region]"}), json!({"field": "Sales[Category]", "allowed": ["A"]})],
+            values: Vec::new(),
+            layout: "compact".to_string(),
+            grand_totals: false,
+        };
+        let drag = FieldDrag { reference: "Sales[Category]".to_string(), caption: "Category".to_string(), from: Some((Area::Filters, 1)) };
+        assert!(matches!(place(&mut draft, &drag, Area::Filters, 0, &[]), DropAction::Moved));
+        assert_eq!(draft.filters, vec![json!({"field": "Sales[Category]", "allowed": ["A"]}), json!({"field": "Sales[Region]"})]);
+        // Dropping it back in the gap it already occupies changes nothing.
+        assert!(matches!(place(&mut draft, &drag, Area::Filters, 1, &[]), DropAction::Nothing));
+    }
+
+    #[test]
+    fn a_number_its_text_spelling_and_a_blank_are_different_members() {
+        assert_ne!(member_key(&json!(1)), member_key(&json!("1")), "a number is not its text spelling");
+        assert_ne!(member_key(&json!(null)), member_key(&json!("(Blank)")), "a blank is not the tile's caption");
+        assert_eq!(member_key(&json!("East")), member_key(&json!("East")));
     }
 }

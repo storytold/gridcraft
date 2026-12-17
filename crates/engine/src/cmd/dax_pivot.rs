@@ -216,8 +216,10 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], package: bool
             if let Some((cell, _)) =
                 existing.cells.iter_range(area).find(|(at, cell)| !own(*at) && (!cell.value.is_empty() || cell.formula.is_some()))
             {
+                // `replace` overwrites only the cells of the PivotTable's own previous report, so
+                // retrying with it cannot clear a cell outside that report: say what does work.
                 return Err(other(format!(
-                    "There's already data in {}!{}. Do you want to replace it? (Run again with replace: true to overwrite.)",
+                    "There's already data in {}!{}. Clear that cell or choose a different location: a replacement only overwrites the cells of the PivotTable's own previous report.",
                     crate::pivot::quote_sheet(&sheet),
                     cell.a1()
                 )));
@@ -383,7 +385,7 @@ fn kept_location_ref(s: &Session, name: &str) -> Option<RangeRef> {
         if !defined.eq_ignore_ascii_case(name) {
             continue;
         }
-        return attribute_value(xml, "location ref=\"").and_then(|reference| RangeRef::parse(&reference));
+        return element_attribute(xml, "location", "ref").and_then(|reference| RangeRef::parse(&reference));
     }
     None
 }
@@ -398,13 +400,55 @@ fn is_pivot_table_part(name: &str) -> bool {
 }
 
 /// The value of the first `key="value"` pair in `xml`, where `key` ends at its opening quote.
-///
-/// The standard XML entities are decoded, so a PivotTable named `R&D` (written `R&amp;D`) matches
-/// the name the caller asked for. `&amp;` is decoded last so `&amp;lt;` stays `&lt;`.
 fn attribute_value(xml: &str, key: &str) -> Option<String> {
     let rest = xml.get(xml.find(key)?.saturating_add(key.len())..)?;
     let raw = rest.get(..rest.find('"')?)?;
-    Some(raw.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"))
+    Some(decode_entities(raw))
+}
+
+/// The standard XML entities, decoded: a PivotTable named `R&D` (written `R&amp;D`) matches the
+/// name the caller asked for. `&amp;` is decoded last so `&amp;lt;` stays `&lt;`.
+fn decode_entities(raw: &str) -> String {
+    raw.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// The value of `key` in the first `<element …>` start tag in `xml`, wherever it sits among the
+/// tag's attributes and whichever quote style it uses.
+///
+/// `attribute_value` needs `key="` to be the attribute's first characters, so it misses a
+/// `<location sht="Sheet1" ref="A3:C7"/>`; and a raw `<` cannot appear inside an attribute value,
+/// so the tag ends at the next one.
+fn element_attribute(xml: &str, element: &str, key: &str) -> Option<String> {
+    let tag = format!("<{element}");
+    let mut from = 0usize;
+    while let Some(found) = xml.get(from..)?.find(&tag) {
+        let start = from + found + tag.len();
+        let rest = xml.get(start..)?;
+        // A start tag, not a longer name that begins the same way.
+        if !rest.starts_with(|c: char| c.is_whitespace() || c == '>') {
+            from = start;
+            continue;
+        }
+        let attributes = &rest[..rest.find('<').unwrap_or(rest.len())];
+        let needle = format!("{key}=");
+        let mut search = 0usize;
+        while let Some(found) = attributes.get(search..)?.find(&needle) {
+            let at = search + found;
+            // A whole attribute name: whitespace before it, never another name's characters.
+            if at == 0 || attributes[..at].ends_with(char::is_whitespace) {
+                let value = attributes.get(at + needle.len()..)?;
+                let quote = value.chars().next()?;
+                if quote != '"' && quote != '\'' {
+                    return None;
+                }
+                let raw = value.get(1..)?.split(quote).next()?;
+                return Some(decode_entities(raw));
+            }
+            search = at + needle.len();
+        }
+        return None;
+    }
+    None
 }
 
 /// The model as the field list shows it: tables with their columns and data types, the measures with
@@ -517,12 +561,13 @@ fn value_json(model: &DataModel, spec: &ModelPivotSpec, value: &ModelPivotValue)
     let Some(column) = candidates.iter().find_map(|candidate| table.columns.iter().find(|column| column.name.eq_ignore_ascii_case(candidate))) else {
         return Json::String(value.measure.clone());
     };
-    json!({"column": format!("{}[{}]", table.name, column.name), "aggregate": aggregate})
+    json!({"column": format!("{}{}", gridcraft_dax::table_ref(&table.name), gridcraft_dax::column_ref(&column.name)), "aggregate": aggregate})
 }
 
-/// A field reference as the model's `Table[Column]` text.
+/// A field reference as the DAX text `pivot_fields` reads back: `Table[Column]`, quoted when the
+/// table name is reserved or punctuated, with `]` escaped in the column name.
 fn field_text(field: &ModelPivotFieldRef) -> String {
-    format!("{}[{}]", field.table, field.column)
+    format!("{}{}", gridcraft_dax::table_ref(&field.table), gridcraft_dax::column_ref(&field.column))
 }
 
 /// A layout as the command's own `compact|outline|tabular` spelling.
@@ -808,6 +853,12 @@ fn filters_param(p: &Json) -> Result<Vec<PivotFilter>> {
         let mut allowed = match requested {
             None | Some(Json::Null) => Vec::new(),
             Some(Json::Array(values)) => {
+                // An empty selection has no persisted form: the cache writer rejects a page field
+                // with no member, no blank and no `(All)`, which would fail after the report was
+                // staged. Refuse it here, where nothing has been written yet.
+                if values.is_empty() {
+                    return Err(bad(CMD, "`allowed` selects no value: leave it out for the filter's (All)"));
+                }
                 // This bounds the members of one page filter, not the number of fields on an axis:
                 // a pivot read back from a file can select more than an axis may hold.
                 if values.len() > MAX_AXIS_MEMBERS {
@@ -824,6 +875,11 @@ fn filters_param(p: &Json) -> Result<Vec<PivotFilter>> {
         };
         if include_blank && !allowed.iter().any(|value| matches!(value, Scalar::Blank)) {
             allowed.push(Scalar::Blank);
+        }
+        // The blank counts toward the limit the readback enforces, or a pivot created here would
+        // be refused by its own Apply.
+        if allowed.len() > MAX_AXIS_MEMBERS {
+            return Err(bad(CMD, format!("a filter accepts at most {MAX_AXIS_MEMBERS} values")));
         }
         out.push(PivotFilter { field: field.to_string(), allowed, all });
     }
@@ -1200,6 +1256,11 @@ fn axis_members(model: &DataModel, fields: &[ModelPivotFieldRef]) -> Vec<Vec<Mod
                 for row in &table.rows {
                     let value = row.get(column).cloned().unwrap_or(Scalar::Blank);
                     seen.entry(gridcraft_dax::value::ScalarKey::from(&value)).or_insert(value);
+                    // A field with more members than an axis may hold contributes none: stop here
+                    // rather than build the whole set only to discard it.
+                    if seen.len() > MAX_AXIS_MEMBERS {
+                        return Vec::new();
+                    }
                 }
                 seen.into_values().collect::<Vec<_>>()
             })
@@ -1316,5 +1377,20 @@ mod tests {
         assert_eq!(page_item(&filter(false, Vec::new())), "(No Items)", "an explicit empty list keeps nothing");
         assert_eq!(page_item(&filter(false, vec![ModelPivotScalar::Text("Web".into())])), "Web");
         assert_eq!(page_item(&filter(false, vec![ModelPivotScalar::Text("Web".into()), ModelPivotScalar::Text("Store".into())])), "(Multiple Items)");
+    }
+
+    #[test]
+    fn a_kept_location_reads_its_ref_whatever_the_attribute_order_and_quotes() {
+        // `ref` is not the first attribute of `<location>`, which the `key="` search misses.
+        let xml = r#"<pivotTableDefinition name="Mine"><location firstHeaderRow="1" ref="A3:C7" rowPageCount="1"/></pivotTableDefinition>"#;
+        assert_eq!(element_attribute(xml, "location", "ref").as_deref(), Some("A3:C7"));
+        assert_eq!(element_attribute(xml, "location", "firstHeaderRow").as_deref(), Some("1"));
+        assert_eq!(element_attribute(r#"<location ref='A3:C7'/>"#, "location", "ref").as_deref(), Some("A3:C7"));
+        assert_eq!(element_attribute(r#"<location ref="A3&amp;C7"/>"#, "location", "ref").as_deref(), Some("A3&C7"));
+        // A longer element name that begins the same way is another element, and an attribute whose
+        // name merely ends with the key is another attribute.
+        assert_eq!(element_attribute(r#"<locationX ref="A3"/>"#, "location", "ref"), None);
+        assert_eq!(element_attribute(r#"<location xref="A3"/>"#, "location", "ref"), None);
+        assert_eq!(element_attribute("<pivotTableDefinition/>", "location", "ref"), None);
     }
 }

@@ -493,6 +493,9 @@ fn a_taken_name_and_a_busy_area_are_refused_without_replace() {
     assert!(error.to_string().contains("already exists"), "{error}");
     let error = s.execute("dataModel.createPivot", json!({"measure": "Total Sales", "at": "H1"})).expect_err("busy area");
     assert!(error.to_string().contains("There's already data in Sheet1!H1"), "{error}");
+    // A replacement overwrites only the cells of the PivotTable's own previous report, so retrying
+    // with `replace: true` would fail the same way: the message says what does work instead.
+    assert!(!error.to_string().contains("replace: true"), "{error}");
     // `replace` names the PivotTable it rewrites: `attach_model_pivot` finds the part by name, so
     // an unnamed replacement would add a second PivotTable on the same cells.
     let error = s.execute("dataModel.createPivot", json!({"measure": "Total Sales", "at": "H1", "replace": true})).expect_err("unnamed replace");
@@ -885,4 +888,61 @@ fn a_column_value_round_trips_through_the_field_list() {
         }),
     );
     assert_eq!(again["values"], json!(["Sum of Amount"]));
+}
+
+#[test]
+fn a_reserved_table_name_reads_back_as_dax() {
+    let mut s = load_json(
+        r##"{
+        "tables": [{"name":"In",
+                    "columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],
+                    "rows":[["East",10],["West",20]]}],
+        "relationships": [],
+        "measures": [{"name":"Total","formula":"SUM('In'[Amount])","table":"In"}]
+    }"##,
+    );
+    create(&mut s, json!({"measure": "Total", "row_fields": ["'In'[Region]"], "name": "Mine"}));
+    let listing = fields(&mut s, json!({"name": "Mine"}));
+    // `In` is a reserved word: the readback keeps the quoting `pivot_fields` needs, so the pane's
+    // Apply parses the text it was handed.
+    assert_eq!(listing["selected"]["row_fields"], json!(["'In'[Region]"]));
+    let again = create(
+        &mut s,
+        json!({
+            "measure": "Total",
+            "row_fields": listing["selected"]["row_fields"].clone(),
+            "name": "Mine",
+            "replace": true,
+        }),
+    );
+    assert_eq!(again["name"], json!("Mine"));
+}
+
+#[test]
+fn a_filter_that_selects_nothing_is_refused_before_anything_is_written() {
+    let mut s = load();
+    let undo = s.doc().expect("doc").undo.len();
+    // An empty selection has no persisted form: the cache writer rejects a page field with no
+    // member, no blank and no `(All)`, so the command refuses it here instead of staging a report
+    // it then has to roll back.
+    let error = s
+        .execute("dataModel.createPivot", json!({"measure": "Total Sales", "filters": [{"field": "Sales[Channel]", "allowed": []}]}))
+        .expect_err("an empty selection");
+    assert!(error.to_string().contains("selects no value"), "{error}");
+    assert_eq!(s.doc().expect("doc").undo.len(), undo, "nothing was written");
+}
+
+#[test]
+fn a_blank_counts_toward_the_filter_limit() {
+    let mut s = load();
+    let values: Vec<Json> = (0..10_000).map(|index| json!(format!("C{index}"))).collect();
+    // 10,000 members are the limit and the values alone pass it; the blank the caller asked for
+    // makes 10,001, which the readback refuses, so Apply would reject the pivot its own create made.
+    let error = s
+        .execute(
+            "dataModel.createPivot",
+            json!({"measure": "Total Sales", "filters": [{"field": "Sales[Channel]", "allowed": values, "include_blank": true}]}),
+        )
+        .expect_err("10,001 members");
+    assert!(error.to_string().contains("at most 10000 values"), "{error}");
 }
