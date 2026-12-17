@@ -141,3 +141,208 @@ fn ascii_text_still_seeds_editor_no_regression() {
     h.run_steps(2);
     assert_eq!(editor_text(&h).as_deref(), Some("abc"), "ASCII typing must still seed the editor");
 }
+
+/// What `a1` holds, as typed.
+fn input(h: &Harness, a1: &str) -> String {
+    h.state().session.active().unwrap().wb.active().unwrap().input_text(CellRef::parse(a1).unwrap())
+}
+
+/// A key's press and release.
+fn key(key: egui::Key) -> [Event; 2] {
+    let k = |pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    [k(true), k(false)]
+}
+
+/// Keys typed faster than the frames come all arrive in one: each goes where it would have gone
+/// a frame at a time. The first one opens the editor and the next ones type into it; Enter ends
+/// the cell and what was typed after it starts the next one.
+#[test]
+fn keys_typed_within_one_frame_land_in_order() {
+    let mut h = fixture();
+    h.input_mut().events.extend(["1", "5", "0"].map(|t| Event::Text(t.into())));
+    h.run_steps(4);
+    assert_eq!(editor_text(&h).as_deref(), Some("150"), "every key typed into the new edit");
+    let mut typed: Vec<Event> = key(egui::Key::Enter).into();
+    typed.extend([Event::Text("a".into()), Event::Text("b".into())]);
+    typed.extend(key(egui::Key::Enter));
+    typed.push(Event::Text("c".into()));
+    h.input_mut().events.extend(typed);
+    h.run_steps(8);
+    assert_eq!((input(&h, "A1"), input(&h, "A2")), ("150".into(), "ab".into()), "the keys after Enter went to the next cell");
+    assert_eq!(editor_text(&h).as_deref(), Some("c"), "and the keys after the second Enter to the third");
+    assert_eq!(h.state().editor.as_ref().map(|ed| ed.cell.to_string()).as_deref(), Some("A3"));
+}
+
+/// A composition that goes on after Enter in the same frame belongs to the next cell: it neither
+/// joins the cell Enter ended nor loses its first syllable.
+#[test]
+fn a_composition_typed_on_after_enter_starts_the_next_cell() {
+    let mut h = fixture();
+    let preedit = |t: &str| Event::Ime(ImeEvent::Preedit { text: t.into(), active_range_chars: None });
+    let mut typed = vec![Event::Ime(ImeEvent::Commit("가".into())), preedit("나"), Event::Ime(ImeEvent::Commit("나".into()))];
+    typed.extend(key(egui::Key::Enter));
+    typed.extend([preedit("ㄷ"), preedit("다"), Event::Ime(ImeEvent::Commit("다".into())), preedit("라")]);
+    h.input_mut().events.extend(typed);
+    h.run_steps(8);
+    assert_eq!(input(&h, "A1"), "가나", "Enter ended the first cell with what was typed before it");
+    assert_eq!(editor_text(&h).as_deref(), Some("다라"), "the next cell has the syllables typed after it");
+}
+
+/// A browser gives a key's text before the key when its own text field doesn't have the focus:
+/// Shift+Space then still selects the row and types no space, the text and its key read together.
+#[test]
+fn shift_space_whose_text_comes_first_types_nothing() {
+    let mut h = fixture();
+    let k = |pressed| Event::Key {
+        key: egui::Key::Space,
+        physical_key: Some(egui::Key::Space),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    };
+    h.input_mut().events.extend([Event::Text(" ".into()), k(true), k(false)]);
+    h.run_steps(4);
+    assert!(h.state().editor.is_none(), "Shift+Space opened no edit");
+}
+
+/// A picture pasted after the key that ends an edit waits with the keys after that key: Esc, ↓ and
+/// a pasted picture in one frame put the picture one row down, as one frame each would.
+#[test]
+fn a_picture_pasted_after_the_key_that_ends_an_edit_waits_its_turn() {
+    let mut h = fixture();
+    h.input_mut().events.push(Event::Text("x".into()));
+    h.run_steps(2);
+    assert_eq!(editor_text(&h).as_deref(), Some("x"));
+    let mut typed: Vec<Event> = key(egui::Key::Escape).into();
+    typed.extend(key(egui::Key::ArrowDown));
+    typed.push(Event::PasteImage(std::sync::Arc::new(egui::ColorImage::new([4, 3], vec![egui::Color32::RED; 12]))));
+    h.input_mut().events.extend(typed);
+    h.run_steps(6);
+    let sh = h.state().session.active().unwrap().wb.active().unwrap();
+    let at: Vec<String> = sh.images.iter().map(|i| i.anchor.cell.a1()).collect();
+    assert_eq!(at, ["A2"], "the picture went where ↓ led");
+}
+
+/// Enter held over to the next frame goes the way it was pressed: an unshifted Enter typed after ←
+/// in one frame, in an edit opened with F2, moves down even with Shift down by the next frame.
+#[test]
+fn enter_held_over_to_the_next_frame_goes_the_way_it_was_pressed() {
+    let mut s = crate::support::blank_session();
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    let mut h = fixture_with(s);
+    h.input_mut().events.extend(key(egui::Key::F2));
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("x".into()));
+    h.run_steps(2);
+    let mut typed: Vec<Event> = key(egui::Key::ArrowLeft).into();
+    typed.extend(key(egui::Key::Enter));
+    h.input_mut().events.extend(typed);
+    h.step();
+    h.input_mut().events.push(Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    h.run_steps(4);
+    h.input_mut().events.push(Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(1);
+    assert_eq!(input(&h, "B2"), "x", "Enter ended the edit");
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::parse("B3").unwrap(), "and went down, as it was pressed");
+}
+
+/// The key typed in the frame after an edit began, or after the grid took the keyboard back,
+/// goes where it leads and the keys after it follow: Tab, Shift+Tab and the arrows typed then
+/// moved egui's focus to another widget instead, and what came next was lost.
+#[test]
+fn keys_typed_one_frame_each_after_an_edit_began_go_their_way() {
+    let mut h = fixture();
+    let k = |key: egui::Key, modifiers: egui::Modifiers| {
+        let e = |pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
+        vec![e(true), e(false)]
+    };
+    let text = |t: &str| vec![Event::Text(t.into())];
+    let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+    let frames = [
+        text("t"),
+        k(egui::Key::Tab, none),
+        text("u"),
+        k(egui::Key::Tab, shift),
+        k(egui::Key::ArrowDown, none),
+        text("v"),
+        k(egui::Key::ArrowRight, none),
+        text("w"),
+    ];
+    for frame in frames {
+        h.input_mut().events.extend(frame);
+        h.step();
+    }
+    h.run_steps(4);
+    let typed: Vec<String> = ["A1", "B1", "A2"].map(|c| input(&h, c)).into();
+    assert_eq!(typed, ["t", "u", "v"], "each key went to the cell it was typed for");
+    assert_eq!(
+        h.state().editor.as_ref().map(|ed| (ed.cell.to_string(), ed.text.clone())),
+        Some(("B2".into(), "w".into())),
+        "and the last one started B2"
+    );
+}
+
+/// What is typed into the formula bar and the Tab or Enter that ends it, typed within one frame,
+/// go in once: the cell takes the text and the key after the end starts the next cell. The grid,
+/// drawn after the bar, acted on the frame's keys again (`=1+1`, Tab, `z` left B1 open with
+/// `=1+1z`), and keys typed as the bar's edit began went to the grid instead.
+#[test]
+fn keys_that_end_a_formula_bar_edit_go_in_once() {
+    for (end, next) in [(egui::Key::Tab, "B1"), (egui::Key::Enter, "A2")] {
+        for wait in [2, 0] {
+            let mut h = fixture();
+            h.state_mut().begin_edit(None, true);
+            h.run_steps(wait);
+            let mut typed: Vec<Event> = ["=", "1", "+", "1"].map(|t| Event::Text(t.into())).into();
+            typed.extend(key(end));
+            typed.push(Event::Text("z".into()));
+            h.input_mut().events.extend(typed);
+            h.run_steps(6);
+            let after = format!("{end:?} after {wait} frames");
+            assert_eq!(input(&h, "A1"), "=1+1", "{after}: the bar's text went into A1");
+            assert_eq!(
+                h.state().editor.as_ref().map(|ed| (ed.cell.to_string(), ed.text.clone())),
+                Some((next.into(), "z".into())),
+                "{after}: the key after it started {next}"
+            );
+        }
+    }
+}
+
+/// The keys typed in the frame the formula bar is clicked in go into it: the click began the edit
+/// in the bar and nothing took them (`=1+1` typed with the click left `1+1` in the cell).
+#[test]
+fn keys_typed_with_the_click_on_the_formula_bar_go_into_it() {
+    let mut h = fixture();
+    let at = gridcraft_ui_egui::formula_bar::BarLayout::get(&h.ctx).field.center();
+    let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.input_mut().events.extend([Event::PointerMoved(at), button(true)]);
+    h.step();
+    let mut typed = vec![button(false)];
+    typed.extend(["=", "1", "+", "1"].map(|t| Event::Text(t.into())));
+    typed.extend(key(egui::Key::Tab));
+    typed.push(Event::Text("z".into()));
+    h.input_mut().events.extend(typed);
+    h.run_steps(8);
+    assert_eq!(input(&h, "A1"), "=1+1", "the keys typed with the click went into the bar");
+    assert_eq!(
+        h.state().editor.as_ref().map(|ed| (ed.cell.to_string(), ed.text.clone())),
+        Some(("B1".into(), "z".into())),
+        "and the key after Tab started B1"
+    );
+}
+
+/// The letters typed right after F2, in one frame, go into the cell F2 opened: the grid took the
+/// first as one that starts an edit, and it replaced what the cell held (`abc`, F2, `Z` left `Z`).
+#[test]
+fn keys_typed_with_the_key_that_opens_an_edit_go_into_it() {
+    let mut s = crate::support::blank_session();
+    s.execute("cell.set", json!({"cell": "A1", "input": "abc"})).unwrap();
+    let mut h = fixture_with(s);
+    let mut typed: Vec<Event> = key(egui::Key::F2).into();
+    typed.extend([Event::Text("Z".into()), Event::Text("W".into())]);
+    typed.extend(key(egui::Key::Enter));
+    h.input_mut().events.extend(typed);
+    h.run_steps(6);
+    assert_eq!(input(&h, "A1"), "abcZW", "the letters went after what A1 held");
+}

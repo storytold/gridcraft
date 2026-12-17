@@ -234,7 +234,7 @@ pub(super) fn interact(
         }
         app.grid.drag = Drag::None;
         app.grid.drag_select = false;
-        resp.request_focus();
+        SheetApp::take_keyboard(&resp.ctx, resp.id);
         return;
     }
 
@@ -351,7 +351,7 @@ fn handle_header_autofit(app: &mut SheetApp, input: &InteractionInput<'_>) -> bo
         app.grid.drag = Drag::None;
         app.grid.drag_select = false;
         app.run_or_alert(command, params);
-        resp.request_focus();
+        SheetApp::take_keyboard(&resp.ctx, resp.id);
         return true;
     }
     false
@@ -720,7 +720,7 @@ fn handle_context_menu_and_keyboard(app: &mut SheetApp, input: &InteractionInput
     }
 
     if primary_clicked || resp.drag_started() {
-        resp.request_focus();
+        SheetApp::take_keyboard(&resp.ctx, resp.id);
     }
     crate::framework::host_canvas(&ctx, resp.id);
     keyboard(app, &ctx, resp, geo, sh);
