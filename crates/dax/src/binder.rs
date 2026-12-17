@@ -292,6 +292,27 @@ impl<'a> Binder<'a> {
         if let Some(error) = validate_call(call).into_iter().next() {
             return Err(BindError::new(error.message, span));
         }
+        // SAMPLE repeats `(orderBy, Order)` pairs from index 2 on and each `Order` is optional, so
+        // a direction slot is decided by what was consumed as the preceding order expression, not
+        // by how that expression happens to be spelled: an order expression named `ASC` must not
+        // make the direction after it disappear.
+        let mut sample_order_slots: Vec<usize> = Vec::new();
+        if spec.name == "SAMPLE" {
+            let mut index = 2usize;
+            while index < call.args.len() {
+                let direction = call
+                    .args
+                    .get(index + 1)
+                    .and_then(keyword_name)
+                    .is_some_and(|word| word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("DESC"));
+                if direction {
+                    sample_order_slots.push(index + 1);
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+            }
+        }
         let mut args = Vec::with_capacity(call.args.len());
         for (index, arg) in call.args.iter().enumerate() {
             // Documented enum parameters (intervals, ties, blanks, text type names) are written
@@ -317,20 +338,11 @@ impl<'a> Binder<'a> {
                 // The documented bare ASC/DESC slots: RANKX and RANK.EQ take Order at index 3/2,
                 // TOPNSKIP/CONCATENATEX at index 4 and SAMPLE at index 3.
                 "RANK.EQ" if index == 2 => clause_keyword(arg, &["ASC", "DESC"]),
-                // SAMPLE and TOPNSKIP repeat `(orderBy, Order)` pairs, so every order word sits at
-                // an even offset from the first one: 3, 5, 7, ... for SAMPLE and 4, 6, 8, ... for
-                // TOPNSKIP.
+                // TOPNSKIP repeats `(orderBy, Order)` pairs, so every order word sits at an even
+                // offset from the first one: 4, 6, 8, ... `. SAMPLE`'s optional slots were
+                // resolved above.
                 "TOPNSKIP" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
-                "SAMPLE"
-                    if index >= 3
-                        && !call
-                            .args
-                            .get(index - 1)
-                            .and_then(keyword_name)
-                            .is_some_and(|word| word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("DESC")) =>
-                {
-                    clause_keyword(arg, &["ASC", "DESC"])
-                }
+                "SAMPLE" if sample_order_slots.contains(&index) => clause_keyword(arg, &["ASC", "DESC"]),
                 // CONCATENATEX takes `(orderBy, Order)` pairs from index 4 on, so every even
                 // offset from 4 is an order word.
                 "CONCATENATEX" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),

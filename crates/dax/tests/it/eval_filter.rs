@@ -2122,6 +2122,17 @@ mod inner {
     }
 
     #[test]
+    fn keepfilters_keeps_sibling_provenance_when_an_equal_tuple_is_inherited() {
+        // The inherited tuple filter equals the KEEPFILTERS one. The later sibling filter on A
+        // must not project the sibling group as if it were inherited: the sibling group still
+        // confines the rows to (1, 1), instead of narrowing to B = 1 and admitting (2, 1).
+        let model = tuple_grid(grid_rows());
+        let outer = r#"TREATAS(ROW("A",1,"B",1), Grid[A], Grid[B])"#;
+        let source = format!("CALCULATE(CALCULATE(COUNTROWS(Grid), KEEPFILTERS({outer}), FILTER(ALL(Grid), Grid[A] >= 1)), {outer})");
+        assert_eq!(eval_in(&model, &source).expect("sibling provenance"), Scalar::Integer(1));
+    }
+
+    #[test]
     fn filters_reports_the_values_a_tuple_filter_admits() {
         // The tuple filter restricts A without a per-column entry, so FILTERS(Grid[A]) reports
         // only the value it admits.

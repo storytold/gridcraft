@@ -602,6 +602,30 @@ mod inner {
     }
 
     #[test]
+    fn sample_binds_a_direction_after_an_order_expression_named_asc() {
+        // The order expression itself is the measure `ASC`; the `DESC` after it is still the
+        // direction of that pair, not a second order expression.
+        let mut model = model();
+        model.measures.push(gridcraft_dax::model::Measure {
+            name: "ASC".into(),
+            formula: "Sales[Amount]".into(),
+            table: None,
+            format: None,
+            expr: None,
+        });
+        model.tables[0].rows = vec![
+            vec![Scalar::String("East".into()), Scalar::Integer(1), Scalar::Integer(1), Scalar::Boolean(true)],
+            vec![Scalar::String("East".into()), Scalar::Integer(2), Scalar::Integer(1), Scalar::Boolean(true)],
+        ];
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("SAMPLE(1, Sales, ASC, DESC)").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("sample");
+        assert_eq!(table.rows[0][1], Scalar::Integer(2));
+    }
+
+    #[test]
     fn rank_eq_ignores_blank_cells() {
         // The column form ignores BLANK: a blank cell must not rank as zero and push a positive
         // value down one place. Sparse[Value] holds 2, blank, 4, blank.

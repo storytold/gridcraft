@@ -121,13 +121,17 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     let left = ev.eval_table(first, ctx)?;
     let mut evaluated = Vec::with_capacity(left.rows.len());
     let mut output_rows = 0usize;
+    let mut evaluated_work = 0usize;
     for row in &left.rows {
         ctx.rows.push(frame_for(ev, &left, row));
         let right = ev.eval_table(second, ctx);
         ctx.rows.pop();
         let right = right?;
         output_rows = output_rows.saturating_add(if right.rows.is_empty() && keep_empty { 1 } else { right.rows.len() });
-        if output_rows > MAX_GENERATED_ROWS {
+        // Charge the work too: an empty right-hand table advances `output_rows` by nothing while
+        // still costing one evaluation per left row, so the ceiling would never see it.
+        evaluated_work = evaluated_work.saturating_add(right.rows.len().max(1));
+        if output_rows > MAX_GENERATED_ROWS || evaluated_work > MAX_GENERATED_ROWS {
             return Err(EvalError::new("GENERATE result is too large"));
         }
         evaluated.push((row.clone(), right));

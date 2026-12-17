@@ -402,9 +402,17 @@ impl FilterContext {
     pub(crate) fn merge_new_tuples(&mut self, narrowed: &BTreeMap<usize, Vec<TupleGroup>>) {
         for (table, groups) in narrowed {
             for group in groups {
-                let known = self.tuples.get(table).is_some_and(|existing| existing.contains(group));
-                if !known {
-                    self.tuples.entry(*table).or_default().push(group.clone());
+                let existing = self.tuples.get_mut(table).and_then(|groups| groups.iter_mut().find(|known| *known == group));
+                match existing {
+                    // The same values, but a sibling argument installed this copy: keep the sibling
+                    // provenance so a later sibling filter does not rewrite it as inherited, while
+                    // the equal inherited group stays deduplicated.
+                    Some(known) => {
+                        if !group.inherited {
+                            known.inherited = false;
+                        }
+                    }
+                    None => self.tuples.entry(*table).or_default().push(group.clone()),
                 }
             }
         }
@@ -2835,6 +2843,12 @@ fn wildcard_text_position(text: &str, pattern: &str, start: usize) -> Result<Opt
             }
             WildUnit::AnyChar => {
                 for index in lower..width {
+                    // `?` matches an original character, never the second folded unit of one:
+                    // `İ` folds to `i` plus a combining dot, and neither half is a character on
+                    // its own.
+                    if index > 0 && folded[index - 1].0 == folded[index].0 {
+                        continue;
+                    }
                     next[group_end[index]] = best[index];
                     work += 1;
                 }

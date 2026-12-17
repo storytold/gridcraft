@@ -577,13 +577,23 @@ fn storage_occurrences(rows: &BTreeMap<ScalarKey, Vec<usize>>) -> BTreeMap<Scala
         let key = crate::value::folded_key(key);
         let occurrence = merged.entry(key.clone()).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() });
         occurrence.total = occurrence.total.saturating_add(row_ids.len());
-        occurrence.rows.extend(row_ids.iter().copied());
+        // The exact-key map visits spellings in key order, and a bucket can hold every row of a
+        // large table while the report shows only `MAX_REPORTED_ROWS` ids: merge the earliest ids
+        // only, instead of copying and sorting the whole bucket just to truncate it.
+        let mut taken = 0usize;
+        for &row in row_ids {
+            if taken >= MAX_REPORTED_ROWS {
+                break;
+            }
+            if occurrence.rows.contains(&row) {
+                continue;
+            }
+            occurrence.rows.push(row);
+            taken += 1;
+        }
     }
-    // The exact-key map visits spellings in key order, not row order; sort before capping so the
-    // report keeps the earliest row ids.
     for occurrence in merged.values_mut() {
         occurrence.rows.sort_unstable();
-        occurrence.rows.dedup();
         occurrence.rows.truncate(MAX_REPORTED_ROWS);
     }
     merged
@@ -1142,5 +1152,17 @@ mod tests {
         assert_eq!(cycles(&duplicated).len(), 1, "{:?}", validate_model(&duplicated).findings);
         let self_link = model(&["T"], vec![relationship("T", "T", false)]);
         assert_eq!(cycles(&self_link).len(), 1, "{:?}", validate_model(&self_link).findings);
+    }
+
+    #[test]
+    fn a_large_key_bucket_keeps_only_the_earliest_row_ids() {
+        // The report shows a sample of at most `MAX_REPORTED_ROWS` ids, so a bucket with thousands
+        // of rows keeps the earliest ones and still counts them all.
+        let mut rows: BTreeMap<ScalarKey, Vec<usize>> = BTreeMap::new();
+        rows.insert(ScalarKey::Integer(1), (0..5000).collect());
+        let merged = storage_occurrences(&rows);
+        let occurrence = merged.values().next().expect("one key");
+        assert_eq!(occurrence.total, 5000);
+        assert_eq!(occurrence.rows, (0..MAX_REPORTED_ROWS).collect::<Vec<_>>());
     }
 }

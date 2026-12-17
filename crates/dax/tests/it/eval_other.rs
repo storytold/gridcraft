@@ -294,6 +294,15 @@ mod inner {
     }
 
     #[test]
+    fn a_wildcard_does_not_start_inside_a_folded_character() {
+        // `İ` folds to `i` plus a combining dot; the wildcard matches an original character, so it
+        // cannot consume the combining half as a character of its own.
+        assert_eq!(eval("SEARCH(\"?\", \"İ\", 1, -1)"), Ok(Scalar::Integer(1)));
+        assert_eq!(eval("SEARCH(\"i?\", \"ix\", 1, -1)"), Ok(Scalar::Integer(1)));
+        assert_eq!(eval("SEARCH(\"i?\", \"İ\", 1, -1)"), Ok(Scalar::Integer(-1)), "one character cannot answer a two-character pattern");
+    }
+
+    #[test]
     fn rank_rejects_unsupported_reset_expressions() {
         // A computed expression in the Reset slot is not a literal zero and cannot be honored.
         let message = eval("RANK(Sales, ORDERBY(Sales[Amount]), 1 + 0)").expect_err("unsupported reset");
