@@ -340,12 +340,6 @@ impl GradientKind {
     }
 }
 
-/// Most stops one gradient keeps. Each `<stop>` is two XML elements in the styles part, and the
-/// XLSX reader rejects a part over 1,000,000 elements, so an unbounded list could be saved into a
-/// workbook this build cannot reopen. 1024 stops is far beyond any real gradient and keeps one
-/// fill's 2048 elements well inside that budget.
-pub const MAX_GRADIENT_STOPS: usize = 1024;
-
 /// A cell gradient fill. Excel writes these as `<gradientFill>` and the UI exposes one or two
 /// endpoint colours, but the model keeps every stop so imported files round-trip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -374,12 +368,6 @@ impl GradientFill {
         stops.sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap_or(std::cmp::Ordering::Equal));
         // The schema allows zero `<stop>` elements. Keep the empty list so the gradient's kind
         // (a degree or path focus) still round-trips instead of the fill disappearing.
-        // An unbounded list could be saved into a styles part the reader refuses to reopen, so
-        // keep both endpoints and sample evenly between them.
-        if stops.len() > MAX_GRADIENT_STOPS {
-            let step = (stops.len() - 1) as f64 / (MAX_GRADIENT_STOPS - 1) as f64;
-            stops = (0..MAX_GRADIENT_STOPS).map(|i| stops[(i as f64 * step).round() as usize]).collect();
-        }
         GradientFill { kind: kind.normalized(), stops }
     }
 
@@ -1149,14 +1137,21 @@ mod tests {
     }
 
     #[test]
-    fn a_gradient_stop_list_is_bounded_to_the_reopen_budget() {
-        let total = MAX_GRADIENT_STOPS * 3;
-        let stops: Vec<GradientStop> =
-            (0..total).map(|i| GradientStop { position: i as f64 / (total - 1) as f64, color: Color::Rgb(i as u32) }).collect();
-        let g = GradientFill::linear(0.0, stops);
-        assert_eq!(g.stops.len(), MAX_GRADIENT_STOPS, "the stop list is bounded so saved files reopen");
-        assert_eq!(g.stops[0].position, 0.0);
-        assert_eq!(g.stops[MAX_GRADIENT_STOPS - 1].position, 1.0);
+    fn a_large_gradient_keeps_every_stop() {
+        // A gradient with more stops than the renderers sample is still the file's gradient:
+        // reading it must not drop the stop at 0.5, or saving would change the file.
+        let total = 1025;
+        let stops: Vec<GradientStop> = (0..total)
+            .map(|i| GradientStop {
+                position: i as f64 / (total - 1) as f64,
+                color: Color::Rgb(if i == total / 2 { 0x00FF00 } else { 0x010000 + i as u32 }),
+            })
+            .collect();
+        let g = GradientFill::linear(450.0, stops);
+        assert_eq!(g.kind, GradientKind::Linear { degree: 90.0 });
+        assert_eq!(g.stops.len(), total, "every stop is kept");
+        let middle = g.stops.iter().find(|s| (s.position - 0.5).abs() < 1e-12).expect("the stop at 0.5 survives");
+        assert_eq!(middle.color, Color::Rgb(0x00FF00));
         assert!(g.stops.windows(2).all(|w| w[0].position <= w[1].position));
     }
 

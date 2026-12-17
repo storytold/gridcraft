@@ -273,7 +273,8 @@ mod tests {
     fn tessellation_stays_bounded_with_many_stops() {
         let th = Theme::default();
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1600.0, 800.0));
-        let stops: Vec<GradientStop> = (0..500).map(|i| GradientStop { position: i as f64 / 499.0, color: Color::Rgb(0x010000 + i) }).collect();
+        // More stops than any model cap: the model keeps them, the mesh stays bounded here.
+        let stops: Vec<GradientStop> = (0..2000).map(|i| GradientStop { position: i as f64 / 1999.0, color: Color::Rgb(0x010000 + i) }).collect();
         let linear = GradientFill::linear(30.0, stops.clone());
         let resolved = linear.resolved_stops(&th);
         let mesh = tessellate(rect, &linear, &resolved, false);

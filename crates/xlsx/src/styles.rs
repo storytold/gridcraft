@@ -10,6 +10,7 @@ use gridcraft_model::{
     ReadingOrder, Style, Underline, VAlign, VertAlign, Workbook,
 };
 
+use crate::IoError;
 use crate::tables::{INDEXED, builtin_format, builtin_id};
 use crate::xml::{El, esc_attr, num};
 
@@ -747,8 +748,9 @@ impl NumFmts {
 /// cell's `s` attribute is its style id), plus the given differential formats.
 /// `extra_fmts` are number formats used outside cell styles (PivotTable value fields); `nf`
 /// holds the ids worksheets already assigned. The returned map gives the id of every custom
-/// format written.
-pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf: NumFmts) -> (String, HashMap<String, u32>) {
+/// format written. Fails when the styles part would hold more XML elements than the reader's
+/// whole-part tree budget ([`crate::xml::MAX_XML_NODES`]), which many gradient stops can reach.
+pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf: NumFmts) -> Result<(String, HashMap<String, u32>), IoError> {
     let mut fonts: Vec<Font> = vec![];
     let mut font_map = HashMap::new();
     let mut fills: Vec<Fill> = vec![Fill::default(), Fill { pattern: PatternType::Gray125, fg: Color::Auto, bg: Color::Auto, gradient: None }];
@@ -863,7 +865,13 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
     let _ = write!(s, "<cellStyles count=\"{named}\">{cell_styles}</cellStyles>");
     let _ = write!(s, "<dxfs count=\"{}\">{dx}</dxfs>", dxfs.len());
     s.push_str("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/></styleSheet>");
-    (s, nf.map)
+    if crate::xml::element_count(&s) > crate::xml::MAX_XML_NODES {
+        return Err(IoError::TooLarge(format!(
+            "xl/styles.xml would hold more than {} XML elements; reduce the number of gradient stops or styles before saving",
+            crate::xml::MAX_XML_NODES
+        )));
+    }
+    Ok((s, nf.map))
 }
 
 /// A differential format element named `tag` (`dxf`, or `x14:dxf` inline in a worksheet rule).
@@ -946,7 +954,7 @@ mod tests {
             let mut wb = Workbook::new();
             wb.styles.intern(styles.xfs[1].clone());
             wb.cell_styles = styles.named.clone();
-            let (xml, _) = write_styles(&wb, &styles.dxfs, &[], NumFmts::default());
+            let (xml, _) = write_styles(&wb, &styles.dxfs, &[], NumFmts::default()).unwrap();
             let root = crate::xml::parse(xml.as_bytes()).unwrap();
             for section in ["dxfs", "cellXfs", "cellStyleXfs"] {
                 let orders: Vec<_> = root
@@ -976,7 +984,7 @@ mod tests {
         assert!(matches!(g.kind, GradientKind::Linear { degree } if degree == 45.0));
         let mut wb = Workbook::new();
         wb.styles.intern(styles.xfs[1].clone());
-        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default());
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default()).unwrap();
         assert!(xml.contains("<gradientFill degree=\"45\">"), "the degree must be written: {xml}");
         let reopened = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
         let again = reopened.xfs[1].fill.gradient.as_ref().expect("an empty gradient survives a round trip");
@@ -997,17 +1005,37 @@ mod tests {
     }
 
     #[test]
-    fn a_gradient_with_many_stops_stays_within_the_reopen_node_budget() {
-        let total = gridcraft_model::MAX_GRADIENT_STOPS * 4;
+    fn a_gradient_with_many_stops_round_trips_every_stop() {
+        // More stops than the renderers sample: the styles part keeps every one, or saving an
+        // imported file silently changes its gradient.
+        let total = 1025usize;
+        let stops: Vec<GradientStop> = (0..total)
+            .map(|i| GradientStop {
+                position: i as f64 / (total - 1) as f64,
+                color: Color::Rgb(if i == total / 2 { 0x00FF00 } else { 0x010000 + i as u32 }),
+            })
+            .collect();
+        let mut wb = Workbook::new();
+        let id = wb.styles.intern(Style { fill: Fill::gradient(GradientKind::Linear { degree: 90.0 }, stops), ..Style::default() });
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default()).expect("within the node budget");
+        let root = crate::xml::parse(xml.as_bytes()).expect("the styles part reopens");
+        let reopened = read_styles(&root, &[], "Calibri");
+        let g = reopened.xfs.get(id.0 as usize).and_then(|s| s.fill.gradient.as_ref()).expect("gradient survives the round trip");
+        assert_eq!(g.stops.len(), total, "every stop is written and read back");
+        let middle = g.stops.iter().find(|s| (s.position - 0.5).abs() < 1e-12).expect("the stop at 0.5 survives");
+        assert_eq!(middle.color, Color::Rgb(0x00FF00));
+    }
+
+    #[test]
+    fn a_styles_part_over_the_node_budget_is_refused() {
+        // Each stop writes two elements; one gradient with more stops than the reader's whole-part
+        // tree budget must fail to save rather than write a file this build cannot reopen.
+        let total = crate::xml::MAX_XML_NODES / 2 + 32;
         let stops: Vec<GradientStop> =
             (0..total).map(|i| GradientStop { position: i as f64 / (total - 1) as f64, color: Color::Rgb(i as u32) }).collect();
         let mut wb = Workbook::new();
-        let id = wb.styles.intern(Style { fill: Fill::gradient(GradientKind::Linear { degree: 90.0 }, stops), ..Style::default() });
-        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default());
-        assert!(xml.matches("<stop ").count() <= gridcraft_model::MAX_GRADIENT_STOPS, "the writer bounds the stop list");
-        let root = crate::xml::parse(xml.as_bytes()).expect("the styles part reopens within the node budget");
-        let reopened = read_styles(&root, &[], "Calibri");
-        let g = reopened.xfs.get(id.0 as usize).and_then(|s| s.fill.gradient.as_ref()).expect("gradient survives the round trip");
-        assert_eq!(g.stops.len(), gridcraft_model::MAX_GRADIENT_STOPS);
+        wb.styles.intern(Style { fill: Fill::gradient(GradientKind::Linear { degree: 0.0 }, stops), ..Style::default() });
+        let err = write_styles(&wb, &[], &[], NumFmts::default()).expect_err("over the node budget");
+        assert!(matches!(&err, IoError::TooLarge(m) if m.contains("styles.xml")), "unexpected error: {err}");
     }
 }

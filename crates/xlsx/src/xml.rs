@@ -19,6 +19,14 @@ pub const MAX_DEPTH: usize = 256;
 /// matter (worksheet rows, shared strings) are streamed instead and never hold this tree.
 pub const MAX_XML_NODES: usize = 1_000_000;
 
+/// Elements in serialized XML this crate's writers produced: [`esc`] and `esc_attr` turn `<` in
+/// text and attribute values into `&lt;`, so every other `<` starts an element. The XML
+/// declaration is not an element and is not counted. The reader rejects a whole-tree part that
+/// keeps more than [`MAX_XML_NODES`] elements, so writers keep their parts under the same budget.
+pub fn element_count(xml: &str) -> usize {
+    xml.bytes().filter(|&b| b == b'<').count().saturating_sub(usize::from(xml.starts_with("<?")))
+}
+
 /// An element: local name (namespace prefix dropped), attributes by local name, children and
 /// its direct text content.
 #[derive(Clone, Debug, Default, PartialEq)]

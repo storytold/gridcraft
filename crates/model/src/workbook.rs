@@ -447,12 +447,20 @@ fn rewrite_text(t: &mut String, f: &dyn Fn(Expr) -> Expr) -> bool {
 
 impl Workbook {
     /// Repairs styles read from JSON: gradient stops may arrive in file order and a style may
-    /// carry both a gradient and a pattern. Call after deserialising and before rebuilding the
-    /// style index.
+    /// carry both a gradient and a pattern. Covers the style table, named cell styles and the
+    /// differential styles of conditional-format rules. Call after deserialising and before
+    /// rebuilding the style index.
     pub fn normalize_styles(&mut self) {
         self.styles.normalize_fills();
         for (_, style) in &mut self.cell_styles {
             style.fill.normalize();
+        }
+        for sheet in &mut self.sheets {
+            for cf in &mut std::sync::Arc::make_mut(sheet).cond_formats {
+                if let Some(style) = cf.rule.style_mut() {
+                    style.fill.normalize();
+                }
+            }
         }
     }
 

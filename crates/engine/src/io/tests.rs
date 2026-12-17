@@ -1198,7 +1198,7 @@ fn the_merge_index_holds_a_bounded_number_of_cells() {
 
 #[test]
 fn opening_json_normalises_gradient_stop_order() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use gridcraft_model::{Color, Fill, GradientFill, GradientKind, GradientStop, PatternType, SharedGradient, Style};
+    use gridcraft_model::{CfRule, Color, CondFormat, Fill, GradientFill, GradientKind, GradientStop, PatternType, SharedGradient, Style};
     let mut raw = Workbook::new();
     let gradient = GradientFill {
         kind: GradientKind::Linear { degree: 450.0 },
@@ -1209,7 +1209,28 @@ fn opening_json_normalises_gradient_stop_order() -> std::result::Result<(), Box<
         ..Style::default()
     };
     let id = raw.styles.intern(style);
-    raw.sheet_mut(0).ok_or("no sheet")?.set_style(CellRef::new(0, 0), id);
+    let sheet = raw.sheet_mut(0).ok_or("no sheet")?;
+    sheet.set_style(CellRef::new(0, 0), id);
+    // A conditional format's differential style also persists in the JSON and is copied into the
+    // rendered look as-is (crates/engine/src/cmd/print/draw.rs), so it must be repaired too.
+    let cf_style = Style {
+        fill: Fill {
+            pattern: PatternType::Solid,
+            fg: Color::Rgb(0x00FF00),
+            bg: Color::Auto,
+            gradient: Some(SharedGradient::new(GradientFill {
+                kind: GradientKind::Linear { degree: 450.0 },
+                stops: vec![GradientStop { position: 1.0, color: Color::Rgb(0xFF0000) }, GradientStop { position: 0.0, color: Color::Rgb(0x0000FF) }],
+            })),
+        },
+        ..Style::default()
+    };
+    sheet.cond_formats.push(CondFormat {
+        ranges: vec![RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 0))],
+        rule: CfRule::Expression { formula: "TRUE".into(), style: Box::new(cf_style) },
+        priority: 1,
+        stop_if_true: false,
+    });
     let bytes = save_bytes(&raw, "book.json")?;
     let (wb, _) = open_bytes("book.json", &bytes)?;
     let sh = wb.sheet(0).ok_or("no sheet")?;
@@ -1218,6 +1239,12 @@ fn opening_json_normalises_gradient_stop_order() -> std::result::Result<(), Box<
     assert_eq!(g.kind, GradientKind::Linear { degree: 90.0 });
     assert_eq!(g.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![0.0, 1.0]);
     assert_eq!(g.stops[0].color, Color::Rgb(0x0000FF), "the stop at 0 comes first after the JSON load");
+    let cf_style = sh.cond_formats[0].rule.style().ok_or("conditional format style")?;
+    let g = cf_style.fill.gradient.as_ref().ok_or("conditional format gradient")?;
+    assert_eq!(g.kind, GradientKind::Linear { degree: 90.0 }, "the rule's gradient kind is normalised");
+    assert_eq!(g.stops.iter().map(|s| s.position).collect::<Vec<_>>(), vec![0.0, 1.0], "the rule's stops are ordered");
+    assert_eq!(g.stops[0].color, Color::Rgb(0x0000FF), "the rule's stop at 0 comes first after the JSON load");
+    assert_eq!(cf_style.fill.pattern, PatternType::None, "normalisation clears the pattern beside the gradient");
     Ok(())
 }
 
