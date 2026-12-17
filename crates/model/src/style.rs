@@ -1134,7 +1134,7 @@ mod tests {
             0.0,
             vec![GradientStop { position: 0.0, color: Color::Rgb(0x0000FF) }, GradientStop { position: 1.0, color: Color::Rgb(0xFF0000) }],
         );
-        assert_eq!(*g, built);
+        assert_eq!(&**g, &built);
         assert_eq!(g.sample(0.25, 0.5, &th), built.sample(0.25, 0.5, &th));
         let named = wb.cell_styles[0].1.fill.gradient.as_ref().expect("named gradient");
         assert_eq!(named.stops[0].position, 0.0, "named cell styles are repaired too");

@@ -103,7 +103,7 @@ fn incident_colours(stops: &[(f64, [u8; 3])], t: f64) -> Option<([u8; 3], [u8; 3
 fn tessellate(rect: Rect, gradient: &GradientFill, stops: &[(f64, [u8; 3])], mirror_x: bool) -> Mesh {
     let mut mesh = Mesh::default();
     match gradient.kind {
-        GradientKind::Linear { degree } => linear_mesh(&mut mesh, rect, gradient, stops, degree, mirror_x),
+        GradientKind::Linear { degree } => linear_mesh(&mut mesh, rect, stops, degree, mirror_x),
         GradientKind::Path { left, right, top, bottom } => {
             path_mesh(&mut mesh, rect, gradient, stops, (left.min(right), left.max(right)), (top.min(bottom), top.max(bottom)), mirror_x);
         }
@@ -115,7 +115,7 @@ fn tessellate(rect: Rect, gradient: &GradientFill, stops: &[(f64, [u8; 3])], mir
 /// gradient position `t`, which is affine in cell coordinates; columns at every stop position
 /// make the colour piecewise affine across each cell, so two rows along the perpendicular axis
 /// reproduce the gradient exactly without a uniform subdivision.
-fn linear_mesh(mesh: &mut Mesh, rect: Rect, gradient: &GradientFill, stops: &[(f64, [u8; 3])], degree: f64, mirror_x: bool) {
+fn linear_mesh(mesh: &mut Mesh, rect: Rect, stops: &[(f64, [u8; 3])], degree: f64, mirror_x: bool) {
     let angle = degree.to_radians();
     let (dx, dy) = (angle.cos(), angle.sin());
     let lo = dx.min(0.0) + dy.min(0.0);
@@ -234,7 +234,7 @@ fn path_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gridcraft_engine::model::{Color, GradientKind, GradientStop};
+    use gridcraft_engine::model::{Color, GradientStop};
 
     fn narrow_stops() -> Vec<GradientStop> {
         vec![
