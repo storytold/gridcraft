@@ -170,9 +170,10 @@ pub struct RowFilter {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FilterContext {
     pub filters: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
-    /// Row combinations selected by a multi-column table filter, keyed by table and folded to the
-    /// filter collation. A row must match one combination *and* every column filter.
-    pub tuples: BTreeMap<usize, RowFilter>,
+    /// Row combinations selected by multi-column table filters, keyed by table and folded to the
+    /// filter collation. A row must match one combination from *every* restriction *and* every
+    /// column filter; independent restrictions stay separate instead of being cross-joined.
+    pub tuples: BTreeMap<usize, Vec<RowFilter>>,
     /// Relationship behaviour set by `USERELATIONSHIP`/`CROSSFILTER` inside CALCULATE:
     /// relationship index -> [`RelationshipFlow`].
     pub relationships: BTreeMap<usize, RelationshipFlow>,
@@ -194,6 +195,44 @@ impl FilterContext {
     pub fn remove_table(&mut self, table: usize) {
         self.filters.retain(|(t, _), _| *t != table);
         self.tuples.remove(&table);
+    }
+
+    /// Projects every tuple restriction on `table` onto the columns `keep` accepts, dropping a
+    /// restriction left with no columns and the table entry when none remain.
+    fn project_tuples(&mut self, table: usize, keep: impl Fn(usize) -> bool) {
+        let Some(restrictions) = self.tuples.get_mut(&table) else { return };
+        restrictions.retain_mut(|restriction| {
+            let positions: Vec<usize> =
+                restriction.columns.iter().enumerate().filter_map(|(position, column)| keep(*column).then_some(position)).collect();
+            if positions.len() == restriction.columns.len() {
+                return true;
+            }
+            if positions.is_empty() {
+                return false;
+            }
+            let columns = positions.iter().map(|&position| restriction.columns[position]).collect();
+            let rows = restriction.rows.iter().map(|row| positions.iter().map(|&position| row[position].clone()).collect()).collect();
+            restriction.columns = columns;
+            restriction.rows = rows;
+            true
+        });
+        if restrictions.is_empty() {
+            self.tuples.remove(&table);
+        }
+    }
+
+    /// Keeps only the filters on the `keep` columns of `table`, projecting tuple restrictions onto
+    /// the kept columns (ALLEXCEPT semantics).
+    pub fn retain_table_columns(&mut self, table: usize, keep: &BTreeSet<usize>) {
+        self.filters.retain(|(filter_table, column), _| *filter_table != table || keep.contains(column));
+        self.project_tuples(table, |column| keep.contains(&column));
+    }
+
+    /// Removes the filter on one column and projects tuple restrictions onto the remaining
+    /// columns, so the cleared column no longer constrains their rows.
+    pub fn remove_column(&mut self, table: usize, column: usize) {
+        self.filters.remove(&(table, column));
+        self.project_tuples(table, |candidate| candidate != column);
     }
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
@@ -622,19 +661,21 @@ impl<'a> Evaluator<'a> {
             });
         }
         let mut rows = rows.unwrap_or_else(|| (0..table_storage.row_count()).collect());
-        if let Some(tuples) = filters.tuples.get(&table) {
+        if let Some(restrictions) = filters.tuples.get(&table) {
             rows.retain(|row| {
-                let key: Vec<ScalarKey> = tuples
-                    .columns
-                    .iter()
-                    .map(|column| {
-                        storage
-                            .value(table, *column, *row)
-                            .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
-                            .unwrap_or(ScalarKey::Blank)
-                    })
-                    .collect();
-                tuples.rows.contains(&key)
+                restrictions.iter().all(|tuples| {
+                    let key: Vec<ScalarKey> = tuples
+                        .columns
+                        .iter()
+                        .map(|column| {
+                            storage
+                                .value(table, *column, *row)
+                                .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
+                                .unwrap_or(ScalarKey::Blank)
+                        })
+                        .collect();
+                    tuples.rows.contains(&key)
+                })
             });
         }
 
@@ -740,13 +781,15 @@ impl<'a> Evaluator<'a> {
                 model_table.columns.iter().enumerate().all(|(column, _)| row.get(column).is_none_or(|value| filters.matches(table, column, value)))
             })
             .filter(|(_, row)| {
-                filters.tuples.get(&table).is_none_or(|tuples| {
-                    let key: Vec<ScalarKey> = tuples
-                        .columns
-                        .iter()
-                        .map(|column| row.get(*column).map(|value| crate::value::folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
-                        .collect();
-                    tuples.rows.contains(&key)
+                filters.tuples.get(&table).is_none_or(|restrictions| {
+                    restrictions.iter().all(|tuples| {
+                        let key: Vec<ScalarKey> = tuples
+                            .columns
+                            .iter()
+                            .map(|column| row.get(*column).map(|value| crate::value::folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                            .collect();
+                        tuples.rows.contains(&key)
+                    })
                 })
             })
             .collect();
@@ -1096,7 +1139,7 @@ impl<'a> Evaluator<'a> {
                 let mut filters = ctx.filters.clone();
                 match arg {
                     BoundExpr::Column { table, column } => {
-                        filters.filters.remove(&(*table, *column));
+                        filters.remove_column(*table, *column);
                         let source = self.table(*table, &filters);
                         let column_name = source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default();
                         let rows =
@@ -1130,7 +1173,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .collect();
                 let mut filters = ctx.filters.clone();
-                filters.filters.retain(|(filter_table, column), _| filter_table != table || keep.contains(column));
+                filters.retain_table_columns(*table, &keep);
                 Ok(self.table(*table, &filters))
             }
             "VALUES" | "DISTINCT" => {
@@ -1176,6 +1219,7 @@ impl<'a> Evaluator<'a> {
                 // SELECTCOLUMNS projects: only the named expressions become columns, while
                 // ADDCOLUMNS keeps the source columns and appends to them.
                 let select = name.eq_ignore_ascii_case("SELECTCOLUMNS");
+                let function = if select { "SELECTCOLUMNS" } else { "ADDCOLUMNS" };
                 let mut columns = if select { Vec::new() } else { table.columns.clone() };
                 let mut expressions = Vec::new();
                 for pair in args[1..].chunks(2) {
@@ -1183,6 +1227,11 @@ impl<'a> Evaluator<'a> {
                         Some(BoundExpr::Literal(Literal::String(name))) => name.clone(),
                         _ => return Err(EvalError::new("column name must be a string literal")),
                     };
+                    // A duplicate name makes two columns share one model coordinate in table
+                    // filters, which silently drops every row; reject it as TOPNPERLEVEL does.
+                    if columns.iter().any(|column| column.name.eq_ignore_ascii_case(&name)) {
+                        return Err(EvalError::new(format!("{function} cannot add `{name}`: the column already exists")));
+                    }
                     let expr = pair.get(1).ok_or_else(|| EvalError::new("column needs an expression"))?;
                     columns.push(TableColumn { name });
                     expressions.push(expr);
@@ -1694,7 +1743,7 @@ impl<'a> Evaluator<'a> {
                     // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters.
                     for arg in args {
                         if let BoundExpr::Column { table, column } = arg {
-                            filters.filters.remove(&(*table, *column));
+                            filters.remove_column(*table, *column);
                         }
                     }
                 } else if let Some(BoundExpr::Table(table)) = args.first() {
@@ -1715,7 +1764,7 @@ impl<'a> Evaluator<'a> {
                         _ => None,
                     })
                     .collect();
-                filters.filters.retain(|(filter_table, column), _| filter_table != table || keep.contains(column));
+                filters.retain_table_columns(*table, &keep);
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "KEEPFILTERS" => {
@@ -1780,7 +1829,7 @@ impl<'a> Evaluator<'a> {
                         }
                     }
                     let constrained = columns.iter().map(|(_, model_column)| *model_column).collect();
-                    filters.tuples.insert(table_index, RowFilter { columns: constrained, rows: tuples });
+                    filters.tuples.insert(table_index, vec![RowFilter { columns: constrained, rows: tuples }]);
                 } else {
                     for (position, column) in table.columns.iter().enumerate() {
                         // A table expression may expose a subset/reordering of the model columns

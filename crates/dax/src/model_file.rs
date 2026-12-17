@@ -1415,9 +1415,9 @@ fn local_matches(qname: &str, name: &str) -> bool {
 
 /// The first `<name>` element at or after byte offset `from`, matched by local name. The event
 /// stream decides where tags begin and end, so a `</Size>` or `<Size>` inside a comment or CDATA
-/// is never mistaken for markup.
-fn element_span(text: &str, name: &str, from: usize) -> Option<ElementSpan> {
-    let rest = text.get(from..)?;
+/// is never mistaken for markup. An XML error is an error, not the end of the input.
+fn element_span(text: &str, name: &str, from: usize) -> Result<Option<ElementSpan>, ModelFileError> {
+    let rest = text.get(from..).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?;
     let mut reader = Reader::from_str(rest);
     reader.config_mut().trim_text(false);
     let mut position = 0usize;
@@ -1425,12 +1425,12 @@ fn element_span(text: &str, name: &str, from: usize) -> Option<ElementSpan> {
     let mut open: Option<(usize, usize)> = None;
     let mut depth = 0usize;
     loop {
-        let event = reader.read_event().ok()?;
-        let end = usize::try_from(reader.buffer_position()).ok()?;
+        let event = reader.read_event().map_err(|error| ModelFileError::Corrupt(format!("backup log: {error}")))?;
+        let end = usize::try_from(reader.buffer_position()).map_err(|_| ModelFileError::Corrupt("backup log offset".into()))?;
         let start = position;
         position = end;
         match event {
-            Event::Eof => return None,
+            Event::Eof => return Ok(None),
             Event::Start(tag) if local_matches(tag.name().as_ref(), name) => {
                 if open.is_none() {
                     open = Some((start, end));
@@ -1441,19 +1441,20 @@ fn element_span(text: &str, name: &str, from: usize) -> Option<ElementSpan> {
             }
             Event::Empty(tag) if open.is_none() && local_matches(tag.name().as_ref(), name) => {
                 // A self-closing tag has no content and no end tag.
-                let after = from.checked_add(end)?;
-                return Some(ElementSpan { start: from.checked_add(start)?, content_start: after, content_end: after, end: after });
+                let after = from.checked_add(end).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?;
+                let start = from.checked_add(start).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?;
+                return Ok(Some(ElementSpan { start, content_start: after, content_end: after, end: after }));
             }
             Event::End(tag) if open.is_some() && local_matches(tag.name().as_ref(), name) => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    let (element_start, content_start) = open?;
-                    return Some(ElementSpan {
-                        start: from.checked_add(element_start)?,
-                        content_start: from.checked_add(content_start)?,
-                        content_end: from.checked_add(start)?,
-                        end: from.checked_add(end)?,
-                    });
+                    let (element_start, content_start) = open.ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?;
+                    return Ok(Some(ElementSpan {
+                        start: from.checked_add(element_start).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?,
+                        content_start: from.checked_add(content_start).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?,
+                        content_end: from.checked_add(start).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?,
+                        end: from.checked_add(end).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?,
+                    }));
                 }
             }
             _ => {}
@@ -1461,11 +1462,52 @@ fn element_span(text: &str, name: &str, from: usize) -> Option<ElementSpan> {
     }
 }
 
+/// Spans of every `<BackupFile>` element in `text`, from one linear event pass. Restarting a
+/// reader after each element would meet the enclosing `</FileGroup>` as an unmatched end tag and
+/// stop before later groups; XML errors are propagated instead of reading as end-of-input.
+fn backup_file_spans(text: &str) -> Result<Vec<ElementSpan>, ModelFileError> {
+    let mut reader = Reader::from_str(text);
+    reader.config_mut().trim_text(false);
+    let mut spans = Vec::new();
+    let mut position = 0usize;
+    let mut open: Option<(usize, usize)> = None;
+    let mut depth = 0usize;
+    loop {
+        let event = reader.read_event().map_err(|error| ModelFileError::Corrupt(format!("backup log: {error}")))?;
+        let end = usize::try_from(reader.buffer_position()).map_err(|_| ModelFileError::Corrupt("backup log offset".into()))?;
+        let start = position;
+        position = end;
+        match event {
+            Event::Eof => break,
+            Event::Start(tag) if local_matches(tag.name().as_ref(), "BackupFile") => {
+                if open.is_none() {
+                    open = Some((start, end));
+                    depth = 1;
+                } else {
+                    depth = depth.saturating_add(1);
+                }
+            }
+            Event::Empty(tag) if open.is_none() && local_matches(tag.name().as_ref(), "BackupFile") => {
+                spans.push(ElementSpan { start, content_start: end, content_end: end, end });
+            }
+            Event::End(tag) if open.is_some() && local_matches(tag.name().as_ref(), "BackupFile") => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let (element_start, content_start) = open.take().ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?;
+                    spans.push(ElementSpan { start: element_start, content_start, content_end: start, end });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(spans)
+}
+
 /// The decoded, trimmed text of `text`'s first `name` element.
-fn element_text(text: &str, name: &str) -> Option<String> {
-    let span = element_span(text, name, 0)?;
-    let raw = text.get(span.content_start..span.content_end)?;
-    Some(unescape(raw).ok()?.trim().to_string())
+fn element_text(text: &str, name: &str) -> Result<Option<String>, ModelFileError> {
+    let Some(span) = element_span(text, name, 0)? else { return Ok(None) };
+    let raw = text.get(span.content_start..span.content_end).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?;
+    Ok(unescape(raw).ok().map(|value| value.trim().to_string()))
 }
 
 fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Result<Option<Vec<u8>>> {
@@ -1474,17 +1516,17 @@ fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Re
     let mut changed = false;
     let mut output = String::with_capacity(text.len());
     let mut cursor = 0usize;
-    while let Some(block) = element_span(&text, "BackupFile", cursor) {
+    for block in backup_file_spans(&text)? {
         let entry = text.get(block.start..block.end).ok_or_else(|| ModelFileError::Corrupt("backup log block is out of range".into()))?;
         output.push_str(text.get(cursor..block.start).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?);
         // Match the same decoded `StoragePath` the script lookup used: a raw `<StoragePath>`
         // search misses an escaped value (`A&amp;B`) and a namespace-prefixed tag, and would keep
         // the old size while reporting the rewrite as done.
-        if element_text(entry, "StoragePath").is_some_and(|value| value == storage_path.trim()) {
+        if element_text(entry, "StoragePath")?.is_some_and(|value| value == storage_path.trim()) {
             // A mapped entry must get its new size: silently keeping the stale size makes
             // read_measures disagree with the script the same stream contains.
             let size =
-                element_span(entry, "Size", 0).ok_or_else(|| ModelFileError::Corrupt(format!("the backup log has no <Size> for {storage_path}")))?;
+                element_span(entry, "Size", 0)?.ok_or_else(|| ModelFileError::Corrupt(format!("the backup log has no <Size> for {storage_path}")))?;
             // A self-closing `<Size/>` has no content span to replace: writing after its `/>`
             // would leave the metadata empty, so reject it instead of reporting a rewrite.
             if size.content_start == size.end {
@@ -1718,6 +1760,52 @@ mod tests {
             assert!(parsed.find_descendant("BackupFile").is_some(), "{text}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn backup_log_scan_continues_into_later_file_groups() -> Result<()> {
+        // Script selection walks the whole log, so the updater must too: a new reader after the
+        // first `BackupFile` met the enclosing `</FileGroup>` as an unmatched end tag and stopped
+        // before the script in the second group.
+        let log_xml = "<BackupLog><FileGroups>\
+            <FileGroup><BackupFile><Path>Notes.xml</Path><StoragePath>OTHER</StoragePath><Size>7</Size></BackupFile></FileGroup>\
+            <FileGroup><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath>SCRIPT</StoragePath><Size>10</Size></BackupFile></FileGroup>\
+            </FileGroups></BackupLog>";
+        let mut log = vec![0xFF, 0xFE];
+        log.extend_from_slice(&encode_utf16(log_xml));
+        let crc = crc32(&log);
+        log.extend_from_slice(&crc.to_le_bytes());
+        let script = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Commands><Command><Text>CREATE MEASURE 'Sales'[Net]=SUM(Sales[Amount]);</Text></Command></Commands></MdxScript></ObjectDefinition></Load>";
+        let script_blob = encode_file(script.as_bytes(), true, true)?;
+        let entries = vec![entry("LOG"), entry("SCRIPT")];
+        let blobs = vec![log, script_blob];
+        let mut offsets = Vec::with_capacity(blobs.len());
+        let mut cursor = PAGE_SIZE;
+        for blob in &blobs {
+            offsets.push(cursor);
+            cursor += blob.len();
+        }
+        let container = assembled_container(&synthetic_header(2), &entries, &blobs, &offsets)?;
+        assert_eq!(read_measures(&container)?.len(), 1, "the script in the second group is selected");
+        let measure = ModelMeasure { table: "Sales".into(), name: "Net".into(), formula: "SUM(Sales[Amount]) * 2".into(), format: String::new() };
+        let updated = write_measures(&container, std::slice::from_ref(&measure))?;
+        assert_eq!(read_measures(&updated)?, vec![measure]);
+        let parsed = Container::parse(&updated)?;
+        let log_index =
+            parsed.entries.iter().position(|entry| entry.path.eq_ignore_ascii_case("LOG")).ok_or_else(|| ModelFileError::Corrupt("no log".into()))?;
+        let log_content = parsed.decode_entry(&parsed.entries[log_index])?;
+        let log_text = decode_utf16(log_content.strip_prefix(&[0xFF, 0xFE]).unwrap_or(&log_content), true)?;
+        assert!(log_text.contains("<StoragePath>OTHER</StoragePath><Size>7</Size>"), "the other entry keeps its size: {log_text}");
+        assert!(!log_text.contains("<StoragePath>SCRIPT</StoragePath><Size>10</Size>"), "the script's size is updated: {log_text}");
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_backup_log_xml_is_reported() {
+        let log = "<BackupLog><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath>OTHER</StoragePath><Size>1</Size></BackupFile></FileGroup></BackupLog>";
+        let mut content = vec![0xFF, 0xFE];
+        content.extend_from_slice(&encode_utf16(log));
+        assert!(update_log_content(&content, "SCRIPT", 42).is_err(), "an XML error must not read as end-of-input");
     }
 
     #[test]

@@ -773,7 +773,7 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         BoundExpr::Column { table, column } if *table != search_table => related_lookup(ev, search_table, &matched_rows, *table, *column, &filters),
         BoundExpr::Column { .. } if matches.len() > 1 => Err(EvalError::new(format!("{name} result column matches more than one row"))),
         BoundExpr::Column { column, .. } => Ok(source.rows.get(first_match).and_then(|row| row.get(*column)).cloned().unwrap_or(Scalar::Blank)),
-        expression => eval_with(ev, expression, ctx, &filters),
+        expression => eval_with(ev, expression, ctx, &mut filters),
     }
 }
 
@@ -966,27 +966,26 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
         })
         .collect::<Result<_, _>>()?;
     let groups = distinct_group_values(ev, group_table, &split.groups)?;
-    // The filter tables do not depend on the group, so build their restrictions once instead of
-    // rescanning every filter table for every group.
-    let applied = applied_filter_keys(ev, &filter_tables)?;
+    // The filter tables do not depend on the group, so install their restrictions once and only
+    // touch the group-by columns between groups.
+    let applied = applied_filter_keys(ev, &filter_tables);
+    let mut filters = ctx.filters.clone();
+    install_applied_filters(&mut filters, applied);
+    let group_bases = group_filter_bases(&filters, &split.groups);
 
     let mut columns = group_columns;
     let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
     let mut rows: Vec<Vec<Scalar>> = Vec::new();
     for group in &groups {
-        let mut filters = ctx.filters.clone();
         // The filter tables are cross-joined first; the group-by filter then intersects with the
         // group's own columns, so `ALL(Sales)` in a filter table cannot undo the grouping and an
         // ALWAYSAPPLY filter that allows no member stays empty.
-        install_applied_filters(&mut filters, &applied)?;
-        for ((table, column), value) in split.groups.iter().zip(group) {
-            apply_group_filter(&mut filters, *table, *column, ScalarKey::from(value));
-        }
+        apply_group_filters(&mut filters, &split.groups, &group_bases, group);
 
         if table_mode {
             let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
             for expression in &scans {
-                let table = eval_table_with(ev, expression, ctx, &filters)?;
+                let table = eval_table_with(ev, expression, ctx, &mut filters)?;
                 // Every scan table is cross-joined into the row, so every scan contributes its
                 // columns to the header (not just the first one).
                 if scan_columns.len() < scans.len() {
@@ -1015,7 +1014,7 @@ fn group_cross_apply(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
             let mut values = Vec::with_capacity(expressions.len());
             let mut all_blank = true;
             for (_, expression) in &expressions {
-                let value = eval_with(ev, expression, ctx, &filters)?;
+                let value = eval_with(ev, expression, ctx, &mut filters)?;
                 all_blank &= value.is_blank();
                 values.push(value);
             }
@@ -1093,20 +1092,19 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
         })
         .collect::<Result<_, _>>()?;
     let groups = distinct_group_values(ev, group_table, &split.groups)?;
-    let applied = applied_filter_keys(ev, &filter_tables)?;
+    let applied = applied_filter_keys(ev, &filter_tables);
+    let mut filters = ctx.filters.clone();
+    install_applied_filters(&mut filters, applied);
+    let group_bases = group_filter_bases(&filters, &split.groups);
 
     let mut columns = group_columns;
     let mut scan_columns: Vec<Vec<TableColumn>> = Vec::new();
     let mut rows = Vec::new();
     for group in &groups {
-        let mut filters = ctx.filters.clone();
-        install_applied_filters(&mut filters, &applied)?;
-        for ((table, column), value) in split.groups.iter().zip(group) {
-            apply_group_filter(&mut filters, *table, *column, ScalarKey::from(value));
-        }
+        apply_group_filters(&mut filters, &split.groups, &group_bases, group);
         let mut combinations: Vec<Vec<Scalar>> = vec![Vec::new()];
         for scan in &scans {
-            let table = eval_table_with(ev, scan, ctx, &filters)?;
+            let table = eval_table_with(ev, scan, ctx, &mut filters)?;
             if let Some(first) = scan_columns.first()
                 && *first != table.columns
             {
@@ -1147,16 +1145,17 @@ fn filter_cluster(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
 #[derive(Default)]
 struct AppliedFilters {
     columns: Vec<((usize, usize), BTreeSet<ScalarKey>)>,
-    tuples: BTreeMap<usize, RowFilter>,
+    tuples: BTreeMap<usize, Vec<RowFilter>>,
 }
 
 /// The restrictions every filter table applies together. Tables that restrict the same column are
 /// intersected, never replaced: one filter table's empty set must stay empty whichever filter
 /// table comes last. A multi-column table is a set of row combinations, not independent column
-/// filters: the diagonal rows `(1,1),(2,2)` must not also admit `(1,2)`.
-fn applied_filter_keys(ev: &Evaluator<'_>, tables: &[TableValue]) -> Result<AppliedFilters, EvalError> {
+/// filters: the diagonal rows `(1,1),(2,2)` must not also admit `(1,2)`. Each multi-column table
+/// stays a separate restriction, so unrelated tables never materialize a Cartesian product.
+fn applied_filter_keys(ev: &Evaluator<'_>, tables: &[TableValue]) -> AppliedFilters {
     let mut combined: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
-    let mut tuples: BTreeMap<usize, RowFilter> = BTreeMap::new();
+    let mut tuples: BTreeMap<usize, Vec<RowFilter>> = BTreeMap::new();
     for table in tables {
         for (key, keys) in table_filter_keys(ev, table) {
             combined.entry(key).and_modify(|existing| *existing = fold_intersect(existing, &keys)).or_insert(keys);
@@ -1184,82 +1183,21 @@ fn applied_filter_keys(ev: &Evaluator<'_>, tables: &[TableValue]) -> Result<Appl
                     .collect()
             })
             .collect();
-        let incoming = RowFilter { columns, rows };
-        let merged = match tuples.remove(&lineage) {
-            Some(existing) => intersect_row_filters(&existing, &incoming)?,
-            None => incoming,
-        };
-        tuples.insert(lineage, merged);
+        tuples.entry(lineage).or_default().push(RowFilter { columns, rows });
     }
-    Ok(AppliedFilters { columns: combined.into_iter().collect(), tuples })
+    AppliedFilters { columns: combined.into_iter().collect(), tuples }
 }
 
-/// Intersects two multi-column restrictions on one table. Shared columns must agree; the result
-/// constrains the union of their columns. The joined combinations are bounded like every other
-/// apply row set, so two unrelated large filter tables can't expand without limit.
-fn intersect_row_filters(left: &RowFilter, right: &RowFilter) -> Result<RowFilter, EvalError> {
-    if left.columns == right.columns {
-        return Ok(RowFilter { columns: left.columns.clone(), rows: left.rows.intersection(&right.rows).cloned().collect() });
+/// Installs the combined filter tables on a filter context once. Column filters replace the outer
+/// ones; tuple restrictions are added alongside any already in context, so a row must match every
+/// restriction.
+fn install_applied_filters(filters: &mut FilterContext, applied: AppliedFilters) {
+    for ((table, column), keys) in applied.columns {
+        filters.set(table, column, keys);
     }
-    let mut columns = left.columns.clone();
-    for column in &right.columns {
-        if !columns.contains(column) {
-            columns.push(*column);
-        }
+    for (table, restrictions) in applied.tuples {
+        filters.tuples.entry(table).or_default().extend(restrictions);
     }
-    let left_positions: Vec<usize> = left.columns.iter().map(|column| columns.iter().position(|c| c == column).unwrap_or(0)).collect();
-    let right_positions: Vec<usize> = right.columns.iter().map(|column| columns.iter().position(|c| c == column).unwrap_or(0)).collect();
-    let shared: Vec<(usize, usize)> = left
-        .columns
-        .iter()
-        .enumerate()
-        .filter_map(|(left_index, column)| right.columns.iter().position(|c| c == column).map(|right_index| (left_index, right_index)))
-        .collect();
-    // Index the right rows by the values on the columns both restrictions constrain.
-    let mut by_shared: BTreeMap<Vec<ScalarKey>, Vec<&Vec<ScalarKey>>> = BTreeMap::new();
-    for row in &right.rows {
-        let key: Vec<ScalarKey> = shared.iter().map(|(_, right_index)| row.get(*right_index).cloned().unwrap_or(ScalarKey::Blank)).collect();
-        by_shared.entry(key).or_default().push(row);
-    }
-    let mut rows = BTreeSet::new();
-    for left_row in &left.rows {
-        let key: Vec<ScalarKey> = shared.iter().map(|(left_index, _)| left_row.get(*left_index).cloned().unwrap_or(ScalarKey::Blank)).collect();
-        let Some(matches) = by_shared.get(&key) else { continue };
-        for right_row in matches {
-            let mut row = vec![ScalarKey::Blank; columns.len()];
-            for (index, value) in left_row.iter().enumerate() {
-                if let Some(slot) = row.get_mut(left_positions[index]) {
-                    *slot = value.clone();
-                }
-            }
-            for (index, value) in right_row.iter().enumerate() {
-                if let Some(slot) = row.get_mut(right_positions[index]) {
-                    *slot = value.clone();
-                }
-            }
-            rows.insert(row);
-            if rows.len() > MAX_APPLY_ROWS {
-                return Err(EvalError::new("apply filter row combinations are too large"));
-            }
-        }
-    }
-    Ok(RowFilter { columns, rows })
-}
-
-/// Installs the combined filter tables on a group's filter context. A multi-column restriction
-/// intersects with any tuple filter already in context instead of replacing it.
-fn install_applied_filters(filters: &mut FilterContext, applied: &AppliedFilters) -> Result<(), EvalError> {
-    for ((table, column), keys) in &applied.columns {
-        filters.set(*table, *column, keys.clone());
-    }
-    for (table, row_filter) in &applied.tuples {
-        let merged = match filters.tuples.get(table) {
-            Some(existing) => intersect_row_filters(existing, row_filter)?,
-            None => row_filter.clone(),
-        };
-        filters.tuples.insert(*table, merged);
-    }
-    Ok(())
 }
 
 /// Applies a table expression as a CALCULATE filter: every column of its lineage is restricted to
@@ -1279,28 +1217,41 @@ fn table_filter_keys(ev: &Evaluator<'_>, table: &TableValue) -> Vec<((usize, usi
     out
 }
 
-/// Restricts one group-by column to the group's value. A filter table that already restricts the
-/// column (ALWAYSAPPLY's empty filter, ALL(Sales)) intersects with the group instead of being
-/// replaced, so an empty filter stays empty.
-fn apply_group_filter(filters: &mut FilterContext, table: usize, column: usize, value: ScalarKey) {
-    let keys = match filters.filters.get(&(table, column)) {
-        Some(existing) => fold_intersect(existing, &BTreeSet::from([value])),
-        None => BTreeSet::from([value]),
-    };
-    filters.set(table, column, keys);
+/// The filter on each group-by column before any group's key is applied.
+fn group_filter_bases(filters: &FilterContext, groups: &[(usize, usize)]) -> Vec<Option<BTreeSet<ScalarKey>>> {
+    groups.iter().map(|(table, column)| filters.filters.get(&(*table, *column)).cloned()).collect()
 }
 
-fn eval_with(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, filters: &FilterContext) -> Result<Scalar, EvalError> {
-    let saved = std::mem::replace(&mut ctx.filters, filters.clone());
+/// Restricts each group-by column to the group's value. A filter table that already restricts the
+/// column (ALWAYSAPPLY's empty filter, ALL(Sales)) intersects with the group instead of being
+/// replaced, so an empty filter stays empty; the group's key set stays local to the iteration.
+fn apply_group_filters(filters: &mut FilterContext, groups: &[(usize, usize)], bases: &[Option<BTreeSet<ScalarKey>>], values: &[Scalar]) {
+    for (index, ((table, column), value)) in groups.iter().zip(values).enumerate() {
+        let key = ScalarKey::from(value);
+        let keys = match bases.get(index).and_then(Option::as_ref) {
+            Some(existing) if existing.is_empty() => BTreeSet::new(),
+            Some(existing) if existing.contains(&key) => BTreeSet::from([key]),
+            Some(existing) => {
+                let wanted = folded_key(&key);
+                existing.iter().find(|allowed| folded_key(allowed) == wanted).map(|allowed| BTreeSet::from([allowed.clone()])).unwrap_or_default()
+            }
+            None => BTreeSet::from([key]),
+        };
+        filters.set(*table, *column, keys);
+    }
+}
+
+fn eval_with(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, filters: &mut FilterContext) -> Result<Scalar, EvalError> {
+    let saved = std::mem::replace(&mut ctx.filters, std::mem::take(filters));
     let result = ev.eval(expr, ctx);
-    ctx.filters = saved;
+    *filters = std::mem::replace(&mut ctx.filters, saved);
     result
 }
 
-fn eval_table_with(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, filters: &FilterContext) -> Result<TableValue, EvalError> {
-    let saved = std::mem::replace(&mut ctx.filters, filters.clone());
+fn eval_table_with(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, filters: &mut FilterContext) -> Result<TableValue, EvalError> {
+    let saved = std::mem::replace(&mut ctx.filters, std::mem::take(filters));
     let result = support_eval_table(ev, expr, ctx);
-    ctx.filters = saved;
+    *filters = std::mem::replace(&mut ctx.filters, saved);
     result
 }
 

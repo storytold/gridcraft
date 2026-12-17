@@ -1648,6 +1648,36 @@ fn a_namespace_prefixed_connections_part_is_patched() {
 }
 
 #[test]
+fn bom_prefixed_connections_parts_are_patched_without_corrupting_the_xml() {
+    for kept in [
+        "\u{feff}<?xml version=\"1.0\"?><s:connections xmlns:s=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><s:connection id=\"4\" name=\"Query - Sales\" type=\"1\"/></s:connections>",
+        "\u{feff}<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>",
+        "\u{feff}<s:connections xmlns:s=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>",
+    ] {
+        let mut wb = workbook();
+        wb.preserved = Some(Arc::new(Preserved {
+            parts: vec![PreservedPart {
+                name: "xl/connections.xml".into(),
+                content_type: crate::pivot_model::CT_CONNECTIONS.into(),
+                data: Arc::from(kept.as_bytes().to_vec()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap_or_else(|error| panic!("{kept}: {error}"));
+        let parts = entries(&write_xlsx(&wb).unwrap());
+        let connections = text(&parts, "xl/connections.xml");
+        assert!(connections.starts_with('\u{feff}'), "the BOM is preserved: {connections:?}");
+        let parsed = crate::xml::parse(connections.as_bytes()).unwrap_or_else(|error| panic!("malformed XML {connections:?}: {error}"));
+        assert!(
+            parsed.kids("connection").any(|connection| connection.attr("name") == Some("ThisWorkbookDataModel")),
+            "the model connection is inserted: {connections:?}"
+        );
+        assert!(text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml").contains("connectionId=\"1\""), "the new connection id is used");
+    }
+}
+
+#[test]
 fn a_fresh_pivot_name_is_reserved_across_sheet_owned_definitions() {
     let mut wb = workbook();
     attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();

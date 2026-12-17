@@ -92,6 +92,13 @@ fn eval_table(src: &str) -> Result<TableValue, String> {
     evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
 }
 
+fn eval_table_on(model: &DataModel, src: &str) -> Result<TableValue, String> {
+    let evaluator = evaluator(model);
+    let expr = parse_expression(src).map_err(|error| error.to_string())?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.to_string())?;
+    evaluator.evaluate_table(&bound).map_err(|error| error.to_string())
+}
+
 fn eval_east(src: &str) -> Result<Scalar, String> {
     let model = model();
     let evaluator = evaluator(&model);
@@ -867,4 +874,106 @@ fn apply_filter_tables_preserve_multi_column_row_combinations() {
     .expect("GROUPCROSSAPPLYTABLE folded");
     assert_eq!(column(&folded, "OrderKey"), vec![Scalar::Integer(2)]);
     assert_eq!(column(&folded, "ProductKey"), vec![Scalar::Integer(2)]);
+}
+
+#[test]
+fn duplicate_addcolumns_and_selectcolumns_names_are_rejected() {
+    // A duplicate name gave two exposed columns one model coordinate; a two-table apply filter
+    // then wrote both restrictions into the same slot and left the trailing slot BLANK.
+    let add = eval_table("ADDCOLUMNS(ALL(Sales), \"OrderKey\", Sales[OrderKey])").expect_err("duplicate ADDCOLUMNS name");
+    assert!(add.contains("already exists"), "{add}");
+    let existing = eval_table("ADDCOLUMNS(Sales, \"Region\", Sales[Region])").expect_err("duplicate existing column");
+    assert!(existing.contains("already exists"), "{existing}");
+    let case_insensitive = eval_table("ADDCOLUMNS(Sales, \"orderkey\", Sales[OrderKey])").expect_err("duplicates ignore case");
+    assert!(case_insensitive.contains("already exists"), "{case_insensitive}");
+    let select = eval_table("SELECTCOLUMNS(Sales, \"X\", Sales[OrderKey], \"X\", Sales[ProductKey])").expect_err("duplicate SELECTCOLUMNS name");
+    assert!(select.contains("already exists"), "{select}");
+    let ok = eval_table("ADDCOLUMNS(Sales, \"Double\", Sales[Amount] * 2)").expect("a unique name is still added");
+    assert_eq!(ok.columns.len(), 6);
+}
+
+#[test]
+fn independent_tuple_filter_tables_are_kept_separate_and_both_enforced() {
+    let mut model = model();
+    let sales = model.table_index("Sales").expect("Sales");
+    model.tables[sales].rows = vec![
+        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(100), Scalar::DateTime(45292.0)],
+        vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::String("East".into()), Scalar::Integer(200), Scalar::DateTime(45293.0)],
+        vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::String("West".into()), Scalar::Integer(300), Scalar::DateTime(45294.0)],
+        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::String("West".into()), Scalar::Integer(400), Scalar::DateTime(45295.0)],
+    ];
+    // Two diagonal filters on disjoint column pairs: neither may be Cartesian-joined. The first
+    // window keeps OrderKey = ProductKey rows (1,1) and (2,2); the second keeps each region's
+    // lowest-amount row (100,East) and (300,West), so only (1,1,East,100) matches both.
+    let table = eval_table_on(
+        &model,
+        "GROUPCROSSAPPLY(Sales[OrderKey], \
+         WINDOW(1, ABS, 1, ABS, Sales, ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[ProductKey])), \
+         WINDOW(1, ABS, 1, ABS, Sales, ORDERBY(Sales[Amount]), PARTITIONBY(Sales[Region])), \
+         \"N\", COALESCE(COUNTROWS(Sales), 0))",
+    )
+    .expect("independent tuple filters");
+    assert_eq!(column(&table, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(2)]);
+    assert_eq!(column(&table, "N"), vec![Scalar::Integer(1), Scalar::Integer(0)]);
+}
+
+#[test]
+fn independent_large_tuple_filter_tables_do_not_materialize_a_cartesian_product() {
+    let mut model = model();
+    let sales = model.table_index("Sales").expect("Sales");
+    model.tables[sales].rows = (1..=1001)
+        .map(|i| {
+            vec![Scalar::Integer(i), Scalar::Integer(i), Scalar::String(format!("R{i}")), Scalar::Integer(i), Scalar::DateTime(45292.0 + i as f64)]
+        })
+        .collect();
+    // 1,001 tuples in each of two disjoint restrictions: joining them would reach 1,002,001
+    // combinations and exceed the apply row limit before evaluating any group.
+    let table = eval_table_on(
+        &model,
+        "GROUPCROSSAPPLY(Sales[OrderKey], \
+         WINDOW(1, ABS, -1, ABS, ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[ProductKey])), \
+         WINDOW(1, ABS, -1, ABS, ORDERBY(Sales[Region]), PARTITIONBY(Sales[Amount])), \
+         \"N\", 1)",
+    )
+    .expect("independent tuple restrictions stay separate");
+    assert_eq!(table.rows.len(), 1001);
+    assert_eq!(column(&table, "N"), vec![Scalar::Integer(1); 1001]);
+}
+
+#[test]
+fn allexcept_projects_tuple_restrictions_onto_kept_columns() {
+    let mut model = model();
+    let sales = model.table_index("Sales").expect("Sales");
+    model.tables[sales].rows = vec![
+        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(100), Scalar::DateTime(45292.0)],
+        vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::String("East".into()), Scalar::Integer(200), Scalar::DateTime(45293.0)],
+        vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::String("West".into()), Scalar::Integer(300), Scalar::DateTime(45294.0)],
+        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::String("West".into()), Scalar::Integer(400), Scalar::DateTime(45295.0)],
+    ];
+    let calculated = eval_table_on(
+        &model,
+        "GROUPCROSSAPPLY(Sales[OrderKey], FILTER(Sales, Sales[OrderKey] = Sales[ProductKey]), \
+         \"N\", CALCULATE(COUNTROWS(Sales), ALLEXCEPT(Sales, Sales[OrderKey])))",
+    )
+    .expect("CALCULATE ALLEXCEPT");
+    assert_eq!(column(&calculated, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(2)]);
+    assert_eq!(column(&calculated, "N"), vec![Scalar::Integer(2), Scalar::Integer(2)], "the cleared ProductKey no longer restricts the tuple");
+
+    let all_column = eval_table_on(
+        &model,
+        "GROUPCROSSAPPLY(Sales[OrderKey], \
+         WINDOW(1, ABS, 1, ABS, ORDERBY(Sales[ProductKey]), PARTITIONBY(Sales[OrderKey])), \
+         \"N\", CALCULATE(COUNTROWS(Sales), ALL(Sales[ProductKey])))",
+    )
+    .expect("CALCULATE ALL column");
+    assert_eq!(column(&all_column, "N"), vec![Scalar::Integer(2), Scalar::Integer(2)], "ALL(column) drops that column from the tuple");
+
+    let scan = eval_table_on(
+        &model,
+        "GROUPCROSSAPPLYTABLE(Sales[OrderKey], FILTER(Sales, Sales[OrderKey] = Sales[ProductKey]), \
+         \"\", ALLEXCEPT(Sales, Sales[OrderKey]))",
+    )
+    .expect("standalone ALLEXCEPT scan");
+    assert_eq!(scan.rows.len(), 4, "both ProductKey rows survive for each OrderKey");
+    assert_eq!(column(&scan, "ProductKey"), vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(2)]);
 }

@@ -1557,7 +1557,13 @@ fn connections_part(p: &Preserved) -> Option<&PreservedPart> {
 /// original namespace prefix and formatting; an empty root (`<connections/>`) is expanded. `None`
 /// when the XML is malformed, its root is not `root_name`, or it has no closing tag.
 fn insert_in_root(xml: &str, root_name: &str, insert: &str) -> Option<String> {
-    let mut reader = Reader::from_str(xml);
+    // quick-xml's slice reader skips a leading UTF-8 BOM before counting positions, so parse and
+    // slice the same BOM-free body and restore the BOM on the patched result.
+    let (bom, body) = match xml.strip_prefix('\u{feff}') {
+        Some(body) => ("\u{feff}", body),
+        None => ("", xml),
+    };
+    let mut reader = Reader::from_str(body);
     let mut offset = 0usize;
     let mut depth = 0usize;
     loop {
@@ -1578,15 +1584,15 @@ fn insert_in_root(xml: &str, root_name: &str, insert: &str) -> Option<String> {
                     if tag.name().as_ref().rsplit(':').next() != Some(root_name) {
                         return None;
                     }
-                    let raw = xml.get(start..end)?;
+                    let raw = body.get(start..end)?;
                     let open = raw.strip_suffix("/>")?.trim_end();
                     let name = tag.name().as_ref().to_string();
                     let replacement = format!("{open}>{insert}</{name}>");
-                    let mut patched = String::with_capacity(xml.len() + replacement.len());
-                    patched.push_str(xml.get(..start)?);
+                    let mut patched = String::with_capacity(body.len() + replacement.len());
+                    patched.push_str(body.get(..start)?);
                     patched.push_str(&replacement);
-                    patched.push_str(xml.get(end..)?);
-                    return Some(patched);
+                    patched.push_str(body.get(end..)?);
+                    return Some(format!("{bom}{patched}"));
                 }
             }
             Event::End(_) => {
@@ -1595,11 +1601,11 @@ fn insert_in_root(xml: &str, root_name: &str, insert: &str) -> Option<String> {
                 }
                 depth -= 1;
                 if depth == 0 {
-                    let mut patched = String::with_capacity(xml.len() + insert.len());
-                    patched.push_str(xml.get(..start)?);
+                    let mut patched = String::with_capacity(body.len() + insert.len());
+                    patched.push_str(body.get(..start)?);
                     patched.push_str(insert);
-                    patched.push_str(xml.get(start..)?);
-                    return Some(patched);
+                    patched.push_str(body.get(start..)?);
+                    return Some(format!("{bom}{patched}"));
                 }
             }
             _ => {}
