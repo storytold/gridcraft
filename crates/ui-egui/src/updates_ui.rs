@@ -230,10 +230,13 @@ mod tests {
             harness.step();
             assert!(!harness.state().framework_dialogs.is_open::<UpdateCheckDialog>(), "OK closes the result in this pass");
             assert!(harness.state().framework_dialogs.is_open::<UpdatePromptDialog>(), "the queued prompt opens in the same pass");
+            // The link click queued its request in that pass; it runs at the next frame boundary, as in the app.
+            next_frame(&mut harness);
             let expected_calls = if click_link { vec![expected_url] } else { Vec::new() };
             assert_eq!(opened.borrow().as_slice(), expected_calls, "closing forwards only the actual link click: {status:?}");
             assert_eq!(pending_urls(harness.output()), [expected_url, OTHER_URL], "earlier URL commands stay pending even when the dialog closes");
             harness.run();
+            next_frame(&mut harness);
             assert_eq!(opened.borrow().as_slice(), expected_calls, "close must not replay any link: {status:?}");
         }
     }
