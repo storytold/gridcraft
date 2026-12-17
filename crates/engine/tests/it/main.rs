@@ -15,6 +15,7 @@ mod custom_filter_blanks;
 mod custom_view_freeze;
 mod defined_name_scope;
 mod dynamicmetadata;
+mod empty_xlsx_placeholder;
 mod extreme_selection_moves;
 mod filter_whitespace;
 mod font_scheme_minor;

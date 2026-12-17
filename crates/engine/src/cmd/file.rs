@@ -47,21 +47,33 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
-    let (name, bytes) = if let Some(b) = str_param(p, "base64") {
-        (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?)
+    let (name, bytes, empty_placeholder) = if let Some(b) = str_param(p, "base64") {
+        (
+            str_param(p, "name").unwrap_or("Book.xlsx").to_string(),
+            crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?,
+            false,
+        )
     } else if let Some(path) = str_param(p, "path") {
         // Already open? Switch to it.
         if let Some(i) = s.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
             s.set_active(i);
             return Ok(json!({"index": i, "alreadyOpen": true}));
         }
-        (path.to_string(), crate::io::read_file(path)?)
+        let bytes = crate::io::read_file(path)?;
+        // Only an existing empty .xlsx on disk is a placeholder for a new workbook.
+        let empty_placeholder = bytes.is_empty()
+            && std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"));
+        (path.to_string(), bytes, empty_placeholder)
     } else {
         s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({})));
         return ok();
     };
     let encrypted = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Encrypted;
-    let (mut wb, warnings) = crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?;
+    let (mut wb, warnings) = if empty_placeholder {
+        (gridcraft_model::Workbook::new(), Vec::new())
+    } else {
+        crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?
+    };
     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
     let mut read_only = false;
     if let Some(hash) = wb.write_reservation.as_ref().and_then(|r| r.password.as_ref()) {
