@@ -213,6 +213,24 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], package: bool
             // nothing to replace, the whole area must be free.
             let own =
                 |at: CellRef| replace && previous.as_ref().is_some_and(|(old_sheet, old)| old_sheet.eq_ignore_ascii_case(&sheet) && old.contains(at));
+            // A legacy (Ctrl+Shift+Enter) array owns its anchor and the cells it spills into, which
+            // are displayed values with no stored cell of their own. The commit is structural (a
+            // full recalc), so its own `check_arrays` does not run: refuse an overlapping area
+            // here, as editing one of those cells directly would be refused.
+            let in_array = existing.spill_ranges.iter().find_map(|(&anchor, _)| {
+                let array = existing.cell(anchor).and_then(|cell| cell.formula.as_ref()).and_then(|formula| formula.array)?;
+                if array.start != anchor || !array.intersects(&area) {
+                    return None;
+                }
+                Some(CellRef::new(array.start.row.max(area.start.row), array.start.col.max(area.start.col)))
+            });
+            if let Some(cell) = in_array {
+                return Err(other(format!(
+                    "You can't change part of an array: {}!{} is in a multi-cell array formula. Clear the array or choose a different location.",
+                    crate::pivot::quote_sheet(&sheet),
+                    cell.a1()
+                )));
+            }
             if let Some((cell, _)) =
                 existing.cells.iter_range(area).find(|(at, cell)| !own(*at) && (!cell.value.is_empty() || cell.formula.is_some()))
             {
@@ -258,9 +276,10 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], package: bool
         spec.cache_id = next_cache_id(&cx.wb);
         gridcraft_xlsx::attach_model_pivot(&mut cx.wb, &sheet, body, &spec, &report, model_data.as_deref())
             .map_err(|error| other(format!("the PivotTable could not be written: {error}")))?;
-        // The cache carries each measure's formula (`cacheField/@formula`): the readback can prove
-        // which column an implicit measure summarizes even when the workbook has no model database.
-        store_cache_formulas(&mut cx.wb, &spec);
+        // The cache records each measure's DAX formula in its extension list (not on the OLAP
+        // cache field, where Office forbids `formula`): the readback can prove which column an
+        // implicit measure summarizes even when the workbook has no model database.
+        store_measure_formulas(&mut cx.wb, &spec);
         let bytes = if package {
             Some(gridcraft_xlsx::write_xlsx(&cx.wb).map_err(|error| other(format!("the workbook could not be written: {error}")))?)
         } else {
@@ -317,30 +336,29 @@ fn field_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
         .collect();
     // Names are unique case-insensitively (the command refuses a duplicate), so the first match is
     // the one asked for; a name that is not there is `null`, not an error: the pane polls.
-    let formulas = embedded_measure_formulas(s);
     let selected = name
         .and_then(|name| parts.iter().find(|part| part.spec.name.eq_ignore_ascii_case(name)))
-        .map(|part| selected_json(data_model, part, &formulas));
+        .map(|part| selected_json(data_model, part, &measure_formulas(s, &part.spec.name)));
     Ok(json!({"pivots": pivots, "model": model, "selected": selected}))
 }
 
-/// The measure formulas the workbook keeps, keyed by lowercased measure name.
+/// The measure formulas the selected PivotTable's cache keeps, keyed by lowercased measure name.
 ///
 /// The pivot cache only names a measure; the formula is what proves which column an implicit
-/// measure summarizes (`SUM(Sales[Amount])` vs `SUM(Sales[Amount2])`). A cache definition written
-/// by this command stores it in `cacheField/@formula` (so a report without `xl/model/item.data`
-/// keeps its identity), and the model database is the fallback for caches that do not.
-fn embedded_measure_formulas(s: &Session) -> BTreeMap<String, String> {
+/// measure summarizes (`SUM(Sales[Amount])` vs `SUM(Sales[Amount2])`). Two pivots can carry the
+/// same implicit caption over different columns, so only the selected pivot's own cache answers;
+/// the model database (`xl/model/item.data`) is the fallback for measures its cache does not
+/// carry. The cache stores each formula in its definition's `<extLst>` extension rather than on
+/// the OLAP `cacheField`, where Office forbids `formula` (MS-OI29500 §18.10.1.3 note j).
+fn measure_formulas(s: &Session, pivot: &str) -> BTreeMap<String, String> {
     let mut formulas = BTreeMap::new();
     let Ok(d) = s.doc() else { return formulas };
     let Some(preserved) = d.wb.preserved.as_ref() else { return formulas };
-    for part in &preserved.parts {
-        if !is_cache_definition_part(&part.name) {
-            continue;
-        }
-        if let Ok(xml) = std::str::from_utf8(&part.data) {
-            collect_cache_field_formulas(xml, &mut formulas);
-        }
+    if let Some(cache_part) = pivot_cache_part_for(&d.wb, pivot)
+        && let Some(part) = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(&cache_part))
+        && let Ok(xml) = std::str::from_utf8(&part.data)
+    {
+        collect_measure_formulas(xml, &mut formulas);
     }
     if let Some(part) = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(MODEL_DATA_PART))
         && let Ok(measures) = gridcraft_dax::model_file::read_measures(&part.data)
@@ -352,34 +370,36 @@ fn embedded_measure_formulas(s: &Session) -> BTreeMap<String, String> {
     formulas
 }
 
-/// Whether `name` is a kept pivot cache definition part (`xl/pivotCache/*.xml`, not its rels).
-fn is_cache_definition_part(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.starts_with("xl/pivotcache/") && lower.contains("pivotcachedefinition") && !lower.contains("/_rels/") && lower.ends_with(".xml")
-}
+/// The cache definition extension carrying each measure's DAX formula.
+///
+/// `cacheField/@formula` is forbidden on OLAP PivotCaches (MS-OI29500 §18.10.1.3 note j) and the
+/// model connection makes every data-model cache OLAP-backed; the cache definition's `<extLst>`
+/// is the schema's place for producer metadata, which Excel keeps and ignores.
+const MEASURE_FORMULAS_EXT_URI: &str = "{5A0C7E36-3D9B-4E62-B1F4-8C2D6A9E7F10}";
+/// The namespace of the measure elements inside [`MEASURE_FORMULAS_EXT_URI`].
+const MEASURE_FORMULAS_NS: &str = "https://gridcraft.app/xml/pivot-cache/measures";
 
-/// The measure name in a measure cache field's `name` (`[Measures].[Sum of Amount]`).
-fn measure_from_cache_field_name(name: &str) -> Option<&str> {
-    name.strip_prefix("[Measures].[")?.strip_suffix(']')
-}
-
-/// Records the `cacheField/@formula` of every measure field in `xml`.
-fn collect_cache_field_formulas(xml: &str, out: &mut BTreeMap<String, String>) {
+/// Records the measure names and formulas in the cache definition's extension metadata.
+fn collect_measure_formulas(xml: &str, out: &mut BTreeMap<String, String>) {
+    let open = format!("<ext uri=\"{MEASURE_FORMULAS_EXT_URI}\"");
+    let Some(start) = xml.find(&open) else { return };
+    let Some(end) = xml.get(start..).and_then(|rest| rest.find("</ext>")).map(|at| start + at) else { return };
+    let body = &xml[start..end];
     let mut from = 0usize;
-    while let Some(found) = xml.get(from..).and_then(|rest| rest.find("<cacheField")) {
-        let after_name = from + found + "<cacheField".len();
-        let Some(rest) = xml.get(after_name..) else { break };
+    while let Some(found) = body.get(from..).and_then(|rest| rest.find("<gc:measure")) {
+        let after_name = from + found + "<gc:measure".len();
+        let Some(rest) = body.get(after_name..) else { break };
         if !rest.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/') {
             from = after_name;
             continue;
         }
-        let Some(tag_end) = start_tag_end(xml, after_name) else { break };
-        let attributes = tag_attributes(&xml[after_name..tag_end]);
-        if let (Some(measure), Some(formula)) =
-            (tag_attribute(&attributes, "name").and_then(measure_from_cache_field_name), tag_attribute(&attributes, "formula"))
+        let Some(tag_end) = start_tag_end(body, after_name) else { break };
+        let attributes = tag_attributes(&body[after_name..tag_end]);
+        if let (Some(name), Some(formula)) = (tag_attribute(&attributes, "name"), tag_attribute(&attributes, "formula"))
+            && !name.trim().is_empty()
             && !formula.trim().is_empty()
         {
-            out.entry(measure.to_ascii_lowercase()).or_insert_with(|| formula.trim().to_string());
+            out.entry(name.trim().to_ascii_lowercase()).or_insert_with(|| formula.trim().to_string());
         }
         from = tag_end + 1;
     }
@@ -406,19 +426,16 @@ fn pivot_cache_part_for(wb: &Workbook, name: &str) -> Option<String> {
     None
 }
 
-/// Stores each measure's formula on its `cacheField` in the PivotTable's cache definition.
-///
-/// `cacheField/@formula` is a standard OOXML attribute; the readback reads it without needing
-/// `xl/model/item.data` to carry the implicit measure's formula.
-fn store_cache_formulas(wb: &mut Workbook, spec: &ModelPivotSpec) {
+/// Stores each measure's DAX formula in the PivotTable cache definition's extension metadata.
+fn store_measure_formulas(wb: &mut Workbook, spec: &ModelPivotSpec) {
     let Some(cache_part) = pivot_cache_part_for(wb, &spec.name) else { return };
-    let formulas: BTreeMap<String, String> = spec
+    let measures: Vec<(String, String)> = spec
         .measures
         .iter()
         .filter(|measure| !measure.formula.trim().is_empty())
-        .map(|measure| (measure.name.to_ascii_lowercase(), measure.formula.trim().to_string()))
+        .map(|measure| (measure.name.clone(), measure.formula.trim().to_string()))
         .collect();
-    if formulas.is_empty() {
+    if measures.is_empty() {
         return;
     }
     let Some(preserved) = wb.preserved.as_mut() else { return };
@@ -427,47 +444,30 @@ fn store_cache_formulas(wb: &mut Workbook, spec: &ModelPivotSpec) {
         return;
     };
     let Ok(xml) = std::str::from_utf8(&part.data) else { return };
-    if let Some(rewritten) = with_cache_formulas(xml, &formulas) {
+    if let Some(rewritten) = with_measure_formulas(xml, &measures) {
         part.data = Arc::from(rewritten.into_bytes());
     }
 }
 
-/// Adds `formula="…"` to each matching measure `<cacheField>` tag in `xml`; `None` when unchanged.
-fn with_cache_formulas(xml: &str, formulas: &BTreeMap<String, String>) -> Option<String> {
-    let mut out = String::with_capacity(xml.len());
-    let mut copied = 0usize;
-    let mut from = 0usize;
-    let mut changed = false;
-    while let Some(found) = xml.get(from..).and_then(|rest| rest.find("<cacheField")) {
-        let after_name = from + found + "<cacheField".len();
-        let Some(rest) = xml.get(after_name..) else { break };
-        if !rest.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/') {
-            from = after_name;
-            continue;
-        }
-        let Some(tag_end) = start_tag_end(xml, after_name) else { break };
-        let body = &xml[after_name..tag_end];
-        let attributes = tag_attributes(body);
-        if let Some(measure) = tag_attribute(&attributes, "name").and_then(measure_from_cache_field_name)
-            && tag_attribute(&attributes, "formula").is_none()
-            && let Some(formula) = formulas.get(&measure.to_ascii_lowercase())
-        {
-            let trimmed = body.trim_end();
-            let slash = usize::from(trimmed.ends_with('/'));
-            let content = &trimmed[..trimmed.len().saturating_sub(slash)];
-            let insert_at = after_name + content.trim_end().len();
-            out.push_str(&xml[copied..insert_at]);
-            out.push_str(&format!(" formula=\"{}\"", encode_attr(formula)));
-            copied = insert_at;
-            changed = true;
-        }
-        from = tag_end + 1;
+/// Inserts the measure-formula extension into the cache definition's `<extLst>`; `None` when the
+/// XML already carries it unchanged.
+fn with_measure_formulas(xml: &str, measures: &[(String, String)]) -> Option<String> {
+    let mut ext = format!("<ext uri=\"{MEASURE_FORMULAS_EXT_URI}\" xmlns:gc=\"{MEASURE_FORMULAS_NS}\">");
+    for (name, formula) in measures {
+        ext.push_str(&format!("<gc:measure name=\"{}\" formula=\"{}\"/>", encode_attr(name), encode_attr(formula)));
     }
-    if !changed {
-        return None;
-    }
-    out.push_str(&xml[copied..]);
-    Some(out)
+    ext.push_str("</ext>");
+    let open = format!("<ext uri=\"{MEASURE_FORMULAS_EXT_URI}\"");
+    let rewritten = if let Some(start) = xml.find(&open) {
+        let end = start + xml.get(start..)?.find("</ext>")? + "</ext>".len();
+        format!("{}{}{}", &xml[..start], ext, &xml[end..])
+    } else if let Some(close) = xml.rfind("</extLst>") {
+        format!("{}{}{}", &xml[..close], ext, &xml[close..])
+    } else {
+        let close = xml.rfind("</pivotCacheDefinition>")?;
+        format!("{}<extLst>{ext}</extLst>{}", &xml[..close], &xml[close..])
+    };
+    (rewritten != xml).then_some(rewritten)
 }
 
 /// `value` escaped for a double-quoted XML attribute.
@@ -769,9 +769,10 @@ fn value_json(model: &DataModel, spec: &ModelPivotSpec, value: &ModelPivotValue,
         .find(|measure| measure.name.eq_ignore_ascii_case(&value.measure))
         .and_then(|measure| model.tables.iter().find(|table| table.name.eq_ignore_ascii_case(&measure.table)));
     let Some(table) = table else { return Json::String(value.measure.clone()) };
-    // The stored formula in `xl/model/item.data` names the summarized column exactly; use it
-    // whenever the workbook carries the model database. Without it the caption is only a hint: a
-    // suffix makes it ambiguous when a column with that suffixed name exists too.
+    // The stored formula names the summarized column exactly: the pivot cache's extension
+    // metadata, or the model database (`xl/model/item.data`) as a fallback. Without one the
+    // caption is only a hint: a suffix makes it ambiguous when a column with that suffixed name
+    // exists too.
     let column = formulas
         .get(&value.measure.to_ascii_lowercase())
         .and_then(|formula| column_from_formula(table, aggregate, formula))
@@ -788,9 +789,9 @@ fn column_from_formula<'a>(table: &'a gridcraft_dax::model::ModelTable, aggregat
     table.columns.iter().find(|column| aggregate.formula(&table.name, &column.name).is_some_and(|expected| normalize_formula(&expected) == target))
 }
 
-/// `text` with whitespace outside DAX quoted or bracketed identifiers removed and letters folded to
-/// lowercase: harmless formula spacing and function case do not matter, while `[Net Amount]` and
-/// `[NetAmount]` stay distinct columns.
+/// `text` with whitespace outside DAX quoted or bracketed identifiers removed and ASCII letters
+/// folded to lowercase — the model's own case rule: harmless formula spacing and function case do
+/// not matter, while `[Net Amount]`/`[NetAmount]` and `İ`/`i̇` stay distinct names.
 fn normalize_formula(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -802,13 +803,13 @@ fn normalize_formula(text: &str) -> String {
                     '[' => ']',
                     _ => '"',
                 };
-                out.extend(character.to_lowercase());
+                out.push(character.to_ascii_lowercase());
                 while let Some(next) = chars.next() {
-                    out.extend(next.to_lowercase());
+                    out.push(next.to_ascii_lowercase());
                     if next == close {
                         if chars.peek() == Some(&close) {
                             if let Some(escaped) = chars.next() {
-                                out.extend(escaped.to_lowercase());
+                                out.push(escaped.to_ascii_lowercase());
                             }
                         } else {
                             break;
@@ -817,7 +818,7 @@ fn normalize_formula(text: &str) -> String {
                 }
             }
             c if c.is_ascii_whitespace() => {}
-            c => out.extend(c.to_lowercase()),
+            c => out.push(c.to_ascii_lowercase()),
         }
     }
     out
@@ -1340,7 +1341,8 @@ fn model_matches_embedded(model: &DataModel, embedded: &gridcraft_dax::model_fil
                 return false;
             }
             table.rows.iter().enumerate().all(|(row, values)| {
-                let Some(session) = values.get(index) else { return false };
+                // DAX reads a model row that ends before the column as blank.
+                let session = values.get(index).unwrap_or(&Scalar::Blank);
                 same_scalar(session, &embedded_column.values[row])
             })
         })
@@ -1779,15 +1781,89 @@ mod tests {
     }
 
     #[test]
-    fn cache_formulas_round_trip_on_measure_fields_only() {
-        let xml = r#"<pivotCacheDefinition><cacheFields count="2"><cacheField name="[Sales].[Region].[Region]" caption="Region" numFmtId="0" hierarchy="0" level="1"><sharedItems/></cacheField><cacheField name="[Measures].[Sum of Net &amp; Amount]" caption="Sum of Net &amp; Amount" numFmtId="0" hierarchy="1" level="32767"/></cacheFields></pivotCacheDefinition>"#;
-        let formulas = BTreeMap::from([("sum of net & amount".to_string(), "SUM(Sales[Net & Amount])".to_string())]);
-        let rewritten = with_cache_formulas(xml, &formulas).expect("the measure cache field gains its formula");
-        assert!(rewritten.contains(r#"level="32767" formula="SUM(Sales[Net &amp; Amount])"/>"#), "{rewritten}");
+    fn formula_comparison_follows_the_models_ascii_case_rules() {
+        // The model folds names with ASCII case rules only, so `İ` (U+0130) and `i` + U+0307 are
+        // two columns; Unicode lowercasing would merge them and return the first column's formula.
+        let table = gridcraft_dax::model::ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "\u{130}".into(), data_type: Some("Double".into()) },
+                ModelColumn { name: "i\u{307}".into(), data_type: Some("Double".into()) },
+            ],
+            rows: Vec::new(),
+        };
+        assert_eq!(column_from_formula(&table, Aggregate::Sum, "SUM(Sales[\u{130}])").map(|column| column.name.as_str()), Some("\u{130}"));
+        assert_eq!(
+            column_from_formula(&table, Aggregate::Sum, "SUM(Sales[i\u{307}])").map(|column| column.name.as_str()),
+            Some("i\u{307}"),
+            "the dotted-i column is not the U+0130 column"
+        );
+    }
+
+    #[test]
+    fn measure_formulas_round_trip_in_the_cache_extension() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cacheFields count="2"><cacheField name="[Sales].[Region].[Region]" caption="Region" numFmtId="0" hierarchy="0" level="1"><sharedItems/></cacheField><cacheField name="[Measures].[Sum of Net &amp; Amount]" caption="Sum of Net &amp; Amount" numFmtId="0" hierarchy="1" level="32767"/></cacheFields><extLst><ext uri="{725AE2AE-9491-48be-B2B4-4EB974FC3084}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:pivotCacheDefinition supportSubqueryNonVisual="1" supportSubqueryCalcMem="1" supportAddCalcMems="1"/></ext></extLst></pivotCacheDefinition>"#;
+        let measures = vec![("Sum of Net & Amount".to_string(), "SUM(Sales[Net & Amount])".to_string())];
+        let rewritten = with_measure_formulas(xml, &measures).expect("the cache gains the extension");
+        assert!(rewritten.contains(r#"<gc:measure name="Sum of Net &amp; Amount" formula="SUM(Sales[Net &amp; Amount])"/>"#), "{rewritten}");
+        let fields_start = rewritten.find("<cacheFields").expect("cache fields");
+        let fields_end = rewritten.find("</cacheFields>").expect("cache fields end");
+        assert!(
+            !rewritten[fields_start..fields_end].contains("formula="),
+            "the OLAP cache field carries no formula attribute: {}",
+            &rewritten[fields_start..fields_end]
+        );
+        let ext = rewritten.find(MEASURE_FORMULAS_EXT_URI).expect("extension present");
+        let ext_lst_end = rewritten.find("</extLst>").expect("extension list present");
+        assert!(ext < ext_lst_end, "the metadata lives inside the cache definition's extLst");
         let mut read = BTreeMap::new();
-        collect_cache_field_formulas(&rewritten, &mut read);
-        assert_eq!(read, formulas);
-        assert_eq!(with_cache_formulas(&rewritten, &formulas), None, "a second pass changes nothing");
+        collect_measure_formulas(&rewritten, &mut read);
+        assert_eq!(read, BTreeMap::from([("sum of net & amount".to_string(), "SUM(Sales[Net & Amount])".to_string())]));
+        assert_eq!(with_measure_formulas(&rewritten, &measures), None, "a second pass changes nothing");
+        // A cache definition with no extension list gains one before its closing tag.
+        let bare = r#"<pivotCacheDefinition><cacheFields count="0"></cacheFields></pivotCacheDefinition>"#;
+        let with_list = with_measure_formulas(bare, &measures).expect("a cache without an extLst gains one");
+        assert!(with_list.contains(&format!("<extLst><ext uri=\"{MEASURE_FORMULAS_EXT_URI}\"")), "{with_list}");
+        assert!(with_list.ends_with("</extLst></pivotCacheDefinition>"), "{with_list}");
+    }
+
+    #[test]
+    fn an_omitted_trailing_model_cell_is_blank_when_binding_the_embedded_model() {
+        let model = DataModel {
+            tables: vec![gridcraft_dax::model::ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![vec![Scalar::String("East".into())], vec![Scalar::String("West".into())]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        let embedded = |amount: Vec<Scalar>| gridcraft_dax::model_file::ModelData {
+            tables: vec![gridcraft_dax::model_file::ModelTableData {
+                name: "Sales".into(),
+                visible: true,
+                columns: vec![
+                    gridcraft_dax::model_file::ModelColumnData {
+                        name: "Region".into(),
+                        data_type: "String".into(),
+                        values: vec![Scalar::String("East".into()), Scalar::String("West".into())],
+                    },
+                    gridcraft_dax::model_file::ModelColumnData { name: "Amount".into(), data_type: "Double".into(), values: amount },
+                ],
+            }],
+            ..Default::default()
+        };
+        assert!(
+            model_matches_embedded(&model, &embedded(vec![Scalar::Blank, Scalar::Blank])),
+            "a row that ends early reads the missing column as blank, as DAX does"
+        );
+        assert!(
+            !model_matches_embedded(&model, &embedded(vec![Scalar::Integer(10), Scalar::Blank])),
+            "a missing model cell does not match nonblank embedded data"
+        );
     }
 
     #[test]

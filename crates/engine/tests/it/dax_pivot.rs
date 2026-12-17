@@ -909,7 +909,8 @@ fn a_column_value_round_trips_through_the_field_list() {
 fn an_implicit_measure_round_trips_even_when_its_caption_is_ambiguous() {
     // `Sum of Amount` is taken by an explicit measure, so the implicit measure over `Amount` is
     // called `Sum of Amount2`. A column named `Amount2` too makes the caption ambiguous; the
-    // formula stored in the pivot cache names `Amount`, so readback and an unchanged Apply keep it.
+    // metadata stored in the pivot cache extension names `Amount`, so readback and an unchanged
+    // Apply keep it.
     let mut s = load_json(AMBIGUOUS_IMPLICIT);
     let reply = create(&mut s, json!({"values": [{"column": "Sales[Amount]", "aggregate": "Sum"}], "row_fields": ["Sales[Region]"], "name": "Mine"}));
     assert_eq!(reply["values"], json!(["Sum of Amount2"]));
@@ -926,7 +927,7 @@ fn an_implicit_measure_round_trips_even_when_its_caption_is_ambiguous() {
     assert_eq!(
         listing["selected"]["values"],
         json!([{"column": "Sales[Amount]", "aggregate": "Sum"}]),
-        "the cache's stored formula disambiguates the caption and keeps the source column"
+        "the cache's extension metadata disambiguates the caption and keeps the source column"
     );
     let again = create(
         &mut s,
@@ -943,10 +944,10 @@ fn an_implicit_measure_round_trips_even_when_its_caption_is_ambiguous() {
 }
 
 #[test]
-fn a_pivot_cache_without_a_formula_never_guesses_an_ambiguous_column() {
+fn a_pivot_cache_without_measure_metadata_never_guesses_an_ambiguous_column() {
     let mut s = load_json(AMBIGUOUS_IMPLICIT);
     create(&mut s, json!({"values": [{"column": "Sales[Amount]", "aggregate": "Sum"}], "row_fields": ["Sales[Region]"], "name": "Mine"}));
-    // An older or foreign cache carries no `formula` on its measure cache field: with two columns
+    // A foreign or Excel-written cache carries no measure-formula extension: with two columns
     // fitting the caption, the field list reports the measure name instead of guessing a column.
     {
         let doc = s.doc_mut().expect("doc");
@@ -958,16 +959,161 @@ fn a_pivot_cache_without_a_formula_never_guesses_an_ambiguous_column() {
             }
             let Ok(xml) = std::str::from_utf8(&part.data) else { continue };
             let mut cleaned = xml.to_string();
-            while let Some(at) = cleaned.find(" formula=\"") {
-                let value_start = at + " formula=\"".len();
-                let Some(end) = cleaned.get(value_start..).and_then(|rest| rest.find('"')) else { break };
-                cleaned.replace_range(at..value_start + end + 1, "");
+            while let Some(at) = cleaned.find("xmlns:gc=\"https://gridcraft.app/xml/pivot-cache/measures\"") {
+                let start = cleaned[..at].rfind("<ext ").unwrap_or(at);
+                let end = cleaned[at..].find("</ext>").map_or(cleaned.len(), |offset| at + offset + "</ext>".len());
+                cleaned.replace_range(start..end, "");
             }
             part.data = std::sync::Arc::from(cleaned.into_bytes());
         }
     }
     let listing = fields(&mut s, json!({"name": "Mine"}));
-    assert_eq!(listing["selected"]["values"], json!(["Sum of Amount2"]), "without a stored formula an ambiguous caption is not resolved to a column");
+    assert_eq!(
+        listing["selected"]["values"],
+        json!(["Sum of Amount2"]),
+        "without the stored metadata an ambiguous caption is not resolved to a column"
+    );
+}
+
+#[test]
+fn two_pivots_with_the_same_implicit_caption_keep_their_own_columns() {
+    // Two pivots on the same table may both call their implicit measure `Sum of Amount2` while
+    // summing different columns; each pivot's readback must come from its own cache, not from a
+    // workbook-wide merge where the first formula wins for both.
+    let mut s = load_json(AMBIGUOUS_IMPLICIT);
+    let first = create(
+        &mut s,
+        json!({
+            "values": [{"column": "Sales[Amount]", "aggregate": "Sum"}],
+            "row_fields": ["Sales[Region]"],
+            "name": "First",
+            "at": "H1",
+        }),
+    );
+    assert_eq!(first["values"], json!(["Sum of Amount2"]));
+    let second = create(
+        &mut s,
+        json!({
+            "values": [{"column": "Sales[Amount2]", "aggregate": "Sum"}],
+            "row_fields": ["Sales[Region]"],
+            "name": "Second",
+            "at": "H8",
+        }),
+    );
+    assert_eq!(second["values"], json!(["Sum of Amount2"]), "the same caption is free on the same table");
+    let first_listing = fields(&mut s, json!({"name": "First"}));
+    assert_eq!(first_listing["selected"]["values"], json!([{"column": "Sales[Amount]", "aggregate": "Sum"}]), "the first pivot's cache names Amount");
+    let second_listing = fields(&mut s, json!({"name": "Second"}));
+    assert_eq!(
+        second_listing["selected"]["values"],
+        json!([{"column": "Sales[Amount2]", "aggregate": "Sum"}]),
+        "the second pivot's cache names Amount2"
+    );
+    let reapplied_first = create(
+        &mut s,
+        json!({
+            "measure": "",
+            "values": first_listing["selected"]["values"].clone(),
+            "row_fields": first_listing["selected"]["row_fields"].clone(),
+            "name": "First",
+            "at": "H1",
+            "replace": true,
+        }),
+    );
+    assert_eq!(reapplied_first["values"], json!(["Sum of Amount2"]));
+    assert_eq!(grid(&s, 0, 7, 3, 2)[1][1], "30", "the first report still sums Amount after an unchanged Apply");
+    let second_listing = fields(&mut s, json!({"name": "Second"}));
+    assert_eq!(
+        second_listing["selected"]["values"],
+        json!([{"column": "Sales[Amount2]", "aggregate": "Sum"}]),
+        "reapplying the first pivot left the second pivot's cache metadata alone"
+    );
+    let reapplied_second = create(
+        &mut s,
+        json!({
+            "measure": "",
+            "values": second_listing["selected"]["values"].clone(),
+            "row_fields": second_listing["selected"]["row_fields"].clone(),
+            "name": "Second",
+            "at": "H8",
+            "replace": true,
+        }),
+    );
+    assert_eq!(reapplied_second["values"], json!(["Sum of Amount2"]));
+    assert_eq!(grid(&s, 7, 7, 3, 2)[1][1], "300", "the second report still sums Amount2 after an unchanged Apply");
+    assert_eq!(grid(&s, 0, 7, 3, 2)[1][1], "30", "the first report is still Amount's");
+}
+
+#[test]
+fn the_implicit_measure_formula_is_in_the_cache_extension_not_a_cache_field_attribute() {
+    // The data model cache is OLAP-backed, and Office forbids `cacheField/@formula` on OLAP
+    // PivotCaches (MS-OI29500 §18.10.1.3 note j): the formula lives in the cache definition's
+    // extension list, in the serialized package as well as the in-memory parts.
+    let mut s = load_json(AMBIGUOUS_IMPLICIT);
+    let (reply, package) = gridcraft_engine::cmd::dax_pivot::write_pivot(
+        &mut s,
+        &json!({
+            "values": [{"column": "Sales[Amount]", "aggregate": "Sum"}],
+            "row_fields": ["Sales[Region]"],
+            "name": "Mine",
+        }),
+    )
+    .expect("write pivot");
+    assert_eq!(reply["values"], json!(["Sum of Amount2"]));
+    let package = package.expect("the pivot parts are written");
+    let cache_xml = {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package.clone())).expect("zip");
+        let name = (0..archive.len())
+            .map(|i| archive.by_index(i).expect("entry").name().expect("entry name").to_string())
+            .find(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower.starts_with("xl/pivotcache/") && lower.contains("pivotcachedefinition") && lower.ends_with(".xml")
+            })
+            .expect("the cache definition part");
+        let mut file = archive.by_name(&name).expect("cache definition");
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut file, &mut text).expect("cache xml");
+        text
+    };
+    let fields_start = cache_xml.find("<cacheFields").expect("cache fields");
+    let fields_end = cache_xml.find("</cacheFields>").expect("cache fields end");
+    assert!(
+        !cache_xml[fields_start..fields_end].contains("formula="),
+        "an OLAP cache field carries no formula attribute: {}",
+        &cache_xml[fields_start..fields_end]
+    );
+    assert!(
+        cache_xml.contains(r#"<gc:measure name="Sum of Amount2" formula="SUM(Sales[Amount])"/>"#),
+        "the cache extension carries the implicit measure: {cache_xml}"
+    );
+    // The field list reads the same metadata back from the kept cache definition and still knows
+    // which column `Sum of Amount2` summarizes.
+    let listing = fields(&mut s, json!({"name": "Mine"}));
+    assert_eq!(
+        listing["selected"]["values"],
+        json!([{"column": "Sales[Amount]", "aggregate": "Sum"}]),
+        "the cache extension disambiguates the caption"
+    );
+}
+
+#[test]
+fn a_pivot_report_never_writes_into_a_legacy_array() {
+    let mut s = load();
+    s.execute("range.setValues", json!({"range": "C2", "values": [[1], [2]]})).expect("values");
+    s.execute("selection.set", json!({"range": "H2:H3"})).expect("selection");
+    s.execute("cell.set", json!({"cell": "H2", "input": "=C2:C3*2", "array": true})).expect("array");
+    // H2 is the array's anchor (a stored formula) and H3 is its spilled child (no stored cell):
+    // neither a report starting at H2 nor one starting at H3 may be written over the array.
+    let error = s.execute("dataModel.createPivot", json!({"measure": "Total Sales", "at": "H2"})).expect_err("array anchor");
+    assert!(error.to_string().contains("part of an array"), "{error}");
+    let error = s.execute("dataModel.createPivot", json!({"measure": "Total Sales", "at": "H3"})).expect_err("array spill child");
+    assert!(error.to_string().contains("part of an array"), "{error}");
+    assert!(s.doc().expect("doc").wb.preserved.is_none(), "a refused call attaches no pivot parts");
+    assert_eq!(cell(&s, 1, 7), "2", "the array's anchor value is intact");
+    assert_eq!(cell(&s, 2, 7), "4", "the array's spilled value is intact");
+    // A report clear of the array still writes.
+    let reply = create(&mut s, json!({"measure": "Total Sales", "at": "J10"}));
+    assert_eq!(reply["at"], json!("J10"));
 }
 
 #[test]
