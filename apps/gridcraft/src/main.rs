@@ -502,6 +502,12 @@ fn nightly_control_refused(nightly: bool, args: &[String]) -> bool {
             .any(|a| matches!(a.as_str(), "--control" | "--control-token" | "--automation-read-root" | "--automation-write-root"))
 }
 
+/// Only a normal blank desktop launch should open File Home. An existing document can
+/// come from startup recovery; explicit files and samples keep their own startup flow.
+fn show_start_screen_on_launch(show: bool, sample: Option<&str>, files: &[String], has_documents: bool) -> bool {
+    show && sample.is_none() && files.is_empty() && !has_documents
+}
+
 fn main() -> eframe::Result<()> {
     // A confined launcher run (`gridcraft_sandbox::launch_command`, which a Python cell starts from
     // this same executable) comes before everything else: it opens no window, writes no log, and
@@ -619,7 +625,11 @@ fn main() -> eframe::Result<()> {
     load_prefs(&mut app);
     // Stamp the startup workbook's author from the persisted user name.
     if app.session.documents().is_empty() {
+        let show_start_screen = show_start_screen_on_launch(app.ui.show_start_screen, sample.as_deref(), &files, !app.session.documents().is_empty());
         app.session.new_workbook();
+        if show_start_screen {
+            app.open_backstage(gridcraft_ui_egui::backstage::Page::Home);
+        }
     }
     app.after_engine(); // Show warnings from the sample.
     // Nightly session health: the record is written before the window exists and finished by
@@ -758,6 +768,23 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod packaging_tests {
+    #[test]
+    fn start_screen_preference_only_opens_on_blank_desktop_launch() {
+        use super::show_start_screen_on_launch;
+        use gridcraft_ui_egui::UiState;
+
+        let old: UiState = serde_json::from_str("{}").unwrap();
+        assert!(!show_start_screen_on_launch(old.show_start_screen, None, &[], false));
+        let enabled = UiState { show_start_screen: true, ..old };
+        let saved = serde_json::to_string(&enabled).unwrap();
+        let restored: UiState = serde_json::from_str(&saved).unwrap();
+        assert!(show_start_screen_on_launch(restored.show_start_screen, None, &[], false));
+        assert!(!show_start_screen_on_launch(restored.show_start_screen, Some("sales"), &[], false));
+        assert!(!show_start_screen_on_launch(restored.show_start_screen, None, &["book.xlsx".into()], false));
+        assert!(!show_start_screen_on_launch(restored.show_start_screen, None, &[], true));
+        let disabled = UiState { show_start_screen: false, ..restored };
+        assert!(!show_start_screen_on_launch(disabled.show_start_screen, None, &[], false));
+    }
     use gridcraft_engine::io::FileKind;
 
     /// The text between `start` and `end` that follows each `marker` in `text`, sorted (e.g. the
