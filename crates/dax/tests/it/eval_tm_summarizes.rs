@@ -1229,4 +1229,62 @@ mod inner {
         .expect_err("no source table");
         assert!(error.contains("no source table"), "{error}");
     }
+
+    #[test]
+    fn summarize_window_selection_uses_the_evaluated_input_rows() {
+        // The input has one row and the outer-filtered table has one row, yet they are different
+        // selections: the window relation must come from the evaluated input, K = 2.
+        let mut model = DataModel {
+            tables: vec![table("T", vec![column("K", "Int64")], vec![vec![int(1)], vec![int(2)]])],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = "CALCULATETABLE(SUMMARIZE(FILTER(ALL(T), T[K] = 2), T[K], \"R\", MAXX(INDEX(1, ORDERBY(T[K])), T[K])), T[K] = 1)";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(result.rows, vec![vec![int(2), int(2)]]);
+    }
+
+    #[test]
+    fn summarize_window_selection_replaces_overridden_input_filters() {
+        // The outer K = 1 filter must not be intersected with the input's K = 2 rows: the K = 2
+        // group's window relation holds K = 2.
+        let mut model = DataModel {
+            tables: vec![table(
+                "T",
+                vec![column("K", "Int64"), column("V", "Int64")],
+                vec![vec![int(1), int(10)], vec![int(1), int(11)], vec![int(2), int(20)]],
+            )],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = "CALCULATETABLE(SUMMARIZE(FILTER(ALL(T), T[K] = 2), T[K], \"R\", MAXX(INDEX(1, ORDERBY(T[K])), T[K])), T[K] = 1)";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(result.rows, vec![vec![int(2), int(2)]]);
+    }
+
+    #[test]
+    fn related_grouping_follows_an_active_link_under_crossfilter_none() {
+        // CROSSFILTER(..., NONE) stops filter propagation, not row lookup: grouping through an
+        // active relationship still resolves the related category.
+        let summarize = eval_table(
+            "CALCULATETABLE(SUMMARIZE(Sales, Products[Category], \"Amount\", SUM(Sales[Amount])), \
+             CROSSFILTER(Sales[Product], Products[Product], NONE))",
+        )
+        .expect("SUMMARIZE related grouping");
+        assert_eq!(summarize.rows, vec![vec![text("Devices"), money(87.0)], vec![text("Hardware"), money(35.0)]]);
+        let grouped = eval_table(
+            "CALCULATETABLE(GROUPBY(Sales, Products[Category], \"Amount\", SUMX(CURRENTGROUP(), Sales[Amount])), \
+             CROSSFILTER(Sales[Product], Products[Product], NONE))",
+        )
+        .expect("GROUPBY related grouping");
+        assert_eq!(grouped.rows, vec![vec![text("Devices"), money(87.0)], vec![text("Hardware"), money(35.0)]]);
+    }
 }

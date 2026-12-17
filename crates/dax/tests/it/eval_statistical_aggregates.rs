@@ -631,4 +631,22 @@ mod inner {
         // value down one place. Sparse[Value] holds 2, blank, 4, blank.
         assert_eq!(eval("RANK.EQ(2, Sparse[Value], \"ASC\")"), Ok(Scalar::Integer(1)));
     }
+
+    #[test]
+    fn extreme_deviations_scale_before_squaring_and_median_rounds_once() {
+        // MEDIANX rounds its midpoint once: the subnormal midpoint is 2 * min_subnormal = 1e-323.
+        assert_eq!(eval("MEDIANX({5e-324, 2e-323}, [Value])"), Ok(Scalar::Decimal(1e-323)));
+
+        // ±1e154 squares to infinity, yet the variance 1e308 is representable.
+        let variance = number(eval("VARX.P({-1e154, 1e154}, [Value])").expect("VARX.P large"));
+        assert!(variance.is_finite() && (variance - 1e308).abs() <= 1e308 * 1e-9, "VARX.P large = {variance}");
+
+        // ±1e-200 squares underflow to zero, yet the standard deviation 1e-200 is representable.
+        let tiny = number(eval("STDEVX.P({-1e-200, 1e-200}, [Value])").expect("STDEVX.P tiny"));
+        assert!(tiny.is_finite() && (tiny - 1e-200).abs() <= 1e-200 * 1e-9, "STDEVX.P tiny = {tiny}");
+
+        // Centering ±1e308 overflows; the observations are normalized before differencing.
+        let huge = number(eval("STDEVX.P({-1e308, 1e308}, [Value])").expect("STDEVX.P huge"));
+        assert!(huge.is_finite() && (huge - 1e308).abs() <= 1e308 * 1e-9, "STDEVX.P huge = {huge}");
+    }
 }

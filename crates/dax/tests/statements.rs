@@ -222,6 +222,19 @@ fn expression_var_return_nests_and_accepts_parentheses() {
 }
 
 #[test]
+fn expression_not_var_return_round_trips_as_an_operand() {
+    // Without parentheses the following operator would join the RETURN body on reparse; a nested
+    // prefix NOT chain stays unparenthesized while the complete chain is delimited as an operand.
+    let expr = parse_expression("(NOT VAR x = TRUE() RETURN x) && FALSE()").unwrap();
+    let printed = print_expression(&expr);
+    assert_eq!(printed, "(NOT VAR x = TRUE() RETURN x) && FALSE()");
+    assert_eq!(parse_expression(&printed).unwrap(), expr);
+    let chain = parse_expression("NOT NOT VAR x = 1 RETURN x").unwrap();
+    assert_eq!(print_expression(&chain), "NOT NOT VAR x = 1 RETURN x");
+    assert_eq!(parse_expression(&print_expression(&chain)).unwrap(), chain);
+}
+
+#[test]
 fn define_column_accepts_a_parenthesized_var_return() {
     round_trip(
         "DEFINE COLUMN Customer[First Letter] = (VAR name = Customer[Name] RETURN LEFT(name, 1)) \

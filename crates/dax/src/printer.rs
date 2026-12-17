@@ -200,6 +200,15 @@ fn write_name_ref(out: &mut String, name: &NameRef) {
     write_name(out, &name.name);
 }
 
+/// Whether `expr` is a `VAR ... RETURN ...` block possibly nested under prefix `NOT` nodes.
+fn not_var_chain(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::VarReturn { .. } => true,
+        ExprKind::Unary { op: UnaryOp::Not, expr } => not_var_chain(expr),
+        _ => false,
+    }
+}
+
 fn write_literal(out: &mut String, literal: &Literal) {
     match literal {
         Literal::Integer(n) => {
@@ -247,10 +256,11 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
                     // `NOT (VAR ... RETURN ...)` would reparse as the function form `NOT(...)`; the
                     // prefix form prints the `VAR` operand without parentheses, which reparses as
                     // a unary NOT with the same operand. The parser reads the RETURN body at
-                    // binding power zero, so when the NOT expression is itself an operand it must
-                    // stay parenthesized as a whole or a following operator joins the VAR body.
-                    let var_not = matches!(op, UnaryOp::Not) && matches!(expr.kind, ExprKind::VarReturn { .. });
-                    let parens = bp < min_bp || (var_not && min_bp > 0);
+                    // binding power zero, so a NOT chain ending in VAR/RETURN must be delimited
+                    // as a whole when a following operator would otherwise join the RETURN body;
+                    // a nested prefix NOT operand (min_bp == bp) stays unparenthesized.
+                    let var_not = matches!(op, UnaryOp::Not) && not_var_chain(expr);
+                    let parens = bp < min_bp || (var_not && min_bp > 0 && min_bp != bp);
                     if parens {
                         out.push('(');
                         stack.push(Task::Text(")"));

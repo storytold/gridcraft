@@ -54,6 +54,30 @@ mod inner {
                         vec![Scalar::Decimal(2e-151), Scalar::Decimal(2.5)],
                     ],
                 },
+                ModelTable {
+                    name: "Steep".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Decimal(0.0), Scalar::Decimal(0.0)],
+                        vec![Scalar::Decimal(1e-151), Scalar::Decimal(1e6)],
+                        vec![Scalar::Decimal(2e-151), Scalar::Decimal(3e6)],
+                    ],
+                },
+                ModelTable {
+                    name: "SubnormalX".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Decimal(0.0), Scalar::Decimal(0.0)],
+                        vec![Scalar::Decimal(1e-170), Scalar::Decimal(1.0)],
+                        vec![Scalar::Decimal(2e-170), Scalar::Decimal(3.0)],
+                    ],
+                },
             ],
             relationships: Vec::new(),
             measures: Vec::new(),
@@ -483,5 +507,25 @@ mod inner {
         let tail = number(&format!("T.DIST.RT({:e}, 3)", -far_quantile));
         let relative = ((tail - 1e-300) / 1e-300).abs();
         assert!(relative < 1e-6, "T.INV(1e-300, 3) = {far_quantile} reproduces tail {tail:e}");
+    }
+
+    #[test]
+    fn linest_scales_tiny_predictors_and_keeps_the_slope_error_finite() {
+        let steep = eval_table("LINEST(Steep[Y], Steep[X])").expect("LINEST evaluates");
+        let error = cell(&steep, "StandardErrorSlope1");
+        let expected = 2.886_751_345_948_129e156;
+        assert!(error.is_finite() && (error - expected).abs() <= expected * 1e-6, "slope error = {error}");
+        let subnormal = eval_table("LINEST(SubnormalX[Y], SubnormalX[X])").expect("LINEST evaluates");
+        let slope = cell(&subnormal, "Slope1");
+        assert!(slope.is_finite() && (slope - 1.5e170).abs() <= 1.5e170 * 1e-6, "slope = {slope}");
+        close(cell(&subnormal, "DegreesOfFreedom"), 1.0);
+    }
+
+    #[test]
+    fn confidence_widths_survive_subnormal_alpha_and_two_observations() {
+        let normal = number("CONFIDENCE.NORM(5e-324, 1, 1)");
+        assert!(normal.is_finite() && normal > 35.0 && normal < 42.0, "CONFIDENCE.NORM subnormal alpha = {normal}");
+        let cauchy = number("CONFIDENCE.T(1e-310, 1e-100, 2)");
+        assert!(cauchy.is_finite() && (cauchy / 4.501_581_6e209 - 1.0).abs() < 1e-3, "CONFIDENCE.T Cauchy width = {cauchy}");
     }
 }

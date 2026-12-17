@@ -723,4 +723,71 @@ mod inner {
             assert!(error.contains("nested too deeply"), "{error}");
         });
     }
+
+    #[test]
+    fn earlier_and_rank_read_mixed_origin_outer_frames() {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Code".into(), data_type: Some("String".into()) }],
+                    rows: vec![vec![Scalar::String("x".into())]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = "ADDCOLUMNS(SUMMARIZECOLUMNS(A[Id], B[Code]), \
+            \"N\", COUNTROWS(FILTER(A, A[Id] = EARLIER(A[Id]))), \
+            \"R\", RANK(SKIP, A, ORDERBY(A[Amount]), MATCHBY(A[Id])), \
+            \"W\", ROWNUMBER(A, ORDERBY(A[Amount]), MATCHBY(A[Id])))";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(result.rows.len(), 2);
+        let row_for = |id: i64| result.rows.iter().find(|row| row[0] == Scalar::Integer(id)).unwrap_or_else(|| panic!("missing Id {id}"));
+        assert_eq!(&row_for(1)[2..5], &[Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(1)]);
+        assert_eq!(&row_for(2)[2..5], &[Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(2)]);
+    }
+
+    #[test]
+    fn sample_radius_coverage_scales_with_an_overflowing_extent() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Scatter".into(),
+                columns: vec![
+                    ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Radius".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Decimal(-1e308), Scalar::Integer(0), Scalar::Decimal(1e308)],
+                    vec![Scalar::Decimal(1e308), Scalar::Integer(0), Scalar::Decimal(1e308)],
+                ],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).expect("evaluates")
+        };
+        let with_radius = run("SAMPLECARTESIANPOINTSBYCOVER(4, Scatter, Scatter[X], Scatter[Y], Scatter[Radius])");
+        assert_eq!(with_radius.rows.len(), 1, "the scaled radius covers the second point like the non-overflowing control");
+        let without_radius = run("SAMPLECARTESIANPOINTSBYCOVER(4, Scatter, Scatter[X], Scatter[Y])");
+        assert_eq!(without_radius.rows.len(), 2, "without a radius the two extreme points stay separate");
+    }
 }

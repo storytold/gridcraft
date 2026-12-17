@@ -281,6 +281,30 @@ mod inner {
     }
 
     #[test]
+    fn pathcontains_follows_the_model_text_collation() {
+        // PATH emits the stored ID spelling; PATHCONTAINS compares its items case-insensitively.
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Node".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Parent".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::String("root".into()), Scalar::Blank], vec![Scalar::String("child".into()), Scalar::String("ROOT".into())]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("ADDCOLUMNS(Node, \"C\", PATHCONTAINS(PATH(Node[Id], Node[Parent]), Node[Parent]))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(table.rows[0][2], Scalar::Boolean(false));
+        assert_eq!(table.rows[1][2], Scalar::Boolean(true));
+    }
+
+    #[test]
     fn path_reports_a_failed_hierarchy_once_per_row() {
         // A hierarchy with an unknown parent fails the same way for every row: `IFERROR` catches each
         // row's error and the cached validation must not turn into a different failure.

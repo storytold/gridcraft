@@ -245,6 +245,10 @@ pub struct FilterContext {
     /// Relationship behaviour set by `USERELATIONSHIP`/`CROSSFILTER` inside CALCULATE:
     /// relationship index -> [`RelationshipFlow`].
     pub relationships: BTreeMap<usize, RelationshipFlow>,
+    /// The relationship selected for row lookup by `USERELATIONSHIP`, keyed by the unordered
+    /// table pair (`min`, `max`). `CROSSFILTER` changes propagation only and leaves this in
+    /// place, so `CROSSFILTER(..., NONE)` on the selected link keeps it as the lookup link.
+    pub(crate) lookup_selection: BTreeMap<(usize, usize), usize>,
     /// Scalar columns whose filter was installed by a sibling argument of the current filter
     /// call. Per-call provenance cannot be inferred from value equality: a sibling may install
     /// the same set as the outer context, and a later sibling must still intersect with it.
@@ -511,6 +515,21 @@ impl FilterContext {
 /// columns), which lets a measure's context transition turn the row back into filters without
 /// guessing from positions.
 #[derive(Clone, Debug)]
+/// One evaluated `CALCULATE` filter argument. Evaluation happens once; the resulting
+/// restrictions and relationship overrides then apply to both the effective context and the
+/// saved window selection.
+enum FilterOp {
+    Scalar { table: usize, column: usize, keys: BTreeSet<ScalarKey> },
+    Tuples { table: usize, columns: Vec<usize>, rows: Vec<Vec<ScalarKey>> },
+    ClearAll,
+    RemoveColumns(Vec<(usize, usize)>),
+    RemoveTable(usize),
+    KeepColumns { table: usize, keep: BTreeSet<usize> },
+    AllCrossFiltered { table: usize },
+    Relationships { overrides: Vec<(usize, RelationshipFlow)>, selected: Option<((usize, usize), usize)> },
+    KeepFilters(Vec<FilterOp>),
+}
+
 pub(crate) struct RowFrame {
     pub(crate) lineage: Option<usize>,
     pub(crate) names: Vec<String>,
@@ -1244,6 +1263,37 @@ impl<'a> Evaluator<'a> {
         false
     }
 
+    /// Evaluates a table expression and returns the filter context that produced its result when
+    /// the expression is a `CALCULATETABLE` (whose filter modifiers may remove unrelated filters).
+    pub(crate) fn eval_table_with_selection(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<(TableValue, FilterContext), EvalError> {
+        if let BoundExpr::Call { spec, args } = expr
+            && spec.name.eq_ignore_ascii_case("CALCULATETABLE")
+        {
+            return self.eval_calculatetable(args, ctx);
+        }
+        Ok((self.eval_table(expr, ctx)?, ctx.filters.clone()))
+    }
+
+    fn eval_calculatetable(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<(TableValue, FilterContext), EvalError> {
+        let selection = ctx.window_filters.as_deref().cloned().or_else(|| (!ctx.rows.is_empty()).then(|| ctx.filters.clone()));
+        let (removal_ops, filter_ops) = self.calculate_filter_ops(&args[1..], ctx)?;
+        let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, self.transitioned_filters(ctx))?;
+        let window_filters = match selection {
+            Some(selection) => Some(Rc::new(self.apply_calculate_ops(&removal_ops, &filter_ops, selection)?)),
+            None => None,
+        };
+        let mut inner = Context {
+            filters: filters.clone(),
+            rows: Vec::new(),
+            vars: ctx.vars.clone(),
+            grouping_scope: ctx.grouping_scope.clone(),
+            window_filters,
+            depth: ctx.depth,
+        };
+        let (table, produced) = self.eval_table_with_selection(&args[0], &mut inner)?;
+        Ok((table, produced))
+    }
+
     pub(crate) fn eval_table(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<TableValue, EvalError> {
         // Table expressions recurse through the same stack as scalar ones — a `FILTER` predicate
         // can reference a measure that itself iterates — so they share the depth budget.
@@ -1354,11 +1404,12 @@ impl<'a> Evaluator<'a> {
                 // reports that row, the way a measure reference does; the filter arguments then
                 // override the transitioned filters, and the row frames are gone.
                 let selection = ctx.window_filters.as_deref().cloned().or_else(|| (!ctx.rows.is_empty()).then(|| ctx.filters.clone()));
-                let filters = self.apply_calculate_filters(&args[1..], self.transitioned_filters(ctx), ctx)?;
+                let (removal_ops, filter_ops) = self.calculate_filter_ops(&args[1..], ctx)?;
+                let filters = self.apply_calculate_ops(&removal_ops, &filter_ops, self.transitioned_filters(ctx))?;
                 // Explicit filters apply to the inferred window relation as well as to the
                 // effective context; the row's transitioned filters are not part of the selection.
                 let window_filters = match selection {
-                    Some(selection) => Some(Rc::new(self.apply_calculate_filters(&args[1..], selection, ctx)?)),
+                    Some(selection) => Some(Rc::new(self.apply_calculate_ops(&removal_ops, &filter_ops, selection)?)),
                     None => None,
                 };
                 let mut inner = Context {
@@ -1521,23 +1572,7 @@ impl<'a> Evaluator<'a> {
                 // downstream iterators need to map each output column back to its model column.
                 Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins))
             }
-            "CALCULATETABLE" => {
-                let selection = ctx.window_filters.as_deref().cloned().or_else(|| (!ctx.rows.is_empty()).then(|| ctx.filters.clone()));
-                let filters = self.apply_calculate_filters(&args[1..], self.transitioned_filters(ctx), ctx)?;
-                let window_filters = match selection {
-                    Some(selection) => Some(Rc::new(self.apply_calculate_filters(&args[1..], selection, ctx)?)),
-                    None => None,
-                };
-                let mut inner = Context {
-                    filters,
-                    rows: Vec::new(),
-                    vars: ctx.vars.clone(),
-                    grouping_scope: ctx.grouping_scope.clone(),
-                    window_filters,
-                    depth: ctx.depth,
-                };
-                self.eval_table(&args[0], &mut inner)
-            }
+            "CALCULATETABLE" => Ok(self.eval_calculatetable(args, ctx)?.0),
             "RELATEDTABLE" => {
                 let argument = args.first().ok_or_else(|| EvalError::new("RELATEDTABLE needs a table"))?;
                 // A plain model table over a row context needs no materialized source table: the
@@ -2163,35 +2198,47 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Applies the filter arguments of a `CALCULATE`/`CALCULATETABLE` call to `filters`: the
-    /// removal modifiers first, then the remaining arguments with inherited and sibling
-    /// semantics. The same function serves the effective context and the saved window selection.
-    fn apply_calculate_filters(&self, args: &[BoundExpr], mut filters: FilterContext, ctx: &mut Context) -> Result<FilterContext, EvalError> {
+    /// Evaluates the filter arguments of a `CALCULATE`/`CALCULATETABLE` call once: the removal
+    /// modifiers first, then the remaining arguments. The evaluated operations apply to both the
+    /// effective context and the saved window selection without re-evaluating any predicate.
+    fn calculate_filter_ops(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<(Vec<FilterOp>, Vec<FilterOp>), EvalError> {
         // DAX applies the removal modifiers to the outer context before it intersects the other
         // filters, so the answer never depends on the order of the arguments.
-        let empty = FilterContext::default();
+        let mut removal_ops = Vec::new();
+        let mut filter_ops = Vec::new();
         for arg in args {
             if is_removal_modifier(arg) {
-                self.apply_filter(arg, &mut filters, &empty, ctx)?;
+                removal_ops.extend(self.evaluate_filter_ops(arg, ctx)?);
             }
         }
-        // The remaining arguments each replace the filters they inherited but intersect with the
-        // filters their siblings install, so keep the inherited state.
+        for arg in args {
+            if !is_removal_modifier(arg) {
+                filter_ops.extend(self.evaluate_filter_ops(arg, ctx)?);
+            }
+        }
+        Ok((removal_ops, filter_ops))
+    }
+
+    /// Applies evaluated filter operations to one context: removal modifiers first, then the
+    /// remaining arguments with inherited and sibling semantics.
+    fn apply_calculate_ops(&self, removal_ops: &[FilterOp], filter_ops: &[FilterOp], mut filters: FilterContext) -> Result<FilterContext, EvalError> {
+        let empty = FilterContext::default();
+        for op in removal_ops {
+            self.apply_filter_op(op, &mut filters, &empty)?;
+        }
         let mut inherited = filters.clone();
         inherited.mark_inherited();
         filters.mark_inherited();
-        for arg in args {
-            if !is_removal_modifier(arg) {
-                self.apply_filter(arg, &mut filters, &inherited, ctx)?;
-            }
+        for op in filter_ops {
+            self.apply_filter_op(op, &mut filters, &inherited)?;
         }
         Ok(filters)
     }
 
-    /// Applies one `CALCULATE` filter argument. `inherited` is the filter context the arguments
-    /// started from: a table or column filter replaces those inherited filters, while filters a
-    /// sibling argument has already installed stay in place and are intersected with the new ones.
-    fn apply_filter(&self, expr: &BoundExpr, filters: &mut FilterContext, inherited: &FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
+    /// Evaluates one `CALCULATE` filter argument into operations that do not depend on the
+    /// target context, so the caller can apply them to both the effective context and the saved
+    /// window selection. `inherited` semantics (replace vs intersect) are applied later.
+    fn evaluate_filter_ops(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<Vec<FilterOp>, EvalError> {
         match expr {
             BoundExpr::Binary { op, left, right }
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge) =>
@@ -2218,8 +2265,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                filters.set_argument(inherited, table, column, keys);
-                Ok(())
+                Ok(vec![FilterOp::Scalar { table, column, keys }])
             }
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
                 // `CALCULATE ( expr, Table[Column] IN { ... } )`: the list (or table expression)
@@ -2240,12 +2286,11 @@ impl<'a> Evaluator<'a> {
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                filters.set_argument(inherited, *table, *column, keys);
-                Ok(())
+                Ok(vec![FilterOp::Scalar { table: *table, column: *column, keys }])
             }
             BoundExpr::Call { spec, args } if spec.name == "USERELATIONSHIP" || spec.name == "CROSSFILTER" => {
-                self.apply_relationship_modifier(spec.name, args, filters)?;
-                Ok(())
+                let (overrides, selected) = self.resolve_relationship_modifier(spec.name, args)?;
+                Ok(vec![FilterOp::Relationships { overrides, selected }])
             }
             BoundExpr::Call { spec, args } if spec.name == "TREATAS" => {
                 // TREATAS maps its source columns onto the target columns it names; the filter
@@ -2267,39 +2312,42 @@ impl<'a> Evaluator<'a> {
                     };
                     by_table.entry(target_table).or_default().push((index, target_column));
                 }
+                let mut ops = Vec::new();
                 for (target_table, targets) in by_table {
                     if targets.len() > 1 {
                         let columns: Vec<usize> = targets.iter().map(|(_, column)| *column).collect();
-                        filters.replace_columns(inherited, target_table, &columns);
-                        let rows =
-                            table.rows.iter().map(|row| targets.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect());
-                        filters.push_tuples(target_table, columns, rows)?;
+                        let rows: Vec<Vec<ScalarKey>> = table
+                            .rows
+                            .iter()
+                            .map(|row| targets.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect())
+                            .collect();
+                        ops.push(FilterOp::Tuples { table: target_table, columns, rows });
                     } else if let Some((position, target_column)) = targets.first() {
                         let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
-                        filters.set_argument(inherited, target_table, *target_column, keys);
+                        ops.push(FilterOp::Scalar { table: target_table, column: *target_column, keys });
                     }
                 }
-                Ok(())
+                Ok(ops)
             }
             BoundExpr::Call { spec, args } if spec.name == "ALL" || spec.name == "REMOVEFILTERS" => {
                 if args.is_empty() {
                     // `REMOVEFILTERS()` with no arguments clears every column and tuple filter.
                     // Relationship overrides are not filters and stay in place.
-                    filters.clear();
-                    return Ok(());
+                    return Ok(vec![FilterOp::ClearAll]);
                 }
                 if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
                     // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters,
                     // including the column's part in a multi-column filter of that table.
-                    for arg in args {
-                        if let BoundExpr::Column { table, column } = arg {
-                            filters.remove_column(*table, *column);
-                        }
-                    }
-                } else if let Some(BoundExpr::Table(table)) = args.first() {
-                    filters.remove_table(*table);
+                    let columns = args.iter().filter_map(|arg| match arg {
+                        BoundExpr::Column { table, column } => Some((*table, *column)),
+                        _ => None,
+                    });
+                    return Ok(vec![FilterOp::RemoveColumns(columns.collect())]);
                 }
-                Ok(())
+                if let Some(BoundExpr::Table(table)) = args.first() {
+                    return Ok(vec![FilterOp::RemoveTable(*table)]);
+                }
+                Ok(Vec::new())
             }
             BoundExpr::Call { spec, args } if spec.name == "ALLEXCEPT" => {
                 // ALLEXCEPT(T, T[Keep]) removes every filter on T except the ones on the columns it
@@ -2314,8 +2362,7 @@ impl<'a> Evaluator<'a> {
                         _ => None,
                     })
                     .collect();
-                filters.keep_columns(*table, &keep);
-                Ok(())
+                Ok(vec![FilterOp::KeepColumns { table: *table, keep }])
             }
             BoundExpr::Call { spec, args } if spec.name == "KEEPFILTERS" => {
                 // KEEPFILTERS intersects its filter with the filters already in context instead of
@@ -2323,24 +2370,95 @@ impl<'a> Evaluator<'a> {
                 let Some(inner) = args.first() else {
                     return Err(EvalError::new("KEEPFILTERS needs a filter"));
                 };
-                let mut narrowed = filters.clone();
-                self.apply_filter(inner, &mut narrowed, inherited, ctx)?;
-                filters.intersect_scalar_filters(&narrowed);
-                for (key, state) in narrowed.relationships {
-                    filters.relationships.insert(key, state);
-                }
-                // Only the groups the inner argument added intersect the context: re-appending the
-                // inherited groups would multiply them with every filter argument.
-                filters.merge_new_tuples(&narrowed.tuples);
-                Ok(())
+                Ok(vec![FilterOp::KeepFilters(self.evaluate_filter_ops(inner, ctx)?)])
             }
             BoundExpr::Call { spec, args } if spec.name == "ALLCROSSFILTERED" => {
-                // `ALLCROSSFILTERED` removes the filters on its table and on every table that
-                // cross-filters it. The active relationships are the propagation paths, so every
-                // table reachable from it in either direction stops restricting it.
                 let Some(BoundExpr::Table(table)) = args.first() else {
                     return Err(EvalError::new("ALLCROSSFILTERED needs a table reference"));
                 };
+                Ok(vec![FilterOp::AllCrossFiltered { table: *table }])
+            }
+            _ => {
+                // A table expression filter replaces the filters it inherited on its table (that
+                // is what makes `CALCULATE(expr, PREVIOUSMONTH(Date[Date]))` override a Month
+                // slicer); filters on other tables and filters a sibling argument installed keep
+                // applying, and the row scan intersects the sibling groups with this one.
+                let table = self.eval_table(expr, ctx)?;
+                // A table filter can carry a separate origin for each column (TREATAS across
+                // unrelated tables, FILTER over such a table). Group by those origins: a single
+                // table-wide lineage is only the fallback for plain model projections.
+                let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+                for (position, column) in table.columns.iter().enumerate() {
+                    if let Some((model_table, model_column)) = table.column_origin(position) {
+                        by_table.entry(model_table).or_default().push((position, model_column));
+                    } else if let Some(table_index) = table.lineage
+                        && let Some(model_column) = self.model.column_index(table_index, &column.name)
+                    {
+                        by_table.entry(table_index).or_default().push((position, model_column));
+                    }
+                }
+                if by_table.is_empty() {
+                    return Err(EvalError::new("CALCULATE table filter has no source table"));
+                }
+                let mut ops = Vec::new();
+                for (table_index, entries) in by_table {
+                    let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
+                    if columns.len() > 1 {
+                        // A multi-column filter table is a set of rows, so its columns stay together:
+                        // `(A=1, B=1)` and `(A=2, B=2)` must not admit `(A=1, B=2)`.
+                        let rows: Vec<Vec<ScalarKey>> = table
+                            .rows
+                            .iter()
+                            .map(|row| entries.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect())
+                            .collect();
+                        ops.push(FilterOp::Tuples { table: table_index, columns, rows });
+                    } else if let Some((position, model_column)) = entries.first() {
+                        // `set_argument` replaces the filter this column inherited but keeps a
+                        // sibling argument's filter, and leaves every other column alone.
+                        let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+                        ops.push(FilterOp::Scalar { table: table_index, column: *model_column, keys });
+                    }
+                }
+                Ok(ops)
+            }
+        }
+    }
+
+    /// Applies one evaluated filter operation to `filters` with the given sibling semantics.
+    fn apply_filter_op(&self, op: &FilterOp, filters: &mut FilterContext, inherited: &FilterContext) -> Result<(), EvalError> {
+        match op {
+            FilterOp::Scalar { table, column, keys } => {
+                filters.set_argument(inherited, *table, *column, keys.iter().cloned());
+                Ok(())
+            }
+            FilterOp::Tuples { table, columns, rows } => {
+                filters.replace_columns(inherited, *table, columns);
+                filters.push_tuples(*table, columns.clone(), rows.iter().cloned())
+            }
+            FilterOp::ClearAll => {
+                // `REMOVEFILTERS()` with no arguments clears every column and tuple filter.
+                // Relationship overrides are not filters and stay in place.
+                filters.clear();
+                Ok(())
+            }
+            FilterOp::RemoveColumns(columns) => {
+                for (table, column) in columns {
+                    filters.remove_column(*table, *column);
+                }
+                Ok(())
+            }
+            FilterOp::RemoveTable(table) => {
+                filters.remove_table(*table);
+                Ok(())
+            }
+            FilterOp::KeepColumns { table, keep } => {
+                filters.keep_columns(*table, keep);
+                Ok(())
+            }
+            FilterOp::AllCrossFiltered { table } => {
+                // `ALLCROSSFILTERED` removes the filters on its table and on every table that
+                // cross-filters it. The active relationships are the propagation paths, so every
+                // table reachable from it in either direction stops restricting it.
                 let mut reachable = BTreeSet::from([*table]);
                 loop {
                     let mut grew = false;
@@ -2378,52 +2496,43 @@ impl<'a> Evaluator<'a> {
                 }
                 Ok(())
             }
-            _ => {
-                // A table expression filter replaces the filters it inherited on its table (that
-                // is what makes `CALCULATE(expr, PREVIOUSMONTH(Date[Date]))` override a Month
-                // slicer); filters on other tables and filters a sibling argument installed keep
-                // applying, and the row scan intersects the sibling groups with this one.
-                let table = self.eval_table(expr, ctx)?;
-                // A table filter can carry a separate origin for each column (TREATAS across
-                // unrelated tables, FILTER over such a table). Group by those origins: a single
-                // table-wide lineage is only the fallback for plain model projections.
-                let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-                for (position, column) in table.columns.iter().enumerate() {
-                    if let Some((model_table, model_column)) = table.column_origin(position) {
-                        by_table.entry(model_table).or_default().push((position, model_column));
-                    } else if let Some(table_index) = table.lineage
-                        && let Some(model_column) = self.model.column_index(table_index, &column.name)
-                    {
-                        by_table.entry(table_index).or_default().push((position, model_column));
-                    }
+            FilterOp::Relationships { overrides, selected } => {
+                for (index, flow) in overrides {
+                    filters.relationships.insert(*index, *flow);
                 }
-                if by_table.is_empty() {
-                    return Err(EvalError::new("CALCULATE table filter has no source table"));
+                if let Some((pair, index)) = selected {
+                    filters.lookup_selection.insert(*pair, *index);
                 }
-                for (table_index, entries) in by_table {
-                    let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
-                    if columns.len() > 1 {
-                        // A multi-column filter table is a set of rows, so its columns stay together:
-                        // `(A=1, B=1)` and `(A=2, B=2)` must not admit `(A=1, B=2)`.
-                        filters.replace_columns(inherited, table_index, &columns);
-                        let rows =
-                            table.rows.iter().map(|row| entries.iter().filter_map(|(position, _)| row.get(*position)).map(distinct_key).collect());
-                        filters.push_tuples(table_index, columns, rows)?;
-                    } else if let Some((position, model_column)) = entries.first() {
-                        // `set_argument` replaces the filter this column inherited but keeps a
-                        // sibling argument's filter, and leaves every other column alone.
-                        let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
-                        filters.set_argument(inherited, table_index, *model_column, keys);
-                    }
+                Ok(())
+            }
+            FilterOp::KeepFilters(inner_ops) => {
+                let mut narrowed = filters.clone();
+                for inner in inner_ops {
+                    self.apply_filter_op(inner, &mut narrowed, inherited)?;
                 }
+                filters.intersect_scalar_filters(&narrowed);
+                for (key, state) in narrowed.relationships {
+                    filters.relationships.insert(key, state);
+                }
+                for (pair, chosen) in narrowed.lookup_selection {
+                    filters.lookup_selection.insert(pair, chosen);
+                }
+                // Only the groups the inner argument added intersect the context: re-appending the
+                // inherited groups would multiply them with every filter argument.
+                filters.merge_new_tuples(&narrowed.tuples);
                 Ok(())
             }
         }
     }
 
     /// `USERELATIONSHIP` and `CROSSFILTER` change how a relationship filters for the duration
-    /// of the surrounding CALCULATE.
-    fn apply_relationship_modifier(&self, name: &str, args: &[BoundExpr], filters: &mut FilterContext) -> Result<(), EvalError> {
+    /// of the surrounding CALCULATE. Returns the flow overrides and, for `USERELATIONSHIP`, the
+    /// lookup relationship selected for the table pair.
+    fn resolve_relationship_modifier(
+        &self,
+        name: &str,
+        args: &[BoundExpr],
+    ) -> Result<(Vec<(usize, RelationshipFlow)>, Option<((usize, usize), usize)>), EvalError> {
         let column = |expr: Option<&BoundExpr>| match expr {
             Some(BoundExpr::Column { table, column }) => Ok((*table, *column)),
             _ => Err(EvalError::new(format!("{name} needs two column references"))),
@@ -2458,6 +2567,7 @@ impl<'a> Evaluator<'a> {
         if name.eq_ignore_ascii_case("USERELATIONSHIP") {
             // Excel allows only one active relationship between two tables: activating this one
             // deactivates the others between the same pair.
+            let mut overrides = Vec::new();
             for (other_index, other) in self.model.relationships.iter().enumerate() {
                 let same_pair = (same(&other.from_table, &relationship.from_table) && same(&other.to_table, &relationship.to_table))
                     || (same(&other.from_table, &relationship.to_table) && same(&other.to_table, &relationship.from_table));
@@ -2465,10 +2575,14 @@ impl<'a> Evaluator<'a> {
                     // Activating this one enables it whatever the model marked it as; the other
                     // links between the same pair stop filtering.
                     let flow = if other_index == index { RelationshipFlow::from_flags(false, other.bidirectional) } else { RelationshipFlow::NONE };
-                    filters.relationships.insert(other_index, flow);
+                    overrides.push((other_index, flow));
                 }
             }
-            return Ok(());
+            let selected = match (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) {
+                (Some(a), Some(b)) => Some(((a.min(b), a.max(b)), index)),
+                _ => None,
+            };
+            return Ok((overrides, selected));
         }
         let direction = match args.get(2) {
             Some(BoundExpr::Keyword(word)) | Some(BoundExpr::Literal(Literal::String(word))) => word.to_ascii_uppercase(),
@@ -2496,8 +2610,7 @@ impl<'a> Evaluator<'a> {
             // inactive relationship on is `USERELATIONSHIP`'s job.
             return Err(EvalError::new(format!("{name} needs an active relationship; use USERELATIONSHIP to activate it")));
         }
-        filters.relationships.insert(index, flow);
-        Ok(())
+        Ok((vec![(index, flow)], None))
     }
 
     fn related(&self, arg: Option<&BoundExpr>, ctx: &mut Context) -> Result<Scalar, EvalError> {

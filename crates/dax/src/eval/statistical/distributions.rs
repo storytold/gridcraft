@@ -314,12 +314,19 @@ fn confidence_t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         return Err(domain("CONFIDENCE.T", "Size must be greater than 1"));
     }
     if size == 2.0 {
-        // One degree of freedom is Cauchy: the quantile is `1 / tan(pi * alpha / 2)`. A tiny
-        // tail overflows that reciprocal even though the width is representable, so divide the
-        // scaled standard deviation by the tangent directly.
-        let tangent = (PI * (alpha / 2.0)).tan();
-        if tangent > 0.0 {
-            return decimal("CONFIDENCE.T", (standard_deviation / tangent) / size.sqrt());
+        // One degree of freedom is Cauchy. The closed-form quantile stays accurate near alpha = 1;
+        // when the tiny-tail reciprocal overflows, divide the scaled standard deviation by the
+        // tangent directly, keeping the direct quotient for tiny deviations where dividing first
+        // could underflow.
+        let quantile = t_inv_upper(alpha / 2.0, 1.0);
+        if !quantile.is_finite() {
+            let tangent = (PI * (alpha / 2.0)).tan();
+            if tangent > 0.0 {
+                let divisor = size.sqrt();
+                let direct = standard_deviation / tangent;
+                let width = if direct.is_finite() { direct / divisor } else { (standard_deviation / divisor) / tangent };
+                return decimal("CONFIDENCE.T", width);
+            }
         }
     }
     decimal("CONFIDENCE.T", confidence_width(t_inv_upper(alpha / 2.0, size - 1.0), standard_deviation, size))

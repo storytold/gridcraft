@@ -305,25 +305,18 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
     let mut links = Vec::new();
     for (index, relationship) in model.relationships.iter().enumerate() {
         let override_flow = filters.relationships.get(&index).copied();
-        let same_pair_activated = filters.relationships.iter().any(|(&other_index, &flow)| {
-            if other_index == index || flow == RelationshipFlow::NONE {
-                return false;
-            }
-            let Some(other) = model.relationships.get(other_index) else { return false };
-            let pair = |left: &str, right: &str| {
-                (relationship.from_table.eq_ignore_ascii_case(left) && relationship.to_table.eq_ignore_ascii_case(right))
-                    || (relationship.from_table.eq_ignore_ascii_case(right) && relationship.to_table.eq_ignore_ascii_case(left))
-            };
-            pair(&other.from_table, &other.to_table)
-        });
+        let pair_key = match (model.table_index(&relationship.from_table), model.table_index(&relationship.to_table)) {
+            (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
+            _ => None,
+        };
+        let selected = pair_key.and_then(|pair| filters.lookup_selection.get(&pair).copied());
         // `CROSSFILTER(..., NONE)` stops filter propagation, not row lookup: an active model
-        // relationship still provides the lookup link. An inactive relationship needs an
-        // activation override (`USERELATIONSHIP`), and a link deactivated by activating another
-        // relationship between the same pair gives way to it.
-        let eligible = if relationship.inactive {
-            matches!(override_flow, Some(flow) if flow != RelationshipFlow::NONE)
-        } else {
-            !(override_flow == Some(RelationshipFlow::NONE) && same_pair_activated)
+        // relationship still provides the lookup link. An inactive relationship needs a
+        // `USERELATIONSHIP` selection; when one relationship of the pair is selected, the others
+        // give way to it even after a nested `CROSSFILTER(..., NONE)` stops its filtering.
+        let eligible = match selected {
+            Some(chosen) => index == chosen,
+            None => !relationship.inactive,
         };
         if !eligible {
             continue;
@@ -812,7 +805,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     let Some(first) = args.first() else {
         return Err(EvalError::new("SUMMARIZE needs a table"));
     };
-    let table = ev.eval_table(first, ctx)?;
+    let (table, selection_base) = ev.eval_table_with_selection(first, ctx)?;
     let parsed = parse_summarize_args(ev, args, "SUMMARIZE", None)?;
     let layout = group_layout(&parsed.group)?;
     if layout.columns.is_empty() {
@@ -852,7 +845,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     // The selection an inferred `ALLSELECTED` window relation restores: the evaluated table
     // argument's rows, not the current group's row filters. No extension evaluates it, so skip
     // building the snapshot when there are no expression columns.
-    let window_filters = if parsed.expressions.is_empty() { None } else { Some(Rc::new(window_selection_filters(ev, &table, &ctx.filters)?)) };
+    let window_filters = if parsed.expressions.is_empty() { None } else { Some(Rc::new(window_selection_filters(ev, &table, &selection_base)?)) };
     // One lineage table for the whole evaluation: every group's leak check narrows these rows
     // instead of rebuilding the table (`prepare_group` builds it on the first group that needs it).
     let mut lineage_base: Option<LineageBase> = None;

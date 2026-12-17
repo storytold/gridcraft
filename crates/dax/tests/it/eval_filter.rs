@@ -2197,4 +2197,127 @@ mod inner {
         let value = eval_in(&model, "LOOKUP(Products[Name], Sales[ProductKey], 999)").expect("orphan answers blank");
         assert_eq!(value, Scalar::Blank);
     }
+
+    #[test]
+    fn keepfilters_keeps_scalar_provenance_through_sibling_merges() {
+        // An explicit sibling filter must intersect with the KEEPFILTERS value instead of
+        // replacing it, in either argument order.
+        let model = tuple_grid(grid_rows());
+        assert_eq!(eval_in(&model, "CALCULATE(COUNTROWS(Grid), KEEPFILTERS(Grid[A] = 1), Grid[A] = 2)").expect("sibling"), Scalar::Blank);
+        assert_eq!(eval_in(&model, "CALCULATE(COUNTROWS(Grid), Grid[A] = 2, KEEPFILTERS(Grid[A] = 1))").expect("reversed"), Scalar::Blank);
+        // A KEEPFILTERS argument on B must not clear the sibling mark on A.
+        assert_eq!(
+            eval_in(&model, "CALCULATE(COUNTROWS(Grid), Grid[A] = 1, KEEPFILTERS(Grid[B] = 1), Grid[A] = 2)").expect("unrelated sibling"),
+            Scalar::Blank
+        );
+        assert_eq!(eval_in(&model, "CALCULATE(COUNTROWS(Grid), KEEPFILTERS(Grid[A] = 1), Grid[B] = 1)").expect("conjunction"), Scalar::Integer(1));
+        // SUMMARIZECOLUMNS shares the same scalar merge.
+        assert_eq!(
+            eval_in(&model, "COUNTROWS(SUMMARIZECOLUMNS(Grid[A], KEEPFILTERS(Grid[A] = 1), Grid[A] = 2))").expect("summarize provenance"),
+            Scalar::Blank
+        );
+    }
+
+    #[test]
+    fn calculate_filters_apply_to_the_saved_window_selection() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            }],
+            relationships: Vec::new(),
+            measures: vec![Measure {
+                name: "Pick".into(),
+                formula: "CALCULATE(MINX(INDEX(1, ORDERBY(T[K])), T[K]), T[K] = 2)".into(),
+                table: Some("T".into()),
+                format: None,
+                expr: None,
+            }],
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let expr = parse_expression("ADDCOLUMNS(T, \"Pick\", [Pick])").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("evaluates");
+        let picks: Vec<Scalar> = result.rows.iter().map(|row| row[1].clone()).collect();
+        assert_eq!(picks, vec![Scalar::Integer(2), Scalar::Integer(2)]);
+    }
+
+    #[test]
+    fn computed_apply_columns_do_not_inherit_a_model_origin_by_name() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "K".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        assert_eq!(eval_in(&model, "CALCULATE(COUNTROWS(T), GROUPCROSSAPPLY(T[K], \"Amount\", 0))").expect("computed apply"), Scalar::Integer(2));
+    }
+
+    #[test]
+    fn correlated_columns_stay_together_when_restricting_a_group() {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Integer(10), Scalar::Integer(10)],
+                        vec![Scalar::Integer(20), Scalar::Integer(20)],
+                        vec![Scalar::Integer(10), Scalar::Integer(20)],
+                    ],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let source = "GROUPCROSSAPPLY(A[K], TREATAS(UNION(ROW(\"K\", 1, \"X\", 10, \"Y\", 10), ROW(\"K\", 1, \"X\", 20, \"Y\", 20), \
+                      ROW(\"K\", 2, \"X\", 10, \"Y\", 20)), A[K], B[X], B[Y]), \"C\", COUNTROWS(B))";
+        let evaluator = evaluator(&model);
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(result.rows, vec![vec![Scalar::Integer(1), Scalar::Integer(2)], vec![Scalar::Integer(2), Scalar::Integer(1)]]);
+    }
+
+    #[test]
+    fn default_order_anchors_use_the_relation_column_origins() {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "J".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let relation = "TREATAS(UNION(ROW(\"I\", 1, \"J\", 10), ROW(\"I\", 1, \"J\", 20)), A[K], B[J])";
+        let source = format!("CALCULATE(SUMX(OFFSET(0, {relation}, PARTITIONBY(A[K])), A[K] * 100 + B[J]), A[K] = 1, B[J] = 10)");
+        assert_eq!(eval_in(&model, &source).expect("anchored OFFSET"), Scalar::Decimal(110.0));
+    }
 }

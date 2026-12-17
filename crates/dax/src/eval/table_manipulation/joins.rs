@@ -411,9 +411,9 @@ fn natural_join_columns(ev: &Evaluator<'_>, left: &TableValue, right: &TableValu
                 return Err(EvalError::new(format!("natural join column `{}` has a different lineage (origin) on each side", left_column.name)));
             }
         } else if left_origin.is_some() || right_origin.is_some() {
-            // A sourced column and an anonymous column are not the same key; keep the documented
-            // ignore rule for a lineage/anonymous pair.
-            continue;
+            // A sourced column and an anonymous column cannot be the same key, and leaving both
+            // under one name would duplicate the header.
+            return Err(EvalError::new(format!("natural join column `{}` has a different lineage (origin) on each side", left_column.name)));
         }
         right_common[right_index] = true;
         common.push((left_index, right_index));

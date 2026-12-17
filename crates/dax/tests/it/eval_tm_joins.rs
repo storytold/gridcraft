@@ -597,4 +597,62 @@ mod inner {
         let message = error("SUBSTITUTEWITHINDEX ( ROW ( \"K\", 1 ), \"Idx\", ROW ( \"J\", 2 ), [K], 1 )");
         assert!(message.contains("matching name"), "{message}");
     }
+
+    #[test]
+    fn natural_join_compares_effective_column_origins() {
+        // VALUES keeps table lineage while SUMMARIZECOLUMNS records only a column origin; both name
+        // the same model column, so the join key matches and the three regions survive.
+        let joined = table("NATURALINNERJOIN ( VALUES ( Sales[Region] ), SUMMARIZECOLUMNS ( Sales[Region] ) )");
+        assert_eq!(joined.rows.len(), 3);
+        // A genuinely anonymous column is not the same key as a sourced one.
+        let message = error("NATURALINNERJOIN ( ROW ( \"Region\", \"East\" ), SUMMARIZECOLUMNS ( Sales[Region] ) )");
+        assert!(message.contains("natural join"), "{message}");
+    }
+
+    #[test]
+    fn generate_series_currency_bounds_accept_an_explicit_integer_increment() {
+        let mut model = model();
+        model.tables.push(ModelTable {
+            name: "Bounds".into(),
+            columns: vec![
+                ModelColumn { name: "Start".into(), data_type: Some("Currency".into()) },
+                ModelColumn { name: "End".into(), data_type: Some("Currency".into()) },
+            ],
+            rows: vec![vec![Scalar::Currency(9_007_199_254_740_993), Scalar::Currency(9_007_199_254_740_992)]],
+        });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = "ADDCOLUMNS ( Bounds, \"Omitted\", COUNTROWS ( GENERATESERIES ( Bounds[Start], Bounds[End] ) ), \
+                      \"Explicit\", COUNTROWS ( GENERATESERIES ( Bounds[Start], Bounds[End], 1 ) ) )";
+        let expr = parse_expression(source).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let result = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(result.rows[0][2], Scalar::Blank, "omitted increment keeps the descending bounds empty");
+        assert_eq!(result.rows[0][3], Scalar::Blank, "explicit 1 is the same Currency step");
+    }
+
+    #[test]
+    fn sample_axis_resolves_qualified_columns_by_origin() {
+        let mut model = model();
+        model.tables.push(ModelTable {
+            name: "Twin".into(),
+            columns: vec![ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) }],
+            rows: vec![vec![Scalar::Integer(1)]],
+        });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parse");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+            evaluator.evaluate_table(&bound).map_err(|error| error.message)
+        };
+        // Both tables expose `Amount`, but the axis argument names Sales[Amount] on Twin.
+        let message = run("SAMPLEAXISWITHLOCALMINMAX ( 2, Twin, Sales[Amount], 1, 1 )").expect_err("qualified column from the wrong table");
+        assert!(message.contains("not part of the table"), "{message}");
+        // The dynamic-series slot is a column argument, so a wrong table there reports the column
+        // error instead of becoming an option.
+        let message = run("SAMPLEAXISWITHLOCALMINMAX ( 2, Twin, Twin[Amount], 1, 1, Sales[Amount] )")
+            .expect_err("qualified dynamic-series column from the wrong table");
+        assert!(message.contains("not part of the table"), "{message}");
+    }
 }

@@ -853,14 +853,14 @@ fn current_row_index(
     ctx: &Context,
 ) -> Result<CurrentRow, EvalError> {
     // A mixed-origin frame has no single lineage; select it by its per-column table origins.
-    let frame = ctx.rows.iter().rev().find(|frame| {
+    let relation_frame = ctx.rows.iter().rev().find(|frame| {
         frame.lineage == Some(relation_table) || frame.model_columns.iter().any(|cell| matches!(cell, Some((origin, _)) if *origin == relation_table))
     });
     // Every identity column, `MATCHBY` and `PARTITIONBY` alike, keeps BLANK apart from zero; text
     // still matches case-insensitively under the model collation.
     let mut wanted: Vec<(usize, Scalar)> = Vec::new();
-    if let Some(frame) = frame {
-        if match_by.is_empty() {
+    if match_by.is_empty() {
+        if let Some(frame) = relation_frame {
             for (position, cell) in frame.model_columns.iter().enumerate() {
                 if let (Some((table, column)), Some(value)) = (cell, frame.values.get(position))
                     && *table == relation_table
@@ -869,33 +869,46 @@ fn current_row_index(
                 }
             }
         } else {
-            for expr in match_by {
-                let (match_table, column) = resolve_column_reference(ev, expr, ctx, "MATCHBY")?;
-                // The qualifier names the table the column belongs to: a column of another table
-                // would silently read the relation's column of the same name.
-                if match_table != relation_table {
-                    return Err(EvalError::new("MATCHBY column must belong to the relation table"));
-                }
-                let value =
-                    frame.get_in(relation_table, column).cloned().ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
-                wanted.push((column, value));
-            }
-            // `matchBy` identifies the row together with `partitionBy`, so a `MATCHBY` column only
-            // has to be unique inside its partition.
-            for expr in partition {
-                let (partition_table, column) = resolve_column_reference(ev, expr, ctx, "PARTITIONBY")?;
-                if partition_table != relation_table {
-                    return Err(EvalError::new("PARTITIONBY column must belong to the relation table"));
-                }
-                if wanted.iter().any(|(existing, _)| *existing == column) {
+            for (&(table_index, column), values) in &ctx.filters.filters {
+                if table_index != relation_table || values.len() != 1 {
                     continue;
                 }
-                let value = frame
-                    .get_in(relation_table, column)
-                    .cloned()
-                    .ok_or_else(|| EvalError::new("PARTITIONBY column is not part of the current row"))?;
-                wanted.push((column, value));
+                if let Some(value) = values.iter().next() {
+                    wanted.push((column, value.to_scalar()));
+                }
             }
+        }
+    } else if relation_frame.is_some() {
+        // Resolve each MATCHBY/PARTITIONBY column from the innermost frame that contains it, so
+        // an inner mixed frame holding a different column of the relation hides no outer value.
+        for expr in match_by {
+            let (match_table, column) = resolve_column_reference(ev, expr, ctx, "MATCHBY")?;
+            if match_table != relation_table {
+                return Err(EvalError::new("MATCHBY column must belong to the relation table"));
+            }
+            let value = ctx
+                .rows
+                .iter()
+                .rev()
+                .find_map(|frame| frame.get_in(relation_table, column).cloned())
+                .ok_or_else(|| EvalError::new("MATCHBY column is not part of the current row"))?;
+            wanted.push((column, value));
+        }
+        for expr in partition {
+            let (partition_table, column) = resolve_column_reference(ev, expr, ctx, "PARTITIONBY")?;
+            if partition_table != relation_table {
+                return Err(EvalError::new("PARTITIONBY column must belong to the relation table"));
+            }
+            if wanted.iter().any(|(existing, _)| *existing == column) {
+                continue;
+            }
+            let value = ctx
+                .rows
+                .iter()
+                .rev()
+                .find_map(|frame| frame.get_in(relation_table, column).cloned())
+                .ok_or_else(|| EvalError::new("PARTITIONBY column is not part of the current row"))?;
+            wanted.push((column, value));
         }
     } else {
         for (&(table_index, column), values) in &ctx.filters.filters {

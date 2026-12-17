@@ -362,11 +362,23 @@ mod inner {
         let message =
             eval_table("ADDCOLUMNS(Sales, \"Result\", RUNNINGSUM(Sales[Amount], ROWS, KEEP, DEFAULT, 1))").expect_err("nonzero running reset");
         assert!(message.contains("reset"), "{message}");
-        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", PREVIOUS(Sales[Amount], 1, 1))").is_err());
-        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", NEXT(Sales[Amount], 1, LOWESTPARENT))").is_err());
+        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", PREVIOUS(Sales[Amount], 1, ROWS, KEEP, DEFAULT, 1))").is_err());
+        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", NEXT(Sales[Amount], 1, ROWS, KEEP, DEFAULT, LOWESTPARENT))").is_err());
         assert_eq!(visual_column("RUNNINGSUM(Sales[Amount], ROWS, KEEP, DEFAULT, 0)"), vec![Some(10.0), Some(30.0), Some(60.0)]);
         assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", RUNNINGSUM(Sales[Amount], ROWS, KEEP, DEFAULT, 1 + 0))").is_err());
         assert_eq!(visual_column("MOVINGAVERAGE(Sales[Amount], 2, 1)"), vec![Some(10.0), Some(15.0), Some(25.0)]);
+    }
+
+    #[test]
+    fn orderby_column_is_not_validated_as_a_reset() {
+        // The bare OrderBy column precedes the Reset slot: it must not be evaluated as a reset,
+        // while a nonzero Reset in that slot is still rejected.
+        assert_eq!(
+            visual_column("MOVINGAVERAGE(Sales[Amount], 2, TRUE, ROWS, Sales[Month], DEFAULT, NONE)"),
+            vec![Some(10.0), Some(15.0), Some(25.0)]
+        );
+        assert_eq!(visual_column("PREVIOUS(Sales[Amount], 1, ROWS, Sales[Month], DEFAULT, NONE)"), vec![None, Some(10.0), Some(20.0)]);
+        assert!(eval_table("ADDCOLUMNS(Sales, \"Result\", MOVINGAVERAGE(Sales[Amount], 2, TRUE, ROWS, Sales[Month], DEFAULT, 1))").is_err());
     }
 
     #[test]
