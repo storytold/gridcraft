@@ -313,6 +313,22 @@ fn drop_damaged_values(wb: &mut Workbook) -> Vec<String> {
     vec![format!("The value saved in {first}{more} was damaged, so it was dropped{tail}.")]
 }
 
+/// The most a native JSON workbook may hold on open, the same as a CSV: parsing builds the whole
+/// workbook in memory, so a huge file would exhaust it.
+const MAX_JSON_BYTES: usize = gridcraft_xlsx::MAX_CSV_BYTES;
+
+/// Refuses a JSON workbook over `limit` bytes, before it is parsed.
+fn check_json_size(name: &str, len: usize, limit: usize) -> Result<()> {
+    if len > limit {
+        return Err(EngineError::Other(format!(
+            "We can't open '{name}': it is {} MB, over GridCraft's limit of {} MB for a JSON workbook (a guard against damaged or malicious files).",
+            len >> 20,
+            limit >> 20
+        )));
+    }
+    Ok(())
+}
+
 /// Parses bytes that aren't encrypted, as they are.
 fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
     let kind = FileKind::from_path(name);
@@ -358,6 +374,7 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     }
     match kind {
         Some(FileKind::Json) => {
+            check_json_size(name, bytes.len(), MAX_JSON_BYTES)?;
             let mut wb: Workbook = craft_gridcraft_format::read(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
             wb.styles.rebuild_index();
             if wb.sheets.is_empty() {
