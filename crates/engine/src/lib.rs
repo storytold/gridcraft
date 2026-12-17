@@ -105,18 +105,29 @@ struct OpenGroup {
     start: usize,
     wb: Arc<Workbook>,
     selection: Selection,
-    /// The data model, view and metadata when the group began. Model edits are session state
-    /// with no undo step of their own, so a rollback restores them with the workbook.
-    dax_model: Option<gridcraft_dax::DataModel>,
-    dax_view: cmd::dax::ModelView,
-    dax_metadata: gridcraft_dax::model::ModelMetadata,
-    dax_revision: u64,
+    /// The Data Model, its view and metadata, captured the first time a model-state command
+    /// runs in this group on the group's own workbook. A group that never does has no rollback
+    /// authority over the session-wide model.
+    dax: Option<DaxSnapshot>,
     /// The redo stack when the group began (a rollback puts it back).
     redo: Vec<HistoryEntry>,
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
 }
+
+/// The session-wide Data Model state an undo group owned before its first model-state command.
+#[derive(Clone, Debug)]
+struct DaxSnapshot {
+    model: Option<gridcraft_dax::DataModel>,
+    view: cmd::dax::ModelView,
+    metadata: gridcraft_dax::model::ModelMetadata,
+    revision: u64,
+}
+
+/// The message for a model-state command refused because a group on another workbook owns the
+/// shared Data Model.
+const MODEL_GROUP_BUSY: &str = "Another workbook has an open undo group that owns the Data Model; finish it first";
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
 /// workbook and selection it ended at, the undo length then, and whether it made a step. A
@@ -663,18 +674,20 @@ impl Session {
             // An open group on the closed workbook goes without a rollback (its token went with
             // the workbook), so resolve the session-wide Data Model state it owns first. The run
             // did not end with Keep, so the snapshot the outermost group took comes back instead
-            // of leaving partial model edits behind in the session.
-            if let Some((model, view, metadata, revision)) = self
-                .groups
-                .iter()
-                .filter(|g| g.doc == d.uid)
-                .min_by_key(|g| g.id)
-                .map(|g| (g.dax_model.clone(), g.dax_view.clone(), g.dax_metadata.clone(), g.dax_revision))
+            // of leaving partial model edits behind in the session; a group that never ran a
+            // model-state command owns nothing and leaves another workbook's model edits alone.
+            if let Some(snapshot) = self.groups.iter().filter(|g| g.doc == d.uid && g.dax.is_some()).min_by_key(|g| g.id).and_then(|g| g.dax.clone())
             {
-                self.dax_model = model;
-                self.dax_view = view;
-                self.dax_metadata = metadata;
-                self.dax_revision = revision;
+                self.dax_model = snapshot.model;
+                self.dax_view = snapshot.view;
+                self.dax_metadata = snapshot.metadata;
+                // Restoring observable model state must never hand out a revision number that was
+                // already observed: a delayed `dataModel.updateMeasure` could otherwise match a
+                // replacement model. An unobservable `macro.check` preview restores its exact
+                // revision separately in `macros::run::Saved`.
+                if self.dax_revision != snapshot.revision {
+                    self.dax_revision = self.dax_revision.wrapping_add(1);
+                }
             }
             self.groups.retain(|g| g.doc != d.uid);
             // A macro being debugged in this workbook ends with it; its group just went.
@@ -811,6 +824,29 @@ impl Session {
         // workbook edits stay available. A step's nested commands run with `stepping()` true.
         if self.macro_debug.as_ref().is_some_and(|m| !m.stepping()) && macros::debug::touches_model(id) {
             return Err(EngineError::Disabled(id.to_string(), macros::debug::MODEL_BUSY.into()));
+        }
+        // The Data Model, its view state and metadata are session-wide. A group takes a snapshot
+        // of them the first time a model-state command runs in it (on its own workbook), so
+        // rolling back a workbook group does not revert model edits another workbook made. While
+        // one workbook's group owns a snapshot, another workbook's model-state commands wait:
+        // its rollback would otherwise discard them.
+        if macros::debug::touches_model(id)
+            && let Some(uid) = self.active().map(|d| d.uid)
+        {
+            if self.groups.iter().any(|g| g.doc != uid && g.dax.is_some()) {
+                return Err(EngineError::Disabled(id.to_string(), MODEL_GROUP_BUSY.into()));
+            }
+            if self.groups.iter().any(|g| g.doc == uid && g.dax.is_none()) {
+                let snapshot = DaxSnapshot {
+                    model: self.dax_model.clone(),
+                    view: self.dax_view.clone(),
+                    metadata: self.dax_metadata.clone(),
+                    revision: self.dax_revision,
+                };
+                for g in self.groups.iter_mut().filter(|g| g.doc == uid && g.dax.is_none()) {
+                    g.dax = Some(snapshot.clone());
+                }
+            }
         }
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
@@ -1067,10 +1103,7 @@ impl Session {
             start: d.undo.len(),
             wb: d.wb.clone(),
             selection: d.selection.clone(),
-            dax_model: self.dax_model.clone(),
-            dax_view: self.dax_view.clone(),
-            dax_metadata: self.dax_metadata.clone(),
-            dax_revision: self.dax_revision,
+            dax: None,
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
         };
@@ -1180,10 +1213,16 @@ impl Session {
         if !kept && !self.groups.iter().any(|o| o.doc == g.doc) {
             self.group_step = Some(GroupStep { doc: g.doc, after: d.wb.clone(), selection: d.selection.clone(), len: g.start, stepped: false });
         }
-        self.dax_model = g.dax_model;
-        self.dax_view = g.dax_view;
-        self.dax_metadata = g.dax_metadata;
-        self.dax_revision = g.dax_revision;
+        if let Some(snapshot) = g.dax {
+            self.dax_model = snapshot.model;
+            self.dax_view = snapshot.view;
+            self.dax_metadata = snapshot.metadata;
+            // An observable rollback allocates a fresh revision: restoring the snapshot must not
+            // make a revision number that was already handed out reusable for a later model state.
+            if self.dax_revision != snapshot.revision {
+                self.dax_revision = self.dax_revision.wrapping_add(1);
+            }
+        }
         Ok(())
     }
 

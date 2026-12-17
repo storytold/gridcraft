@@ -327,24 +327,112 @@ impl From<&Scalar> for ScalarKey {
     }
 }
 
-/// Compares two numeric scalars.
-///
-/// An `Integer` against a `Decimal`/`DateTime` is compared through `i128` when the decimal is
-/// integral, so a value above 2^53 is not rounded into its neighbour; every other pair uses the
-/// `f64` coercion DAX applies.
-fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
-    fn exact(value: &Scalar) -> Option<i128> {
-        match value {
-            Scalar::Integer(number) => Some(i128::from(*number)),
-            Scalar::Decimal(number) | Scalar::DateTime(number) if number.fract() == 0.0 && number.abs() < 9.2e18 => Some(*number as i128),
-            _ => None,
+/// The exact numeric value of a scalar: integers, Currency amounts, blanks and booleans are
+/// exact rationals (Currency is scaled by 10,000); Decimal and DateTime are `f64`s.
+enum Number {
+    Rational { numerator: i128, denominator: u32 },
+    Float(f64),
+}
+
+fn number(value: &Scalar) -> Option<Number> {
+    match value {
+        Scalar::Blank => Some(Number::Rational { numerator: 0, denominator: 1 }),
+        Scalar::Boolean(flag) => Some(Number::Rational { numerator: i128::from(*flag), denominator: 1 }),
+        Scalar::Integer(number) => Some(Number::Rational { numerator: i128::from(*number), denominator: 1 }),
+        Scalar::Currency(number) => Some(Number::Rational { numerator: i128::from(*number), denominator: 10_000 }),
+        Scalar::Decimal(number) | Scalar::DateTime(number) => Some(Number::Float(*number)),
+        Scalar::String(_) => None,
+    }
+}
+
+/// Compares `a` with `b * 2^exponent` exactly, for positive `a` and `b`.
+fn compare_with_power_of_two(a: u128, b: u128, exponent: i32) -> Ordering {
+    let bits = |value: u128| (u128::BITS - value.leading_zeros()) as i32;
+    if exponent >= 0 {
+        let (left_bits, right_bits) = (bits(a), bits(b) + exponent);
+        if left_bits != right_bits {
+            return left_bits.cmp(&right_bits);
+        }
+        a.cmp(&(b << exponent as u32))
+    } else {
+        let shift = exponent.unsigned_abs();
+        let (left_bits, right_bits) = (bits(a) + shift as i32, bits(b));
+        if left_bits != right_bits {
+            return left_bits.cmp(&right_bits);
+        }
+        (a << shift).cmp(&b)
+    }
+}
+
+/// Compares the exact rational `numerator / denominator` with an `f64` without rounding either
+/// side through `f64`: a Currency amount past 2^53 must not compare equal to a Decimal it
+/// differs from. `None` only for NaN (the two values are unordered in DAX).
+fn compare_rational_f64(numerator: i128, denominator: u32, value: f64) -> Option<Ordering> {
+    if value.is_nan() {
+        return None;
+    }
+    if value == f64::INFINITY {
+        return Some(Ordering::Less);
+    }
+    if value == f64::NEG_INFINITY {
+        return Some(Ordering::Greater);
+    }
+    if value == 0.0 {
+        return Some(numerator.cmp(&0));
+    }
+    if numerator == 0 {
+        return Some(if value.is_sign_negative() { Ordering::Greater } else { Ordering::Less });
+    }
+    let value_negative = value.is_sign_negative();
+    let numerator_negative = numerator < 0;
+    if numerator_negative != value_negative {
+        return Some(if value_negative { Ordering::Greater } else { Ordering::Less });
+    }
+    // Compare |numerator| / denominator with |value|: |value| = significand * 2^exponent, so
+    // |value| * denominator = (significand * denominator) * 2^exponent exactly.
+    let bits = value.abs().to_bits();
+    let exponent_field = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    let (significand, exponent) = if exponent_field == 0 { (fraction, -1074) } else { ((1_u64 << 52) | fraction, exponent_field - 1023 - 52) };
+    let scaled = u128::from(significand) * u128::from(denominator);
+    let ordering = compare_with_power_of_two(numerator.unsigned_abs(), scaled, exponent);
+    Some(if value_negative { ordering.reverse() } else { ordering })
+}
+
+fn compare_numbers(left: &Number, right: &Number) -> Option<Ordering> {
+    match (left, right) {
+        (Number::Rational { numerator: a, denominator: ad }, Number::Rational { numerator: b, denominator: bd }) => {
+            Some((*a * i128::from(*bd)).cmp(&(*b * i128::from(*ad))))
+        }
+        (Number::Float(a), Number::Float(b)) => a.partial_cmp(b),
+        (Number::Rational { numerator, denominator }, Number::Float(value)) => compare_rational_f64(*numerator, *denominator, *value),
+        (Number::Float(value), Number::Rational { numerator, denominator }) => {
+            compare_rational_f64(*numerator, *denominator, *value).map(Ordering::reverse)
         }
     }
-    let integer_involved = matches!(left, Scalar::Integer(_) | Scalar::Currency(_)) || matches!(right, Scalar::Integer(_) | Scalar::Currency(_));
-    if integer_involved && let (Some(a), Some(b)) = (exact(left), exact(right)) {
-        return Some(a.cmp(&b));
+}
+
+/// Compares two numeric scalars exactly.
+///
+/// Integer, Currency and the other numeric variants compare by value across variants without
+/// rounding through `f64` (a Currency amount above 2^53 does not collapse onto its neighbour, so
+/// the order is transitive); `None` when a NaN is involved or a side is not numeric.
+fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
+    compare_numbers(&number(left)?, &number(right)?)
+}
+
+/// A total numeric order for sorting (`sort_cmp`): like [`numeric_compare`] but NaN sorts after
+/// every other number (all NaNs equal), so the relation is transitive for every pair of numeric
+/// keys, finite or not.
+fn total_numeric_cmp(left: &Scalar, right: &Scalar) -> Ordering {
+    let (Some(a), Some(b)) = (number(left), number(right)) else { return Ordering::Equal };
+    let nan = |number: &Number| matches!(number, Number::Float(value) if value.is_nan());
+    match (nan(&a), nan(&b)) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => compare_numbers(&a, &b).unwrap_or(Ordering::Equal),
     }
-    left.to_number()?.partial_cmp(&right.to_number()?)
 }
 
 /// [`relationship_key_of`] for a value: the key a relationship index stores for it under the
@@ -466,17 +554,15 @@ impl ScalarKey {
     }
 
     /// Data View sort order. Numeric variants (`Integer`, `Currency`, `Decimal`, `DateTime`)
-    /// compare by numeric value across variants, so `Integer(2)` and `Decimal(1.5)` order 1.5
-    /// then 2 and equal numbers compare `Equal` (a stable sort keeps their stored order); every
-    /// other pair keeps [`ScalarKey`]'s variant order.
+    /// compare by exact numeric value across variants, so `Integer(2)` and `Decimal(1.5)` order
+    /// 1.5 then 2, equal numbers compare `Equal` (a stable sort keeps their stored order), and
+    /// non-finite values have a consistent place (-∞ < finite < +∞ < NaN); every other pair
+    /// keeps [`ScalarKey`]'s variant order.
     pub fn sort_cmp(&self, other: &ScalarKey) -> Ordering {
         let numeric =
             |key: &ScalarKey| matches!(key, ScalarKey::Integer(_) | ScalarKey::Currency(_) | ScalarKey::Decimal(_) | ScalarKey::DateTime(_));
-        if numeric(self)
-            && numeric(other)
-            && let Some(ordering) = self.to_scalar().compare(&other.to_scalar())
-        {
-            return ordering;
+        if numeric(self) && numeric(other) {
+            return total_numeric_cmp(&self.to_scalar(), &other.to_scalar());
         }
         self.cmp(other)
     }
@@ -689,6 +775,48 @@ mod tests {
         assert_eq!(two.sort_cmp(&two_point_zero), Ordering::Equal);
         assert_eq!(two.sort_cmp(&one_and_half), Ordering::Greater);
         assert_eq!(two.relationship(), two_point_zero.relationship());
+    }
+
+    #[test]
+    fn numeric_comparison_is_exact_and_transitive_across_variants() {
+        // Currency(10000000000000001) is 1000000000000.0001 major units: past f64 precision,
+        // but strictly greater than Decimal(1e12) and than Currency(10000000000000000), which
+        // compare equal. The old f64 route made a == b == c yet a > c.
+        let a = Scalar::Currency(10_000_000_000_000_001);
+        let b = Scalar::Decimal(1_000_000_000_000.0);
+        let c = Scalar::Currency(10_000_000_000_000_000);
+        assert_eq!(a.compare(&b), Some(Ordering::Greater));
+        assert_eq!(b.compare(&c), Some(Ordering::Equal));
+        assert_eq!(a.compare(&c), Some(Ordering::Greater));
+        let keys = [ScalarKey::from(&a), ScalarKey::from(&b), ScalarKey::from(&c)];
+        assert_eq!(keys[0].sort_cmp(&keys[1]), Ordering::Greater);
+        assert_eq!(keys[1].sort_cmp(&keys[2]), Ordering::Equal);
+        assert_eq!(keys[0].sort_cmp(&keys[2]), Ordering::Greater);
+        // An Integer and a Decimal above 2^53 stay exact as well.
+        assert_eq!(Scalar::Integer(9_007_199_254_740_993).compare(&Scalar::Decimal(9_007_199_254_740_992.0)), Some(Ordering::Greater));
+        // Negative Currency against a positive Decimal keeps the sign order.
+        assert_eq!(Scalar::Currency(-10_000).compare(&Scalar::Decimal(0.5)), Some(Ordering::Less));
+        assert_eq!(Scalar::Currency(-15_000).compare(&Scalar::Decimal(-2.0)), Some(Ordering::Greater));
+    }
+
+    #[test]
+    fn sort_cmp_orders_non_finite_numbers_transitively() {
+        let neg_inf = ScalarKey::from(&Scalar::Decimal(f64::NEG_INFINITY));
+        let tiny = ScalarKey::from(&Scalar::Decimal(-1.0e300));
+        let zero = ScalarKey::from(&Scalar::Integer(0));
+        let pos_inf = ScalarKey::from(&Scalar::DateTime(f64::INFINITY));
+        let nan = ScalarKey::from(&Scalar::Decimal(f64::NAN));
+        let date_nan = ScalarKey::from(&Scalar::DateTime(f64::NAN));
+        let mut keys = vec![nan.clone(), pos_inf.clone(), zero.clone(), date_nan.clone(), neg_inf.clone(), tiny.clone()];
+        keys.sort_by(|left, right| left.sort_cmp(right));
+        assert_eq!(keys, vec![neg_inf.clone(), tiny.clone(), zero, pos_inf.clone(), nan.clone(), date_nan.clone()]);
+        assert_eq!(nan.sort_cmp(&date_nan), Ordering::Equal, "all NaNs share the end of the order");
+        assert_eq!(pos_inf.sort_cmp(&nan), Ordering::Less);
+        assert_eq!(tiny.sort_cmp(&neg_inf), Ordering::Greater);
+        // DAX's `compare` still reports NaN as unordered, while infinities order normally.
+        assert_eq!(Scalar::Decimal(f64::NAN).compare(&Scalar::Integer(1)), None);
+        assert_eq!(Scalar::Decimal(f64::NEG_INFINITY).compare(&Scalar::Integer(1)), Some(Ordering::Less));
+        assert_eq!(Scalar::Decimal(f64::INFINITY).compare(&Scalar::Currency(10_000)), Some(Ordering::Greater));
     }
 
     #[test]

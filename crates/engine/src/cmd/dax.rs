@@ -70,7 +70,16 @@ pub fn specs() -> Vec<CommandSpec> {
             has_model,
             update_measure
         ),
-        cmd!(noundo "dataModel.deleteMeasure", "Delete Measure", ["Data", "Data Model"], None, "{name} → status", has_model, delete_measure),
+        cmd!(
+            noundo
+            "dataModel.deleteMeasure",
+            "Delete Measure",
+            ["Data", "Data Model"],
+            None,
+            "{name, revision?} → status",
+            has_model,
+            delete_measure
+        ),
         cmd!(
             noundo
             "dataModel.addRelationship",
@@ -526,51 +535,56 @@ fn parse_currency_text(text: &str) -> Option<i64> {
     {
         return None;
     }
-    let mut digits: Vec<u8> = integer.bytes().chain(fraction.bytes()).map(|byte| byte - b'0').collect();
-    let mut scale = exponent.checked_sub(i64::try_from(fraction.len()).ok()?)?.checked_add(4)?;
-    let start = digits.iter().position(|digit| *digit != 0).unwrap_or(digits.len());
-    digits.drain(..start);
-    if digits.is_empty() {
-        return Some(0);
+    let (whole, frac) = (integer.as_bytes(), fraction.as_bytes());
+    let digit = |index: usize| -> u8 { if index < whole.len() { whole[index] - b'0' } else { frac[index - whole.len()] - b'0' } };
+    let total = whole.len() + frac.len();
+    // Leading and trailing zeros change only the scale: strip them so the significant digits
+    // decide underflow, rounding and range without ever accumulating a long mantissa.
+    let Some(first) = (0..total).find(|&index| digit(index) != 0) else { return Some(0) };
+    let mut last = total - 1;
+    while last > first && digit(last) == 0 {
+        last -= 1;
     }
-    while digits.last() == Some(&0) {
-        digits.pop();
-        scale = scale.checked_add(1)?;
-    }
+    let digits = last - first + 1;
+    let trailing = total - 1 - last;
+    let scale = i128::from(exponent).checked_sub(i128::try_from(frac.len()).ok()?)?.checked_add(4)?.checked_add(i128::try_from(trailing).ok()?)?;
     if scale >= 0 {
-        if scale > 38 || digits.len() > 38 {
+        // Exact integer: 10^19 already exceeds i64::MAX, so more digits are out of range.
+        if i128::try_from(digits).ok()?.checked_add(scale)? > 19 {
             return None;
         }
-        let mut magnitude: i128 = 0;
-        for digit in &digits {
-            magnitude = magnitude.checked_mul(10)?.checked_add(i128::from(*digit))?;
+        let mut magnitude: u128 = 0;
+        for index in first..=last {
+            magnitude = magnitude * 10 + u128::from(digit(index));
         }
-        let power = 10_i128.checked_pow(u32::try_from(scale).ok()?)?;
-        magnitude = magnitude.checked_mul(power)?;
-        let signed = if negative { -magnitude } else { magnitude };
-        return i64::try_from(signed).ok();
+        let power = u32::try_from(scale).ok().and_then(|scale| 10_u128.checked_pow(scale))?;
+        return signed_currency(negative, magnitude.checked_mul(power)?);
     }
     let shift = scale.unsigned_abs();
-    if shift > 38 {
-        return Some(0);
+    if shift > digits as u128 {
+        return Some(0); // Less than half of one stored unit: rounds to zero.
     }
-    let shift = u32::try_from(shift).ok()?;
-    if digits.len() > 38 {
+    // Drop `shift` fractional digits. The first discarded digit decides half-away-from-zero
+    // rounding (`>= 5` rounds up), whatever the digits after it are.
+    let kept = digits - usize::try_from(shift).ok()?;
+    if kept > 19 {
         return None;
     }
-    let mut magnitude: i128 = 0;
-    for digit in &digits {
-        magnitude = magnitude.checked_mul(10)?.checked_add(i128::from(*digit))?;
+    let mut magnitude: u128 = 0;
+    for index in first..(first + kept) {
+        magnitude = magnitude * 10 + u128::from(digit(index));
     }
-    let divisor = 10_i128.pow(shift);
-    let mut quotient = magnitude / divisor;
-    let remainder = magnitude % divisor;
-    // `divisor` is at least 10 for a negative scale, so its half is exact.
-    if remainder >= divisor / 2 {
-        quotient += 1;
+    if digit(first + kept) >= 5 {
+        magnitude += 1;
     }
-    let signed = if negative { -quotient } else { quotient };
-    i64::try_from(signed).ok()
+    signed_currency(negative, magnitude)
+}
+
+/// Applies the sign to a parsed Currency magnitude and checks that it fits `i64` (`i64::MIN` is
+/// one unit larger in magnitude than `i64::MAX`).
+fn signed_currency(negative: bool, magnitude: u128) -> Option<i64> {
+    let magnitude = i128::try_from(magnitude).ok()?;
+    i64::try_from(if negative { -magnitude } else { magnitude }).ok()
 }
 
 /// The DAX date serial of an ISO `YYYY-MM-DD` date (an optional midnight time part is accepted),
@@ -1045,6 +1059,17 @@ fn bump_model_revision(s: &mut Session) {
     s.dax_revision = s.dax_revision.wrapping_add(1);
 }
 
+/// Checks an optional `revision` edit precondition against the current model revision.
+fn require_current_revision(s: &Session, p: &Json, cmd: &str, stale: &str) -> Result<()> {
+    if let Some(value) = p.get("revision").filter(|value| !value.is_null()) {
+        let expected = value.as_u64().ok_or_else(|| bad(cmd, "`revision` must be the model revision from `dataModel.status`"))?;
+        if expected != s.dax_revision {
+            return Err(bad(cmd, stale));
+        }
+    }
+    Ok(())
+}
+
 /// A copy of the loaded model, or the "no model" error for a caller that skipped the enabled check.
 fn edit_model(s: &Session, cmd: &str) -> Result<DataModel> {
     s.dax_model.clone().ok_or_else(|| bad(cmd, "no data model loaded"))
@@ -1225,12 +1250,7 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.updateMeasure";
     let name = required_str(p, CMD, "name")?;
     let mut model = edit_model(s, CMD)?;
-    if let Some(value) = p.get("revision").filter(|value| !value.is_null()) {
-        let expected = value.as_u64().ok_or_else(|| bad(CMD, "`revision` must be the model revision from `dataModel.status`"))?;
-        if expected != s.dax_revision {
-            return Err(bad(CMD, "the data model changed while this draft was open; reopen Update Measure"));
-        }
-    }
+    require_current_revision(s, p, CMD, "the data model changed while this draft was open; reopen Update Measure")?;
     let before = unbindable_measures(&model);
     let index = measure_or_error(&model, CMD, name)?;
     let old_name = model.measures[index].name.clone();
@@ -1264,6 +1284,7 @@ fn delete_measure(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.deleteMeasure";
     let name = required_str(p, CMD, "name")?;
     let mut model = edit_model(s, CMD)?;
+    require_current_revision(s, p, CMD, "the data model changed since this measure was listed; refresh the Data Model")?;
     let index = measure_or_error(&model, CMD, name)?;
     let dependent = dependents(&model, CMD, name)?;
     if !dependent.is_empty() {
@@ -2667,6 +2688,51 @@ mod tests {
         s.execute("dataModel.load", json!({"json": over})).expect("load");
         assert!(s.execute("dataModel.setColumnType", json!({"table": "Money", "column": "Amount", "data_type": "Currency"})).is_err());
         assert!(s.execute("dataModel.view", json!({"table": "Money"})).is_ok(), "the rejected conversion left the model usable");
+    }
+
+    /// Delete Measure checks the model revision the selection came from, so a replacement model
+    /// with a same-named measure is not edited by a stale selection.
+    #[test]
+    fn a_delete_with_a_stale_revision_is_rejected() {
+        let first = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10],[20]]}],"relationships":[],"measures":[{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]}"#;
+        let second = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[30],[40]]}],"relationships":[],"measures":[{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]}"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": first})).expect("load");
+        let revision = s.execute("dataModel.status", json!({})).expect("status")["revision"].as_u64().expect("revision");
+        s.execute("dataModel.load", json!({"json": second})).expect("replace");
+        let error = s.execute("dataModel.deleteMeasure", json!({"name": "Total", "revision": revision})).expect_err("stale selection");
+        assert!(error.to_string().contains("changed since this measure was listed"), "{error}");
+        assert_eq!(s.execute("dataModel.status", json!({})).expect("status")["measures"][0]["name"], "Total", "the replacement measure is untouched");
+        let current = s.execute("dataModel.status", json!({})).expect("status")["revision"].as_u64().expect("revision");
+        assert_ne!(current, revision, "loading the replacement bumped the revision");
+        s.execute("dataModel.deleteMeasure", json!({"name": "Total", "revision": current})).expect("the current revision deletes");
+        assert!(s.execute("dataModel.status", json!({})).expect("status")["measures"].as_array().expect("measures").is_empty());
+    }
+
+    /// Long currency mantissas round from their digits alone: a huge negative scale only rounds
+    /// to zero when the significant digits are below half a stored unit, and a representable value
+    /// with more than 38 significant digits still loads.
+    #[test]
+    fn long_currency_mantissas_round_without_an_f64_intermediate() {
+        assert_eq!(parse_currency_text("500000000000000000000000000000000000001e-43"), Some(1), "0.5000…01 rounds to 1");
+        let long = format!("1.{}1", "0".repeat(37));
+        assert_eq!(parse_currency_text(&long), Some(10_000), "1.00…01 is the unit 10,000");
+        assert_eq!(parse_currency_text("0.00005"), Some(1), "half rounds away from zero");
+        assert_eq!(parse_currency_text("-0.00005"), Some(-1));
+        assert_eq!(parse_currency_text("0.000049999"), Some(0), "below half rounds to zero");
+        assert_eq!(parse_currency_text("1e-9999"), Some(0));
+        assert_eq!(parse_currency_text("922337203685477.58075"), None, "rounding past the maximum is rejected");
+        assert_eq!(parse_currency_text("-922337203685477.58075"), Some(i64::MIN), "i64::MIN is representable");
+
+        let json = format!(
+            r#"{{"tables":[{{"name":"Money","columns":[{{"name":"Amount","data_type":"String"}}],"rows":[["500000000000000000000000000000000000001e-43"],["{long}"]]}}],"relationships":[],"measures":[]}}"#
+        );
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.setColumnType", json!({"table": "Money", "column": "Amount", "data_type": "Currency"})).expect("currency");
+        let view = s.execute("dataModel.view", json!({"table": "Money"})).expect("view");
+        assert_eq!(view["rows"][0][0]["$currency"], json!(1), "the 39-digit mantissa stores one unit: {view}");
+        assert_eq!(view["rows"][1][0]["$currency"], json!(10_000), "the 39-digit unit value is representable: {view}");
     }
 
     /// A broken formula that still names a measure through its home table blocks rename/delete;

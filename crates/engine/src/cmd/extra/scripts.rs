@@ -55,7 +55,8 @@ pub(crate) fn has_scripts(wb: &Workbook) -> bool {
 
 /// Why a script step is refused, whatever the workbook's trust: scripts stay inside the
 /// workbook. Anything that reads or writes files (`file.*`, or any `path` parameter: Get Data,
-/// From Text/CSV, Insert Picture) or leaves the app (`link.*` opens URLs) is the caller's to run
+/// From Text/CSV, Insert Picture), leaves the app (`link.*` opens URLs) or changes session-wide
+/// state another workbook shares (`dataModel.*`: the Data Model) is the caller's to run
 /// directly, not a stored script's. (Nested `automate.*` steps are skipped.) This check goes by
 /// command id and parameter name, so it is only the up-front refusal: the steps also run inside
 /// an [`crate::io::ScriptSandbox`] (file access refused whatever the parameter is called) and
@@ -63,6 +64,11 @@ pub(crate) fn has_scripts(wb: &Workbook) -> bool {
 fn denied_script_step(id: &str, params: &Json) -> Option<String> {
     if id.starts_with("file.") || id.starts_with("link.") {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
+    }
+    // The Data Model is session-wide, not the workbook's: an inline load or a measure deletion
+    // from a trusted workbook's script must not replace or edit the model every workbook shares.
+    if id.starts_with("dataModel.") {
+        return Some(format!("scripts can't run `{id}`: the Data Model is shared by every workbook"));
     }
     // Scripts are scoped to their workbook: a step that switches the active window would
     // point every later step at another open document, so those are refused too.

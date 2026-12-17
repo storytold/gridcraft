@@ -1876,6 +1876,33 @@ fn scripts_cannot_reach_outside_the_workbook_even_when_trusted() {
     s.execute("automate.runScript", json!({"name": "Csv"})).unwrap();
 }
 
+#[test]
+fn trusted_scripts_cannot_change_the_shared_data_model() {
+    const MODEL: &str = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],"relationships":[],"measures":[{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]}"#;
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL})).unwrap();
+    s.execute(
+        "automate.newScript",
+        json!({"name": "Wipe", "commands": [
+            {"command": "cell.set", "params": {"cell": "A1", "input": "partial"}},
+            {"command": "dataModel.deleteMeasure", "params": {"name": "Total"}}
+        ]}),
+    )
+    .unwrap();
+    s.execute("automate.newScript", json!({"name": "Replace", "commands": [{"command": "dataModel.load", "params": {"json": MODEL}}]})).unwrap();
+    let before = s.execute("dataModel.status", json!({})).unwrap();
+    for name in ["Wipe", "Replace"] {
+        let error = s.execute("automate.runScript", json!({"name": name, "trusted": true})).expect_err("scripts stay inside the workbook");
+        assert!(error.to_string().contains("dataModel."), "{name}: {error}");
+    }
+    // Trusting the workbook does not change the rule.
+    s.execute("automate.trustScripts", json!({})).unwrap();
+    let error = s.execute("automate.runScript", json!({"name": "Wipe"})).expect_err("trusted scripts still cannot touch the shared model");
+    assert!(error.to_string().contains("shared by every workbook"), "{error}");
+    assert_eq!(v(&s, "A1"), Value::Empty, "no step of the refused script runs");
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap(), before, "the shared model is untouched");
+}
+
 /// A sheet with locked data in A1:B3, unlocked cells in D1:D3 and row 10, then protected.
 fn protected(extra: serde_json::Value) -> Session {
     let mut s = s();

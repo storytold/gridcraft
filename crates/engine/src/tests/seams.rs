@@ -136,6 +136,82 @@ fn rolling_back_a_spanning_group_restores_the_start() {
     assert_eq!(undo_labels(&s), ["Enter Cell"]);
 }
 
+const MODEL_WITH_MEASURE: &str = r#"{
+    "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10],[20]]}],
+    "relationships": [],
+    "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+}"#;
+
+#[test]
+fn a_workbook_group_does_not_undo_another_workbooks_model_edit() {
+    {
+        let mut s = s();
+        s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+        let token = s.group_begin("Mine").unwrap();
+        s.new_workbook();
+        s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect("a group that touched no model command owns nothing yet");
+        s.group_rollback(token).unwrap();
+        assert_eq!(
+            s.execute("dataModel.status", json!({})).unwrap()["measures"],
+            json!([]),
+            "rolling back the group that never edited the model keeps the other workbook's edit"
+        );
+    }
+
+    // Closing a workbook whose group never touched the model is the same: it leaves the session
+    // model alone.
+    {
+        let mut s = s();
+        s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+        let _token = s.group_begin("Mine").unwrap();
+        s.new_workbook();
+        s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).unwrap();
+        s.close_document(0);
+        assert_eq!(
+            s.execute("dataModel.status", json!({})).unwrap()["measures"],
+            json!([]),
+            "closing the workbook keeps the other workbook's model edit"
+        );
+    }
+
+    // Overlapping groups on two workbooks: the first group takes no model snapshot, the second
+    // takes its own when it edits the model, and rolling the first back does not overwrite it.
+    {
+        let mut s = s();
+        s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+        let first = s.group_begin("First").unwrap();
+        s.new_workbook();
+        let second = s.group_begin("Second").unwrap();
+        s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "SUM(Sales[Amount]) + 1"})).unwrap();
+        s.group_rollback(first).unwrap();
+        assert_eq!(
+            s.execute("dataModel.evaluate", json!({"measure": "Total"})).unwrap()["value"],
+            31.0,
+            "the first group had no model snapshot to overwrite the second's edit"
+        );
+        s.group_rollback(second).unwrap();
+        assert_eq!(
+            s.execute("dataModel.evaluate", json!({"measure": "Total"})).unwrap()["value"],
+            30.0,
+            "the second group rolls back its own model edit"
+        );
+    }
+}
+
+#[test]
+fn a_group_that_owns_the_model_refuses_another_workbooks_model_edits() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    let token = s.group_begin("Owns the model").unwrap();
+    s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "SUM(Sales[Amount]) + 1"})).unwrap();
+    s.new_workbook();
+    let error = s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect_err("the open group owns the model");
+    assert!(error.to_string().contains("open undo group that owns the Data Model"), "{error}");
+    s.group_rollback(token).unwrap();
+    assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Total"})).unwrap()["value"], 30.0, "the rollback restored the formula");
+    s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect("the model is editable after the rollback");
+}
+
 #[test]
 fn ending_an_outer_group_ends_the_inner_ones() {
     let mut s = s();

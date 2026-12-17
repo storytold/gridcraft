@@ -17,6 +17,14 @@ fn set(s: &mut Session, cell: &str, input: &str) {
     s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
 }
 
+/// The model document and window state of `dataModel.status`, without its revision number.
+fn without_revision(mut status: Json) -> Json {
+    if let Some(object) = status.as_object_mut() {
+        object.remove("revision");
+    }
+    status
+}
+
 /// Puts a macro into the active workbook (replacing one with the same name).
 pub(super) fn put(s: &mut Session, m: Json) {
     let m = crate::macros::parse_macro(&m).unwrap();
@@ -2559,14 +2567,18 @@ fn a_failed_macro_run_or_debugger_stop_rolls_back_the_data_model() {
     );
     let error = s.execute("macro.run", json!({"name": "Drop", "overwrite": true})).unwrap_err();
     assert!(error.to_string().contains("Nothing was changed"), "{error}");
-    assert_eq!(s.execute("dataModel.status", json!({})).unwrap(), before, "the model rolls back with the workbook");
+    let after = s.execute("dataModel.status", json!({})).unwrap();
+    assert_eq!(without_revision(after.clone()), without_revision(before.clone()), "the model rolls back with the workbook");
+    assert_ne!(after["revision"], before["revision"], "an observable rollback allocates a fresh revision");
 
     // The debugger's Stop without Keep is the same rollback boundary.
     s.execute("macro.debug", json!({"action": "start", "name": "Drop", "overwrite": true})).unwrap();
     s.execute("macro.debug", json!({"action": "step"})).unwrap();
     assert_eq!(s.execute("dataModel.status", json!({})).unwrap()["measures"], json!([]), "the delete is visible mid-run");
     s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();
-    assert_eq!(s.execute("dataModel.status", json!({})).unwrap(), before, "Stop without Keep restores the model");
+    let after = s.execute("dataModel.status", json!({})).unwrap();
+    assert_eq!(without_revision(after.clone()), without_revision(before.clone()), "Stop without Keep restores the model");
+    assert_ne!(after["revision"], before["revision"], "Stop without Keep allocates a fresh revision");
 }
 
 #[test]
@@ -2591,10 +2603,12 @@ fn a_paused_debugger_locks_the_session_wide_model_for_other_workbooks() {
     let error = s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect_err("the paused run owns the model");
     assert!(error.to_string().contains("Data Model is locked"), "{error}");
     assert!(s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).is_err(), "another workbook cannot replace the model the run paused on");
-    // Stopping without Keep restores the snapshot taken before the run (including the revision),
+    // Stopping without Keep restores the snapshot taken before the run with a fresh revision,
     // and the model is editable again afterwards.
     s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();
-    assert_eq!(s.execute("dataModel.status", json!({})).unwrap(), before, "the run's model edit rolled back");
+    let after = s.execute("dataModel.status", json!({})).unwrap();
+    assert_eq!(without_revision(after.clone()), without_revision(before.clone()), "the run's model edit rolled back");
+    assert_ne!(after["revision"], before["revision"], "the rollback gave the model a fresh revision");
     s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect("the model unlocks after the run");
     assert_eq!(s.execute("dataModel.status", json!({})).unwrap()["measures"], json!([]));
 }
@@ -2618,9 +2632,68 @@ fn closing_the_debugged_workbook_rolls_back_its_model_edits() {
     // instead of leaving a partial model edit behind in the remaining session.
     s.execute("file.close", json!({"force": true})).unwrap();
     assert!(s.macro_debug.is_none(), "the debugger ended with its workbook");
-    assert_eq!(s.execute("dataModel.status", json!({})).unwrap(), before, "the partial model edit is gone");
+    let after = s.execute("dataModel.status", json!({})).unwrap();
+    assert_eq!(without_revision(after.clone()), without_revision(before.clone()), "the partial model edit is gone");
+    assert_ne!(after["revision"], before["revision"], "the close rollback gave the model a fresh revision");
     s.new_workbook();
     s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect("the model is editable after the close");
+}
+
+#[test]
+fn a_model_rollback_never_reuses_a_revision() {
+    let replacement = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[30],[40]]}],"relationships":[],"measures":[{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]}"#;
+    // Debugger Stop without Keep: revision 2 was observed mid-run; after the rollback and a
+    // replacement load the current revision must be a new number, so a delayed update drafted
+    // against the observed revision is rejected.
+    {
+        let mut s = s();
+        s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+        put(
+            &mut s,
+            json!({"name": "Edit", "output": {"onConflict": "overwrite"}, "steps": [
+                {"command": "dataModel.updateMeasure", "params": {"name": "Total", "formula": "SUM(Sales[Amount]) + 1"}},
+                {"command": "cell.set", "params": {"cell": "A1", "input": "after"}}
+            ]}),
+        );
+        s.execute("macro.debug", json!({"action": "start", "name": "Edit", "overwrite": true})).unwrap();
+        s.execute("macro.debug", json!({"action": "step"})).unwrap();
+        let observed = s.execute("dataModel.status", json!({})).unwrap()["revision"].as_u64().expect("revision");
+        s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();
+        let rolled_back = s.execute("dataModel.status", json!({})).unwrap()["revision"].as_u64().expect("revision");
+        assert!(rolled_back > observed, "the rollback allocates a fresh revision ({rolled_back} <= {observed})");
+        s.execute("dataModel.load", json!({"json": replacement})).expect("load replacement");
+        let current = s.execute("dataModel.status", json!({})).unwrap()["revision"].as_u64().expect("revision");
+        assert_ne!(current, observed, "the replacement model cannot reuse the rolled-back revision");
+        let error = s
+            .execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "1", "revision": observed}))
+            .expect_err("stale draft after rollback");
+        assert!(error.to_string().contains("changed while this draft was open"), "{error}");
+        assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Total"})).unwrap()["value"], 70.0, "the replacement is untouched");
+    }
+
+    // Closing the debugged workbook restores the model through the same path and must also
+    // allocate a fresh revision.
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    put(
+        &mut s,
+        json!({"name": "Edit", "output": {"onConflict": "overwrite"}, "steps": [
+            {"command": "dataModel.updateMeasure", "params": {"name": "Total", "formula": "SUM(Sales[Amount]) + 1"}},
+            {"command": "cell.set", "params": {"cell": "A1", "input": "after"}}
+        ]}),
+    );
+    s.execute("macro.debug", json!({"action": "start", "name": "Edit", "overwrite": true})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    let observed = s.execute("dataModel.status", json!({})).unwrap()["revision"].as_u64().expect("revision");
+    s.execute("file.close", json!({"force": true})).unwrap();
+    let after_close = s.execute("dataModel.status", json!({})).unwrap()["revision"].as_u64().expect("revision");
+    assert!(after_close > observed, "closing the debugged workbook allocates a fresh revision ({after_close} <= {observed})");
+    s.new_workbook();
+    s.execute("dataModel.load", json!({"json": replacement})).expect("load replacement");
+    let error =
+        s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "1", "revision": observed})).expect_err("stale draft after close");
+    assert!(error.to_string().contains("changed while this draft was open"), "{error}");
+    assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Total"})).unwrap()["value"], 70.0, "the replacement is untouched");
 }
 
 #[test]
