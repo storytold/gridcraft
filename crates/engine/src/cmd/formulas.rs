@@ -935,7 +935,6 @@ fn first_showing(wb: &Workbook, a: &gridcraft_calc::Area, error: CellError) -> O
 
 /// Excel's Ctrl+[ / Ctrl+]: select the precedent (or dependent) cells. When they all live on
 /// another sheet, jump there. `all` walks every level (Ctrl+Shift+[ / Ctrl+Shift+]).
-
 pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) -> Result<Json> {
     use std::collections::BTreeSet;
     let d = s.doc()?;
