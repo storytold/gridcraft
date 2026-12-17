@@ -47,6 +47,7 @@ impl SheetApp {
             ctrl_wheel: false,
             synthetic_pending: false,
             synthetic_injected_at_pass: None,
+            links_from_synthetic: false,
             control_rx: None,
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
