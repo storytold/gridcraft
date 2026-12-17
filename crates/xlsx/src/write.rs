@@ -136,8 +136,9 @@ pub struct Out {
     /// Authors of threaded comments, in first-use order; written to `xl/persons/person.xml`.
     pub persons: Vec<String>,
     pub table_id: u32,
-    /// The name of each worksheet table written, in order ([`crate::sheet_write::written_table_names`]).
-    pub table_names: Vec<String>,
+    /// The [`gridcraft_model::Table::id`] and name of each worksheet table written, in order
+    /// ([`crate::sheet_write::written_table_names`]).
+    pub table_names: Vec<(u32, String)>,
     pub dynamic_arrays: bool,
     pub needs_calc: bool,
     pub cell_pictures: crate::richdata::PicturesOut,
@@ -326,7 +327,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         ctrl_props: 0,
         persons: vec![],
         table_id: 0,
-        table_names: crate::sheet_write::written_table_names(wb).into_iter().map(|(_, name)| name).collect(),
+        table_names: crate::sheet_write::written_table_names(wb),
         dynamic_arrays: false,
         needs_calc: false,
         cell_pictures: Default::default(),

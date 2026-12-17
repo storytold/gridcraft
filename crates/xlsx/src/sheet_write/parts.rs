@@ -6,15 +6,40 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Writer};
 
-/// `name` as a valid table name: letters, digits, `_` and `.`, starting with a letter, `_` or `\`
-/// (Microsoft "Names in formulas" rules), or `Table{n}` when it can't be one.
+/// The most characters a table name holds.
+const MAX_TABLE_NAME: usize = 255;
+
+/// `name` as a valid table name: at most [`MAX_TABLE_NAME`] letters, digits, `_` and `.`, starting
+/// with a letter, `_` or `\`, and not a cell or R1C1 reference (Microsoft "Names in formulas"
+/// rules), or `Table{n}` when it can't be one.
 fn sanitized_table_name(name: &str, n: u32) -> String {
-    let s: String =
-        name.chars().enumerate().map(|(i, c)| if c.is_alphanumeric() || c == '_' || c == '.' || (i == 0 && c == '\\') { c } else { '_' }).collect();
-    if s.is_empty() || !s.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '\\') || gridcraft_core::CellRef::parse(&s).is_some() {
+    let s: String = name
+        .chars()
+        .take(MAX_TABLE_NAME)
+        .enumerate()
+        .map(|(i, c)| if c.is_alphanumeric() || c == '_' || c == '.' || (i == 0 && c == '\\') { c } else { '_' })
+        .collect();
+    if s.is_empty()
+        || !s.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '\\')
+        || gridcraft_core::CellRef::parse(&s).is_some()
+        || is_r1c1(&s)
+    {
         return format!("Table{n}");
     }
     s
+}
+
+/// Whether `name` reads as an R1C1 reference: `R`, `C`, `RC`, `R2`, `C3`, `R1C1`, in any case.
+fn is_r1c1(name: &str) -> bool {
+    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let mut rest = name;
+    if let Some(r) = rest.strip_prefix(['R', 'r']) {
+        rest = r.get(digits(r)..).unwrap_or("");
+    }
+    if let Some(c) = rest.strip_prefix(['C', 'c']) {
+        rest = c.get(digits(c)..).unwrap_or("");
+    }
+    rest.is_empty() && !name.is_empty()
 }
 
 /// Whether `name` is a valid table name as it is.
@@ -23,13 +48,19 @@ pub(super) fn is_table_name(name: &str) -> bool {
 }
 
 /// Valid table name ([`sanitized_table_name`]) that `used` does not hold, ignoring ASCII case,
-/// with a number after it when needed; added to `used`.
+/// with a number after it when needed, after `_` when the number alone would make a cell
+/// reference (`ABC2`); added to `used`.
 pub(super) fn table_name(name: &str, used: &mut HashSet<String>, n: u32) -> String {
     let s = sanitized_table_name(name, n);
     let mut out = s.clone();
-    let mut k = 2;
+    let mut k = 2u32;
     while !used.insert(out.to_ascii_lowercase()) {
-        out = format!("{s}{k}");
+        let k_text = k.to_string();
+        let base: String = s.chars().take(MAX_TABLE_NAME - k_text.len() - 1).collect();
+        out = format!("{base}{k_text}");
+        if !is_table_name(&out) {
+            out = format!("{base}_{k_text}");
+        }
         k += 1;
     }
     out
@@ -309,7 +340,7 @@ pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, filter:
     if let Some(ty) = t.table_type.as_ref().filter(|ty| *ty != "queryTable" || t.query_table.is_some()) {
         let _ = write!(s, " tableType=\"{}\"", esc_attr(ty));
     }
-    if let Some(c) = t.connection_id.filter(|_| t.table_type.as_deref() != Some("queryTable") || t.query_table.is_some()) {
+    if let Some(c) = written_connection_id(t) {
         let _ = write!(s, " connectionId=\"{c}\"");
     }
     s.push('>');

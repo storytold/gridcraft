@@ -22,11 +22,12 @@
 //! `<webPr><tables>` selection) is left as the file held it, and one of ours left so is counted in
 //! a warning on open, unless it was deleted. When the file had a connections part and pass-through
 //! keeps it, a save keeps its root element and each such `<connection>` byte for byte, ids
-//! included. The model's connections take the place of the ones read, where the first of them
+//! included; a UTF-16 part that a save changes is written as UTF-8, so these keep their XML, not
+//! their bytes. The model's connections take the place of the ones read, where the first of them
 //! was, each under the id it was read with while that is unique, since tables and query tables
 //! refer to connections by id; a new connection takes an id that no connection in the file, a
-//! removed one included, and no worksheet table or query table holds, a query table kept with a
-//! worksheet included. One of ours without a usable id (none, not a number, or another
+//! removed one included, and no worksheet table the save writes or query table holds, a query
+//! table kept with a worksheet included. One of ours without a usable id (none, not a number, or another
 //! connection's too) is left as the file held it when it holds anything this build does not
 //! write, a `saveData` that is not on included, which writing it anew would lose. When
 //! pass-through drops the part, a save writes the model's connections anew and nothing else: one of
@@ -39,12 +40,13 @@
 //! as it was; a changed one is written
 //! anew with the other attributes its `<connection>` had, and a save fails rather than drop
 //! anything else from it, such as another program's extension. A part that would be left with no
-//! connection is dropped with its relationship, as the schema needs one. A save also fails on a
+//! connection, and nothing else in its root, is dropped with its relationship, as the schema needs
+//! one. A save also fails on a
 //! connection that
 //! [`WebConnection::problem`] refuses, or on more than [`MAX_WEB_CONNECTIONS`], which a reopen
 //! would not give back, and on removing a connection it read while a worksheet table or query
-//! table still refers to its id, also when pass-through dropped the part
-//! ([`Workbook::web_connections_read`]); a reference the file already left dangling does not fail
+//! table the save writes still refers to its id, also when pass-through dropped the part or the
+//! workbook went through the native format ([`Workbook::web_connections_read`]); a reference the file already left dangling does not fail
 //! it.
 //! Warnings and errors name a connection by its place in the list, never by its name, which may
 //! hold an address.
@@ -70,7 +72,7 @@ use crate::IoError;
 use crate::package::{Rel, normalize};
 use crate::passthrough::used_pivot_caches;
 use crate::read::Ctx;
-use crate::sheet_write::written_table_names;
+use crate::sheet_write::{written, written_connection_id, written_table_names};
 use crate::write::{NS_MAIN, XML_DECL};
 use crate::xml::{self, El, esc_attr};
 
@@ -336,15 +338,15 @@ fn is_kind(rel_type: &str, kind: &str) -> bool {
     rel_type.rsplit('/').next().is_some_and(|k| k.eq_ignore_ascii_case(kind))
 }
 
-/// The connection ids worksheet tables, query tables and kept PivotTables refer to: an XML table's
-/// or a query table's own, the one its query table part names, which a table need not repeat, the
+/// The connection ids worksheet tables, query tables and kept PivotTables refer to as a save writes
+/// them (a table it leaves out refers to nothing): an XML table's or a query table's own, the one its query table part names, which a table need not repeat, the
 /// one each query table part kept with a worksheet, which the worksheet relates to directly, names,
 /// and the one each kept pivot cache that a save writes names in its `cacheSource`. A kept part is
 /// read in whatever encoding the file saved it; its bytes are not changed.
 fn table_refs(wb: &Workbook) -> HashSet<u32> {
     let query = |q: &[u8]| xml::first_start(&xml::to_utf8(q), "queryTable").and_then(|e| e.attr_u32("connectionId"));
-    let tables = wb.sheets.iter().flat_map(|s| s.tables.iter());
-    let tables = tables.flat_map(|t| t.connection_id.into_iter().chain(t.query_table.as_deref().and_then(|q| query(q.as_bytes()))));
+    let tables = wb.sheets.iter().flat_map(|s| s.tables.iter()).filter(|t| written(t));
+    let tables = tables.flat_map(|t| written_connection_id(t).into_iter().chain(t.query_table.as_deref().and_then(|q| query(q.as_bytes()))));
     let kept = wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|p| {
         let rels = p.rels.iter().filter(|r| !r.external && is_kind(&r.rel_type, "queryTable"));
         rels.filter_map(move |r| p.parts.iter().find(|q| normalize(&q.name) == normalize(&r.target))).filter_map(move |q| query(&q.data))
@@ -471,6 +473,9 @@ struct Part {
     excess: usize,
     /// GridCraft connections, not deleted, that are not read for another reason: kept as they are.
     unreadable: usize,
+    /// The root holds an element other than a `<connection>`, such as an `mc:AlternateContent`
+    /// whose fallback holds one: a save keeps the part for it.
+    other: bool,
 }
 
 /// Where an open element sits: the path to a GridCraft extension or to the source a connection
@@ -703,7 +708,7 @@ fn cap(part: &mut Part) {
 /// the root is something else.
 fn scan(text: &str) -> Option<Part> {
     let mut reader = Reader::from_str(text);
-    let mut part = Part { root: 0, blocks: vec![], end: None, prefixed: false, read: 0, excess: 0, unreadable: 0 };
+    let mut part = Part { root: 0, blocks: vec![], end: None, prefixed: false, read: 0, excess: 0, unreadable: 0, other: false };
     // Each open element's namespace declarations and level.
     let mut stack: Vec<(Vec<(String, String)>, Level)> = vec![];
     let mut open: Option<Open> = None;
@@ -767,6 +772,10 @@ fn scan(text: &str) -> Option<Part> {
                 let (ours, other, deleted, unsupported, extras, gc) = (false, false, false, false, false, None);
                 open = Some(Open { start, id, ours, other, deleted, unsupported, carried, save_data, extras, gc });
                 Level::Connection
+            }
+            (Some(Level::Root), ..) => {
+                part.other = true;
+                Level::Other
             }
             (Some(Level::Connection), "extLst", Some(NS_MAIN)) => Level::ExtLst,
             (Some(Level::Connection), "webPr", Some(NS_MAIN)) => Level::WebPr,
@@ -845,7 +854,7 @@ pub(crate) fn merge(data: &[u8], wb: &Workbook) -> Result<Kept, IoError> {
     let refs = table_refs(wb);
     let live: HashSet<u32> = taken.iter().copied().chain(wb.web_connections.iter().filter_map(|c| c.connection_id)).collect();
     removed_in_use(wb, found.blocks.iter().filter(|b| b.saved.is_some()).filter_map(|b| b.id), &live)?;
-    if wb.web_connections.is_empty() && found.blocks.iter().all(|b| b.saved.is_some()) {
+    if wb.web_connections.is_empty() && !found.other && found.blocks.iter().all(|b| b.saved.is_some()) {
         return Ok(Kept::Dropped);
     }
     let Some((end, end_stop)) = found.end else {
@@ -908,8 +917,8 @@ fn retarget(tag: &str, table: Option<&str>) -> Option<String> {
 /// same id and not changed since is written as the part held it, which keeps what this build does
 /// not write, and so is one whose only change is the worksheet table it fills (renamed, or
 /// removed), with that table's name set in its extension; one changed otherwise is written anew
-/// with the other attributes its `<connection>` had, and the worksheet table it named while that
-/// is still not in the workbook and the connection is bound to none, and an error when that would
+/// with the other attributes its `<connection>` had, and the worksheet table it named while no
+/// table is written under that name and the connection is bound to none, and an error when that would
 /// lose anything else, such as another program's extension.
 fn connections(text: &str, found: &Part, wb: &Workbook, ids: &[u32]) -> Result<String, IoError> {
     let mut x = String::new();
@@ -921,7 +930,8 @@ fn connections(text: &str, found: &Part, wb: &Workbook, ids: &[u32]) -> Result<S
         if let Some(b) = read {
             carried = Cow::Owned(format!("{}{}", b.save_data.as_deref().unwrap_or(SAVE_DATA), b.carried));
             let named = b.saved.as_ref().and_then(|s| s.table.as_deref());
-            unresolved = named.filter(|name| c.table_id.is_none() && table_id(wb, name).is_none());
+            // Kept only while no table is written under it, as a reopen would bind it to that one.
+            unresolved = named.filter(|name| c.table_id.is_none() && !names.values().any(|w| w.eq_ignore_ascii_case(name)));
             let same = b.saved.as_ref().is_some_and(|s| WebConnection { table_id: None, ..c.clone() } == s.conn);
             let table = destination(c, &names, unresolved);
             // Table names match ignoring ASCII case, as the reader binds them.

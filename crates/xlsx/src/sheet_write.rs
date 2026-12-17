@@ -90,8 +90,14 @@ fn push_fragment_kids(root: &mut craft_xml::El, xml: &str) {
 
 /// Whether `t` is written as a worksheet table: it has a row beyond its header and totals rows, or
 /// only a header row.
-fn written(t: &Table) -> bool {
+pub(crate) fn written(t: &Table) -> bool {
     t.range.height() > t.header_row as u32 + t.totals_row as u32 || (t.header_row && t.range.height() > t.totals_row as u32)
+}
+
+/// The connection id a written table's XML names: none for a query table without its part, which
+/// is written as a plain table.
+pub(crate) fn written_connection_id(t: &Table) -> Option<u32> {
+    t.connection_id.filter(|_| t.table_type.as_deref() != Some("queryTable") || t.query_table.is_some())
 }
 
 /// The [`Table::id`] and name of each worksheet table a save writes, in the order the sheets write
@@ -225,7 +231,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             let name = usize::try_from(out.table_id - 1)
                 .ok()
                 .and_then(|i| out.table_names.get(i))
-                .cloned()
+                .map(|(_, name)| name.clone())
                 .unwrap_or_else(|| format!("Table{}", out.table_id));
             let filter = table_filter(sheet, t);
             let xml = table_xml(t, cols, &name, out.table_id, &filter, out);

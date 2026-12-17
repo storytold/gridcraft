@@ -527,8 +527,13 @@ fn an_edit_keeps_or_refuses_what_gridcraft_does_not_write() {
         assert!(connections_text(&write_xlsx(&wb).unwrap()).unwrap().contains(&c), "unchanged, it is kept: {c}");
         let mut edited = wb;
         edited.web_connections[0].interval_minutes = 42;
+        // A save may refuse the edit; one that takes it keeps the settings and saves the edit.
         if let Ok(bytes) = write_xlsx(&edited) {
-            assert!(held(&saved(&bytes)[0]), "{c} lost a setting: {:?}", connections_text(&bytes));
+            let first = &saved(&bytes)[0];
+            assert!(held(first), "{c} lost a setting: {:?}", connections_text(&bytes));
+            assert!(!c.contains("<textPr") || first.child("textPr").is_some(), "{c} lost its source: {:?}", connections_text(&bytes));
+            let (again, _) = read_xlsx(&bytes).unwrap();
+            assert_eq!(again.web_connections[0].interval_minutes, 42, "{c}");
         }
     }
     // Without a prompt, the edit is saved.
@@ -1190,4 +1195,94 @@ fn a_valid_table_name_keeps_its_spelling_next_to_one_made_valid() {
     let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     assert_eq!(again.sheets[1].tables[0].name, "Sales_Data");
     assert!(!again.sheets[0].tables[0].name.eq_ignore_ascii_case("Sales_Data"), "{}", again.sheets[0].tables[0].name);
+}
+
+/// A GridCraft JSON connection under id 1.
+fn feed() -> String {
+    format!(
+        r#"<connection id="1" name="Feed" refreshedVersion="6" saveData="1">{}</connection>"#,
+        ext(r#"format="json" url="https://example.com/x""#)
+    )
+}
+
+#[test]
+fn removing_a_connection_a_table_uses_fails_after_the_native_format() {
+    let (opened, _) = read_xlsx(&file_with(&feed())).unwrap();
+    let json = serde_json::to_string(&opened).unwrap();
+    let mut wb: Workbook = serde_json::from_str(&json).unwrap();
+    assert!(wb.preserved.is_none(), "the native format keeps no part");
+    let mut table = workbook().sheets[0].tables[0].clone();
+    table.connection_id = Some(1);
+    wb.sheet_mut(0).unwrap().tables.push(table);
+    wb.web_connections.clear();
+    assert!(write_xlsx(&wb).is_err(), "the table would be left on no connection");
+}
+
+#[test]
+fn removing_the_last_web_connection_keeps_what_else_the_part_holds() {
+    // Another program's connection held only in a markup-compatibility fallback.
+    let alt = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><connection id="2" name="Other" type="5" refreshedVersion="6"><dbPr connection="Provider=Example" command="SELECT 17"/></connection></mc:Fallback></mc:AlternateContent>"#;
+    let (mut wb, _) = read_xlsx(&file_with(&format!("{}{alt}", feed()))).unwrap();
+    assert_eq!(wb.web_connections.len(), 1);
+    wb.web_connections.clear();
+    let text = connections_text(&write_xlsx(&wb).unwrap()).expect("the part is kept");
+    assert!(text.contains(alt) && !text.contains("Feed"), "{text}");
+}
+
+#[test]
+fn a_table_the_save_leaves_out_does_not_hold_on_to_a_removed_connection() {
+    let base = workbook().sheets[0].tables[0].clone();
+    // Only a totals row: the save writes no table.
+    let totals_only = Table { header_row: false, totals_row: true, range: RangeRef::parse("A1:B1").unwrap(), connection_id: Some(1), ..base.clone() };
+    // A query table without its part is written as a plain table, which names no connection.
+    let plain = Table { table_type: Some("queryTable".into()), connection_id: Some(1), ..base };
+    for file in [file_with(&feed()), file_not_kept(&feed())] {
+        let (opened, _) = read_xlsx(&file).unwrap();
+        assert_eq!(opened.web_connections.len(), 1);
+        for t in [&totals_only, &plain] {
+            let mut wb = opened.clone();
+            wb.sheet_mut(0).unwrap().tables.push(t.clone());
+            wb.web_connections.clear();
+            assert!(write_xlsx(&wb).is_ok(), "{t:?}");
+        }
+    }
+}
+
+#[test]
+fn a_table_written_under_a_connections_missing_table_name_does_not_bind_it() {
+    // A table named "Sales Data", written as `Sales_Data`, and a connection that names
+    // `Sales_Data`, which the workbook does not hold.
+    let mut one = workbook();
+    one.web_connections.truncate(1);
+    let mut parts = unzip(&write_xlsx(&one).unwrap());
+    let table_part = parts.keys().find(|k| k.starts_with("xl/tables/table")).cloned().unwrap();
+    let t = String::from_utf8(parts[&table_part].clone()).unwrap();
+    assert!(t.contains(r#"displayName="Rates""#), "{t}");
+    parts.insert(table_part, t.replace(r#"="Rates""#, r#"="Sales Data""#).into_bytes());
+    let c = String::from_utf8(parts[PART].clone()).unwrap();
+    assert!(c.contains(r#"table="Rates""#), "{c}");
+    parts.insert(PART.into(), c.replace(r#"table="Rates""#, r#"table="Sales_Data""#).into_bytes());
+    let (wb, _) = read_xlsx(&rezip(&parts)).unwrap();
+    assert_eq!(wb.sheets[0].tables[0].name, "Sales Data");
+    assert!(wb.web_connections[0].table_id.is_none());
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert!(again.sheets[0].tables[0].name.eq_ignore_ascii_case("Sales_Data"), "{}", again.sheets[0].tables[0].name);
+    assert!(again.web_connections[0].table_id.is_none(), "a save bound it to a table");
+}
+
+#[test]
+fn table_names_are_not_written_as_cell_or_r1c1_references() {
+    // "abc" takes a number after "ABC", which alone would make the cell `abc2`.
+    let mut wb = workbook();
+    wb.web_connections.clear();
+    let base = wb.sheets[0].tables[0].clone();
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.tables[0].name = "ABC".into();
+    sh.tables.push(Table { id: 2, name: "abc".into(), range: RangeRef::parse("D1:E2").unwrap(), ..base.clone() });
+    sh.tables.push(Table { id: 3, name: "R1C1".into(), range: RangeRef::parse("G1:H2").unwrap(), ..base });
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let names: Vec<String> = again.sheets[0].tables.iter().map(|t| t.name.to_ascii_lowercase()).collect();
+    assert_eq!(names.len(), 3);
+    assert_eq!(names.iter().collect::<HashSet<_>>().len(), 3, "{names:?}");
+    assert!(names.iter().all(|n| CellRef::parse(n).is_none() && n != "r1c1"), "{names:?}");
 }

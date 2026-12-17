@@ -328,10 +328,10 @@ pub struct Workbook {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub web_connections: Vec<crate::features::WebConnection>,
     /// The ids of the web connections read from a file's connections part. A save refuses to
-    /// remove one while a table still refers to its id, also when the part itself was not kept.
-    /// Never written, so not kept through the native format either: after a round trip through it,
-    /// a save does not refuse such a removal.
-    #[serde(skip)]
+    /// remove one while a table still refers to its id, also when the part itself was not kept or
+    /// the workbook went through the native format, which keeps this list but not the part. Empty
+    /// in a native file that predates it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub web_connections_read: Vec<u32>,
     /// GridCraft macros (typed command lists, not VBA), in the order the macro list shows them.
     /// The JSON format keeps them as this field; xlsx keeps them in hidden defined names.
