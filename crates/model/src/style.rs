@@ -1131,7 +1131,7 @@ mod tests {
         assert_eq!(g.stops[0].color, Color::Rgb(0x0000FF), "the stop at 0 comes first after normalisation");
         let th = Theme::default();
         let built = GradientFill::linear(
-            0.0,
+            90.0,
             vec![GradientStop { position: 0.0, color: Color::Rgb(0x0000FF) }, GradientStop { position: 1.0, color: Color::Rgb(0xFF0000) }],
         );
         assert_eq!(&**g, &built);
