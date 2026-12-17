@@ -638,3 +638,18 @@ fn a_blank_dimension_member_drops_orphan_fact_rows() {
     filters.set(1, 0, [gridcraft_dax::ScalarKey::String("A".into())]);
     assert_eq!(evaluator.evaluate_with(&bound, filters).expect("matched member"), Scalar::Decimal(10.0));
 }
+
+#[test]
+fn long_measure_chain_returns_an_error_instead_of_overflowing() {
+    let mut model = model();
+    for i in 0..10_000 {
+        let formula = if i == 0 { "1".to_string() } else { format!("[Chain {}] + 1", i - 1) };
+        model.measures.push(Measure { name: format!("Chain {i}"), formula, table: Some("Sales".into()), format: None, expr: None });
+    }
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("chain has no cycle");
+    let error = evaluator.evaluate_measure("Chain 9999", FilterContext::default()).expect_err("too deep");
+    assert!(error.message.contains("nested"), "{error:?}");
+    // A short chain still evaluates.
+    assert!(evaluator.evaluate_measure("Chain 10", FilterContext::default()).is_ok());
+}
