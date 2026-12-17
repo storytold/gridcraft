@@ -1245,10 +1245,26 @@ pub fn base64_encode(data: &[u8]) -> String {
     gridcraft_model::b64::encode(data)
 }
 
+/// The base64 text itself: a `data:` URL's payload after its comma, else the whole string.
+fn base64_payload(s: &str) -> &str {
+    s.split_once(',').filter(|(header, _)| header.starts_with("data:")).map_or(s, |(_, payload)| payload)
+}
+
 /// Base64, or a `data:` URL's base64 payload.
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let s = s.split_once(',').filter(|(h, _)| h.starts_with("data:")).map(|(_, b)| b).unwrap_or(s);
-    gridcraft_model::b64::decode(s)
+    gridcraft_model::b64::decode(base64_payload(s))
+}
+
+/// [`base64_decode`], also `None` when the bytes would pass `limit`: an over-limit payload is
+/// refused before a decoded copy of it is allocated.
+pub fn base64_decode_limited(s: &str, limit: usize) -> Option<Vec<u8>> {
+    gridcraft_model::b64::decode_limited(base64_payload(s), limit)
+}
+
+/// The base64 characters [`base64_decode`] reads from `s`, whitespace and padding excluded; four
+/// of them carry three bytes.
+pub fn base64_len(s: &str) -> usize {
+    base64_payload(s).bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').count()
 }
 
 /// Pixel size of a PNG or JPEG from its header.

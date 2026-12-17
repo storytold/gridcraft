@@ -16,6 +16,8 @@ use crate::{EngineError, Result, Session, io};
 
 /// A picture the adapter accepts: 16 MiB, PNG/JPEG/WebP.
 const MAX_PICTURE_BYTES: usize = 16 * 1024 * 1024;
+/// The encoded length of [`MAX_PICTURE_BYTES`]: four base64 characters carry three bytes.
+const MAX_PICTURE_BASE64: usize = MAX_PICTURE_BYTES.div_ceil(3) * 4;
 /// The most cells one preview may carry (100,000): a table that large is a document, not a
 /// picture, and a dialog cannot edit it usefully.
 const MAX_PREVIEW_CELLS: usize = 100_000;
@@ -48,7 +50,13 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 fn from_picture(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "data.fromPicture";
     let bytes = if let Some(base64) = str_param(p, "base64") {
-        io::base64_decode(base64).ok_or_else(|| bad(CMD, "the image is not valid base64"))?
+        // Refuse an over-limit payload before its decoded copy is allocated: the request already
+        // holds the string, and a huge one would add three quarters of it again.
+        match io::base64_decode_limited(base64, MAX_PICTURE_BYTES) {
+            Some(bytes) => bytes,
+            None if io::base64_len(base64) > MAX_PICTURE_BASE64 => return Err(bad(CMD, "the image is larger than 16 MiB")),
+            None => return Err(bad(CMD, "the image is not valid base64")),
+        }
     } else if let Some(path) = str_param(p, "path") {
         io::read_file_limited(path, MAX_PICTURE_BYTES as u64)?
     } else {
@@ -588,6 +596,25 @@ mod tests {
         let original = s.active().expect("doc").wb.sheets[0].name.clone();
         s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": format!("{original}!B2"), "sheet": "Target"})).expect_err("wrong sheet");
         s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": "Target!B2", "sheet": "Target"})).expect("matching sheet");
+    }
+
+    #[test]
+    fn an_oversized_base64_payload_is_refused_before_it_is_decoded() {
+        let mut s = session(Ok(TABLE.into()));
+        // Neither base64 nor within the limit: the size is what is refused, so no decoded copy of
+        // a huge payload is allocated before the answer.
+        let payload = "!".repeat(MAX_PICTURE_BASE64 + 4);
+        let error = s.execute("data.fromPicture", json!({"base64": payload})).expect_err("too large");
+        assert!(error.to_string().contains("larger than 16 MiB"), "{error}");
+    }
+
+    #[test]
+    fn a_wrapped_base64_payload_within_the_limit_still_previews() {
+        let mut s = session(Ok(TABLE.into()));
+        let wrapped: String =
+            crate::io::base64_encode(PNG).as_bytes().chunks(4).map(|chunk| format!("{}\n", String::from_utf8_lossy(chunk))).collect();
+        let preview = s.execute("data.fromPicture", json!({"base64": wrapped, "mime": "image/png"})).expect("preview");
+        assert_eq!(preview["rows"], json!([["Item", "Qty"], ["Pens", "4"]]));
     }
 
     #[test]
