@@ -140,7 +140,12 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 // In a narrow window the row is scrolled, so a clipped tab's badge would be
                 // clipped with it. Paint all the tab letters inside the visible row instead.
                 if overflowed {
-                    for (sequence, label, at) in tab_keytip_badges(&keytip_tabs, tab_row, &app.ui.language) {
+                    let badges = {
+                        let painter = ui.painter();
+                        let measure = |text: &str| painter.layout_no_wrap(text.to_string(), theme::ui_bold(10.5), t.text).size().x;
+                        tab_keytip_badges(&keytip_tabs, tab_row, &app.ui.language, measure)
+                    };
+                    for (sequence, label, at) in badges {
                         keytip_named(app, ui, sequence, &label, at);
                     }
                 }
@@ -407,17 +412,24 @@ fn contextual_tabs(app: &SheetApp) -> Vec<&'static str> {
     v
 }
 /// Badge centres for a scrolled tab row: one per tab with a keytip, in tab order, inside the row's
-/// visible area. A tab clipped out of the row keeps its letter discoverable this way.
-pub(crate) fn tab_keytip_badges(tabs: &[&str], visible: Rect, tr: &crate::i18n::Language) -> Vec<(&'static str, String, egui::Pos2)> {
+/// visible area. A tab clipped out of the row keeps its letter discoverable this way; `measure`
+/// gives the rendered width of a badge's text so the next badge is laid out after its full box.
+pub(crate) fn tab_keytip_badges(
+    tabs: &[&str],
+    visible: Rect,
+    tr: &crate::i18n::Language,
+    measure: impl Fn(&str) -> f32,
+) -> Vec<(&'static str, String, egui::Pos2)> {
     let mut out = Vec::new();
-    let mut x = visible.left() + 12.0;
+    let mut x = visible.left() + 4.0;
     for tab in tabs {
         if let Some(sequence) = keytip_table::tab_sequence(tab) {
-            let label = format!("{} {}", sequence, tr.tr_tab(tab));
-            // Measure the badge so later badges never overlap it.
-            let width = 12.0 + label.len() as f32 * 6.0;
-            out.push((sequence, label, pos2(x, visible.bottom() - 1.0)));
-            x += width.max(42.0);
+            let label = tr.tr_tab(tab).to_string();
+            // `keytip_named` paints "<sequence> <label>" (rest plus the label) in a box with 7 px
+            // of horizontal padding; leave a 2 px gap before the next badge.
+            let width = measure(&format!("{sequence} {label}")) + 7.0;
+            out.push((sequence, label, pos2(x + width / 2.0, visible.bottom() - 1.0)));
+            x += width + 2.0;
         }
     }
     out
@@ -432,19 +444,27 @@ mod tooltip_tests {
         use super::{TABS, tab_keytip_badges};
         let visible = egui::Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(580.0, 32.0));
         let tabs: Vec<&str> = std::iter::once("File").chain(TABS.iter().copied()).collect();
-        let badges = tab_keytip_badges(&tabs, visible, &crate::i18n::Language::En);
+        let measure = |text: &str| text.chars().count() as f32 * 6.0;
+        let badges = tab_keytip_badges(&tabs, visible, &crate::i18n::Language::En, measure);
         let with_sequence = tabs.iter().filter(|tab| super::keytip_table::tab_sequence(tab).is_some()).count();
         assert_eq!(badges.len(), with_sequence, "every tab with a keytip has a badge");
         let sequences: Vec<_> = badges.iter().map(|(sequence, _, _)| *sequence).collect();
         assert!(sequences.contains(&"F") && sequences.contains(&"H"), "File and Home stay discoverable: {sequences:?}");
-        // Badges are laid out by measured width, so none of them overlaps the next.
-        for i in 1..badges.len() {
-            let prev = badges[i - 1].2.x;
-            let cur = badges[i].2.x;
-            assert!(cur > prev, "badge {} overlaps the previous one: {} vs {}", badges[i].1, cur, prev);
-        }
-        for (sequence, label, at) in badges {
-            assert!(visible.contains(at), "{sequence} {label}'s badge at {at:?} is outside the visible row");
+        let labels: Vec<_> = badges.iter().map(|(_, label, _)| label.as_str()).collect();
+        assert!(labels.contains(&"File") && labels.contains(&"Home"), "badges name their translated tab: {labels:?}");
+        assert!(badges.iter().all(|(sequence, label, _)| !label.starts_with(*sequence)), "the sequence is not repeated in the label: {badges:?}");
+        // Every badge box (measured text plus 7 px padding) is inside the visible row and none
+        // overlaps the next.
+        let mut right = visible.left();
+        for (sequence, label, at) in &badges {
+            let width = measure(&format!("{sequence} {label}")) + 7.0;
+            let rect = egui::Rect::from_center_size(*at, egui::vec2(width, 1.0));
+            assert!(rect.left() >= right, "badge {sequence} {label} overlaps the previous one: {rect:?} before {right}");
+            assert!(
+                visible.contains(*at) && rect.left() >= visible.left() && rect.right() <= visible.right(),
+                "{sequence} {label}'s badge at {at:?} is outside the visible row"
+            );
+            right = rect.right();
         }
     }
     /// A ribbon tooltip names its control only; `widgets::tooltip_shortcut` adds the shortcut of
