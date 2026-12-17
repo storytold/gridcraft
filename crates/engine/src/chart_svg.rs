@@ -145,14 +145,25 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                 // A degenerate polygon would clip everything away; drop it as the chart crate does.
                 let clip: Option<&[[f32; 2]]> =
                     clip.as_deref().filter(|pts| pts.len() >= 3 && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+                // A mirrored tile reverses its crop endpoints: draw the same source range
+                // unmirrored and flip it about the box centre, the way the sampler reads it.
+                let (mirror_x, mirror_y) = crop.map_or((false, false), |[l, t, r, b]| (r < l, b < t));
                 // The full picture is scaled so that its crop lands on the box, then clipped
                 // to the box: the part outside the crop is never shown.
-                let (ix, iy, iw, ih) = match crop {
+                let (ix, iy, iw, ih) = match crop.map(|[l, t, r, b]| [l.min(r), t.min(b), l.max(r), b.max(t)]) {
                     Some([l, t, r, b]) => {
                         let (cw, ch) = (r - l, b - t);
                         (*x - l * *w / cw, *y - t * *h / ch, *w / cw, *h / ch)
                     }
                     None => (*x, *y, *w, *h),
+                };
+                let flip = match (mirror_x, mirror_y) {
+                    (false, false) => None,
+                    (true, false) => Some(format!("translate({}, 0) scale(-1, 1)", num(2.0 * (*x + *w / 2.0)))),
+                    (false, true) => Some(format!("translate(0, {}) scale(1, -1)", num(2.0 * (*y + *h / 2.0)))),
+                    (true, true) => {
+                        Some(format!("translate({}, {}) scale(-1, -1)", num(2.0 * (*x + *w / 2.0)), num(2.0 * (*y + *h / 2.0))))
+                    }
                 };
                 let crop_id = crop.map(|c| image_clip_id(*x, *y, *w, *h, c));
                 let poly_id = clip.map(|pts| image_poly_clip_id(*x, *y, *w, *h, crop, pts));
@@ -173,27 +184,37 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                     }
                     out.push_str("</defs>");
                 }
-                // A crop scales the picture beyond its box, so both clips are needed at once:
-                // the group intersects the box, the image its polygon (SVG unions the shapes of
-                // one clipPath, which would let the box swallow the polygon).
-                let nested = crop_id.is_some() && poly_id.is_some();
-                if let Some(id) = crop_id.as_ref().filter(|_| nested) {
+                // A crop scales the picture beyond its box, so both clips are needed at once.
+                // The polygon clip is stated in chart coordinates, so it stays on an untransformed
+                // wrapper; the crop clip is the box itself, which the mirror flip maps onto
+                // itself. SVG unions the shapes of one clipPath, so they cannot share one.
+                if let Some(id) = &poly_id {
                     let _ = write!(out, "<g clip-path=\"url(#{id})\">");
+                }
+                let wrapped = crop_id.is_some() || flip.is_some();
+                if wrapped {
+                    out.push_str("<g");
+                    if let Some(id) = &crop_id {
+                        let _ = write!(out, " clip-path=\"url(#{id})\"");
+                    }
+                    if let Some(flip) = &flip {
+                        let _ = write!(out, " transform=\"{flip}\"");
+                    }
+                    out.push('>');
                 }
                 let _ = write!(
                     out,
-                    "<use href=\"#{id}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" opacity=\"{:.2}\"",
+                    "<use href=\"#{id}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" opacity=\"{:.2}\"/>",
                     num(ix),
                     num(iy),
                     num(iw),
                     num(ih),
                     alpha
                 );
-                if let Some(clip_id) = poly_id.as_ref().or_else(|| crop_id.as_ref().filter(|_| !nested)) {
-                    let _ = write!(out, " clip-path=\"url(#{clip_id})\"");
+                if wrapped {
+                    out.push_str("</g>");
                 }
-                out.push_str("/>");
-                if nested {
+                if poly_id.is_some() {
                     out.push_str("</g>");
                 }
             }
@@ -269,9 +290,9 @@ fn full_crop(source: [f32; 4]) -> Option<[f32; 4]> {
         return None;
     }
     let c = source.map(|v| v.clamp(0.0, 1.0));
-    let (l, t, r, b) = (c[0].min(c[2]), c[1].min(c[3]), c[0].max(c[2]), c[1].max(c[3]));
-    // `picture_prims` admits any positive extent; matching that bound keeps fractional crops.
-    (r - l > 0.0 && b - t > 0.0 && [l, t, r, b] != [0.0, 0.0, 1.0, 1.0]).then_some([l, t, r, b])
+    // `picture_prims` admits any non-empty extent, including a mirrored tile's reversed
+    // endpoints; matching that bound keeps fractional crops.
+    ((c[2] - c[0]).abs() > 0.0 && (c[3] - c[1]).abs() > 0.0 && c != [0.0, 0.0, 1.0, 1.0]).then_some(c)
 }
 
 /// A clip id derived from the picture's box and crop: the same geometry on another chart yields

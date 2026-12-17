@@ -12,6 +12,16 @@ use super::super::controls::{act, theme_colors, wide_button_h, wide_split_button
 use super::gallery::{self, Tile};
 use super::{disabled_wide_h, disabled_wide_split, hex_color};
 
+/// The kind `set_line`/`clear_line` must see for `element`: a combo chart's column series draws
+/// its outline from `border_width`, which those helpers only manage for a bar-like kind, so a
+/// series uses its own kind and the chart elements keep the chart's.
+fn outline_kind(chart: &Chart, element: ChartElement) -> gridcraft_engine::model::ChartKind {
+    match element {
+        ChartElement::Series(i) => chart.series_kind(i),
+        _ => chart.kind,
+    }
+}
+
 /// Excel's 30 px control rows.
 const ROW_H: f32 = 30.0;
 /// The gallery control starts 2 px below the body top and the tiles 12 px further down.
@@ -88,9 +98,12 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
             });
         }
     }
+    // A combo chart's column series draws its outline from `border_width`, which `set_line` only
+    // manages for a bar-like kind: pass the selected series' own kind, not the chart's.
+    let line_kind = outline_kind(chart, element);
     if let Some(index) = pick {
         let mut format = chart.format.clone();
-        if crate::chart_tools::set_line(&mut format, element, style_colours(&colors)[index], chart.kind) {
+        if crate::chart_tools::set_line(&mut format, element, style_colours(&colors)[index], line_kind) {
             act(app, "chart.set", json!({"chart": id, "format": format}));
         }
     }
@@ -125,9 +138,9 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
                         let Some(hex) = crate::widgets::color_palette(ui, &colors, tr(ui, "No Outline")) else { return };
                         let mut format = chart.format.clone();
                         let applied = if hex == "none" {
-                            crate::chart_tools::clear_line(&mut format, element, chart.kind)
+                            crate::chart_tools::clear_line(&mut format, element, line_kind)
                         } else {
-                            hex_color(&hex).is_some_and(|color| crate::chart_tools::set_line(&mut format, element, color, chart.kind))
+                            hex_color(&hex).is_some_and(|color| crate::chart_tools::set_line(&mut format, element, color, line_kind))
                         };
                         if applied {
                             act(app, "chart.set", json!({"chart": id, "format": format}));
@@ -159,4 +172,32 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gridcraft_engine::model::{ChartKind, ChartSeriesFormat, Series};
+
+    #[test]
+    fn a_combo_series_passes_its_own_kind_so_the_outline_width_is_restored() {
+        let mut chart = Chart::default();
+        chart.kind = ChartKind::Combo;
+        chart.series.push(Series { kind: Some(ChartKind::ColumnClustered), ..Default::default() });
+        chart.series.push(Series { kind: Some(ChartKind::Line), ..Default::default() });
+        assert_eq!(outline_kind(&chart, ChartElement::Series(0)), ChartKind::ColumnClustered);
+        assert_eq!(outline_kind(&chart, ChartElement::Series(1)), ChartKind::Line);
+        assert_eq!(outline_kind(&chart, ChartElement::ChartArea), ChartKind::Combo);
+
+        // The combo column series had a hidden outline: choosing a preset restores a visible width.
+        let mut format = gridcraft_engine::model::ChartFormat::default();
+        format.series.insert(0, ChartSeriesFormat { border_width: Some(0.0), ..Default::default() });
+        assert!(crate::chart_tools::set_line(
+            &mut format,
+            ChartElement::Series(0),
+            [1, 2, 3, 255],
+            outline_kind(&chart, ChartElement::Series(0))
+        ));
+        assert!(format.series[&0].border_width.unwrap() > 0.0, "a combo column series gets a visible outline");
+    }
 }

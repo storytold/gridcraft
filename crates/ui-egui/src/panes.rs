@@ -1050,11 +1050,13 @@ mod text_effects_tests {
     use gridcraft_engine::model::{ChartEffects, ChartShadow};
 
     #[test]
-    fn no_effects_is_hidden_while_the_shadow_is_only_inherited() {
+    fn no_effects_is_hidden_while_anything_is_inherited() {
         let base = ChartEffects { outer_shadow: Some(ChartShadow::default()), ..Default::default() };
-        assert!(!can_clear_effects(&base, &ChartEffects::default()));
-        assert!(can_clear_effects(&base, &base));
-        assert!(can_clear_effects(&ChartEffects::default(), &ChartEffects::default()));
+        // A local glow over an inherited shadow: clearing the local block restores the shadow, so
+        // the button must not claim the element has no effects.
+        assert!(!can_clear_effects(&base, false), "clearing a child block falls back to the chart-wide effects");
+        assert!(can_clear_effects(&base, true), "the chart-wide block is cleared by the edit itself");
+        assert!(can_clear_effects(&ChartEffects::default(), false), "nothing inherited, so clearing leaves no effects");
     }
 }
 
@@ -1279,8 +1281,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                     // so "No Effects" cannot clear an inherited shadow: do not offer it.
                     let clear = crate::chart_tools::text_role(selected).map_or(true, |role| {
                         let base = format.text.get("chart").map(|t| t.effects.clone()).unwrap_or_default();
-                        let local = format.text.get(role).map(|t| t.effects.clone()).unwrap_or_default();
-                        can_clear_effects(&base, &local)
+                        can_clear_effects(&base, role == "chart")
                     });
                     if let Some(text) = chart_element_text(&mut format, selected, label_point) {
                         changed |= chart_effects_controls(ui, &mut text.effects, clear);
@@ -1796,8 +1797,11 @@ fn chart_reflection_preset(size_y: f32) -> ChartReflection {
 /// one edit into one `chart.set`.
 /// A default local block inherits the chart-wide effects; writing it as "No Effects" would not
 /// remove an inherited shadow.
-fn can_clear_effects(base: &ChartEffects, local: &ChartEffects) -> bool {
-    !(local.is_default() && !base.is_default())
+fn can_clear_effects(base: &ChartEffects, clears_base: bool) -> bool {
+    // "No Effects" writes a default local block. That only removes every effect when nothing is
+    // inherited: with a chart-wide shadow behind a local glow, clearing the local block would just
+    // fall back to the shadow. Editing the chart-wide block itself clears everything it holds.
+    clears_base || base.is_default()
 }
 
 fn chart_effects_controls(ui: &mut Ui, effects: &mut ChartEffects, can_clear: bool) -> bool {

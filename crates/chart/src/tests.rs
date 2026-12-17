@@ -3510,6 +3510,56 @@ fn point_gradient_wins_over_its_solid_fill_and_the_series_gradient() {
 }
 
 #[test]
+fn a_pie_series_gradient_reaches_every_slice() {
+    for kind in [ChartKind::Pie, ChartKind::Doughnut] {
+        let mut c = chart(kind);
+        c.title = None;
+        c.legend = LegendPos::None;
+        c.x_title = None;
+        c.y_title = None;
+        c.data_labels = false;
+        let series_color = [20, 96, 130, 255];
+        let data = ChartData {
+            categories: ["A".into(), "B".into(), "C".into()].to_vec(),
+            series: vec![series("S", &[1.0, 2.0, 3.0], series_color, kind)],
+            ..Default::default()
+        };
+        // The pane's Gradient Fill writes the series gradient, not a point gradient.
+        c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(red_blue(0.0)), ..Default::default() });
+        let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+        let bands = gradient_bands(&prims);
+        assert!(bands.len() >= 24, "{kind:?}: {} band primitives", bands.len());
+        assert!(
+            !prims.iter().any(|p| matches!(p, Prim::Wedge { fill, .. } if *fill == series_color)),
+            "{kind:?}: the solid series fill is replaced"
+        );
+    }
+}
+
+#[test]
+fn a_point_solid_fill_outranks_a_pie_series_gradient() {
+    let mut c = chart(ChartKind::Pie);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    let data = ChartData {
+        categories: ["A".into(), "B".into()].to_vec(),
+        series: vec![series("S", &[1.0, 1.0], [20, 96, 130, 255], ChartKind::Pie)],
+        ..Default::default()
+    };
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { gradient: Some(red_blue(0.0)), ..Default::default() });
+    let point_color = [9, 9, 9, 255];
+    c.format.point_mut(0, 1).fill_color = Some(point_color);
+    let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Wedge { fill, .. } if *fill == point_color)),
+        "the point's solid fill is painted, not the series gradient"
+    );
+}
+
+#[test]
 fn pie_point_gradient_bands_the_slice_with_finite_polygons() {
     let mut c = chart(ChartKind::Pie);
     c.title = None;
@@ -4042,6 +4092,46 @@ fn column_data() -> ChartData {
         series: vec![series("North", &[10.0, 20.0, 30.0], [20, 96, 130, 255], ChartKind::ColumnClustered)],
         ..Default::default()
     }
+}
+
+#[test]
+fn a_group_point_delete_still_applies_when_the_series_has_its_own_points() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.format.data_label_options = Some(points([(0, ChartPointLabels { delete: true, ..Default::default() })]));
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            data_labels: Some(points([(1, ChartPointLabels { delete: true, ..Default::default() })])),
+            ..Default::default()
+        },
+    );
+    let data = column_data();
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    let labels = data_labels(&prims);
+    assert!(!labels.iter().any(|text| *text == "10"), "the group's delete applies to point 1: {labels:?}");
+    assert!(!labels.iter().any(|text| *text == "20"), "the series' delete applies to point 2: {labels:?}");
+    assert!(labels.iter().any(|text| *text == "30"), "the other points keep their labels: {labels:?}");
+}
+
+#[test]
+fn a_caps_title_is_fitted_after_the_capitals_are_applied() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    // `ß` uppercases to `SS`, so the painted title is twice as wide as the string that was fitted.
+    c.title = Some("ß".repeat(40));
+    c.format.text.insert("title".into(), gridcraft_model::ChartTextFormat { caps: Some(true), ..Default::default() });
+    let prims = render(&c, &sample(c.kind), 480.0, 320.0, &ApproxMeasure);
+    let (text, size) = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { text, size, role, .. } if role == "title" => Some((text.clone(), *size)),
+            _ => None,
+        })
+        .expect("the chart draws its title");
+    assert!(text.chars().all(|ch| ch != 'ß'), "the painted title is uppercase: {text}");
+    let width = ApproxMeasure.text_width(&text, size, false);
+    let area_w = 480.0 - 2.0 * (480.0_f32.min(320.0) * 0.04).clamp(2.0, 10.0);
+    assert!(width <= area_w + 0.5, "the painted title fits the chart width: {width} > {area_w}");
 }
 
 #[test]

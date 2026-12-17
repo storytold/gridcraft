@@ -2,6 +2,28 @@
 use crate::{SheetApp, chartview::ChartElement};
 use serde_json::{Value as Json, json};
 
+/// Temp-data key holding the rect of the chart menu's open submenu.
+fn submenu_key(chart: u32) -> egui::Id {
+    egui::Id::unique(("chart_submenu_rect", chart))
+}
+
+/// Records the rect an open submenu covers. Called from inside its content, after its items, so
+/// the object menu's outside-press check can tell a press on a submenu item from a press outside.
+fn remember_submenu(ui: &mut egui::Ui, chart: u32) {
+    let rect = ui.min_rect();
+    ui.ctx().data_mut(|d| d.insert_temp(submenu_key(chart), rect));
+}
+
+/// The rect of the chart menu's open submenu, when one is open.
+pub(crate) fn open_submenu_rect(ctx: &egui::Context, chart: u32) -> Option<egui::Rect> {
+    ctx.data(|d| d.get_temp(submenu_key(chart)))
+}
+
+/// Forgets last frame's submenu rect, before the chart menu draws its submenus again.
+pub(crate) fn clear_submenu_rect(ctx: &egui::Context, chart: u32) {
+    ctx.data_mut(|d| d.remove::<egui::Rect>(submenu_key(chart)));
+}
+
 /// The same element hierarchy is used by the ribbon and chart context menu.
 pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) {
     let Some(chart) = app.selected_chart_snapshot().filter(|c| c.id == id) else { return };
@@ -24,6 +46,7 @@ pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) {
                 ui.close();
             }
         }
+        remember_submenu(ui, id);
     });
     if ui.selectable_label(chart.data_labels, lang.tr("Data Labels")).clicked() {
         app.run_or_alert("chart.set", json!({"chart":id,"dataLabels":!chart.data_labels}));
@@ -40,6 +63,7 @@ pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) {
                 ui.close();
             }
         }
+        remember_submenu(ui, id);
     });
     ui.menu_button(lang.tr("Gridlines"), |ui| {
         if ui.selectable_label(chart.gridlines, lang.tr("Primary Horizontal")).clicked() {
@@ -52,6 +76,7 @@ pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) {
             app.run_or_alert("chart.set", json!({"chart":id,"format":f}));
             ui.close();
         }
+        remember_submenu(ui, id);
     });
     ui.menu_button(lang.tr("Legend"),|ui| {
         for (label,pos) in [("None","none"),("Bottom","bottom"),("Top","top"),("Left","left"),("Right","right")] {
@@ -63,6 +88,7 @@ pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) {
                 match chart.legend {gridcraft_engine::model::LegendPos::Top=>"top",gridcraft_engine::model::LegendPos::Left=>"left",gridcraft_engine::model::LegendPos::Bottom=>"bottom",_=>"right"}
             },"format":f}));ui.close();
         }
+        remember_submenu(ui, id);
     });
     if gridcraft_chart::supports_trendline(chart.kind) && ui.button(lang.tr("Trendline…")).clicked() {
         crate::chartview::select_element(ui.ctx(), id, ChartElement::TrendlineText);
@@ -75,6 +101,7 @@ pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) {
 pub(crate) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) -> bool {
     let lang = app.ui.language;
     let mut close = false;
+    clear_submenu_rect(ui.ctx(), id);
     ui.separator();
     if ui.button(lang.tr("Select Data…")).clicked() {
         app.open_dialog("selectData", json!({"chart":id}));
@@ -96,6 +123,7 @@ pub(crate) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) -> bo
                 ui.close();
             }
         }
+        remember_submenu(ui, id);
     });
     ui.menu_button(lang.tr("Add Chart Element"), |ui| element_menu(app, ui, id));
     ui.separator();

@@ -211,3 +211,20 @@ fn right_clicking_a_chart_opens_its_menu_not_the_cells() {
     right_click(&mut h, cell, vec2(0.0, 0.0));
     assert!(h.state().grid.context_menu.is_some() && h.state().grid.object_menu.is_none());
 }
+
+/// A chart context submenu is drawn outside the parent menu's rectangle: pressing one of its
+/// items must not dismiss the object menu before the item receives its click.
+#[test]
+fn a_chart_context_submenu_item_runs() {
+    let (mut h, id) = fixture();
+    let inside = corner(&h, id) - vec2(100.0, 80.0);
+    right_click(&mut h, inside, vec2(0.0, 0.0));
+    h.get_by_label("Change Chart Type").click();
+    h.run_steps(3);
+    let pie = h.get_by_label("Pie").rect().center();
+    button(&mut h, pie, true);
+    button(&mut h, pie, false);
+    h.run_steps(2);
+    let kind = h.state().session.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().kind;
+    assert_eq!(kind, gridcraft_engine::model::ChartKind::Pie, "the submenu item ran");
+}

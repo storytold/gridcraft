@@ -809,7 +809,9 @@ fn image_uv(source: Option<[f32; 4]>) -> Rect {
     let Some([l, t, r, b]) = source else { return full };
     let clamp = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
     let (l, t, r, b) = (clamp(l), clamp(t), clamp(r), clamp(b));
-    if r <= l || b <= t { full } else { Rect::from_min_max(pos2(l, t), pos2(r, b)) }
+    // A mirrored tile reverses its endpoints (`r < l`): the sampler walks the texture backwards
+    // from `min` to `max`, so the reversed order is kept. Only an empty crop is degenerate.
+    if (r - l).abs() <= f32::EPSILON || (b - t).abs() <= f32::EPSILON { full } else { Rect::from_min_max(pos2(l, t), pos2(r, b)) }
 }
 
 /// Paints chart primitives at `origin`, scaled by `z`.

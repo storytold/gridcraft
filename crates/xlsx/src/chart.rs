@@ -3949,11 +3949,17 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
 fn stored_series_format(ch: &Chart) -> gridcraft_model::ChartFormat {
     let mut format = ch.format.clone();
     for (i, series) in ch.series.iter().enumerate() {
-        if let Some(style) = format.series.get_mut(&i)
-            && style.base_fill_color.is_none()
-            && (style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some())
-        {
-            style.base_fill_color = Some(series.color.unwrap_or_default());
+        if let Some(style) = format.series.get_mut(&i) {
+            if style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some() {
+                // The record must name the colour the series has now: an override recorded before
+                // the user chose another series colour would otherwise restore the old one (or
+                // Automatic) on the next reopen.
+                style.base_fill_color = Some(series.color.unwrap_or_default());
+            } else {
+                // Nothing to tell apart from the series colour, so no record is kept: a later
+                // native fill must not be mistaken for an override.
+                style.base_fill_color = None;
+            }
         }
         // Native `c:ser/c:dLbls` now carries the series' point overrides; don't keep a second
         // copy in the extension that would hide a later native edit.

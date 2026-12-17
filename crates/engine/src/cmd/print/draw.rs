@@ -135,7 +135,15 @@ impl PictureCache {
         }
         let decoded = decode_chart_picture(data, mime, format).map(std::sync::Arc::new);
         let bytes = decoded.as_ref().map(|image| image.width() as usize * image.height() as usize * 4).unwrap_or(0);
-        if self.bytes.saturating_add(bytes) <= self.limit {
+        if bytes <= self.limit {
+            // A payload that fits on its own is always retained: a tiled fill would otherwise
+            // decode the same image again for every tile once the older entries filled the cache.
+            // Evict the finished pictures to make room; the aggregate limit still holds, and a
+            // payload over the whole limit still draws, it is just not retained.
+            if self.bytes.saturating_add(bytes) > self.limit {
+                self.entries.clear();
+                self.bytes = 0;
+            }
             self.bytes += bytes;
             self.entries.insert(key, decoded.clone());
         }
@@ -253,6 +261,9 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
         return None;
     }
     let crop = source.unwrap_or([0.0, 0.0, 1.0, 1.0]).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+    // A mirrored tile reverses its endpoints (`right < left`): crop the same source pixels and
+    // flip the result so the printed tile runs the way the screen draws it.
+    let (mirror_x, mirror_y) = (crop[2] < crop[0], crop[3] < crop[1]);
     let (l, t, r, b) = (crop[0].min(crop[2]), crop[1].min(crop[3]), crop[0].max(crop[2]), crop[1].max(crop[3]));
     if r <= l || b <= t {
         return None;
@@ -262,7 +273,18 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
     let y0 = ((t * sh as f32) as u32).min(sh - 1);
     let y1 = ((b * sh as f32).ceil() as u32).clamp(y0 + 1, sh);
     let cropped = image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0);
-    let mut out = image::imageops::resize(&*cropped, tw, th, image::imageops::FilterType::Triangle);
+    let mut out = if mirror_x || mirror_y {
+        let mut flipped = cropped.to_image();
+        if mirror_x {
+            flipped = image::imageops::flip_horizontal(&flipped);
+        }
+        if mirror_y {
+            flipped = image::imageops::flip_vertical(&flipped);
+        }
+        image::imageops::resize(&flipped, tw, th, image::imageops::FilterType::Triangle)
+    } else {
+        image::imageops::resize(&*cropped, tw, th, image::imageops::FilterType::Triangle)
+    };
     if alpha < 1.0 {
         for pixel in out.pixels_mut() {
             pixel[3] = (f32::from(pixel[3]) * alpha).round() as u8;
@@ -903,7 +925,8 @@ mod image_tests {
     }
 
     /// Distinct fills in one chart must not accumulate decoded pictures without bound. A picture
-    /// past the budget still draws; it is simply decoded again if a later tile needs it.
+    /// past the budget still draws; a picture that fits on its own is retained by evicting older
+    /// entries, so its other tiles reuse it.
     #[test]
     fn decoded_picture_cache_is_bounded_across_distinct_payloads() {
         let png = |color: [u8; 4]| {
@@ -919,10 +942,12 @@ mod image_tests {
         assert!(cache.decoded(&a, "image/png", Some(format)).is_some());
         assert!(cache.decoded(&b, "image/png", Some(format)).is_some());
         assert_eq!(cache.bytes, size * 2);
-        assert!(cache.decoded(&c, "image/png", Some(format)).is_some(), "an over-budget picture still draws");
-        assert_eq!(cache.entries.len(), 2, "the third payload is not retained");
-        assert_eq!(cache.bytes, size * 2, "the bound holds");
-        assert_eq!(cache.decoded(&a, "image/png", Some(format)).unwrap().width(), 32, "retained tiles still hit");
+        assert!(cache.decoded(&c, "image/png", Some(format)).is_some(), "a picture that fits alone still draws");
+        assert_eq!(cache.entries.len(), 1, "the older entries were evicted to admit the third payload");
+        assert_eq!(cache.bytes, size, "the bound holds");
+        let hits_before = cache.entries.len();
+        assert_eq!(cache.decoded(&c, "image/png", Some(format)).unwrap().width(), 32, "the admitted payload is retained for its tiles");
+        assert_eq!(cache.entries.len(), hits_before, "and reused without another eviction");
     }
 }
 

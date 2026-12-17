@@ -489,6 +489,19 @@ fn slice_pattern(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model:
     chart.format.series.get(&si).and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p))
 }
 
+/// The gradient for slice `j`: the point's own gradient, else the series gradient the pane's
+/// Gradient Fill writes, unless the point sets a fill or gradient of its own.
+fn slice_gradient(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model::ChartGradient> {
+    let point = points::point(chart, si, j);
+    if let Some(gradient) = point.and_then(|p| p.gradient.as_ref()).filter(|g| fill::renderable(g)) {
+        return Some(gradient);
+    }
+    if point.is_some_and(|p| p.fill_color.is_some()) {
+        return None;
+    }
+    chart.format.series.get(&si).and_then(|style| style.gradient.as_ref()).filter(|g| fill::renderable(g))
+}
+
 /// The picture for slice `j`: the series picture unless the point has its own fill, gradient or
 /// pattern (a point format outranks the series format).
 fn slice_picture(chart: &Chart, si: usize, j: usize) -> Option<&gridcraft_model::ChartPictureFill> {
@@ -545,10 +558,10 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
             let (fill, stroke) = points::point_fill(chart, 0, j, point_color(data, j), Some((WHITE, 1.5)));
             let picture = slice_picture(chart, 0, j);
             let pattern = slice_pattern(chart, 0, j);
-            let point_gradient = points::point(chart, 0, j).and_then(|p| p.gradient.as_ref()).filter(|g| fill::renderable(g));
-            let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(point_gradient, &mut band_budget) };
+            let requested = slice_gradient(chart, 0, j);
+            let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(requested, &mut band_budget) };
             // Past the shared band budget the slice still keeps the gradient's midpoint colour.
-            let fill = match (gradient, point_gradient) {
+            let fill = match (gradient, requested) {
                 (None, Some(g)) => fill::mid_color(g),
                 _ => fill,
             };
@@ -665,11 +678,11 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                 let (fill, stroke) = points::point_fill(chart, *si, j, point_color(data, j), stroke);
                 let picture = slice_picture(chart, *si, j);
                 let pattern = slice_pattern(chart, *si, j);
-                let point_gradient = points::point(chart, *si, j).and_then(|p| p.gradient.as_ref()).filter(|g| fill::renderable(g));
-                let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(point_gradient, &mut band_budget) };
+                let requested = slice_gradient(chart, *si, j);
+                let gradient = if picture.is_some() || pattern.is_some() { None } else { wedge_gradient(requested, &mut band_budget) };
                 // Past the shared band budget the slice keeps the gradient's midpoint colour
                 // instead of reverting to the palette fill.
-                let fill = match (gradient, point_gradient) {
+                let fill = match (gradient, requested) {
                     (None, Some(g)) => fill::mid_color(g),
                     _ => fill,
                 };

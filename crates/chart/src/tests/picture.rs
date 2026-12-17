@@ -177,6 +177,47 @@ fn a_tiled_picture_is_a_grid_clipped_to_the_bar() {
     assert!(xs.len() > 1, "tiles start at several columns: {xs:?}");
 }
 
+#[test]
+fn a_mirrored_clipped_tile_samples_the_mirrored_part_of_the_crop() {
+    let (mut c, data) = bar_chart();
+    // 60% tiles: the second tile is cut at the bar's right edge, keeping its left 0..2/3.
+    let tile = ChartTile { scale_x: Some(60.0), scale_y: Some(100.0), mirror: Some("x".into()), ..Default::default() };
+    c.format.series.insert(0, ChartSeriesFormat { picture: Some(red_picture(Some(tile))), ..Default::default() });
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    let mut tiles: Vec<(f32, [f32; 4])> = images(&prims)
+        .into_iter()
+        .filter_map(|p| match p {
+            Prim::Image { x, source, .. } => Some((*x, (*source).unwrap_or([0.0, 0.0, 1.0, 1.0]))),
+            _ => None,
+        })
+        .collect();
+    tiles.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(tiles.len() >= 2, "a 60% tile repeats: {}", tiles.len());
+    let (_, first) = tiles[0];
+    let (_, second) = tiles[1];
+    assert!((first[0]).abs() < 1e-3 && (first[2] - 1.0).abs() < 1e-3, "the first tile shows the whole picture: {first:?}");
+    // Mirror the full tile first, then clip: the visible 0..2/3 is the crop's 1..1/3.
+    assert!((second[0] - 1.0).abs() < 1e-3, "the mirrored tile starts at the crop's end: {second:?}");
+    assert!((second[2] - 1.0 / 3.0).abs() < 1e-3, "and ends a third of the way in: {second:?}");
+}
+
+#[test]
+fn a_reversed_source_crop_is_painted_by_the_rasteriser() {
+    let prims = vec![Prim::Image {
+        x: 0.0,
+        y: 0.0,
+        w: 2.0,
+        h: 2.0,
+        data: red_png(),
+        mime: "image/png".into(),
+        alpha: 1.0,
+        source: Some([1.0, 0.0, 0.0, 1.0]),
+        clip: None,
+    }];
+    let out = rasterize(&prims, 2, 2, [0, 0, 0, 255]);
+    assert!(out.chunks(4).all(|px| px == [255, 0, 0, 255]), "a mirrored tile's reversed crop still paints: {out:?}");
+}
+
 /// `source_rect` holds crop insets, not edges: a right inset of 20% shows the left 80% of the
 /// picture instead of a zero-height source rectangle that the guard drops as unrenderable.
 #[test]

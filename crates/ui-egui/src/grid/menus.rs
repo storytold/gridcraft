@@ -465,14 +465,13 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             }
         });
     });
-    if close
-        || crate::framework::escape_pressed(ui.ctx())
-        || outside_press_dismisses(
-            ui.input(|i| i.pointer.any_pressed()),
-            resp.response.contains_pointer()
-                || resp.response.hovered()
-                || ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| resp.response.rect.contains(p)),
-        )
+    // A chart submenu is drawn outside the parent menu's rectangle: a press on one of its items
+    // must count as inside, or the menu is cleared before the item receives its click.
+    let in_submenu = kind == "chart"
+        && ui
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| crate::chart_tools::open_submenu_rect(ui.ctx(), id).is_some_and(|rect| rect.contains(p)));
+    if close || crate::framework::escape_pressed(ui.ctx()) || outside_press_dismisses(ui.input(|i| i.pointer.any_pressed()), resp.response.contains_pointer() || resp.response.hovered() || ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| resp.response.rect.contains(p)) || in_submenu)
     {
         app.grid.object_menu = None;
     }

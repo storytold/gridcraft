@@ -122,14 +122,17 @@ pub(crate) fn point_label<'a>(
     let series_options = chart.format.series.get(&series_index).and_then(|style| style.data_labels.as_ref());
     let options = series_options.or_else(|| chart.format.data_label_options.as_ref());
     // A series-local point override wins over the group's entry for that point: deleting point 0
-    // in one series must not hide it in another. The group still supplies every other default.
+    // in one series must not hide it in another. The group still supplies every other default,
+    // including its own point entries for points the series does not mention.
     let point = chart
         .format
         .series
         .get(&series_index)
         .and_then(|style| style.data_labels.as_ref())
         .and_then(|o| u16::try_from(index).ok().and_then(|i| o.points.get(&i)))
-        .or_else(|| options.and_then(|o| u16::try_from(index).ok().and_then(|i| o.points.get(&i))));
+        // A point only the group knows (a group-level delete) still applies, so the group map is
+        // its own fallback rather than `options`, which is the series block once the series has one.
+        .or_else(|| chart.format.data_label_options.as_ref().and_then(|o| u16::try_from(index).ok().and_then(|i| o.points.get(&i))));
     if point.is_some_and(|p| p.delete) {
         return None;
     }
@@ -682,6 +685,9 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
     if let Some(t) = chart_title(chart, &data) {
         let size = ctx.font_size("title", TITLE_SIZE.min(h * 0.12)).max(4.0);
         let format = chart.format.text_style("title");
+        // `text_role` uppercases what it paints, so fit the transformed string: measuring the
+        // original can let the painted title overflow (`ß` alone doubles in width).
+        let t = if format.caps.unwrap_or(false) { t.to_uppercase() } else { t };
         let t = ctx.fit_styled(&t, size, area.w, format.bold.unwrap_or(false), &format);
         ctx.text_role("title", w / 2.0, area.y, &t, size, TEXT, HAlign::Center, VAlign::Top);
         let used = size * 1.3 + 4.0;

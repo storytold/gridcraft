@@ -316,7 +316,9 @@ fn draw_picture(
     }
     let crop = source.unwrap_or([0.0, 0.0, 1.0, 1.0]);
     let crop = [crop[0].clamp(0.0, 1.0), crop[1].clamp(0.0, 1.0), crop[2].clamp(0.0, 1.0), crop[3].clamp(0.0, 1.0)];
-    if crop[2] <= crop[0] || crop[3] <= crop[1] {
+    // A mirrored tile reverses its endpoints (`right < left`), which the sampling below follows
+    // back the other way; only a crop with no extent has no pixels.
+    if crop[2] == crop[0] || crop[3] == crop[1] {
         return;
     }
     // Pixel centres, not tile edges, decide ownership: an outward-rounded edge would assign the

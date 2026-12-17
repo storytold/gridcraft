@@ -90,6 +90,32 @@ fn a_classic_fill_override_keeps_the_series_base_colour() {
     let cleared_xml = write(&cleared);
     assert!(!cleared_xml.contains("C80000"), "clearing the override removes the red fill: {cleared_xml}");
 }
+
+/// A colour chosen after the override was recorded must survive the next reopen, and a record
+/// with no override left must not be written.
+#[test]
+fn a_stale_base_colour_record_is_refreshed_and_dropped() {
+    let mut ch = chart(ChartKind::ColumnClustered);
+    let red = [0xC8, 0x00, 0x00, 0xFF];
+    let blue = gridcraft_model::Color::rgb(0x1F, 0x77, 0xB4);
+    ch.series[0].color = Some(blue);
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat { fill_color: Some(red), base_fill_color: Some(gridcraft_model::Color::Auto), ..Default::default() },
+    );
+
+    let back = read(&write(&ch));
+    assert_eq!(back.series[0].color, Some(blue), "the colour chosen after the override is not lost");
+    assert_eq!(back.format.series[&0].fill_color, Some(red), "the override itself survives");
+
+    let mut cleared = back;
+    cleared.format.series.get_mut(&0).unwrap().fill_color = None;
+    let cleared_back = read(&write(&cleared));
+    assert!(
+        cleared_back.format.series.get(&0).and_then(|series| series.base_fill_color).is_none(),
+        "no override left, so no base record: a later native fill is not mistaken for one"
+    );
+}
 #[test]
 fn point_fill_line_width_and_marker_round_trip() {
     let mut ch = chart(ChartKind::LineMarkers);
@@ -196,11 +222,14 @@ fn out_of_range_and_duplicate_indices_are_tolerated() {
     assert_eq!(points.get(&1).and_then(|p| p.fill_color), Some([0x11, 0x11, 0x11, 0xFF]));
     assert!(!points.contains_key(&3), "a point past the series' data is ignored");
 
-    // Without a cache the data length is unknown; an index past u16::MAX is capped, not dropped.
+    // Without a cache the data length is unknown; an index past u16::MAX cannot be addressed at
+    // all, so the entry is dropped instead of being clamped onto another point.
     let ser = format!("{}{}", dpt(70_000, &fill_style("ABCDEF")), "<c:val><c:numLit/></c:val>");
     let chart = read(&native_chart(&ser, None));
-    let points = &chart.format.series.get(&0).expect("series format").points;
-    assert_eq!(points.get(&u16::MAX).and_then(|p| p.fill_color), Some([0xAB, 0xCD, 0xEF, 0xFF]));
+    assert!(
+        chart.format.series.get(&0).is_none_or(|series| series.points.is_empty()),
+        "an unrepresentable index leaves no point override behind"
+    );
 }
 
 #[test]

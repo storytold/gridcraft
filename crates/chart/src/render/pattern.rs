@@ -600,18 +600,25 @@ fn tile_motifs(
                                 (Some(quad), Some(clipped)) => poly_area(clipped).abs() < poly_area(quad).abs() - EPS,
                                 _ => false,
                             };
-                            if let Some((p0, p1)) = clip_segment(a, b, piece)
+                            if bleeds {
+                                // The stroke crosses this piece's edge. Emit its clipped part even
+                                // when the centreline only touches the piece at one point: the
+                                // neighbouring piece clips the other side, so gating on the
+                                // centreline would leave a gap along the shared edge.
+                                if let Some(pts) = clipped_stroke
+                                    && pts.len() >= 3
+                                    && poly_area(&pts).abs() > EPS
+                                {
+                                    out.push(Prim::Polygon { pts, fill: pattern.foreground, stroke: None });
+                                    if out.len() - base >= MAX_PATTERN_PRIMS {
+                                        return false;
+                                    }
+                                }
+                            } else if let Some((p0, p1)) = clip_segment(a, b, piece)
                                 && distance(p0, p1) > EPS
                             {
-                                if bleeds {
-                                    if let Some(pts) = clipped_stroke
-                                        && pts.len() >= 3
-                                    {
-                                        out.push(Prim::Polygon { pts, fill: pattern.foreground, stroke: None });
-                                    }
-                                } else {
-                                    out.push(Prim::Line { pts: vec![p0, p1], color: pattern.foreground, width: *width, dash: false });
-                                }
+                                // Wholly inside the piece: the centreline is the stroke.
+                                out.push(Prim::Line { pts: vec![p0, p1], color: pattern.foreground, width: *width, dash: false });
                                 if out.len() - base >= MAX_PATTERN_PRIMS {
                                     return false;
                                 }
@@ -796,6 +803,43 @@ mod tests {
             let clipped = clip_to(&piece, &quad);
             assert!((poly_area(&clipped) - poly_area(&quad)).abs() < EPS, "no stroke escapes the area: {prim:?}");
         }
+    }
+
+    fn covers(prims: &[Prim], p: [f32; 2]) -> bool {
+        prims.iter().any(|prim| match prim {
+            Prim::Polygon { pts, .. } => {
+                let mut inside = false;
+                let mut j = pts.len().wrapping_sub(1);
+                for i in 0..pts.len() {
+                    let (a, b) = (pts[i], pts[j]);
+                    if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                        inside = !inside;
+                    }
+                    j = i;
+                }
+                inside
+            }
+            Prim::Line { pts, width, .. } => {
+                let (a, b) = (pts[0], pts[1]);
+                let ab = [b[0] - a[0], b[1] - a[1]];
+                let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1]).max(1e-9)).clamp(0.0, 1.0);
+                let d = [p[0] - (a[0] + ab[0] * t), p[1] - (a[1] + ab[1] * t)];
+                (d[0] * d[0] + d[1] * d[1]).sqrt() <= *width / 2.0 + 1e-3
+            }
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn a_hatch_stroke_crossing_the_internal_diagonal_leaves_no_gap() {
+        let prims = area_prims(&[[0.0, 0.0], [12.0, 0.0]], &[[0.0, 6.0], [12.0, 6.0]], &pat("horz", [200, 210, 220, 255])).expect("strip");
+        // The strip is two triangles meeting along (0,0)-(12,6). The `horz` stroke at y = 3 meets
+        // that diagonal at (6,3): its centreline only touches the upper triangle, while its band
+        // crosses it, so the upper triangle must still paint its clipped half of the stroke.
+        assert!(covers(&prims, [5.9, 2.8]), "the stroke crosses the diagonal without a gap: {prims:?}");
+        assert!(covers(&prims, [6.1, 2.8]), "and reaches the far side of the diagonal");
+        assert!(covers(&prims, [5.9, 3.2]), "the lower half of the stroke is painted");
+        assert!(covers(&prims, [6.1, 3.2]));
     }
 
     #[test]
