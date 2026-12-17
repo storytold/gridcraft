@@ -2,7 +2,7 @@
 //! and the transport to the host.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use js_sys::{Array, Function, Object, Promise, Reflect};
@@ -25,7 +25,7 @@ thread_local! {
     static SETTINGS: RefCell<Map<String, Json>> = RefCell::new(Map::new());
     /// Edits made since the last load, including removals: they survive a workbook switch until
     /// their own save succeeds or fails.
-    static SETTINGS_PENDING: RefCell<Map<String, Option<Json>>> = RefCell::new(Map::new());
+    static SETTINGS_PENDING: RefCell<BTreeMap<String, Option<Json>>> = RefCell::new(BTreeMap::new());
     /// The workbook the settings were loaded from, checked by the host before a save.
     static SETTINGS_BOOK: RefCell<String> = RefCell::new(String::new());
     static INSTALLED: Cell<bool> = const { Cell::new(false) };
@@ -774,7 +774,7 @@ impl Range {
     }
     /// `set({values, formulas, numberFormat, format: {...}})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        let nested = |k: &str, v: &JsValue, dry: bool| {
+        let mut nested = |k: &str, v: &JsValue, dry: bool| {
             (k == "format").then(|| if dry { self.format().set_dry(v.clone()) } else { self.format().set(v.clone()) })
         };
         set_all(&props, &["values", "formulas", "numberFormat"], &self.p, &mut nested, true)?;
@@ -831,7 +831,7 @@ impl RangeFormat {
     }
     /// `set({font: {...}, fill: {...}})`.
     pub fn set(&self, props: JsValue) -> Result<(), JsValue> {
-        let nested = |k: &str, v: &JsValue, dry: bool| match k {
+        let mut nested = |k: &str, v: &JsValue, dry: bool| match k {
             "font" => Some(if dry { self.font().set_dry(v.clone()) } else { self.font().set(v.clone()) }),
             "fill" => Some(if dry { self.fill().set_dry(v.clone()) } else { self.fill().set(v.clone()) }),
             _ => None,

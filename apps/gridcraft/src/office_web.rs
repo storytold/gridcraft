@@ -92,6 +92,9 @@ struct View {
     origin: Rc<RefCell<String>>,
     webview: Option<WebView>,
     rect: egui::Rect,
+    /// The window's pixels per point, updated by [`OfficeHost::show`]; a view loaded hidden has
+    /// no frame size of its own until it is shown, so it starts at 1.
+    scale: f32,
     visible: bool,
     /// Calls into the page's library waiting for the next flush (answers, function calls, events).
     scripts: Vec<String>,
@@ -156,7 +159,7 @@ impl Host {
         inner.views.retain(|_, v| !v.closed);
         let mut failed = Vec::new();
         for (key, view) in inner.views.iter_mut() {
-            let scale = _pixels_per_point.max(1.0);
+            let scale = view.scale.max(1.0);
             let bounds = Rect {
                 position: PhysicalPosition::new((view.rect.min.x * scale).round() as i32, (view.rect.min.y * scale).round() as i32).into(),
                 size: PhysicalSize::new((view.rect.width().max(1.0) * scale).round() as u32, (view.rect.height().max(1.0) * scale).round() as u32).into(),
@@ -164,6 +167,8 @@ impl Host {
             if view.webview.is_none() {
                 let k = key.clone();
                 let inbox = inbox.clone();
+                let nav_k = k.clone();
+                let nav_inbox = inbox.clone();
                 let origin = view.origin.clone();
                 let loaded = view.url.clone();
                 let mut builder = WebViewBuilder::new()
@@ -188,12 +193,12 @@ impl Host {
                             crate::open_with_system(&url);
                         }
                         if allowed && url != loaded {
-                            let mut q = match inbox.lock() {
+                            let mut q = match nav_inbox.lock() {
                                 Ok(g) => g,
                                 Err(p) => p.into_inner(),
                             };
                             if q.len() < 10_000 {
-                                q.push((k.clone(), r#"{"event":"navigated"}"#.into()));
+                                q.push((nav_k.clone(), r#"{"event":"navigated"}"#.into()));
                             }
                         }
                         allowed
@@ -248,13 +253,14 @@ fn call(function: &str, arg: &str) -> String {
 }
 
 impl OfficeHost for Host {
-    fn show(&mut self, key: &str, url: &str, rect: egui::Rect, _pixels_per_point: f32) {
+    fn show(&mut self, key: &str, url: &str, rect: egui::Rect, pixels_per_point: f32) {
         let mut inner = self.0.borrow_mut();
         let view = inner.views.entry(key.to_string()).or_insert_with(|| View {
             url: url.to_string(),
             origin: Rc::new(RefCell::new(https_origin(url).unwrap_or_default())),
             webview: None,
             rect,
+            scale: pixels_per_point,
             visible: true,
             scripts: Vec::new(),
             closed: false,
@@ -269,6 +275,7 @@ impl OfficeHost for Host {
         }
         view.url = url.to_string();
         view.rect = rect;
+        view.scale = pixels_per_point;
         view.visible = true;
     }
     fn hide(&mut self, key: &str) {
@@ -289,6 +296,7 @@ impl OfficeHost for Host {
             origin: Rc::new(RefCell::new(https_origin(url).unwrap_or_default())),
             webview: None,
             rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0)),
+            scale: 1.0,
             visible: false,
             scripts: Vec::new(),
             closed: false,
