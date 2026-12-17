@@ -116,6 +116,23 @@ fn a_scatter_horizontal_value_axis_keeps_the_x_text_role() {
     assert_eq!(back.format.text.get("y_axis").and_then(|t| t.size), Some(10.0));
 }
 
+/// A horizontal bar chart puts its category axis on the left and its value axis along the
+/// bottom; the value axis still owns the Y text roles, or its styles vanish on reload.
+#[test]
+fn a_bar_chart_value_axis_keeps_the_y_text_role() {
+    let mut ch = chart();
+    ch.kind = ChartKind::BarClustered;
+    ch.format.text.insert("x_axis".into(), ChartTextFormat { size: Some(11.0), ..Default::default() });
+    ch.format.text.insert("y_axis".into(), ChartTextFormat { size: Some(14.0), ..Default::default() });
+    ch.format.text.insert("x_axis_title".into(), ChartTextFormat { size: Some(12.0), ..Default::default() });
+    ch.format.text.insert("y_axis_title".into(), ChartTextFormat { size: Some(16.0), ..Default::default() });
+    let back = read(&without_extension(&written(&ch)));
+    assert_eq!(back.format.text.get("x_axis").and_then(|t| t.size), Some(11.0));
+    assert_eq!(back.format.text.get("y_axis").and_then(|t| t.size), Some(14.0), "the bottom value axis keeps the Y role");
+    assert_eq!(back.format.text.get("x_axis_title").and_then(|t| t.size), Some(12.0));
+    assert_eq!(back.format.text.get("y_axis_title").and_then(|t| t.size), Some(16.0));
+}
+
 #[test]
 fn native_text_properties_override_stored_ones() {
     let ch = styled();

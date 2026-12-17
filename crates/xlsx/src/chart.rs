@@ -1048,7 +1048,7 @@ fn read_format(
     });
     merge_native_surface_with(&mut format.plot_area, plot.child("spPr"), pictures);
     merge_native_surface_with(&mut format.chart_area, root.child("spPr"), pictures);
-    merge_native_text(&mut format, root, plot, pictures, primary);
+    merge_native_text(&mut format, root, plot, pictures, primary, scatter_axes);
     sanitize_chart_format(&mut format);
     format
 }
@@ -1674,7 +1674,14 @@ pub(crate) fn part_states_effects(part: &El) -> bool {
 
 /// Reads the chart's native `c:txPr` text properties into their roles: the chart-wide default,
 /// title, legend, data labels, and each primary axis's tick labels and title.
-fn merge_native_text(format: &mut gridcraft_model::ChartFormat, root: &El, plot: &El, pictures: PictureLookup<'_>, primary: &[&str]) {
+fn merge_native_text(
+    format: &mut gridcraft_model::ChartFormat,
+    root: &El,
+    plot: &El,
+    pictures: PictureLookup<'_>,
+    primary: &[&str],
+    scatter_axes: bool,
+) {
     fn merge(format: &mut gridcraft_model::ChartFormat, role: &str, part: Option<&El>, pictures: PictureLookup<'_>) {
         let Some(part) = part else { return };
         let native = text_props_from_part_with(part, pictures);
@@ -1694,9 +1701,12 @@ fn merge_native_text(format: &mut gridcraft_model::ChartFormat, root: &El, plot:
     merge(format, "data_labels", plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls")), pictures);
     // The category axis is the chart's x role wherever it is drawn (a bar chart puts it on the
     // left); a value axis is x only as a scatter chart's horizontal axis.
-    let role_is_x = |a: &El| match a.name.as_str() {
-        "catAx" | "dateAx" => true,
-        _ => matches!(a.child_val("axPos"), Some("b" | "t")),
+    let role_is_x = |a: &El| {
+        if scatter_axes {
+            a.name == "valAx" && matches!(a.child_val("axPos"), Some("b" | "t"))
+        } else {
+            matches!(a.name.as_str(), "catAx" | "dateAx")
+        }
     };
     let axes = || {
         plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")).map(|a| {
@@ -2053,18 +2063,35 @@ fn pattern_xml(pattern: &ChartPattern) -> Option<String> {
     ))
 }
 
+/// Where a model picture fill lives, so the extension keeps exactly the fills whose native
+/// element was not written. Tracking bytes alone conflated a visible fill with a hidden role
+/// that shares the same payload.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PictureSlot {
+    None,
+    ChartArea,
+    PlotArea,
+    Legend,
+    DataLabelFill,
+    DataLabelText,
+    PointLabelFill(u16),
+    PointLabelText(u16),
+    Text(String),
+    Series(usize),
+}
+
 /// Allocates media parts and chart-part relationships for picture fills.
 pub(crate) trait PictureSink {
     /// Writes the picture's media part (when needed) and returns the relationship id that
     /// `a:blip@r:embed` references; `None` writes no picture fill at all.
-    fn embed(&mut self, picture: &ChartPictureFill) -> Option<String>;
+    fn embed(&mut self, picture: &ChartPictureFill, slot: PictureSlot) -> Option<String>;
 }
 
 /// The sink for XML written outside a package (chartex): no media, no relationships.
 pub(crate) struct NoPicture;
 
 impl PictureSink for NoPicture {
-    fn embed(&mut self, _picture: &ChartPictureFill) -> Option<String> {
+    fn embed(&mut self, _picture: &ChartPictureFill, _slot: PictureSlot) -> Option<String> {
         None
     }
 }
@@ -2085,7 +2112,7 @@ impl PictureRids {
 
 #[cfg(test)]
 impl PictureSink for PictureRids {
-    fn embed(&mut self, _picture: &ChartPictureFill) -> Option<String> {
+    fn embed(&mut self, _picture: &ChartPictureFill, _slot: PictureSlot) -> Option<String> {
         self.next += 1;
         Some(format!("rId{}", self.next))
     }
@@ -2107,7 +2134,7 @@ impl<'a> ChartMedia<'a> {
 }
 
 impl PictureSink for ChartMedia<'_> {
-    fn embed(&mut self, picture: &ChartPictureFill) -> Option<String> {
+    fn embed(&mut self, picture: &ChartPictureFill, _slot: PictureSlot) -> Option<String> {
         let ext = crate::drawing::image_ext(&picture.mime, &picture.data);
         let key = (ext.to_string(), sha2::Sha256::digest(&*picture.data).into());
         if let Some(rid) = self.written.get(&key) {
@@ -2120,18 +2147,18 @@ impl PictureSink for ChartMedia<'_> {
         Some(rid)
     }
 }
-/// Remembers which picture payloads the native XML gained a relationship for, so fills whose
+/// Remembers which picture slots the native XML gained a relationship for, so fills whose
 /// element was omitted can be kept in the extension as a fallback.
 struct TrackingSink<'a> {
     inner: &'a mut dyn PictureSink,
-    written: std::collections::HashSet<[u8; 32]>,
+    written: std::collections::HashSet<PictureSlot>,
 }
 
 impl PictureSink for TrackingSink<'_> {
-    fn embed(&mut self, picture: &ChartPictureFill) -> Option<String> {
-        let rid = self.inner.embed(picture);
+    fn embed(&mut self, picture: &ChartPictureFill, slot: PictureSlot) -> Option<String> {
+        let rid = self.inner.embed(picture, slot.clone());
         if rid.is_some() {
-            self.written.insert(sha2::Sha256::digest(&*picture.data).into());
+            self.written.insert(slot);
         }
         rid
     }
@@ -2196,16 +2223,16 @@ fn blip_fill_xml(picture: &ChartPictureFill, rid: &str) -> String {
 }
 
 pub(crate) fn surface_xml(style: &gridcraft_model::ChartSurface, prefix: &str) -> String {
-    surface_xml_with(style, prefix, &mut NoPicture)
+    surface_xml_with(style, prefix, &mut NoPicture, PictureSlot::None)
 }
 
-pub(crate) fn surface_xml_with(style: &gridcraft_model::ChartSurface, prefix: &str, sink: &mut dyn PictureSink) -> String {
+pub(crate) fn surface_xml_with(style: &gridcraft_model::ChartSurface, prefix: &str, sink: &mut dyn PictureSink, slot: PictureSlot) -> String {
     if *style == Default::default() {
         return String::new();
     }
     let mut s = format!("<{prefix}:spPr>");
     if let Some(picture) = style.picture.clone().and_then(|picture| picture.sanitized())
-        && let Some(rid) = sink.embed(&picture)
+        && let Some(rid) = sink.embed(&picture, slot)
     {
         s.push_str(&blip_fill_xml(&picture, &rid));
     } else if let Some(pattern) = style.pattern.as_ref().and_then(pattern_xml) {
@@ -2388,33 +2415,31 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
     });
 }
 
-/// `written` is the set of picture payloads a native relationship was emitted for. Fills absent
+/// `written` is the set of picture slots a native relationship was emitted for. Fills absent
 /// from it (a hidden legend, an undrawn element) stay in the extension as a fallback; `None`
 /// means no native output exists and every picture is stripped.
-fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&std::collections::HashSet<[u8; 32]>>) {
-    let clear = |picture: &mut Option<ChartPictureFill>| {
-        if picture.as_ref().is_some_and(|picture| {
-            written.is_none()
-                || written.is_some_and(|written| {
-                    let hash: [u8; 32] = sha2::Sha256::digest(&*picture.data).into();
-                    written.contains(&hash)
-                })
-        }) {
+fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&std::collections::HashSet<PictureSlot>>) {
+    let clear = |picture: &mut Option<ChartPictureFill>, slot: PictureSlot| {
+        if written.is_none_or(|written| written.contains(&slot)) {
             *picture = None;
         }
     };
-    for surface in [&mut format.chart_area, &mut format.plot_area, &mut format.legend] {
-        clear(&mut surface.picture);
-    }
+    clear(&mut format.chart_area.picture, PictureSlot::ChartArea);
+    clear(&mut format.plot_area.picture, PictureSlot::PlotArea);
+    clear(&mut format.legend.picture, PictureSlot::Legend);
     if let Some(options) = &mut format.data_label_options {
-        clear(&mut options.fill.picture);
-        clear(&mut options.text.picture);
+        clear(&mut options.fill.picture, PictureSlot::DataLabelFill);
+        clear(&mut options.text.picture, PictureSlot::DataLabelText);
+        for (index, label) in &mut options.points {
+            clear(&mut label.fill.picture, PictureSlot::PointLabelFill(*index));
+            clear(&mut label.text.picture, PictureSlot::PointLabelText(*index));
+        }
     }
-    for style in format.text.values_mut() {
-        clear(&mut style.picture);
+    for (role, style) in format.text.iter_mut() {
+        clear(&mut style.picture, PictureSlot::Text(role.clone()));
     }
-    for style in format.series.values_mut() {
-        clear(&mut style.picture);
+    for (index, style) in format.series.iter_mut() {
+        clear(&mut style.picture, PictureSlot::Series(*index));
     }
 }
 
@@ -2435,7 +2460,7 @@ pub(crate) fn format_extension(format: &gridcraft_model::ChartFormat, prefix: &s
 
 /// As [`format_extension`], but keeps pictures whose native output was omitted as an extension
 /// fallback, so a hidden element's fill survives a save/reopen cycle.
-pub(crate) fn format_extension_native(format: &gridcraft_model::ChartFormat, prefix: &str, written: &std::collections::HashSet<[u8; 32]>) -> String {
+fn format_extension_native(format: &gridcraft_model::ChartFormat, prefix: &str, written: &std::collections::HashSet<PictureSlot>) -> String {
     let mut stored = format.clone();
     clear_pictures(&mut stored, Some(written));
     extension_xml(&stored, prefix)
@@ -3014,7 +3039,7 @@ fn series_format_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, g: G
         .picture
         .clone()
         .and_then(|picture| picture.sanitized())
-        .and_then(|picture| sink.embed(&picture).map(|rid| blip_fill_xml(&picture, &rid)));
+        .and_then(|picture| sink.embed(&picture, PictureSlot::Series(idx)).map(|rid| blip_fill_xml(&picture, &rid)));
     let fill = match picture {
         Some(blip) => blip,
         None => match spec.pattern.as_ref().and_then(pattern_xml) {
@@ -3090,12 +3115,12 @@ fn series_format_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, g: G
 }
 /// A stock series with a picture keeps the stock's no-line default; only explicit line settings
 /// replace it. The generic series writer would add a solid line and hide the marker fallback.
-fn stock_picture_xml(spec: &gridcraft_model::ChartSeriesFormat, sink: &mut dyn PictureSink) -> String {
+fn stock_picture_xml(spec: &gridcraft_model::ChartSeriesFormat, idx: usize, sink: &mut dyn PictureSink) -> String {
     let picture = spec
         .picture
         .clone()
         .and_then(|picture| picture.sanitized())
-        .and_then(|picture| sink.embed(&picture).map(|rid| blip_fill_xml(&picture, &rid)))
+        .and_then(|picture| sink.embed(&picture, PictureSlot::Series(idx)).map(|rid| blip_fill_xml(&picture, &rid)))
         .unwrap_or_default();
     let width = spec.line_width.unwrap_or(1.5);
     let mut x = format!("<c:spPr>{picture}<a:ln w=\"{}\">", (width * 12700.0).round() as u32);
@@ -3152,7 +3177,7 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
     let color = s.color.as_ref().and_then(|c: &Color| srgb(c, &wb.theme));
     if g == G::Stock && has_picture {
         let stock_spec = spec.cloned().unwrap_or_default();
-        x.push_str(&stock_picture_xml(&stock_spec, sink));
+        x.push_str(&stock_picture_xml(&stock_spec, idx, sink));
     } else if let Some(spec) = spec {
         x.push_str(&series_format_xml(spec, idx, g, color.as_deref(), sink));
     } else {
@@ -3297,22 +3322,27 @@ fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
 
 /// A part's `c:txPr` carrying the role's explicit text properties, or empty when it has none.
 pub(crate) fn text_txpr(style: Option<&gridcraft_model::ChartTextFormat>, prefix: &str) -> String {
-    text_txpr_with(style, prefix, &mut NoPicture)
+    text_txpr_with(style, prefix, &mut NoPicture, PictureSlot::None)
 }
 
-pub(crate) fn text_txpr_with(style: Option<&gridcraft_model::ChartTextFormat>, prefix: &str, sink: &mut dyn PictureSink) -> String {
+pub(crate) fn text_txpr_with(
+    style: Option<&gridcraft_model::ChartTextFormat>,
+    prefix: &str,
+    sink: &mut dyn PictureSink,
+    slot: PictureSlot,
+) -> String {
     let Some(style) = style else { return String::new() };
     if !text_has_props(style) {
         return String::new();
     }
     format!(
         "<{prefix}:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>{}</a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></{prefix}:txPr>",
-        text_rpr(style, "defRPr", sink)
+        text_rpr(style, "defRPr", sink, slot)
     )
 }
 
 /// An `a:rPr`/`a:defRPr` with only the properties the role sets, in schema order.
-fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn PictureSink) -> String {
+fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn PictureSink, slot: PictureSlot) -> String {
     let mut attrs = String::new();
     if let Some(size) = style.size.filter(|size| size.is_finite()) {
         let _ = write!(attrs, " sz=\"{}\"", (size * 100.0).round() as i64);
@@ -3328,7 +3358,7 @@ fn text_rpr(style: &gridcraft_model::ChartTextFormat, tag: &str, sink: &mut dyn 
     }
     let mut inner = String::new();
     if let Some(picture) = style.picture.clone().and_then(|picture| picture.sanitized())
-        && let Some(rid) = sink.embed(&picture)
+        && let Some(rid) = sink.embed(&picture, slot)
     {
         inner.push_str(&blip_fill_xml(&picture, &rid));
     } else if let Some(pattern) = style.pattern.as_ref().and_then(pattern_xml) {
@@ -3376,9 +3406,9 @@ fn point_labels_xml(index: u16, label: &gridcraft_model::ChartPointLabels, sink:
     if let Some(number_format) = label.number_format.as_deref().filter(|format| !format.is_empty()) {
         let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
     }
-    s.push_str(&surface_xml_with(&label.fill, "c", sink));
+    s.push_str(&surface_xml_with(&label.fill, "c", sink, PictureSlot::PointLabelFill(index)));
     if text_has_props(&label.text) {
-        s.push_str(&text_txpr_with(Some(&label.text), "c", sink));
+        s.push_str(&text_txpr_with(Some(&label.text), "c", sink, PictureSlot::PointLabelText(index)));
     }
     if let Some(position) = label.position.as_deref().and_then(label_position_to_xml) {
         let _ = write!(s, "<c:dLblPos val=\"{position}\"/>");
@@ -3402,7 +3432,6 @@ fn point_labels_xml(index: u16, label: &gridcraft_model::ChartPointLabels, sink:
 fn dlbls(ch: &Chart, sink: &mut dyn PictureSink) -> String {
     let show = ch.data_labels;
     let options = ch.format.data_label_options.as_ref().filter(|_| show);
-    let role_txpr = text_txpr_with(ch.format.text.get("data_labels"), "c", sink);
     let mut s = String::from("<c:dLbls>");
     match options {
         Some(options) => {
@@ -3415,14 +3444,16 @@ fn dlbls(ch: &Chart, sink: &mut dyn PictureSink) -> String {
             if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
                 let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
             }
-            s.push_str(&surface_xml_with(&options.fill, "c", sink));
+            s.push_str(&surface_xml_with(&options.fill, "c", sink, PictureSlot::DataLabelFill));
             // The renderer merges the option text over the role property by property; the writer
             // must emit that merged result, or a role-only bold/size/colour never reaches Excel.
             let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
             merge_text_props(&mut merged, &options.text);
             if text_has_props(&merged) {
-                s.push_str(&text_txpr_with(Some(&merged), "c", sink));
+                let slot = if options.text.picture.is_some() { PictureSlot::DataLabelText } else { PictureSlot::Text("data_labels".into()) };
+                s.push_str(&text_txpr_with(Some(&merged), "c", sink, slot));
             } else {
+                let role_txpr = text_txpr_with(ch.format.text.get("data_labels"), "c", sink, PictureSlot::Text("data_labels".into()));
                 s.push_str(&role_txpr);
             }
             if let Some(position) = options.position.as_deref().and_then(label_position_to_xml) {
@@ -3444,6 +3475,7 @@ fn dlbls(ch: &Chart, sink: &mut dyn PictureSink) -> String {
             }
         }
         None => {
+            let role_txpr = text_txpr_with(ch.format.text.get("data_labels"), "c", sink, PictureSlot::Text("data_labels".into()));
             let _ = write!(
                 s,
                 "{role_txpr}<c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/>",
@@ -3528,16 +3560,17 @@ fn group_xml(
     }
 }
 
-fn title_xml(t: &str, style: Option<&gridcraft_model::ChartTextFormat>, sink: &mut dyn PictureSink) -> String {
+fn title_xml(t: &str, style: Option<&gridcraft_model::ChartTextFormat>, sink: &mut dyn PictureSink, role: &str) -> String {
+    let slot = PictureSlot::Text(role.to_string());
     let mut s = String::from("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>");
     // Excel reads the displayed title's colour and weight from the run properties, not from
     // `c:txPr`; write both so the native surface and our own reader agree.
-    let run = style.filter(|style| text_has_props(style)).map(|style| text_rpr(style, "rPr", sink)).unwrap_or_default();
+    let run = style.filter(|style| text_has_props(style)).map(|style| text_rpr(style, "rPr", sink, slot.clone())).unwrap_or_default();
     for line in t.split('\n') {
         let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r>{run}<a:t>{}</a:t></a:r></a:p>", esc(line));
     }
     s.push_str("</c:rich></c:tx><c:overlay val=\"0\"/>");
-    s.push_str(&text_txpr_with(style, "c", sink));
+    s.push_str(&text_txpr_with(style, "c", sink, slot));
     s.push_str("</c:title>");
     s
 }
@@ -3585,7 +3618,12 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
     if a.grid || (a.id <= 2 && category_grid && chart.format.vertical_gridlines) {
         // Stroke names follow visual orientation; visibility remains category/value-role based.
         let style = if matches!(a.pos, "b" | "t") { &chart.format.vertical_gridline } else { &chart.format.horizontal_gridline };
-        let sp = surface_xml_with(&gridcraft_model::ChartSurface { border: style.color, border_width: style.width, ..Default::default() }, "c", sink);
+        let sp = surface_xml_with(
+            &gridcraft_model::ChartSurface { border: style.color, border_width: style.width, ..Default::default() },
+            "c",
+            sink,
+            PictureSlot::None,
+        );
         if sp.is_empty() {
             s.push_str("<c:majorGridlines/>");
         } else {
@@ -3594,7 +3632,7 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
     }
     if let Some(t) = a.title {
         let role = if x_roles { "x_axis_title" } else { "y_axis_title" };
-        s.push_str(&title_xml(t, chart.format.text.get(role), sink));
+        s.push_str(&title_xml(t, chart.format.text.get(role), sink, role));
     }
     let _ = write!(
         s,
@@ -3608,10 +3646,11 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
         &gridcraft_model::ChartSurface { border: options.line.color, border_width: options.line.width, ..Default::default() },
         "c",
         sink,
+        PictureSlot::None,
     ));
     if a.id <= 2 {
         let role = if x_roles { "x_axis" } else { "y_axis" };
-        s.push_str(&text_txpr_with(chart.format.text.get(role), "c", sink));
+        s.push_str(&text_txpr_with(chart.format.text.get(role), "c", sink, PictureSlot::Text(role.to_string())));
     }
     let _ = write!(s, "<c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>", a.cross, if a.crosses_max { "max" } else { "autoZero" });
     if a.cat {
@@ -3673,7 +3712,7 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
     // `None` is the automatic title; an empty title is one that was turned off.
     match &ch.title {
         Some(t) if !t.is_empty() => {
-            s.push_str(&title_xml(t, ch.format.text.get("title"), &mut sink));
+            s.push_str(&title_xml(t, ch.format.text.get("title"), &mut sink, "title"));
             s.push_str("<c:autoTitleDeleted val=\"0\"/>");
         }
         Some(_) => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),
@@ -3799,7 +3838,7 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
             u8::from(t.show_keys)
         );
     }
-    s.push_str(&surface_xml_with(&ch.format.plot_area, "c", &mut sink));
+    s.push_str(&surface_xml_with(&ch.format.plot_area, "c", &mut sink, PictureSlot::PlotArea));
     s.push_str("</c:plotArea>");
     let pos = match ch.legend {
         LegendPos::None => None,
@@ -3813,15 +3852,15 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
             s,
             "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"{}\"/>{}{}</c:legend>",
             u8::from(ch.format.legend_overlay),
-            surface_xml_with(&ch.format.legend, "c", &mut sink),
-            text_txpr_with(ch.format.text.get("legend"), "c", &mut sink)
+            surface_xml_with(&ch.format.legend, "c", &mut sink, PictureSlot::Legend),
+            text_txpr_with(ch.format.text.get("legend"), "c", &mut sink, PictureSlot::Text("legend".into()))
         );
     }
     s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart>");
     let mut chart_area = ch.format.chart_area.clone();
     chart_area.border_width = chart_area.border_width.or(ch.format.border_width);
-    s.push_str(&surface_xml_with(&chart_area, "c", &mut sink));
-    s.push_str(&text_txpr_with(ch.format.text.get("chart"), "c", &mut sink));
+    s.push_str(&surface_xml_with(&chart_area, "c", &mut sink, PictureSlot::ChartArea));
+    s.push_str(&text_txpr_with(ch.format.text.get("chart"), "c", &mut sink, PictureSlot::Text("chart".into())));
     s.push_str(&format_extension_native(&ch.format, "c", &sink.written));
     s.push_str("</c:chartSpace>");
     s

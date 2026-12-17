@@ -266,6 +266,11 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let kind = chart_kind(&t, &sub);
+    // A ChartEx chart has no native picture path and its format extension strips pictures:
+    // reject one at insertion instead of storing a fill that is silently lost on save.
+    if gridcraft_xlsx::chartex::is_chartex(kind) && super::format_pictures(&format).next().is_some() {
+        return Err(bad("insert.chart", "Picture fills cannot be saved for this chart type"));
+    }
     let (bounds, by_rows, mut series) = series_from_areas(sh, &areas)?;
     if series.is_empty() {
         return Err(EngineError::Other("Select data for the chart first.".into()));

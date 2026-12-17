@@ -229,6 +229,26 @@ fn picture_on_a_hidden_legend_survives_a_reopen() {
     assert!(!shown_xml.contains("\"picture\""), "the picture is not duplicated: {shown_xml}");
 }
 #[test]
+fn a_hidden_legend_picture_sharing_bytes_with_a_visible_fill_survives() {
+    let fill = picture();
+    let mut ch = chart();
+    ch.legend = LegendPos::None;
+    ch.format.chart_area = ChartSurface { picture: Some(fill.clone()), ..Default::default() };
+    ch.format.legend.picture = Some(ChartPictureFill { alpha: Some(50), ..fill });
+    let bytes = write_xlsx(&workbook(vec![ch])).unwrap();
+    let xml = text(&bytes, "xl/charts/chart1.xml");
+    assert!(xml.contains("<a:blipFill>"), "the visible chart area picture is written natively: {xml}");
+    assert!(!xml.contains("<c:legend"), "the hidden legend has no native element: {xml}");
+
+    let back = read_xlsx(&bytes).unwrap().0;
+    let format = &back.sheets[0].charts[0].format;
+    assert!(format.chart_area.picture.is_some(), "the visible picture is read from the native fill");
+    let legend = format.legend.picture.as_ref().expect("the hidden legend picture survives in the extension");
+    assert_eq!(legend.data.to_vec(), png());
+    assert_eq!(legend.alpha, Some(50), "the hidden fill keeps its own alpha");
+}
+
+#[test]
 fn stock_picture_keeps_the_stock_line_and_marker_defaults() {
     let mut ch = chart();
     ch.kind = ChartKind::Stock;

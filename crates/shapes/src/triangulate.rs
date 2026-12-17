@@ -56,12 +56,11 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
     let mut points: Vec<[f32; 2]> = outer.to_vec();
     let mut rings: Vec<Vec<usize>> = Vec::with_capacity(holes.len());
     for hole in holes {
-        if hole.len() < 3 {
-            continue;
-        }
         let start = points.len();
         points.extend_from_slice(hole);
-        rings.push((start..points.len()).collect());
+        if hole.len() >= 3 {
+            rings.push((start..points.len()).collect());
+        }
     }
     let Some((mut outline, scale)) = clean(outer) else {
         return Vec::new();
@@ -401,6 +400,24 @@ mod tests {
         }
         // A region without holes is the plain polygon triangulation.
         assert_eq!(region_indices(&outer, &[]), triangle_indices(&outer));
+    }
+
+    #[test]
+    fn a_degenerate_hole_does_not_shift_later_hole_indices() {
+        let outer = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let sliver = [[10.0, 10.0], [20.0, 20.0]];
+        let hole = [[25.0, 25.0], [75.0, 25.0], [75.0, 75.0], [25.0, 75.0]];
+        let holes = [&sliver[..], &hole[..]];
+        let points = joined(&outer, &holes);
+        let tris = region_indices(&outer, &holes);
+        assert!(!tris.is_empty());
+        assert!(tris.iter().flatten().all(|&i| (i as usize) < points.len()), "indices stay in the joined list");
+        // The skipped 2-point hole owns indices 4..6 of the caller's list, so no triangle may use it.
+        assert!(
+            tris.iter().flatten().all(|&i| (i as usize) < 4 || (i as usize) >= 6),
+            "triangles point at the valid hole, not the degenerate one: {tris:?}"
+        );
+        assert!((area(&points, &tris) - 7_500.0).abs() < 1e-3, "the ring covers 100x100 minus the valid hole");
     }
 
     #[test]

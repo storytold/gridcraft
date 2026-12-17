@@ -126,6 +126,9 @@ impl Mask {
     /// The tinted RGBA image, with an optional inner shadow in its own colour and opacity.
     fn rgba(&self, color: Color32, shadow: Option<(&Mask, [u8; 4], u8)>) -> ColorImage {
         let mut pixels = Vec::with_capacity(self.w * self.h);
+        // `from_rgba_unmultiplied` below premultiplies the output once: blend and emit the
+        // unmultiplied text channels, never `Color32`'s premultiplied bytes.
+        let [tr, tg, tb, _] = color.to_srgba_unmultiplied();
         for (i, cov) in self.alpha.iter().enumerate() {
             // `ChartShadow.alpha` is a 0–100 percentage; the colour's own alpha is respected too,
             // so a transparent configured shadow never darkens the text. Keep the raw channels:
@@ -139,11 +142,7 @@ impl Mask {
             // never a translucent black copy of the text.
             let mix = |text: u8, shade: u8| (shade as f32 * s + text as f32 * (1.0 - s)).round() as u8;
             let a = (cov.clamp(0.0, 1.0) * color.a() as f32).round() as u8;
-            let (r, g, b) = if s > 0.0 {
-                (mix(color.r(), shade[0]), mix(color.g(), shade[1]), mix(color.b(), shade[2]))
-            } else {
-                (color.r(), color.g(), color.b())
-            };
+            let (r, g, b) = if s > 0.0 { (mix(tr, shade[0]), mix(tg, shade[1]), mix(tb, shade[2])) } else { (tr, tg, tb) };
             pixels.push(Color32::from_rgba_unmultiplied(r, g, b, a));
         }
         ColorImage { size: [self.w, self.h], source_size: egui::vec2(self.w as f32, self.h as f32), pixels }
@@ -214,7 +213,7 @@ pub(crate) fn paint(
         if dx == 0.0 && dy == 0.0 && sigma <= 0.0 {
             return None;
         }
-        let shadow_color = s.color.unwrap_or([color.r(), color.g(), color.b(), color.a()]);
+        let shadow_color = s.color.unwrap_or_else(|| color.to_srgba_unmultiplied());
         let offset = base.inner_shadow((dx * zoom * scale).round() as i64, (dy * zoom * scale).round() as i64, sigma);
         Some((offset, shadow_color, s.alpha.unwrap_or(100)))
     });
@@ -507,6 +506,13 @@ mod tests {
         let transparent: [u8; 4] = [0, 0, 0, 0];
         let image = mask.rgba(text, Some((&shadow, transparent, 100)));
         assert_eq!(image.pixels[0], text, "a transparent configured shadow leaves text unchanged");
+        let translucent_text = Color32::from_rgba_unmultiplied(255, 0, 0, 128);
+        let image = mask.rgba(translucent_text, None);
+        assert_eq!(image.pixels[0], translucent_text, "no shadow leaves translucent text unchanged");
+        let blue: [u8; 4] = [0, 0, 255, 255];
+        let half = Mask { w: 1, h: 1, alpha: vec![0.5] };
+        let image = mask.rgba(translucent_text, Some((&half, blue, 100)));
+        assert_eq!(image.pixels[0], Color32::from_rgba_unmultiplied(128, 0, 128, 128), "a half-coverage shadow blends unmultiplied text channels");
     }
 
     #[test]

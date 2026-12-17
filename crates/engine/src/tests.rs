@@ -7196,6 +7196,24 @@ fn box_whisker_quartile_methods_survive_xlsx() {
 }
 
 #[test]
+fn insert_chart_rejects_picture_fills_on_chartex_kinds() {
+    let mut s = s();
+    chart_data(&mut s);
+    let red = crate::io::base64_encode(&tiny_png());
+    let format = json!({"chart_area": {"picture": {"data": red, "mime": "image/png"}}});
+    for kind in ["funnel", "treemap", "waterfall", "sunburst"] {
+        let before = s.doc().unwrap().wb.clone();
+        let result = s.execute("insert.chart", json!({"range": "A1:C7", "type": kind, "format": format.clone()}));
+        assert!(result.is_err(), "{kind}: a picture fill must be rejected: {result:?}");
+        assert!(s.doc().unwrap().wb.active().unwrap().charts.is_empty(), "{kind}: no chart inserted");
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before), "{kind}: workbook unchanged");
+    }
+    // The same format still inserts on a classic chart, so the guard is ChartEx-specific.
+    s.execute("insert.chart", json!({"range": "A1:C7", "type": "column", "format": format})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().charts.len(), 1);
+}
+
+#[test]
 fn chart_format_overrides_are_validated_and_applied_atomically() {
     let mut s = s();
     chart_data(&mut s);
