@@ -258,11 +258,70 @@ fn latin_fallback_groups_families_in_preference_order() {
     }
 }
 
+/// A deterministic covering fixture for the Latin fallback test: the bundled Ubuntu face with a
+/// synthetic cmap that maps ẞ and ự to its existing S and u glyphs. No font file is added to the
+/// repository; this lets the loader's "later covering candidate" path run on any host.
+fn covering_latin_fixture() -> Option<Vec<u8>> {
+    let mut font = epaint_default_fonts::UBUNTU_LIGHT.to_vec();
+    let num_tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+    let cmap_rec = (0..num_tables).map(|i| 12 + i * 16).find(|&r| &font[r..r + 4] == b"cmap")?;
+    let (s_glyph, u_glyph) = {
+        use skrifa::MetadataProvider;
+        let face = skrifa::FontRef::from_index(&font, 0).ok()?;
+        let cmap = face.charmap();
+        (u16::try_from(cmap.map('S')?.to_u32()).ok()?, u16::try_from(cmap.map('u')?.to_u32()).ok()?)
+    };
+    // One format-4 subtable: ẞ and ự map to the S and u glyphs, followed by the 0xFFFF sentinel.
+    let segs = [(0x1E9Eu16, s_glyph), (0x1EF1u16, u_glyph), (0xFFFFu16, 0u16)];
+    let mut sub = Vec::new();
+    let length = (16 + 8 * segs.len()) as u16;
+    for v in [4u16, length, 0, (segs.len() * 2) as u16, 4, 1, 2] {
+        sub.extend_from_slice(&v.to_be_bytes());
+    }
+    for (code, _) in segs {
+        sub.extend_from_slice(&code.to_be_bytes());
+    }
+    sub.extend_from_slice(&0u16.to_be_bytes()); // reservedPad
+    for (code, _) in segs {
+        sub.extend_from_slice(&code.to_be_bytes());
+    }
+    for (i, (code, glyph)) in segs.iter().enumerate() {
+        let delta = if i + 1 == segs.len() { 1u16 } else { glyph.wrapping_sub(*code) };
+        sub.extend_from_slice(&delta.to_be_bytes());
+    }
+    for _ in segs {
+        sub.extend_from_slice(&0u16.to_be_bytes());
+    }
+    // cmap header + one Windows Unicode BMP encoding record pointing at offset 12.
+    let mut cmap = Vec::new();
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&3u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&12u32.to_be_bytes());
+    cmap.extend_from_slice(&sub);
+    while !font.len().is_multiple_of(4) {
+        font.push(0);
+    }
+    let offset = font.len() as u32;
+    let length = cmap.len() as u32;
+    let checksum = cmap.chunks(4).fold(0u32, |sum, chunk| {
+        let mut word = [0u8; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        sum.wrapping_add(u32::from_be_bytes(word))
+    });
+    font.extend_from_slice(&cmap);
+    font[cmap_rec + 4..cmap_rec + 8].copy_from_slice(&checksum.to_be_bytes());
+    font[cmap_rec + 8..cmap_rec + 12].copy_from_slice(&offset.to_be_bytes());
+    font[cmap_rec + 12..cmap_rec + 16].copy_from_slice(&length.to_be_bytes());
+    Some(font)
+}
+
 #[test]
 /// The Latin loader rejects a readable face that lacks ẞ/ự and takes a later candidate that maps
 /// them; with no covering candidate it installs nothing.
 fn latin_fallback_checks_the_loaded_face_covers_the_glyphs() {
-    use super::font_fallback::{latin, latin_covers};
+    use super::font_fallback::latin_covers;
     let dir = std::env::temp_dir().join(format!("gridcraft-latin-coverage-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -276,16 +335,16 @@ fn latin_fallback_checks_the_loaded_face_covers_the_glyphs() {
     assert!(loaded.is_empty(), "a face without ẞ/ự is not accepted");
     assert!(!none.font_data.contains_key("sys-latin"));
 
-    let Some((good, index)) = latin().into_iter().find(|(p, i)| try_load(&[(p.as_str(), *i)]).is_some_and(|fd| latin_covers(&fd))) else {
-        eprintln!("skipped the later-candidate half: no installed Latin face maps ẞ and ự");
-        let _ = std::fs::remove_dir_all(&dir);
-        return;
-    };
+    let covering_path = dir.join("covering.ttf");
+    std::fs::write(&covering_path, covering_latin_fixture().expect("covering fixture")).expect("write covering fixture");
+    let covering = covering_path.to_string_lossy().into_owned();
+    assert!(latin_covers(&try_load(&[(covering.as_str(), 0)]).expect("the covering fixture parses")), "the covering fixture maps ẞ and ự");
+
     let mut fonts = FontDefinitions::default();
-    let loaded = load_faces(&mut fonts, vec![("sys-latin", vec![(incomplete, 0), (good, index)])], Vec::new());
+    let loaded = load_faces(&mut fonts, vec![("sys-latin", vec![(incomplete, 0), (covering, 0)])], Vec::new());
     assert_eq!(loaded, vec!["sys-latin".to_string()], "the later covering candidate is loaded");
     let face = fonts.font_data.get("sys-latin").expect("loaded");
-    assert!(latin_covers(face), "the installed face maps ẞ and ự");
+    assert!(latin_covers(face), "the loaded face maps ẞ and ự");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
