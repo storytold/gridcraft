@@ -1204,6 +1204,9 @@ fn read_format(
             // while a property whose native element is missing keeps its stored value.
             if let Some(custom) = custom {
                 merge_stored_series(&mut spec, custom, ser, bar_area);
+                // The series' own label overrides merge over these stored entries below; keep
+                // them through the native series rebuild so extension-only effects survive.
+                spec.label_points = custom.label_points.clone();
             }
             spec.points = read_series_points(ser, custom);
             if spec != gridcraft_model::ChartSeriesFormat::default() {
