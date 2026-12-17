@@ -111,21 +111,23 @@ doesn't exist, a cell outside the grid), is refused before anything runs:
    Undo and Redo, and pressing a form control (`control.press`), never run in a macro. File ›
    Properties runs, and so do exports and printing (`file.exportPdf`, `exportCsv`, `exportHtml`, `print`, `printPreview`, `saveBytes`)
    that only produce bytes. Reading or writing a file (`data.getData`, `data.fromTextCsv`,
-   `insert.picture` or `pageLayout.background` with a `path`, or an export or print with a
-   `path`) needs the command in the macro's `permissions`. Any `path` other than `null` counts,
-   including a blank one and a token, and the policy is checked again on the parameters as they
-   are when the step runs. A macro that touches files, or that came with a workbook opened from
-   a file, runs once the person approves it: the call fails with `approve: …` and runs with
-   `approve: true`. Approval lasts for the session, until the macro changes. Every step other
-   than an approved file step runs inside the file sandbox that scripts use, so no other
-   parameter reaches a file either.
+   `data.fromPicture`, `insert.picture` or `pageLayout.background` with a `path`, or an export
+   or print with a `path`) needs the command in the macro's `permissions`. Any `path` other than
+   `null` counts, including a blank one and a token, and the policy is checked again on the
+   parameters as they are when the step runs. From Picture (`data.fromPicture`) sends its picture
+   to the vision model, a service outside the workbook, so a macro that runs it asks for approval
+   first, with or without a `path`. A macro that touches files, sends a picture to the vision
+   model, or that came with a workbook opened from a file, runs once the person approves it: the
+   call fails with `approve: …` and runs with `approve: true`. Approval lasts for the session,
+   until the macro changes. Every step other than an approved file step runs inside the file
+   sandbox that scripts use, so no other parameter reaches a file either.
 2. **Footprint.** Unless the conflict rule is `overwrite`, the macro first runs in dry-run mode on
    the real workbook, and everything is put back. Cells it would write outside its inputs that
    hold data, and sheets and objects it would delete, are conflicts, handled by `onConflict` (or
    the macro's `output.onConflict`): `ask` (the call fails with `confirm: …`; `overwrite: true`
    answers it), `fail`, `overwrite`, `shiftDown` or `shiftRight` (Insert Cells makes room, then
-   the footprint is checked again). Steps that touch files, and Solver, end the dry run early;
-   the footprint then says it is partial. Unless the rule is `overwrite`, the run also checks
+   the footprint is checked again). Steps that touch files, Solver and From Picture end the dry
+   run early; the footprint then says it is partial. Unless the rule is `overwrite`, the run also checks
    every step as it goes, since the footprint can miss a write: it is partial, or a value such as
    RAND or NOW sends the run another way than the dry run. A step that writes over cells, sheets
    or objects that held data when the run started stops the run and rolls the workbook back (a
@@ -368,6 +370,10 @@ Automate scripts (`automate.recordActions`, `newScript`, `allScripts`, `runScrip
 (`_sc_scripts`) and results, and View › Macros (`view.macros`) still lists them. Macro commands
 neither read nor change their storage; a recording keeps the steps a script run ran while it
 recorded. A workbook can hold a script and a macro with the same name.
+
+A script step stays inside the workbook: file commands, any `path` parameter, links, window
+switches and From Picture (`data.fromPicture`, which sends the picture to the vision model) are
+refused before any step runs.
 
 A VBA project in an `.xlsm` or `.xltm` file is preserved on save and never run. GridCraft macros
 are stored apart from it.

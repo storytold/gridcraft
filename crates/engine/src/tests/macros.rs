@@ -2514,3 +2514,29 @@ fn a_step_that_deletes_a_form_control_after_a_partial_footprint_is_caught() {
     s.execute("macro.run", json!({"name": "Drop", "inputs": "A1", "overwrite": true})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().controls.is_empty());
 }
+
+/// From Picture sends the picture to the vision model: a macro asks before it runs, and the
+/// footprint dry run stops before the step instead of recognizing during Check.
+#[test]
+fn a_macro_picture_step_asks_and_its_check_never_calls_the_vision_model() {
+    let mut s = s();
+    let vision = Arc::new(super::CountingVision::new(Ok(r#"{"rows":[["Item","Qty"],["Pens","4"]]}"#.into())));
+    s.vision = Some(vision.clone());
+    let png = crate::io::base64_encode(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]);
+    let step = json!({"command": "data.fromPicture", "params": {"base64": png, "mime": "image/png", "at": "A1"}});
+    put(&mut s, json!({"name": "ReadPicture", "steps": [step]}));
+    // Nothing runs before the person approves it: Check answers with the question only.
+    let c = s.execute("macro.check", json!({"name": "ReadPicture"})).unwrap();
+    assert_eq!(c["needsApproval"], json!(["sends a picture to the vision model"]), "{c}");
+    assert!(c.get("footprint").is_none(), "{c}");
+    assert_eq!(vision.calls(), 0, "Check asks without sending the picture");
+    // Approved, the run recognizes once...
+    let r = s.execute("macro.run", json!({"name": "ReadPicture", "approve": true})).unwrap();
+    assert_eq!(r["ran"], 1, "{r}");
+    assert_eq!(vision.calls(), 1);
+    // ...and a later Check stops before the step instead of recognizing again.
+    let c = s.execute("macro.check", json!({"name": "ReadPicture"})).unwrap();
+    assert_eq!(c["footprint"]["partial"]["step"], "1", "{c}");
+    assert!(c["footprint"]["partial"]["reason"].as_str().unwrap_or_default().contains("can't be previewed"), "{c}");
+    assert_eq!(vision.calls(), 1, "Check never calls the recognizer");
+}

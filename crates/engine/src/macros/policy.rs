@@ -1,8 +1,8 @@
 //! What a macro step may run. Macros run commands, so this keeps a macro from saving, opening or
-//! closing files, driving the app, running other macros, or reading and writing files without the
-//! person knowing. It goes by command id and the `path` parameter; the runner also runs every
-//! step except an approved file step inside the scripts' file sandbox, so a command that touches a
-//! file under another parameter can't either.
+//! closing files, driving the app, running other macros, sending pictures to the vision model, or
+//! reading and writing files without the person knowing. It goes by command id and the `path`
+//! parameter; the runner also runs every step except an approved file step inside the scripts' file
+//! sandbox, so a command that touches a file under another parameter can't either.
 
 use serde_json::Value as Json;
 
@@ -45,7 +45,7 @@ const DENIED: &[(&str, &str)] = &[
 const ALLOWED: &[&str] = &["file.properties"];
 
 /// Commands that read a file when given a `path`.
-const READS_FILES: &[&str] = &["data.getData", "data.fromTextCsv", "insert.picture", "pageLayout.background"];
+const READS_FILES: &[&str] = &["data.getData", "data.fromTextCsv", "data.fromPicture", "insert.picture", "pageLayout.background"];
 
 /// File commands that only produce bytes unless given a `path` (then they write a file).
 const EXPORTS: &[&str] = &["file.exportPdf", "file.exportCsv", "file.exportHtml", "file.print", "file.printPreview", "file.saveBytes"];
@@ -72,6 +72,10 @@ pub fn macro_policy(id: &str, params: &Json, trust: Trust) -> Policy {
         Policy::Deny((*why).into())
     } else if READS_FILES.contains(&id) && has_path {
         Policy::NeedsPermission("reads a file".into())
+    } else if id == "data.fromPicture" {
+        // From Picture sends the picture to the vision model (a service outside the workbook, run
+        // by the desktop app): whatever the workbook's trust, the person approves it first.
+        Policy::Ask("sends a picture to the vision model".into())
     } else {
         Policy::Allow
     };
@@ -81,10 +85,11 @@ pub fn macro_policy(id: &str, params: &Json, trust: Trust) -> Policy {
     }
 }
 
-/// Whether the footprint dry run can preview a command. Solver can take long, so a dry run stops
-/// before it and reports the footprint as partial.
+/// Whether the footprint dry run can preview a command. Solver can take long and From Picture
+/// sends the picture to the vision model, so a dry run stops before either and reports the
+/// footprint as partial.
 pub fn previewable(id: &str) -> bool {
-    id != "data.solver"
+    !matches!(id, "data.solver" | "data.fromPicture")
 }
 
 #[cfg(test)]
@@ -118,9 +123,27 @@ mod tests {
             assert!(matches!(macro_policy(id, &none, Trust::Local), Policy::Deny(_)), "{id}");
             assert!(matches!(macro_policy(id, &path, Trust::FromFile), Policy::Deny(_)), "{id}");
         }
-        for id in ["data.getData", "data.fromTextCsv", "insert.picture", "pageLayout.background", "file.exportPdf", "file.print", "file.exportCsv"] {
+        for id in [
+            "data.getData",
+            "data.fromTextCsv",
+            "data.fromPicture",
+            "insert.picture",
+            "pageLayout.background",
+            "file.exportPdf",
+            "file.print",
+            "file.exportCsv",
+        ] {
             assert!(matches!(macro_policy(id, &path, Trust::Local), Policy::NeedsPermission(_)), "{id}");
             assert!(matches!(macro_policy(id, &path, Trust::FromFile), Policy::NeedsPermission(_)), "{id}");
+        }
+        // From Picture sends the picture to the vision model even without a path: a macro asks
+        // before it runs, whatever the workbook's trust.
+        for trust in [Trust::Local, Trust::FromFile] {
+            assert_eq!(macro_policy("data.fromPicture", &none, trust), Policy::Ask("sends a picture to the vision model".into()));
+            assert_eq!(
+                macro_policy("data.fromPicture", &json!({"base64": "iVBORw0KGgo="}), trust),
+                Policy::Ask("sends a picture to the vision model".into())
+            );
         }
         // Without a path they touch no file.
         for id in ["data.getData", "insert.picture", "file.exportPdf", "file.saveBytes", "file.printPreview"] {
@@ -138,7 +161,7 @@ mod tests {
             assert_eq!(macro_policy(id, &none, Trust::Local), Policy::Allow, "{id}");
             assert!(matches!(macro_policy(id, &none, Trust::FromFile), Policy::Ask(_)), "{id}");
         }
-        assert!(!previewable("data.solver") && previewable("cell.set"));
+        assert!(!previewable("data.solver") && !previewable("data.fromPicture") && previewable("cell.set"));
     }
 
     #[test]

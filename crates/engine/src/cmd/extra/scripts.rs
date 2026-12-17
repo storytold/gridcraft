@@ -55,14 +55,18 @@ pub(crate) fn has_scripts(wb: &Workbook) -> bool {
 
 /// Why a script step is refused, whatever the workbook's trust: scripts stay inside the
 /// workbook. Anything that reads or writes files (`file.*`, or any `path` parameter: Get Data,
-/// From Text/CSV, Insert Picture) or leaves the app (`link.*` opens URLs) is the caller's to run
-/// directly, not a stored script's. (Nested `automate.*` steps are skipped.) This check goes by
-/// command id and parameter name, so it is only the up-front refusal: the steps also run inside
-/// an [`crate::io::ScriptSandbox`] (file access refused whatever the parameter is called) and
-/// [`run_script`] drops any `OpenUrl` request a step raises.
+/// From Text/CSV, Insert Picture), calls the vision model (`data.fromPicture` sends the picture
+/// to a service outside the workbook) or leaves the app (`link.*` opens URLs) is the caller's to
+/// run directly, not a stored script's. (Nested `automate.*` steps are skipped.) This check goes
+/// by command id and parameter name, so it is only the up-front refusal: the steps also run
+/// inside an [`crate::io::ScriptSandbox`] (file access refused whatever the parameter is called)
+/// and [`run_script`] drops any `OpenUrl` request a step raises.
 fn denied_script_step(id: &str, params: &Json) -> Option<String> {
     if id.starts_with("file.") || id.starts_with("link.") {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
+    }
+    if id == "data.fromPicture" {
+        return Some(format!("scripts can't run `{id}`: it sends a picture to the vision model"));
     }
     // Scripts are scoped to their workbook: a step that switches the active window would
     // point every later step at another open document, so those are refused too.

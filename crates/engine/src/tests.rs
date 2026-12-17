@@ -18,6 +18,29 @@ fn v(s: &Session, a: &str) -> Value {
     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a).unwrap())
 }
 
+/// A vision recognizer that counts its calls, to prove which paths do and don't reach the model.
+pub(super) struct CountingVision {
+    calls: std::sync::atomic::AtomicUsize,
+    answer: std::result::Result<String, String>,
+}
+
+impl CountingVision {
+    pub(super) fn new(answer: std::result::Result<String, String>) -> Self {
+        CountingVision { calls: std::sync::atomic::AtomicUsize::new(0), answer }
+    }
+
+    pub(super) fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl crate::vision::VisionRecognizer for CountingVision {
+    fn recognize(&self, _: crate::vision::VisionTask, _: &[u8], _: &str) -> std::result::Result<String, String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.answer.clone()
+    }
+}
+
 #[test]
 fn format_cells_reading_order_survives_undo_and_xlsx() {
     let mut s = s();
@@ -1874,6 +1897,21 @@ fn scripts_cannot_reach_outside_the_workbook_even_when_trusted() {
     // Data a script supplies itself is still fine.
     s.execute("automate.newScript", json!({"name": "Csv", "commands": [{"command": "data.fromTextCsv", "params": {"text": "a,b\n1,2"}}]})).unwrap();
     s.execute("automate.runScript", json!({"name": "Csv"})).unwrap();
+}
+
+#[test]
+fn scripts_cannot_send_pictures_to_the_vision_model() {
+    let mut s = s();
+    let vision = std::sync::Arc::new(CountingVision::new(Ok(r#"{"rows":[["Item"]]}"#.into())));
+    s.vision = Some(vision.clone());
+    let png = crate::io::base64_encode(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]);
+    let first = json!({"command": "cell.set", "params": {"cell": "C1", "input": "partial"}});
+    let step = json!({"command": "data.fromPicture", "params": {"base64": png, "mime": "image/png"}});
+    s.execute("automate.newScript", json!({"name": "Ocr", "commands": [first, step]})).unwrap();
+    let err = s.execute("automate.runScript", json!({"name": "Ocr"})).unwrap_err().to_string();
+    assert!(err.contains("data.fromPicture") && err.contains("vision model"), "{err}");
+    assert_eq!(v(&s, "C1"), Value::Empty, "no step of the script runs");
+    assert_eq!(vision.calls(), 0, "the recognizer is never called");
 }
 
 /// A sheet with locked data in A1:B3, unlocked cells in D1:D3 and row 10, then protected.
