@@ -1284,3 +1284,26 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+#[test]
+fn go_to_special_selects_direct_and_transitive_dependencies() {
+    let mut s = Session::new();
+    s.new_workbook();
+    for (cell, input) in [("A1", "1"), ("B1", "=A1+1"), ("C1", "=B1+1")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    for (kind, start, all, expected) in [
+        ("precedents", "C1", false, "B1"),
+        ("precedents", "C1", true, "A1,B1"),
+        ("dependents", "A1", false, "B1"),
+        ("dependents", "A1", true, "B1,C1"),
+    ] {
+        s.execute("selection.set", json!({"cell": start})).unwrap();
+        s.execute("edit.goToSpecial", json!({"kind": kind, "all": all})).unwrap();
+        assert_eq!(s.doc().unwrap().selection.a1(), expected);
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let before = s.doc().unwrap().selection.clone();
+    assert!(s.execute("edit.goToSpecial", json!({"kind": "precedents"})).is_err());
+    assert_eq!(s.doc().unwrap().selection, before);
+}

@@ -6,7 +6,11 @@ use super::{
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        let reveal_dependency = id == "edit.goToSpecial" && matches!(params.get("kind").and_then(Json::as_str), Some("precedents" | "dependents"));
         let r = self.run_command(id, params);
+        if reveal_dependency && r.is_ok() {
+            self.grid.ensure_visible = true;
+        }
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that GridCraft's copy is newer while that text is still there.
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {

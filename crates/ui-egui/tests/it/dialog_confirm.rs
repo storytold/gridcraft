@@ -158,3 +158,34 @@ fn create_from_selection_rejects_a_non_boolean_edge_until_corrected() {
     assert_eq!(names[0].name, "Revenue");
     assert_eq!(names[0].formula, "Sheet1!$B$1:$B$1");
 }
+
+#[test]
+fn go_to_special_dependency_levels_run_the_selected_trace() {
+    let mut h = harness();
+    for (cell, input) in [("A1", "1"), ("B1", "=A1+1"), ("C1", "=B1+1")] {
+        h.state_mut().run("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    for (kind, start, all, expected) in [
+        ("Precedents", "C1", false, "B1"),
+        ("Precedents", "C1", true, "A1,B1"),
+        ("Dependents", "A1", false, "B1"),
+        ("Dependents", "A1", true, "B1,C1"),
+    ] {
+        h.state_mut().run("selection.set", json!({"cell": start})).unwrap();
+        h.state_mut().open_dialog("goToSpecial", json!({}));
+        h.run_steps(6);
+        h.get_by_role_and_label(Role::RadioButton, kind).click();
+        h.run_steps(6);
+        assert!(h.query_by_role_and_label(Role::RadioButton, "Direct only").is_some());
+        if all {
+            h.get_by_role_and_label(Role::RadioButton, "All levels").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Space);
+            h.run_steps(2);
+        }
+        h.get_by_label("   OK   ").click();
+        h.run_steps(6);
+        assert!(h.state().message.is_none());
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), expected);
+    }
+}

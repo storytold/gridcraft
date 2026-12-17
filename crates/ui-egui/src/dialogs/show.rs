@@ -32,6 +32,9 @@ fn go_to_special_params(d: &Dialog) -> Json {
             params["valueTypes"] = json!(types);
         }
     }
+    if matches!(kind, "precedents" | "dependents") {
+        params["all"] = json!(d.values.get("all").and_then(Json::as_bool).unwrap_or(false));
+    }
     params
 }
 
@@ -646,6 +649,17 @@ fn form(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, o
                 }
             }
         });
+    }
+    if d.name == "goToSpecial" && matches!(d.values.get("kind").and_then(Json::as_str), Some("precedents" | "dependents")) {
+        let lang = crate::i18n::current(ui.ctx());
+        ui.separator();
+        let mut all = d.values.get("all").and_then(Json::as_bool).unwrap_or(false);
+        let direct = ui.radio(!all, lang.tr("Direct only")).clicked();
+        let levels = ui.radio(all, lang.tr("All levels")).clicked();
+        if direct || levels {
+            all = levels;
+            d.set_value("all", json!(all));
+        }
     }
     ok_cancel(ui, confirm, open);
 }
