@@ -748,8 +748,9 @@ impl NumFmts {
 /// cell's `s` attribute is its style id), plus the given differential formats.
 /// `extra_fmts` are number formats used outside cell styles (PivotTable value fields); `nf`
 /// holds the ids worksheets already assigned. The returned map gives the id of every custom
-/// format written. Fails when the styles part would hold more XML elements than the reader's
-/// whole-part tree budget ([`crate::xml::MAX_XML_NODES`]), which many gradient stops can reach.
+/// format written. Fails when the styles part would hold more XML elements under its root than
+/// the reader's whole-part tree budget ([`crate::xml::MAX_XML_NODES`]), which many gradient stops
+/// can reach.
 pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf: NumFmts) -> Result<(String, HashMap<String, u32>), IoError> {
     let mut fonts: Vec<Font> = vec![];
     let mut font_map = HashMap::new();
@@ -865,7 +866,8 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
     let _ = write!(s, "<cellStyles count=\"{named}\">{cell_styles}</cellStyles>");
     let _ = write!(s, "<dxfs count=\"{}\">{dx}</dxfs>", dxfs.len());
     s.push_str("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/></styleSheet>");
-    if crate::xml::element_count(&s) > crate::xml::MAX_XML_NODES {
+    // The root `<styleSheet>` is not one of the elements the reader counts in its tree budget.
+    if crate::xml::element_count(&s).saturating_sub(1) > crate::xml::MAX_XML_NODES {
         return Err(IoError::TooLarge(format!(
             "xl/styles.xml would hold more than {} XML elements; reduce the number of gradient stops or styles before saving",
             crate::xml::MAX_XML_NODES
@@ -1037,5 +1039,19 @@ mod tests {
         wb.styles.intern(Style { fill: Fill::gradient(GradientKind::Linear { degree: 0.0 }, stops), ..Style::default() });
         let err = write_styles(&wb, &[], &[], NumFmts::default()).expect_err("over the node budget");
         assert!(matches!(&err, IoError::TooLarge(m) if m.contains("styles.xml")), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn a_large_styles_part_within_the_reader_budget_saves() {
+        // 400,000 stops write about 800,000 elements (plus closing tags, which the reader does
+        // not count): within the reader's 1,000,000-element tree budget, so the save succeeds.
+        let total = 400_000usize;
+        let stops: Vec<GradientStop> =
+            (0..total).map(|i| GradientStop { position: i as f64 / (total - 1) as f64, color: Color::Rgb(i as u32) }).collect();
+        let mut wb = Workbook::new();
+        wb.styles.intern(Style { fill: Fill::gradient(GradientKind::Linear { degree: 0.0 }, stops), ..Style::default() });
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default()).expect("within the reader's node budget");
+        assert_eq!(xml.matches("<stop ").count(), total, "every stop is written");
+        assert!(crate::xml::element_count(&xml).saturating_sub(1) <= crate::xml::MAX_XML_NODES);
     }
 }

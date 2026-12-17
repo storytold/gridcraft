@@ -412,19 +412,18 @@ impl GradientFill {
         if t >= last.0 {
             return Some(last.1);
         }
-        for pair in stops.windows(2) {
-            let (a, ca) = pair[0];
-            let (b, cb) = pair[1];
-            if t >= a && t <= b {
-                let f = if b > a { (t - a) / (b - a) } else { 0.0 };
-                return Some([
-                    (ca[0] as f64 + (cb[0] as f64 - ca[0] as f64) * f).round() as u8,
-                    (ca[1] as f64 + (cb[1] as f64 - ca[1] as f64) * f).round() as u8,
-                    (ca[2] as f64 + (cb[2] as f64 - ca[2] as f64) * f).round() as u8,
-                ]);
-            }
-        }
-        Some(last.1)
+        // `stops` is position-ordered (see `resolved_stops`): the first stop at or past `t`
+        // selects the segment in O(log n) instead of scanning every stop for each sample. The
+        // endpoint returns above keep `next` inside `1..stops.len()`.
+        let next = stops.partition_point(|&(position, _)| position < t);
+        let (a, ca) = stops[next - 1];
+        let (b, cb) = stops[next];
+        let f = if b > a { (t - a) / (b - a) } else { 0.0 };
+        Some([
+            (ca[0] as f64 + (cb[0] as f64 - ca[0] as f64) * f).round() as u8,
+            (ca[1] as f64 + (cb[1] as f64 - ca[1] as f64) * f).round() as u8,
+            (ca[2] as f64 + (cb[2] as f64 - ca[2] as f64) * f).round() as u8,
+        ])
     }
 
     /// The gradient position (0..=1) at normalised cell coordinates.
@@ -1153,6 +1152,36 @@ mod tests {
         let middle = g.stops.iter().find(|s| (s.position - 0.5).abs() < 1e-12).expect("the stop at 0.5 survives");
         assert_eq!(middle.color, Color::Rgb(0x00FF00));
         assert!(g.stops.windows(2).all(|w| w[0].position <= w[1].position));
+    }
+
+    #[test]
+    fn sample_at_picks_the_segment_of_a_large_or_coincident_gradient() {
+        // Coincident stops keep the left side's colour at the step, as the linear scan did.
+        let coincident = [(0.0, [255, 0, 0]), (0.5, [255, 0, 0]), (0.5, [0, 0, 255]), (1.0, [0, 0, 255])];
+        let unit = GradientFill::linear(0.0, vec![]);
+        assert_eq!(unit.sample_at(&coincident, 0.5), Some([255, 0, 0]));
+        assert_eq!(unit.sample_at(&coincident, 0.75), Some([0, 0, 255]));
+        assert_eq!(unit.sample_at(&coincident, -1.0), Some([255, 0, 0]));
+        assert_eq!(unit.sample_at(&coincident, 2.0), Some([0, 0, 255]));
+
+        // A large imported gradient samples the segment around `t`, not a neighbouring one.
+        let total = 10_000usize;
+        let stops: Vec<GradientStop> = (0..total)
+            .map(|i| GradientStop {
+                position: i as f64 / (total - 1) as f64,
+                color: if i == total / 2 { Color::Rgb(0x000000) } else { Color::Rgb(0xFFFFFF) },
+            })
+            .collect();
+        let g = GradientFill::linear(0.0, stops);
+        let th = Theme::default();
+        let resolved = g.resolved_stops(&th);
+        let at = |i: usize| i as f64 / (total - 1) as f64;
+        assert_eq!(g.sample_at(&resolved, at(total / 2)), Some([0, 0, 0]), "the dark stop at the middle is sampled");
+        let before_middle = g.sample_at(&resolved, (at(total / 2 - 1) + at(total / 2)) / 2.0).expect("sample before the middle");
+        assert!(before_middle.iter().all(|&c| c == before_middle[0]) && (100..=200).contains(&before_middle[0]), "{before_middle:?}");
+        assert_eq!(g.sample_at(&resolved, at(total / 2 + 1)), Some([255, 255, 255]));
+        assert_eq!(g.sample_at(&resolved, 0.0), Some([255, 255, 255]));
+        assert_eq!(g.sample_at(&resolved, 1.0), Some([255, 255, 255]));
     }
 
     #[test]

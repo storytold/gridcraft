@@ -19,12 +19,13 @@ pub const MAX_DEPTH: usize = 256;
 /// matter (worksheet rows, shared strings) are streamed instead and never hold this tree.
 pub const MAX_XML_NODES: usize = 1_000_000;
 
-/// Elements in serialized XML this crate's writers produced: [`esc`] and `esc_attr` turn `<` in
-/// text and attribute values into `&lt;`, so every other `<` starts an element. The XML
-/// declaration is not an element and is not counted. The reader rejects a whole-tree part that
-/// keeps more than [`MAX_XML_NODES`] elements, so writers keep their parts under the same budget.
+/// Opening elements in serialized XML this crate's writers produced: [`esc`] and `esc_attr` turn
+/// `<` in text and attribute values into `&lt;`, so a `<` followed by anything but `/`, `?` or
+/// `!` starts an element. Closing tags, the XML declaration and comments are not elements. The
+/// root is included; the reader counts each element as it completes, except the root, so writer
+/// checks compare `element_count(xml).saturating_sub(1)` against [`MAX_XML_NODES`].
 pub fn element_count(xml: &str) -> usize {
-    xml.bytes().filter(|&b| b == b'<').count().saturating_sub(usize::from(xml.starts_with("<?")))
+    xml.as_bytes().windows(2).filter(|w| w[0] == b'<' && !matches!(w[1], b'/' | b'?' | b'!')).count()
 }
 
 /// An element: local name (namespace prefix dropped), attributes by local name, children and
@@ -565,6 +566,11 @@ mod tests {
             props: Some(PhoneticProps { font_id: 1, kind: Some("Hiragana".into()), alignment: None }),
         };
         assert_eq!(si_body(text, Some(&known)), "<t>課きく</t><rPh sb=\"0\" eb=\"1\"><t>カ</t></rPh><phoneticPr fontId=\"1\" type=\"Hiragana\"/>");
+    }
+
+    #[test]
+    fn element_count_counts_opening_tags_only() {
+        assert_eq!(element_count("<?xml version=\"1.0\"?><a><b/><c>text</c></a>"), 3);
     }
 
     #[test]
