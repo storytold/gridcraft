@@ -185,17 +185,34 @@ fn leave_sheet1_at(s: &mut Session, cell: &str) -> String {
     other
 }
 
+/// The range of the table called `name`, on whichever sheet it is.
+fn named(s: &Session, name: &str) -> RangeRef {
+    let wb = &s.doc().unwrap().wb;
+    let (si, ti) = wb.table(name).unwrap();
+    wb.sheets[si].tables[ti].range
+}
+
 #[test]
-fn a_named_sheet_adds_to_the_table_at_that_sheets_active_cell() {
+fn the_active_sheet_named_uses_the_active_cells_table() {
+    let mut s = session();
+    s.execute("selection.set", json!({"cell": "C3"})).unwrap();
+    s.execute("table.addRow", json!({"sheet": "Sheet1"})).unwrap();
+    assert_eq!(table_range(&s).end.row, 3);
+}
+
+#[test]
+fn a_sheet_that_isnt_active_needs_the_table_named() {
     let mut s = session();
     let other = leave_sheet1_at(&mut s, "B2");
     let before = table_on(&s, "Sheet1");
     assert!(s.execute("table.addRow", json!({})).is_err(), "the active sheet has no table");
+    let e = s.execute("table.addRow", json!({"sheet": "Sheet1"})).unwrap_err();
+    assert!(e.to_string().contains("name the table"), "{e}");
     assert!(s.execute("table.addRow", json!({"sheet": other, "table": "Table1"})).is_err(), "Table1 isn't on that sheet");
     assert_eq!(table_on(&s, "Sheet1"), before, "nothing changes");
 
-    let out = s.execute("table.addRow", json!({"sheet": "Sheet1"})).unwrap();
-    assert_eq!(out["range"], "A4:C4", "Sheet1 remembers B2, in Table1");
+    let out = s.execute("table.addRow", json!({"sheet": "Sheet1", "table": "Table1"})).unwrap();
+    assert_eq!(out["range"], "A4:C4");
     assert_eq!(table_on(&s, "Sheet1").end.row, before.end.row + 1);
     let wb = &s.doc().unwrap().wb;
     assert_eq!(wb.sheets[wb.active_sheet()].name, other, "the active sheet stays as it was");
@@ -205,10 +222,20 @@ fn a_named_sheet_adds_to_the_table_at_that_sheets_active_cell() {
 }
 
 #[test]
-fn a_named_sheet_whose_active_cell_is_outside_a_table_refuses_the_new_row() {
-    let mut s = session();
-    leave_sheet1_at(&mut s, "E1");
-    let before = table_on(&s, "Sheet1");
-    assert!(s.execute("table.addRow", json!({"sheet": "Sheet1"})).is_err(), "Sheet1 remembers E1, outside Table1");
-    assert_eq!(table_on(&s, "Sheet1"), before);
+fn after_a_sheet_moves_no_remembered_cell_picks_the_table() {
+    // Two tables on Sheet1, G2 in the second left selected there, then the active sheet moved in
+    // front of Sheet1: the selections sheets remember don't move with them, so G2 is lost.
+    let mut s = session_with(|s| {
+        s.execute("range.setValues", json!({"range": "F1", "values": [["X", "Y"], [1, 2], [3, 4]]})).unwrap();
+    });
+    s.execute("insert.table", json!({"range": "F1:G3", "header": true, "name": "Second"})).unwrap();
+    leave_sheet1_at(&mut s, "G2");
+    s.execute("sheet.move", json!({"to": 0})).unwrap();
+    let (first, second) = (named(&s, "Table1"), named(&s, "Second"));
+    assert!(s.execute("table.addRow", json!({"sheet": "Sheet1"})).is_err(), "no remembered cell decides the table");
+    assert_eq!((named(&s, "Table1"), named(&s, "Second")), (first, second), "neither table changes");
+
+    s.execute("table.addRow", json!({"sheet": "Sheet1", "table": "Second"})).unwrap();
+    assert_eq!(named(&s, "Second").end.row, second.end.row + 1);
+    assert_eq!(named(&s, "Table1"), first);
 }
