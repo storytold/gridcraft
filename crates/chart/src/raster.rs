@@ -34,9 +34,54 @@ struct Canvas {
     acc: Vec<f32>,
     /// Scan-conversion work left (see [`MAX_SCAN_WORK`]).
     work: u64,
+    /// Coverage accumulated for the opaque fill colour currently being painted (see [`Self::paint`]).
+    cover: Vec<f32>,
+    cover_color: Option<Rgba>,
+    /// Indices with non-zero pending coverage, so flushing touches only painted pixels.
+    touched: Vec<u32>,
 }
 
 impl Canvas {
+    /// Paints `color` at pixel `(x, y)` with coverage `cov`. Opaque fills of the same color
+    /// accumulate their coverage before blending: adjacent pieces sharing an edge each cover part
+    /// of the boundary pixel, and blending them one by one would composite the second partial
+    /// coverage over the first (leaving 25% of the background at a 50/50 split). A single blend of
+    /// their summed coverage paints the shared edge solidly.
+    fn paint(&mut self, x: usize, y: usize, color: Rgba, cov: f32) {
+        if color[3] != 255 {
+            self.flush_cover();
+            self.blend(x, y, color, cov);
+            return;
+        }
+        if self.cover_color != Some(color) {
+            self.flush_cover();
+            self.cover_color = Some(color);
+        }
+        let idx = y * self.w + x;
+        if let Some(cover) = self.cover.get_mut(idx) {
+            let before = *cover;
+            *cover = before + cov;
+            if before == 0.0 && cov > 0.0 {
+                self.touched.push(idx as u32);
+            }
+        }
+    }
+
+    /// Blends the coverage accumulated for the current opaque color, in one pass per touched
+    /// pixel, and clears it.
+    fn flush_cover(&mut self) {
+        let Some(color) = self.cover_color.take() else { return };
+        for i in 0..self.touched.len() {
+            let idx = self.touched[i] as usize;
+            let cov = self.cover[idx].min(1.0);
+            self.cover[idx] = 0.0;
+            if cov > 0.0 {
+                self.blend(idx % self.w, idx / self.w, color, cov);
+            }
+        }
+        self.touched.clear();
+    }
+
     fn blend(&mut self, x: usize, y: usize, c: Rgba, cov: f32) {
         let a = (cov.clamp(0.0, 1.0) * c[3] as f32 / 255.0).clamp(0.0, 1.0);
         if a <= 0.0 {
@@ -156,7 +201,7 @@ impl Canvas {
             for px in x0..x1 {
                 let cov = self.acc.get(px - x0).copied().unwrap_or(0.0);
                 if cov > 0.0 {
-                    self.blend(px, py, color, cov);
+                    self.paint(px, py, color, cov);
                 }
             }
         }
@@ -393,7 +438,7 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
     for _ in 0..w * h {
         buf.extend_from_slice(&background);
     }
-    let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK };
+    let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK, cover: vec![0.0; w * h], cover_color: None, touched: Vec::new() };
     // Tiles of one picture share their encoded bytes; decode each payload once per call.
     let mut retained: u64 = 0;
     let mut pictures: std::collections::HashMap<(usize, String), Option<image::RgbaImage>> = std::collections::HashMap::new();
@@ -454,6 +499,7 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
                 if cv.work == 0 {
                     continue;
                 }
+                cv.flush_cover();
                 let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
                 let decoded = pictures.entry(key).or_insert_with(|| {
                     let image = decode_picture(data, mime)?;
@@ -471,6 +517,7 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
             Prim::Text { .. } => {}
         }
     }
+    cv.flush_cover();
     cv.buf
 }
 
@@ -528,12 +575,35 @@ mod tests {
     #[test]
     fn fills_stop_when_the_work_allowance_is_spent() {
         let square = vec![vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]];
-        let mut cv = Canvas { w: 4, h: 4, buf: vec![0; 64], acc: Vec::new(), work: 2 * SUB as u64 * 4 + 16 };
+        let mut cv = Canvas {
+            w: 4,
+            h: 4,
+            buf: vec![0; 64],
+            acc: Vec::new(),
+            work: 2 * SUB as u64 * 4 + 16,
+            cover: vec![0.0; 16],
+            cover_color: None,
+            touched: Vec::new(),
+        };
         cv.fill(&square, [255; 4]);
+        cv.flush_cover();
         assert!(cv.buf.iter().all(|&b| b == 255));
         cv.buf = vec![0; 64];
         cv.fill(&square, [255; 4]);
+        cv.flush_cover();
         assert!(cv.buf.iter().all(|&b| b == 0));
+    }
+
+    /// Two pieces of one opaque fill sharing an edge each cover half of the boundary pixel. They
+    /// must paint it solidly: blending the partial coverages one after another kept 25% of the
+    /// background at a 50/50 split.
+    #[test]
+    fn adjacent_opaque_polygons_share_a_solid_edge() {
+        let left = Prim::Polygon { pts: vec![[0.0, 0.0], [2.5, 0.0], [2.5, 4.0], [0.0, 4.0]], fill: [255, 0, 0, 255], stroke: None };
+        let right = Prim::Polygon { pts: vec![[2.5, 0.0], [4.0, 0.0], [4.0, 4.0], [2.5, 4.0]], fill: [255, 0, 0, 255], stroke: None };
+        let img = rasterize(&[left, right], 4, 4, [0, 0, 0, 0]);
+        let at = (2 + 4 * 2) * 4;
+        assert_eq!(&img[at..at + 4], &[255, 0, 0, 255], "the shared-edge pixel is fully covered");
     }
 
     /// Security: a polyline over the point cap builds no segment paths at all, solid or dashed.

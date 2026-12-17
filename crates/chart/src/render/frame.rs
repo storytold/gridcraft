@@ -165,15 +165,17 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
         .unwrap_or(WHITE);
     let shape = effects::Shape::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h };
     ctx.out.extend(effects::backdrop(&shape, fill_color, &style.effects));
-    ctx.fill_rect(
+    let feathered = ctx.fill_rect_with_effects(
         plot,
         style.picture.as_ref(),
         style.pattern.as_ref(),
         style.gradient.as_ref(),
         style.fill,
         (width > 0.0).then_some((style.border.unwrap_or(GRID), width)),
+        &shape,
+        &style.effects,
     );
-    ctx.out.extend(effects::overlay(&shape, fill_color, &style.effects));
+    ctx.out.extend(if feathered { effects::overlay_feathered(&shape, &style.effects) } else { effects::overlay(&shape, fill_color, &style.effects) });
 }
 
 fn tick(ctx: &mut Ctx, x: f32, y: f32, horizontal_axis: bool, kind: Option<&str>, style: &gridcraft_model::ChartStroke) {

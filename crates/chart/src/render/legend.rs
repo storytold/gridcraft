@@ -160,8 +160,21 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     let backdrop = fill_color.unwrap_or(TEXT);
     ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
     let stroke = (width > 0.0).then_some((surface.border.unwrap_or(GRID), width));
-    ctx.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), surface.fill, stroke);
-    ctx.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
+    let feathered = ctx.fill_rect_with_effects(
+        rect,
+        surface.picture.as_ref(),
+        surface.pattern.as_ref(),
+        surface.gradient.as_ref(),
+        surface.fill,
+        stroke,
+        &shape,
+        &surface.effects,
+    );
+    ctx.out.extend(if feathered {
+        effects::overlay_feathered(&shape, &surface.effects)
+    } else {
+        effects::overlay(&shape, backdrop, &surface.effects)
+    });
 }
 
 pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos: LegendPos, area: Bx, chart: &Chart, series_count: usize) -> Bx {

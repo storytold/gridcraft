@@ -119,16 +119,19 @@ pub(crate) fn point_label<'a>(
     category: Option<&str>,
     percentage: Option<f64>,
 ) -> Option<PointLabel<'a>> {
-    let series_options = chart.format.series.get(&series_index).and_then(|style| style.data_labels.as_ref());
-    let options = series_options.or_else(|| chart.format.data_label_options.as_ref());
+    let series_format = chart.format.series.get(&series_index);
+    let series_options = series_format.and_then(|style| style.data_labels.as_ref());
+    // A block imported from a point-only series `dLbls` still shows the group's content and look:
+    // only its point overrides are series-local.
+    let options = if series_format.is_some_and(|style| style.data_labels_inherit) {
+        chart.format.data_label_options.as_ref()
+    } else {
+        series_options.or_else(|| chart.format.data_label_options.as_ref())
+    };
     // A series-local point override wins over the group's entry for that point: deleting point 0
     // in one series must not hide it in another. The group still supplies every other default,
     // including its own point entries for points the series does not mention.
-    let point = chart
-        .format
-        .series
-        .get(&series_index)
-        .and_then(|style| style.data_labels.as_ref())
+    let point = series_options
         .and_then(|o| u16::try_from(index).ok().and_then(|i| o.points.get(&i)))
         // A point only the group knows (a group-level delete) still applies, so the group map is
         // its own fallback rather than `options`, which is the series block once the series has one.
@@ -413,8 +416,21 @@ impl Ctx<'_> {
                 .unwrap_or([0, 0, 0, 0]);
             self.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
             let stroke = surface.border.map(|c| (c, surface.border_width.unwrap_or(1.0))).filter(|(_, w)| *w > 0.0);
-            self.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), fill, stroke);
-            self.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
+            let feathered = self.fill_rect_with_effects(
+                rect,
+                surface.picture.as_ref(),
+                surface.pattern.as_ref(),
+                surface.gradient.as_ref(),
+                fill,
+                stroke,
+                &shape,
+                &surface.effects,
+            );
+            self.out.extend(if feathered {
+                effects::overlay_feathered(&shape, &surface.effects)
+            } else {
+                effects::overlay(&shape, backdrop, &surface.effects)
+            });
         }
         self.text_picture(x, y, &text, size, align, valign, style.picture.as_ref());
         self.text_prim(Prim::Text {
@@ -467,6 +483,36 @@ impl Ctx<'_> {
         } else {
             self.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill, stroke, radius: 0.0 });
         }
+    }
+    /// [`Self::fill_rect`], replacing a solid fill with [`effects::feathered_fill`] when the
+    /// shape carries a soft edge. Returns whether the fill was feathered, so the caller can skip
+    /// the soft-edge overlay it would otherwise add.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_rect_with_effects(
+        &mut self,
+        rect: Bx,
+        picture: Option<&ChartPictureFill>,
+        pattern: Option<&ChartPattern>,
+        gradient: Option<&ChartGradient>,
+        fill: Option<Rgba>,
+        stroke: Option<(Rgba, f32)>,
+        shape: &effects::Shape<'_>,
+        fx: &gridcraft_model::ChartEffects,
+    ) -> bool {
+        if picture.is_none()
+            && pattern.is_none()
+            && gradient.is_none()
+            && let Some(color) = fill
+            && let Some(prims) = effects::feathered_fill(shape, color, fx)
+        {
+            self.out.extend(prims);
+            if let Some(stroke) = stroke {
+                self.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
+            }
+            return true;
+        }
+        self.fill_rect(rect, picture, pattern, gradient, fill, stroke);
+        false
     }
     /// Paints a text role's picture fill behind its text box (the glyphs themselves cannot take a
     /// picture fill, so the image covers the box the text spans).
@@ -671,14 +717,17 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         .or_else(|| area_style.pattern.as_ref().and_then(pattern::mid_color))
         .or_else(|| area_style.gradient.as_ref().map(fill::mid_color))
         .unwrap_or(WHITE);
-    ctx.out.extend(effects::backdrop(&effects::Shape::Rect { x: 0.0, y: 0.0, w, h }, chart_fill, &area_style.effects));
-    ctx.fill_rect(
+    let chart_shape = effects::Shape::Rect { x: 0.0, y: 0.0, w, h };
+    ctx.out.extend(effects::backdrop(&chart_shape, chart_fill, &area_style.effects));
+    ctx.fill_rect_with_effects(
         Bx { x: 0.0, y: 0.0, w, h },
         area_style.picture.as_ref(),
         area_style.pattern.as_ref(),
         area_style.gradient.as_ref(),
         Some(area_style.fill.unwrap_or(WHITE)),
         (border > 0.0).then_some((area_style.border.unwrap_or(GRID), border)),
+        &chart_shape,
+        &area_style.effects,
     );
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };

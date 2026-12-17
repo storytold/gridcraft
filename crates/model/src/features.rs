@@ -1179,6 +1179,10 @@ pub struct ChartSeriesFormat {
     /// from the chart-group defaults. Chart ids and point indices are both series-local.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_labels: Option<ChartDataLabels>,
+    /// True when `data_labels` carries only per-point overrides imported from a point-only
+    /// `c:ser/c:dLbls`: its content and formatting still inherit from the chart-wide options.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub data_labels_inherit: bool,
 }
 
 impl ChartSeriesFormat {

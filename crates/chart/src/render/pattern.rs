@@ -864,4 +864,24 @@ mod tests {
         let painted = pixels.chunks_exact(4).filter(|px| px[3] > 0).count();
         assert!((8_500..=9_500).contains(&painted), "pct90 paints about 90% with real holes: {painted}");
     }
+
+    /// Adjacent ring quads and neighbouring tiles share edges that run through pixel centres
+    /// (`x = 4.5, 13.5, …`). The rasteriser must union their coverage; blending each partial
+    /// coverage separately left a 25%-transparent seam over the background.
+    #[test]
+    fn a_dense_percent_pattern_has_no_seam_at_shared_edges() {
+        let pattern = pat("pct90", [0, 0, 0, 0]);
+        let prims = rect_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &pattern, Vec::new());
+        let pixels = crate::raster::rasterize(&prims, 100, 100, [0, 0, 0, 0]);
+        let mut seams = 0;
+        for x in [4usize, 13, 22, 31, 40, 49, 58, 67, 76, 85, 94] {
+            for y in 0..100 {
+                let alpha = pixels[(y * 100 + x) * 4 + 3];
+                if alpha < 255 {
+                    seams += 1;
+                }
+            }
+        }
+        assert_eq!(seams, 0, "shared tile edges stay fully opaque, not 75% over the background");
+    }
 }

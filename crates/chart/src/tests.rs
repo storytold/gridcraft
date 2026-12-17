@@ -3529,10 +3529,7 @@ fn a_pie_series_gradient_reaches_every_slice() {
         let prims = render(&c, &data, 400.0, 300.0, &ApproxMeasure);
         let bands = gradient_bands(&prims);
         assert!(bands.len() >= 24, "{kind:?}: {} band primitives", bands.len());
-        assert!(
-            !prims.iter().any(|p| matches!(p, Prim::Wedge { fill, .. } if *fill == series_color)),
-            "{kind:?}: the solid series fill is replaced"
-        );
+        assert!(!prims.iter().any(|p| matches!(p, Prim::Wedge { fill, .. } if *fill == series_color)), "{kind:?}: the solid series fill is replaced");
     }
 }
 
@@ -4290,6 +4287,29 @@ fn a_series_local_point_delete_leaves_other_series_labels_alone() {
     let label = |si, value, name| crate::render::point_label(&c, si, 0, value, "0", name, None, None);
     assert!(label(0, 1.0, "A").is_none(), "the first series deletes point 0");
     assert!(label(1, 2.0, "B").is_some_and(|l| l.text == "2"), "the second series keeps its own point 0");
+}
+
+/// A series label block imported from a point-only `c:ser/c:dLbls` keeps the group's content
+/// settings and applies only its own point overrides.
+#[test]
+fn a_point_only_series_label_block_inherits_the_group_content() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.data_labels = true;
+    c.format.data_label_options = Some(ChartDataLabels { show_value: false, show_category_name: true, ..Default::default() });
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            data_labels: Some(ChartDataLabels {
+                points: std::iter::once((1, ChartPointLabels { delete: true, ..Default::default() })).collect(),
+                ..Default::default()
+            }),
+            data_labels_inherit: true,
+            ..Default::default()
+        },
+    );
+    let label = crate::render::point_label(&c, 0, 0, 12.0, "0", "North", Some("Q1"), None).expect("point 0 label");
+    assert_eq!(label.text, "Q1", "the group's category-only content still applies");
+    assert!(crate::render::point_label(&c, 0, 1, 34.0, "0", "North", Some("Q2"), None).is_none(), "the series-local point delete still applies");
 }
 
 #[derive(Default)]

@@ -123,6 +123,47 @@ fn series_point_labels_stay_with_their_series() {
     assert_eq!(series.points[&1].position.as_deref(), Some("insideEnd"));
 }
 
+/// A point-only series `dLbls` must not turn the group's category labels into values: it only
+/// carries the point overrides and inherits content settings from the chart group.
+#[test]
+fn a_point_only_series_block_inherits_the_group_content() {
+    let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:dLbl><c:idx val="1"/><c:delete val="1"/></c:dLbl></c:dLbls></c:ser><c:dLbls><c:showVal val="0"/><c:showCatName val="1"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showLegendKey val="0"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let mut ch = read(xml);
+    let group = ch.format.data_label_options.as_ref().expect("group options");
+    assert!(!group.show_value && group.show_category_name, "the group shows categories only");
+    let style = ch.format.series.get(&0).expect("series point overrides");
+    assert!(style.data_labels_inherit, "the point-only block inherits the group content");
+    assert!(style.data_labels.as_ref().expect("series label block").points[&1].delete);
+
+    ch.data_labels = true;
+    let back = read(&written(&ch));
+    let style = back.format.series.get(&0).expect("series point overrides after save");
+    assert!(style.data_labels_inherit, "the point-only block stays point-only after a save");
+    assert!(style.data_labels.as_ref().expect("series label block").points[&1].delete);
+    let group = back.format.data_label_options.as_ref().expect("group options after save");
+    assert!(!group.show_value && group.show_category_name);
+}
+
+/// Explicit content flags on a series `dLbls` are series-local overrides, not inherited content.
+#[test]
+fn explicit_series_label_flags_win_over_the_group_content() {
+    let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:dLbl><c:idx val="2"/><c:delete val="1"/></c:dLbl><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showLegendKey val="0"/></c:dLbls></c:ser><c:dLbls><c:showVal val="0"/><c:showCatName val="1"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showLegendKey val="0"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let mut ch = read(xml);
+    let style = ch.format.series.get(&0).expect("series label overrides");
+    assert!(!style.data_labels_inherit, "explicit series flags are not inherited");
+    let labels = style.data_labels.as_ref().expect("series label block");
+    assert!(labels.show_value && !labels.show_category_name, "the series flags win");
+    assert!(labels.points[&2].delete);
+
+    ch.data_labels = true;
+    let back = read(&written(&ch));
+    let style = back.format.series.get(&0).expect("series label overrides after save");
+    assert!(!style.data_labels_inherit, "the explicit series block stays explicit");
+    let labels = style.data_labels.as_ref().expect("series label block after save");
+    assert!(labels.show_value && !labels.show_category_name, "series flags survive the round trip");
+    assert!(labels.points[&2].delete);
+}
+
 /// Deleting one point in one series must not hide that point in the other series.
 #[test]
 fn a_point_delete_in_one_series_does_not_reach_another() {

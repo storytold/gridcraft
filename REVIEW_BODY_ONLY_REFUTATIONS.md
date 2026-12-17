@@ -23,10 +23,16 @@ finding is refuted with evidence (or with the existing test that pins it).
    (`has_markers` plus `marker != "none"`); the plot's line pass enforces the
    same `marker="none"` test at `crates/chart/src/render/lines.rs:413`.
 
-4. **Reduce edge coverage instead of overlaying the same color.** Refuted by the
-   coverage test `crates/chart/src/tests.rs:3595` `pct_presets_cover_the_surface_they_declare`,
-   which measures painted foreground area and asserts pct10/pct50/pct90 coverage
-   matches the declared fractions instead of double-counting overlapping motifs.
+4. **Reduce edge coverage instead of overlaying the same color.** Fixed: a solid fill carrying a
+   soft edge is now emitted by `effects::feathered_fill` as an opaque interior inset by the radius
+   plus bands fading towards the boundary, so an opaque bar actually feathers into its background
+   instead of painting translucent same-colour quads over itself. The rasteriser accumulates the
+   coverage of consecutive opaque fills of one colour before blending once, so adjacent pieces
+   sharing an edge (the feathered bands, dense pattern ring quads and neighbouring tiles) paint
+   the shared pixel solidly instead of leaving 25% of the background. Raster-level regressions:
+   `soft_edge_feathers_an_opaque_bar_into_the_background`,
+   `a_dense_percent_pattern_has_no_seam_at_shared_edges` and
+   `adjacent_opaque_polygons_share_a_solid_edge`.
 
 5. **Keep the 12 o'clock split out of wedge glows.** Refuted:
    `crates/chart/src/render/effects.rs:321` `glow` emits rings through `outline`
@@ -39,10 +45,13 @@ finding is refuted with evidence (or with the existing test that pins it).
    `crates/chart/src/tests.rs:4106` `legend_key_swatch_is_drawn_before_the_label_text`
    asserts one swatch per label and its order before the text.
 
-7. **Apply the saved picture tile flip when sampling each tile.** Refuted:
-   `crates/chart/src/render/fill.rs:461-469` reads `a:tile@flip` and swaps the
-   source-space `u`/`v` endpoints on odd columns/rows before constructing the
-   image primitive, so the sampler receives the mirrored source rectangle.
+7. **Apply the saved picture tile flip when sampling each tile.** Fixed:
+   `crates/chart/src/render/fill.rs` mirrors the full tile coordinates (`1 - u`, `1 - v`) before
+   clipping the tile to its visible part, the rasteriser accepts the reversed crop endpoints
+   (`crates/chart/src/raster.rs`), and the UI uv mapping preserves their direction, so a clipped
+   mirrored tile samples the mirrored part of the picture. Pinned by
+   `a_mirrored_clipped_tile_samples_the_mirrored_part_of_the_crop` and
+   `a_reversed_source_crop_is_painted_by_the_rasteriser`.
 
 8. **Assign each destination pixel to one tile.** Refuted:
    `crates/chart/src/raster.rs:322-324` uses pixel centres for tile ownership,

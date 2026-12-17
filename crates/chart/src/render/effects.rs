@@ -13,8 +13,10 @@
 //!   *over* the fill with alpha so an opaque fill cannot hide it. Rectangles and polygons only.
 //! - **Glow** — [`BLUR_LAYERS`] outlines grown by `radius × k / layers`, weighted by the same
 //!   Gaussian kernel in place of a raster glow.
-//! - **Soft edge** — [`SOFT_EDGE_LAYERS`] inset bands inside the boundary, painted over the fill
-//!   with alpha fading to transparent away from the edge. Rectangles and polygons only.
+//! - **Soft edge** — [`SOFT_EDGE_LAYERS`] inset bands inside the boundary: a solid interior inset
+//!   by the radius with bands fading to transparent towards the edge, so an opaque fill actually
+//!   feathers into its background. Rectangles and polygons only; other fills keep the inset bands
+//!   as an overlay.
 //! - **Reflection** — mirrored strips below the shape, fading from `start_alpha` to `end_alpha`.
 //!   Rectangles keep flat horizontal strips. Polygons and wedges are mirrored across their bottom
 //!   edge and clipped into strips with Sutherland–Hodgman, so each strip is one multi-point
@@ -95,7 +97,8 @@ pub(super) fn backdrop(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects) ->
 
 /// The primitives to paint *over* `shape`'s fill. Inner shadows and soft edges are alpha overlays;
 /// emitting them after the fill is what makes them visible over an opaque one. Empty (and
-/// allocation-free) when neither effect is set.
+/// allocation-free) when neither effect is set. Callers that replaced an opaque solid fill with
+/// [`feathered_fill`] use [`overlay_feathered`] instead, so the soft edge is not drawn twice.
 pub(super) fn overlay(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects) -> Vec<Prim> {
     if effects.soft_edge.is_none() && effects.inner_shadow.is_none() {
         return Vec::new();
@@ -108,6 +111,52 @@ pub(super) fn overlay(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects) -> 
         inner_shadow(shape, spec, &mut out);
     }
     out
+}
+
+/// The overlay left after [`feathered_fill`] already emitted a soft-edged fill: only the inner
+/// shadow is still an overlay.
+pub(super) fn overlay_feathered(shape: &Shape<'_>, effects: &ChartEffects) -> Vec<Prim> {
+    let Some(spec) = &effects.inner_shadow else { return Vec::new() };
+    let mut out = Vec::new();
+    inner_shadow(shape, spec, &mut out);
+    out
+}
+
+/// A solid fill with a soft edge: the interior inset by the radius at full fill alpha, then bands
+/// fading towards the boundary. `None` when no positive radius applies or the shape cannot be
+/// inset (a wedge), so the caller keeps its normal fill and overlay.
+pub(super) fn feathered_fill(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects) -> Option<Vec<Prim>> {
+    let radius = length(effects.soft_edge.as_ref().map(|edge| edge.radius));
+    if radius <= 0.0 || matches!(shape, Shape::Wedge { .. }) {
+        return None;
+    }
+    let mut out = Vec::new();
+    if let Some(interior) = inset_outline(shape, radius) {
+        match *shape {
+            Shape::Rect { x, y, w, h } => {
+                let (w, h) = (w - 2.0 * radius, h - 2.0 * radius);
+                if w > 0.0 && h > 0.0 {
+                    out.push(Prim::Rect { x: x + radius, y: y + radius, w, h, fill: Some(fill), stroke: None, radius: 0.0 });
+                }
+            }
+            Shape::Polygon(_) if interior.len() >= 3 => out.push(Prim::Polygon { pts: interior, fill, stroke: None }),
+            _ => {}
+        }
+    }
+    let band = radius / SOFT_EDGE_LAYERS as f32;
+    for layer in 0..SOFT_EDGE_LAYERS {
+        let outer = band * layer as f32;
+        let inner = band * (layer + 1) as f32;
+        let (Some(outer_pts), Some(inner_pts)) = (inset_outline(shape, outer), inset_outline(shape, inner)) else {
+            continue;
+        };
+        // Fade towards the boundary: the band touching the boundary is faintest and the band
+        // next to the solid interior is strongest.
+        let level = (layer + 1) as f32 / (SOFT_EDGE_LAYERS + 1) as f32;
+        let Some(color) = tint(fill, level) else { continue };
+        edge_quads(&outer_pts, &inner_pts, color, &mut out);
+    }
+    Some(out)
 }
 
 /// `color` with its alpha multiplied by `opacity` (0–1); `None` when fully transparent.
@@ -338,8 +387,8 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, out: &mut Vec<Prim>) {
     }
 }
 
-/// A soft edge: inset bands inside the boundary, painted over the fill. The band touching the edge
-/// carries the most alpha and deeper bands fade to transparent, approximating a feathered edge.
+/// A soft edge applied over a fill that was not replaced by [`feathered_fill`] (a picture,
+/// pattern or gradient fill): inset bands inside the boundary with decreasing alpha.
 fn soft_edge(shape: &Shape<'_>, fill: Rgba, soft: &ChartSoftEdge, out: &mut Vec<Prim>) {
     let radius = length(Some(soft.radius));
     if radius <= 0.0 {
@@ -771,16 +820,27 @@ mod tests {
     }
 
     #[test]
-    fn soft_edge_bands_inset_the_fill() {
+    fn soft_edge_emits_an_inset_interior_and_fading_bands() {
         let effects = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() };
-        let out = prims(&effects);
-        assert_eq!(out.len(), SOFT_EDGE_LAYERS * 4, "one quad per edge of each band: {out:?}");
-        for p in &out {
-            let Prim::Polygon { pts, fill, .. } = p else { panic!("soft-edge band quad: {p:?}") };
-            assert_eq!(pts.len(), 4);
-            assert!(pts.iter().all(|q| (10.0..=50.0).contains(&q[0]) && (20.0..=50.0).contains(&q[1])), "inside: {p:?}");
-            assert!(fill[3] > 0 && fill[3] < 255, "alpha overlay: {fill:?}");
+        assert!(overlay(&rect(), FILL, &effects).is_empty(), "the fill itself carries the soft edge, no overlay");
+        let out = feathered_fill(&rect(), FILL, &effects).expect("a feathered solid fill");
+        let Prim::Rect { x, y, w, h, fill, .. } = out[0] else { panic!("interior first: {:?}", out[0]) };
+        assert_eq!((x, y, w, h), (14.0, 24.0, 32.0, 22.0), "interior inset by the radius");
+        assert_eq!(fill, Some(FILL));
+        assert_eq!(out.len(), 1 + SOFT_EDGE_LAYERS * 4, "interior plus one quad per edge per band: {out:?}");
+        let mut alphas = Vec::new();
+        for layer in 0..SOFT_EDGE_LAYERS {
+            let band = &out[1 + layer * 4..1 + (layer + 1) * 4];
+            for p in band {
+                let Prim::Polygon { pts, fill, .. } = p else { panic!("soft-edge band quad: {p:?}") };
+                assert_eq!(pts.len(), 4);
+                assert!(pts.iter().all(|q| (10.0..=50.0).contains(&q[0]) && (20.0..=50.0).contains(&q[1])), "inside: {p:?}");
+                assert!(fill[3] > 0 && fill[3] < 255, "alpha band: {fill:?}");
+            }
+            let Prim::Polygon { fill, .. } = &band[0] else { unreachable!() };
+            alphas.push(fill[3]);
         }
+        assert!(alphas[0] < alphas[1] && alphas[1] < alphas[2], "the fill fades towards the edge: {alphas:?}");
     }
 
     #[test]

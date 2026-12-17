@@ -669,9 +669,15 @@ fn draw_bar_series(
             if let Some(fx) = fx {
                 ctx.out.extend(effects::backdrop(&shape, fill, fx));
             }
-            ctx.fill_rect(rect, picture, bar_pattern, gradient, Some(fill), edge(stroke, rect.w, rect.h));
+            let feathered = match fx {
+                Some(fx) => ctx.fill_rect_with_effects(rect, picture, bar_pattern, gradient, Some(fill), edge(stroke, rect.w, rect.h), &shape, fx),
+                None => {
+                    ctx.fill_rect(rect, picture, bar_pattern, gradient, Some(fill), edge(stroke, rect.w, rect.h));
+                    false
+                }
+            };
             if let Some(fx) = fx {
-                ctx.out.extend(effects::overlay(&shape, fill, fx));
+                ctx.out.extend(if feathered { effects::overlay_feathered(&shape, fx) } else { effects::overlay(&shape, fill, fx) });
             }
         }
         if !g.labels_on {

@@ -102,6 +102,37 @@ fn selecting_a_chart_with_the_same_id_in_another_workbook_clears_the_element() {
     assert_eq!(chartview::selected_element(&ctx, other), chartview::ChartElement::ChartArea, "the other workbook has no stale title");
 }
 
+/// Rendering another window must not clear the chart-element selection of the window being drawn
+/// again: each window keeps its own element in the shared egui context.
+#[test]
+fn chart_element_selection_survives_drawing_another_window() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell":"A1", "input":"1"})).unwrap();
+    let id = session.execute("insert.chart", json!({"range":"A1", "type":"column"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    let mut app = SheetApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    app.select_object_id(Some(id));
+    chartview::select_element(&ctx, id, chartview::ChartElement::Series(0));
+    let drawing = app.session.active_window().unwrap();
+
+    app.run("view.newWindow", json!({})).unwrap();
+    let other = app.session.active_window().unwrap();
+    assert_ne!(drawing, other);
+    app.show_window(other);
+    assert_eq!(chartview::selected_element(&ctx, id), chartview::ChartElement::ChartArea, "the new window has no element of its own");
+    app.select_object_id(Some(id));
+    chartview::select_element(&ctx, id, chartview::ChartElement::Legend);
+
+    app.show_window(drawing);
+    assert_eq!(chartview::selected_element(&ctx, id), chartview::ChartElement::Series(0), "switching back keeps the first window's element");
+    app.show_window(other);
+    assert_eq!(chartview::selected_element(&ctx, id), chartview::ChartElement::Legend, "switching back keeps the second window's element");
+    app.show_window(drawing);
+    assert_eq!(chartview::selected_element(&ctx, id), chartview::ChartElement::Series(0), "drawing the same window again keeps it");
+}
+
 /// A font command addressed to another window must use that window's object selection, not the
 /// chart selected in the window that happened to be in front when the request arrived.
 #[test]

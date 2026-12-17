@@ -179,6 +179,7 @@ impl SheetApp {
         {
             crate::chartview::clear_element(ctx, old.id);
         }
+        self.chart_element = None;
         self.selected_object_scope = scope;
     }
 

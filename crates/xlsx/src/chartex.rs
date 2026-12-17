@@ -6,7 +6,7 @@ use std::{collections::HashMap, fmt::Write as _};
 
 use gridcraft_core::RangeRef;
 use gridcraft_formula::{Expr, SheetSel};
-use gridcraft_model::{Chart, ChartKind, LegendPos, QuartileMethod, Series, Workbook};
+use gridcraft_model::{Chart, ChartKind, LegendPos, QuartileMethod, Series, Theme, Workbook};
 
 use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, esc_attr};
@@ -62,7 +62,7 @@ fn chartex_text(tx: &El) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&El>) -> Option<Chart> {
+pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&El>, theme: &Theme) -> Option<Chart> {
     use craft_drawingml::chart::ChartType;
     let kind = match dc.kind {
         ChartType::Histogram => ChartKind::Histogram,
@@ -241,17 +241,21 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                         series.color = restored;
                     }
                 }
-                let fill = native_color.and_then(|color| color.resolve(&Default::default()).map(|[r, g, b]| [r, g, b, 255])).or(surface.fill);
+                // The reader already preserved the native fill's alpha for an RGB `srgbClr`; use
+                // it first. A theme/system colour falls back to the broader resolver against the
+                // workbook's theme, keeping the colour's own alpha too.
+                let fill = surface.fill.or_else(|| solid_fill_rgba(sp, theme));
+                // An automatic series writes the palette accent as its native fill: that is not
+                // an override, so keep the theme reference (the writer emits `accent(i)` again).
+                let automatic = gridcraft_model::Color::Theme(4 + (i % 6) as u8, 0);
+                let series_color = series.get(i).and_then(|s| s.color.clone()).unwrap_or(automatic);
                 let same_as_series = base_color.is_none()
-                    && native_color.as_ref() == series.get(i).and_then(|series| series.color.as_ref())
+                    && native_color.as_ref() == Some(&series_color)
                     && fill.is_none_or(|fill| fill[3] == 255)
                     && surface.gradient.is_none()
                     && surface.pattern.is_none();
                 let native_is_stored_override = base_color.is_some()
-                    && native_color.is_some_and(|color| {
-                        stored.and_then(|style| style.fill_color).is_some_and(|rgb| color == gridcraft_model::Color::rgb(rgb[0], rgb[1], rgb[2]))
-                    })
-                    && fill.is_none_or(|fill| fill[3] == 255)
+                    && stored.and_then(|style| style.fill_color).is_some_and(|stored| fill == Some(stored))
                     && surface.gradient.is_none()
                     && surface.pattern.is_none();
                 if same_as_series {
@@ -341,13 +345,33 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
     })
 }
 
+/// The opaque RGBA of a native `solidFill`, resolving theme colours against `theme` and keeping
+/// the colour's own `a:alpha`.
+fn solid_fill_rgba(sp: &El, theme: &Theme) -> Option<[u8; 4]> {
+    let fill = sp.child("solidFill")?;
+    let [r, g, b] = crate::drawing::dml_color(fill)?.resolve(theme)?;
+    let alpha = ["srgbClr", "schemeClr", "sysClr"]
+        .iter()
+        .find_map(|tag| fill.child(tag))
+        .and_then(|color| color.child_val("alpha"))
+        .and_then(|value| value.parse::<f32>().ok())
+        .unwrap_or(100_000.0)
+        .clamp(0.0, 100_000.0);
+    Some([r, g, b, (alpha * 255.0 / 100_000.0).round() as u8])
+}
+
 pub fn read_chartex(root: &El) -> Option<Chart> {
+    read_chartex_with_theme(root, &Theme::default())
+}
+
+/// [`read_chartex`] resolving theme fills against the workbook's own theme.
+pub(crate) fn read_chartex_with_theme(root: &El, theme: &Theme) -> Option<Chart> {
     let mut craft = crate::chart::to_craft_el(root);
     if craft.child(craft_xml::Local("chartData")).is_none() {
         craft.push(craft_xml::El::new("chartData").with_child(craft_xml::El::new("data").with_attr("id", "0")));
     }
     let dc = craft_drawingml::chart::chartex::chartex_from(&craft)?;
-    from_dml_chartex(dc, Some(root))
+    from_dml_chartex(dc, Some(root), theme)
 }
 
 // ---------------------------------------------------------------- writing
@@ -773,6 +797,51 @@ mod quartile_tests {
             assert_eq!(chart.series[0].quartiles, expected);
         }
     }
+    /// The native fill's own alpha (for an RGB `srgbClr`) must survive instead of being replaced
+    /// with opaque red and then dropped as equal to the series colour.
+    #[test]
+    fn a_native_srgb_fill_keeps_its_alpha() {
+        let xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"><cx:spPr><a:solidFill><a:srgbClr val="C80000"><a:alpha val="50000"/></a:srgbClr></a:solidFill></cx:spPr></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#;
+        let chart = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert_eq!(chart.format.series.get(&0).and_then(|style| style.fill_color), Some([0xC8, 0, 0, 128]));
+        let saved = write_chartex(&Workbook::default(), 0, &chart, &mut Vec::new());
+        assert!(saved.contains("C80000") && saved.contains("<a:alpha"), "the override keeps its alpha: {saved}");
+        let back = read_chartex(&crate::xml::parse(saved.as_bytes()).unwrap()).unwrap();
+        assert_eq!(back.format.series.get(&0).and_then(|style| style.fill_color), Some([0xC8, 0, 0, 128]));
+    }
+
+    /// A theme fill resolves against the workbook's theme, not the default theme.
+    #[test]
+    fn a_native_theme_fill_resolves_against_the_workbook_theme() {
+        let mut format = gridcraft_model::ChartFormat::default();
+        format.series.insert(0, gridcraft_model::ChartSeriesFormat { base_fill_color: Some(gridcraft_model::Color::Auto), ..Default::default() });
+        let ext = crate::chart::format_extension(&format, "cx");
+        let xml = format!(
+            r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"><cx:spPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></cx:spPr></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart>{ext}</cx:chartSpace>"#
+        );
+        let mut theme = Theme::default();
+        theme.colors[4] = 0x00C853;
+        let chart = read_chartex_with_theme(&crate::xml::parse(xml.as_bytes()).unwrap(), &theme).unwrap();
+        assert_eq!(
+            chart.format.series.get(&0).and_then(|style| style.fill_color),
+            Some([0x00, 0xC8, 0x53, 255]),
+            "accent1 comes from the workbook theme, not the default blue"
+        );
+    }
+
+    /// An automatic series writes its accent natively; reading it back must keep the theme
+    /// reference rather than turning the resolved accent into an explicit override.
+    #[test]
+    fn an_automatic_accent_fill_is_not_imported_as_an_override() {
+        let xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"><cx:spPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></cx:spPr></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#;
+        let mut theme = Theme::default();
+        theme.colors[4] = 0x00C853;
+        let chart = read_chartex_with_theme(&crate::xml::parse(xml.as_bytes()).unwrap(), &theme).unwrap();
+        assert!(chart.format.series.get(&0).and_then(|style| style.fill_color).is_none(), "the automatic accent stays a theme reference");
+        let saved = write_chartex(&Workbook::default(), 0, &chart, &mut Vec::new());
+        assert!(saved.contains(r#"<a:schemeClr val="accent1"/>"#), "saving keeps the accent reference: {saved}");
+    }
+
     /// An opaque override on an automatic series must not become the series' own colour: clearing
     /// the override has to restore the automatic fill, not write the old override natively again.
     #[test]

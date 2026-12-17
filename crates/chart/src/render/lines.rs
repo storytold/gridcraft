@@ -519,11 +519,21 @@ pub(super) fn draw_area_run(
         return;
     }
     let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
+    let mut feathered = false;
     if poly.len() >= 3 {
-        ctx.out.push(Prim::Polygon { pts: poly, fill, stroke });
+        let prims = fx.and_then(|fx| effects::feathered_fill(&shape, fill, fx));
+        if let Some(prims) = prims {
+            ctx.out.extend(prims);
+            if let Some(stroke) = stroke {
+                ctx.out.push(Prim::Polygon { pts: poly, fill: [0, 0, 0, 0], stroke: Some(stroke) });
+            }
+            feathered = true;
+        } else {
+            ctx.out.push(Prim::Polygon { pts: poly, fill, stroke });
+        }
     }
     if let Some(fx) = fx {
-        ctx.out.extend(effects::overlay(&shape, color, fx));
+        ctx.out.extend(if feathered { effects::overlay_feathered(&shape, fx) } else { effects::overlay(&shape, color, fx) });
     }
 }
 

@@ -232,6 +232,41 @@ fn inner_shadow_and_soft_edge_are_painted_over_an_opaque_fill() {
     );
 }
 
+/// An opaque solid bar with a soft edge must fade into the background near its boundary. Previously
+/// the full opaque bar was painted and translucent copies of the same colour were painted over
+/// it, which source-over left unchanged.
+#[test]
+fn soft_edge_feathers_an_opaque_bar_into_the_background() {
+    let kind = ChartKind::ColumnClustered;
+    let mut with = chart(kind);
+    with.format.series.insert(
+        0,
+        ChartSeriesFormat { effects: ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() }, ..Default::default() },
+    );
+    let prims = rendered(&with, kind);
+    let interior = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Rect { x, y, w, h, fill: Some([20, 96, 130, 255]), .. } if *w > 10.0 && *h > 10.0 && *x > 40.0 && *y > 40.0 => {
+                Some((*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .expect("a feathered bar interior");
+    let (w, h) = (480u32, 320u32);
+    let img = crate::rasterize(&prims, w, h, [255, 255, 255, 255]);
+    let px = |x: f32, y: f32| {
+        let i = ((y as u32 * w + x as u32) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    };
+    let radius = 4.0;
+    let edge = px(interior.0 - radius + 0.5, interior.1 + interior.3 / 2.0);
+    assert_ne!(edge, [20, 96, 130, 255], "the edge is feathered, not the opaque fill");
+    assert_ne!(edge, [255, 255, 255, 255], "and not blank");
+    assert!(edge[0] > 20 && edge[2] > 130, "the outer band blends with the background: {edge:?}");
+    assert_eq!(px(interior.0 + interior.2 / 2.0, interior.1 + interior.3 / 2.0), [20, 96, 130, 255], "the interior stays opaque");
+}
+
 #[test]
 fn reflection_on_an_area_polygon_emits_mirrored_strips_below_it() {
     let kind = ChartKind::Area;

@@ -1215,12 +1215,44 @@ fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El,
         let Some(dl) = ser.child("dLbls") else { continue };
         let mut series_points = std::collections::BTreeMap::new();
         read_point_labels(&mut series_points, dl, pictures);
-        if series_points.is_empty() {
+        let has_content = ["showVal", "showSerName", "showCatName", "showPercent", "showLegendKey"].iter().any(|name| dl.child(name).is_some());
+        if series_points.is_empty() && !has_content {
             continue;
         }
         let index = model_index(ordinal);
         let style = format.series.entry(index).or_default();
-        style.data_labels.get_or_insert_with(Default::default).points.extend(series_points);
+        if has_content {
+            // A series that states its own content flags overrides the group; absent flags keep
+            // what the block already had (or the default for a newly created block).
+            let block = style.data_labels.get_or_insert_with(Default::default);
+            let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
+            if let Some(value) = flag("showVal") {
+                block.show_value = value;
+            }
+            if let Some(value) = flag("showSerName") {
+                block.show_series_name = value;
+            }
+            if let Some(value) = flag("showCatName") {
+                block.show_category_name = value;
+            }
+            if let Some(value) = flag("showPercent") {
+                block.show_percentage = value;
+            }
+            if let Some(value) = flag("showLegendKey") {
+                block.show_legend_key = value;
+            }
+            style.data_labels_inherit = false;
+        } else if style.data_labels.is_none() {
+            // A block with only `c:dLbl` children inherited the group content: keep the
+            // override series-local and leave the content to the chart-wide options.
+            style.data_labels = Some(Default::default());
+            style.data_labels_inherit = true;
+        }
+        if !series_points.is_empty()
+            && let Some(block) = style.data_labels.as_mut()
+        {
+            block.points.extend(series_points);
+        }
     }
     if group.is_none() && points.is_empty() {
         return;
@@ -1357,6 +1389,10 @@ fn builtin_unit_name(value: f64) -> Option<&'static str> {
 
 /// Fills series properties the native XML does not state from the extension's stored style.
 fn merge_stored_series(spec: &mut gridcraft_model::ChartSeriesFormat, custom: &gridcraft_model::ChartSeriesFormat, ser: &El, bar_area: bool) {
+    // `read_data_label_options` already merged the native `c:ser/c:dLbls` into the stored block
+    // (with `data_labels_inherit` distinguishing point-only blocks); carry it to the rebuilt spec.
+    spec.data_labels = custom.data_labels.clone();
+    spec.data_labels_inherit = custom.data_labels_inherit;
     let sp = ser.child("spPr");
     if sp.is_none_or(|p| p.child("effectLst").is_none()) {
         spec.effects = custom.effects.clone();
@@ -3962,13 +3998,14 @@ fn stored_series_format(ch: &Chart) -> gridcraft_model::ChartFormat {
             }
         }
         // Native `c:ser/c:dLbls` now carries the series' point overrides; don't keep a second
-        // copy in the extension that would hide a later native edit.
-        if let Some(style) = format.series.get_mut(&i)
-            && let Some(labels) = style.data_labels.as_mut()
-        {
-            labels.points.clear();
-            if labels.is_default() {
+        // copy in the extension that would hide a later native edit. A point-only block has
+        // nothing left to store once its points are native.
+        if let Some(style) = format.series.get_mut(&i) {
+            if style.data_labels_inherit {
                 style.data_labels = None;
+                style.data_labels_inherit = false;
+            } else if let Some(labels) = style.data_labels.as_mut() {
+                labels.points.clear();
             }
         }
     }
