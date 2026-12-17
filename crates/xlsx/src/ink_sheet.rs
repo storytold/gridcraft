@@ -514,7 +514,9 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) {
             let mut shape = Shape {
                 id: image.id,
                 kind: ShapeKind::Ink,
-                anchor: trace.anchor,
+                // The picture's anchor is where the older build left the stroke (possibly moved
+                // since the trace was written); the trace supplies the editable geometry and brush.
+                anchor: image.anchor,
                 fill: trace.fill,
                 line: trace.line,
                 text: trace.text.clone(),

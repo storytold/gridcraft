@@ -337,9 +337,18 @@ fn legacy_drawing_xml(xml: &str) -> String {
     out
 }
 
+/// Replaces the first `<open>…<close>` block in `xml` with `with`.
+fn replace_drawing_block(xml: &str, open: &str, close: &str, with: &str) -> String {
+    let start = xml.find(open).expect("the block opens");
+    let end = xml[start..].find(close).expect("the block closes") + start + close.len();
+    format!("{}{}{}", &xml[..start], with, &xml[end..])
+}
+
 /// Rewrites a written package the way an older GridCraft saves it: the drawing's ink alternative
-/// becomes its fallback picture, with the hidden ink sheet and the picture's `descr` kept.
-fn legacy_picture_save(bytes: &[u8]) -> Vec<u8> {
+/// becomes its fallback picture, with the hidden ink sheet and the picture's `descr` kept. When
+/// `moved_to` is given, the picture's anchor is moved to that (row, col) first, as an older
+/// GridCraft user moving the fallback picture would.
+fn legacy_picture_save_moved(bytes: &[u8], moved_to: Option<(u32, u32)>) -> Vec<u8> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).expect("a zip");
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default();
@@ -350,12 +359,31 @@ fn legacy_picture_save(bytes: &[u8]) -> Vec<u8> {
         std::io::Read::read_to_end(&mut file, &mut data).expect("reads");
         if name == "xl/drawings/drawing1.xml" {
             let xml = String::from_utf8(data).expect("drawing XML is UTF-8");
-            data = legacy_drawing_xml(&xml).into_bytes();
+            let mut xml = legacy_drawing_xml(&xml);
+            if let Some((row, col)) = moved_to {
+                let from = format!(
+                    "<xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>"
+                );
+                let to = format!(
+                    "<xdr:to><xdr:col>{}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>",
+                    col + 2,
+                    row + 2
+                );
+                xml = replace_drawing_block(&xml, "<xdr:from>", "</xdr:from>", &from);
+                xml = replace_drawing_block(&xml, "<xdr:to>", "</xdr:to>", &to);
+            }
+            data = xml.into_bytes();
         }
         out.start_file(name, opts).expect("writes");
         std::io::Write::write_all(&mut out, &data).expect("writes");
     }
     out.finish().expect("finishes").into_inner()
+}
+
+/// Rewrites a written package the way an older GridCraft saves it, leaving the picture where it
+/// is anchored.
+fn legacy_picture_save(bytes: &[u8]) -> Vec<u8> {
+    legacy_picture_save_moved(bytes, None)
 }
 
 /// Sets the writer preflight's reader limits for one test and resets them on drop.
@@ -481,6 +509,28 @@ fn an_older_gridcraft_save_recovers_the_editable_stroke() {
     assert_eq!(got.ink, original.ink, "the full brush, texture, pressure and key come back");
     assert_eq!(back.ink_textures.len(), 1);
     assert_eq!(back.ink_textures[0].id, id);
+}
+
+/// If an older GridCraft build moved the fallback picture, reopening recovers the stroke at the
+/// picture's new position rather than at the stale trace anchor, and removes the picture.
+#[test]
+fn an_older_gridcraft_save_that_moved_the_picture_recovers_the_stroke_there() {
+    let key = "{22222222-2222-3333-4444-555555555555}";
+    let wb = with_shape(ink_shape(1, key));
+    let original = wb.sheets[0].shapes[0].clone();
+    let bytes = write_xlsx(&wb).expect("writes");
+    let moved = legacy_picture_save_moved(&bytes, Some((4, 3)));
+    let (back, report) = read_xlsx(&moved).expect("reads");
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert!(back.sheets[0].images.is_empty(), "the moved picture is replaced, not kept beside the stroke");
+    assert_eq!(back.sheets[0].shapes.len(), 1);
+    let got = &back.sheets[0].shapes[0];
+    assert_eq!(got.kind, ShapeKind::Ink);
+    assert_eq!(got.anchor.cell, CellRef::new(4, 3), "the stroke follows the picture to D5");
+    assert_eq!(got.anchor.dx, 0.0);
+    assert_eq!(got.anchor.dy, 0.0);
+    assert_eq!(got.text, original.text);
+    assert_eq!(got.ink, original.ink);
 }
 
 /// A preserved chart sheet the passthrough keeps spends one of the reader's `<sheet>` slots, so
