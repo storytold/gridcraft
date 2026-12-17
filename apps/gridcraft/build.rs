@@ -34,6 +34,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../../assets/app-icon/gridcraft-nightly.ico");
     println!("cargo:rerun-if-env-changed=GRIDCRAFT_REQUIRE_WINRES");
     println!("cargo:rerun-if-env-changed=GRIDCRAFT_VERSION");
+    // The target triple, for `tests/it/winit_startup_token.rs`'s `cargo metadata --filter-platform`.
+    println!("cargo:rustc-env=GRIDCRAFT_TARGET={}", std::env::var("TARGET").unwrap_or_default());
     let built_version = if nightly {
         match std::env::var("GRIDCRAFT_VERSION") {
             Ok(version) if build_channel::is_nightly_version(&version) => version,
