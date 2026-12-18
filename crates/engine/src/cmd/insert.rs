@@ -741,8 +741,7 @@ mod tests {
         assert_eq!(style.fill.gradient.as_ref().map(|g| g.stops.len()), Some(1025), "the imported style stays");
 
         // A newly submitted oversized gradient is still refused.
-        let stops_json: Vec<serde_json::Value> =
-            (0..=1024).map(|i| json!({"position": i as f64 / 1024.0, "color": {"Rgb": 0x010000u32}})).collect();
+        let stops_json: Vec<serde_json::Value> = (0..=1024).map(|i| json!({"position": i as f64 / 1024.0, "color": {"Rgb": 0x010000u32}})).collect();
         let resubmitted = json!({
             "type": "expression",
             "formula": "A1>9",
