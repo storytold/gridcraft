@@ -202,6 +202,22 @@ fn build_tableau(normalized: &[(Vec<f64>, Sense, f64)], decision_cols: usize, sl
     Tableau { rows, basis, width, decision_cols, slack_cols, artificial_cols }
 }
 
+/// Whether the point `y` over the decision columns is negative or breaks a normalized row. Each
+/// row is checked against its own scale so an unrelated large RHS cannot mask a violation.
+fn violates_rows(normalized: &[(Vec<f64>, Sense, f64)], y: &[f64]) -> bool {
+    y.iter().any(|&v| v < -FEAS_TOL)
+        || normalized.iter().any(|(coeffs, sense, rhs)| {
+            let lhs: f64 = coeffs.iter().zip(y).map(|(a, v)| a * v).sum();
+            let terms: f64 = coeffs.iter().zip(y).map(|(a, v)| (a * v).abs()).sum();
+            let viol = match sense {
+                Sense::Le => lhs - rhs,
+                Sense::Ge => rhs - lhs,
+                Sense::Eq => (lhs - rhs).abs(),
+            };
+            viol > FEAS_TOL * 1.0_f64.max(rhs.abs()).max(terms)
+        })
+}
+
 fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], budget: &mut u64) -> Result<(), Outcome> {
     if tableau.artificial_cols == 0 {
         return Ok(());
@@ -238,19 +254,7 @@ fn phase_one(tableau: &mut Tableau, normalized: &[(Vec<f64>, Sense, f64)], budge
                 *slot = row.get(tableau.width).copied().unwrap_or(0.0);
             }
         }
-        // Check each row against its own scale so an unrelated large RHS cannot mask a violation.
-        let infeasible = y.iter().any(|&v| v < -FEAS_TOL)
-            || normalized.iter().any(|(coeffs, sense, rhs)| {
-                let lhs: f64 = coeffs.iter().zip(&y).map(|(a, v)| a * v).sum();
-                let terms: f64 = coeffs.iter().zip(&y).map(|(a, v)| (a * v).abs()).sum();
-                let viol = match sense {
-                    Sense::Le => lhs - rhs,
-                    Sense::Ge => rhs - lhs,
-                    Sense::Eq => (lhs - rhs).abs(),
-                };
-                viol > FEAS_TOL * 1.0_f64.max(rhs.abs()).max(terms)
-            });
-        if infeasible {
+        if violates_rows(normalized, &y) {
             return Err(Outcome::Infeasible);
         }
     }
@@ -503,6 +507,10 @@ pub(super) fn solve_lp_tableau(
         {
             *e = *v;
         }
+    }
+    // Pivots on tiny coefficients after Phase I can amplify residuals that passed its row check.
+    if violates_rows(&normalized, y.get(..ny).unwrap_or(&[])) {
+        return (Outcome::Infeasible, None);
     }
     let mut x = offset;
     for (k, mp) in cols.iter().enumerate() {

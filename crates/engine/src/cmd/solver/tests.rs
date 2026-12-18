@@ -2070,3 +2070,14 @@ fn simplex_near_boundary_feasible_models() {
     assert!((n(&s, "B1") - 0.8).abs() < 1e-6, "{r}");
     assert!((n(&s, "B2") - 2.4).abs() < 1e-6, "{r}");
 }
+
+#[test]
+fn simplex_rejects_point_amplified_by_phase_one_cleanup() {
+    // Phase I stops at x = 1 with small residuals that pass its row checks; cleanup then pivots
+    // on the -1e-7 slack and moves x to 1.5, past x <= 1.
+    let small = || (vec![1e-7], super::lp::Sense::Ge, 1.5e-7);
+    let rows = vec![(vec![1.0], super::lp::Sense::Le, 1.0), small(), small(), small()];
+    let mut budget = 1_000_000;
+    let out = super::lp::solve_lp(&[1.0], &rows, &[0.0], &[f64::INFINITY], &mut budget);
+    assert!(matches!(out, super::lp::Outcome::Infeasible), "{out:?}");
+}
