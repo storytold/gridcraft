@@ -68,7 +68,9 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         }
         Ok(sum)
     };
-    let sum = if !calc_method && issue < cd(-1)? {
+    // `issue < first` is checked first: cd(-1) can fall before 1900 and fail when issue is on or
+    // after first_interest, which accrues from issue anyway.
+    let sum = if !calc_method && issue < first && issue < cd(-1)? {
         // Issue more than a period before first_interest: FALSE accrues from the coupon date before
         // first_interest, before or after it, negatively when settlement precedes that date (#4075).
         let prev = cd(-1)?;

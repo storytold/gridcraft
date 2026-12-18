@@ -433,6 +433,13 @@ fn accrint_false_after_a_distant_first_interest_starts_at_the_period_before_it()
 }
 
 #[test]
+fn accrint_false_with_issue_on_an_early_first_interest_accrues_from_issue() {
+    // Issue on first_interest in March 1900: the period before it (September 1899) is never looked up.
+    let r = ev("ACCRINT", vec![d(1900, 3, 1), d(1900, 3, 1), d(1900, 6, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(false)]);
+    close_tol(r, 12.5, 1e-10);
+}
+
+#[test]
 fn accrint_rejects_a_first_interest_that_truncates_to_zero() {
     // #4073
     for first in [0.0, 0.5, 0.999] {
