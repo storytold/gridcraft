@@ -99,8 +99,9 @@ pub struct PivotFilter {
     pub selected: Option<Vec<String>>,
 }
 
-/// A PivotTable: its definition plus where its output was last written. The output itself is
-/// static cell values and styles on the sheet, rewritten on every refresh.
+/// A PivotTable: its definition, where its output was last written, and the source header names
+/// its cache holds. The output itself is static cell values and styles on the sheet, rewritten on
+/// every refresh.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PivotTable {

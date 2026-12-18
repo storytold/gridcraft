@@ -246,19 +246,26 @@ fn header_text(v: &Value) -> String {
     }
 }
 
+/// Cache field names for the source columns. `cached` holds the names from the last refresh or
+/// load: a column whose header is renamed since keeps its cached name, so saving before a refresh
+/// doesn't drop the fields bound to it. Headers are matched by name first, so a column that only
+/// moved keeps its own name; the name by position is used only for a header that is new and only
+/// when that cached name isn't still a header elsewhere in the source.
 fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef, cached: &[String]) -> Vec<CField> {
-    let col_count = (r.end.col - r.start.col + 1) as usize;
-    let use_cached = !cached.is_empty() && cached.len() == col_count;
+    let current: Vec<String> = (r.start.col..=r.end.col).map(|c| header_text(&sh.value(CellRef::new(r.start.row, c)).scalar())).collect();
+    let cached: Vec<String> = cached.iter().map(|s| header_text(&Value::from(s.as_str()))).collect();
+    let positional = cached.len() == current.len();
     let mut fields: Vec<CField> = Vec::new();
     // Lower-case names taken, and the next suffix for each header (linear for repeated headers).
     let mut taken = std::collections::HashSet::new();
     let mut next_suffix: HashMap<String, usize> = HashMap::new();
-    for (k, c) in (r.start.col..=r.end.col).enumerate() {
-        let mut h = if use_cached {
-            cached.get(k).map(|s| s.trim().to_string()).unwrap_or_default()
-        } else {
-            header_text(&sh.value(CellRef::new(r.start.row, c)).scalar())
-        };
+    for (k, cur) in current.iter().enumerate() {
+        let mut h = cur.clone();
+        if positional && !cached.iter().any(|n| same(n, cur)) {
+            if let Some(old) = cached.get(k).filter(|o| !o.is_empty() && !current.iter().any(|c| same(c, o))) {
+                h = old.clone();
+            }
+        }
         if h.is_empty() {
             h = format!("Column{}", k + 1);
         }

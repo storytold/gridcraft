@@ -762,3 +762,73 @@ fn two_value_fields_without_columns_hide_the_values_row() {
     assert!(t.contains("firstHeaderRow=\"1\""), "{t}");
     assert!(!t.contains("hideValuesRow"), "{t}");
 }
+
+/// Saves a pivot (rows Region filtered to East, sum of Amount) whose stored cache names are
+/// `cached` over source `columns`, without a refresh, and reads it back.
+fn reopen_with_cached_names(columns: &[(&str, Vec<Value>)], cached: &[&str]) -> PivotTable {
+    let mut wb = Workbook::new();
+    let data = wb.sheet_mut(0).unwrap();
+    data.name = "Data".into();
+    for (c, (h, vals)) in columns.iter().enumerate() {
+        data.cells.set(CellRef::new(0, c as u32), Cell::value(Value::text(*h)));
+        for (r, v) in vals.iter().enumerate() {
+            data.cells.set(CellRef::new(r as u32 + 1, c as u32), Cell::value(v.clone()));
+        }
+    }
+    let last = gridcraft_core::col_to_letters(columns.len() as u32 - 1);
+    let mut report = Sheet::new("Report");
+    report.pivots = vec![PivotTable {
+        id: 1,
+        name: "PT".into(),
+        source: format!("Data!$A$1:${last}$3"),
+        anchor: at("A1"),
+        rows: vec![field("Region")],
+        values: vec![PivotValue { source_col: "Amount".into(), func: PivotFunc::Sum, name: "Sum of Amount".into(), ..PivotValue::default() }],
+        filters: vec![PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into()]) }],
+        last_range: Some(rr("A1:B3")),
+        cache_fields: cached.iter().map(|s| (*s).to_string()).collect(),
+        ..PivotTable::default()
+    }];
+    wb.sheets.push(Arc::new(report));
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    back.sheet(1).unwrap().pivots[0].clone()
+}
+
+fn region_values() -> Vec<Value> {
+    vec![Value::text("East"), Value::text("West")]
+}
+fn amount_values() -> Vec<Value> {
+    vec![Value::number(10.0), Value::number(20.0)]
+}
+fn note_values() -> Vec<Value> {
+    vec![Value::text("a"), Value::text("b")]
+}
+
+/// #3739: stored cache names follow each column by header, and keep a renamed header's old name.
+#[test]
+fn saving_before_refresh_matches_cached_names_by_header() {
+    let east = Some(vec!["East".to_string()]);
+    // Loaded names are the cache fields.
+    let pt = reopen_with_cached_names(&[("Region", region_values()), ("Amount", amount_values())], &[]);
+    assert_eq!(pt.cache_fields, ["Region", "Amount"]);
+    // A renamed header keeps its cached name, so the value field survives.
+    let pt = reopen_with_cached_names(&[("Region", region_values()), ("Net", amount_values())], &["Region", "Amount"]);
+    assert_eq!(pt.cache_fields, ["Region", "Amount"]);
+    assert_eq!(pt.values.len(), 1);
+    assert_eq!(pt.values[0].source_col, "Amount");
+    // Swapped columns keep their own names: the filter and value field stay bound.
+    let pt = reopen_with_cached_names(&[("Amount", amount_values()), ("Region", region_values())], &["Region", "Amount"]);
+    assert_eq!(pt.cache_fields, ["Amount", "Region"]);
+    assert_eq!(pt.filters.len(), 1, "{:?}", pt.filters);
+    assert_eq!(pt.filters[0].selected, east);
+    assert_eq!(pt.values[0].source_col, "Amount");
+    // A deleted column and a new one at the right, same width: the new header is used.
+    let pt =
+        reopen_with_cached_names(&[("Region", region_values()), ("Amount", amount_values()), ("Note", note_values())], &["ID", "Region", "Amount"]);
+    assert_eq!(pt.cache_fields, ["Region", "Amount", "Note"]);
+    assert_eq!(pt.filters.len(), 1, "{:?}", pt.filters);
+    assert_eq!(pt.filters[0].selected, east);
+    // A different width: the current headers are used.
+    let pt = reopen_with_cached_names(&[("Region", region_values()), ("Net", amount_values()), ("Note", note_values())], &["Region", "Amount"]);
+    assert_eq!(pt.cache_fields, ["Region", "Net", "Note"]);
+}
