@@ -25,6 +25,8 @@ pub(super) struct State {
     /// The workbook and worksheet Sort opened on, by identity: the only one it may sort. A sheet's
     /// position changes when sheets are inserted, deleted, moved or undone, its [`SheetUid`] does not.
     home: Option<(u64, u64)>,
+    /// Effective range whose selection established the dialog's whole-row intent.
+    whole_rows_range: Option<RangeRef>,
     choices: Option<ChoicesCache>,
 }
 
@@ -69,13 +71,10 @@ pub(super) fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
     if header && range.height() > 1 {
         let _ = app.run("selection.set", json!({"range": body_of(range).a1()}));
     }
-    let mut d = Dialog::custom(
-        "sort",
-        "Sort",
-        json!({"header": header, "range": range.a1(), "wholeRows": whole_rows, "levels": [{"column": first, "order": "asc"}]}),
-    );
+    let mut d = Dialog::custom("sort", "Sort", json!({"header": header, "range": range.a1(), "levels": [{"column": first, "order": "asc"}]}));
     d.sort.restore = restore;
     d.sort.home = home;
+    d.sort.whole_rows_range = whole_rows.then_some(range);
     Some(d)
 }
 
@@ -266,8 +265,8 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
         if let Some(r) = d.values.get("range").and_then(Json::as_str) {
             p["range"] = json!(r);
         }
-        if let Some(whole_rows) = d.values.get("wholeRows") {
-            p["wholeRows"] = whole_rows.clone();
+        if range.is_some() && range == d.sort.whole_rows_range {
+            p["wholeRows"] = json!(true);
         }
         // The range has no sheet name, so it must not be read against another worksheet.
         let failure = if app.sheet_key() != d.sort.home {

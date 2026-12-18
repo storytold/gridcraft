@@ -220,6 +220,43 @@ fn custom_sort_preserves_whole_row_geometry_after_range_trimming() {
     assert_eq!(state.session.active().unwrap().selection.a1(), "1:4", "confirm restores the opening whole-row selection");
 }
 
+#[test]
+fn retargeting_custom_sort_clears_the_original_whole_row_intent() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Month", "Revenue", "Outside"], ["Mar", 30, "mar"], ["Jan", 10, "jan"], ["Feb", 20, "feb"]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "2:2", "height": 48})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "3:3", "height": 24})).unwrap();
+    s.execute("selection.set", json!({"range": "1:4", "active": "A1"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().run("data.sort", json!({})).unwrap();
+    h.run_steps(2);
+    let set_range =
+        gridcraft_ui_egui::control::handle(h.state_mut(), &egui::Context::default(), "ui.dialog.set", &json!({"field": "range", "value": "A1:A4"}));
+    assert!(matches!(set_range, gridcraft_ui_egui::control::Outcome::Done(_)));
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Key {
+        key: Key::Enter,
+        physical_key: Some(Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(2);
+    let state = h.state();
+    let sh = state.session.active().unwrap().wb.active().unwrap();
+    assert_eq!(sh.value(gridcraft_engine::core::CellRef::new(1, 0)).as_text(), Some("Feb"));
+    assert_eq!(sh.value(gridcraft_engine::core::CellRef::new(1, 1)).as_f64(), Some(30.0), "the retargeted sort leaves adjacent columns in place");
+    assert_eq!(sh.value(gridcraft_engine::core::CellRef::new(1, 2)).as_text(), Some("mar"));
+    assert_eq!(sh.rows[&1].size, Some(48.0), "partial-range sorting leaves row geometry at its worksheet position");
+    assert_eq!(sh.rows[&2].size, Some(24.0));
+}
+
 /// A request whose range cannot be read opens nothing, so OK cannot sort the selection instead.
 #[test]
 fn sort_dialog_rejects_an_invalid_range_instead_of_sorting_the_selection() {
