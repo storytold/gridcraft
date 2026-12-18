@@ -1023,14 +1023,27 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
             )
         };
         for im in &sh.images {
+            // A picture with no raster bytes (an SVG-only picture) exports its vector source, or
+            // there is nothing to show: a data URI with no payload renders as a broken image.
+            // The mime travels with the payload: the stored mime names the raster part (its file
+            // extension), so pairing it with vector bytes would describe the wrong format —
+            // `data:image/png;base64,<svg>` is exactly as broken as an empty URI.
+            let (payload, mime): (&[u8], &str) = if im.data.is_empty() {
+                (im.svg.as_deref().map(|s| s.as_slice()).unwrap_or(&[]), "image/svg+xml")
+            } else {
+                (&im.data, im.mime.as_str())
+            };
+            if payload.is_empty() {
+                continue;
+            }
             // The base64 text is a third longer than the picture: refused before it is built.
-            if out.len().saturating_add(im.data.len().div_ceil(3).saturating_mul(4)) > HTML_EXPORT_MAX_BYTES {
+            if out.len().saturating_add(payload.len().div_ceil(3).saturating_mul(4)) > HTML_EXPORT_MAX_BYTES {
                 return Err(html_too_big());
             }
             // The attributes are escaped only as far as the page has room for them.
             let room = HTML_EXPORT_MAX_BYTES.saturating_sub(out.len());
-            let (Some(mime), Some(alt)) = (esc_within(&im.mime, room), esc_within(&im.alt, room)) else { return Err(html_too_big()) };
-            let _ = write!(out, "<img src=\"data:{mime};base64,{}\" alt=\"{alt}\" style=\"{}\">", base64_encode(&im.data), place(&im.anchor));
+            let (Some(mime), Some(alt)) = (esc_within(mime, room), esc_within(&im.alt, room)) else { return Err(html_too_big()) };
+            let _ = write!(out, "<img src=\"data:{mime};base64,{}\" alt=\"{alt}\" style=\"{}\">", base64_encode(payload), place(&im.anchor));
             if out.len() > HTML_EXPORT_MAX_BYTES {
                 return Err(html_too_big());
             }

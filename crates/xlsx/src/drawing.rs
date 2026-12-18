@@ -146,12 +146,20 @@ fn mime_for(name: &str) -> &'static str {
 /// (`<a:ext uri="{96DAC541-…}"><asvg:svgBlip r:embed="…"/></a:ext>` under the blip).
 const SVG_BLIP_EXT_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 
+/// The size an SVG vector part may ask for. Bounded like the optional Python part
+/// (`python_part.rs`) so a failed read charges 64 MiB (+1) to the package budget
+/// instead of `MAX_PART`'s 512 MiB — many damaged parts cannot then exhaust the
+/// 1 GB budget the way two did at `MAX_PART`. A bigger vector is warned about and
+/// skipped; the raster fallback stands.
+const MAX_SVG_PART_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The SVG source of a picture's `svgBlip` extension, or `None` when it has none. `blip` is the
 /// picture's (prefix-stripped) `a:blip`; its `extLst > ext[uri=SVG] > svgBlip` names the SVG part
 /// by relationship id. The extension's `uri` is matched trimmed and case-insensitively, as
-/// [`crate::extlist`] matches its own. A part that is missing, or a relationship that does not
-/// resolve, is warned about and treated as none, so a broken extension never refuses the whole
-/// picture; an unreadable part is an error, as for the picture's own bytes.
+/// [`crate::extlist`] matches its own. A part that is missing, a relationship that does not
+/// resolve, a part that cannot be read, or a part over the vector's size allowance is warned about
+/// and treated as none: a broken vector never refuses the picture or the sheet (beyond the
+/// package's own limits).
 fn read_svg_blip(blip: &El, rels: &[crate::package::Rel], cx: &mut Ctx<'_>) -> Result<Option<std::sync::Arc<Vec<u8>>>, IoError> {
     let svg_rid = blip
         .child("extLst")
@@ -163,10 +171,28 @@ fn read_svg_blip(blip: &El, rels: &[crate::package::Rel], cx: &mut Ctx<'_>) -> R
         cx.warn(format!("an SVG picture's vector source ({svg_rid}) has no embedded relationship; skipped"));
         return Ok(None);
     };
-    match cx.pkg.read(&rel.target)? {
-        Some(data) => Ok(Some(data.into())),
-        None => {
+    // A damaged vector part must not spend the package's whole read budget: `read`
+    // charges a failed read the entire remaining allowance, and even the optional
+    // read charged MAX_PART (512 MiB) per failure — two damaged parts sank the
+    // 1 GB budget. The allowance is bounded like the optional Python part, and a
+    // damaged or oversized vector is recovery, not refusal: the raster fallback
+    // stands and the sheet survives. The recovery has a ceiling: each failed read
+    // still charges its allowance against the package budget, so once that budget
+    // is spent the package-wide limits refuse the workbook as they do everywhere
+    // else, and a vector read meeting a spent budget warns here but cannot keep the
+    // picture's raster (or any later read) alive.
+    match cx.pkg.read_optional_limited(&rel.target, MAX_SVG_PART_BYTES) {
+        Ok(Some(data)) => Ok(Some(data.into())),
+        Ok(None) => {
             cx.warn(format!("missing SVG picture {}", rel.target));
+            Ok(None)
+        }
+        Err(IoError::TooLarge(e)) => {
+            cx.warn(format!("an SVG picture's vector source ({}) is too large ({e}); the picture kept its raster fallback", rel.target));
+            Ok(None)
+        }
+        Err(e) => {
+            cx.warn(format!("an SVG picture's vector source ({}) could not be read ({e}); skipped", rel.target));
             Ok(None)
         }
     }

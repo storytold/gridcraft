@@ -4,7 +4,7 @@
 
 use std::io::Read;
 
-use gridcraft_core::CellRef;
+use gridcraft_core::{CellRef, Value};
 use gridcraft_model::{Anchor, Image, Sheet, Workbook};
 
 use super::make_zip;
@@ -47,7 +47,9 @@ fn package_with_svg_picture(blip: Option<&str>) -> Vec<u8> {
     let wb_rels = format!(
         r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
     );
-    let sheet = format!(r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_REL}"><sheetData/><drawing r:id="rId1"/></worksheet>"#);
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_REL}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>keep me</t></is></c></row></sheetData><drawing r:id="rId1"/></worksheet>"#
+    );
     let sheet_rels = format!(
         r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#
     );
@@ -88,6 +90,30 @@ fn part(bytes: &[u8], name: &str) -> String {
 
 fn has_part(bytes: &[u8], name: &str) -> bool {
     zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap().file_names().any(|n| n.is_ok_and(|n| n == name))
+}
+
+/// A copy of the package whose `xl/media/image2.svg` entry is damaged in place: the CRC-32 stored
+/// in its central-directory record is corrupted while the deflated payload stays intact, so the
+/// entry decodes but no longer matches its checksum — a damaged part, as a transfer or disk error
+/// would leave. Every other entry is untouched.
+fn package_with_damaged_svg(bytes: &[u8]) -> Vec<u8> {
+    const CD_SIG: u32 = 0x02014b50;
+    let name = b"xl/media/image2.svg";
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    while i + 46 <= out.len() {
+        let sig = u32::from_le_bytes([out[i], out[i + 1], out[i + 2], out[i + 3]]);
+        if sig == CD_SIG {
+            let name_len = u16::from_le_bytes([out[i + 28], out[i + 29]]) as usize;
+            if i + 46 + name_len <= out.len() && &out[i + 46..i + 46 + name_len] == name {
+                // The CRC-32 sits at offset 16 of the central-directory file header.
+                out[i + 16] ^= 0xFF;
+                return out;
+            }
+        }
+        i += 1;
+    }
+    panic!("no central-directory record for the SVG entry");
 }
 
 #[test]
@@ -170,6 +196,26 @@ fn an_svg_only_picture_keeps_its_vector() {
     assert_eq!(reopened.sheets[0].images[0].svg.as_ref().map(|s| s.as_slice()), Some(svg().as_slice()));
 }
 
+/// A damaged SVG part — its stored bytes no longer match the entry's CRC-32, as a transfer or disk
+/// error would leave — must not take the sheet down with it. The warning is said, the sheet keeps
+/// its cells and the PNG fallback, and the save stays valid.
+#[test]
+fn a_damaged_svg_part_warns_and_keeps_the_sheet_and_picture() {
+    let bytes = package_with_svg_picture(None);
+    let damaged = package_with_damaged_svg(&bytes);
+    let (imported, report) = read_xlsx(&damaged).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("could not be read")), "the damaged vector is warned about: {:?}", report.warnings);
+    let sheet = &imported.sheets[0];
+    assert_eq!(sheet.value(CellRef::parse("A1").unwrap()), Value::Text("keep me".into()), "the sheet keeps its cells");
+    let img = &sheet.images[0];
+    assert_eq!(img.data.as_ref(), png().as_slice(), "the PNG fallback is kept");
+    assert!(img.svg.is_none(), "the vector that could not be read is none");
+    let saved = write_xlsx(&imported).unwrap();
+    let (back, _) = read_xlsx(&saved).unwrap();
+    assert_eq!(back.sheets[0].value(CellRef::parse("A1").unwrap()), Value::Text("keep me".into()));
+    assert_eq!(back.sheets[0].images[0].data.as_ref(), png().as_slice());
+}
+
 /// A `svgBlip` whose relationship does not resolve — a dangling reference, as a damaged or
 /// hand-edited file might carry. The warning is said, the raster picture is still kept, and the
 /// save stays valid: a broken vector never refuses the picture.
@@ -186,4 +232,147 @@ fn a_dangling_svg_relationship_warns_and_keeps_the_picture() {
     assert!(!drawing.contains("svgBlip"), "the save carries no dangling extension: {drawing}");
     let (back, _) = read_xlsx(&saved).unwrap();
     assert_eq!(back.sheets[0].images[0].data.as_ref(), png().as_slice());
+}
+
+/// Rewrites the central-directory **uncompressed-size** field (u32 LE at record offset 24) of the
+/// named media entry, leaving every other byte of the archive untouched — a part that declares far
+/// more than it stores, as a truncated or corrupted package would.
+fn rewrite_cd_uncompressed_size(bytes: &[u8], entry: &[u8], size: u32) -> Vec<u8> {
+    const CD_SIG: u32 = 0x02014b50;
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    while i + 46 <= out.len() {
+        let sig = u32::from_le_bytes([out[i], out[i + 1], out[i + 2], out[i + 3]]);
+        if sig == CD_SIG {
+            let name_len = u16::from_le_bytes([out[i + 28], out[i + 29]]) as usize;
+            if i + 46 + name_len <= out.len() && &out[i + 46..i + 46 + name_len] == entry {
+                // The uncompressed size sits at offset 24 of the central-directory file header.
+                out[i + 24..i + 28].copy_from_slice(&size.to_le_bytes());
+                return out;
+            }
+        }
+        i += 1;
+    }
+    panic!("no central-directory record for {}", String::from_utf8_lossy(entry));
+}
+
+/// Corrupts the central-directory CRC-32 (record offset 16) of every named entry, leaving the
+/// payloads intact — each entry decodes but no longer matches its checksum, as a transfer or disk
+/// error would leave.
+fn damage_cd_crcs(bytes: &[u8], entries: &[&[u8]]) -> Vec<u8> {
+    const CD_SIG: u32 = 0x02014b50;
+    let mut out = bytes.to_vec();
+    let mut damaged = 0;
+    let mut i = 0;
+    while i + 46 <= out.len() {
+        let sig = u32::from_le_bytes([out[i], out[i + 1], out[i + 2], out[i + 3]]);
+        if sig == CD_SIG {
+            let name_len = u16::from_le_bytes([out[i + 28], out[i + 29]]) as usize;
+            if i + 46 + name_len <= out.len() && entries.iter().any(|e| &out[i + 46..i + 46 + name_len] == *e) {
+                out[i + 16] ^= 0xFF;
+                damaged += 1;
+            }
+        }
+        i += 1;
+    }
+    assert_eq!(damaged, entries.len(), "every named entry has a central-directory record");
+    out
+}
+
+/// A one-sheet package with TWO SVG pictures, each a PNG fallback plus its `svgBlip` vector:
+/// rId1→image1.png with svgBlip rId2→image2.svg, rId3→image3.png with svgBlip rId4→image4.svg.
+fn package_with_two_svg_pictures() -> Vec<u8> {
+    let svg_b = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"></svg>".to_vec();
+    let svg_ext = |rid: &str| {
+        format!(r#"<a:extLst><a:ext uri="{SVG_EXT_URI}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="{rid}"/></a:ext></a:extLst>"#)
+            .replace("{SVG_EXT_URI}", SVG_EXT_URI)
+    };
+    let pic = |id: u32, name: &str, rid: &str, svg_rid: &str| {
+        format!(
+            r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{id}" name="{name}" descr="Logo"/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{rid}">{svg}</a:blip><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr/></xdr:pic>"#,
+            svg = svg_ext(svg_rid)
+        )
+    };
+    let types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="svg" ContentType="image/svg+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>"#;
+    let root_rels = format!(
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+    );
+    let wb = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_REL}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let wb_rels = format!(
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
+    );
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_REL}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>keep me</t></is></c></row></sheetData><drawing r:id="rId1"/></worksheet>"#
+    );
+    let sheet_rels = format!(
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#
+    );
+    let anchor_open = r#"<xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>"#;
+    let anchor_close = "</xdr:twoCellAnchor>";
+    let anchor1 = format!("{anchor_open}{}{anchor_close}", pic(2, "Picture 1", "rId1", "rId2"));
+    let anchor2 = format!("{anchor_open}{}{anchor_close}", pic(3, "Picture 2", "rId3", "rId4"));
+    let drawing = format!(
+        r#"<?xml version="1.0"?><xdr:wsDr xmlns:xdr="{NS_XDR}" xmlns:a="{NS_A}" xmlns:r="{NS_REL}">{anchor1}<xdr:clientData/>{anchor2}<xdr:clientData/></xdr:wsDr>"#
+    );
+    let drawing_rels = format!(
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{NS_REL}/image" Target="../media/image1.png"/><Relationship Id="rId2" Type="{NS_REL}/image" Target="../media/image2.svg"/><Relationship Id="rId3" Type="{NS_REL}/image" Target="../media/image3.png"/><Relationship Id="rId4" Type="{NS_REL}/image" Target="../media/image4.svg"/></Relationships>"#
+    );
+    make_zip(&[
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", wb.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_bytes()),
+        ("xl/drawings/drawing1.xml", drawing.as_bytes()),
+        ("xl/drawings/_rels/drawing1.xml.rels", drawing_rels.as_bytes()),
+        ("xl/media/image1.png", &png()),
+        ("xl/media/image2.svg", &svg()),
+        ("xl/media/image3.png", &png()),
+        ("xl/media/image4.svg", svg_b.as_slice()),
+    ])
+}
+
+/// An SVG vector part that declares far more than it stores — over both the new 64 MiB allowance
+/// and the old 512 MiB one — is warned about and skipped: the sheet keeps its cells and the PNG
+/// fallback, and the save stays valid. (Fix 1: bounded allowance + warn+skip for every failure.)
+#[test]
+fn an_oversized_svg_vector_is_warned_and_the_sheet_survives() {
+    let bytes = package_with_svg_picture(None);
+    let oversized = rewrite_cd_uncompressed_size(&bytes, b"xl/media/image2.svg", 600 * 1024 * 1024);
+    let (imported, report) = read_xlsx(&oversized).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("is too large")), "the oversized vector is warned about: {:?}", report.warnings);
+    let sheet = &imported.sheets[0];
+    assert_eq!(sheet.value(CellRef::parse("A1").unwrap()), Value::Text("keep me".into()), "the sheet keeps its cells");
+    let img = &sheet.images[0];
+    assert_eq!(img.data.as_ref(), png().as_slice(), "the PNG fallback is kept");
+    assert!(img.svg.is_none(), "the oversized vector is none");
+    let saved = write_xlsx(&imported).unwrap();
+    let (back, _) = read_xlsx(&saved).unwrap();
+    assert_eq!(back.sheets[0].value(CellRef::parse("A1").unwrap()), Value::Text("keep me".into()));
+    assert_eq!(back.sheets[0].images[0].data.as_ref(), png().as_slice());
+}
+
+/// Two damaged SVG vectors in one workbook must not sink it: at the old 512 MiB allowance the two
+/// failed reads exhausted the package's 1 GB budget and the whole workbook was refused. With the
+/// bounded allowance both are warned about and both pictures keep their PNG fallback. (Fix 1.)
+#[test]
+fn two_damaged_svg_vectors_still_keep_the_sheet_and_both_pictures() {
+    let bytes = package_with_two_svg_pictures();
+    let damaged = damage_cd_crcs(&bytes, &[b"xl/media/image2.svg", b"xl/media/image4.svg"]);
+    let (imported, report) = read_xlsx(&damaged).unwrap();
+    let could_not = report.warnings.iter().filter(|w| w.contains("could not be read")).count();
+    assert_eq!(could_not, 2, "both damaged vectors are warned about: {:?}", report.warnings);
+    let sheet = &imported.sheets[0];
+    assert_eq!(sheet.value(CellRef::parse("A1").unwrap()), Value::Text("keep me".into()), "the sheet keeps its cells");
+    assert_eq!(sheet.images.len(), 2, "both pictures are kept");
+    assert_eq!(sheet.images[0].data.as_ref(), png().as_slice(), "the first PNG fallback is kept");
+    assert_eq!(sheet.images[1].data.as_ref(), png().as_slice(), "the second PNG fallback is kept");
+    assert!(sheet.images[0].svg.is_none() && sheet.images[1].svg.is_none(), "both damaged vectors are none");
+    let saved = write_xlsx(&imported).unwrap();
+    let (back, _) = read_xlsx(&saved).unwrap();
+    assert_eq!(back.sheets[0].value(CellRef::parse("A1").unwrap()), Value::Text("keep me".into()));
+    assert_eq!(back.sheets[0].images.len(), 2);
 }
