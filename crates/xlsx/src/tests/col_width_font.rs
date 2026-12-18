@@ -32,3 +32,12 @@ fn widths_in_a_larger_normal_font_survive_a_save() {
     assert_eq!(after.col_width(0), before.col_width(0));
     assert_eq!(after.default_col_width, before.default_col_width);
 }
+
+#[test]
+fn widths_count_in_the_named_normal_style_font_not_cell_format_zero() {
+    // Cell format 0 in 12 points, the Normal style in 11: widths count in the Normal style's digits.
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="12"/><name val="Calibri"/></font><font><sz val="11"/><name val="Calibri"/></font></fonts><cellStyleXfs count="1"><xf numFmtId="0" fontId="1"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#;
+    let (mixed, _) = read_xlsx(&minimal(BODY, &[("xl/styles.xml", styles)], STYLES_REL, "")).unwrap();
+    let (calibri, _) = read_xlsx(&book("Calibri", 11)).unwrap();
+    assert_eq!(mixed.sheet(0).unwrap().col_width(0), calibri.sheet(0).unwrap().col_width(0));
+}

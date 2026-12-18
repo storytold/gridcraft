@@ -28,7 +28,7 @@ pub use preserved::{DroppedPart, Preserved, PreservedChart, PreservedPart, Prese
 pub use python::{PyCode, PyOutput};
 pub use sheet::{
     DEFAULT_COL_WIDTH, DEFAULT_DIGIT_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetUid, SheetViewMode, SheetViewZooms, Visibility,
-    base_col_width, max_digit_width, points_to_chars,
+    base_col_width, max_col_width, max_digit_width, points_to_chars,
 };
 pub use store::CellStore;
 pub use style::{

@@ -318,7 +318,7 @@ pub fn col_width_to_px(w: f64, digit: f64) -> f32 {
 
 /// Model width (px) → stored column width in characters of `digit`-pixel digits.
 pub fn px_to_col_width(px: f32, digit: f64) -> f64 {
-    let px = (px.max(0.0) as f64).round().min(255.0 * digit + 5.0);
+    let px = (px.max(0.0) as f64).round().min(gridcraft_model::max_col_width(digit));
     let back = |w: f64| col_width_to_px(w, digit) as f64;
     let chars = if px > digit + 5.0 { ((px - 5.0) / digit * 100.0 + 0.5).trunc() / 100.0 } else { px / (digit + 5.0) };
     let w = ((chars * digit + 5.0) / digit * 256.0).trunc() / 256.0;

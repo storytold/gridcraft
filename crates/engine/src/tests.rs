@@ -3073,6 +3073,27 @@ fn line_breaks_grow_a_row_only_when_the_cell_wraps() {
 }
 
 #[test]
+fn widths_set_in_a_small_normal_font_survive_an_xlsx_save() {
+    // A 9-point Normal font has narrower digits, so 255 characters are fewer pixels than the
+    // commands' 1800 px limit: a wider width must not be accepted and then cut short on save.
+    let mut wb = gridcraft_model::Workbook::new();
+    wb.styles = gridcraft_model::StyleTable::with_default(gridcraft_model::Style {
+        font: gridcraft_model::Font { size: 9.0, ..Default::default() },
+        ..Default::default()
+    });
+    let mut s = Session::new();
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    s.execute("file.open", json!({"name": "small.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 1700})).unwrap();
+    s.execute("home.defaultWidth", json!({"width": 1700})).unwrap();
+    let sheet = s.doc().unwrap().wb.active().unwrap().clone();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap()).unwrap();
+    let back = reopened.sheet(0).unwrap();
+    assert_eq!(back.col_width(0), sheet.col_width(0));
+    assert_eq!(back.default_col_width, sheet.default_col_width);
+}
+
+#[test]
 fn wrapped_values_only_grow_rows_when_displayed_as_text() {
     let mut wb = gridcraft_model::Workbook::new();
     let wrap = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |s| s.align.wrap = true);

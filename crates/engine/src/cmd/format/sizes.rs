@@ -99,6 +99,8 @@ pub(super) fn col_width(s: &mut Session, p: &Json) -> Result<Json> {
         }
         _ => return Err(bad("home.columnWidth", "missing `width` (pixels) or `chars`")),
     };
+    // No wider than a file can store in the Normal font's digits.
+    let w = w.min(gridcraft_model::max_col_width(s.doc()?.wb.styles.digit_width()));
     let (si, lines) = line_targets(s, p, false)?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(si)?;
@@ -294,9 +296,10 @@ pub(super) fn autofit_rows(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn default_width(s: &mut Session, p: &Json) -> Result<Json> {
     let w = f64_param(p, "width").ok_or_else(|| bad("home.defaultWidth", "missing `width`"))?;
     let si = target_sheet(s, p)?;
+    let widest = gridcraft_model::max_col_width(s.doc()?.wb.styles.digit_width());
     edit(s, |cx| {
         let sheet = cx.sheet_mut(si)?;
-        sheet.default_col_width = w.clamp(0.0, 1800.0) as f32;
+        sheet.default_col_width = w.clamp(0.0, 1800.0).min(widest) as f32;
         sheet.xlsx_default_col_width = None;
         Ok(Json::Null)
     })

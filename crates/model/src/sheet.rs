@@ -255,6 +255,12 @@ pub fn max_digit_width(size_pt: f32) -> f64 {
     (size * 4.0 / 3.0 * 0.5068).round().max(1.0)
 }
 
+/// The widest column (pixels) a file can store in `digit`-pixel digits: the largest stored width,
+/// 255 characters with the padding included (ECMA-376 Part 1, §18.3.1.13).
+pub fn max_col_width(digit: f64) -> f64 {
+    ((256.0 * 255.0 + (128.0 / digit).trunc()) / 256.0 * digit).trunc()
+}
+
 /// Width (pixels) of the default column of a sheet whose `baseColWidth` is `base` characters of
 /// `digit`-pixel digits: the characters plus 5 px of padding, rounded up to a multiple of 8 px.
 pub fn base_col_width(base: f64, digit: f64) -> f32 {
