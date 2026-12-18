@@ -28,9 +28,24 @@ fn sort_target(s: &Session, p: &Json) -> Result<(usize, RangeRef)> {
     Ok((sheet, data_range(s, p)?))
 }
 
+fn selected_whole_rows(s: &Session, p: &Json) -> bool {
+    if bool_param(p, "wholeRows").unwrap_or(false) {
+        return true;
+    }
+    if p.get("range").is_some() {
+        return false;
+    }
+    let Some(doc) = s.doc().ok() else { return false };
+    let selection = doc.selection.current();
+    doc.wb.active().is_some_and(|sh| sh.table_at(doc.selection.active).is_none())
+        && selection.start.col == 0
+        && selection.end.col == gridcraft_core::MAX_COLS - 1
+}
+
 /// The worksheet (index), range and header guess the Custom Sort dialog works on: the sheet named by
 /// `sheet` or a `Sheet!` prefix on `range`, else the active one.
-pub fn sort_context(s: &Session, p: &Json) -> Result<(usize, RangeRef, bool)> {
+pub fn sort_context(s: &Session, p: &Json) -> Result<(usize, RangeRef, bool, bool)> {
+    let whole_rows = selected_whole_rows(s, p);
     let (sheet, explicit) = sort_target(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
@@ -40,19 +55,21 @@ pub fn sort_context(s: &Session, p: &Json) -> Result<(usize, RangeRef, bool)> {
         Some(used) if p.get("range").is_none() && !sel.is_single() => sel.intersection(&used).unwrap_or(sel),
         _ => explicit,
     };
-    Ok((sheet, r, bool_param(p, "header").unwrap_or_else(|| guess_header(&d.wb, sh, r))))
+    Ok((sheet, r, bool_param(p, "header").unwrap_or_else(|| guess_header(&d.wb, sh, r)), whole_rows))
 }
 
 pub(super) fn quick_sort(s: &mut Session, p: &Json, asc: bool) -> Result<Json> {
+    let whole_rows = selected_whole_rows(s, p);
     let (sheet, r) = sort_target(s, p)?;
     let col = col_param(p.get("column"), r.start.col).unwrap_or(s.doc()?.selection.active.col).clamp(r.start.col, r.end.col);
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let header = guess_header(&d.wb, sh, r);
-    do_sort(s, sheet, r, header, vec![SortKey { col, desc: !asc, by: "values".into(), list: None }], false, false)
+    do_sort(s, sheet, r, header, vec![SortKey { col, desc: !asc, by: "values".into(), list: None }], false, false, whole_rows)
 }
 
 pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
+    let whole_rows = selected_whole_rows(s, p);
     let (sheet, r) = sort_target(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
@@ -83,18 +100,28 @@ pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
         });
     }
     if keys.is_empty() {
-        let (sheet, r, header) = sort_context(s, p)?;
+        let (sheet, r, header, whole_rows) = sort_context(s, p)?;
         let name = s.doc()?.wb.sheet(sheet).map(|sh| sh.name.clone()).ok_or(EngineError::NoDocument)?;
-        s.ui_requests.push(crate::UiRequest::Dialog("sort".into(), json!({"range": r.a1(), "header": header, "sheet": name})));
+        s.ui_requests
+            .push(crate::UiRequest::Dialog("sort".into(), json!({"range": r.a1(), "header": header, "sheet": name, "wholeRows": whole_rows})));
         return ok();
     }
     if keys.len() > 64 {
         return Err(bad("data.sort", "too many sort levels (64 max)"));
     }
-    do_sort(s, sheet, r, header, keys, by_cols, case)
+    do_sort(s, sheet, r, header, keys, by_cols, case, whole_rows)
 }
 
-fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<SortKey>, by_cols: bool, case: bool) -> Result<Json> {
+fn do_sort(
+    s: &mut Session,
+    sheet: usize,
+    r: RangeRef,
+    header: bool,
+    keys: Vec<SortKey>,
+    by_cols: bool,
+    case: bool,
+    whole_rows: bool,
+) -> Result<Json> {
     // Protect Sheet ▸ Sort. Both Sort… and the A-to-Z buttons come through here.
     crate::cmd::refuse_unless_allowed(s, sheet, "Sorting", |p| p.sort)?;
     let body = if by_cols {
@@ -211,7 +238,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         // Worksheet row properties belong to worksheet row positions when cells in a
         // partial-width range are sorted. A full-row sort moves whole records, so retain
         // its established row-property behavior there.
-        let row_info = !by_cols && body.start.col == 0 && body.end.col == gridcraft_core::MAX_COLS - 1;
+        let row_info = !by_cols && (whole_rows || (body.start.col == 0 && body.end.col == gridcraft_core::MAX_COLS - 1));
         let heights: Vec<Option<LineInfo>> =
             if row_info { order.iter().map(|&i| sh.rows.get(&(body.start.row + i)).copied()).collect() } else { vec![] };
         // Floating objects anchored inside the sorted body travel with their lines, unless they

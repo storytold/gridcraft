@@ -46,7 +46,7 @@ type Choice = (String, String, bool);
 /// Opens Custom Sort on the range, worksheet and header guess of `data.sort`, seeding "Sort by" from the
 /// active column (#1906). A request that can't be resolved is reported and opens nothing.
 pub(super) fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
-    let (sheet, range, header) = match gridcraft_engine::cmd::data::sort_context(&app.session, params) {
+    let (sheet, range, header, whole_rows) = match gridcraft_engine::cmd::data::sort_context(&app.session, params) {
         Ok(context) => context,
         Err(e) => {
             app.message = Some(("Sort".into(), crate::clean_error(&e.to_string())));
@@ -69,7 +69,11 @@ pub(super) fn open(app: &mut SheetApp, params: &Json) -> Option<Dialog> {
     if header && range.height() > 1 {
         let _ = app.run("selection.set", json!({"range": body_of(range).a1()}));
     }
-    let mut d = Dialog::custom("sort", "Sort", json!({"header": header, "range": range.a1(), "levels": [{"column": first, "order": "asc"}]}));
+    let mut d = Dialog::custom(
+        "sort",
+        "Sort",
+        json!({"header": header, "range": range.a1(), "wholeRows": whole_rows, "levels": [{"column": first, "order": "asc"}]}),
+    );
     d.sort.restore = restore;
     d.sort.home = home;
     Some(d)
@@ -261,6 +265,9 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
         let mut p = json!({"header": header, "keys": levels});
         if let Some(r) = d.values.get("range").and_then(Json::as_str) {
             p["range"] = json!(r);
+        }
+        if let Some(whole_rows) = d.values.get("wholeRows") {
+            p["wholeRows"] = whole_rows.clone();
         }
         // The range has no sheet name, so it must not be read against another worksheet.
         let failure = if app.sheet_key() != d.sort.home {
