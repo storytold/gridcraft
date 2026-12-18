@@ -51,7 +51,7 @@ use gridcraft_core::{CellRef, RangeRef, Value as CoreValue};
 use gridcraft_dax::model::ModelColumn;
 use gridcraft_dax::pivot_table::{PivotFilter, PivotLayout, PivotTable};
 use gridcraft_dax::{DataModel, Measure, Scalar, parse_expression, pivot_fields};
-use gridcraft_model::{Cell, NumFmt, StyleId, Workbook};
+use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
 use gridcraft_xlsx::{
     ModelPivotColumn, ModelPivotDataType, ModelPivotFieldRef, ModelPivotFilter, ModelPivotLayout, ModelPivotMeasure, ModelPivotPartInfo,
     ModelPivotRelationship, ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue,
@@ -149,10 +149,10 @@ fn create(s: &mut Session, p: &Json, package: bool) -> Result<(Json, Option<Vec<
     let area = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         // The measures earlier pivots declared live only in their kept cache definitions, so their
-        // names are read from there: a second pivot over a different table must not pick the same
-        // implicit name, or it would rewrite the first pivot's measure in `xl/model/item.data`.
-        // Only `{column, aggregate}` values make implicit measures, so a measure-only values area
-        // skips the parse.
+        // names and formulas are read from there: a second pivot may reuse a name only when it
+        // means the same DAX formula, or it would rewrite the first pivot's measure in
+        // `xl/model/item.data`. Only `{column, aggregate}` values make implicit measures, so a
+        // measure-only values area skips the parse.
         let kept = if has_column_value(p) { kept_pivot_measures(s) } else { Vec::new() };
         values_area(model, p, &kept)?
     };
@@ -188,22 +188,22 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], package: bool
     if replace && name.is_none() {
         return Err(other("`name` is required when `replace` is true."));
     }
+    let body = CellRef::new(at.row.saturating_add((spec.filters.len() * PAGE_ROWS) as u32), at.col);
+    let end = CellRef::new(
+        body.row.saturating_add((report.len().saturating_sub(1)) as u32),
+        body.col.saturating_add((report.first().map_or(0, Vec::len).saturating_sub(1)) as u32),
+    );
+    let area = RangeRef::new(at, end);
     // A named `replace` re-applies the pivot the workbook keeps under that name: find what its
     // previous report occupied so the edit can clear it before writing a report of another shape.
     let previous = match (replace, name) {
-        (true, Some(name)) => previous_report(s, name)?,
+        (true, Some(name)) => previous_report(s, name, &sheet, area)?,
         _ => None,
     };
 
     let (reply, package) = edit(s, |cx| {
         let sheet_index = cx.wb.sheet_index(&sheet).ok_or_else(|| bad(CMD, format!("no sheet named `{sheet}`")))?;
         let name = pivot_name(&cx.wb, requested_name, replace)?;
-        let body = CellRef::new(at.row.saturating_add((spec.filters.len() * PAGE_ROWS) as u32), at.col);
-        let end = CellRef::new(
-            body.row.saturating_add((report.len().saturating_sub(1)) as u32),
-            body.col.saturating_add((report.first().map_or(0, Vec::len).saturating_sub(1)) as u32),
-        );
-        let area = RangeRef::new(at, end);
         if area.end.row >= gridcraft_core::MAX_ROWS || area.end.col >= gridcraft_core::MAX_COLS {
             return Err(other("The PivotTable report will not fit on the sheet. Choose a different location."));
         }
@@ -211,29 +211,15 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], package: bool
             let existing = cx.wb.sheet(sheet_index).ok_or_else(|| bad(CMD, format!("no sheet named `{sheet}`")))?;
             // A replacement may overwrite the cells of its own previous report and no others; with
             // nothing to replace, the whole area must be free.
-            let own =
-                |at: CellRef| replace && previous.as_ref().is_some_and(|(old_sheet, old)| old_sheet.eq_ignore_ascii_case(&sheet) && old.contains(at));
+            let own = |at: CellRef| {
+                replace && previous.as_ref().is_some_and(|previous| previous.sheet.eq_ignore_ascii_case(&sheet) && previous.area.contains(at))
+            };
             // A legacy (Ctrl+Shift+Enter) array owns its anchor and the cells it spills into, which
             // are displayed values with no stored cell of their own. The commit is structural (a
             // full recalc), so its own `check_arrays` does not run: refuse an overlapping area
             // here, as editing one of those cells directly would be refused.
-            let in_array = existing.spill_ranges.iter().find_map(|(&anchor, _)| {
-                let array = existing.cell(anchor).and_then(|cell| cell.formula.as_ref()).and_then(|formula| formula.array)?;
-                if array.start != anchor || !array.intersects(&area) {
-                    return None;
-                }
-                Some(CellRef::new(array.start.row.max(area.start.row), array.start.col.max(area.start.col)))
-            });
-            if let Some(cell) = in_array {
-                return Err(other(format!(
-                    "You can't change part of an array: {}!{} is in a multi-cell array formula. Clear the array or choose a different location.",
-                    crate::pivot::quote_sheet(&sheet),
-                    cell.a1()
-                )));
-            }
-            if let Some((cell, _)) =
-                existing.cells.iter_range(area).find(|(at, cell)| !own(*at) && (!cell.value.is_empty() || cell.formula.is_some()))
-            {
+            refuse_legacy_array(existing, &sheet, area)?;
+            if let Some((cell, _)) = existing.cells.iter_range(area).find(|(at, cell)| !own(*at) && cell.has_content()) {
                 // `replace` overwrites only the cells of the PivotTable's own previous report, so
                 // retrying with it cannot clear a cell outside that report: say what does work.
                 return Err(other(format!(
@@ -248,11 +234,41 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], package: bool
         // `replace` re-applies the pivot: its previous report is cleared first, cell and style
         // alike (the way `edit.clearAll` leaves a cell), so a smaller second report leaves nothing
         // behind for Excel to trip over on refresh. Its page rows go too, then are rewritten below.
-        if let Some((old_sheet, old_area)) = previous
-            && let Some(index) = cx.wb.sheet_index(&old_sheet)
+        // The stored location only says where the report was: before clearing any cell the new
+        // report does not cover, refuse an array there and prove the cell still holds what the
+        // previous report wrote, so an edited cell is never cleared silently.
+        if let Some(previous) = previous.as_ref()
+            && let Some(index) = cx.wb.sheet_index(&previous.sheet)
         {
+            let old_sheet = cx.wb.sheet(index).ok_or_else(|| bad(CMD, format!("no sheet named `{}`", previous.sheet)))?;
+            refuse_legacy_array(old_sheet, &previous.sheet, previous.area)?;
+            let destination = previous.sheet.eq_ignore_ascii_case(&sheet).then_some(area);
+            for (at, cell) in old_sheet.cells.iter_range(previous.area) {
+                if destination.is_some_and(|area| area.contains(at)) {
+                    continue;
+                }
+                let expected = previous.expected.as_ref().and_then(|grid| {
+                    let row = at.row.saturating_sub(previous.area.start.row) as usize;
+                    let col = at.col.saturating_sub(previous.area.start.col) as usize;
+                    grid.get(row).and_then(|row| row.get(col))
+                });
+                let Some(expected) = expected else {
+                    return Err(other(format!(
+                        "The previous PivotTable report in {} can't be verified against the current data model, so its cell {} can't be cleared safely. Clear the old report or restore the model and try again.",
+                        crate::pivot::quote_sheet(&previous.sheet),
+                        at.a1()
+                    )));
+                };
+                if !report_cell_matches(cell, expected) {
+                    return Err(other(format!(
+                        "{}!{} in the previous PivotTable report changed since it was written, so re-applying the PivotTable can't clear it safely. Clear that cell or restore the report, then try again.",
+                        crate::pivot::quote_sheet(&previous.sheet),
+                        at.a1()
+                    )));
+                }
+            }
             let cleared: Vec<CellRef> =
-                cx.wb.sheet(index).map(|sh| sh.cells.iter_range(old_area).map(|(cell, _)| cell).collect()).unwrap_or_default();
+                cx.wb.sheet(index).map(|sh| sh.cells.iter_range(previous.area).map(|(cell, _)| cell).collect()).unwrap_or_default();
             for cell in &cleared {
                 cx.touch(index, *cell);
             }
@@ -512,29 +528,92 @@ fn read_pivots(s: &Session) -> Result<Vec<ModelPivotPartInfo>> {
     Ok(parts)
 }
 
-/// The `(name, table)` of every measure the workbook's kept model PivotTables declare.
+/// The `(name, formula)` of every measure the workbook's kept model PivotTables declare.
 ///
 /// A pivot's cache definition carries the whole measure set it was written with, implicit measures
-/// included, so this is how a later call learns the names earlier calls took. A workbook whose
-/// parts cannot be read contributes none: the check is a guard against a collision, not a
-/// prerequisite for writing the pivot.
+/// included, and its extension metadata records each formula ([`measure_formulas`]); this is how a
+/// later call learns the names earlier calls took and what they mean. A workbook whose parts cannot
+/// be read, or a cache with no formula for a measure, contributes no entry: the check is a guard
+/// against a collision, not a prerequisite for writing the pivot, and an unknown formula is never
+/// assumed to match.
 fn kept_pivot_measures(s: &Session) -> Vec<(String, String)> {
     let Ok(d) = s.doc() else { return Vec::new() };
     gridcraft_xlsx::read_kept_model_pivots(&d.wb)
         .map(|(parts, _report)| {
-            parts.into_iter().flat_map(|part| part.spec.measures.into_iter().map(|measure| (measure.name, measure.table))).collect()
+            parts
+                .into_iter()
+                .flat_map(|part| {
+                    let formulas = measure_formulas(s, &part.spec.name);
+                    part.spec
+                        .measures
+                        .into_iter()
+                        .filter_map(move |measure| {
+                            let formula = formulas.get(&measure.name.to_ascii_lowercase())?.clone();
+                            Some((measure.name, formula))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect()
         })
         .unwrap_or_default()
 }
 
-/// The rectangle the named model PivotTable's previous report occupies — its page-field rows
-/// included — and the sheet it is on. A named `replace` clears it before writing the new report: a
-/// second report of a different shape would otherwise leave cells behind, and Excel's refresh of the
-/// PivotTable then fails with `#SPILL!` at its anchor.
+/// A cell of a legacy (Ctrl+Shift+Enter) array that intersects `area`.
 ///
-/// The body comes from the kept definition's `<location ref>` (the reader only reports the body's
-/// top-left); the page fields above it take two rows each, as the writer lays them out.
-fn previous_report(s: &Session, name: &str) -> Result<Option<(String, RangeRef)>> {
+/// The array owns its anchor and the cells it spills into, which are displayed values with no
+/// stored cell of their own; a structural commit's `check_arrays` does not run, so a writer must
+/// refuse the overlap itself.
+fn legacy_array_cell(sheet: &Sheet, area: RangeRef) -> Option<CellRef> {
+    sheet.spill_ranges.iter().find_map(|(&anchor, _)| {
+        let array = sheet.cell(anchor).and_then(|cell| cell.formula.as_ref()).and_then(|formula| formula.array)?;
+        if array.start != anchor || !array.intersects(&area) {
+            return None;
+        }
+        Some(CellRef::new(array.start.row.max(area.start.row), array.start.col.max(area.start.col)))
+    })
+}
+
+/// Refuses `area` when a legacy array owns any of its cells, naming the first such cell.
+fn refuse_legacy_array(sheet: &Sheet, sheet_name: &str, area: RangeRef) -> Result<()> {
+    if let Some(cell) = legacy_array_cell(sheet, area) {
+        return Err(other(format!(
+            "You can't change part of an array: {}!{} is in a multi-cell array formula. Clear the array or choose a different location.",
+            crate::pivot::quote_sheet(sheet_name),
+            cell.a1()
+        )));
+    }
+    Ok(())
+}
+
+/// Whether a cell still holds the constant value the previous report wrote at its position: an
+/// empty expected cell has no content, and any other cell is that same value with no formula or
+/// Python code the user put there instead.
+fn report_cell_matches(cell: &Cell, expected: &CoreValue) -> bool {
+    if matches!(expected, CoreValue::Empty) {
+        return !cell.has_content();
+    }
+    cell.formula.is_none() && cell.py.is_none() && cell.value == *expected
+}
+
+/// The named model PivotTable's previous report: the sheet, the rectangle it occupied (page-field
+/// rows included), and — when the kept definition still renders against the session model — the
+/// content it wrote there, row-major over the rectangle.
+///
+/// A named `replace` clears that rectangle before writing the new report: a report of a different
+/// shape would otherwise leave cells behind, and Excel's refresh of the PivotTable then fails with
+/// `#SPILL!` at its anchor. The stored location only says where the report was, not that every cell
+/// in it is still the report's: a cell edited since, or a legacy array placed there, must not be
+/// cleared silently.
+struct PreviousReport {
+    sheet: String,
+    area: RangeRef,
+    expected: Option<Vec<Vec<CoreValue>>>,
+}
+
+/// The previous report of the named model PivotTable, from its kept definition's `<location ref>`
+/// (the reader only reports the body's top-left; the page fields above it take two rows each, as
+/// the writer lays them out) and a render of that definition against the session model.
+fn previous_report(s: &mut Session, name: &str, destination_sheet: &str, destination: RangeRef) -> Result<Option<PreviousReport>> {
     let Some(part) = read_pivots(s)?.into_iter().find(|part| part.spec.name.eq_ignore_ascii_case(name)) else {
         return Ok(None);
     };
@@ -548,7 +627,132 @@ fn previous_report(s: &Session, name: &str) -> Result<Option<(String, RangeRef)>
     if area.end.row >= gridcraft_core::MAX_ROWS || area.end.col >= gridcraft_core::MAX_COLS || rows.saturating_mul(cols) > MAX_REPORT_CELLS as u64 {
         return Ok(None);
     }
-    Ok(Some((part.sheet, area)))
+    // When the new report covers the whole old rectangle, every old cell is overwritten anyway and
+    // the ownership check never consults the expected values, so skip the render.
+    let covered = part.sheet.eq_ignore_ascii_case(destination_sheet) && destination.contains(area.start) && destination.contains(area.end);
+    let expected = if covered { None } else { previous_grid(s, &part.spec, area) };
+    Ok(Some(PreviousReport { sheet: part.sheet, area, expected }))
+}
+
+/// The content the previous report wrote over `area`: its page rows above the body, then the
+/// rendered grid. `None` when the kept definition can no longer be rendered against the session
+/// model — an implicit measure without cache metadata, a field or measure the model no longer has,
+/// or a render failure — so the caller never assumes cells it cannot verify are its own.
+fn previous_grid(s: &mut Session, spec: &ModelPivotSpec, area: RangeRef) -> Option<Vec<Vec<CoreValue>>> {
+    let pivot = pivot_from_spec(s.dax_model.as_ref()?, spec)?;
+    let base = s.dax_model.as_ref()?.measures.len();
+    let formulas = measure_formulas(s, &spec.name);
+    let mut extended = true;
+    if let Some(model) = s.dax_model.as_mut() {
+        for value in &spec.values {
+            if model.measure_index(&value.measure).is_some() {
+                continue;
+            }
+            // A value not in the session model is an implicit measure from the kept cache: its
+            // formula is what it summed, so rebuild it to render the report the way it was written.
+            let Some(formula) = formulas.get(&value.measure.to_ascii_lowercase()).cloned() else {
+                extended = false;
+                break;
+            };
+            let table = spec.measures.iter().find(|measure| measure.name.eq_ignore_ascii_case(&value.measure)).map(|measure| measure.table.clone());
+            let Some(expr) = parse_expression(&formula).ok() else {
+                extended = false;
+                break;
+            };
+            model.measures.push(Measure { name: value.measure.clone(), formula, table, format: None, expr: Some(expr) });
+        }
+    }
+    let report =
+        if extended { s.dax_model.as_ref().and_then(|model| pivot.render(model).ok()).and_then(|table| report_grid(&table).ok()) } else { None };
+    if let Some(model) = s.dax_model.as_mut() {
+        model.measures.truncate(base);
+    }
+    let report = report?;
+    let height = usize::try_from(area.end.row.saturating_sub(area.start.row)).ok()?.saturating_add(1);
+    let width = usize::try_from(area.end.col.saturating_sub(area.start.col)).ok()?.saturating_add(1);
+    if height.saturating_mul(width) > MAX_REPORT_CELLS {
+        return None;
+    }
+    let mut grid = vec![vec![CoreValue::Empty; width]; height];
+    let pages = page_rows(spec);
+    for (row_index, row) in pages.iter().enumerate() {
+        for (col_index, text) in row.iter().enumerate() {
+            if let Some(slot) = grid.get_mut(row_index).and_then(|row| row.get_mut(col_index)) {
+                *slot = CoreValue::text(text.as_str());
+            }
+        }
+    }
+    for (row_index, row) in report.iter().enumerate() {
+        for (col_index, value) in row.iter().enumerate() {
+            if let Some(slot) = grid.get_mut(pages.len() + row_index).and_then(|row| row.get_mut(col_index)) {
+                *slot = value.clone();
+            }
+        }
+    }
+    Some(grid)
+}
+
+/// The PivotTable the kept definition describes, so a replacement can render the report it wrote.
+fn pivot_from_spec(model: &DataModel, spec: &ModelPivotSpec) -> Option<PivotTable> {
+    let values: Vec<String> = spec.values.iter().map(|value| value.measure.clone()).collect();
+    let source = values.first()?.clone();
+    let source_table = spec
+        .measures
+        .iter()
+        .find(|measure| measure.name.eq_ignore_ascii_case(&source))
+        .map(|measure| measure.table.clone())
+        .filter(|table| !table.trim().is_empty());
+    let mut pivot = PivotTable::new(spec.name.clone(), source);
+    pivot.values = values;
+    pivot.source_table = source_table;
+    pivot.row_fields = spec.row_fields.iter().map(field_text).collect();
+    pivot.column_fields = spec.column_fields.iter().map(field_text).collect();
+    pivot.filters = spec.filters.iter().map(|filter| spec_filter(model, filter)).collect();
+    pivot.layout = match spec.layout {
+        ModelPivotLayout::Compact => PivotLayout::Compact,
+        ModelPivotLayout::Outline => PivotLayout::Outline,
+        ModelPivotLayout::Tabular => PivotLayout::Tabular,
+    };
+    pivot.row_subtotals = spec.row_subtotals;
+    pivot.column_subtotals = spec.column_subtotals;
+    pivot.grand_totals = spec.grand_totals;
+    Some(pivot)
+}
+
+/// A cache filter as the renderer reads it: the field as `Table[Column]`, the allowed members in
+/// the model's own scalar variants, and blank restored when the cache stores it as a flag.
+fn spec_filter(model: &DataModel, filter: &ModelPivotFilter) -> PivotFilter {
+    let field = field_text(&filter.field);
+    if filter.all {
+        return PivotFilter::all(field);
+    }
+    let mut allowed: Vec<Scalar> = filter.allowed.iter().map(|value| filter_value(model, &filter.field, value)).collect();
+    if filter.include_blank && !allowed.iter().any(|value| matches!(value, Scalar::Blank)) {
+        allowed.push(Scalar::Blank);
+    }
+    PivotFilter { field, allowed, all: false }
+}
+
+/// A cache scalar as a model scalar. The cache stores every number as `f64`; recover the variant
+/// the column holds so the filter compares equal to its rows.
+fn filter_value(model: &DataModel, field: &ModelPivotFieldRef, value: &ModelPivotScalar) -> Scalar {
+    match value {
+        ModelPivotScalar::Blank => Scalar::Blank,
+        ModelPivotScalar::Boolean(flag) => Scalar::Boolean(*flag),
+        ModelPivotScalar::Text(text) => Scalar::String(text.clone()),
+        ModelPivotScalar::Number(number) => {
+            let numeric = Scalar::Decimal(*number);
+            model
+                .table_index(&field.table)
+                .and_then(|table| model.column_index(table, &field.column).map(|column| (table, column)))
+                .and_then(|(table, column)| {
+                    model.tables.get(table).and_then(|table| {
+                        table.rows.iter().filter_map(|row| row.get(column)).find(|candidate| same_scalar(candidate, &numeric)).cloned()
+                    })
+                })
+                .unwrap_or(numeric)
+        }
+    }
 }
 
 /// The `<location ref>` of the kept PivotTable definition called `name` (case-insensitively): the
@@ -1056,9 +1260,11 @@ fn values_area(model: &DataModel, p: &Json, kept: &[(String, String)]) -> Result
 /// The implicit measure a `{column, aggregate}` value is.
 ///
 /// The name is Excel's `Sum of Amount`, with a number appended when the model, an earlier value of
-/// the same call, or a measure a kept PivotTable declares over another table already carries it;
-/// the formula is the one Excel's implicit measure evaluates, parsed here because
-/// [`gridcraft_dax::Evaluator`] takes only prepared measures.
+/// the same call, or a measure a kept PivotTable declares under that name for a different formula
+/// already carries it; two pivots share an implicit caption only when their formulas say the same
+/// thing, so one never silently overwrites the other in `xl/model/item.data`. The formula is the one
+/// Excel's implicit measure evaluates, parsed here because [`gridcraft_dax::Evaluator`] takes only
+/// prepared measures.
 fn implicit_measure(model: &DataModel, field: &str, aggregate: Option<&str>, taken: &[Measure], kept: &[(String, String)]) -> Result<Measure> {
     let reference = field_ref(model, field)?;
     let column = model
@@ -1075,12 +1281,16 @@ fn implicit_measure(model: &DataModel, field: &str, aggregate: Option<&str>, tak
     if aggregate.needs_number() && !matches!(data_type(column.data_type.as_deref()), ModelPivotDataType::Number) {
         return Err(bad(CMD, format!("`{field}` is not a numeric column, so {} can't summarize it; use Count instead", aggregate.label())));
     }
+    let formula = aggregate
+        .formula(&reference.table, &reference.column)
+        .ok_or_else(|| other(format!("the implicit measure for `{field}` could not be built")))?;
+    let target = normalize_formula(&formula);
     let base = format!("{} of {}", aggregate.label(), reference.column);
     let mut name = base.clone();
     let mut suffix = 1u32;
     while model.measure_index(&name).is_some()
         || taken.iter().any(|measure| measure.name.eq_ignore_ascii_case(&name))
-        || kept.iter().any(|(kept_name, kept_table)| kept_name.eq_ignore_ascii_case(&name) && !kept_table.eq_ignore_ascii_case(&reference.table))
+        || kept.iter().any(|(kept_name, kept_formula)| kept_name.eq_ignore_ascii_case(&name) && normalize_formula(kept_formula) != target)
     {
         // A bound, not a search: the model and the values area both hold a bounded number of
         // measures, so a name collides only that many times.
@@ -1090,9 +1300,6 @@ fn implicit_measure(model: &DataModel, field: &str, aggregate: Option<&str>, tak
         }
         name = format!("{base}{suffix}");
     }
-    let formula = aggregate
-        .formula(&reference.table, &reference.column)
-        .ok_or_else(|| other(format!("the implicit measure for `{field}` could not be built")))?;
     let expr = parse_expression(&formula).map_err(|error| other(format!("the implicit measure for `{field}` could not be built: {error}")))?;
     Ok(Measure { name, formula, table: Some(reference.table), format: None, expr: Some(expr) })
 }

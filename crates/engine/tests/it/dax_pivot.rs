@@ -585,6 +585,67 @@ fn replace_clears_the_previous_report_when_the_shape_changes() {
 }
 
 #[test]
+fn replace_refuses_to_clear_a_cell_edited_in_the_previous_report() {
+    let mut s = load();
+    // 5 rows by 3 columns at A3 (A3:C7).
+    let first = create(
+        &mut s,
+        json!({
+            "measure": "Total Sales",
+            "row_fields": ["Sales[Region]", "Sales[Category]"],
+            "column_fields": ["Sales[Channel]"],
+            "name": "Mine",
+        }),
+    );
+    assert_eq!((first["rows"].as_u64(), first["columns"].as_u64()), (Some(5), Some(3)));
+    // The user types into a cell of the old report that the smaller replacement (A3:E5) would clear.
+    s.execute("cell.set", json!({"cell": "C7", "input": "keep me"})).expect("edit");
+    let before = grid(&s, 2, 0, 5, 3);
+    let error = s
+        .execute(
+            "dataModel.createPivot",
+            json!({
+                "measure": "Total Sales",
+                "row_fields": ["Sales[Region]"],
+                "column_fields": ["Sales[Category]", "Sales[Channel]"],
+                "name": "Mine",
+                "replace": true,
+            }),
+        )
+        .expect_err("an edited cell outside the new destination is not the report's to clear");
+    assert!(error.to_string().contains("changed since it was written"), "{error}");
+    assert_eq!(cell(&s, 6, 2), "keep me", "the edited cell is untouched");
+    assert_eq!(grid(&s, 2, 0, 5, 3), before, "the previous report is untouched");
+    let listing = fields(&mut s, json!({"name": "Mine"}));
+    assert_eq!(listing["selected"]["column_fields"], json!(["Sales[Channel]"]), "the pivot keeps its previous settings");
+}
+
+#[test]
+fn replace_never_clears_a_legacy_array_in_the_previous_report() {
+    let mut s = load();
+    // Page fields sit on A3:A4 and the body on A5:B6, so the stored report rectangle is A3:B6.
+    create(
+        &mut s,
+        json!({
+            "measure": "Total Sales",
+            "filters": [{"field": "Sales[Channel]", "allowed": ["Web"]}],
+            "name": "Mine",
+        }),
+    );
+    // A cell beside the one-column page rows is in that rectangle but was never written by the
+    // report; a legacy array there still owns it, and a moved report must not clear it.
+    s.execute("range.setValues", json!({"range": "D2", "values": [[1], [2]]})).expect("values");
+    s.execute("selection.set", json!({"range": "B3:B4"})).expect("selection");
+    s.execute("cell.set", json!({"cell": "B3", "input": "=D2:D3*2", "array": true})).expect("array");
+    let error = s
+        .execute("dataModel.createPivot", json!({"measure": "Total Sales", "name": "Mine", "at": "H1", "replace": true}))
+        .expect_err("an array in the previous report is not the report's to clear");
+    assert!(error.to_string().contains("part of an array"), "{error}");
+    assert_eq!(cell(&s, 2, 1), "2", "the array anchor is intact");
+    assert_eq!(cell(&s, 3, 1), "4", "the array's spilled value is intact");
+}
+
+#[test]
 fn replace_clears_a_previous_report_that_was_bigger_in_both_directions() {
     let mut s = load();
     // One row field and two column fields: 3 rows by 5 columns at A3 (A3:E5).
@@ -977,9 +1038,11 @@ fn a_pivot_cache_without_measure_metadata_never_guesses_an_ambiguous_column() {
 
 #[test]
 fn two_pivots_with_the_same_implicit_caption_keep_their_own_columns() {
-    // Two pivots on the same table may both call their implicit measure `Sum of Amount2` while
-    // summing different columns; each pivot's readback must come from its own cache, not from a
-    // workbook-wide merge where the first formula wins for both.
+    // `Sum of Amount` is an explicit measure, so the first pivot's implicit measure over `Amount`
+    // is `Sum of Amount2`. A column named `Amount2` makes the second pivot's caption `Sum of
+    // Amount2` too, but its formula sums a different column: it must take its own name rather
+    // than reuse the first pivot's formula. Each pivot's readback comes from its own cache, not
+    // from a workbook-wide merge where the first formula wins for both.
     let mut s = load_json(AMBIGUOUS_IMPLICIT);
     let first = create(
         &mut s,
@@ -1000,7 +1063,7 @@ fn two_pivots_with_the_same_implicit_caption_keep_their_own_columns() {
             "at": "H8",
         }),
     );
-    assert_eq!(second["values"], json!(["Sum of Amount2"]), "the same caption is free on the same table");
+    assert_eq!(second["values"], json!(["Sum of Amount22"]), "a different formula gets its own name instead of reusing Sum of Amount2");
     let first_listing = fields(&mut s, json!({"name": "First"}));
     assert_eq!(first_listing["selected"]["values"], json!([{"column": "Sales[Amount]", "aggregate": "Sum"}]), "the first pivot's cache names Amount");
     let second_listing = fields(&mut s, json!({"name": "Second"}));
@@ -1039,9 +1102,189 @@ fn two_pivots_with_the_same_implicit_caption_keep_their_own_columns() {
             "replace": true,
         }),
     );
-    assert_eq!(reapplied_second["values"], json!(["Sum of Amount2"]));
+    assert_eq!(reapplied_second["values"], json!(["Sum of Amount22"]));
     assert_eq!(grid(&s, 7, 7, 3, 2)[1][1], "300", "the second report still sums Amount2 after an unchanged Apply");
     assert_eq!(grid(&s, 0, 7, 3, 2)[1][1], "30", "the first report is still Amount's");
+}
+
+/// A minimal valid `xl/model/item.data` holding a one-table model with no rows: enough for
+/// `gridcraft_dax::model_file::read_model`/`write_measures` to read the model and rewrite its
+/// measures. It is the documented Spreadsheet Data Model stream: one page-aligned header, the
+/// files section (`PARTITIONS`, the backup log, the table metadata and an MdxScript with no
+/// measures), and the page-aligned virtual directory.
+fn embedded_model_file() -> Vec<u8> {
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in bytes {
+            crc ^= u32::from(byte) << 24;
+            for _ in 0..8 {
+                crc = if crc & 0x8000_0000 != 0 { (crc << 1) ^ 0x04C1_1DB7 } else { crc << 1 };
+            }
+        }
+        crc ^ 0xFFFF_FFFF
+    }
+    // One stored file: UTF-16 documents stay raw after their BOM; other content is framed as
+    // verbatim (uncompressed == compressed) xpress8 chunks. Every file ends with its CRC-32.
+    fn file_blob(content: &[u8], raw: bool) -> Vec<u8> {
+        let mut blob = Vec::new();
+        if raw {
+            blob.extend_from_slice(content);
+        } else {
+            for chunk in content.chunks(4096) {
+                let length = u16::try_from(chunk.len()).unwrap_or(4096);
+                blob.extend_from_slice(&length.to_le_bytes());
+                blob.extend_from_slice(&length.to_le_bytes());
+                blob.extend_from_slice(chunk);
+            }
+        }
+        blob.extend_from_slice(&crc32(&blob).to_le_bytes());
+        blob
+    }
+    fn column_xml(name: &str, db_type: i32, xm_type: i32) -> String {
+        format!(
+            "<XMObject class=\"XMRawColumn\" name=\"{name}\"><Members><Member><Name>ColumnStats</Name><XMObject><Properties><RowCount>0</RowCount><DistinctStates>0</DistinctStates><MaxDataID>2</MaxDataID><DBType>{db_type}</DBType><XMType>{xm_type}</XMType></Properties></XMObject></Member></Members></XMObject>"
+        )
+    }
+    let table_xml = format!(
+        "<Table name=\"Sales\"><Collections><Collection><Name>Columns</Name>{}{}{}</Collection></Collections></Table>",
+        column_xml("Region", 130, 2),
+        column_xml("Amount", 5, 1),
+        column_xml("Amount2", 5, 1),
+    );
+    let script_xml = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CALCULATE;</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+    let with_bom = |text: &str| {
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(utf16(text));
+        bytes
+    };
+    let entries = [
+        ("PARTITIONS", file_blob(&with_bom("<Partitions></Partitions>"), true)),
+        ("LOG", file_blob(&with_bom("<BackupLog><CompressionFlag>true</CompressionFlag><FileGroups></FileGroups></BackupLog>"), true)),
+        ("Sales.tbl.xml", file_blob(table_xml.as_bytes(), false)),
+        ("MdxScript.1.scr.xml", file_blob(script_xml.as_bytes(), false)),
+    ];
+    let mut offset = 4096usize;
+    let mut vdir_xml = String::from("<VirtualDirectory>");
+    for (path, blob) in &entries {
+        vdir_xml.push_str(&format!(
+            "<BackupFile><Path>{path}</Path><Size>{}</Size><m_cbOffsetHeader>{offset}</m_cbOffsetHeader><Delete>false</Delete><CreatedTimestamp>0</CreatedTimestamp><Access>0</Access><LastWriteTime>0</LastWriteTime></BackupFile>",
+            blob.len()
+        ));
+        offset += blob.len();
+    }
+    vdir_xml.push_str("</VirtualDirectory>");
+    let vdir = utf16(&vdir_xml);
+    let vdir_offset = offset.div_ceil(4096) * 4096;
+    let header_xml = format!(
+        "<BackupLog><ErrorCode>true</ErrorCode><ApplyCompression>true</ApplyCompression><m_cbOffsetHeader>{vdir_offset}</m_cbOffsetHeader><DataSize>{}</DataSize><Files>{}</Files><m_cbOffsetData>4096</m_cbOffsetData></BackupLog>",
+        vdir.len(),
+        entries.len()
+    );
+    let mut out = vec![0xFF, 0xFE];
+    out.extend(utf16("STREAM_STORAGE_SIGNATURE_)!@#$%^&*("));
+    out.extend(utf16(&header_xml));
+    out.resize(4096, 0);
+    for (_, blob) in &entries {
+        out.extend_from_slice(blob);
+    }
+    out.resize(vdir_offset, 0);
+    out.extend_from_slice(&vdir);
+    let total = out.len().div_ceil(4096) * 4096;
+    out.resize(total, 0);
+    out
+}
+
+/// The measures `xl/model/item.data` holds, as the model-file reader sees them.
+fn embedded_measures(s: &Session) -> Vec<gridcraft_dax::model_file::ModelMeasure> {
+    let doc = s.doc().expect("doc");
+    let part = doc
+        .wb
+        .preserved
+        .as_ref()
+        .and_then(|preserved| preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case("xl/model/item.data")))
+        .expect("the workbook carries the embedded model");
+    gridcraft_dax::model_file::read_measures(&part.data).expect("read the embedded model's measures")
+}
+
+#[test]
+fn a_valid_embedded_model_keeps_both_pivots_implicit_formulas() {
+    // With a real `xl/model/item.data`, the second pivot's implicit measure over `Amount2` would
+    // have reused the first pivot's `Sum of Amount2` (same table) and rewritten its formula in
+    // the model database. It must get its own name so both definitions stay in the workbook.
+    let mut s = load_json(
+        r##"{
+        "tables": [{"name":"Sales",
+                    "columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Amount2","data_type":"Double"}],
+                    "rows":[]}],
+        "relationships": [],
+        "measures": [{"name":"Sum of Amount","formula":"1","table":"Sales"}]
+    }"##,
+    );
+    {
+        let doc = s.doc_mut().expect("doc");
+        let wb = std::sync::Arc::make_mut(&mut doc.wb);
+        wb.preserved = Some(std::sync::Arc::new(gridcraft_engine::model::Preserved {
+            parts: vec![gridcraft_engine::model::PreservedPart {
+                name: "xl/model/item.data".into(),
+                data: std::sync::Arc::from(embedded_model_file()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+    }
+    let first = create(
+        &mut s,
+        json!({
+            "values": [{"column": "Sales[Amount]", "aggregate": "Sum"}],
+            "name": "First",
+            "at": "H1",
+        }),
+    );
+    assert_eq!(first["values"], json!(["Sum of Amount2"]));
+    let second = create(
+        &mut s,
+        json!({
+            "values": [{"column": "Sales[Amount2]", "aggregate": "Sum"}],
+            "name": "Second",
+            "at": "H8",
+        }),
+    );
+    assert_eq!(second["values"], json!(["Sum of Amount22"]), "the second formula gets its own name");
+    let formula = |s: &Session, name: &str| embedded_measures(s).into_iter().find(|measure| measure.name == name).map(|measure| measure.formula);
+    assert_eq!(formula(&s, "Sum of Amount2").as_deref(), Some("SUM(Sales[Amount])"), "the first pivot's embedded formula survives");
+    assert_eq!(formula(&s, "Sum of Amount22").as_deref(), Some("SUM(Sales[Amount2])"), "the second pivot's formula is added beside it");
+    // Re-applying each pivot from its field list keeps both embedded definitions.
+    let first_listing = fields(&mut s, json!({"name": "First"}));
+    assert_eq!(first_listing["selected"]["values"], json!([{"column": "Sales[Amount]", "aggregate": "Sum"}]));
+    let second_listing = fields(&mut s, json!({"name": "Second"}));
+    assert_eq!(second_listing["selected"]["values"], json!([{"column": "Sales[Amount2]", "aggregate": "Sum"}]));
+    let reapplied_first = create(
+        &mut s,
+        json!({
+            "measure": "",
+            "values": first_listing["selected"]["values"].clone(),
+            "name": "First",
+            "at": "H1",
+            "replace": true,
+        }),
+    );
+    assert_eq!(reapplied_first["values"], json!(["Sum of Amount2"]));
+    let reapplied_second = create(
+        &mut s,
+        json!({
+            "measure": "",
+            "values": second_listing["selected"]["values"].clone(),
+            "name": "Second",
+            "at": "H8",
+            "replace": true,
+        }),
+    );
+    assert_eq!(reapplied_second["values"], json!(["Sum of Amount22"]));
+    assert_eq!(formula(&s, "Sum of Amount2").as_deref(), Some("SUM(Sales[Amount])"), "re-applying First left its formula alone");
+    assert_eq!(formula(&s, "Sum of Amount22").as_deref(), Some("SUM(Sales[Amount2])"), "re-applying Second left its formula alone");
 }
 
 #[test]
