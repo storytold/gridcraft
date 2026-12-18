@@ -1,0 +1,47 @@
+use gridcraft_formula::{FormulaLocale, parse, parse_input, print, print_input};
+use std::collections::HashSet;
+
+fn canonical(src: &str) -> String {
+    print(&parse_input(src, FormulaLocale::De, |_| false).unwrap())
+}
+
+#[test]
+fn parses_and_prints_german_formulas() {
+    assert_eq!(canonical("=SUMME(A1:A10;1,5)"), "SUM(A1:A10,1.5)");
+    assert_eq!(canonical("=WENN(SVERWEIS(A1;B:C;2;FALSCH)>1,5;WAHR;FALSCH)"), "IF(VLOOKUP(A1,B:C,2,FALSE)>1.5,TRUE,FALSE)");
+    assert_eq!(canonical("=WENNFEHLER(XVERWEIS(A1;B:B;C:C);0)"), "IFERROR(XLOOKUP(A1,B:B,C:C),0)");
+
+    let expr = parse("IF(VLOOKUP(A1,B:C,2,FALSE)>1.5,TRUE,FALSE)").unwrap();
+    assert_eq!(print_input(&expr, FormulaLocale::De, |_| false).unwrap(), "WENN(SVERWEIS(A1;B:C;2;FALSCH)>1,5;WAHR;FALSCH)");
+}
+
+#[test]
+fn german_aliases_are_unique_and_round_trip() {
+    let aliases = FormulaLocale::De.aliases();
+    let mut seen_en = HashSet::new();
+    let mut seen_de = HashSet::new();
+    for &(en, de) in aliases {
+        assert!(seen_en.insert(en.to_uppercase()), "duplicate English key: {en}");
+        assert!(seen_de.insert(de.to_uppercase()), "duplicate German alias: {de}");
+        assert_eq!(FormulaLocale::De.canonical_name(de), en);
+        assert_eq!(FormulaLocale::De.function_name(en), de);
+    }
+
+    // No German alias may equal a *different* function's canonical English name.
+    for &(en, de) in aliases {
+        if !de.eq_ignore_ascii_case(en) {
+            assert!(!seen_en.contains(&de.to_uppercase()), "German alias {de} (for {en}) collides with a canonical English name");
+        }
+    }
+}
+
+#[test]
+fn german_errors_and_table_items_round_trip() {
+    let expr = parse_input("SUMME(Tabelle1[[#Kopfzeilen];[Betrag]];Tabelle1[#Daten])", FormulaLocale::De, |_| false).unwrap();
+    assert_eq!(print(&expr), "SUM(Tabelle1[[#Headers],[Betrag]],Tabelle1[#Data])");
+    assert_eq!(print_input(&expr, FormulaLocale::De, |_| false).unwrap(), "SUMME(Tabelle1[[#Kopfzeilen];[Betrag]];Tabelle1[#Daten])");
+
+    let err_expr = parse_input("WENNFEHLER(#BEZUG!;\"Fehler\")", FormulaLocale::De, |_| false).unwrap();
+    assert_eq!(print(&err_expr), "IFERROR(#REF!,\"Fehler\")");
+    assert_eq!(print_input(&err_expr, FormulaLocale::De, |_| false).unwrap(), "WENNFEHLER(#BEZUG!;\"Fehler\")");
+}
