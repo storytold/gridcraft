@@ -741,8 +741,13 @@ mod tests {
         assert_eq!(style.fill.gradient.as_ref().map(|g| g.stops.len()), Some(1025), "the imported style stays");
 
         // A newly submitted oversized gradient is still refused.
-        let mut resubmitted = list["rules"][0]["rule"].clone();
-        resubmitted["formula"] = json!("A1>9");
+        let stops_json: Vec<serde_json::Value> =
+            (0..=1024).map(|i| json!({"position": i as f64 / 1024.0, "color": {"Rgb": 0x010000u32}})).collect();
+        let resubmitted = json!({
+            "type": "expression",
+            "formula": "A1>9",
+            "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 90.0}}, "stops": stops_json}}},
+        });
         let err = s.execute("home.manageRules", json!({"edit": 0, "rule": resubmitted})).unwrap_err().to_string();
         assert!(err.contains("at most 1024 stops"), "{err}");
     }
