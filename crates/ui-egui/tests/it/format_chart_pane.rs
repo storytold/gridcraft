@@ -296,7 +296,7 @@ fn combo_series_formatting_follows_the_effective_series_kind() {
     assert!(h.query_by_label("Gradient Fill").is_some(), "the combo's column series offers fill controls");
     click_fill_radio(&mut h, "Gradient Fill");
     assert!(chart_format(&h, id).series.get(&0).and_then(|series| series.gradient.as_ref()).is_some(), "the column series takes a gradient fill");
-    select_element(&mut h, "Chart Area", "Series 2 — South");
+    select_element(&mut h, "Data Series", "Series 2 — South");
     assert!(h.query_by_label("Gradient Fill").is_none(), "the combo's line series keeps line controls");
 }
 

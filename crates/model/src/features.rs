@@ -1090,14 +1090,12 @@ impl ChartTextFormat {
     pub fn merge_label_overlay(&mut self, over: &Self) {
         self.name = over.name.clone().or_else(|| self.name.clone());
         self.size = over.size.or(self.size);
-        self.color = over.color.or(self.color);
-        if over.gradient.is_some() {
+        // Color, gradient, pattern and picture are one fill choice: an overlay that states any
+        // of them replaces the inherited fill instead of leaving a picture behind its colour.
+        if over.color.is_some() || over.gradient.is_some() || over.pattern.is_some() || over.picture.is_some() {
+            self.color = over.color;
             self.gradient = over.gradient.clone();
-        }
-        if over.pattern.is_some() {
             self.pattern = over.pattern.clone();
-        }
-        if over.picture.is_some() {
             self.picture = over.picture.clone();
         }
         self.bold = over.bold.or(self.bold);
@@ -2637,6 +2635,22 @@ mod tests {
         assert!(!format.is_default());
         let json = serde_json::to_string(&format).expect("serialize");
         assert_eq!(serde_json::from_str::<ChartFormat>(&json).expect("deserialize"), format);
+    }
+
+    #[test]
+    fn merge_label_overlay_replaces_the_inherited_fill_choice() {
+        let picture = ChartPictureFill { data: std::sync::Arc::new(vec![1, 2, 3]), mime: "image/png".into(), ..Default::default() };
+        let mut style = ChartTextFormat { picture: Some(picture.clone()), ..Default::default() };
+        style.merge_label_overlay(&ChartTextFormat { color: Some([255, 0, 0, 255]), ..Default::default() });
+        assert_eq!(style.color, Some([255, 0, 0, 255]));
+        assert!(style.picture.is_none(), "an overlay colour replaces the inherited picture");
+        let mut style = ChartTextFormat { color: Some([0, 0, 255, 255]), ..Default::default() };
+        style.merge_label_overlay(&ChartTextFormat { pattern: Some(ChartPattern::default()), ..Default::default() });
+        assert!(style.color.is_none() && style.pattern.is_some(), "an overlay pattern replaces the inherited colour");
+        let mut style = ChartTextFormat { picture: Some(picture), size: Some(9.0), ..Default::default() };
+        style.merge_label_overlay(&ChartTextFormat { size: Some(18.0), ..Default::default() });
+        assert_eq!(style.size, Some(18.0));
+        assert!(style.picture.is_some(), "a size-only overlay keeps the inherited fill");
     }
 
     #[test]

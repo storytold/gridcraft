@@ -112,6 +112,38 @@ fn home_font_edits_the_effective_data_label_style_and_keeps_point_overrides() {
 }
 
 #[test]
+fn home_font_color_auto_clears_the_chart_wide_data_label_role_colour() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "Sales"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    session
+        .execute(
+            "chart.set",
+            json!({"chart": id, "dataLabels": true, "format": {
+                "text": {"data_labels": {"color": [255, 0, 0, 255]}},
+                "data_label_options": {"text": {"color": [0, 0, 255, 255]}, "points": {"1": {"text": {"color": [0, 255, 0, 255]}}}}
+            }}),
+        )
+        .unwrap();
+    let mut app = SheetApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    app.follow_active_window();
+    chartview::select_element(&ctx, id, chartview::ChartElement::DataLabels);
+    app.select_object_id(Some(id));
+    app.run("home.fontColor", json!({"color": "auto"})).unwrap();
+    let doc = app.session.doc().unwrap();
+    let chart = &doc.wb.active().unwrap().charts[0];
+    assert_eq!(chart.format.text.get("data_labels").and_then(|style| style.color), None, "the role colour is cleared");
+    let options = chart.format.data_label_options.as_ref().expect("label options stay");
+    assert_eq!(options.text.color, None, "the options colour is cleared");
+    assert_eq!(options.points.get(&1).and_then(|point| point.text.color), Some([0, 255, 0, 255]), "a point override is preserved");
+    assert_eq!(chart.format.data_label_style().color, None, "the effective label style is automatic again");
+}
+
+#[test]
 fn explicit_cell_font_target_stays_a_cell_command_when_chart_is_selected() {
     let mut session = Session::new();
     session.new_workbook();

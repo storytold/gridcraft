@@ -68,6 +68,7 @@ impl SheetApp {
         let current = if data_labels { format.data_label_style() } else { format.text_style(role) };
         let style =
             if data_labels { &mut format.data_label_options.get_or_insert_default().text } else { format.text.entry(role.into()).or_default() };
+        let mut clear_label_role_color = false;
         match command {
             "home.fontName" => style.name = p["name"].as_str().map(str::to_string),
             "home.fontSize" => {
@@ -82,6 +83,7 @@ impl SheetApp {
             "home.fontColor" => {
                 let color = p["color"].as_str().unwrap_or("auto");
                 style.color = if matches!(color, "auto" | "none") {
+                    clear_label_role_color = data_labels;
                     None
                 } else {
                     let Some(rgb) = gridcraft_engine::model::Color::from_hex(color).and_then(|c| c.resolve(&Default::default())) else {
@@ -99,6 +101,12 @@ impl SheetApp {
                 )
             }
             _ => return Some(Err("This text decoration is not supported for charts yet.".into())),
+        }
+        // Automatic clears the explicit chart-wide data-label colour in both slots: the renderer
+        // merges the options over the role, so a role colour would override Automatic. Point
+        // overrides live elsewhere and are preserved.
+        if clear_label_role_color && let Some(role_style) = format.text.get_mut("data_labels") {
+            role_style.color = None;
         }
         Some(self.run_command("chart.set", json!({"chart":id,"format":format})))
     }
