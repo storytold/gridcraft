@@ -29,6 +29,54 @@ fn test_app() -> SheetApp {
 }
 
 #[test]
+fn ui_inspect_reports_only_current_active_sheet_trace_arrows_without_mutation() {
+    let mut app = test_app();
+    let doc = app.session.active().unwrap();
+    let (uid, revision, sheet) = (doc.uid, doc.revision, doc.wb.active_sheet());
+    app.grid.trace = Some(crate::grid::Trace {
+        uid,
+        revision,
+        arrows: vec![
+            crate::grid::TraceArrow {
+                from: (sheet, gridcraft_engine::core::RangeRef::parse("A1").unwrap()),
+                to: (sheet, gridcraft_engine::core::RangeRef::parse("B2").unwrap()),
+                error: false,
+            },
+            crate::grid::TraceArrow {
+                from: (sheet, gridcraft_engine::core::RangeRef::parse("C1").unwrap()),
+                to: (sheet, gridcraft_engine::core::RangeRef::parse("D2").unwrap()),
+                error: true,
+            },
+            crate::grid::TraceArrow {
+                from: (sheet, gridcraft_engine::core::RangeRef::parse("E1").unwrap()),
+                to: (sheet + 1, gridcraft_engine::core::RangeRef::parse("F2").unwrap()),
+                error: true,
+            },
+        ],
+    });
+    let selection = app.session.active().unwrap().selection.clone();
+    let journal = app.session.journal.len();
+    let ctx = egui::Context::default();
+    let result = inspected(&mut app, &ctx);
+    assert_eq!(result["trace"]["activeSheetEligibleArrowCount"], 2);
+    assert_eq!(result["trace"]["activeSheetErrorArrowCount"], 1);
+    assert_eq!(app.session.active().unwrap().selection, selection);
+    assert_eq!(app.session.journal.len(), journal);
+
+    app.grid.trace.as_mut().unwrap().revision += 1;
+    let stale = inspected(&mut app, &ctx);
+    assert_eq!(stale["trace"]["activeSheetEligibleArrowCount"], 0);
+    assert_eq!(stale["trace"]["activeSheetErrorArrowCount"], 0);
+
+    let trace = app.grid.trace.as_mut().unwrap();
+    trace.revision = revision;
+    trace.uid += 1;
+    let other_document = inspected(&mut app, &ctx);
+    assert_eq!(other_document["trace"]["activeSheetEligibleArrowCount"], 0);
+    assert_eq!(other_document["trace"]["activeSheetErrorArrowCount"], 0);
+}
+
+#[test]
 /// Checks that oversized click/drag counts are refused without changing already queued batches, that queued input counts toward the budget, and that normal gestures still queue fully.
 fn oversized_pointer_requests_are_refused_and_leave_the_queue_alone() {
     let mut app = test_app();

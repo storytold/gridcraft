@@ -160,6 +160,13 @@ the password, and never replaces the encrypted original.
 For a headless equivalent (no window), use `gridcraft-cli mcp` or `gridcraft-cli run`;
 see [`mcp.md`](mcp.md) and [`cli.md`](cli.md).
 
+### Formula trace overlays
+
+`ui.inspect` reports `trace.activeSheetEligibleArrowCount` and
+`trace.activeSheetErrorArrowCount`. Both count arrows with endpoints on the active worksheet,
+and only while the trace matches the active workbook and revision. These counts describe
+arrows eligible to draw, regardless of the viewport bounds.
+
 ### Native printing
 
 Desktop `engine.commands {"search":"print"}` (and connected MCP `list_commands`)

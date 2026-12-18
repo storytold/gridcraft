@@ -246,6 +246,19 @@ pub struct TraceArrow {
 }
 
 impl Trace {
+    /// Whether this trace is currently eligible for rendering on `sheet`.
+    pub fn applies_to(&self, uid: u64, revision: u64, sheet: usize) -> bool {
+        self.uid == uid && self.revision == revision && self.arrows.iter().any(|a| a.from.0 == sheet && a.to.0 == sheet)
+    }
+
+    /// Counts of arrows the renderer can draw on one sheet for this document revision.
+    pub fn counts_on(&self, uid: u64, revision: u64, sheet: usize) -> (usize, usize) {
+        if !self.is_current(uid, revision) {
+            return (0, 0);
+        }
+        self.arrows.iter().filter(|a| a.on_sheet(sheet)).fold((0, 0), |(all, errors), a| (all + 1, errors + usize::from(a.error)))
+    }
+
     /// The arrows of a trace of the active cell, from the command's result: `{"sheet", "range"}`
     /// precedents (Trace Precedents), `{"sheet", "cell"}` dependents (Trace Dependents), or
     /// `{"arrows": [{"from", "to", "kind"}]}` (Trace Error). Ends on a sheet the workbook no
