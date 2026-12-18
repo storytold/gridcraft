@@ -33,7 +33,7 @@ fn part_sizes(bytes: &[u8]) -> Vec<(String, u64)> {
 }
 
 fn write(wb: &Workbook, part: u64, total: u64) -> Result<Vec<u8>, IoError> {
-    write_within(wb, XlsxKind::Workbook, None, FunctionInfo::default(), ReadLimits { part, total })
+    write_within(wb, XlsxKind::Workbook, None, FunctionInfo::default(), ReadLimits { part, total, entries: usize::MAX })
 }
 
 #[test]
@@ -74,9 +74,29 @@ fn a_package_over_the_reader_total_is_refused_and_one_at_it_saves() {
 }
 
 #[test]
+fn a_package_with_more_entries_than_the_reader_opens_is_refused_and_one_at_it_saves() {
+    // Every zip entry the writer emits counts, `[Content_Types].xml` included, as the reader counts
+    // the zip directory: it refuses more than its limit and opens exactly that many.
+    let wb = ampersands();
+    let entries = part_sizes(&write_xlsx(&wb).unwrap()).len();
+    let within =
+        |entries| write_within(&wb, XlsxKind::Workbook, None, FunctionInfo::default(), ReadLimits { part: u64::MAX, total: u64::MAX, entries });
+
+    let saved = within(entries).unwrap();
+    assert_eq!(part_sizes(&saved).len(), entries);
+    assert!(read_xlsx(&saved).is_ok());
+
+    let err = within(entries - 1).unwrap_err();
+    assert!(matches!(err, IoError::TooLarge(_)), "{err}");
+    let message = err.to_string();
+    assert!(message.contains(&entries.to_string()) && message.contains("not saved"), "{message}");
+}
+
+#[test]
 fn the_check_uses_the_limits_the_reader_applies() {
     assert_eq!(ReadLimits::READER.part, crate::MAX_PART);
     assert_eq!(ReadLimits::READER.total, crate::package::MAX_TOTAL);
+    assert_eq!(ReadLimits::READER.entries, crate::package::MAX_ENTRIES);
 }
 
 /// Parts read while opening `bytes`, each named once per read.
