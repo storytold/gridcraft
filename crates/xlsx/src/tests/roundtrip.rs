@@ -1157,6 +1157,27 @@ fn cross_sheet_rules_are_written_in_the_x14_extension() {
     assert_eq!(got, wb.sheet(0).unwrap().cond_formats);
 }
 
+#[test]
+fn a_cross_sheet_rule_with_an_oversized_gradient_is_refused_before_saving() {
+    // A rule referring to another sheet keeps its differential style inline in the worksheet's
+    // x14 extension. Each stop is two elements, so a gradient beyond the worksheet reader's
+    // node budget must fail the save instead of writing a part that reopens damaged.
+    let mut wb = Workbook::new();
+    wb.sheets.push(Arc::new(Sheet::new("Lists")));
+    let total = crate::xml::WORKSHEET_MAX_NODES / 2 + 64;
+    let stops: Vec<GradientStop> =
+        (0..total).map(|i| GradientStop { position: i as f64 / (total - 1) as f64, color: Color::Rgb(i as u32) }).collect();
+    let style = Style { fill: Fill::gradient(GradientKind::Linear { degree: 90.0 }, stops), ..Style::default() };
+    wb.sheet_mut(0).unwrap().cond_formats.push(CondFormat {
+        ranges: vec![rr("A1:A10")],
+        rule: CfRule::Expression { formula: "A1>Lists!$A$1".into(), style: Box::new(style) },
+        priority: 1,
+        stop_if_true: false,
+    });
+    let err = write_xlsx(&wb).expect_err("the inline gradient exceeds the worksheet node budget");
+    assert!(matches!(&err, crate::IoError::TooLarge(m) if m.contains("XML node")), "unexpected error: {err}");
+}
+
 /// A differential format's protection is written after its alignment and border (the CT_Dxf
 /// order: font, numFmt, fill, alignment, border, protection), both inline in an `x14:dxf` and in `styles.xml`, and reads back.
 #[test]
