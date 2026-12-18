@@ -136,6 +136,8 @@ pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache, label_hit
     let PagePaintInput { app, painter: p, geo, workbook: wb, sheet_index: si, sheet: sh, selection: sel, outline, tokens: t } = input;
     let mut quads = Vec::new();
     let Some(pg) = geo.paper.clone() else { return quads };
+    // One text → reading index for this paint pass; off means nothing is built.
+    let phonetics = app.session.prefs.furigana.then(|| gridcraft_engine::display::PhoneticIndex::new(wb));
     p.rect_filled(geo.cells, 0.0, t.desk);
     let cells = p.with_clip_rect(geo.cells);
     let mut painted = 0usize;
@@ -172,6 +174,7 @@ pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache, label_hit
             rows,
             cols,
             cf,
+            phonetics: phonetics.as_ref(),
             label_hit,
             tokens: t,
             active_row,
