@@ -374,9 +374,14 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "Range.clear" => {
             let range = parse_range(params)?;
-            let apply = params.get("applyTo").and_then(Json::as_str).unwrap_or("all").to_ascii_lowercase();
-            // `ExcelScript.ClearApplyTo` has exactly these three members; a clear is destructive,
-            // so an unknown name is refused instead of clearing the formats too.
+            // A clear is destructive: an `applyTo` that is not a string, or names a member this
+            // bridge does not back (such as `resetContents`), is refused instead of reading as
+            // `all` and clearing the formats too.
+            let apply = match params.get("applyTo") {
+                None | Some(Json::Null) => "all".to_string(),
+                Some(Json::String(text)) => text.to_ascii_lowercase(),
+                Some(_) => return Err(BridgeError::invalid_argument("clear applyTo must be a string (all, contents, formats)")),
+            };
             let id = match apply.as_str() {
                 "contents" => "edit.clearContents",
                 "formats" => "edit.clearFormats",

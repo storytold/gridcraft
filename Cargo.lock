@@ -3170,6 +3170,7 @@ dependencies = [
 name = "gridcraft-script"
 version = "0.20.0"
 dependencies = [
+ "cap-std",
  "libc",
  "log",
  "serde",

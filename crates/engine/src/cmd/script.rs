@@ -191,11 +191,17 @@ fn write_store(s: &Session) -> Result<ScriptStore> {
 
 /// A confined session (`gridcraft-cli mcp` with automation roots) may only use a scripts folder
 /// inside them. Every path the store touches is `<folder>/<id>.json` with an id it made or
-/// validated, and it never follows a symlink in the folder, so the folder is the one path to check
-/// — the same policy as `io::read_file` and `io::write_file`. Without roots nothing is checked.
+/// validated, and it never follows a symlink in the folder. In a confined session the folder is
+/// pinned through the retained automation root, so the store's list, load, save and delete go
+/// through that handle and never reopen the checked pathname; without roots nothing is checked.
 fn allowed_store(s: &Session, write: bool) -> Result<ScriptStore> {
     let folder = store(s)?;
     let dir = folder.root().display().to_string();
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::file_access::confined() {
+        let pinned = crate::file_access::open_script_dir(&dir, write).map_err(|e| bad("script", e))?;
+        return Ok(ScriptStore::pinned(dir.as_str(), pinned));
+    }
     if write {
         crate::file_access::check_write(&dir).map_err(|e| bad("script", e))?;
     }
@@ -1608,6 +1614,13 @@ mod tests {
         let error = gridcraft_script::BridgeExecutor::execute(&mut bridge, &bogus).unwrap_err();
         assert_eq!(error.code, gridcraft_script::ErrorCode::InvalidArgument);
         assert!(error.message.contains("resercontents"), "{}", error.message);
+        // A non-string applyTo (for example `clear(42 as any)`) is refused too, not read as `all`.
+        for apply_to in [json!(42), json!(true), json!(["contents"])] {
+            let call = BridgeCall::new("Range.clear", json!({"range": "A1", "applyTo": apply_to}));
+            let error = gridcraft_script::BridgeExecutor::execute(&mut bridge, &call).unwrap_err();
+            assert_eq!(error.code, gridcraft_script::ErrorCode::InvalidArgument, "{apply_to}");
+            assert!(error.message.contains("applyTo"), "{}", error.message);
+        }
         assert_eq!(value(&s, 0, "A1"), Value::Text("Text".into()), "nothing was cleared");
     }
 
@@ -1812,6 +1825,59 @@ mod tests {
         let inside_target = inside.join("out.osts");
         run(&mut s, "script.export", json!({"id": id, "path": inside_target.display().to_string()})).unwrap();
         assert!(inside_target.is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_confined_missing_scripts_folder_lists_nothing_until_a_save_creates_it() {
+        use crate::file_access::{AutomationRoots, confine};
+        let base = std::env::temp_dir().join(format!("gridcraft-script-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let inside = base.join("in");
+        std::fs::create_dir_all(&inside).unwrap();
+        let roots = AutomationRoots::new(Some(&inside), Some(&inside)).unwrap().unwrap();
+        let mut s = Session::new();
+        s.scripts_dir = Some(inside.join("not-yet").display().to_string());
+        let run = |s: &mut Session, id: &str, p: Json| confine(Some(&roots), || s.execute(id, p));
+        let listed = run(&mut s, "script.list", json!({})).unwrap();
+        assert_eq!(listed.as_array().map(Vec::len), Some(0), "{listed}");
+        let saved = run(&mut s, "script.save", json!({"name": "Book", "code": SCRIPT})).unwrap();
+        assert_eq!(saved["id"], "book");
+        assert!(inside.join("not-yet/book.json").is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_confined_store_pins_the_scripts_folder_against_a_later_symlink_swap() {
+        use crate::file_access::{AutomationRoots, confine};
+        let base = std::env::temp_dir().join(format!("gridcraft-script-pinned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let inside = base.join("in");
+        let outside = base.join("outside");
+        let scripts = inside.join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let roots = AutomationRoots::new(Some(&inside), Some(&inside)).unwrap().unwrap();
+        let mut s = Session::new();
+        s.scripts_dir = Some(scripts.display().to_string());
+        // Take the store the way every script command does, while confined.
+        let store = confine(Some(&roots), || allowed_store(&s, true)).unwrap();
+        let saved = store.save("Kept", SCRIPT).unwrap();
+        assert_eq!(saved.id, "kept");
+        // Swap the checked folder for a symlink escaping the root after the store was taken.
+        std::fs::rename(&scripts, inside.join("retained-scripts")).unwrap();
+        std::os::unix::fs::symlink(&outside, &scripts).unwrap();
+        let secret = gridcraft_script::ScriptRecord::new("secret", "Secret", SCRIPT, 0);
+        std::fs::write(outside.join("secret.json"), serde_json::to_vec(&secret).unwrap()).unwrap();
+        // The store keeps going through the retained handle: it sees its own record, never the
+        // outside one, and a save lands in the pinned folder.
+        let listed = store.list().unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].id, "kept");
+        store.save("Second", SCRIPT).unwrap();
+        assert!(!outside.join("second.json").exists(), "the save did not follow the symlink");
+        assert!(inside.join("retained-scripts/second.json").is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 

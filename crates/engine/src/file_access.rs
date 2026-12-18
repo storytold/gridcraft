@@ -337,6 +337,37 @@ pub(crate) fn open_read(path: &str) -> Result<std::fs::File, String> {
     result.map_err(|e| format!("{path}: {e}"))
 }
 
+/// Opens a scripts folder relative to the retained automation root, creating it under the write
+/// root when `write` is set. `Ok(None)` is a read of a folder that does not exist yet. The
+/// returned handle is the authority the script store lists, loads, saves and deletes through, so
+/// a checked pathname swapped for an escaping symlink afterwards is never followed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_script_dir(path: &str, write: bool) -> Result<Option<cap_std::fs::Dir>, String> {
+    let Some(roots) = current() else {
+        return cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority()).map(Some).map_err(|e| format!("{path}: {e}"));
+    };
+    if write {
+        let (root, relative) = roots.checked(path, Access::Write)?;
+        // A save lists the folder first, so the write root's folder must also be readable.
+        roots.checked(path, Access::Read)?;
+        if !relative.as_os_str().is_empty() {
+            root.dir.create_dir_all(&relative).map_err(|e| format!("{path}: {e}"))?;
+        }
+        return open_pinned(root, &relative).map(Some).map_err(|e| format!("{path}: {e}"));
+    }
+    let (root, relative) = roots.checked(path, Access::Read)?;
+    match open_pinned(root, &relative) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{path}: {e}")),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_pinned(root: &Root, relative: &Path) -> std::io::Result<cap_std::fs::Dir> {
+    if relative.as_os_str().is_empty() { root.dir.try_clone() } else { root.dir.open_dir(relative) }
+}
+
 /// Pin the save's parent directory before creating its temporary file. Both creation and
 /// rename are relative to this same handle, even if its ambient path is replaced meanwhile.
 #[cfg(not(target_arch = "wasm32"))]

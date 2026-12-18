@@ -74,46 +74,131 @@ impl fmt::Debug for ScriptRecord {
 #[derive(Clone, Debug)]
 pub struct ScriptStore {
     root: PathBuf,
+    folder: Folder,
+}
+
+/// Where a store's reads and writes go. An ordinary store uses `root`; a confined store holds the
+/// scripts folder opened relative to the automation root, so a later symlink swap of the checked
+/// pathname cannot redirect it.
+#[derive(Clone, Debug)]
+enum Folder {
+    Path,
+    #[cfg(not(target_arch = "wasm32"))]
+    Pinned(std::sync::Arc<cap_std::fs::Dir>),
+    /// A confined read of a scripts folder that does not exist yet: nothing is listed or loaded.
+    #[cfg(not(target_arch = "wasm32"))]
+    Absent,
 }
 
 impl ScriptStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        ScriptStore { root: root.into() }
+        ScriptStore { root: root.into(), folder: Folder::Path }
+    }
+
+    /// A store whose reads and writes go through `dir`, the scripts folder opened relative to
+    /// the retained automation root. `None` is a read of a folder that does not exist yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pinned(root: impl Into<PathBuf>, dir: Option<cap_std::fs::Dir>) -> Self {
+        let folder = match dir {
+            Some(dir) => Folder::Pinned(std::sync::Arc::new(dir)),
+            None => Folder::Absent,
+        };
+        ScriptStore { root: root.into(), folder }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    fn path_for(&self, id: &str) -> Result<PathBuf, StoreError> {
+    fn name_for(id: &str) -> Result<PathBuf, StoreError> {
         if !valid_id(id) {
             return Err(StoreError::InvalidId(format!("`{id}` is not a script id")));
         }
-        Ok(self.root.join(format!("{id}.json")))
+        Ok(PathBuf::from(format!("{id}.json")))
+    }
+
+    fn open_at(&self, name: &Path) -> std::io::Result<std::fs::File> {
+        match &self.folder {
+            #[cfg(not(target_arch = "wasm32"))]
+            Folder::Pinned(dir) => open_regular_in(dir, name),
+            #[cfg(not(target_arch = "wasm32"))]
+            Folder::Absent => Err(std::io::ErrorKind::NotFound.into()),
+            Folder::Path => open_regular(&self.root.join(name)),
+        }
+    }
+
+    fn exists_at(&self, name: &Path) -> bool {
+        match &self.folder {
+            #[cfg(not(target_arch = "wasm32"))]
+            Folder::Pinned(dir) => dir.metadata(name).is_ok(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Folder::Absent => false,
+            Folder::Path => self.root.join(name).exists(),
+        }
+    }
+
+    fn remove_at(&self, name: &Path) -> std::io::Result<()> {
+        match &self.folder {
+            #[cfg(not(target_arch = "wasm32"))]
+            Folder::Pinned(dir) => dir.remove_file(name),
+            #[cfg(not(target_arch = "wasm32"))]
+            Folder::Absent => Err(std::io::ErrorKind::NotFound.into()),
+            Folder::Path => std::fs::remove_file(self.root.join(name)),
+        }
+    }
+
+    /// The folder's entry names, without following symlinks; `.json` and `.osts` both scan this.
+    fn entry_names(&self) -> Result<Vec<PathBuf>, StoreError> {
+        match &self.folder {
+            #[cfg(not(target_arch = "wasm32"))]
+            Folder::Absent => Ok(Vec::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Folder::Pinned(dir) => {
+                let entries = match dir.entries() {
+                    Ok(d) => d,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                    Err(e) => return Err(StoreError::Io(e)),
+                };
+                let mut names = Vec::new();
+                for entry in entries {
+                    let entry = entry.map_err(StoreError::Io)?;
+                    // A symlink in a synced folder could point the list (and a run) at any readable file.
+                    if entry.file_type().map_err(StoreError::Io)?.is_symlink() {
+                        log::warn!("ignoring symlinked script entry: {}", self.root.join(entry.file_name()).display());
+                        continue;
+                    }
+                    names.push(PathBuf::from(entry.file_name()));
+                }
+                Ok(names)
+            }
+            Folder::Path => {
+                let dir = match std::fs::read_dir(&self.root) {
+                    Ok(d) => d,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                    Err(e) => return Err(StoreError::Io(e)),
+                };
+                let mut names = Vec::new();
+                for entry in dir {
+                    let entry = entry.map_err(StoreError::Io)?;
+                    if entry.file_type().map_err(StoreError::Io)?.is_symlink() {
+                        log::warn!("ignoring symlinked script entry: {}", entry.path().display());
+                        continue;
+                    }
+                    names.push(PathBuf::from(entry.file_name()));
+                }
+                Ok(names)
+            }
+        }
     }
 
     /// Every readable script, by name. A damaged file is left out (and logged) rather than
     /// making the whole list fail: one bad file must not hide the person's other scripts. A
     /// folder that cannot be read is an error, not an empty list.
     pub fn list(&self) -> Result<Vec<ScriptRecord>, StoreError> {
-        let dir = match std::fs::read_dir(&self.root) {
-            Ok(d) => d,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(StoreError::Io(e)),
-        };
         // One pass over the folder for both kinds of file, so both report the same errors and
-        // both see the same entries. Sorted by path: which of two `.osts` files with the same
+        // both see the same entries. Sorted by name: which of two `.osts` files with the same
         // slug wins must not depend on the order the file system returns them in.
-        let mut paths = Vec::new();
-        for entry in dir {
-            let entry = entry.map_err(StoreError::Io)?;
-            // A symlink in a synced folder could point the list (and a run) at any readable file.
-            if entry.file_type().map_err(StoreError::Io)?.is_symlink() {
-                log::warn!("ignoring symlinked script entry: {}", entry.path().display());
-                continue;
-            }
-            paths.push(entry.path());
-        }
+        let mut paths = self.entry_names()?;
         paths.sort();
         let mut out = Vec::new();
         for path in &paths {
@@ -122,15 +207,17 @@ impl ScriptStore {
             }
             let Some(id) = path.file_stem().and_then(|s| s.to_str()) else { continue };
             if !valid_id(id) {
-                log::warn!("ignoring script file with an invalid id: {}", path.display());
+                log::warn!("ignoring script file with an invalid id: {}", self.root.join(path).display());
                 continue;
             }
-            match read_record(path) {
+            match self.read_record(path) {
                 // A copy such as `band-copy.json` holding `"id": "band"` would be listed twice and
                 // could never be loaded or deleted by id: skip it, as an invalid id is skipped.
-                Ok(record) if record.id != id => log::warn!("ignoring script file {}: its id is `{}`", path.display(), record.id),
+                Ok(record) if record.id != id => {
+                    log::warn!("ignoring script file {}: its id is `{}`", self.root.join(path).display(), record.id);
+                }
                 Ok(record) => out.push(record),
-                Err(e) => log::warn!("ignoring damaged script file {}: {e}", path.display()),
+                Err(e) => log::warn!("ignoring damaged script file {}: {e}", self.root.join(path).display()),
             }
         }
         // `.osts` files put in the folder by Excel (or a synced OneDrive folder) are scripts
@@ -152,9 +239,9 @@ impl ScriptStore {
             // the read, so one byte over the limit is read and then refused.
             let mut bytes = Vec::new();
             let limit = crate::osts::MAX_OSTS_BYTES as u64 + 1;
-            let read = open_regular(path).and_then(|file| std::io::Read::read_to_end(&mut file.take(limit), &mut bytes));
+            let read = self.open_at(path).and_then(|file| std::io::Read::read_to_end(&mut file.take(limit), &mut bytes));
             if read.is_err() || bytes.len() > crate::osts::MAX_OSTS_BYTES {
-                log::warn!("ignoring oversized or unreadable .osts file: {}", path.display());
+                log::warn!("ignoring oversized or unreadable .osts file: {}", self.root.join(path).display());
                 continue;
             }
             let Ok(text) = String::from_utf8(bytes) else { continue };
@@ -180,13 +267,16 @@ impl ScriptStore {
     }
 
     pub fn load(&self, id: &str) -> Result<ScriptRecord, StoreError> {
-        let path = self.path_for(id)?;
-        if !path.exists() {
+        let name = Self::name_for(id)?;
+        if !self.exists_at(&name) {
             // A `.osts` file in the folder (from Excel) is a script too; its id is its slug.
             return self.list()?.into_iter().find(|r| r.id == id).ok_or_else(|| StoreError::NotFound(id.to_string()));
         }
-        match read_record(&path) {
-            Ok(record) => Ok(record),
+        match self.read_record(&name) {
+            // A record whose `id` is not its file name (a copy such as `band-copy.json`) is not
+            // accepted: `list` skips it, so load the record `list` shows instead.
+            Ok(record) if record.id == id => Ok(record),
+            Ok(_) => self.list()?.into_iter().find(|r| r.id == id).ok_or_else(|| StoreError::NotFound(id.to_string())),
             // `list` skips a damaged record and may list the `.osts` file beside it; load the
             // record the list shows rather than the damage.
             Err(error) => match self.list()?.into_iter().find(|r| r.id == id) {
@@ -248,8 +338,8 @@ impl ScriptStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), StoreError> {
-        let path = self.path_for(id)?;
-        match std::fs::remove_file(&path) {
+        let name = Self::name_for(id)?;
+        match self.remove_at(&name) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // An `.osts` file in the folder is listed as a script, but it is the person's own
@@ -301,12 +391,20 @@ impl ScriptStore {
     }
 
     fn write(&self, record: &ScriptRecord) -> Result<(), StoreError> {
-        std::fs::create_dir_all(&self.root)?;
-        let path = self.path_for(&record.id)?;
+        let name = Self::name_for(&record.id)?;
         let bytes = serde_json::to_vec_pretty(record).map_err(|e| StoreError::Damaged(e.to_string()))?;
         if bytes.len() > MAX_RECORD_BYTES {
             return Err(StoreError::Invalid(format!("the script record would be {} bytes; at most {MAX_RECORD_BYTES} are kept", bytes.len())));
         }
+        match &self.folder {
+            #[cfg(not(target_arch = "wasm32"))]
+            Folder::Pinned(dir) => return Self::write_pinned(dir, &name, &bytes),
+            #[cfg(not(target_arch = "wasm32"))]
+            Folder::Absent => return Err(StoreError::NoFolder),
+            Folder::Path => {}
+        }
+        std::fs::create_dir_all(&self.root)?;
+        let path = self.root.join(&name);
         // A temporary file of our own, created exclusively and unique per save: a desktop save and
         // a CLI save of the same script can never rename each other's content.
         let (temp, mut file) = self.temp_file(&path)?;
@@ -341,6 +439,52 @@ impl ScriptStore {
         }
         Err(StoreError::Io(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "could not make a temporary file beside the script")))
     }
+
+    /// Saves through a pinned scripts folder handle: temporary-file creation and rename are both
+    /// relative to that handle, never the checked pathname.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_pinned(dir: &cap_std::fs::Dir, name: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let stem = name.file_stem().and_then(|s| s.to_str()).unwrap_or("script");
+        for _ in 0..8 {
+            let temp = format!("{stem}.{}.{}.json.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+            let mut options = cap_std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            match dir.open_with(&temp, &options) {
+                Ok(mut file) => {
+                    let written = std::io::Write::write_all(&mut file, bytes).and_then(|()| std::io::Write::flush(&mut file));
+                    drop(file);
+                    if let Err(e) = written {
+                        let _ = dir.remove_file(&temp);
+                        return Err(StoreError::Io(e));
+                    }
+                    if let Err(e) = dir.rename(&temp, dir, name) {
+                        let _ = dir.remove_file(&temp);
+                        return Err(StoreError::Io(e));
+                    }
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(StoreError::Io(e)),
+            }
+        }
+        Err(StoreError::Io(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "could not make a temporary file beside the script")))
+    }
+
+    fn read_record(&self, name: &Path) -> Result<ScriptRecord, StoreError> {
+        let mut bytes = Vec::new();
+        let limit = MAX_RECORD_BYTES as u64 + 1;
+        self.open_at(name).and_then(|file| std::io::Read::read_to_end(&mut file.take(limit), &mut bytes))?;
+        if bytes.len() > MAX_RECORD_BYTES {
+            return Err(StoreError::Damaged(format!("{} is larger than {MAX_RECORD_BYTES} bytes", self.root.join(name).display())));
+        }
+        let record: ScriptRecord = serde_json::from_slice(&bytes).map_err(|e| StoreError::Damaged(e.to_string()))?;
+        if !valid_id(&record.id) {
+            return Err(StoreError::Damaged(format!("`{}` is not a script id", record.id)));
+        }
+        Ok(record)
+    }
 }
 
 /// Opens a script file for reading without letting the folder block us: on Unix the open is
@@ -367,18 +511,23 @@ pub fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
 /// store wrote.
 const MAX_RECORD_BYTES: usize = 2 * crate::osts::MAX_OSTS_BYTES;
 
-fn read_record(path: &Path) -> Result<ScriptRecord, StoreError> {
-    let mut bytes = Vec::new();
-    let limit = MAX_RECORD_BYTES as u64 + 1;
-    open_regular(path).and_then(|file| std::io::Read::read_to_end(&mut file.take(limit), &mut bytes))?;
-    if bytes.len() > MAX_RECORD_BYTES {
-        return Err(StoreError::Damaged(format!("{} is larger than {MAX_RECORD_BYTES} bytes", path.display())));
+/// Opens a script file through a pinned scripts folder handle: on Unix nonblocking and without
+/// following a final symlink, and only a regular file is returned.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_regular_in(dir: &cap_std::fs::Dir, name: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use cap_std::fs::OpenOptionsExt;
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        dir.open_with(name, &options)?.into_std()
+    };
+    #[cfg(not(unix))]
+    let file = dir.open(name)?.into_std();
+    if !file.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
     }
-    let record: ScriptRecord = serde_json::from_slice(&bytes).map_err(|e| StoreError::Damaged(e.to_string()))?;
-    if !valid_id(&record.id) {
-        return Err(StoreError::Damaged(format!("`{}` is not a script id", record.id)));
-    }
-    Ok(record)
+    Ok(file)
 }
 
 /// An id is `[a-z0-9-]`, starts and ends with a letter or digit, and is at most
@@ -580,6 +729,26 @@ mod tests {
     }
 
     #[test]
+    fn load_ignores_a_record_whose_id_is_not_its_file_name() {
+        // `list` skips `excel-script.json` when its record carries another id; `load` must apply
+        // the same rule and return the `.osts` script `list` shows, never the mismatched record.
+        let s = store("load-id-mismatch");
+        std::fs::create_dir_all(s.root()).unwrap();
+        std::fs::write(s.root().join("Excel Script.osts"), osts_text("From Excel")).unwrap();
+        let foreign = ScriptRecord::new("other", "Other", code("9"), now_millis());
+        std::fs::write(s.root().join("excel-script.json"), serde_json::to_vec(&foreign).unwrap()).unwrap();
+        let listed = s.list().unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].id, "excel-script");
+        let loaded = s.load("excel-script").unwrap();
+        assert_eq!(loaded.name, "From Excel");
+        assert!(loaded.code.contains("function main"), "{}", loaded.code);
+        // Without the `.osts` file the mismatched record is not listed either: load is NotFound.
+        std::fs::remove_file(s.root().join("Excel Script.osts")).unwrap();
+        assert!(matches!(s.load("excel-script"), Err(StoreError::NotFound(_))));
+    }
+
+    #[test]
     fn load_falls_back_to_the_osts_record_beside_a_damaged_json() {
         // `list` shows the `.osts` file when the JSON record beside it is damaged; `load` must
         // resolve that same record so `script.run` and `script.export` work for a listed script.
@@ -663,12 +832,20 @@ mod tests {
     fn an_oversized_osts_file_is_never_read() {
         let s = store("osts-huge");
         std::fs::create_dir_all(s.root()).unwrap();
-        let mut huge = osts_text("Huge");
-        huge.push_str(&" ".repeat(crate::osts::MAX_OSTS_BYTES));
-        std::fs::write(s.root().join("Huge.osts"), huge).unwrap();
-        assert!(s.list().unwrap().is_empty(), "a file over the import limit is skipped, not read");
-        std::fs::write(s.root().join("Fits.osts"), osts_text("Fits")).unwrap();
-        assert_eq!(s.list().unwrap().len(), 1);
+        // A valid `.osts` padded to exactly the limit is still read; one byte over is skipped.
+        let mut at_limit = osts_text("Fits");
+        at_limit.push_str(&" ".repeat(crate::osts::MAX_OSTS_BYTES - at_limit.len()));
+        assert_eq!(at_limit.len(), crate::osts::MAX_OSTS_BYTES);
+        std::fs::write(s.root().join("Fits.osts"), &at_limit).unwrap();
+        let listed = s.list().unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].id, "fits");
+        let mut over = at_limit;
+        over.push(' ');
+        std::fs::write(s.root().join("Over.osts"), over).unwrap();
+        let listed = s.list().unwrap();
+        assert_eq!(listed.len(), 1, "a file one byte over the limit is skipped, not read: {listed:?}");
+        assert_eq!(listed[0].id, "fits");
     }
 
     #[test]
@@ -703,9 +880,11 @@ mod tests {
     fn a_fifo_in_the_folder_is_skipped_without_blocking() {
         let s = store("fifo");
         std::fs::create_dir_all(s.root()).unwrap();
-        let pipe = s.root().join("Pipe.osts");
-        // A named pipe with no writer blocks a plain `open`; the list must skip it.
-        let made = std::process::Command::new("mkfifo").arg(&pipe).status().map(|status| status.success()).unwrap_or(false);
+        // Both record kinds are opened no-follow and nonblocking: a `.osts` FIFO and a valid-id
+        // `.json` FIFO with no writer must be skipped instead of blocking `script.list`.
+        let made = ["Pipe.osts", "pipe.json"]
+            .iter()
+            .all(|name| std::process::Command::new("mkfifo").arg(s.root().join(name)).status().map(|status| status.success()).unwrap_or(false));
         if !made {
             return;
         }
