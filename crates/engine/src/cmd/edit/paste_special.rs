@@ -828,12 +828,15 @@ fn rebind_table_name(e: gridcraft_formula::Expr, old: &str, new: &str, shadowed:
     if old.eq_ignore_ascii_case(new) {
         return e;
     }
-    e.map(&mut |x| match x {
+    let mut bound = Vec::new();
+    crate::cmd::insert::table::map_scoped(e, &mut bound, &mut |x, bound| match x {
         gridcraft_formula::Expr::Struct(mut st) if st.table.eq_ignore_ascii_case(old) => {
             st.table = new.to_string();
             gridcraft_formula::Expr::Struct(st)
         }
-        gridcraft_formula::Expr::Name(n) if !shadowed && n.eq_ignore_ascii_case(old) => gridcraft_formula::Expr::Name(new.to_string()),
+        gridcraft_formula::Expr::Name(n) if !shadowed && n.eq_ignore_ascii_case(old) && !bound.iter().any(|b| b.eq_ignore_ascii_case(old)) => {
+            gridcraft_formula::Expr::Name(new.to_string())
+        }
         other => other,
     })
 }
@@ -851,6 +854,7 @@ fn rebind_copied_table_cell_formulas(sh: &mut gridcraft_model::Sheet, range: Ran
             let mut next = Formula::from_expr(rebind_table_name(expr, old, new, shadowed));
             if next.text != f.text {
                 next.array = f.array;
+                next.dynamic = f.dynamic;
                 cell.formula = Some(std::sync::Arc::new(next));
             }
         }

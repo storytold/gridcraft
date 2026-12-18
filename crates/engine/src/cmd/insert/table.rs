@@ -433,7 +433,7 @@ fn plain_table_refs(wb: &gridcraft_model::Workbook, si: usize, t: &Table) -> Vec
 /// Rewrites every node of `e` with `f`, bottom-up as [`gridcraft_formula::Expr::map`] does, and
 /// tells `f` which names an enclosing `LET` or `LAMBDA` binds: such a name is a local variable,
 /// not a reference to the table of the same name.
-fn map_scoped(
+pub(crate) fn map_scoped(
     e: gridcraft_formula::Expr,
     bound: &mut Vec<String>,
     f: &mut dyn FnMut(gridcraft_formula::Expr, &[String]) -> gridcraft_formula::Expr,

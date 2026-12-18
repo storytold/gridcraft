@@ -1509,4 +1509,25 @@ fn table_copy_rebinds_self_references_and_preserves_other_tables() {
     let sh = s.doc().unwrap().wb.sheet(0).unwrap();
     assert_eq!(sh.value(CellRef::parse("D4").unwrap()), gridcraft_core::Value::Number(30.0));
     assert_eq!(sh.value(CellRef::parse("H4").unwrap()), gridcraft_core::Value::Number(70.0));
+
+    // Local LET/LAMBDA bindings named after the source table are not renamed, and `dynamic`
+    // formula metadata is preserved when rebinding a table self-reference.
+    s.execute("cell.set", json!({"cell": "E3", "input": "=LET(Sales2,100,Sales,5,Sales2+Sales)"})).unwrap();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        let cell = sh.cells.get_mut(CellRef::parse("D4").unwrap()).unwrap();
+        let f = cell.formula.as_ref().unwrap();
+        cell.formula = Some(std::sync::Arc::new(gridcraft_model::Formula { dynamic: true, ..(**f).clone() }));
+    }
+    s.execute("edit.copy", json!({"range": "C1:E4"})).unwrap();
+    s.execute("edit.paste", json!({"at": "K1"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(
+        sh.cells.get(CellRef::parse("M3").unwrap()).and_then(|c| c.formula.as_deref()).map(|f| f.text.as_str()),
+        Some("LET(Sales2,100,Sales,5,Sales2+Sales)")
+    );
+    assert_eq!(sh.value(CellRef::parse("M3").unwrap()), gridcraft_core::Value::Number(105.0));
+    let dyn_f = sh.cells.get(CellRef::parse("L4").unwrap()).and_then(|c| c.formula.as_deref()).unwrap();
+    assert_eq!(dyn_f.text, "SUBTOTAL(109,Sales3[Val])");
+    assert!(dyn_f.dynamic, "rebound copied formula must preserve imported dynamic metadata");
 }
