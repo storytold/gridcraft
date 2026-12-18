@@ -58,6 +58,19 @@ fn protect_and_unprotect_sheet_mask_the_password() {
 }
 
 #[test]
+fn protect_sheet_dialog_can_allow_inserting_hyperlinks() {
+    let mut h = harness();
+    h.state_mut().open_dialog("protectSheet", json!({}));
+    h.run_steps(3);
+    h.get_by_label("Insert hyperlinks").click();
+    h.run_steps(3);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().session.active().unwrap().wb.active().unwrap().protection.as_ref().is_some_and(|p| p.insert_hyperlinks));
+}
+
+#[test]
 fn protect_sheet_entry_unprotects_a_protected_sheet() {
     // No password: the Protect Sheet entry points (Home > Format, HOP, RPS, tab menu) unprotect straight away.
     let mut h = harness();

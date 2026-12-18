@@ -388,6 +388,7 @@ impl Dialog {
                     Check { key: "formatRows", label: "Format rows" },
                     Check { key: "insertColumns", label: "Insert columns" },
                     Check { key: "insertRows", label: "Insert rows" },
+                    Check { key: "insertHyperlinks", label: "Insert hyperlinks" },
                     Check { key: "deleteColumns", label: "Delete columns" },
                     Check { key: "deleteRows", label: "Delete rows" },
                     Check { key: "sort", label: "Sort" },
