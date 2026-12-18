@@ -68,14 +68,13 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
         }
         Ok(sum)
     };
-    let sum = if !calc_method && settle < first && issue < cd(-1)? {
+    let sum = if !calc_method && issue < cd(-1)? {
         // Issue more than a period before first_interest: FALSE accrues from the coupon date before
-        // first_interest, negatively when settlement precedes it (#4075).
+        // first_interest, before or after it, negatively when settlement precedes that date (#4075).
         let prev = cd(-1)?;
         if settle >= prev { periods(prev, settle)? } else { -periods(settle, prev)? }
     } else {
-        // Otherwise accrue from issue to settlement, even when FALSE and settlement follows
-        // first_interest (#3955).
+        // Otherwise accrue from issue to settlement (#3955).
         periods(issue, settle)?
     };
     num_val(par * rate / freq * sum)

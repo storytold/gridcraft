@@ -424,6 +424,15 @@ fn accrint_false_after_first_interest_accrues_from_issue() {
 }
 
 #[test]
+fn accrint_false_after_a_distant_first_interest_starts_at_the_period_before_it() {
+    // FALSE keeps the start one period before first_interest on and after that coupon (Excel: 37.5).
+    let call = |settle: Arg, flag: Arg| ev("ACCRINT", vec![d(2022, 1, 1), d(2023, 7, 1), settle, n(0.05), n(1000.0), n(2.0), n(0.0), flag]);
+    close_tol(call(d(2023, 7, 1), b(false)), 25.0, 1e-10);
+    close_tol(call(d(2023, 10, 1), b(false)), 37.5, 1e-10);
+    close_tol(call(d(2023, 10, 1), b(true)), 87.5, 1e-10);
+}
+
+#[test]
 fn accrint_rejects_a_first_interest_that_truncates_to_zero() {
     // #4073
     for first in [0.0, 0.5, 0.999] {
