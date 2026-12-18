@@ -792,9 +792,36 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
 }
 
 /// Recomputes row visibility for one filter's data rows using every effective filter on the sheet.
-fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef, table_index: usize) {
-    let Some(filters) = wb.sheet(sheet).map(|sh| collect_table_filter_specs(sh, table_index)) else { return };
+fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef, table_index: usize, preserve_hosted_totals: bool) {
+    let Some(sh) = wb.sheet(sheet) else { return };
+    let filters = collect_table_filter_specs(sh, table_index);
+    let hosted_totals_excluded =
+        preserve_hosted_totals.then(|| hosted_totals_excluded_on_other_table_reapply(wb, sheet, range, table_index)).flatten();
     apply_filter_specs_to_range(wb, sheet, range, filters);
+    if let Some(row) = hosted_totals_excluded
+        && let Some(sh) = wb.sheet_mut(sheet)
+    {
+        sh.rows.entry(row).or_default().hidden = true;
+    }
+}
+
+/// Preserves exclusions from a literal hosted mirror's totals row when another table is reapplied.
+fn hosted_totals_excluded_on_other_table_reapply(wb: &Workbook, sheet: usize, target_range: RangeRef, target_index: usize) -> Option<u32> {
+    let sh = wb.sheet(sheet)?;
+    let host_index = hosted_filter_table(sh).filter(|index| *index != target_index)?;
+    let af = sh.autofilter.as_ref().filter(|af| !af.criteria.is_empty())?;
+    let host_data = sh.tables.get(host_index).and_then(table_filter_range)?;
+    let row = host_data.end.row.checked_add(1)?;
+    if row <= target_range.start.row
+        || row > target_range.end.row
+        || row <= af.range.start.row
+        || row > af.range.end.row
+        || row > gridcraft_core::MAX_ROWS - 1
+    {
+        return None;
+    }
+    let prepared = PreparedFilter::new(sh, af.range, &af.criteria);
+    (!prepared.row_passes(wb, sh, row, false)).then_some(row)
 }
 
 /// Applies each filter using its owner range, writing only the target range's data rows.
@@ -984,7 +1011,7 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
                         af.criteria.clear();
                     }
                 }
-                reapply_filter_range(&mut cx.wb, sheet, visibility_range, index);
+                reapply_filter_range(&mut cx.wb, sheet, visibility_range, index, false);
             }
             FilterTarget::Sheet => {
                 let range = {
@@ -1014,7 +1041,7 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
                 if let Some(af) = cx.sheet_mut(sheet)?.autofilter.as_mut() {
                     af.criteria.clear();
                 }
-                reapply_filter_range(&mut cx.wb, sheet, range, table_index);
+                reapply_filter_range(&mut cx.wb, sheet, range, table_index, false);
             }
             FilterTarget::InactiveTable => return Ok(Json::Null),
         }
@@ -1032,10 +1059,10 @@ pub(super) fn reapply(s: &mut Session, _: &Json) -> Result<Json> {
         match cx.wb.sheet(sheet).and_then(|sh| selected_filter(sh, active)) {
             Some(FilterTarget::Table { index, range }) => {
                 let visibility_range = cx.wb.sheet(sheet).map_or(range, |sh| table_visibility_range(sh, index, range));
-                reapply_filter_range(&mut cx.wb, sheet, visibility_range, index);
+                reapply_filter_range(&mut cx.wb, sheet, visibility_range, index, true);
             }
             Some(FilterTarget::Sheet) => apply_filter(&mut cx.wb, sheet),
-            Some(FilterTarget::OverlappingSheet { table_index, range }) => reapply_filter_range(&mut cx.wb, sheet, range, table_index),
+            Some(FilterTarget::OverlappingSheet { table_index, range }) => reapply_filter_range(&mut cx.wb, sheet, range, table_index, false),
             Some(FilterTarget::InactiveTable) | None => return Ok(Json::Null),
         }
         cx.structural = true;

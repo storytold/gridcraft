@@ -687,6 +687,42 @@ fn clearing_table_mirror_reveals_totals_row_hidden_by_its_live_range() {
 }
 
 #[test]
+fn reapplying_another_table_preserves_hosted_mirror_totals_exclusion() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value"], ["Keep", 10], ["Keep", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("table.totalRow", json!({"on": true})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["Table group", "Visible"], ["x", "Keep"], ["y", "Keep"], ["z", "Keep"]]}))
+        .unwrap();
+    s.execute("insert.table", json!({"range": "D1:E4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[1].filter_button = true;
+        sh.tables[1].filter = vec![(1, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter { range: RangeRef::parse("A1:B4").unwrap(), criteria: vec![] });
+    }
+
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.tables[0].totals_row);
+        assert_eq!(sh.autofilter.as_ref().unwrap().range.a1(), "A1:B4");
+        assert!(sh.is_row_hidden(3), "the literal live mirror currently excludes its totals row");
+    }
+
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1), "a passing row in the reapplied table remains visible");
+    assert!(sh.is_row_hidden(3), "reapplying another table preserves the hosted mirror's totals-row exclusion");
+    assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(!sh.tables[1].filter.is_empty());
+}
+
+#[test]
 fn autofilter_range_grows_when_a_value_is_entered_in_the_row_below() {
     let mut s = Session::new();
     s.new_workbook();
