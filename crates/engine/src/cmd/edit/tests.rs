@@ -1530,4 +1530,36 @@ fn table_copy_rebinds_self_references_and_preserves_other_tables() {
     let dyn_f = sh.cells.get(CellRef::parse("L4").unwrap()).and_then(|c| c.formula.as_deref()).unwrap();
     assert_eq!(dyn_f.text, "SUBTOTAL(109,Sales3[Val])");
     assert!(dyn_f.dynamic, "rebound copied formula must preserve imported dynamic metadata");
+
+    // A local LET binding named after the new table name must not capture the rebound table reference.
+    s.execute("cell.set", json!({"cell": "E4", "input": "=LET(Sales4,100,SUM(Sales))"})).unwrap();
+    s.execute("edit.copy", json!({"range": "C1:E4"})).unwrap();
+    s.execute("edit.paste", json!({"at": "O1"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(
+        sh.cells.get(CellRef::parse("Q4").unwrap()).and_then(|c| c.formula.as_deref()).map(|f| f.text.as_str()),
+        Some("LET(Sales4,100,SUM(Sales4[#Data]))")
+    );
+    assert_eq!(sh.value(CellRef::parse("Q4").unwrap()), gridcraft_core::Value::Number(245.0));
+
+    // A sheet-local defined name on the destination sheet must not suppress rebinding a source
+    // table self-reference.
+    s.execute("home.insertSheet", json!({"name": "Dest"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Sales", "refersTo": "=999", "scope": "Dest"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("cell.set", json!({"cell": "E4", "input": "=SUM(Sales)"})).unwrap();
+    s.execute("edit.copy", json!({"range": "C1:E4"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Dest"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A1"})).unwrap();
+    let dest_sh = s.doc().unwrap().wb.sheet(1).unwrap();
+    assert_eq!(dest_sh.cells.get(CellRef::parse("C4").unwrap()).and_then(|c| c.formula.as_deref()).map(|f| f.text.as_str()), Some("SUM(Sales5)"));
+    assert_eq!(dest_sh.value(CellRef::parse("C4").unwrap()), gridcraft_core::Value::Number(245.0));
+
+    // Rebinding that would push a formula past MAX_FORMULA_LEN is rejected cleanly.
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    let long_formula = format!("={}", std::iter::repeat_n("SUM(Sales)", 700).collect::<Vec<_>>().join("+"));
+    assert!(long_formula.len() - 1 <= gridcraft_formula::MAX_FORMULA_LEN);
+    s.execute("cell.set", json!({"cell": "E4", "input": long_formula})).unwrap();
+    s.execute("edit.copy", json!({"range": "C1:E4"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "S1"})).is_err());
 }

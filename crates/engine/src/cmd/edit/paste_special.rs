@@ -446,7 +446,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         if cut_move {
             move_pasted_tables(cx, &before_wb, (clip.sheet, dest_sheet), (&src_sheet_name, &dest_name), (src, at), moved_tables)?;
         } else if what == What::All && !link && !transpose && !skip_blanks && op == "none" && clip.areas.is_empty() && skip_rows.is_empty() {
-            copy_pasted_tables(cx, &before_wb, src_sheet, (src, at), dest_sheet, (tiles_r, tiles_c), (h, w))?;
+            copy_pasted_tables(cx, &before_wb, (&src_wb, clip.sheet), (src, at), dest_sheet, (tiles_r, tiles_c), (h, w))?;
         }
         // Merged areas inside the copied block travel with it.
         if matches!(what, What::All | What::Formats) && !transpose {
@@ -824,6 +824,14 @@ fn collect_legacy_array_ranges(sh: &gridcraft_model::Sheet) -> Vec<RangeRef> {
     sh.cells.iter().filter_map(|(_, x)| x.formula.as_ref().and_then(|f| f.array).filter(|a| !a.is_single())).collect()
 }
 
+fn check_formula_len(text: &str) -> Result<()> {
+    let body = text.strip_prefix('=').unwrap_or(text);
+    if body.len() > gridcraft_formula::MAX_FORMULA_LEN && body.chars().count() > gridcraft_formula::MAX_FORMULA_LEN {
+        return Err(EngineError::Other(format!("Formula is longer than {} characters.", gridcraft_formula::MAX_FORMULA_LEN)));
+    }
+    Ok(())
+}
+
 fn rebind_table_name(e: gridcraft_formula::Expr, old: &str, new: &str, shadowed: bool) -> gridcraft_formula::Expr {
     if old.eq_ignore_ascii_case(new) {
         return e;
@@ -835,15 +843,24 @@ fn rebind_table_name(e: gridcraft_formula::Expr, old: &str, new: &str, shadowed:
             gridcraft_formula::Expr::Struct(st)
         }
         gridcraft_formula::Expr::Name(n) if !shadowed && n.eq_ignore_ascii_case(old) && !bound.iter().any(|b| b.eq_ignore_ascii_case(old)) => {
-            gridcraft_formula::Expr::Name(new.to_string())
+            if bound.iter().any(|b| b.eq_ignore_ascii_case(new)) {
+                gridcraft_formula::Expr::Struct(gridcraft_formula::StructRef {
+                    table: new.to_string(),
+                    specifiers: vec![gridcraft_formula::StructItem::Data],
+                    col_start: None,
+                    col_end: None,
+                })
+            } else {
+                gridcraft_formula::Expr::Name(new.to_string())
+            }
         }
         other => other,
     })
 }
 
-fn rebind_copied_table_cell_formulas(sh: &mut gridcraft_model::Sheet, range: RangeRef, old: &str, new: &str, shadowed: bool) {
+fn rebind_copied_table_cell_formulas(sh: &mut gridcraft_model::Sheet, range: RangeRef, old: &str, new: &str, shadowed: bool) -> Result<()> {
     if old.eq_ignore_ascii_case(new) {
-        return;
+        return Ok(());
     }
     let coords: Vec<CellRef> = range.iter().filter(|&c| sh.cells.get(c).is_some_and(|x| x.formula.is_some())).collect();
     for c in coords {
@@ -853,35 +870,42 @@ fn rebind_copied_table_cell_formulas(sh: &mut gridcraft_model::Sheet, range: Ran
         {
             let mut next = Formula::from_expr(rebind_table_name(expr, old, new, shadowed));
             if next.text != f.text {
+                check_formula_len(&next.text)?;
                 next.array = f.array;
                 next.dynamic = f.dynamic;
                 cell.formula = Some(std::sync::Arc::new(next));
             }
         }
     }
+    Ok(())
 }
 
-fn relocate_table_formula(text: &str, transform: impl FnOnce(gridcraft_formula::Expr) -> gridcraft_formula::Expr) -> String {
+fn relocate_table_formula(text: &str, transform: impl FnOnce(gridcraft_formula::Expr) -> gridcraft_formula::Expr) -> Result<String> {
     let has_eq = text.starts_with('=');
-    let Ok(expr) = gridcraft_formula::parse(text) else { return text.to_string() };
+    let Ok(expr) = gridcraft_formula::parse(text) else { return Ok(text.to_string()) };
     let out = gridcraft_formula::print(&transform(expr));
-    if has_eq { format!("={out}") } else { out }
+    check_formula_len(&out)?;
+    Ok(if has_eq { format!("={out}") } else { out })
 }
 
-fn relocate_table_column_formulas(t: &mut gridcraft_model::Table, mut transform: impl FnMut(gridcraft_formula::Expr) -> gridcraft_formula::Expr) {
+fn relocate_table_column_formulas(
+    t: &mut gridcraft_model::Table,
+    mut transform: impl FnMut(gridcraft_formula::Expr) -> gridcraft_formula::Expr,
+) -> Result<()> {
     for col in &mut t.columns {
         if let Some(f) = col.formula.as_deref()
             && !f.is_empty()
         {
-            col.formula = Some(relocate_table_formula(f, &mut transform));
+            col.formula = Some(relocate_table_formula(f, &mut transform)?);
         }
         if col.totals == gridcraft_model::TotalsFn::Custom
             && let Some(f) = col.totals_label.as_deref()
             && !f.is_empty()
         {
-            col.totals_label = Some(relocate_table_formula(f, &mut transform));
+            col.totals_label = Some(relocate_table_formula(f, &mut transform)?);
         }
     }
+    Ok(())
 }
 
 fn move_pasted_tables(
@@ -929,7 +953,7 @@ fn move_pasted_tables(
                 e
             };
             gridcraft_formula::adjust::adjust(e, dest_name, src_sheet_name, &move_edit)
-        });
+        })?;
         t.range = dest_range;
         if dest_sheet != src_sheet || dr != 0 {
             t.filter.clear();
@@ -945,12 +969,13 @@ fn move_pasted_tables(
 fn copy_pasted_tables(
     cx: &mut crate::cmd::Ctx<'_>,
     before_wb: &gridcraft_model::Workbook,
-    src_sheet: &gridcraft_model::Sheet,
+    (src_wb, src_sheet_idx): (&gridcraft_model::Workbook, usize),
     (src, at): (RangeRef, CellRef),
     dest_sheet: usize,
     (tiles_r, tiles_c): (u32, u32),
     (h, w): (u32, u32),
 ) -> Result<()> {
+    let Some(src_sheet) = src_wb.sheet(src_sheet_idx) else { return Ok(()) };
     let src_tables: Vec<&gridcraft_model::Table> = src_sheet.tables.iter().filter(|t| src.contains_range(&t.range)).collect();
     if src_tables.is_empty() {
         return Ok(());
@@ -976,7 +1001,7 @@ fn copy_pasted_tables(
                 }
                 let id = cx.wb.next_object_id();
                 let name = names.allocate(&t.name);
-                let shadowed = cx.wb.name(&t.name, dest_sheet).is_some();
+                let shadowed = src_wb.name(&t.name, src_sheet_idx).is_some();
                 let mut copy = (*t).clone();
                 copy.id = id;
                 copy.name = name;
@@ -985,7 +1010,7 @@ fn copy_pasted_tables(
                 let new_name = copy.name.clone();
                 relocate_table_column_formulas(&mut copy, |e| {
                     rebind_table_name(gridcraft_formula::adjust::shift_relative(e, dr, dc), &t.name, &new_name, shadowed)
-                });
+                })?;
                 for col in &mut copy.columns {
                     col.xml = None;
                     col.unique_name = None;
@@ -997,7 +1022,7 @@ fn copy_pasted_tables(
                 copy.connection_id = None;
                 copy.query_table = None;
                 let sh = cx.sheet_mut(dest_sheet)?;
-                rebind_copied_table_cell_formulas(sh, dest_range, &t.name, &new_name, shadowed);
+                rebind_copied_table_cell_formulas(sh, dest_range, &t.name, &new_name, shadowed)?;
                 sh.merges.retain(|m| !m.intersects(&dest_range));
                 sh.tables.push(copy);
                 cx.structural = true;
