@@ -439,10 +439,10 @@ fn scenario_summary_precision_as_displayed_rounds_trial_inputs_only() {
     let d = s.doc().unwrap();
     let source = d.wb.sheet(0).unwrap();
     assert_eq!(source.cell(CellRef::new(0, 1)).unwrap().formula.as_ref().map(|f| f.text.as_str()), Some("A1*2"));
-    assert_eq!(d.wb.styles.get(source.style_id(CellRef::new(0, 0))).num_fmt, "0");
+    assert_eq!(d.wb.styles.get(source.style_id(CellRef::new(0, 0))).num_fmt.as_str(), "0");
     let summary = d.wb.sheet(1).unwrap();
     assert!(summary.cell(CellRef::new(6, 3)).unwrap().formula.is_none());
-    assert_eq!(d.wb.styles.get(summary.cell(CellRef::new(4, 3)).unwrap().style).num_fmt, "0");
+    assert_eq!(d.wb.styles.get(summary.cell(CellRef::new(4, 3)).unwrap().style).num_fmt.as_str(), "0");
 
     // The summary remains one undoable structural edit.
     s.execute("edit.undo", json!({})).unwrap();
