@@ -870,9 +870,10 @@ fn widen_for_numbers(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         let widen: Vec<(u32, f32)> = need.into_iter().filter(|&(c, w)| w > sh.col_width(c)).collect();
+        let widest = gridcraft_model::max_col_width(cx.wb.styles.digit_width()) as f32;
         let sh = cx.sheet_mut(sheet)?;
         for (c, w) in widen {
-            sh.cols.entry(c).or_default().set_size(Some(w.ceil().min(1785.0)));
+            sh.cols.entry(c).or_default().set_size(Some(w.ceil().min(widest)));
         }
         Ok(Json::Null)
     })

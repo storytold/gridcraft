@@ -255,16 +255,17 @@ pub fn max_digit_width(size_pt: f32) -> f64 {
     (size * 4.0 / 3.0 * 0.5068).round().max(1.0)
 }
 
-/// The widest column (pixels) a file can store in `digit`-pixel digits: the largest stored width,
-/// 255 characters with the padding included (ECMA-376 Part 1, §18.3.1.13).
+/// The widest column (pixels) in `digit`-pixel digits: 255 characters, Excel's column width
+/// limit, plus 5 px of padding.
 pub fn max_col_width(digit: f64) -> f64 {
-    ((256.0 * 255.0 + (128.0 / digit).trunc()) / 256.0 * digit).trunc()
+    255.0 * digit + 5.0
 }
 
 /// Width (pixels) of the default column of a sheet whose `baseColWidth` is `base` characters of
-/// `digit`-pixel digits: the characters plus 5 px of padding, rounded up to a multiple of 8 px.
+/// `digit`-pixel digits: the characters plus 5 px of padding, rounded up to a multiple of 8 px,
+/// and no wider than a file can store as a default width.
 pub fn base_col_width(base: f64, digit: f64) -> f32 {
-    (((base.clamp(0.0, 255.0) * digit + 5.0) / 8.0).ceil() * 8.0) as f32
+    ((((base.clamp(0.0, 255.0) * digit + 5.0) / 8.0).ceil() * 8.0).min(max_col_width(digit))) as f32
 }
 
 /// Column width (pixels) → characters of `digit`-pixel digits (the Normal font's maximum digit

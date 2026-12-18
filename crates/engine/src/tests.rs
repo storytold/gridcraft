@@ -3074,8 +3074,8 @@ fn line_breaks_grow_a_row_only_when_the_cell_wraps() {
 
 #[test]
 fn widths_set_in_a_small_normal_font_survive_an_xlsx_save() {
-    // A 9-point Normal font has narrower digits, so 255 characters are fewer pixels than the
-    // commands' 1800 px limit: a wider width must not be accepted and then cut short on save.
+    // A 9-point Normal font has 6 px digits, so the widest column, 255 characters, is narrower
+    // than with 7 px digits: a wider width is refused, and the widest one survives a save.
     let mut wb = gridcraft_model::Workbook::new();
     wb.styles = gridcraft_model::StyleTable::with_default(gridcraft_model::Style {
         font: gridcraft_model::Font { size: 9.0, ..Default::default() },
@@ -3084,7 +3084,9 @@ fn widths_set_in_a_small_normal_font_survive_an_xlsx_save() {
     let mut s = Session::new();
     let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
     s.execute("file.open", json!({"name": "small.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
-    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 1700})).unwrap();
+    let widest = gridcraft_model::max_col_width(s.doc().unwrap().wb.styles.digit_width());
+    assert!(s.execute("home.columnWidth", json!({"cols": "A:A", "width": widest + 1.0})).is_err());
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": widest})).unwrap();
     s.execute("home.defaultWidth", json!({"width": 1700})).unwrap();
     let sheet = s.doc().unwrap().wb.active().unwrap().clone();
     let (reopened, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap()).unwrap();
@@ -6910,7 +6912,7 @@ fn row_height_and_column_width_take_pixels_or_excel_units() {
     for (id, params, message) in [
         ("home.rowHeight", json!({"height": 547}), "Row height must be between 0 and 546 pixels (409.5 points)."),
         ("home.rowHeight", json!({"points": 410}), "Row height must be between 0 and 409.5 points."),
-        ("home.columnWidth", json!({"width": 1801}), "Column width must be between 0 and 1800 pixels."),
+        ("home.columnWidth", json!({"width": 1801}), "Column width must be between 0 and 1790 pixels."),
         ("home.columnWidth", json!({"chars": 256}), "Column width must be between 0 and 255 characters."),
     ] {
         assert_eq!(s.execute(id, params).unwrap_err().to_string(), message);

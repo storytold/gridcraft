@@ -41,3 +41,13 @@ fn widths_count_in_the_named_normal_style_font_not_cell_format_zero() {
     let (calibri, _) = read_xlsx(&book("Calibri", 11)).unwrap();
     assert_eq!(mixed.sheet(0).unwrap().col_width(0), calibri.sheet(0).unwrap().col_width(0));
 }
+
+#[test]
+fn a_default_from_a_wide_base_width_survives_a_save() {
+    // 254 characters of 9-point digits round up past the widest default a file can store.
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="9"/><name val="Calibri"/></font></fonts><cellXfs count="1"><xf numFmtId="0" fontId="0"/></cellXfs></styleSheet>"#;
+    let body = r#"<sheetFormatPr baseColWidth="254" defaultRowHeight="15"/><sheetData/>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[("xl/styles.xml", styles)], STYLES_REL, "")).unwrap();
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.sheet(0).unwrap().default_col_width, wb.sheet(0).unwrap().default_col_width);
+}

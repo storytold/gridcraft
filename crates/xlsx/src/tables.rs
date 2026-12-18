@@ -312,8 +312,10 @@ pub fn col_width_to_px(w: f64, digit: f64) -> f32 {
     if !w.is_finite() || w <= 0.0 {
         return 0.0;
     }
-    let w = w.min(255.0);
-    (((256.0 * w + (128.0 / digit).trunc()) / 256.0) * digit).trunc() as f32
+    // A stored width includes the padding, so the widest column, 255 characters, is stored as
+    // slightly more than 255: limit the result in pixels rather than the stored width.
+    let px = (((256.0 * w.min(256.0) + (128.0 / digit).trunc()) / 256.0) * digit).trunc();
+    px.min(gridcraft_model::max_col_width(digit)) as f32
 }
 
 /// Model width (px) → stored column width in characters of `digit`-pixel digits.
@@ -366,11 +368,14 @@ mod tests {
         const D: f64 = gridcraft_model::DEFAULT_DIGIT_WIDTH;
         assert_eq!(col_width_to_px(9.140625, D), 64.0);
         assert_eq!(px_to_col_width(64.0, D), 9.140625);
-        // Widths round-trip in the digits of larger Normal fonts too.
-        for digit in [D, 8.0, 9.0, 11.0] {
-            for px in 0..400 {
+        // Widths round-trip in the digits of smaller and larger Normal fonts too, up to the widest
+        // column, 255 characters.
+        for digit in [6.0, D, 8.0, 9.0, 11.0] {
+            let widest = gridcraft_model::max_col_width(digit);
+            for px in (0..400).chain(widest as u32 - 10..=widest as u32) {
                 assert_eq!(col_width_to_px(px_to_col_width(px as f32, digit), digit), px as f32, "px {px}, digit {digit}");
             }
+            assert_eq!(col_width_to_px(1e9, digit), widest as f32, "digit {digit}");
         }
         assert_eq!(pt_to_px(15.0), 20.0);
         assert_eq!(px_to_pt(20.0), 15.0);
