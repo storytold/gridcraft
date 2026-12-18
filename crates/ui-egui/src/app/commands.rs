@@ -189,6 +189,12 @@ impl SheetApp {
             self.open_switch_windows = true;
             return;
         }
+        // Default Zoom for New Workbooks with no percent (command search) opens the Options page,
+        // where it is chosen; programmatic callers of `run` get the current value back.
+        if id == "view.defaultZoom" && params.get("percent").is_none() {
+            self.open_backstage(backstage::Page::Options);
+            return;
+        }
         // A menu-style save that would lose something asks first; programmatic callers of `run`
         // get `warnings` in the result instead.
         if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
