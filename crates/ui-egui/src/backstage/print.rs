@@ -50,7 +50,7 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             if ui.add_enabled_ui(can_print, |ui| square_button(ui, Icon::Print, lang.tr("Print"))).inner.clicked()
                 && app.commit_edit(0, 0, false, false)
             {
-                app.print_now(params.clone());
+                app.print_from_backstage(params.clone());
                 out.close = app.services.print_native.is_none();
             }
             ui.add_space(16.0);

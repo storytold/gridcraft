@@ -59,6 +59,15 @@ impl SheetApp {
             }
             return;
         }
+        // Public host calls have no proof that the notice was shown.
+        match self.submit_print(worksheet_only_params(params)) {
+            Ok(_) => {}
+            Err(error) => self.alert(error),
+        }
+    }
+
+    /// Called by File > Print after displaying the scope-aware notice.
+    pub(crate) fn print_from_backstage(&mut self, params: Json) {
         if let Err(error) = self.submit_print(params) {
             self.alert(error);
         }
@@ -194,17 +203,25 @@ mod quick_print_tests {
         assert_eq!(jobs.load(Ordering::SeqCst), 1);
         assert!(!String::from_utf8_lossy(&bytes.lock().unwrap()).contains("(Note: Note) Tj"));
         app.poll_printing(&egui::Context::default());
+        app.print_now(serde_json::json!({"sheets": "active"}));
+        assert_eq!(jobs.load(Ordering::SeqCst), 2);
+        assert!(!String::from_utf8_lossy(&bytes.lock().unwrap()).contains("(Note: Note) Tj"));
+        app.poll_printing(&egui::Context::default());
+        app.print_from_backstage(serde_json::json!({"sheets": "active"}));
+        assert_eq!(jobs.load(Ordering::SeqCst), 3);
+        assert!(String::from_utf8_lossy(&bytes.lock().unwrap()).contains("(Note: Note) Tj"));
+        app.poll_printing(&egui::Context::default());
 
         app.backstage = None;
         app.chrome.file_tab = false;
         app.print_now(serde_json::json!({}));
-        assert_eq!(jobs.load(Ordering::SeqCst), 2);
+        assert_eq!(jobs.load(Ordering::SeqCst), 4);
         assert!(!String::from_utf8_lossy(&bytes.lock().unwrap()).contains("(Note: Note) Tj"));
         app.poll_printing(&egui::Context::default());
         let doc = app.session.active_mut().unwrap();
         Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap().print.note_print_mode = Some(NotePrintMode::None);
         app.print_now(serde_json::json!({}));
         assert!(app.backstage.is_none());
-        assert_eq!(jobs.load(Ordering::SeqCst), 3);
+        assert_eq!(jobs.load(Ordering::SeqCst), 5);
     }
 }

@@ -260,8 +260,8 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
-    // file.print accepts includeNoteAppendix: false to omit legacy At End pages.
-    let omit_note_appendix = cmd == "file.print" && bool_param(p, "includeNoteAppendix") == Some(false);
+    // PDF export and printing accept includeNoteAppendix: false to omit legacy At End pages.
+    let omit_note_appendix = bool_param(p, "includeNoteAppendix") == Some(false);
     let pdf = if omit_note_appendix {
         render_pdf_with_options(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, false)?
     } else {
