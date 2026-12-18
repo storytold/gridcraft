@@ -2404,6 +2404,33 @@ fn other_ref_edit_dialogs_pick_selected_checkbox_and_control_cells_1388() {
     assert_eq!(h.state().session.active().unwrap().wb, before);
 }
 
+/// #1388: Solver also picks the already-selected, checkbox and form-control cells.
+#[test]
+fn solver_picks_selected_checkbox_and_control_cells_1388() {
+    let mut session = workbook();
+    session.execute("insert.checkbox", json!({"range": "C6"})).unwrap();
+    session.execute("insert.spinButton", json!({"at": "D6", "width": 90, "height": 38, "value": 5})).unwrap();
+    session.execute("selection.set", json!({"cell": "B5"})).unwrap();
+
+    let mut h = harness(session);
+    let before = h.state().session.active().unwrap().wb.clone();
+
+    h.state_mut().open_dialog("solver", json!({}));
+    h.run_steps(4);
+    click_button(&mut h, "Collapse dialog", 1);
+    assert_eq!(collapsed(&h).as_deref(), Some("variables"));
+
+    single_click(&mut h, "B5");
+    assert_eq!(field(&h, "variables"), "$B$5");
+
+    single_click(&mut h, "C6");
+    assert_eq!(field(&h, "variables"), "$C$6");
+
+    single_click(&mut h, "D6");
+    assert_eq!(field(&h, "variables"), "$D$6");
+    assert_eq!(h.state().session.active().unwrap().wb, before);
+}
+
 /// #1388: idle RefEdit picker frames never commit an open cell draft.
 #[test]
 fn ref_edit_idle_frames_do_not_commit_open_cell_draft_1388() {

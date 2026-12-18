@@ -253,15 +253,24 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
 ///
 /// This path deliberately bypasses worksheet controls, objects, hyperlinks,
 /// slicers, filter buttons, fill handles, move borders and double-click edits.
-/// Neither clicking nor dragging here may execute a workbook-editing action.
+/// A press on the grid commits an open cell draft first, as any press does; nothing else here
+/// edits the workbook.
 fn ref_edit_pick_interact(app: &mut SheetApp, input: &InteractionInput<'_>) {
     let (resp, geo, sh, wb) = (input.response, input.geo, input.sheet, input.workbook);
-    let mods = input.modifiers;
+    // The sticky Extend and Add modes count like Shift and Ctrl/Cmd, as for a normal press.
+    let mods = input.selection_modifiers;
     let clicked = input.primary_clicked;
     let drag_started = resp.drag_started_by(egui::PointerButton::Primary);
 
     app.grid.control = None;
     app.grid.focused_control = None;
+
+    // A drag held when picking began (fill, move, object, resize) is dropped without being applied;
+    // only the selection drags this path starts itself continue.
+    if !app.grid.picker_drag && app.grid.drag != Drag::None {
+        app.grid.drag = Drag::None;
+        app.grid.drag_select = false;
+    }
 
     if (drag_started || (clicked && app.grid.drag == Drag::None))
         && let Some(p) = input.press_origin.map(|p| geo.mirror_pos(p)).or(input.position)
@@ -371,6 +380,7 @@ fn ref_edit_pick_interact(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.picker_drag = false;
     }
 
+    crate::framework::host_canvas(&input.context, resp.id);
     keyboard(app, &input.context, resp, geo, sh);
 }
 
@@ -569,7 +579,7 @@ fn current_cell_link(app: &SheetApp, c: CellRef) -> Option<gridcraft_engine::mod
     gridcraft_engine::links::cell_link(&d.wb, d.wb.active_sheet(), c)
 }
 
-/// Handles grid pointer presses, selection changes and dialog reference picks.
+/// Handles grid pointer presses and selection changes.
 fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
     let (geo, sh, wb, resp) = (input.geo, input.sheet, input.workbook, input.response);
     let (pos, mods, sel) = (input.position, input.modifiers, &input.selection);
