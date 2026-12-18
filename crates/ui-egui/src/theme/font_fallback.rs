@@ -1,9 +1,7 @@
-#[cfg(not(target_arch = "wasm32"))]
-use super::Arc;
-use super::FontDefinitions;
 use super::font_setup::HanOrder;
 #[cfg(not(target_arch = "wasm32"))]
 use super::font_setup::{in_dirs, try_load};
+use super::{Arc, FontData, FontDefinitions};
 
 /// Loads the system non-Latin fallback faces (one file per script family) and returns their keys so
 /// every family can carry them as fallback. egui's bundled fonts have no coverage beyond Latin, so
@@ -334,7 +332,12 @@ pub(super) fn arabic() -> Vec<(String, u32)> {
         "/usr/share/fonts/google-noto-vf/NotoSansArabic[wght].ttf",
     );
     for family in ["Noto Sans Arabic", "Noto Naskh Arabic", "Amiri"] {
-        v.extend(crate::fonts::faces_of(family).into_iter().map(|face| (face.path.to_string_lossy().into_owned(), face.index)));
+        v.extend(
+            crate::fonts::faces_of(family)
+                .into_iter()
+                .filter(|face| face.bytes.is_none())
+                .map(|face| (face.path.to_string_lossy().into_owned(), face.index)),
+        );
     }
     v
 }
@@ -477,5 +480,185 @@ pub fn symbol_face_installed() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         false
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RuntimeScript {
+    ZhHan,
+    JaHan,
+    Hangul,
+    Arabic,
+    Hebrew,
+    Thai,
+    Devanagari,
+}
+
+impl RuntimeScript {
+    fn sample(self) -> &'static str {
+        match self {
+            Self::ZhHan => "文件编辑表格",
+            Self::JaHan => "あア漢字",
+            Self::Hangul => "한글",
+            Self::Arabic => "العربية",
+            Self::Hebrew => "עברית",
+            Self::Thai => "ภาษาไทย",
+            Self::Devanagari => "हिन्दी",
+        }
+    }
+
+    fn is_cjk(self) -> bool {
+        matches!(self, Self::ZhHan | Self::JaHan | Self::Hangul)
+    }
+}
+
+fn runtime_script_order(han: HanOrder) -> [RuntimeScript; 7] {
+    match han {
+        HanOrder::Japanese => [
+            RuntimeScript::JaHan,
+            RuntimeScript::ZhHan,
+            RuntimeScript::Hangul,
+            RuntimeScript::Arabic,
+            RuntimeScript::Hebrew,
+            RuntimeScript::Thai,
+            RuntimeScript::Devanagari,
+        ],
+        HanOrder::Chinese => [
+            RuntimeScript::ZhHan,
+            RuntimeScript::JaHan,
+            RuntimeScript::Hangul,
+            RuntimeScript::Arabic,
+            RuntimeScript::Hebrew,
+            RuntimeScript::Thai,
+            RuntimeScript::Devanagari,
+        ],
+    }
+}
+
+/// Rank a candidate runtime fallback face for `script` (smaller wins: upright Regular Sans before
+/// Bold/Italic/Kai/Serif).
+pub(super) fn runtime_fallback_rank(face: &crate::fonts::Face, script: RuntimeScript) -> (u8, i32, u8, u8) {
+    let italic_pen = u8::from(face.italic);
+    let weight_dist = (face.weight - 400.0).abs().round() as i32;
+    let lower = face.family.to_ascii_lowercase();
+    let is_display = ["serif", "song", "ming", "kai", "fangsong", "zhuque", "amiri"].iter().any(|k| lower.contains(k));
+    let fam_rank = match script {
+        RuntimeScript::ZhHan => {
+            if ["noto sans cjk sc", "pingfang", "microsoft yahei", "yahei", "hiragino sans gb", "source han sans sc", "heiti", "wenquanyi", "wqy"]
+                .iter()
+                .any(|k| lower.contains(k))
+            {
+                0
+            } else if ["noto sans cjk", "source han sans", "biz udp", "malgun", "apple sd gothic"].iter().any(|k| lower.contains(k)) {
+                1
+            } else if lower.contains("lxgw") {
+                2
+            } else if is_display {
+                4
+            } else {
+                3
+            }
+        }
+        RuntimeScript::JaHan => {
+            if ["biz udp", "yu gothic", "hiragino sans", "noto sans cjk jp", "source han sans jp", "meiryo"].iter().any(|k| lower.contains(k)) {
+                0
+            } else if is_display || lower.contains("mincho") {
+                4
+            } else {
+                2
+            }
+        }
+        RuntimeScript::Hangul => {
+            if ["malgun", "apple sd gothic", "nanumgothic", "noto sans cjk kr"].iter().any(|k| lower.contains(k)) {
+                0
+            } else if is_display {
+                4
+            } else {
+                2
+            }
+        }
+        RuntimeScript::Arabic | RuntimeScript::Hebrew | RuntimeScript::Thai | RuntimeScript::Devanagari => {
+            if lower.contains("noto sans") {
+                0
+            } else if is_display {
+                3
+            } else {
+                1
+            }
+        }
+    };
+    let sc_tie = u8::from(script == RuntimeScript::ZhHan && !face.names.iter().any(|n| n.to_ascii_lowercase().contains("sc")));
+    (italic_pen, weight_dist, fam_rank, sc_tie)
+}
+
+/// Select at most one best runtime fallback face per non-Latin script, reusing already-picked
+/// faces when they also cover another script (e.g. merged pan-CJK TTCs).
+fn select_runtime_fallback_faces(faces: &[crate::fonts::Face], han: HanOrder) -> Vec<(usize, bool)> {
+    let mut chosen: Vec<(usize, bool)> = Vec::new();
+    for script in runtime_script_order(han) {
+        let sample = script.sample();
+        if chosen.iter().any(|&(idx, _)| crate::fonts::face_covers(&faces[idx], sample)) {
+            continue;
+        }
+        let best = faces
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| crate::fonts::face_covers(f, sample))
+            .min_by_key(|(_, f)| runtime_fallback_rank(f, script));
+        if let Some((idx, _)) = best {
+            chosen.push((idx, script.is_cjk()));
+        }
+    }
+    chosen
+}
+
+/// Load non-Latin script fallback faces from runtime-installed fonts (`font_store`,
+/// `server_fonts`, local system fonts, or dropped fonts) and return their keys in chain order.
+pub(super) fn load_runtime_fallbacks(fonts: &mut FontDefinitions, han: HanOrder) -> Vec<String> {
+    let faces = crate::fonts::runtime_faces();
+    if faces.is_empty() {
+        return Vec::new();
+    }
+    let selected = select_runtime_fallback_faces(&faces, han);
+    let mut keys = Vec::with_capacity(selected.len());
+    for (slot, (idx, is_cjk)) in selected.into_iter().enumerate() {
+        let face = &faces[idx];
+        let Some(blob) = &face.bytes else { continue };
+        let key = format!("rt-fb-{slot}");
+        let mut fd = FontData::from_blob(blob.to_blob(), face.index);
+        fd.tweak.set_baseline_fallback(is_cjk);
+        fonts.font_data.insert(key.clone(), Arc::new(fd));
+        keys.push(key);
+    }
+    keys
+}
+
+#[cfg(test)]
+mod runtime_fallback_tests {
+    use super::*;
+
+    fn stub(family: &str, weight: f32, italic: bool) -> crate::fonts::Face {
+        crate::fonts::Face {
+            family: family.into(),
+            names: vec![family.into()],
+            path: "runtime:stub".into(),
+            index: 0,
+            weight,
+            italic,
+            bytes: None,
+        }
+    }
+
+    #[test]
+    fn runtime_fallback_rank_prefers_regular_sans_cjk_over_bold_and_display() {
+        let sc = stub("Noto Sans CJK SC", 400.0, false);
+        let lxgw = stub("LXGW WenKai Lite", 400.0, false);
+        let zhuque = stub("Zhuque Fangsong (technical preview)", 400.0, false);
+        let bold = stub("Noto Sans CJK SC", 700.0, false);
+        let italic = stub("Noto Sans CJK SC", 400.0, true);
+        assert!(runtime_fallback_rank(&sc, RuntimeScript::ZhHan) < runtime_fallback_rank(&lxgw, RuntimeScript::ZhHan));
+        assert!(runtime_fallback_rank(&lxgw, RuntimeScript::ZhHan) < runtime_fallback_rank(&zhuque, RuntimeScript::ZhHan));
+        assert!(runtime_fallback_rank(&sc, RuntimeScript::ZhHan) < runtime_fallback_rank(&bold, RuntimeScript::ZhHan));
+        assert!(runtime_fallback_rank(&bold, RuntimeScript::ZhHan) < runtime_fallback_rank(&italic, RuntimeScript::ZhHan));
     }
 }

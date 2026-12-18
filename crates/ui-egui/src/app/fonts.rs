@@ -13,6 +13,7 @@ impl SheetApp {
         self.fonts_set = true;
         self.fonts_rebind = false;
         self.fonts_han = Some(theme::HanOrder::of(self.ui.language));
+        self.fonts_runtime_gen = fonts::runtime_generation();
         self.fonts_bound = self.used_fonts();
         self.fonts_seen = self.fonts_key();
     }
@@ -56,7 +57,8 @@ impl SheetApp {
         // before it handles input, so a font change requested now would consume the step without
         // applying it. Delay the change one frame; the hidden-paint request keeps it coming.
         let defer_font_change = self.synthetic_pending || !self.synthetic.is_empty();
-        if !defer_font_change && self.fonts_han.is_some_and(|han| han != theme::HanOrder::of(self.ui.language)) {
+        let runtime_changed = !self.prepared_fonts && fonts::runtime_generation() != self.fonts_runtime_gen;
+        if !defer_font_change && (runtime_changed || self.fonts_han.is_some_and(|han| han != theme::HanOrder::of(self.ui.language))) {
             self.fonts_ready = false;
             self.fonts_set = false;
         }
@@ -66,7 +68,7 @@ impl SheetApp {
             // A font-set change made last frame is active now.
             self.fonts_rebind = false;
             self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-        } else if !defer_font_change && !self.prepared_fonts && fonts::scan_done() {
+        } else if !defer_font_change && !self.prepared_fonts && (fonts::scan_done() || fonts::has_runtime_fonts()) {
             self.rebind_workbook_fonts(ctx);
         }
     }
@@ -91,6 +93,7 @@ impl SheetApp {
         self.fonts_bound.clear();
         self.fonts_seen = (0, 0);
         self.fonts_han = Some(theme::HanOrder::of(self.ui.language));
+        self.fonts_runtime_gen = fonts::runtime_generation();
         ctx.request_repaint();
     }
 
