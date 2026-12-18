@@ -795,8 +795,7 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
 fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef, table_index: usize, preserve_hosted_totals: bool) {
     let Some(sh) = wb.sheet(sheet) else { return };
     let filters = collect_table_filter_specs(sh, table_index);
-    let hosted_totals_excluded =
-        preserve_hosted_totals.then(|| hosted_totals_excluded_on_other_table_reapply(wb, sheet, range, table_index)).flatten();
+    let hosted_totals_excluded = preserve_hosted_totals.then(|| hosted_totals_excluded_on_other_table_reapply(wb, sh, range, table_index)).flatten();
     apply_filter_specs_to_range(wb, sheet, range, filters);
     if let Some(row) = hosted_totals_excluded
         && let Some(sh) = wb.sheet_mut(sheet)
@@ -806,17 +805,19 @@ fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef, table_
 }
 
 /// Preserves exclusions from a literal hosted mirror's totals row when another table is reapplied.
-fn hosted_totals_excluded_on_other_table_reapply(wb: &Workbook, sheet: usize, target_range: RangeRef, target_index: usize) -> Option<u32> {
-    let sh = wb.sheet(sheet)?;
+fn hosted_totals_excluded_on_other_table_reapply(wb: &Workbook, sh: &Sheet, target_range: RangeRef, target_index: usize) -> Option<u32> {
     let host_index = hosted_filter_table(sh).filter(|index| *index != target_index)?;
     let af = sh.autofilter.as_ref().filter(|af| !af.criteria.is_empty())?;
-    let host_data = sh.tables.get(host_index).and_then(table_filter_range)?;
-    let row = host_data.end.row.checked_add(1)?;
+    let host = sh.tables.get(host_index)?;
+    if !host.totals_row {
+        return None;
+    }
+    let row = host.range.end.row;
     if row <= target_range.start.row
         || row > target_range.end.row
         || row <= af.range.start.row
         || row > af.range.end.row
-        || row > gridcraft_core::MAX_ROWS - 1
+        || row >= gridcraft_core::MAX_ROWS
     {
         return None;
     }
@@ -1011,7 +1012,7 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
                         af.criteria.clear();
                     }
                 }
-                reapply_filter_range(&mut cx.wb, sheet, visibility_range, index, false);
+                reapply_filter_range(&mut cx.wb, sheet, visibility_range, index, true);
             }
             FilterTarget::Sheet => {
                 let range = {

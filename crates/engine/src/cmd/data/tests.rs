@@ -715,11 +715,38 @@ fn reapplying_another_table_preserves_hosted_mirror_totals_exclusion() {
 
     s.execute("selection.set", json!({"cell": "D1"})).unwrap();
     s.execute("data.reapply", json!({})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(!sh.is_row_hidden(1), "a passing row in the reapplied table remains visible");
+        assert!(sh.is_row_hidden(3), "reapplying another table preserves the hosted mirror's totals-row exclusion");
+        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+        assert!(!sh.tables[1].filter.is_empty());
+    }
+
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "refresh the literal mirror before Clear");
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("data.clearFilter", json!({})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.tables[1].filter.is_empty(), "Clear removes only the selected table's criteria");
+        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty(), "the other live filter remains active");
+        assert!(sh.is_row_hidden(3), "Clear preserves the other hosted mirror's totals-row exclusion");
+    }
+
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[1].filter = vec![(1, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "refresh the literal mirror before Reapply");
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
-    assert!(!sh.is_row_hidden(1), "a passing row in the reapplied table remains visible");
-    assert!(sh.is_row_hidden(3), "reapplying another table preserves the hosted mirror's totals-row exclusion");
-    assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
-    assert!(!sh.tables[1].filter.is_empty());
+    assert!(!sh.is_row_hidden(1), "a passing row remains visible after Clear and Reapply");
+    assert!(sh.is_row_hidden(3), "Reapply preserves the hosted mirror's totals-row exclusion");
 }
 
 #[test]
