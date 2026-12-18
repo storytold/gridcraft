@@ -799,6 +799,49 @@ fn a_headless_call_that_fails_for_want_of_a_file_is_not_recorded() {
 }
 
 #[test]
+fn headless_calls_reject_only_new_incomplete_non_file_dialogs() {
+    let mut s = s();
+    for (id, dialog, params) in [
+        ("home.formatCells", "formatCells", json!({})),
+        ("insert.picture", "insertPicture", json!({})),
+        ("insert.link", "insertLink", json!({})),
+        ("home.conditionalFormat", "newFormattingRule", json!({})),
+        ("data.validation", "dataValidation", json!({})),
+        ("formulas.defineName", "defineName", json!({})),
+    ] {
+        let error = s.execute_headless(id, params).unwrap_err().to_string();
+        assert!(error.contains("missing required inputs"), "{id}: {error}");
+        assert!(error.contains(dialog), "{id}: {error}");
+        assert!(error.contains("programmatic calls never open dialogs"), "{id}: {error}");
+    }
+
+    // Requests already queued by the caller must not make a completed call look
+    // like a new dialog-only invocation.
+    s.ui_requests.push(crate::UiRequest::Dialog("formatCells".into(), json!({})));
+    let result = s.execute_headless("home.formatCells", json!({"range": "A1", "style": {"font": {"bold": true}}})).unwrap();
+    assert!(result.is_null());
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    assert!(s.doc().unwrap().wb.styles.get(sheet.style_id(crate::CellRef::new(0, 0))).font.bold);
+    assert!(s.take_ui_requests().is_empty());
+}
+
+#[test]
+fn headless_structured_inspection_results_survive_their_dialog_requests() {
+    let mut s = s();
+    let solver = s.execute_headless("data.solver", json!({})).unwrap();
+    assert!(solver.get("model").is_some());
+    let analysis = s.execute_headless("data.analysisToolPak", json!({})).unwrap();
+    assert!(analysis.get("tools").is_some());
+
+    let error = s.execute_headless("home.formatCells", json!({"style": {"xlsxBuiltinNumFmt": 1}})).unwrap_err();
+    assert!(error.to_string().contains("xlsxBuiltinNumFmt"));
+
+    s.execute("cell.set", json!({"cell": "A1", "input": "changed"})).unwrap();
+    let dirty_close = s.execute_headless("file.close", json!({})).unwrap();
+    assert_eq!(dirty_close, json!({"closed": false, "dirty": true}));
+}
+
+#[test]
 fn a_call_that_only_opens_a_dialog_is_not_recorded() {
     // Menu-style calls with no parameters only queue their dialog; the dialog's confirming call
     // is the step, so playing the recording back runs each command once, with its parameters.
