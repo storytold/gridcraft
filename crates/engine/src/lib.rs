@@ -958,7 +958,7 @@ impl Session {
             self.bound_tail(uid);
         }
         if let Some((before_zoom, before_writes)) = external_zoom {
-            macros::debug::note_external_zoom(self, (before_zoom, before_writes), result.is_ok());
+            macros::debug::note_external_zoom(self, (before_zoom, before_writes));
         }
         result
     }

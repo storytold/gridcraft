@@ -120,11 +120,11 @@ impl Debugger {
 /// Preserves an independent default-zoom choice after a completed top-level command, given the
 /// preference and the count of explicit choices (`Session::default_zoom_writes`) from before it.
 /// A choice counts at any depth (a script's or macro's step), also when it equals the value the
-/// run left. Failed commands must not update the debugger's rollback target.
-pub(crate) fn note_external_zoom(s: &mut Session, before: (u16, u64), succeeded: bool) {
+/// run left. A command that fails counts too: a script leaves its earlier steps' effects in
+/// place, and a failed macro run or dry run has already put the preference and the count back.
+pub(crate) fn note_external_zoom(s: &mut Session, before: (u16, u64)) {
     let now = s.prefs.default_zoom;
-    if succeeded
-        && (before.0 != now || before.1 != s.default_zoom_writes)
+    if (before.0 != now || before.1 != s.default_zoom_writes)
         && let Some(d) = s.macro_debug.as_mut().filter(|d| !d.stepping())
     {
         d.default_zoom = now;
@@ -983,6 +983,33 @@ mod tests {
             s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();
             assert_eq!(s.prefs.default_zoom, 175, "through_macro: {through_macro}");
         }
+    }
+
+    /// A script that chooses a zoom and then fails keeps the choice, as its earlier steps stay.
+    #[test]
+    fn debug_zoom_chosen_by_a_script_that_then_fails_survives_discard() {
+        let mut s = zoom_debug_session(json!([
+            {"command": "view.defaultZoom", "params": {"percent": 175}},
+            {"command": "cell.set", "params": {"cell": "A1", "input": "next"}}
+        ]));
+        s.new_workbook();
+        let steps = json!([
+            {"command": "view.defaultZoom", "params": {"percent": 150}},
+            {"command": "view.defaultZoom", "params": {"percent": 5}}
+        ]);
+        s.execute("automate.newScript", json!({"name": "S", "commands": steps})).unwrap();
+
+        s.set_active(0);
+        s.execute("macro.debug", json!({"name": "ZoomDebug"})).unwrap();
+        s.execute("macro.debug", json!({"action": "step"})).unwrap();
+
+        s.set_active(1);
+        assert!(s.execute("automate.runScript", json!({"name": "S"})).is_err());
+        assert_eq!(s.prefs.default_zoom, 150);
+
+        s.set_active(0);
+        s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();
+        assert_eq!(s.prefs.default_zoom, 150);
     }
 
     /// A debugger whose undo group is gone restores the zoom when it is dropped.
