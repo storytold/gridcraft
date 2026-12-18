@@ -1,10 +1,11 @@
 //! GENERATED from keytips.json by `cargo xtask keytips`. Edit the JSON, not this file.
 //!
 //! One end-to-end test per keytip sequence, through the real egui input path.
-//! Assertions are generated from a probe of the live engine catalog (blank
+//! Assertions use live engine probes or explicit UI-route coverage (blank
 //! workbook, empty params), so each test proves exactly what its command does
-//! today: journaled, ran clean, surfaced a missing-params error, opened a
-//! dialog, switched tabs, waited for more input, or stayed silent (pending).
+//! today: journaled, ran clean, surfaced a missing-params error, opened an
+//! in-app dialog, requested a host file picker, switched tabs, waited for more
+//! input, or stayed silent (pending).
 
 use egui::os::OperatingSystem;
 use egui::{Event, Key, Modifiers};
@@ -2126,8 +2127,16 @@ fn keytip_apne_() {
 #[test]
 fn keytip_apng_() {
     let mut h = harness(blank());
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let capture = calls.clone();
+    h.state_mut().services.pick_open = Some(Box::new(move || {
+        capture.set(capture.get() + 1);
+        None
+    }));
     sequence(&mut h, "APNG", false);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("open"), "APNG must open the open dialog");
+    assert_eq!(calls.get(), 1, "APNG must request the host file picker once");
+    assert!(h.state().dialog.is_none(), "APNG is handled by the host file picker");
+    assert!(h.state().session.journal.is_empty(), "APNG must not journal a picker request");
 }
 
 #[test]
@@ -2729,8 +2738,16 @@ fn keytip_jtv_() {
 #[test]
 fn keytip_fa_() {
     let mut h = harness(blank());
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let capture = calls.clone();
+    h.state_mut().services.pick_save = Some(Box::new(move |_suggested| {
+        capture.set(capture.get() + 1);
+        None
+    }));
     sequence(&mut h, "FA", false);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("saveAs"), "FA must open the saveAs dialog");
+    assert_eq!(calls.get(), 1, "FA must request the host file picker once");
+    assert!(h.state().dialog.is_none(), "FA is handled by the host file picker");
+    assert!(h.state().session.journal.is_empty(), "FA must not journal a picker request");
 }
 
 #[test]
@@ -2750,8 +2767,16 @@ fn keytip_fea_() {
 #[test]
 fn keytip_fec_() {
     let mut h = harness(blank());
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let capture = calls.clone();
+    h.state_mut().services.pick_save = Some(Box::new(move |_suggested| {
+        capture.set(capture.get() + 1);
+        None
+    }));
     sequence(&mut h, "FEC", false);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("saveAs"), "FEC must open the saveAs dialog");
+    assert_eq!(calls.get(), 1, "FEC must request the host file picker once");
+    assert!(h.state().dialog.is_none(), "FEC is handled by the host file picker");
+    assert!(h.state().session.journal.is_empty(), "FEC must not journal a picker request");
 }
 
 #[test]
@@ -2771,8 +2796,16 @@ fn keytip_fn_() {
 #[test]
 fn keytip_fo_() {
     let mut h = harness(blank());
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let capture = calls.clone();
+    h.state_mut().services.pick_open = Some(Box::new(move || {
+        capture.set(capture.get() + 1);
+        None
+    }));
     sequence(&mut h, "FO", false);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("open"), "FO must open the open dialog");
+    assert_eq!(calls.get(), 1, "FO must request the host file picker once");
+    assert!(h.state().dialog.is_none(), "FO is handled by the host file picker");
+    assert!(h.state().session.journal.is_empty(), "FO must not journal a picker request");
 }
 
 #[test]

@@ -3,9 +3,8 @@
 //! `cargo xtask keytips`          regenerate the table + `tests/it/keytips_generated.rs`
 //! `cargo xtask keytips --check`  fail if either generated file differs from the JSON source
 //!
-//! Requires the default `engine` feature: the generator probes the live command
-//! catalog so each generated test asserts exactly what the command does today
-//! (journaled, ran clean without a journal step, or surfaced a missing-params error).
+//! Requires the default `engine` feature for live command probes; dialogs and host
+//! file pickers use explicit route coverage so generated tests assert the actual UI result.
 
 use std::fs;
 use std::path::Path;
@@ -18,7 +17,7 @@ const TABS: &[&str] = &["File", "Home", "Insert", "Draw", "Page Layout", "Formul
 /// something observable" so the checked-in file stays byte-identical everywhere.
 const ENV_SENSITIVE: &[&str] = &["review.spelling"];
 
-/// Commands whose menu-style empty-params invocation opens a dialog. Their generated
+/// Commands whose menu-style empty-params invocation opens an in-app dialog. Their generated
 /// tests assert the dialog route rather than a replay-journal entry.
 const UI_DIALOG_COMMANDS: &[(&str, &str)] = &[
     ("insert.recommendedCharts", "recommendedCharts"),
@@ -27,10 +26,11 @@ const UI_DIALOG_COMMANDS: &[(&str, &str)] = &[
     ("home.conditionalFormat", "newFormattingRule"),
     ("data.validation", "dataValidation"),
     ("data.sort", "sort"),
-    ("data.getData", "open"),
-    ("file.open", "open"),
-    ("file.saveAs", "saveAs"),
 ];
+
+/// Commands whose empty-params invocation is completed by the platform's file picker.
+/// The generated tests use inert callbacks so no file is opened or written.
+const FILE_PICKER_COMMANDS: &[(&str, &str)] = &[("data.getData", "pick_open"), ("file.open", "pick_open"), ("file.saveAs", "pick_save")];
 
 /// Format generated source through `rustfmt` so the checked-in file matches
 /// the emitter byte-for-byte.
@@ -81,7 +81,10 @@ fn probe_live_commands(calls: &[(String, String)]) -> Probe {
     use gridcraft_engine::Session;
     let mut map = Probe::new();
     for (id, params) in calls {
-        if ENV_SENSITIVE.contains(&id.as_str()) || UI_DIALOG_COMMANDS.iter().any(|(c, _)| c == id) {
+        if ENV_SENSITIVE.contains(&id.as_str())
+            || UI_DIALOG_COMMANDS.iter().any(|(c, _)| c == id)
+            || FILE_PICKER_COMMANDS.iter().any(|(c, _)| c == id)
+        {
             continue;
         }
         let params = if params.is_empty() { serde_json::json!({}) } else { serde_json::from_str(params).unwrap_or_default() };
@@ -312,6 +315,18 @@ fn render_tests(entries: &[Entry], probe: &Probe) -> String {
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().dialog.is_none(), \"{seq} must not open a dialog\");\n    assert!(h.state().message.is_none(), \"{seq} must not open a message box\");\n    assert!(h.state().toast.is_none(), \"{seq} must not raise a toast\");\n    assert!(h.state().session.journal.is_empty(), \"{seq} must not journal\");",
                 seq = e.seq,
             ),
+            "command" if FILE_PICKER_COMMANDS.iter().any(|(c, _)| *c == e.target) => {
+                let picker = FILE_PICKER_COMMANDS.iter().find(|(c, _)| *c == e.target).map(|(_, p)| *p).expect("matched file picker command");
+                let callback = if picker == "pick_save" {
+                    "move |_suggested| { capture.set(capture.get() + 1); None }"
+                } else {
+                    "move || { capture.set(capture.get() + 1); None }"
+                };
+                format!(
+                    "let calls = std::rc::Rc::new(std::cell::Cell::new(0));\n    let capture = calls.clone();\n    h.state_mut().services.{picker} = Some(Box::new({callback}));\n    sequence(&mut h, {seq:?}, false);\n    assert_eq!(calls.get(), 1, \"{seq} must request the host file picker once\");\n    assert!(h.state().dialog.is_none(), \"{seq} is handled by the host file picker\");\n    assert!(h.state().session.journal.is_empty(), \"{seq} must not journal a picker request\");",
+                    seq = e.seq,
+                )
+            }
             "command" if UI_DIALOG_COMMANDS.iter().any(|(c, _)| *c == e.target) => {
                 let dialog = UI_DIALOG_COMMANDS.iter().find(|(c, _)| *c == e.target).map_or("", |(_, d)| d);
                 let preview = if e.target == "insert.recommendedCharts" {
@@ -381,10 +396,11 @@ fn render_tests(entries: &[Entry], probe: &Probe) -> String {
 const HEADER: &str = r#"//! GENERATED from keytips.json by `cargo xtask keytips`. Edit the JSON, not this file.
 //!
 //! One end-to-end test per keytip sequence, through the real egui input path.
-//! Assertions are generated from a probe of the live engine catalog (blank
+//! Assertions use live engine probes or explicit UI-route coverage (blank
 //! workbook, empty params), so each test proves exactly what its command does
-//! today: journaled, ran clean, surfaced a missing-params error, opened a
-//! dialog, switched tabs, waited for more input, or stayed silent (pending).
+//! today: journaled, ran clean, surfaced a missing-params error, opened an
+//! in-app dialog, requested a host file picker, switched tabs, waited for more
+//! input, or stayed silent (pending).
 
 use egui::{Event, Key, Modifiers};
 use egui::os::OperatingSystem;
