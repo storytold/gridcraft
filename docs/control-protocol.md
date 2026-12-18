@@ -163,9 +163,11 @@ see [`mcp.md`](mcp.md) and [`cli.md`](cli.md).
 ### Formula trace overlays
 
 `ui.inspect` reports `trace.activeSheetEligibleArrowCount` and
-`trace.activeSheetErrorArrowCount`. Both count arrows with endpoints on the active worksheet,
-and only while the trace matches the active workbook and revision. These counts describe
-arrows eligible to draw, regardless of the viewport bounds.
+`trace.activeSheetErrorArrowCount`. They count structurally eligible arrows on the active
+worksheet when the trace matches the active workbook and revision, both endpoints are on that
+sheet, and the endpoints differ. Counts are computed before viewport and pixel geometry, so they
+do not imply viewport visibility. Different ranges whose rendered centers coincide remain a
+layout-dependent case.
 
 ### Native printing
 

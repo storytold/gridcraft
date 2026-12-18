@@ -52,6 +52,11 @@ fn ui_inspect_reports_only_current_active_sheet_trace_arrows_without_mutation() 
                 to: (sheet + 1, gridcraft_engine::core::RangeRef::parse("F2").unwrap()),
                 error: true,
             },
+            crate::grid::TraceArrow {
+                from: (sheet, gridcraft_engine::core::RangeRef::parse("G1").unwrap()),
+                to: (sheet, gridcraft_engine::core::RangeRef::parse("G1").unwrap()),
+                error: true,
+            },
         ],
     });
     let selection = app.session.active().unwrap().selection.clone();
