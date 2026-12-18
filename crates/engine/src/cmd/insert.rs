@@ -339,11 +339,18 @@ fn format_pictures(f: &ChartFormat) -> impl Iterator<Item = &gridcraft_model::Ch
             .chain(o.fill.picture.as_ref())
             .chain(o.text.picture.as_ref())
     });
+    let series_labels = f.series.values().flat_map(|style| {
+        style
+            .label_points
+            .values()
+            .flat_map(|point| point.fill.picture.as_ref().into_iter().chain(point.text.picture.as_ref()))
+    });
     f.text
         .values()
         .filter_map(|t| t.picture.as_ref())
         .chain(f.legend.picture.as_ref().into_iter().chain(f.chart_area.picture.as_ref()).chain(f.plot_area.picture.as_ref()))
         .chain(f.series.values().filter_map(|s| s.picture.as_ref()))
+        .chain(series_labels)
         .chain(options)
 }
 
@@ -458,6 +465,28 @@ mod tests {
         let mut json = serde_json::to_value(get(&s)).unwrap();
         json.as_object_mut().unwrap().remove("data_table");
         assert_eq!(serde_json::from_value::<Chart>(json).unwrap().data_table, None);
+    }
+
+    #[test]
+    fn chartex_guard_includes_series_point_label_pictures() {
+        const RED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range":"A1","values":[["Category","Value"],["A","1"],["B","2"]]})).unwrap();
+        s.execute("insert.chart", json!({"range":"A1:B3","type":"column"})).unwrap();
+        let format = |slot: &str| match slot {
+            "fill" => json!({"series":{"0":{"label_points":{"0":{"fill":{"picture":{"data":RED_PNG,"mime":"image/png"}}}}}}}),
+            _ => json!({"series":{"0":{"label_points":{"0":{"text":{"picture":{"data":RED_PNG,"mime":"image/png"}}}}}}}),
+        };
+        for slot in ["fill", "text"] {
+            s.execute("chart.set", json!({"format": format(slot)})).unwrap();
+            let err = s.execute("chart.set", json!({"type":"treemap"})).unwrap_err();
+            assert!(err.to_string().contains("Picture fills cannot be saved for this chart type"), "{slot}: {err}");
+            let chart = &s.active().unwrap().wb.active().unwrap().charts[0];
+            assert_eq!(chart.kind, gridcraft_model::ChartKind::ColumnClustered, "{slot}: the classic chart keeps its kind");
+        }
+        let err = s.execute("insert.chart", json!({"range":"A1:B3","type":"treemap","format":format("fill")})).unwrap_err();
+        assert!(err.to_string().contains("Picture fills cannot be saved for this chart type"), "insertion rejects the series point-label picture: {err}");
     }
 
     #[test]

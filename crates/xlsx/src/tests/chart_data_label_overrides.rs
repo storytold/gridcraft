@@ -57,7 +57,7 @@ fn a_value_only_point_override_round_trips() {
     let labels = back.format.data_label_options.expect("data label options");
     assert_eq!(labels.points[&1].show_value, Some(true));
     assert_eq!(labels.points[&1].show_category_name, Some(false));
-    assert!(!labels.points[&1].delete);
+    assert_eq!(labels.points[&1].delete, None);
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn a_deleted_point_label_keeps_its_picture_fills() {
     ch.format.data_label_options = Some(with_points(
         2,
         ChartPointLabels {
-            delete: true,
+            delete: Some(true),
             fill: ChartSurface { picture: Some(fill.clone()), ..Default::default() },
             text: ChartTextFormat { picture: Some(fill), ..Default::default() },
             ..Default::default()
@@ -79,7 +79,7 @@ fn a_deleted_point_label_keeps_its_picture_fills() {
     assert!(xml.contains("<c:dLbl><c:idx val=\"2\"/><c:delete val=\"1\"/></c:dLbl>"), "{xml}");
     let back = read(&xml);
     let label = back.format.data_label_options.expect("data label options").points.remove(&2).expect("point 2 stays");
-    assert!(label.delete, "the deleted point stays deleted");
+    assert_eq!(label.delete, Some(true), "the deleted point stays deleted");
     assert_eq!(label.fill.picture.as_ref().map(|p| p.data.to_vec()), Some(vec![1, 2, 3, 4]), "the fill picture survives");
     assert_eq!(label.text.picture.as_ref().map(|p| p.data.to_vec()), Some(vec![1, 2, 3, 4]), "the text picture survives");
 }
@@ -88,14 +88,14 @@ fn a_deleted_point_label_keeps_its_picture_fills() {
 fn a_deleted_point_label_hides_only_that_label() {
     let mut ch = chart();
     ch.data_labels = true;
-    ch.format.data_label_options = Some(with_points(2, ChartPointLabels { delete: true, ..Default::default() }));
+    ch.format.data_label_options = Some(with_points(2, ChartPointLabels { delete: Some(true), ..Default::default() }));
     let xml = written(&ch);
     assert!(xml.contains("<c:dLbl><c:idx val=\"2\"/><c:delete val=\"1\"/></c:dLbl>"), "{xml}");
     // The chart-group flags stay on, so the other points keep their labels.
     assert!(xml.contains("<c:showVal val=\"1\"/>"), "{xml}");
     let back = read(&xml);
     let labels = back.format.data_label_options.expect("data label options");
-    assert!(labels.points[&2].delete);
+    assert_eq!(labels.points[&2].delete, Some(true));
     assert_eq!(labels.points.len(), 1);
 }
 
@@ -155,7 +155,7 @@ fn a_series_local_label_deletion_is_not_promoted_chart_wide() {
         back.format.data_label_options.as_ref().is_none_or(|options| !options.points.contains_key(&0)),
         "the series deletion must not become a chart-wide point override"
     );
-    assert!(back.format.series[&1].label_points[&0].delete, "the deletion stays with series B");
+    assert_eq!(back.format.series[&1].label_points[&0].delete, Some(true), "the deletion stays with series B");
     assert!(back.format.series.get(&0).is_none_or(|style| style.label_points.is_empty()), "series A keeps its label");
 
     let saved = crate::chart::write_chart(&Workbook::new(), 0, &back, "Book1");
@@ -169,7 +169,7 @@ fn a_series_local_label_deletion_is_not_promoted_chart_wide() {
     assert!(series[0].child("dLbls").is_none(), "series A gets no deletion: {saved}");
 
     let back = read(&saved);
-    assert!(back.format.series[&1].label_points[&0].delete);
+    assert_eq!(back.format.series[&1].label_points[&0].delete, Some(true));
     assert!(back.format.data_label_options.as_ref().is_none_or(|options| !options.points.contains_key(&0)));
 }
 
@@ -321,4 +321,22 @@ fn label_text_reconciles_from_the_visible_chart_group() {
 
     let native_only = read(&chart(""));
     assert_eq!(native_only.format.data_label_style().size, Some(18.0), "native text imports from the visible group");
+}
+
+#[test]
+fn a_series_point_label_can_explicitly_keep_a_group_deleted_label() {
+    let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:dLbl><c:idx val="0"/><c:delete val="0"/></c:dLbl></c:dLbls></c:ser><c:dLbls><c:dLbl><c:idx val="0"/><c:delete val="1"/></c:dLbl><c:showVal val="1"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let back = read(xml);
+    let local = &back.format.series[&0].label_points[&0];
+    assert_eq!(local.delete, Some(false), "explicit false is kept on the series-local record");
+    assert_eq!(back.format.data_label_options.as_ref().expect("label options").points[&0].delete, Some(true), "the group still deletes point 0");
+
+    let saved = written(&back);
+    let root = crate::xml::parse(saved.as_bytes()).expect("chart XML");
+    let group = root.path(&["chart", "plotArea", "barChart"]).expect("barChart");
+    let series = group.kids("ser").next().expect("series");
+    assert_eq!(series.path(&["dLbls", "dLbl", "delete"]).and_then(|e| e.attr("val")), Some("0"), "the local explicit keep is written: {saved}");
+    assert_eq!(group.path(&["dLbls", "dLbl", "delete"]).and_then(|e| e.attr("val")), Some("1"), "the group deletion is written: {saved}");
+    let round = read(&saved);
+    assert_eq!(round.format.series[&0].label_points[&0].delete, Some(false));
 }

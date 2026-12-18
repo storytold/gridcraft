@@ -4090,7 +4090,7 @@ fn deleted_point_label_is_not_drawn() {
     let mut c = chart(ChartKind::ColumnClustered);
     c.title = None;
     c.legend = LegendPos::None;
-    c.format.data_label_options = Some(points([(1, ChartPointLabels { delete: true, ..Default::default() })]));
+    c.format.data_label_options = Some(points([(1, ChartPointLabels { delete: Some(true), ..Default::default() })]));
     let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
     assert_eq!(data_labels(&prims), ["10", "30"]);
 }
@@ -4111,7 +4111,7 @@ fn series_local_deleted_point_label_does_not_hide_other_series() {
     c.format.series.insert(
         1,
         ChartSeriesFormat {
-            label_points: std::iter::once((0, ChartPointLabels { delete: true, ..Default::default() })).collect(),
+            label_points: std::iter::once((0, ChartPointLabels { delete: Some(true), ..Default::default() })).collect(),
             ..Default::default()
         },
     );
@@ -4121,9 +4121,37 @@ fn series_local_deleted_point_label_does_not_hide_other_series() {
     // A chart-wide point override still applies to every series.
     let mut group = c.clone();
     group.format.series.clear();
-    group.format.data_label_options = Some(points([(0, ChartPointLabels { delete: true, ..Default::default() })]));
+    group.format.data_label_options = Some(points([(0, ChartPointLabels { delete: Some(true), ..Default::default() })]));
     let prims = render(&group, &data, 640.0, 400.0, &ApproxMeasure);
     assert_eq!(data_labels(&prims), ["20", "30", "50", "60"], "the chart-wide deletion hides both series' point 0");
+}
+
+#[test]
+fn a_series_point_can_explicitly_keep_a_group_deleted_label() {
+    let data = ChartData {
+        categories: ["A", "B", "C"].map(String::from).to_vec(),
+        series: vec![
+            series("North", &[10.0, 20.0, 30.0], [20, 96, 130, 255], ChartKind::ColumnClustered),
+            series("South", &[40.0, 50.0, 60.0], [130, 96, 20, 255], ChartKind::ColumnClustered),
+        ],
+        ..Default::default()
+    };
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(points([(0, ChartPointLabels { delete: Some(true), ..Default::default() })]));
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["20", "30", "50", "60"], "the group deletion hides point 0 on both series");
+
+    c.format.series.insert(
+        1,
+        ChartSeriesFormat {
+            label_points: std::iter::once((0, ChartPointLabels { delete: Some(false), ..Default::default() })).collect(),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["20", "30", "40", "50", "60"], "series B's explicit keep shows its point 0");
 }
 
 #[test]

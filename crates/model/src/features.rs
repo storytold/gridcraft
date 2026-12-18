@@ -1220,8 +1220,9 @@ impl ChartSeriesFormat {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartPointLabels {
-    /// Hides this point's label without touching the chart-group settings.
-    pub delete: bool,
+    /// Hides this point's label (`Some(true)`), explicitly keeps it (`Some(false)`) even where
+    /// the chart group deletes it, or leaves the decision to the group (`None`).
+    pub delete: Option<bool>,
     pub show_value: Option<bool>,
     pub show_series_name: Option<bool>,
     pub show_category_name: Option<bool>,
@@ -2714,14 +2715,14 @@ mod tests {
     fn point_data_labels_roundtrip_by_index_and_are_omitted_when_empty() {
         let mut labels = ChartDataLabels::default();
         labels.points.insert(1, ChartPointLabels { show_value: Some(false), ..Default::default() });
-        labels.points.insert(3, ChartPointLabels { delete: true, number_format: Some("0.0".into()), ..Default::default() });
+        labels.points.insert(3, ChartPointLabels { delete: Some(true), number_format: Some("0.0".into()), ..Default::default() });
         assert!(!labels.is_default(), "point overrides are a real change");
         let json = serde_json::to_string(&labels).expect("serialize");
         let back: ChartDataLabels = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, labels);
         assert_eq!(back.points.len(), 2);
         assert_eq!(back.points[&1].show_value, Some(false));
-        assert!(back.points[&3].delete);
+        assert_eq!(back.points[&3].delete, Some(true));
         assert_eq!(back.points[&3].number_format.as_deref(), Some("0.0"));
 
         let empty: ChartDataLabels = serde_json::from_str("{}").expect("deserialize");

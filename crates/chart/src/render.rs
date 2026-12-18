@@ -126,10 +126,7 @@ pub(crate) fn point_label<'a>(
     // A series-scoped `c:dLbl` applies to its own series only: a delete entry on one series
     // must not hide another series' label. Within the series it is more specific than the
     // chart-wide point entry.
-    let deleted = match local {
-        Some(point) => point.delete,
-        None => group.is_some_and(|point| point.delete),
-    };
+    let deleted = local.and_then(|point| point.delete).or_else(|| group.and_then(|point| point.delete)).unwrap_or(false);
     if deleted {
         return None;
     }

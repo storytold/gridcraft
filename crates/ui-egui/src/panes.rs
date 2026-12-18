@@ -262,7 +262,11 @@ fn chart_data_label_point_controls(
     {
         let spec = options.points.entry(index).or_default();
         chart_section(ui, "Label Options", |ui| {
-            changed |= ui.checkbox(&mut spec.delete, crate::widgets::tr(ui, "Delete label")).changed();
+            let mut deleted = spec.delete == Some(true);
+            if ui.checkbox(&mut deleted, crate::widgets::tr(ui, "Delete label")).changed() {
+                spec.delete = Some(deleted);
+                changed = true;
+            }
             ui.label(crate::widgets::tr(ui, "The label inherits the chart's options until you change one."));
             ui.separator();
             ui.label(crate::widgets::tr(ui, "Label Contains"));

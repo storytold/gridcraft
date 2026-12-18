@@ -1155,7 +1155,7 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, NativePointLab
         let num_fmt = d.child("numFmt");
         let fill_states_effects = d.child("spPr").is_some_and(|sp| sp.child("effectLst").is_some());
         let mut label = gridcraft_model::ChartPointLabels {
-            delete: d.child("delete").is_some_and(|e| e.flag("val", true)),
+            delete: d.child("delete").map(|e| e.flag("val", true)),
             show_value: flag("showVal"),
             show_series_name: flag("showSerName"),
             show_category_name: flag("showCatName"),
@@ -1210,7 +1210,7 @@ fn merge_point_surface(
 fn merge_point_label(stored: &gridcraft_model::ChartPointLabels, native: NativePointLabel) -> gridcraft_model::ChartPointLabels {
     let NativePointLabel { label, number_format_stated, fill_states_effects, text_states_effects } = native;
     let mut merged = stored.clone();
-    merged.delete = label.delete;
+    merged.delete = label.delete.or(stored.delete);
     merged.show_value = label.show_value.or(stored.show_value);
     merged.show_series_name = label.show_series_name.or(stored.show_series_name);
     merged.show_category_name = label.show_category_name.or(stored.show_category_name);
@@ -2196,6 +2196,11 @@ fn percent_xml(value: Option<f32>) -> Option<i64> {
     value.filter(|value| value.is_finite() && *value >= 0.0).map(|value| (f64::from(value) * 1000.0).round() as i64)
 }
 
+/// A reflection stop position bounded to DrawingML's 0–100% `stPos`/`endPos` range.
+fn percent_stop_xml(value: Option<f32>) -> Option<i64> {
+    value.filter(|value| value.is_finite()).map(|value| (f64::from(value.clamp(0.0, 100.0)) * 1000.0).round() as i64)
+}
+
 fn effect_align(align: Option<&str>) -> Option<&str> {
     align.filter(|align| matches!(*align, "tl" | "t" | "tr" | "l" | "ctr" | "r" | "bl" | "b" | "br"))
 }
@@ -2243,7 +2248,7 @@ fn shadow_xml(tag: &str, shadow: &ChartShadow, outer: bool) -> String {
 fn reflection_xml(reflection: &ChartReflection) -> String {
     let mut attrs = String::new();
     for (name, value) in
-        [("blurRad", emu_xml(reflection.blur)), ("stA", percent_xml(reflection.start_alpha.map(f32::from))), ("stPos", percent_xml(reflection.start_pos))]
+        [("blurRad", emu_xml(reflection.blur)), ("stA", percent_xml(reflection.start_alpha.map(f32::from))), ("stPos", percent_stop_xml(reflection.start_pos))]
     {
         if let Some(value) = value {
             let _ = write!(attrs, " {name}=\"{value}\"");
@@ -2251,7 +2256,7 @@ fn reflection_xml(reflection: &ChartReflection) -> String {
     }
     for (name, value) in [
         ("endA", percent_xml(reflection.end_alpha.map(f32::from))),
-        ("endPos", percent_xml(reflection.end_pos)),
+        ("endPos", percent_stop_xml(reflection.end_pos)),
         ("dist", emu_xml(reflection.distance)),
         ("dir", angle_xml(reflection.direction)),
         ("sx", percent_xml(reflection.size_x)),
@@ -2603,8 +2608,8 @@ fn sanitize_effects(effects: &mut ChartEffects) {
         reflection.start_alpha = reflection.start_alpha.map(|alpha| alpha.min(100));
         reflection.end_alpha = reflection.end_alpha.map(|alpha| alpha.min(100));
         reflection.blur = length(reflection.blur);
-        reflection.start_pos = length(reflection.start_pos);
-        reflection.end_pos = length(reflection.end_pos);
+        reflection.start_pos = length(reflection.start_pos).map(|value| value.min(100.0));
+        reflection.end_pos = length(reflection.end_pos).map(|value| value.min(100.0));
         reflection.distance = length(reflection.distance);
         reflection.direction = reflection.direction.filter(|value| value.is_finite()).map(|value| value.rem_euclid(360.0));
         reflection.size_x = length(reflection.size_x);
@@ -3744,9 +3749,12 @@ pub(crate) fn text_has_props(style: &gridcraft_model::ChartTextFormat) -> bool {
 /// selects the series-local picture slots so they stay distinct from chart-wide point slots.
 fn point_labels_xml(index: u16, label: &gridcraft_model::ChartPointLabels, sink: &mut dyn PictureSink, series: Option<usize>) -> String {
     let mut s = format!("<c:dLbl><c:idx val=\"{index}\"/>");
-    if label.delete {
+    if label.delete == Some(true) {
         s.push_str("<c:delete val=\"1\"/></c:dLbl>");
         return s;
+    }
+    if label.delete == Some(false) {
+        s.push_str("<c:delete val=\"0\"/>");
     }
     if label.number_format_linked {
         s.push_str("<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>");

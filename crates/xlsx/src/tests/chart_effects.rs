@@ -187,6 +187,39 @@ fn reflection_stop_positions_follow_drawingml_percentages() {
 }
 
 #[test]
+fn out_of_range_reflection_stops_are_bounded_at_export_and_import() {
+    let effects = ChartEffects {
+        reflection: Some(ChartReflection {
+            start_pos: Some(150.0),
+            end_pos: Some(250.0),
+            size_x: Some(150.0),
+            size_y: Some(200.0),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut ch = chart();
+    ch.format.plot_area = ChartSurface { effects, ..Default::default() };
+    let xml = write(&ch);
+    assert!(xml.contains(r#"stPos="100000""#), "stPos is bounded to 100%: {xml}");
+    assert!(xml.contains(r#"endPos="100000""#), "endPos is bounded to 100%: {xml}");
+    assert!(xml.contains(r#"sx="150000""#), "sx keeps its own range: {xml}");
+    assert!(xml.contains(r#"sy="200000""#), "sy keeps its own range: {xml}");
+
+    let native = native_chart("", "", "", None)
+        .replace("<c:plotArea>", r#"<c:plotArea><c:spPr><a:effectLst><a:reflection stPos="150000" endPos="250000" sx="150000" sy="200000"/></a:effectLst></c:spPr>"#);
+    let back = read(&native);
+    let reflection = back.format.plot_area.effects.reflection.clone().expect("reflection");
+    assert_eq!(reflection.start_pos, Some(100.0), "imported stPos is bounded");
+    assert_eq!(reflection.end_pos, Some(100.0), "imported endPos is bounded");
+    assert_eq!(reflection.size_x, Some(150.0), "imported sx is not capped");
+    assert_eq!(reflection.size_y, Some(200.0), "imported sy is not capped");
+    let xml = write(&back);
+    assert!(xml.contains(r#"stPos="100000""#) && xml.contains(r#"endPos="100000""#), "re-export stays in range: {xml}");
+    assert!(xml.contains(r#"sx="150000""#) && xml.contains(r#"sy="200000""#), "re-export keeps sx/sy: {xml}");
+}
+
+#[test]
 fn blur_and_soft_edge_radii_round_trip() {
     let effects = ChartEffects { blur: Some(ChartBlur { radius: 2.5 }), soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() };
     let mut ch = chart();

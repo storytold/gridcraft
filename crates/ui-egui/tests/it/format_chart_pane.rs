@@ -946,7 +946,7 @@ fn deleting_a_data_label_point_writes_delete_true() {
     h.get_by_role_and_label(Role::CheckBox, "Delete label").click_accesskit();
     h.run_steps(2);
     let options = chart_format(&h, id).data_label_options.expect("the point override is stored");
-    assert!(options.points.get(&1).expect("point 2 has its own label options").delete, "Delete label writes the delete flag");
+    assert_eq!(options.points.get(&1).expect("point 2 has its own label options").delete, Some(true), "Delete label writes the delete flag");
     assert_eq!(chart_set_count(&h), sets + 1, "deleting is one chart.set");
 }
 
