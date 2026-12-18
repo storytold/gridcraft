@@ -121,7 +121,7 @@ fn linear_mesh(mesh: &mut Mesh, rect: Rect, stops: &[(f64, [u8; 3])], degree: f6
     let lo = dx.min(0.0) + dy.min(0.0);
     let hi = dx.max(0.0) + dy.max(0.0);
     let span = hi - lo;
-    if !(span > 0.0) {
+    if span.is_nan() || span <= 0.0 {
         return;
     }
     // Position columns: both ends plus every stop transition inside the cell. A position where

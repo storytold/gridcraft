@@ -32,10 +32,10 @@ fn preview_gradient(g: &GradientFill, extra: &[usize]) -> GradientFill {
         return GradientFill::new(g.kind, g.stops.clone());
     }
     let last = g.stops.len() - 1;
-    let mut picked: Vec<GradientStop> = (0..MAX_PREVIEW_STOPS).map(|i| g.stops[i * last / (MAX_PREVIEW_STOPS - 1)].clone()).collect();
+    let mut picked: Vec<GradientStop> = (0..MAX_PREVIEW_STOPS).map(|i| g.stops[i * last / (MAX_PREVIEW_STOPS - 1)]).collect();
     for &i in extra {
         if let Some(stop) = g.stops.get(i) {
-            picked.push(stop.clone());
+            picked.push(*stop);
         }
     }
     GradientFill::new(g.kind, picked)
@@ -289,10 +289,11 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
                         stop.position = position;
                     }
                 }
-                if let Some(i) = remove {
-                    if i < draft.stops.len() && draft.stops.len() > 2 {
-                        draft.stops.remove(i);
-                    }
+                if let Some(i) = remove
+                    && i < draft.stops.len()
+                    && draft.stops.len() > 2
+                {
+                    draft.stops.remove(i);
                 }
                 if add_stop {
                     let color = draft.stops.last().map(|s| s.color).unwrap_or(CellColor::Auto);
@@ -561,11 +562,9 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     // Only serialise when the draft changed or on OK: unchanged frames of a large gradient do
     // no serde work, and the parsed draft in `d.format_cells` avoids re-parsing it every frame.
     let changed = *confirm || d.format_cells.saved.as_ref() != Some(&st);
-    if changed {
-        if let Ok(v) = serde_json::to_value(&st) {
-            d.values.insert("style".into(), v);
-            d.format_cells.saved = Some(st.clone());
-        }
+    if changed && let Ok(v) = serde_json::to_value(&st) {
+        d.values.insert("style".into(), v);
+        d.format_cells.saved = Some(st.clone());
     }
     d.format_cells.style = Some(st);
     let mut open = true;
