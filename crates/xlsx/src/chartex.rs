@@ -304,12 +304,14 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         // after the override is cleared. With no extension the stored role is empty and the
         // native style imports as before.
         let native_text = crate::chart::text_props_from_part(dl);
-        let mut effective = format.text.get("data_labels").cloned().unwrap_or_default();
-        crate::chart::merge_text_props(&mut effective, &options.text);
-        if native_text != effective {
-            crate::chart::merge_text_props(format.text.entry("data_labels".to_string()).or_default(), &native_text);
-        }
-        if crate::chart::part_states_effects(dl) && native_text.effects.is_default() {
+        let states_effects = crate::chart::part_states_effects(dl);
+        crate::chart::reconcile_label_role(
+            format.text.entry("data_labels".to_string()).or_default(),
+            Some(&options.text),
+            &native_text,
+            states_effects,
+        );
+        if states_effects && native_text.effects.is_default() {
             options.text.effects = Default::default();
         }
         format.data_label_options = (!options.is_default()).then_some(options);

@@ -1109,12 +1109,23 @@ pub(crate) fn unlinked_number_format(num_fmt: &El) -> Option<&str> {
     (!num_fmt.flag("sourceLinked", true)).then(|| num_fmt.attr("formatCode")).flatten().filter(|code| !code.is_empty())
 }
 
+/// One native `c:dLbl` plus which properties DrawingML explicitly stated, so the merge can tell
+/// an explicit clear (`sourceLinked="1"`, an empty `a:effectLst`) from an absent element.
+struct NativePointLabel {
+    label: gridcraft_model::ChartPointLabels,
+    number_format_stated: bool,
+    fill_states_effects: bool,
+    text_states_effects: bool,
+}
+
 /// Reads the `c:dLbl` overrides of one `c:dLbls` block into the format's point map. A series'
 /// own block overlays the chart group's, being the more specific statement for that point.
-fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_model::ChartPointLabels>, dl: &El, pictures: PictureLookup<'_>) {
+fn read_point_labels(points: &mut std::collections::BTreeMap<u16, NativePointLabel>, dl: &El, pictures: PictureLookup<'_>) {
     for d in dl.children.iter().filter(|e| e.name == "dLbl") {
         let Some(index) = d.child_val("idx").and_then(|v| v.parse::<u16>().ok()) else { continue };
         let flag = |name: &str| d.child(name).map(|e| e.flag("val", true));
+        let num_fmt = d.child("numFmt");
+        let fill_states_effects = d.child("spPr").is_some_and(|sp| sp.child("effectLst").is_some());
         let mut label = gridcraft_model::ChartPointLabels {
             delete: d.child("delete").is_some_and(|e| e.flag("val", true)),
             show_value: flag("showVal"),
@@ -1123,21 +1134,26 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
             show_percentage: flag("showPercent"),
             show_legend_key: flag("showLegendKey"),
             position: d.child_val("dLblPos").and_then(label_position_to_model).map(str::to_string),
-            number_format: None,
+            number_format: num_fmt.and_then(|num_fmt| unlinked_number_format(num_fmt).map(str::to_string)),
             fill: Default::default(),
             text: Default::default(),
         };
-        if let Some(num_fmt) = d.child("numFmt") {
-            label.number_format = unlinked_number_format(num_fmt).map(str::to_string);
-        }
         merge_native_surface_with(&mut label.fill, d.child("spPr"), pictures);
         label.text = text_props_from_part_with(d, pictures);
-        points.insert(index, label);
+        points.insert(
+            index,
+            NativePointLabel { label, number_format_stated: num_fmt.is_some(), fill_states_effects, text_states_effects: part_states_effects(d) },
+        );
     }
 }
 
-/// Overlays a native `c:dLbl`'s stated surface over the stored one, property by property.
-fn merge_point_surface(stored: &gridcraft_model::ChartSurface, native: &gridcraft_model::ChartSurface) -> gridcraft_model::ChartSurface {
+/// Overlays a native `c:dLbl`'s stated surface over the stored one, property by property. An
+/// explicit empty `a:effectLst` clears the stored effects; an absent one keeps them.
+fn merge_point_surface(
+    stored: &gridcraft_model::ChartSurface,
+    native: &gridcraft_model::ChartSurface,
+    states_effects: bool,
+) -> gridcraft_model::ChartSurface {
     let mut merged = stored.clone();
     if native.fill.is_some() || native.gradient.is_some() || native.pattern.is_some() || native.picture.is_some() {
         merged.fill = native.fill;
@@ -1153,6 +1169,8 @@ fn merge_point_surface(stored: &gridcraft_model::ChartSurface, native: &gridcraf
     }
     if !native.effects.is_default() {
         merged.effects = native.effects.clone();
+    } else if states_effects {
+        merged.effects = gridcraft_model::ChartEffects::default();
     }
     merged
 }
@@ -1160,21 +1178,25 @@ fn merge_point_surface(stored: &gridcraft_model::ChartSurface, native: &gridcraf
 /// Merges a native point label over the stored entry: native properties win, while a delete-only
 /// entry keeps the stored fill and text (the writer skips the native fill for a deleted label, so
 /// its pictures remain in the extension and must survive the read).
-fn merge_point_label(stored: &gridcraft_model::ChartPointLabels, native: gridcraft_model::ChartPointLabels) -> gridcraft_model::ChartPointLabels {
+fn merge_point_label(stored: &gridcraft_model::ChartPointLabels, native: NativePointLabel) -> gridcraft_model::ChartPointLabels {
+    let NativePointLabel { label, number_format_stated, fill_states_effects, text_states_effects } = native;
     let mut merged = stored.clone();
-    merged.delete = native.delete;
-    merged.show_value = native.show_value.or(stored.show_value);
-    merged.show_series_name = native.show_series_name.or(stored.show_series_name);
-    merged.show_category_name = native.show_category_name.or(stored.show_category_name);
-    merged.show_percentage = native.show_percentage.or(stored.show_percentage);
-    merged.show_legend_key = native.show_legend_key.or(stored.show_legend_key);
-    merged.position = native.position.or_else(|| stored.position.clone());
-    merged.number_format = native.number_format.or_else(|| stored.number_format.clone());
-    if native.fill != gridcraft_model::ChartSurface::default() {
-        merged.fill = merge_point_surface(&stored.fill, &native.fill);
+    merged.delete = label.delete;
+    merged.show_value = label.show_value.or(stored.show_value);
+    merged.show_series_name = label.show_series_name.or(stored.show_series_name);
+    merged.show_category_name = label.show_category_name.or(stored.show_category_name);
+    merged.show_percentage = label.show_percentage.or(stored.show_percentage);
+    merged.show_legend_key = label.show_legend_key.or(stored.show_legend_key);
+    merged.position = label.position.or_else(|| stored.position.clone());
+    merged.number_format = if number_format_stated { label.number_format } else { stored.number_format.clone() };
+    if label.fill != gridcraft_model::ChartSurface::default() || fill_states_effects {
+        merged.fill = merge_point_surface(&stored.fill, &label.fill, fill_states_effects);
     }
-    if native.text != gridcraft_model::ChartTextFormat::default() {
-        merge_text_props(&mut merged.text, &native.text);
+    if label.text != gridcraft_model::ChartTextFormat::default() {
+        merge_text_props(&mut merged.text, &label.text);
+    }
+    if text_states_effects && label.text.effects.is_default() {
+        merged.text.effects = gridcraft_model::ChartEffects::default();
     }
     merged
 }
@@ -1250,7 +1272,7 @@ fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El,
     for (index, native) in points {
         let merged = match options.points.get(&index) {
             Some(stored) => merge_point_label(stored, native),
-            None => native,
+            None => native.label,
         };
         options.points.insert(index, merged);
     }
@@ -1722,6 +1744,76 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
     }
 }
 
+/// Reconciles native `data_labels` text onto the stored role without copying values the stored
+/// chart-wide label options already explain. Each property is compared through the effective
+/// style (role with the options merged over it), so clearing the options later restores the
+/// inherited/default value while a native-only property still imports into the role.
+pub(crate) fn reconcile_label_role(
+    role: &mut gridcraft_model::ChartTextFormat,
+    options: Option<&gridcraft_model::ChartTextFormat>,
+    native: &gridcraft_model::ChartTextFormat,
+    states_effects: bool,
+) {
+    let mut effective = role.clone();
+    if let Some(options) = options {
+        merge_text_props(&mut effective, options);
+    }
+    if native.name.is_some() && effective.name != native.name {
+        role.name = native.name.clone();
+    }
+    if native.size.is_some() && effective.size != native.size {
+        role.size = native.size;
+    }
+    if native.bold.is_some() && effective.bold != native.bold {
+        role.bold = native.bold;
+    }
+    if native.italic.is_some() && effective.italic != native.italic {
+        role.italic = native.italic;
+    }
+    if native.caps && !effective.caps {
+        role.caps = true;
+    }
+    let native_fill = native.picture.is_some() || native.pattern.is_some() || native.gradient.is_some() || native.color.is_some();
+    if native_fill {
+        let mut overlaid = effective.clone();
+        merge_text_props(&mut overlaid, native);
+        let changed = overlaid.picture != effective.picture
+            || overlaid.pattern != effective.pattern
+            || overlaid.gradient != effective.gradient
+            || overlaid.color != effective.color;
+        if changed {
+            if native.picture.is_some() {
+                role.picture = native.picture.clone();
+                role.pattern = None;
+                role.gradient = None;
+                role.color = None;
+            } else if native.pattern.is_some() {
+                role.pattern = native.pattern.clone();
+                role.picture = None;
+                role.gradient = None;
+                role.color = None;
+            } else if native.gradient.is_some() {
+                role.gradient = native.gradient.clone();
+                role.picture = None;
+                role.pattern = None;
+                role.color = None;
+            } else {
+                role.color = native.color;
+                role.picture = None;
+                role.gradient = None;
+                role.pattern = None;
+            }
+        }
+    }
+    if !native.effects.is_default() {
+        if effective.effects != native.effects {
+            role.effects = native.effects.clone();
+        }
+    } else if states_effects {
+        role.effects = gridcraft_model::ChartEffects::default();
+    }
+}
+
 /// Whether any text-property layer of a part states an `a:effectLst`, even an empty one.
 pub(crate) fn part_states_effects(part: &El) -> bool {
     let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
@@ -1753,25 +1845,13 @@ fn merge_native_text(
             return;
         }
         if role == "data_labels" {
-            // Native `dLbls` text is the merged role-and-options style. When the stored role
-            // and options already explain every native property, leave the role alone: copying
-            // the merged style into it would leak option overrides (and the option picture)
-            // into the role. A file with no stored format still imports native text to the role.
-            let mut effective = format.text.get(role).cloned().unwrap_or_default();
-            if let Some(options) = format.data_label_options.as_ref() {
-                merge_text_props(&mut effective, &options.text);
-            }
-            let mut overlaid = effective.clone();
-            merge_text_props(&mut overlaid, &native);
-            if overlaid == effective {
-                if states_effects
-                    && native.effects.is_default()
-                    && let Some(target) = format.text.get_mut(role)
-                {
-                    target.effects = gridcraft_model::ChartEffects::default();
-                }
-                return;
-            }
+            // Native `dLbls` text is the merged role-and-options style. Reconcile each property
+            // against the effective style so option overrides (and an option picture) are not
+            // copied into the role, while a native-only property still imports. A file with no
+            // stored format still imports its native text into the role.
+            let role_style = format.text.entry(role.to_string()).or_default();
+            reconcile_label_role(role_style, format.data_label_options.as_ref().map(|options| &options.text), &native, states_effects);
+            return;
         }
         let target = format.text.entry(role.to_string()).or_default();
         merge_text_props(target, &native);

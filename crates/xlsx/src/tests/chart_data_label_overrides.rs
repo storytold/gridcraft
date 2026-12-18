@@ -143,6 +143,65 @@ fn series_point_labels_win_over_the_chart_group() {
     assert_eq!(labels.points[&2].show_series_name, Some(true), "a group-only point still reads");
 }
 
+const EXT_URI: &str = "{CE01AC23-6FC7-453A-BE98-475249444346}";
+
+/// A classic chart part with native chart-group `c:dLbls` children and a GridCraft format extension.
+fn native_data_labels(d_lbls: &str, ext_json: &str) -> String {
+    format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:dLbls>{d_lbls}</c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart><c:extLst><c:ext uri="{EXT_URI}"><gc:format xmlns:gc="urn:gridcraft:chart-format:1">{ext_json}</gc:format></c:ext></c:extLst></c:chartSpace>"#
+    )
+}
+
+#[test]
+fn an_explicitly_linked_point_number_format_clears_the_stored_override() {
+    let xml = native_data_labels(
+        r#"<c:dLbl><c:idx val="1"/><c:numFmt formatCode="General" sourceLinked="1"/><c:showVal val="1"/></c:dLbl><c:showVal val="1"/>"#,
+        r#"{"data_label_options":{"points":{"1":{"number_format":"0.0%"}}}}"#,
+    );
+    let labels = read(&xml).format.data_label_options.expect("label options");
+    assert_eq!(labels.points[&1].number_format, None, "sourceLinked=1 states the property and clears the stored override");
+}
+
+#[test]
+fn an_explicit_empty_effect_list_clears_point_label_shadows() {
+    let shadow = serde_json::json!({"color": [0, 0, 0, 255], "alpha": 50, "blur": 2.0, "distance": 2.0, "direction": 90.0});
+    let ext = serde_json::json!({
+        "data_label_options": {"points": {"1": {
+            "fill": {"effects": {"outer_shadow": shadow.clone()}},
+            "text": {"effects": {"inner_shadow": shadow}}
+        }}}
+    })
+    .to_string();
+    let xml = native_data_labels(
+        r#"<c:dLbl><c:idx val="1"/><c:spPr><a:effectLst/></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr><a:effectLst/></a:defRPr></a:pPr></a:p></c:txPr><c:showVal val="1"/></c:dLbl><c:showVal val="1"/>"#,
+        &ext,
+    );
+    let labels = read(&xml).format.data_label_options.expect("label options");
+    let point = &labels.points[&1];
+    assert!(point.fill.effects.is_default(), "an explicit empty fill effect list clears the stored shadow");
+    assert!(point.text.effects.is_default(), "an explicit empty text effect list clears the stored shadow");
+}
+
+#[test]
+fn a_reopened_data_label_picture_does_not_freeze_an_option_owned_size_in_the_role() {
+    use gridcraft_model::ChartPictureFill;
+    let fill = ChartPictureFill { data: std::sync::Arc::new(vec![1, 2, 3, 4]), mime: "image/png".into(), ..Default::default() };
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.text.insert("data_labels".into(), ChartTextFormat { picture: Some(fill), ..Default::default() });
+    ch.format.data_label_options = Some(ChartDataLabels { text: ChartTextFormat { size: Some(12.0), ..Default::default() }, ..Default::default() });
+    let mut back = read(&written(&ch));
+    assert_eq!(back.format.text.get("data_labels").and_then(|style| style.size), None, "the option-owned size stays out of the role");
+    assert_eq!(
+        back.format.text.get("data_labels").and_then(|style| style.picture.as_ref()).map(|picture| picture.data.to_vec()),
+        Some(vec![1, 2, 3, 4]),
+        "the role picture is restored"
+    );
+    assert_eq!(back.format.data_label_style().size, Some(12.0));
+    back.format.data_label_options = None;
+    assert_eq!(back.format.data_label_style().size, None, "clearing the options restores the inherited size");
+}
+
 #[test]
 fn default_charts_write_no_point_labels() {
     for labels in [false, true] {
