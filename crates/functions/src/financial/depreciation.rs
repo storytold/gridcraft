@@ -165,17 +165,17 @@ pub(super) fn amordegrc(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     }
     let mut n = 1.0;
     while n <= period {
+        // Depreciation stops once the cumulative amount is greater than cost less
+        // salvage, so a book value already below salvage charges nothing more.
+        if book < salvage {
+            return num_val(0.0);
+        }
         if n >= last - 1.0 {
             // The rate grows to 50% in the period before the last and to 100% in the
             // last, so those two charge the whole remaining value between them. A life
             // of two years or less makes the first of them the last.
-            // Depreciation stops once the cumulative amount is greater than cost less
-            // salvage, so a book value already below salvage charges nothing more.
-            if book < salvage {
-                return num_val(0.0);
-            }
             if n >= last {
-                return num_val(book);
+                return num_val(book.round());
             }
             let half = (book * 0.5).round();
             if period == n {
@@ -185,14 +185,18 @@ pub(super) fn amordegrc(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
             // salvage, so when the charge above already took the book below salvage the
             // last period charges nothing.
             let tail = book - half;
-            return num_val(if tail < salvage { 0.0 } else { tail });
+            return num_val(if tail < salvage { 0.0 } else { tail.round() });
         }
         dep = (r * book).round();
         rest -= dep;
         if rest < 0.0 {
             // The two final periods split what remains; afterwards nothing is left.
+            // When the first half already takes the book below salvage, the second
+            // charges nothing.
             let left = period - n;
-            return num_val(if left <= 1.0 { (book * 0.5).round() } else { 0.0 });
+            let half = (book * 0.5).round();
+            let charge = if left < 1.0 || (left < 2.0 && book - half >= salvage) { half } else { 0.0 };
+            return num_val(charge);
         }
         book -= dep;
         n += 1.0;
