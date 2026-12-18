@@ -964,8 +964,7 @@ impl<'a> Evaluator<'a> {
                 let mut rows = Vec::new();
                 for row in &table.rows {
                     let keep = self.eval_in_row(&table, row, ctx, |ctx| {
-                        self.eval(predicate, ctx)
-                            .and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")))
+                        self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")))
                     })?;
                     if keep {
                         rows.push(row.clone());
@@ -1057,8 +1056,7 @@ impl<'a> Evaluator<'a> {
                 let mut rows = Vec::new();
                 for row in &table.rows {
                     let keep = self.eval_in_row(&table, row, ctx, |ctx| {
-                        self.eval(predicate, ctx)
-                            .and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")))
+                        self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")))
                     })?;
                     if keep {
                         rows.push(row.clone());
