@@ -200,7 +200,13 @@ fn custom_sort_preserves_whole_row_geometry_after_range_trimming() {
     let mut h = harness(s);
     h.state_mut().run("data.sort", json!({})).unwrap();
     h.run_steps(2);
-    h.state_mut().run("ui.dialog.set", json!({"field": "range", "value": "Sheet1!A1:C4"})).unwrap();
+    let set_range = gridcraft_ui_egui::control::handle(
+        h.state_mut(),
+        &egui::Context::default(),
+        "ui.dialog.set",
+        &json!({"field": "range", "value": "Sheet1!A1:C4"}),
+    );
+    assert!(matches!(set_range, gridcraft_ui_egui::control::Outcome::Done(_)));
     h.run_steps(2);
     h.input_mut().events.push(egui::Event::Key {
         key: Key::Enter,
