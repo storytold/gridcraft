@@ -1460,3 +1460,53 @@ fn table_copy_and_cut_relocate_column_and_custom_totals_formulas() {
     assert_eq!(moved.columns[2].formula.as_deref(), Some("K16*2"));
     assert_eq!(moved.columns[2].totals_label.as_deref(), Some("SUM(L16:L17)"));
 }
+
+#[test]
+fn table_copy_rebinds_self_references_and_preserves_other_tables() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:A2", "values": [["Val"], [100]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A2", "name": "Other", "header": true})).unwrap();
+
+    s.execute(
+        "range.setValues",
+        json!({"range": "C1:E4", "values": [
+            ["Item", "Val", "Mix"],
+            ["A", 10, "=Sales[@Val]+SUM(Other[Val])"],
+            ["B", 20, "=Sales[@Val]+SUM(Other[Val])"],
+            ["Total", "=SUBTOTAL(109,Sales[Val])", ""]
+        ]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "C1:E4", "name": "Sales", "header": true})).unwrap();
+    {
+        let t = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables[1];
+        t.totals_row = true;
+        t.columns[1].totals = gridcraft_model::TotalsFn::Custom;
+        t.columns[1].totals_label = Some("SUBTOTAL(109,Sales[Val])".into());
+        t.columns[2].formula = Some("Sales[@Val]+SUM(Other[Val])".into());
+    }
+
+    s.execute("edit.copy", json!({"range": "C1:E4"})).unwrap();
+    s.execute("edit.paste", json!({"at": "G1"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let copy = sh.tables.iter().find(|t| t.range == RangeRef::parse("G1:I4").unwrap()).unwrap();
+    assert_eq!(copy.name, "Sales2");
+    assert_eq!(copy.columns[1].totals_label.as_deref(), Some("SUBTOTAL(109,Sales2[Val])"));
+    assert_eq!(copy.columns[2].formula.as_deref(), Some("Sales2[@Val]+SUM(Other[Val])"));
+    assert_eq!(
+        sh.cells.get(CellRef::parse("H4").unwrap()).and_then(|c| c.formula.as_deref()).map(|f| f.text.as_str()),
+        Some("SUBTOTAL(109,Sales2[Val])")
+    );
+    assert_eq!(
+        sh.cells.get(CellRef::parse("I2").unwrap()).and_then(|c| c.formula.as_deref()).map(|f| f.text.as_str()),
+        Some("Sales2[@Val]+SUM(Other[Val])")
+    );
+
+    // Editing a value in Sales2 updates Sales2's total without affecting Sales's total.
+    s.execute("cell.set", json!({"cell": "H2", "value": 50})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.value(CellRef::parse("D4").unwrap()), gridcraft_core::Value::Number(30.0));
+    assert_eq!(sh.value(CellRef::parse("H4").unwrap()), gridcraft_core::Value::Number(70.0));
+}

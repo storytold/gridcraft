@@ -820,8 +820,41 @@ pub(crate) fn check_python_fits(py: &gridcraft_model::PyCode, sheet: &str, at: C
     )))
 }
 
-fn overlaps_legacy_array(sh: &gridcraft_model::Sheet, range: RangeRef) -> bool {
-    sh.cells.iter().any(|(_, x)| x.formula.as_ref().and_then(|f| f.array).is_some_and(|a| !a.is_single() && a.intersects(&range)))
+fn collect_legacy_array_ranges(sh: &gridcraft_model::Sheet) -> Vec<RangeRef> {
+    sh.cells.iter().filter_map(|(_, x)| x.formula.as_ref().and_then(|f| f.array).filter(|a| !a.is_single())).collect()
+}
+
+fn rebind_table_name(e: gridcraft_formula::Expr, old: &str, new: &str, shadowed: bool) -> gridcraft_formula::Expr {
+    if old.eq_ignore_ascii_case(new) {
+        return e;
+    }
+    e.map(&mut |x| match x {
+        gridcraft_formula::Expr::Struct(mut st) if st.table.eq_ignore_ascii_case(old) => {
+            st.table = new.to_string();
+            gridcraft_formula::Expr::Struct(st)
+        }
+        gridcraft_formula::Expr::Name(n) if !shadowed && n.eq_ignore_ascii_case(old) => gridcraft_formula::Expr::Name(new.to_string()),
+        other => other,
+    })
+}
+
+fn rebind_copied_table_cell_formulas(sh: &mut gridcraft_model::Sheet, range: RangeRef, old: &str, new: &str, shadowed: bool) {
+    if old.eq_ignore_ascii_case(new) {
+        return;
+    }
+    let coords: Vec<CellRef> = range.iter().filter(|&c| sh.cells.get(c).is_some_and(|x| x.formula.is_some())).collect();
+    for c in coords {
+        if let Some(cell) = sh.cells.get_mut(c)
+            && let Some(f) = &cell.formula
+            && let Some(expr) = f.expr()
+        {
+            let mut next = Formula::from_expr(rebind_table_name(expr, old, new, shadowed));
+            if next.text != f.text {
+                next.array = f.array;
+                cell.formula = Some(std::sync::Arc::new(next));
+            }
+        }
+    }
 }
 
 fn relocate_table_formula(text: &str, transform: impl FnOnce(gridcraft_formula::Expr) -> gridcraft_formula::Expr) -> String {
@@ -861,6 +894,7 @@ fn move_pasted_tables(
     // Setting `cx.structural = true` below bypasses commit's array check; enforce it for the cell
     // writes already made in this edit.
     crate::cmd::check_arrays(before_wb, &cx.wb)?;
+    let legacy_arrays = cx.wb.sheet(dest_sheet).map(collect_legacy_array_ranges).unwrap_or_default();
     let dr = at.row as i64 - src.start.row as i64;
     let dc = at.col as i64 - src.start.col as i64;
     let move_edit = if dest_sheet == src_sheet {
@@ -875,7 +909,7 @@ fn move_pasted_tables(
         if cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.tables.iter().any(|existing| existing.range.intersects(&dest_range))) {
             return Err(EngineError::Other("A table can't overlap another table.".into()));
         }
-        if cx.wb.sheet(dest_sheet).is_some_and(|sh| overlaps_legacy_array(sh, dest_range)) {
+        if legacy_arrays.iter().any(|a| a.intersects(&dest_range)) {
             return Err(EngineError::Other("Multi-cell array formulas aren't allowed in tables.".into()));
         }
         relocate_table_column_formulas(&mut t, |e| {
@@ -920,6 +954,7 @@ fn copy_pasted_tables(
     // Setting `cx.structural = true` below bypasses commit's array check; enforce it for the cell
     // writes already made in this edit.
     crate::cmd::check_arrays(before_wb, &cx.wb)?;
+    let legacy_arrays = cx.wb.sheet(dest_sheet).map(collect_legacy_array_ranges).unwrap_or_default();
     let mut names = TableNameAllocator::new(&cx.wb);
     for tr in 0..tiles_r {
         for tc in 0..tiles_c {
@@ -932,17 +967,21 @@ fn copy_pasted_tables(
                 if cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.tables.iter().any(|existing| existing.range.intersects(&dest_range))) {
                     continue;
                 }
-                if cx.wb.sheet(dest_sheet).is_some_and(|sh| overlaps_legacy_array(sh, dest_range)) {
+                if legacy_arrays.iter().any(|a| a.intersects(&dest_range)) {
                     return Err(EngineError::Other("Multi-cell array formulas aren't allowed in tables.".into()));
                 }
                 let id = cx.wb.next_object_id();
                 let name = names.allocate(&t.name);
+                let shadowed = cx.wb.name(&t.name, dest_sheet).is_some();
                 let mut copy = (*t).clone();
                 copy.id = id;
                 copy.name = name;
                 let dr = dest_range.start.row as i64 - t.range.start.row as i64;
                 let dc = dest_range.start.col as i64 - t.range.start.col as i64;
-                relocate_table_column_formulas(&mut copy, |e| gridcraft_formula::adjust::shift_relative(e, dr, dc));
+                let new_name = copy.name.clone();
+                relocate_table_column_formulas(&mut copy, |e| {
+                    rebind_table_name(gridcraft_formula::adjust::shift_relative(e, dr, dc), &t.name, &new_name, shadowed)
+                });
                 for col in &mut copy.columns {
                     col.xml = None;
                     col.unique_name = None;
@@ -954,6 +993,7 @@ fn copy_pasted_tables(
                 copy.connection_id = None;
                 copy.query_table = None;
                 let sh = cx.sheet_mut(dest_sheet)?;
+                rebind_copied_table_cell_formulas(sh, dest_range, &t.name, &new_name, shadowed);
                 sh.merges.retain(|m| !m.intersects(&dest_range));
                 sh.tables.push(copy);
                 cx.structural = true;
