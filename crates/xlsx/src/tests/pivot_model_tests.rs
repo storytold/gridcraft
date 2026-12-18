@@ -893,6 +893,17 @@ fn with_model_part_data(data: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn check_model_preservation_refuses_a_model_dropped_by_the_keep_budget() {
+    let bytes = with_model_part();
+    crate::check_model_preservation(&bytes).expect("a model within the keep budget passes");
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(1));
+    let result = crate::check_model_preservation(&bytes);
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
+    let error = result.expect_err("a model dropped by the budget must refuse before publishing");
+    assert!(matches!(error, crate::IoError::DroppedPart { .. }), "unexpected error: {error:?}");
+}
+
+#[test]
 fn the_model_database_survives_a_read_and_save() {
     let bytes = with_model_part();
     let (wb, _) = read_xlsx(&bytes).unwrap();

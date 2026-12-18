@@ -731,13 +731,11 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     } else if let Some(path) = p.get("path").and_then(Json::as_str) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // An MCP caller's read authority applies to model-file loads as it does to
-            // `file.open`: a path must not bypass the configured automation roots
-            // (CodeRabbit, #3422).
-            let mut file = crate::file_access::open_read(path).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?;
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut file, &mut text).map_err(|error| EngineError::Other(format!("can't read {path}: {error}")))?;
-            text
+            // The ordinary file reader's bounds apply here too: the path must stay inside the
+            // configured automation roots and only a regular file of at most 2 GB is read before
+            // decoding, so a huge file cannot be buffered to EOF first (CodeRabbit, #3422).
+            let bytes = crate::io::read_file(path)?;
+            String::from_utf8(bytes).map_err(|_| EngineError::Other(format!("{path}: the model file is not valid UTF-8")))?
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -1988,6 +1986,20 @@ mod tests {
         s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
         s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Currency"}))
             .expect("four decimals fit despite binary scaling error");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn load_refuses_an_oversized_model_file_before_reading_it() {
+        let dir = std::env::temp_dir().join(format!("gridcraft-dax-oversized-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("model.json");
+        let file = std::fs::File::create(&path).expect("create sparse file");
+        file.set_len(2 * 1024 * 1024 * 1024 + 1).expect("sparse file length");
+        drop(file);
+        let mut s = Session::new();
+        let error = s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect_err("oversized file must be refused");
+        assert!(error.to_string().contains("2 GB"), "{error}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

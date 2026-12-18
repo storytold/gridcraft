@@ -414,6 +414,25 @@ fn dax_pivot_splits_only_on_separating_commas() {
 }
 
 #[test]
+fn dax_measures_refuses_to_publish_a_package_whose_model_the_reader_drops() {
+    const SCRIPT: &str = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CALCULATE;</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+    let dir = tmpdir("dax-measures-refusal");
+    let book = dir.join("book.xlsx");
+    // The workbook relationship names a model part that is missing from the package, so the
+    // receiving reader drops the model and refuses to save it; the rewrite must not publish it.
+    std::fs::write(&book, workbook_with_model_target(&model_item_data(SCRIPT), "model/missing.data")).unwrap();
+    let measures_json = dir.join("measures.json");
+    std::fs::write(&measures_json, r#"[{"table":"Sales","name":"Total","formula":"SUM(Sales[Amount])","format":"0.00"}]"#).unwrap();
+    let out = dir.join("out.xlsx");
+    let o = run(&["dax", "measures", "--file", book.to_str().unwrap(), "--write", measures_json.to_str().unwrap(), "--out", out.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("can't publish the rewritten workbook"), "{stderr}");
+    assert!(!out.exists(), "a refused workbook must not be published");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn dax_format_parse_and_errors() {
     assert_eq!(ok(&["dax", "format", "1 + 2 * 3"]).trim(), "1 + 2 * 3");
     assert_eq!(ok(&["dax", "format", "(1 + 2) * 3"]).trim(), "(1 + 2) * 3");
@@ -498,9 +517,34 @@ fn model_item_data(script: &str) -> Vec<u8> {
     bytes
 }
 
-/// Wraps a model stream in a package as `xl/model/item.data`, the only entry `dax measures` reads.
+/// Wraps a model stream in a small one-sheet workbook whose `powerPivotData` relationship points
+/// at `xl/model/item.data`, the entry `dax measures` reads and rewrites.
 fn workbook_with_model(item_data: &[u8]) -> Vec<u8> {
+    workbook_with_model_target(item_data, "model/item.data")
+}
+
+fn workbook_with_model_target(item_data: &[u8], target: &str) -> Vec<u8> {
+    let rel = format!(
+        r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData" Target="{target}"/>"#
+    );
+    let ct = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="data" ContentType="application/vnd.openxmlformats-officedocument.model+data"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
+    let wb = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let rels = format!(
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>{rel}</Relationships>"#
+    );
+    let sheet = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in [
+        ("[Content_Types].xml", ct.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("xl/workbook.xml", wb.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ] {
+        writer.start_file(name, SimpleFileOptions::default()).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
     writer.start_file("xl/model/item.data", SimpleFileOptions::default()).unwrap();
     writer.write_all(item_data).unwrap();
     writer.finish().unwrap().into_inner()

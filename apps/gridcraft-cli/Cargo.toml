@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 gridcraft-dax = { workspace = true }
 gridcraft-sandbox = { workspace = true }
+gridcraft-xlsx = { workspace = true }
 gridcraft-engine = { workspace = true }
 gridcraft-mcp = { workspace = true }
 # `mcp`: the closed-app choice and starting the desktop app beside the CLI.

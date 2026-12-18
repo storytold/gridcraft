@@ -180,6 +180,19 @@ pub fn read_xlsx_with<'a>(bytes: &[u8], opts: impl Into<ReadOptions<'a>>) -> Res
     read::read_xlsx(bytes, opts.into())
 }
 
+/// Opens `bytes` with the workbook reader and refuses (`IoError::DroppedPart`) when the reader
+/// would drop the Data Model: a model above the preservation limit, an unreadable relationship
+/// graph, a Strict workbook or a keep budget already spent on the preserved content. A caller
+/// about to publish a rewritten package uses this so it cannot replace a model the workbook keeps
+/// with one whose save the reader later refuses.
+pub fn check_model_preservation(bytes: &[u8]) -> Result<(), IoError> {
+    let (workbook, _) = read_xlsx(bytes)?;
+    match workbook.dropped_model {
+        Some(model) => Err(IoError::DroppedPart { part: model.name, reason: model.reason.to_string() }),
+        None => Ok(()),
+    }
+}
+
 /// The part of a zip package that declares more than [`MAX_PART`] unpacked bytes, with that size:
 /// what an [`IoError::TooLarge`] from reading the package is about when one part is too large.
 pub fn oversized_part(bytes: &[u8]) -> Option<(String, u64)> {

@@ -248,6 +248,10 @@ fn measures(args: &[String]) -> Result<(), String> {
     let measures: Vec<ModelMeasure> = serde_json::from_str(&json).map_err(|e| format!("invalid measures JSON: {e}"))?;
     let updated = write_measures(&item_data, &measures).map_err(|e| e.to_string())?;
     let package = replace_zip_entry(&bytes, "xl/model/item.data", &updated)?;
+    // Refuse to publish a package the workbook reader would open without its Data Model: the
+    // output may grow the model past the reader's kept-part/keep-budget limits and push other
+    // preserved content over them. Check the exact output bytes before replacing any copy.
+    gridcraft_xlsx::check_model_preservation(&package).map_err(|e| format!("can't publish the rewritten workbook: {e}"))?;
     write_atomically(out, &package)?;
     outln!("{}", serde_json::to_string_pretty(&measures).map_err(|e| e.to_string())?);
     Ok(())

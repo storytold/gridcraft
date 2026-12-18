@@ -1088,8 +1088,12 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
     let f = crate::file_access::open_read(path).map_err(EngineError::Other)?;
     // A symlink to an endless device reports length 0 but streams forever, so metadata
     // alone never bounds the read: require a real file and cap the bytes actually taken.
-    if !f.metadata().map_err(|e| EngineError::Other(format!("{path}: {e}")))?.is_file() {
+    let metadata = f.metadata().map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    if !metadata.is_file() {
         return Err(EngineError::Other(format!("{path}: only regular files can be opened")));
+    }
+    if metadata.len() > MAX_READ_BYTES {
+        return Err(EngineError::Other("files larger than 2 GB aren't supported".into()));
     }
     let mut buf = Vec::new();
     let mut limited = (&f).take(MAX_READ_BYTES + 1);
