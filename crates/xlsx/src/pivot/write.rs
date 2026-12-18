@@ -261,10 +261,11 @@ fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef, cached: &[String]) -> 
     let mut next_suffix: HashMap<String, usize> = HashMap::new();
     for (k, cur) in current.iter().enumerate() {
         let mut h = cur.clone();
-        if positional && !cached.iter().any(|n| same(n, cur)) {
-            if let Some(old) = cached.get(k).filter(|o| !o.is_empty() && !current.iter().any(|c| same(c, o))) {
-                h = old.clone();
-            }
+        if positional
+            && !cached.iter().any(|n| same(n, cur))
+            && let Some(old) = cached.get(k).filter(|o| !o.is_empty() && !current.iter().any(|c| same(c, o)))
+        {
+            h = old.clone();
         }
         if h.is_empty() {
             h = format!("Column{}", k + 1);
