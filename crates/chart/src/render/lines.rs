@@ -43,7 +43,7 @@ pub(super) struct AreaStyle<'a> {
 impl MarkerBudget {
     pub(super) fn new(chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], plot: Option<Bx>) -> Self {
         let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
-        let reserved = pts.iter().enumerate().filter(|(j, p)| p.as_ref().is_some_and(inside) && points::replaces_marker(chart, si, *j)).count();
+        let reserved = pts.iter().enumerate().filter(|(j, p)| p.as_ref().is_some_and(inside) && points::draws_marker_override(chart, si, *j)).count();
         Self { used: 0, reserved }
     }
 
@@ -634,5 +634,23 @@ mod smooth_tests {
         assert!(top_kept.iter().any(|p| p[1] == 99.0), "top max spike preserved");
         assert!(base_kept.iter().any(|p| p[1] == 101.0), "base min spike preserved");
         assert!(base_kept.iter().any(|p| p[1] == 199.0), "base max spike preserved");
+    }
+}
+
+#[cfg(test)]
+mod marker_budget_tests {
+    use super::*;
+    use gridcraft_model::{ChartPointFormat, ChartSeriesFormat};
+
+    #[test]
+    fn marker_budget_reserves_only_drawable_point_overrides() {
+        let mut chart = Chart::default();
+        let mut style = ChartSeriesFormat::default();
+        style.points.insert(0, ChartPointFormat { marker: Some("none".into()), ..Default::default() });
+        style.points.insert(1, ChartPointFormat { marker: Some("square".into()), ..Default::default() });
+        chart.format.series.insert(0, style);
+        let pts = vec![Some([1.0, 1.0]), Some([2.0, 2.0])];
+        let budget = MarkerBudget::new(&chart, 0, &pts, None);
+        assert_eq!(budget.reserved, 1, "a hidden override must not hold a slot");
     }
 }

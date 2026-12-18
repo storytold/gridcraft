@@ -560,6 +560,58 @@ fn chart_axis_titles_fit_using_effective_font_sizes() {
 }
 
 #[test]
+fn styled_data_labels_fit_their_painted_style() {
+    let long = ["ABCDEFGHIJKLMNOP", "QRSTUVWXYZABCDEF", "GHIJKLMNOPQRSTUV", "WXYZABCDEFGHIJKL"];
+    let style = || gridcraft_model::ChartTextFormat { size: Some(36.0), bold: Some(true), ..Default::default() };
+    let options = || ChartDataLabels { show_value: false, show_category_name: true, ..Default::default() };
+    for kind in [ChartKind::Pie, ChartKind::Doughnut] {
+        let mut c = chart(kind);
+        c.title = None;
+        c.legend = LegendPos::None;
+        c.format.text.insert("data_labels".into(), style());
+        c.format.data_label_options = Some(options());
+        let cats: Vec<String> = (0..8).map(|j| long[j % long.len()].to_string()).collect();
+        let data = ChartData { categories: cats, series: vec![series("Values", &[1.0; 8], [20, 96, 130, 255], kind)], ..Default::default() };
+        let prims = render(&c, &data, 300.0, 220.0, &ApproxMeasure);
+        let labels: Vec<_> = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Text { role, text, size, bold, .. } if role == "data_labels" => Some((text, *size, *bold)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.len(), 8, "{kind:?}");
+        for (text, size, bold) in labels {
+            assert!(text.ends_with('…'), "{kind:?} fits the label: {text}");
+            assert_eq!(size, 36.0, "{kind:?}");
+            assert!(ApproxMeasure.text_width(text, size, bold) <= 150.0, "{kind:?} painted width fits: {text}");
+        }
+    }
+
+    let mut c = chart(ChartKind::Treemap);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.text.insert("data_labels".into(), style());
+    c.format.data_label_options = Some(options());
+    let data = ChartData {
+        categories: vec!["ABCDEFGHIJKLMNOP".into()],
+        series: vec![series("t", &[10.0], [10, 20, 30, 255], ChartKind::Treemap)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 300.0, 220.0, &ApproxMeasure);
+    let (text, size, bold) = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { role, text, size, bold, .. } if role == "data_labels" => Some((text, *size, *bold)),
+            _ => None,
+        })
+        .expect("treemap data label");
+    assert!(text.ends_with('…'), "treemap fits the label: {text}");
+    assert_eq!(size, 36.0);
+    assert!(ApproxMeasure.text_width(text, size, bold) <= 292.0, "treemap painted width fits: {text}");
+}
+
+#[test]
 fn chart_trendline_labels_fit_using_effective_font_size() {
     let mut c = chart(ChartKind::ScatterLines);
     c.title = None;
@@ -4333,6 +4385,22 @@ fn a_point_only_series_label_block_uses_default_content_without_group_options() 
     );
     let label = crate::render::point_label(&c, 0, 0, 12.0, ("0", "North", Some("Q1"), None)).expect("point 0 label");
     assert_eq!(label.text, "Q1", "the point's category flag overrides the default value-only label");
+}
+
+#[test]
+fn a_series_label_block_inherits_the_group_number_format() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.data_labels = true;
+    c.format.data_label_options = Some(ChartDataLabels { number_format: Some("0.00".into()), ..Default::default() });
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            data_labels: Some(ChartDataLabels { show_series_name: true, ..Default::default() }),
+            ..Default::default()
+        },
+    );
+    let label = crate::render::point_label(&c, 0, 0, 12.0, ("0", "North", None, None)).expect("label");
+    assert!(label.text.contains("12.00"), "the group number format applies to the series block: {}", label.text);
 }
 
 #[derive(Default)]

@@ -306,7 +306,8 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         crate::chart::merge_native_surface(&mut options.fill, dl.child("spPr"));
         // Native text properties belong to the chart-wide role, exactly as in the classic part:
         // copying them into the options would mask role edits (Home ▸ Font) after a reopen.
-        let native_text = crate::chart::text_props_from_part(dl);
+        let mut native_text = crate::chart::text_props_from_part(dl);
+        crate::chart::preserve_data_label_role_fallback(&format, &options, "data_labels", &mut native_text);
         crate::chart::merge_text_props(format.text.entry("data_labels".to_string()).or_default(), &native_text);
         if crate::chart::part_states_effects(dl) && native_text.effects.is_default() {
             options.text.effects = Default::default();
@@ -833,6 +834,37 @@ mod quartile_tests {
             let saved = write_chartex(&Workbook::default(), 0, &back, &mut Vec::new());
             back = read_chartex(&crate::xml::parse(saved.as_bytes()).unwrap()).unwrap();
         }
+    }
+
+    #[test]
+    fn a_stored_label_role_picture_survives_a_text_override_reopen() {
+        let xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"/></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#;
+        let mut chart = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        chart.data_labels = true;
+        chart.format.text.insert(
+            "data_labels".into(),
+            ChartTextFormat {
+                picture: Some(gridcraft_model::ChartPictureFill {
+                    data: std::sync::Arc::new(vec![0x89, b'P', b'N', b'G']),
+                    mime: "image/png".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        chart.format.data_label_options = Some(gridcraft_model::ChartDataLabels {
+            text: ChartTextFormat { color: Some([255, 0, 0, 255]), ..Default::default() },
+            ..Default::default()
+        });
+        let saved = write_chartex(&Workbook::default(), 0, &chart, &mut Vec::new());
+        let mut back = read_chartex(&crate::xml::parse(saved.as_bytes()).unwrap()).unwrap();
+        assert!(back.format.text.get("data_labels").and_then(|text| text.picture.as_ref()).is_some(), "role picture survives: {saved}");
+        if let Some(options) = back.format.data_label_options.as_mut() {
+            options.text.color = None;
+        }
+        let again = write_chartex(&Workbook::default(), 0, &back, &mut Vec::new());
+        let back = read_chartex(&crate::xml::parse(again.as_bytes()).unwrap()).unwrap();
+        assert!(back.format.text.get("data_labels").and_then(|text| text.picture.as_ref()).is_some(), "clearing the override exposes the picture");
     }
 
     #[test]

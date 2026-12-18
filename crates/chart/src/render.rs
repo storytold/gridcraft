@@ -156,7 +156,9 @@ pub(crate) fn point_label<'a>(
         ),
         (None, None) => (true, false, false, false, false),
     };
-    let number_format = point.and_then(|p| p.number_format.as_deref()).or_else(|| options.and_then(|o| o.number_format.as_deref()));
+    let series_label_format = series_options.and_then(|o| o.number_format.as_deref());
+    let group_label_format = chart.format.data_label_options.as_ref().and_then(|o| o.number_format.as_deref());
+    let number_format = point.and_then(|p| p.number_format.as_deref()).or(series_label_format).or(group_label_format);
     let fmt = Fmt::new(number_format.unwrap_or(series_number_format));
     let separator = options.and_then(|o| o.separator.as_deref()).unwrap_or(", ");
     let mut parts: Vec<String> = Vec::new();
@@ -264,6 +266,27 @@ impl Ctx<'_> {
     fn fit_styled(&self, s: &str, size: f32, maxw: f32, bold: bool, format: &gridcraft_model::ChartTextFormat) -> String {
         self.fit_impl(s, size, maxw, |t| self.tw_styled(t, size, bold, format))
     }
+    /// The text, size, style and weight a data label will actually paint.
+    fn label_paint(&self, label: &PointLabel, fallback_size: f32) -> (String, f32, gridcraft_model::ChartTextFormat, bool) {
+        let style = self.label_style(Some(label));
+        let size = style.size.unwrap_or(fallback_size);
+        let bold = style.bold.unwrap_or(false);
+        let text = if style.caps.unwrap_or(false) { label.text.to_uppercase() } else { label.text.clone() };
+        (text, size, style, bold)
+    }
+    /// Width of a label's painted text plus its legend-key swatch when enabled.
+    fn label_width(&self, label: &PointLabel, fallback_size: f32) -> f32 {
+        let (text, size, style, bold) = self.label_paint(label, fallback_size);
+        let swatch = if label.legend_key { (size * 0.85).max(1.0) + 2.0 } else { 0.0 };
+        swatch + self.tw_styled(&text, size, bold, &style)
+    }
+    /// Fits a data label using the size, typeface, weight and capitalization it is painted with,
+    /// and reserves room for its legend-key swatch when enabled.
+    fn fit_label(&self, label: &PointLabel, fallback_size: f32, maxw: f32) -> String {
+        let (text, size, style, bold) = self.label_paint(label, fallback_size);
+        let swatch = if label.legend_key { (size * 0.85).max(1.0) + 2.0 } else { 0.0 };
+        self.fit_impl(&text, size, (maxw - swatch).max(0.0), |t| self.tw_styled(t, size, bold, &style))
+    }
     fn fit_impl(&self, s: &str, _size: f32, maxw: f32, width: impl Fn(&str) -> f32) -> String {
         if width(s) <= maxw {
             return s.to_string();
@@ -342,10 +365,11 @@ impl Ctx<'_> {
             let text = if style.caps.unwrap_or(false) { label.text.to_uppercase() } else { label.text.clone() };
             let side = (size * 0.85).max(1.0);
             let gap = 2.0;
+            let width = self.tw_styled(&text, size, style.bold.unwrap_or(false), &style);
             let start = match align {
                 HAlign::Left => x,
-                HAlign::Center => x - (side + gap + self.tw(&text, size)) / 2.0,
-                HAlign::Right => x - side - gap - self.tw(&text, size),
+                HAlign::Center => x - (side + gap + width) / 2.0,
+                HAlign::Right => x - side - gap - width,
             };
             let cy = match valign {
                 VAlign::Top => y + size / 2.0,

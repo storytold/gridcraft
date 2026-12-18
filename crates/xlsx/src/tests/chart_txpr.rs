@@ -117,6 +117,17 @@ fn a_scatter_horizontal_value_axis_keeps_the_x_text_role() {
 }
 
 #[test]
+fn a_horizontal_bar_value_axis_keeps_the_y_text_role() {
+    let mut ch = chart();
+    ch.kind = ChartKind::BarClustered;
+    ch.format.text.insert("x_axis".into(), ChartTextFormat { size: Some(8.0), ..Default::default() });
+    ch.format.text.insert("y_axis".into(), ChartTextFormat { size: Some(18.0), ..Default::default() });
+    let back = read(&without_extension(&written(&ch)));
+    assert_eq!(back.format.text.get("x_axis").and_then(|t| t.size), Some(8.0), "the category axis keeps X");
+    assert_eq!(back.format.text.get("y_axis").and_then(|t| t.size), Some(18.0), "the bottom value axis keeps Y");
+}
+
+#[test]
 fn native_text_properties_override_stored_ones() {
     let ch = styled();
     let xml = written(&ch).replace("sz=\"1800\"", "sz=\"1600\"");

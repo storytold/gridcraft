@@ -236,6 +236,91 @@ fn disabling_data_labels_suppresses_series_flags_and_keeps_them_stored() {
     assert!(labels.points[&1].delete, "the point override survives re-enabling: {labels:?}");
 }
 
+#[test]
+fn native_series_labels_follow_model_position_not_native_idx() {
+    let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="7"/><c:order val="0"/><c:dLbls><c:showVal val="1"/><c:showCatName val="0"/></c:dLbls></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+    let ch = read(xml);
+    let labels = ch.format.series.get(&0).and_then(|style| style.data_labels.as_ref()).expect("native series labels");
+    assert!(labels.show_value && !labels.show_category_name, "the block stays on model position 0: {labels:?}");
+}
+
+#[test]
+fn disabling_data_labels_hides_a_point_show_value_override_and_restores_it() {
+    let mut ch = chart();
+    ch.data_labels = false;
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            data_labels: Some(with_points(0, ChartPointLabels { show_value: Some(true), ..Default::default() })),
+            ..Default::default()
+        },
+    );
+    let xml = written(&ch);
+    let series = xml.split("<c:ser>").nth(1).and_then(|part| part.split("</c:ser>").next()).expect("series element");
+    assert!(!series.contains("<c:showVal val=\"1\"/>"), "disabled labels write no showing point block: {series}");
+    let back = read(&xml);
+    let stored = back.format.series[&0].data_labels.as_ref().expect("stored labels");
+    assert_eq!(stored.points[&0].show_value, Some(true), "the point override survives the disabled save");
+    let mut reenabled = back;
+    reenabled.data_labels = true;
+    let xml = written(&reenabled);
+    let series = xml.split("<c:ser>").nth(1).and_then(|part| part.split("</c:ser>").next()).expect("series element");
+    assert!(series.contains("<c:showVal val=\"1\"/>"), "re-enabling restores the point override: {series}");
+}
+
+#[test]
+fn a_deleted_point_label_keeps_its_stored_formatting() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            data_labels: Some(with_points(0, ChartPointLabels { delete: true, number_format: Some("0.00".into()), ..Default::default() })),
+            ..Default::default()
+        },
+    );
+    let xml = written(&ch);
+    let back = read(&xml);
+    let label = &back.format.series[&0].data_labels.as_ref().expect("labels").points[&0];
+    assert!(label.delete);
+    assert_eq!(label.number_format.as_deref(), Some("0.00"), "deleted point formatting stays stored");
+    let mut shown = back;
+    shown.format.series.get_mut(&0).expect("series").data_labels.as_mut().expect("labels").points.get_mut(&0).expect("point").delete = false;
+    let xml = written(&shown);
+    let series = xml.split("<c:ser>").nth(1).and_then(|part| part.split("</c:ser>").next()).expect("series element");
+    assert!(series.contains("formatCode=\"0.00\""), "un-deleting restores the format: {series}");
+
+    let mut grouped = chart();
+    grouped.data_labels = true;
+    grouped.format.data_label_options =
+        Some(with_points(0, ChartPointLabels { delete: true, number_format: Some("0.0".into()), ..Default::default() }));
+    let back = read(&written(&grouped));
+    let stored = &back.format.data_label_options.expect("group options").points[&0];
+    assert!(stored.delete && stored.number_format.as_deref() == Some("0.0"), "group point formatting survives: {stored:?}");
+}
+
+#[test]
+fn a_series_label_number_format_round_trips_natively() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            data_labels: Some(ChartDataLabels { show_value: true, number_format: Some("0.00".into()), ..Default::default() }),
+            ..Default::default()
+        },
+    );
+    let xml = written(&ch);
+    let series = xml.split("<c:ser>").nth(1).and_then(|part| part.split("</c:ser>").next()).expect("series element");
+    assert!(series.contains(r#"<c:numFmt formatCode="0.00" sourceLinked="0"/>"#), "series numFmt is written: {series}");
+    let back = read(&xml);
+    assert_eq!(
+        back.format.series[&0].data_labels.as_ref().and_then(|labels| labels.number_format.as_deref()),
+        Some("0.00"),
+        "series numFmt round-trips"
+    );
+}
+
 /// Deleting one point in one series must not hide that point in the other series.
 #[test]
 fn a_point_delete_in_one_series_does_not_reach_another() {

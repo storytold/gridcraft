@@ -133,14 +133,31 @@ fn prefix(part: &str, e: IoError) -> IoError {
 /// A zip package being written: every entry deflated, with one fixed timestamp.
 pub struct ZipOut {
     zip: craft_opc::ZipOut,
+    /// Decompressed bytes added so far, checked against the reader's package budget.
+    total: u64,
 }
 
 impl ZipOut {
     pub fn new() -> ZipOut {
-        ZipOut { zip: craft_opc::ZipOut::new() }
+        ZipOut { zip: craft_opc::ZipOut::new(), total: 0 }
     }
+    /// Adds an entry, refusing one that this version's reader would reject when opening the
+    /// package again: a part over [`MAX_PART`] or a package over [`MAX_TOTAL`].
     pub fn add(&mut self, name: &str, data: &[u8]) -> Result<(), IoError> {
-        self.zip.add(name, data, craft_opc::Compression::Deflate).map_err(error)
+        self.add_bounded(name, data, MAX_PART, MAX_TOTAL)
+    }
+    fn add_bounded(&mut self, name: &str, data: &[u8], max_part: u64, max_total: u64) -> Result<(), IoError> {
+        let size = data.len() as u64;
+        if size > max_part {
+            return Err(IoError::TooLarge(format!("{name} expands to more than {max_part} bytes")));
+        }
+        let total = self.total.saturating_add(size);
+        if total > max_total {
+            return Err(IoError::TooLarge(format!("package expands to more than {max_total} bytes")));
+        }
+        self.zip.add(name, data, craft_opc::Compression::Deflate).map_err(error)?;
+        self.total = total;
+        Ok(())
     }
     pub fn finish(self) -> Result<Vec<u8>, IoError> {
         self.zip.finish().map_err(error)
@@ -160,5 +177,16 @@ mod tests {
         assert_eq!(resolve("a", "../../../x"), "x");
         assert_eq!(split_dir("xl/workbook.xml"), ("xl", "workbook.xml"));
         assert_eq!(split_dir("x.xml"), ("", "x.xml"));
+    }
+
+    #[test]
+    fn writing_refuses_parts_and_packages_the_reader_would_reject() {
+        let mut zip = ZipOut::new();
+        let err = zip.add_bounded("xl/charts/chartEx1.xml", &[0u8; 2048], 1024, 4096).expect_err("oversized part");
+        assert!(matches!(&err, IoError::TooLarge(message) if message.contains("xl/charts/chartEx1.xml")), "{err}");
+        zip.add_bounded("a", &[0u8; 600], 1024, 1000).expect("fits");
+        let err = zip.add_bounded("b", &[0u8; 401], 1024, 1000).expect_err("oversized package");
+        assert!(matches!(&err, IoError::TooLarge(message) if message.contains("package")), "{err}");
+        zip.add_bounded("b", &[0u8; 400], 1024, 1000).expect("the refused part was not counted");
     }
 }

@@ -67,6 +67,16 @@ pub(super) fn replaces_marker(chart: &Chart, si: usize, j: usize) -> bool {
     point(chart, si, j).is_some_and(|p| p.marker.is_some() || p.marker_size.is_some())
 }
 
+/// Whether point `j`'s override actually draws a marker (rather than replacing it with `none`).
+pub(super) fn draws_marker_override(chart: &Chart, si: usize, j: usize) -> bool {
+    let Some(p) = point(chart, si, j) else { return false };
+    if p.marker.is_none() && p.marker_size.is_none() {
+        return false;
+    }
+    let symbol = p.marker.as_deref().or_else(|| chart.format.series.get(&si).and_then(|s| s.marker.as_deref())).unwrap_or("circle");
+    symbol != "none"
+}
+
 /// A drawn marker: shape, radius, fill and outline.
 pub(super) struct Mark<'a> {
     symbol: &'a str,

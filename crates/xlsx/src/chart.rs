@@ -813,9 +813,9 @@ fn read_format(
     });
     read_legend_overlay(&mut format, root);
     merge_native_surface_with(&mut format.legend, root.path(&["chart", "legend", "spPr"]), pictures);
-    read_data_label_options(&mut format, plot, series, pictures);
+    let native_labels = read_data_label_options(&mut format, plot, series, pictures);
     read_axis_format(&mut format, plot, pictures, primary, primary_kind);
-    read_series_formats(plot, series, &mut format, pictures);
+    read_series_formats(plot, series, &mut format, pictures, native_labels);
     let bar_chart = plot.children.iter().find(|g| g.name == "barChart");
     format.gap_width = bar_chart.and_then(|group| group.child_val("gapWidth")).and_then(|s| s.parse::<f32>().ok()).filter(|v| *v != 150.0);
     format.overlap = bar_chart.and_then(|group| {
@@ -825,7 +825,7 @@ fn read_format(
     });
     merge_native_surface_with(&mut format.plot_area, plot.child("spPr"), pictures);
     merge_native_surface_with(&mut format.chart_area, root.child("spPr"), pictures);
-    merge_native_text(&mut format, root, plot, pictures, primary);
+    merge_native_text(&mut format, root, plot, pictures, primary, primary_kind);
     sanitize_chart_format(&mut format);
     format
 }
@@ -890,7 +890,13 @@ fn read_axis_format(format: &mut gridcraft_model::ChartFormat, plot: &El, pictur
 }
 
 /// Reads each XML series' native format and overlays the extension's stored per-series fallback.
-fn read_series_formats(plot: &El, series: &mut [Series], format: &mut gridcraft_model::ChartFormat, pictures: PictureLookup<'_>) {
+fn read_series_formats(
+    plot: &El,
+    series: &mut [Series],
+    format: &mut gridcraft_model::ChartFormat,
+    pictures: PictureLookup<'_>,
+    mut native_labels: std::collections::BTreeMap<usize, (gridcraft_model::ChartDataLabels, bool)>,
+) {
     // Extension keys are native c:idx values. Combo groups can put series in a different XML
     // order, and the model sorts series by c:order, so map each XML series to the position it
     // took in the model before keying overrides by it.
@@ -956,6 +962,10 @@ fn read_series_formats(plot: &El, series: &mut [Series], format: &mut gridcraft_
                 }
                 if let Some(effects) = ser.child("spPr").and_then(|sp| sp.child("effectLst")) {
                     style.effects = read_effects(Some(effects));
+                }
+                if let Some((labels, inherit)) = native_labels.remove(&index) {
+                    style.data_labels = Some(labels);
+                    style.data_labels_inherit = inherit;
                 }
                 if style != gridcraft_model::ChartSeriesFormat::default() {
                     format.series.insert(index, style);
@@ -1089,6 +1099,10 @@ fn read_series_formats(plot: &El, series: &mut [Series], format: &mut gridcraft_
             if let Some(custom) = custom {
                 merge_stored_series(&mut spec, custom, ser, bar_area);
             }
+            if let Some((labels, inherit)) = native_labels.remove(&index) {
+                spec.data_labels = Some(labels);
+                spec.data_labels_inherit = inherit;
+            }
             // The native solid is a fill override when the extension recorded one. Restore the
             // series' own colour from that record so clearing the override can reach it again.
             if series_fill.is_some()
@@ -1193,8 +1207,13 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
 }
 
 /// Reads chart-group data-label options into the format. Only a `dLbls` that shows labels
-/// speaks for the group options; point overrides from a series `dLbls` stay with that series.
-fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El, series: &mut [Series], pictures: PictureLookup<'_>) {
+/// speaks for the group options; native series blocks are returned keyed by model position.
+fn read_data_label_options(
+    format: &mut gridcraft_model::ChartFormat,
+    plot: &El,
+    series: &mut [Series],
+    pictures: PictureLookup<'_>,
+) -> std::collections::BTreeMap<usize, (gridcraft_model::ChartDataLabels, bool)> {
     let groups: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).collect();
     // The first group whose `dLbls` actually shows labels speaks for the options; a later group
     // can be the visible one when an earlier chart group deletes or hides its labels.
@@ -1220,21 +1239,24 @@ fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El,
         }
         None => ordinal,
     };
+    let mut native_labels: std::collections::BTreeMap<usize, (gridcraft_model::ChartDataLabels, bool)> = std::collections::BTreeMap::new();
     for (ordinal, ser) in xml_series.iter().enumerate() {
         let Some(dl) = ser.child("dLbls") else { continue };
         let mut series_points = std::collections::BTreeMap::new();
         read_point_labels(&mut series_points, dl, pictures);
+        let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
         let has_content = ["showVal", "showSerName", "showCatName", "showPercent", "showLegendKey"].iter().any(|name| dl.child(name).is_some());
-        if series_points.is_empty() && !has_content {
+        let number_format = dl.child("numFmt").and_then(unlinked_number_format).map(str::to_string);
+        if series_points.is_empty() && !has_content && number_format.is_none() {
             continue;
         }
-        let index = model_index(ordinal);
-        let style = format.series.entry(index).or_default();
-        if has_content {
+        let native_idx = ser.child_val("idx").and_then(|value| value.parse::<usize>().ok());
+        let existing = native_idx.and_then(|idx| format.series.get(&idx));
+        let mut block = existing.and_then(|style| style.data_labels.clone()).unwrap_or_default();
+        let mut inherit = existing.is_some_and(|style| style.data_labels_inherit);
+        if has_content || number_format.is_some() {
             // A series that states its own content flags overrides the group; absent flags keep
             // what the block already had (or the default for a newly created block).
-            let block = style.data_labels.get_or_insert_with(Default::default);
-            let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
             if let Some(value) = flag("showVal") {
                 block.show_value = value;
             }
@@ -1250,21 +1272,23 @@ fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El,
             if let Some(value) = flag("showLegendKey") {
                 block.show_legend_key = value;
             }
-            style.data_labels_inherit = false;
-        } else if style.data_labels.is_none() {
+            if number_format.is_some() {
+                block.number_format = number_format;
+            }
+            inherit = false;
+        } else if existing.and_then(|style| style.data_labels.as_ref()).is_none() {
             // A block with only `c:dLbl` children inherited the group content: keep the
             // override series-local and leave the content to the chart-wide options.
-            style.data_labels = Some(Default::default());
-            style.data_labels_inherit = true;
+            inherit = true;
         }
-        if !series_points.is_empty()
-            && let Some(block) = style.data_labels.as_mut()
-        {
-            block.points.extend(series_points);
+        for (point_index, native) in series_points {
+            let merged = merge_point_labels(block.points.get(&point_index), &native);
+            block.points.insert(point_index, merged);
         }
+        native_labels.insert(model_index(ordinal), (block, inherit));
     }
     if group.is_none() && points.is_empty() {
-        return;
+        return native_labels;
     }
     let mut options = format.data_label_options.take().unwrap_or_default();
     if let Some(dl) = group {
@@ -1302,9 +1326,12 @@ fn read_data_label_options(format: &mut gridcraft_model::ChartFormat, plot: &El,
             options.text.effects = Default::default();
         }
     }
-    // A native point entry replaces the stored extension entry with the same index.
-    options.points.extend(points);
+    for (index, native) in points {
+        let merged = merge_point_labels(options.points.get(&index), &native);
+        options.points.insert(index, merged);
+    }
     format.data_label_options = (!options.is_default()).then_some(options);
+    native_labels
 }
 
 /// Overlays one native axis's explicit options over the extension's stored axis options.
@@ -1628,6 +1655,48 @@ fn read_point_formats(ser: &El, count: Option<u32>) -> std::collections::BTreeMa
     points
 }
 
+/// Overlays a native point-label block on its stored extension counterpart: a native delete
+/// keeps the stored formatting so clearing the delete restores it.
+fn merge_point_labels(
+    stored: Option<&gridcraft_model::ChartPointLabels>,
+    native: &gridcraft_model::ChartPointLabels,
+) -> gridcraft_model::ChartPointLabels {
+    let mut merged = stored.cloned().unwrap_or_default();
+    if native.delete {
+        merged.delete = true;
+        return merged;
+    }
+    merged.delete = false;
+    if native.show_value.is_some() {
+        merged.show_value = native.show_value;
+    }
+    if native.show_series_name.is_some() {
+        merged.show_series_name = native.show_series_name;
+    }
+    if native.show_category_name.is_some() {
+        merged.show_category_name = native.show_category_name;
+    }
+    if native.show_percentage.is_some() {
+        merged.show_percentage = native.show_percentage;
+    }
+    if native.show_legend_key.is_some() {
+        merged.show_legend_key = native.show_legend_key;
+    }
+    if native.position.is_some() {
+        merged.position = native.position.clone();
+    }
+    if native.number_format.is_some() {
+        merged.number_format = native.number_format.clone();
+    }
+    if native.fill != Default::default() {
+        merged.fill = native.fill.clone();
+    }
+    if native.text != Default::default() {
+        merged.text = native.text.clone();
+    }
+    merged
+}
+
 /// A native point override over its stored extension counterpart, property by property.
 fn merge_native_point(
     native: &gridcraft_model::ChartPointFormat,
@@ -1786,6 +1855,35 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
     }
 }
 
+/// When native data-label text only restates the extension's `data_label_options.text` fill
+/// override, keep the stored role picture/pattern/gradient as the fallback beneath it.
+pub(crate) fn preserve_data_label_role_fallback(
+    format: &gridcraft_model::ChartFormat,
+    options: &gridcraft_model::ChartDataLabels,
+    role: &str,
+    native: &mut gridcraft_model::ChartTextFormat,
+) {
+    if role != "data_labels" {
+        return;
+    }
+    let has_fallback =
+        format.text.get("data_labels").is_some_and(|style| style.picture.is_some() || style.pattern.is_some() || style.gradient.is_some());
+    if !has_fallback || native.picture.is_some() {
+        return;
+    }
+    if let Some(pattern) = native.pattern.as_ref() {
+        if Some(pattern) == options.text.pattern.as_ref() {
+            native.pattern = None;
+        }
+    } else if let Some(gradient) = native.gradient.as_ref() {
+        if Some(gradient) == options.text.gradient.as_ref() {
+            native.gradient = None;
+        }
+    } else if native.color.is_some() && native.color == options.text.color {
+        native.color = None;
+    }
+}
+
 /// Whether any text-property layer of a part states an `a:effectLst`, even an empty one.
 pub(crate) fn part_states_effects(part: &El) -> bool {
     let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
@@ -1801,7 +1899,14 @@ pub(crate) fn part_states_effects(part: &El) -> bool {
 
 /// Reads the chart's native `c:txPr` text properties into their roles: the chart-wide default,
 /// title, legend, data labels, and each primary axis's tick labels and title.
-fn merge_native_text(format: &mut gridcraft_model::ChartFormat, root: &El, plot: &El, pictures: PictureLookup<'_>, primary: &[&str]) {
+fn merge_native_text(
+    format: &mut gridcraft_model::ChartFormat,
+    root: &El,
+    plot: &El,
+    pictures: PictureLookup<'_>,
+    primary: &[&str],
+    primary_kind: ChartKind,
+) {
     fn merge(format: &mut gridcraft_model::ChartFormat, role: &str, part: Option<&El>, pictures: PictureLookup<'_>) {
         let Some(part) = part else { return };
         let mut native = text_props_from_part_with(part, pictures);
@@ -1810,18 +1915,10 @@ fn merge_native_text(format: &mut gridcraft_model::ChartFormat, root: &El, plot:
             return;
         }
         // The group `dLbls` `txPr` is the flattened merge of the role and the extension's
-        // `data_label_options.text`. When it only restates the stored options colour, it is that
-        // override, not a role edit: keep any role picture/pattern/gradient stored in the
-        // extension as the fallback for when the override is cleared.
-        if role == "data_labels"
-            && native.picture.is_none()
-            && native.pattern.is_none()
-            && native.gradient.is_none()
-            && native.color.is_some()
-            && format.data_label_options.as_ref().is_some_and(|options| options.text.color == native.color)
-            && format.text.get(role).is_some_and(|style| style.picture.is_some() || style.pattern.is_some() || style.gradient.is_some())
-        {
-            native.color = None;
+        // `data_label_options.text`. When it only restates a stored override, keep the stored
+        // role picture/pattern/gradient as the fallback beneath it.
+        if let Some(options) = format.data_label_options.as_ref() {
+            preserve_data_label_role_fallback(&*format, options, role, &mut native);
         }
         let target = format.text.entry(role.to_string()).or_default();
         merge_text_props(target, &native);
@@ -1835,9 +1932,13 @@ fn merge_native_text(format: &mut gridcraft_model::ChartFormat, root: &El, plot:
     merge(format, "data_labels", plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls")), pictures);
     // The category axis is the chart's x role wherever it is drawn (a bar chart puts it on the
     // left); a value axis is x only as a scatter chart's horizontal axis.
-    let role_is_x = |a: &El| match a.name.as_str() {
-        "catAx" | "dateAx" => true,
-        _ => matches!(a.child_val("axPos"), Some("b" | "t")),
+    let scatter_axes = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+    let role_is_x = |a: &El| {
+        if scatter_axes {
+            a.name == "valAx" && matches!(a.child_val("axPos"), Some("b" | "t"))
+        } else {
+            matches!(a.name.as_str(), "catAx" | "dateAx")
+        }
     };
     let axes = || {
         plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")).map(|a| {
@@ -3410,14 +3511,24 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
 /// content flags. Empty when the series has nothing native to state.
 fn series_labels_xml(style: &gridcraft_model::ChartSeriesFormat, show_labels: bool, sink: &mut dyn PictureSink) -> String {
     let Some(labels) = style.data_labels.as_ref() else { return String::new() };
-    if labels.points.is_empty() && !(show_labels && !style.data_labels_inherit) {
+    if labels.points.is_empty() && labels.number_format.is_none() && !(show_labels && !style.data_labels_inherit) {
         return String::new();
     }
-    let mut dl = String::from("<c:dLbls>");
+    let mut body = String::new();
     for (index, label) in &labels.points {
-        if *label != gridcraft_model::ChartPointLabels::default() {
-            dl.push_str(&point_labels_xml(*index, label, sink));
+        if *label == gridcraft_model::ChartPointLabels::default() {
+            continue;
         }
+        // While chart labels are off, only a point delete is safe to state natively: a show flag
+        // would override the group's `showVal=0` in Excel. Stored point content stays in the
+        // extension and returns when the master switch is re-enabled.
+        if !show_labels && !label.delete {
+            continue;
+        }
+        body.push_str(&point_labels_xml(*index, label, sink));
+    }
+    if let Some(number_format) = labels.number_format.as_deref().filter(|format| !format.is_empty()) {
+        let _ = write!(body, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
     }
     // Explicit series flags override the chart group's content natively, so a reader that
     // ignores the GridCraft extension still sees them. While the chart-level Data Labels
@@ -3434,11 +3545,10 @@ fn series_labels_xml(style: &gridcraft_model::ChartSeriesFormat, show_labels: bo
             ("showBubbleSize", false),
         ];
         for (name, value) in flags {
-            let _ = write!(dl, "<c:{name} val=\"{}\"/>", u8::from(value));
+            let _ = write!(body, "<c:{name} val=\"{}\"/>", u8::from(value));
         }
     }
-    dl.push_str("</c:dLbls>");
-    dl
+    if body.is_empty() { String::new() } else { format!("<c:dLbls>{body}</c:dLbls>") }
 }
 
 /// `<c:trendline>` with children in schema order: name, spPr, trendlineType, order, period,
@@ -4058,14 +4168,20 @@ fn stored_series_format(ch: &Chart) -> gridcraft_model::ChartFormat {
             }
         }
         // Native `c:ser/c:dLbls` now carries the series' point overrides; don't keep a second
-        // copy in the extension that would hide a later native edit. A point-only block has
-        // nothing left to store once its points are native.
+        // copy in the extension that would hide a later native edit. Deleted points keep their
+        // stored formatting because native `c:dLbl` states only the delete; while Data Labels is
+        // off, all point blocks stay stored because non-delete entries are suppressed natively.
         if let Some(style) = format.series.get_mut(&i) {
-            if style.data_labels_inherit {
-                style.data_labels = None;
+            if let Some(labels) = style.data_labels.as_mut() {
+                if ch.data_labels {
+                    labels.points.retain(|_, label| label.delete);
+                    if style.data_labels_inherit && labels.points.is_empty() {
+                        style.data_labels = None;
+                        style.data_labels_inherit = false;
+                    }
+                }
+            } else if style.data_labels_inherit {
                 style.data_labels_inherit = false;
-            } else if let Some(labels) = style.data_labels.as_mut() {
-                labels.points.clear();
             }
         }
     }

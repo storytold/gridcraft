@@ -24,6 +24,10 @@ const MAX_FILL_POINTS: usize = 1 << 22;
 /// retains at most ~24 MiB of prepared geometry; the scan-work allowance only counts scanning,
 /// not the edge vectors a same-colour run would otherwise hold until its colour changes.
 const MAX_OPAQUE_BATCH_EDGES: usize = 1 << 20;
+/// Most row-span entries (coalesced runs plus their intervals) a deferred opaque scan may retain.
+/// Past this the scan stops like the work allowance does, so a path with a distinct span on every
+/// row cannot retain unbounded row state before the colour changes.
+const MAX_CARRY_ENTRIES: usize = 1 << 17;
 
 /// Most points one stroked polyline may have: more is skipped before any segment path is built
 /// (each segment becomes its own quad). Charts hold at most 100,000 points per series and draw far
@@ -69,8 +73,11 @@ struct Canvas {
     work: u64,
     /// Same-colour opaque fills waiting to be scan-converted together.
     opaque: Option<OpaqueBatch>,
-    /// Unioned row spans from capacity-flushed chunks of the current same-colour opaque run.
-    carry: BTreeMap<usize, RowSpans>,
+    /// Coalesced row runs from capacity-flushed chunks of the current same-colour opaque run:
+    /// start row -> (exclusive end row, spans shared by every row in the run).
+    carry: BTreeMap<usize, (usize, RowSpans)>,
+    /// Entries in [`Self::carry`]: one per run plus one per interval it holds.
+    carry_entries: usize,
     /// Colour of the carried spans, or `None` when nothing is carried.
     carry_color: Option<Rgba>,
 }
@@ -83,12 +90,122 @@ impl Canvas {
             self.scan_batch(batch, false);
         }
         if let Some(color) = self.carry_color.take() {
-            for (y, spans) in std::mem::take(&mut self.carry) {
-                self.blend_row(y, &spans, color);
+            for (y0, (y1, spans)) in std::mem::take(&mut self.carry) {
+                for y in y0..y1 {
+                    self.blend_row(y, &spans, color);
+                }
             }
         } else {
             self.carry.clear();
         }
+        self.carry_entries = 0;
+    }
+
+    /// Unions a new constant-span row run into the carried map, splitting existing runs on the
+    /// overlap and coalescing identical adjacent pieces so long uniform bands stay one entry.
+    /// Returns false (leaving the map unchanged) when the result would exceed
+    /// [`MAX_CARRY_ENTRIES`].
+    fn insert_carry_run(&mut self, y0: usize, y1: usize, spans: RowSpans) -> bool {
+        if y0 >= y1 || spans.iter().all(Vec::is_empty) {
+            return true;
+        }
+        // Runs are disjoint and sorted, so only a run starting in `[y0, y1)` or the one run
+        // containing `y0` can overlap.
+        let mut keys: Vec<usize> = self.carry.range(y0..y1).map(|(start, _)| *start).collect();
+        if let Some((&start, (end, _))) = self.carry.range(..y0).next_back()
+            && *end > y0
+        {
+            keys.insert(0, start);
+        }
+        let mut overlaps: Vec<(usize, usize, RowSpans)> = Vec::with_capacity(keys.len());
+        let mut removed_entries = 0;
+        for key in keys {
+            if let Some((end, old)) = self.carry.remove(&key) {
+                removed_entries += carry_entries(&old);
+                overlaps.push((key, end, old));
+            }
+        }
+        let mut bounds = vec![y0, y1];
+        for (a, b, _) in &overlaps {
+            bounds.push((*a).max(y0).min(y1));
+            bounds.push((*b).max(y0).min(y1));
+        }
+        bounds.sort_unstable();
+        bounds.dedup();
+        let mut pieces: Vec<(usize, usize, RowSpans)> = Vec::new();
+        for pair in bounds.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a >= b {
+                continue;
+            }
+            let mut piece: RowSpans = std::array::from_fn(|_| Vec::new());
+            for (d, s) in piece.iter_mut().zip(spans.iter()) {
+                d.extend(s.iter().copied());
+            }
+            for (ra, rb, rs) in &overlaps {
+                if *ra <= a && *rb >= b {
+                    for (d, s) in piece.iter_mut().zip(rs.iter()) {
+                        d.extend(s.iter().copied());
+                    }
+                }
+            }
+            for sub in &mut piece {
+                merge_intervals(sub);
+            }
+            if piece.iter().all(Vec::is_empty) {
+                continue;
+            }
+            if let Some(last) = pieces.last_mut()
+                && last.1 == a
+                && same_spans(&last.2, &piece)
+            {
+                last.1 = b;
+                continue;
+            }
+            pieces.push((a, b, piece));
+        }
+        for (ra, rb, rs) in &overlaps {
+            if *ra < y0 {
+                let end = (*rb).min(y0);
+                if *ra < end {
+                    pieces.push((*ra, end, rs.clone()));
+                }
+            }
+            if *rb > y1 {
+                let start = (*ra).max(y1);
+                if start < *rb {
+                    pieces.push((start, *rb, rs.clone()));
+                }
+            }
+        }
+        pieces.sort_by_key(|piece| piece.0);
+        let mut coalesced: Vec<(usize, usize, RowSpans)> = Vec::with_capacity(pieces.len());
+        for (a, b, piece) in pieces {
+            if a >= b || piece.iter().all(Vec::is_empty) {
+                continue;
+            }
+            if let Some(last) = coalesced.last_mut()
+                && last.1 == a
+                && same_spans(&last.2, &piece)
+            {
+                last.1 = b;
+                continue;
+            }
+            coalesced.push((a, b, piece));
+        }
+        let added_entries: usize = coalesced.iter().map(|(_, _, piece)| carry_entries(piece)).sum();
+        let kept_entries = self.carry_entries.saturating_sub(removed_entries);
+        if kept_entries.saturating_add(added_entries) > MAX_CARRY_ENTRIES {
+            for (ra, rb, rs) in overlaps {
+                self.carry.insert(ra, (rb, rs));
+            }
+            return false;
+        }
+        for (a, b, piece) in coalesced {
+            self.carry.insert(a, (b, piece));
+        }
+        self.carry_entries = kept_entries + added_entries;
+        true
     }
 
     /// Blends one row's already-unioned spans with the row's accumulated coverage.
@@ -143,6 +260,38 @@ impl Canvas {
         let mut active_paths: Vec<usize> = Vec::new();
         let mut spans: RowSpans = std::array::from_fn(|_| Vec::new());
         let mut xs: Vec<f32> = Vec::new();
+        let mut deferred_runs: Vec<(usize, usize, RowSpans)> = Vec::new();
+        let mut deferred_entries = 0usize;
+        let mut overlap: Vec<(usize, usize, RowSpans)> = Vec::new();
+        if !defer {
+            let mut keys: Vec<usize> = self.carry.range(min_row..max_row).map(|(start, _)| *start).collect();
+            if let Some((&start, (end, _))) = self.carry.range(..min_row).next_back()
+                && *end > min_row
+            {
+                keys.insert(0, start);
+            }
+            for key in keys {
+                if let Some((end, carried)) = self.carry.remove(&key) {
+                    let cost = carry_entries(&carried);
+                    self.carry_entries = self.carry_entries.saturating_sub(cost);
+                    if key < min_row {
+                        self.carry_entries += cost;
+                        self.carry.insert(key, (min_row, carried.clone()));
+                    }
+                    if end > max_row {
+                        self.carry_entries += cost;
+                        self.carry.insert(max_row, (end, carried.clone()));
+                    }
+                    let a = key.max(min_row);
+                    let b = end.min(max_row);
+                    if a < b {
+                        overlap.push((a, b, carried));
+                    }
+                }
+            }
+        }
+        let mut overlap_index = 0usize;
+        let mut processed_end = min_row;
         for py in min_row..max_row {
             for sub in &mut spans {
                 sub.clear();
@@ -205,30 +354,36 @@ impl Canvas {
             for sub in &mut spans {
                 merge_intervals(sub);
             }
+            processed_end = py + 1;
             let has_spans = spans.iter().any(|sub| !sub.is_empty());
             if defer {
                 if !has_spans {
                     continue;
                 }
-                match self.carry.entry(py) {
-                    std::collections::btree_map::Entry::Occupied(mut entry) => {
-                        let existing = entry.get_mut();
-                        for (dst, src) in existing.iter_mut().zip(spans.iter_mut()) {
-                            dst.append(src);
-                            merge_intervals(dst);
-                        }
+                if let Some(last) = deferred_runs.last_mut()
+                    && last.1 == py
+                    && same_spans(&last.2, &spans)
+                {
+                    last.1 = py + 1;
+                } else {
+                    let cost = carry_entries(&spans);
+                    if self.carry_entries.saturating_add(deferred_entries).saturating_add(cost) > MAX_CARRY_ENTRIES {
+                        self.work = 0;
+                        break;
                     }
-                    std::collections::btree_map::Entry::Vacant(entry) => {
-                        let taken = std::mem::replace(&mut spans, std::array::from_fn(|_| Vec::new()));
-                        entry.insert(taken);
-                    }
+                    deferred_entries += cost;
+                    let taken = std::mem::replace(&mut spans, std::array::from_fn(|_| Vec::new()));
+                    deferred_runs.push((py, py + 1, taken));
                 }
             } else {
-                let carried = self.carry.remove(&py);
+                while overlap_index < overlap.len() && overlap[overlap_index].1 <= py {
+                    overlap_index += 1;
+                }
+                let carried = overlap.get(overlap_index).filter(|(a, b, _)| *a <= py && py < *b).map(|(_, _, s)| s);
                 if !has_spans && carried.is_none() {
                     continue;
                 }
-                let mut merged = carried.unwrap_or_else(|| std::array::from_fn(|_| Vec::new()));
+                let mut merged = carried.cloned().unwrap_or_else(|| std::array::from_fn(|_| Vec::new()));
                 for (dst, src) in merged.iter_mut().zip(spans.iter_mut()) {
                     dst.append(src);
                     merge_intervals(dst);
@@ -237,7 +392,24 @@ impl Canvas {
             }
         }
         if defer {
+            for (y0, y1, carried) in deferred_runs {
+                if !self.insert_carry_run(y0, y1, carried) {
+                    self.work = 0;
+                    break;
+                }
+            }
             self.carry_color = (!self.carry.is_empty()).then_some(batch.color);
+        } else {
+            for (a, b, carried) in overlap {
+                if b <= processed_end {
+                    continue;
+                }
+                let start = a.max(processed_end);
+                if start < b && !self.insert_carry_run(start, b, carried) {
+                    self.work = 0;
+                    break;
+                }
+            }
         }
     }
 
@@ -328,6 +500,16 @@ impl Canvas {
             self.scan_batch(OpaqueBatch { color, paths: vec![prepared], edges: 0 }, false);
         }
     }
+}
+
+/// Whether two row-span sets cover exactly the same intervals.
+fn same_spans(a: &RowSpans, b: &RowSpans) -> bool {
+    a.iter().zip(b).all(|(left, right)| left == right)
+}
+
+/// Entries one carried row run occupies: the run itself plus each interval it holds.
+fn carry_entries(spans: &RowSpans) -> usize {
+    1 + spans.iter().map(Vec::len).sum::<usize>()
 }
 
 /// Sorts and coalesces overlapping horizontal intervals.
@@ -593,7 +775,8 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
     for _ in 0..w * h {
         buf.extend_from_slice(&background);
     }
-    let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK, opaque: None, carry: BTreeMap::new(), carry_color: None };
+    let mut cv =
+        Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK, opaque: None, carry: BTreeMap::new(), carry_entries: 0, carry_color: None };
     // Tiles of one picture share their encoded bytes; decode each payload once per call.
     let mut retained: u64 = 0;
     let mut pictures: std::collections::HashMap<(usize, String), Option<image::RgbaImage>> = std::collections::HashMap::new();
@@ -738,6 +921,7 @@ mod tests {
             work: 2 * SUB as u64 * 4 + 16,
             opaque: None,
             carry: BTreeMap::new(),
+            carry_entries: 0,
             carry_color: None,
         };
         cv.fill(&square, [255; 4]);
@@ -769,8 +953,17 @@ mod tests {
         let n = MAX_OPAQUE_BATCH_EDGES / 2 + 10;
         let pts: Vec<[f32; 2]> = (0..=n).map(|i| [if i % 2 == 0 { 0.0 } else { 1.0 }, i as f32 * 0.01]).collect();
         let path = vec![pts];
-        let mut cv =
-            Canvas { w: 4, h: 4, buf: vec![0; 64], acc: Vec::new(), work: u64::MAX, opaque: None, carry: BTreeMap::new(), carry_color: None };
+        let mut cv = Canvas {
+            w: 4,
+            h: 4,
+            buf: vec![0; 64],
+            acc: Vec::new(),
+            work: u64::MAX,
+            opaque: None,
+            carry: BTreeMap::new(),
+            carry_entries: 0,
+            carry_color: None,
+        };
         cv.fill(&path, [255, 0, 0, 255]);
         cv.fill(&path, [255, 0, 0, 255]);
         let queued = cv.opaque.as_ref().expect("second path is queued");
@@ -803,6 +996,63 @@ mod tests {
         assert_eq!(&identical[edge..edge + 4], &[255, 0, 0, 128], "identical halves union to half coverage");
         let adjacent = rasterize(&[left(), rect(2.5, 4.0, n)], 4, 4, [0, 0, 0, 0]);
         assert_eq!(&adjacent[edge..edge + 4], &[255, 0, 0, 255], "adjacent halves fill the shared boundary pixel");
+    }
+
+    #[test]
+    fn deferred_carry_coalesces_uniform_rows() {
+        let n = MAX_OPAQUE_BATCH_EDGES / 2 + 1;
+        let h = 1_000usize;
+        let mut pts = Vec::with_capacity(2 * n + 2);
+        pts.push([1.0, 0.0]);
+        for k in 1..=n {
+            pts.push([1.0, h as f32 * k as f32 / n as f32]);
+        }
+        pts.push([0.0, h as f32]);
+        for k in 1..=n {
+            pts.push([0.0, h as f32 - h as f32 * k as f32 / n as f32]);
+        }
+        let mut cv = Canvas {
+            w: 2,
+            h,
+            buf: vec![0; 2 * h * 4],
+            acc: Vec::new(),
+            work: u64::MAX,
+            opaque: None,
+            carry: BTreeMap::new(),
+            carry_entries: 0,
+            carry_color: None,
+        };
+        cv.fill(&vec![pts], [255, 0, 0, 255]);
+        assert!(cv.carry.len() <= 2, "uniform rows coalesce into a run: {} entries", cv.carry.len());
+        cv.flush_cover();
+        assert!(cv.buf[3] > 0, "the coalesced band still paints");
+    }
+
+    #[test]
+    fn carried_row_state_is_bounded() {
+        let mut cv = Canvas {
+            w: 1,
+            h: 1,
+            buf: vec![0; 4],
+            acc: Vec::new(),
+            work: u64::MAX,
+            opaque: None,
+            carry: BTreeMap::new(),
+            carry_entries: 0,
+            carry_color: None,
+        };
+        let mut refused = false;
+        for y in 0..MAX_CARRY_ENTRIES + 10 {
+            let mut spans: RowSpans = std::array::from_fn(|_| Vec::new());
+            spans[0].push((y as f32, y as f32 + 1.0));
+            if !cv.insert_carry_run(y, y + 1, spans) {
+                refused = true;
+                break;
+            }
+        }
+        assert!(refused, "distinct row spans stop at the carry allowance");
+        assert!(cv.carry_entries <= MAX_CARRY_ENTRIES, "carried entries stay bounded: {}", cv.carry_entries);
+        assert_eq!(cv.carry_entries, (cv.carry.len() * 2), "entries track the stored runs");
     }
 
     /// Identical overlapping opaque fills cover the same half of a boundary pixel twice; their
