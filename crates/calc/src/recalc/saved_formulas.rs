@@ -87,7 +87,7 @@ fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(u
             }
         };
         match expr {
-            Expr::Name(name) if !locals.iter().any(|local| same_name(local, name)) => {
+            Expr::Name(name) if !gridcraft_formula::may_be_bound(name) || !locals.iter().any(|local| same_name(local, name)) => {
                 if let Some((_, _, Some(definition))) = wb.parsed_name_reference(sheet, name)
                     && enter_name(wb, definition, sheet, followed)
                 {
@@ -134,7 +134,7 @@ fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(u
                     }
                     continue;
                 }
-                if !is_known_function(name) && !locals.iter().any(|local| same_name(local, name)) {
+                if !is_known_function(name) && (!gridcraft_formula::may_be_bound(name) || !locals.iter().any(|local| same_name(local, name))) {
                     let visible_name = wb.parsed_name_reference(sheet, name).and_then(|(_, _, definition)| definition);
                     if visible_name.is_none_or(|definition| enter_name(wb, definition, sheet, followed)) {
                         return true;
@@ -189,13 +189,16 @@ mod tests {
     #[test]
     fn saved_formula_scan_follows_defined_names_with_evaluator_scope_and_bindings() {
         let mut wb = Workbook::new();
-        wb.names.push(name("Missing", None, "AddInFunction()"));
+        wb.names.push(name("Missing", None, "LAMBDA(x,AddInFunction())"));
         wb.names.push(name("Alias", None, "Missing"));
         wb.names.push(name("Scoped", Some(0), "7"));
         wb.names.push(name("Scoped", None, "AddInFunction()"));
 
         assert!(contains_unavailable_candidate(&wb, 0, &parse("Alias").unwrap()));
         assert!(!contains_unavailable_candidate(&wb, 0, &parse("LET(Missing,LAMBDA(x,x),Missing(1))").unwrap()));
+        assert!(!contains_unavailable_candidate(&wb, 0, &parse("LET(Missing,7,Missing)").unwrap()));
+        assert!(contains_unavailable_candidate(&wb, 0, &parse("LET([0]!Missing,7,[0]!Missing)").unwrap()));
+        assert!(contains_unavailable_candidate(&wb, 0, &parse("LET([0]!Missing,LAMBDA(x,x),[0]!Missing(1))").unwrap()));
         assert!(!contains_unavailable_candidate(&wb, 0, &parse("Scoped").unwrap()));
         assert!(contains_unavailable_candidate(&wb, 0, &parse("[0]!Scoped").unwrap()));
     }
@@ -239,6 +242,7 @@ mod tests {
             (1, "=ExternalValue", Value::text("kept")),
             (2, "=NoSuchName", Value::Number(99.0)),
             (3, "=LET(Missing,7,Missing)", Value::Number(99.0)),
+            (4, "=LET([0]!Missing,7,[0]!Missing)", Value::Number(23.0)),
         ] {
             sheet.cells.set(CellRef::new(0, col), Cell { value, ..Cell::formula(Formula::new(formula)) });
         }
@@ -249,13 +253,19 @@ mod tests {
         let mut calc = Calc::new();
         assert_eq!(
             calc.recalc_all_with_saved_unavailable(&mut wb),
-            [((0, CellRef::new(0, 0)), UnknownFunction), ((0, CellRef::new(0, 1)), ExternalWorkbook), ((1, CellRef::new(0, 0)), UnknownFunction),]
+            [
+                ((0, CellRef::new(0, 0)), UnknownFunction),
+                ((0, CellRef::new(0, 1)), ExternalWorkbook),
+                ((0, CellRef::new(0, 4)), UnknownFunction),
+                ((1, CellRef::new(0, 0)), UnknownFunction),
+            ]
         );
         let sheet = wb.sheet(0).unwrap();
         assert_eq!(sheet.value(CellRef::new(0, 0)), Value::Number(41.0));
         assert_eq!(sheet.value(CellRef::new(0, 1)), Value::text("kept"));
         assert_eq!(sheet.value(CellRef::new(0, 2)), Value::Error(CellError::Name));
         assert_eq!(sheet.value(CellRef::new(0, 3)), Value::Number(7.0));
+        assert_eq!(sheet.value(CellRef::new(0, 4)), Value::Number(23.0));
         assert_eq!(wb.sheet(1).unwrap().value(CellRef::new(0, 0)), Value::Number(17.0));
     }
 }
