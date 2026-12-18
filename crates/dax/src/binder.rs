@@ -267,7 +267,7 @@ impl<'a> Binder<'a> {
             // as bare names. The parser cannot tell them from table/measure names, so each
             // documented slot is matched by function and position below; anything else goes
             // through normal name resolution.
-            let keyword = keyword_argument(spec.name, call.args.len(), index, arg)?;
+            let keyword = keyword_argument(spec.name, &call.args, index, arg)?;
             if let Some(keyword) = keyword {
                 args.push(BoundExpr::Keyword(keyword));
             } else {
@@ -282,7 +282,7 @@ impl<'a> Binder<'a> {
 /// value. Matching is by function and position so a documented word is never captured by a
 /// table, measure or in-scope variable; `DATEDIFF`'s interval is the single slot whose unknown
 /// bare word reports an interval typo instead of falling through to name resolution.
-fn keyword_argument(spec_name: &str, arity: usize, index: usize, arg: &Expr) -> Result<Option<String>, BindError> {
+fn keyword_argument(spec_name: &str, args: &[Expr], index: usize, arg: &Expr) -> Result<Option<String>, BindError> {
     if let Some(keyword) = data_type_keyword(spec_name, index, arg) {
         return Ok(Some(keyword));
     }
@@ -292,10 +292,10 @@ fn keyword_argument(spec_name: &str, arity: usize, index: usize, arg: &Expr) -> 
     if let Some(keyword) = ordering_keyword(spec_name, index, arg) {
         return Ok(Some(keyword));
     }
-    if let Some(keyword) = clause_keyword_argument(spec_name, arity, index, arg) {
+    if let Some(keyword) = clause_keyword_argument(spec_name, args.len(), index, arg) {
         return Ok(Some(keyword));
     }
-    Ok(visual_keyword_name(spec_name, arity, index, arg))
+    Ok(visual_keyword_name(spec_name, args, index, arg))
 }
 
 /// `DATATABLE`'s type words (`DATATABLE ( "Id", INTEGER, ... )`) and `CONVERT`'s data type
@@ -403,20 +403,32 @@ fn keyword_name(expr: &Expr) -> Option<String> {
 /// Bare identifiers that visual-calculation functions accept where their syntax documents an
 /// axis, an ORDERBY flag, a blank-ordering enumeration or a reset clause. These words are not
 /// names in the model, so they must become [`BoundExpr::Keyword`] instead of failing resolution.
-fn visual_keyword_name(function: &str, arity: usize, index: usize, arg: &Expr) -> Option<String> {
+fn visual_keyword_name(function: &str, args: &[Expr], index: usize, arg: &Expr) -> Option<String> {
     let word = keyword_name(arg)?;
-    is_visual_keyword(function, arity, index, &word).then_some(word)
+    is_visual_keyword(function, args, index, &word).then_some(word)
+}
+
+/// Whether `expr` is a numeric literal, optionally negated. Visual-call layouts use this to
+/// tell `COLLAPSE(ROWS, 1)` (navigation: axis, N) from `COLLAPSE(ROWS, COLUMNS)` (expression, axis).
+fn is_number_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Literal(Literal::Integer(_) | Literal::Decimal(_)) => true,
+        ExprKind::Unary { op: UnaryOp::Neg, expr } => is_number_literal(expr),
+        _ => false,
+    }
 }
 
 /// Whether `word` is a documented keyword at the 0-based `index` of a visual-calculation call.
 ///
 /// The positions mirror the Microsoft syntax for each function, e.g. `FIRST ( <column>[, <axis>]
 /// [, <orderBy>][, <blanks>][, reset] )` and `RANGE ( <step>[, <includeCurrent>][, <axis>]
-/// [, <orderBy>][, <blanks>][, <reset>] )`. `COLLAPSE`/`EXPAND` also have navigation-only forms
-/// whose first argument is the axis (`COLLAPSE ( <axis>[, N] )`). `COLLAPSEALL`/`EXPANDALL` take
-/// the axis at position 0 only in their one-argument navigation form; with two arguments the
-/// first is the expression, so a name there binds normally.
-fn is_visual_keyword(function: &str, arity: usize, index: usize, word: &str) -> bool {
+/// [, <orderBy>][, <blanks>][, <reset>] )`. `COLLAPSE`/`EXPAND` have expression-first forms
+/// (`COLLAPSE ( <expression>, <axis>[, N] )`) and navigation-only forms (`COLLAPSE ( <axis>[, N] )`);
+/// their axis word at position 0 is a keyword only in the navigation layout. `COLLAPSEALL`/
+/// `EXPANDALL` take the axis at position 0 only in their one-argument navigation form; with two
+/// arguments the first is the expression, so a name there binds normally.
+fn is_visual_keyword(function: &str, args: &[Expr], index: usize, word: &str) -> bool {
+    let arity = args.len();
     let axis = |positions: &[usize]| positions.contains(&index) && matches!(word.to_ascii_uppercase().as_str(), "ROWS" | "COLUMNS");
     let order_by = |positions: &[usize]| positions.contains(&index) && word.eq_ignore_ascii_case("KEEP");
     let blanks = |positions: &[usize]| positions.contains(&index) && matches!(word.to_ascii_uppercase().as_str(), "DEFAULT" | "FIRST" | "LAST");
@@ -430,7 +442,15 @@ fn is_visual_keyword(function: &str, arity: usize, index: usize, word: &str) -> 
                 axis(&[1])
             }
         }
-        "COLLAPSE" | "EXPAND" => axis(&[0, 1]),
+        "COLLAPSE" | "EXPAND" => {
+            if index == 1 {
+                axis(&[1])
+            } else if index == 0 && (arity == 1 || (arity == 2 && is_number_literal(&args[1]))) {
+                axis(&[0])
+            } else {
+                false
+            }
+        }
         "FIRST" | "LAST" => axis(&[1]) || order_by(&[2]) || blanks(&[3]) || reset(&[4]),
         "PREVIOUS" | "NEXT" => axis(&[2]) || order_by(&[3]) || blanks(&[4]) || reset(&[5]),
         "MOVINGAVERAGE" => axis(&[3]) || order_by(&[4]) || blanks(&[5]) || reset(&[6]),

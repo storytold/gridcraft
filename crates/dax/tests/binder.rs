@@ -619,6 +619,49 @@ fn collapseall_binds_an_expression_in_its_two_argument_form() {
 }
 
 #[test]
+fn collapse_and_expand_bind_the_expression_position_as_a_value() {
+    let model = sample_model();
+    // Expression-first forms keep position 0 as a value even when the expression is a variable
+    // named `ROWS`/`COLUMNS`; position 1 stays the axis keyword.
+    for (formula, variable, axis) in [
+        ("VAR ROWS = 7 RETURN COLLAPSE ( ROWS, COLUMNS )", "ROWS", "COLUMNS"),
+        ("VAR ROWS = 7 RETURN COLLAPSE ( ROWS, COLUMNS, 1 )", "ROWS", "COLUMNS"),
+        ("VAR COLUMNS = 7 RETURN EXPAND ( COLUMNS, ROWS )", "COLUMNS", "ROWS"),
+    ] {
+        let body = match bind(&model, formula) {
+            BoundExpr::VarReturn { body, .. } => *body,
+            other => panic!("{formula}: expected a VAR block, got {other:?}"),
+        };
+        match body {
+            BoundExpr::Call { args, .. } => {
+                assert!(
+                    matches!(&args[0], BoundExpr::Variable { name, .. } if name == variable),
+                    "{formula}: position 0 must bind the variable `{variable}`, got {:?}",
+                    args[0]
+                );
+                assert!(
+                    matches!(&args[1], BoundExpr::Keyword(word) if word == axis),
+                    "{formula}: position 1 must stay the `{axis}` keyword, got {:?}",
+                    args[1]
+                );
+            }
+            other => panic!("{formula}: expected a call, got {other:?}"),
+        }
+    }
+    // Navigation-only forms keep the axis word at position 0.
+    for (formula, axis) in [("COLLAPSE ( ROWS )", "ROWS"), ("COLLAPSE ( ROWS, 1 )", "ROWS"), ("EXPAND ( COLUMNS, 1 )", "COLUMNS")] {
+        match bind(&model, formula) {
+            BoundExpr::Call { args, .. } => assert!(
+                matches!(&args[0], BoundExpr::Keyword(word) if word == axis),
+                "{formula}: position 0 must stay the `{axis}` keyword, got {:?}",
+                args[0]
+            ),
+            other => panic!("{formula}: expected a call, got {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn nameof_and_text_match_modes_bind_documented_words() {
     let model = sample_model();
     for (formula, position, word) in [
