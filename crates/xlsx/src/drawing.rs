@@ -142,6 +142,36 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
+/// Excel's drawing extension that carries an SVG picture's vector source beside its PNG fallback
+/// (`<a:ext uri="{96DAC541-…}"><asvg:svgBlip r:embed="…"/></a:ext>` under the blip).
+const SVG_BLIP_EXT_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+
+/// The SVG source of a picture's `svgBlip` extension, or `None` when it has none. `blip` is the
+/// picture's (prefix-stripped) `a:blip`; its `extLst > ext[uri=SVG] > svgBlip` names the SVG part
+/// by relationship id. The extension's `uri` is matched trimmed and case-insensitively, as
+/// [`crate::extlist`] matches its own. A part that is missing, or a relationship that does not
+/// resolve, is warned about and treated as none, so a broken extension never refuses the whole
+/// picture; an unreadable part is an error, as for the picture's own bytes.
+fn read_svg_blip(blip: &El, rels: &[crate::package::Rel], cx: &mut Ctx<'_>) -> Result<Option<std::sync::Arc<Vec<u8>>>, IoError> {
+    let svg_rid = blip
+        .child("extLst")
+        .and_then(|lst| lst.kids("ext").find(|e| e.attr("uri").is_some_and(|u| u.trim().eq_ignore_ascii_case(SVG_BLIP_EXT_URI))))
+        .and_then(|e| e.child("svgBlip"))
+        .and_then(|s| s.attr("embed"));
+    let Some(svg_rid) = svg_rid else { return Ok(None) };
+    let Some(rel) = rels.iter().find(|r| r.id == svg_rid && !r.external) else {
+        cx.warn(format!("an SVG picture's vector source ({svg_rid}) has no embedded relationship; skipped"));
+        return Ok(None);
+    };
+    match cx.pkg.read(&rel.target)? {
+        Some(data) => Ok(Some(data.into())),
+        None => {
+            cx.warn(format!("missing SVG picture {}", rel.target));
+            Ok(None)
+        }
+    }
+}
+
 pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(), IoError> {
     let Some(bytes) = cx.pkg.read(part)? else {
         cx.warn(format!("missing part {part}"));
@@ -193,19 +223,43 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         for obj in objs {
             match obj.name.as_str() {
                 "pic" => {
-                    let Some(rid) = obj.path(&["blipFill", "blip"]).and_then(|b| b.attr("embed")) else { continue };
-                    let Some(rel) = rels.iter().find(|r| r.id == rid && !r.external) else {
-                        cx.warn("a linked (not embedded) picture was skipped");
-                        continue;
+                    let Some(blip) = obj.path(&["blipFill", "blip"]) else { continue };
+                    // An SVG picture's vector source travels beside the PNG fallback in the
+                    // `svgBlip` drawing extension (Excel's `a:ext` under the blip); read it too,
+                    // or a save would write the fallback alone and lose the vector.
+                    let svg = read_svg_blip(blip, &rels, cx)?;
+                    // The picture's own bytes come from its `a:blip`. A blip with no embedded
+                    // relationship (a linked picture, or an SVG-only picture from a producer that
+                    // writes no fallback) has no raster bytes; the loss is said, not silent.
+                    let data = match blip.attr("embed").and_then(|rid| rels.iter().find(|r| r.id == rid && !r.external)) {
+                        Some(rel) => {
+                            let target = rel.target.clone();
+                            match cx.pkg.read(&target)? {
+                                Some(data) => Some((data, target)),
+                                None => {
+                                    cx.warn(format!("missing picture {target}"));
+                                    None
+                                }
+                            }
+                        }
+                        None => {
+                            if svg.is_none() {
+                                cx.warn("a linked (not embedded) picture was skipped");
+                            } else {
+                                cx.warn("an SVG picture with no raster fallback was imported without one");
+                            }
+                            None
+                        }
                     };
-                    let target = rel.target.clone();
-                    let Some(data) = cx.pkg.read(&target)? else {
-                        cx.warn(format!("missing picture {target}"));
-                        continue;
+                    let (data, mime) = match data {
+                        Some((data, target)) => (data, mime_for(&target).to_string()),
+                        // No raster bytes: an SVG-only picture is still kept, for its vector.
+                        None if svg.is_some() => (Vec::new(), "image/svg+xml".to_string()),
+                        None => continue,
                     };
                     let alt = obj.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
                     let id = cx.next_object_id();
-                    sheet.images.push(Image { id, anchor, data: data.into(), mime: mime_for(&target).to_string(), alt });
+                    sheet.images.push(Image { id, anchor, data: data.into(), mime, alt, svg });
                 }
                 "graphicFrame" => {
                     let Some(gd) = obj.path(&["graphic", "graphicData"]) else { continue };
@@ -644,7 +698,11 @@ pub fn srgb(c: &Color, theme: &Theme) -> Option<String> {
 
 /// One drawing object to write.
 pub enum Obj<'a> {
-    Image(&'a Image, String),
+    /// A floating picture: its model, the relationship id of its raster blip (`None` for a picture
+    /// with no raster bytes — an SVG-only picture, whose blip then names its vector alone), and —
+    /// for an SVG picture — the relationship id of its vector source, written in the `svgBlip`
+    /// extension beside the blip.
+    Image(&'a Image, Option<String>, Option<String>),
     Chart(&'a gridcraft_model::Chart, String),
     Shape(&'a Shape),
 }
@@ -655,13 +713,36 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
     for (i, o) in objs.iter().enumerate() {
         let id = i + 2;
         match o {
-            Obj::Image(img, rid) => {
+            Obj::Image(img, rid, svg_rid) => {
                 let placement = to_placement(sheet, &img.anchor);
-                let mut anchor = CraftAnchor::picture(placement, id as u32, &format!("Picture {}", id - 1), &img.alt, rid);
+                let mut anchor = match rid {
+                    Some(rid) => CraftAnchor::picture(placement, id as u32, &format!("Picture {}", id - 1), &img.alt, rid),
+                    // No raster bytes: the blip is made for the vector alone, with no embed.
+                    None => {
+                        let mut anchor = CraftAnchor::picture(placement, id as u32, &format!("Picture {}", id - 1), &img.alt, "");
+                        if let Some(blip) = anchor.object.child_mut("xdr:blipFill").and_then(|bf| bf.child_mut("a:blip")) {
+                            blip.remove_attr("r:embed");
+                        }
+                        anchor
+                    }
+                };
                 if let Some(ext) = anchor.object.child_mut("xdr:spPr").and_then(|sp| sp.child_mut("a:xfrm")).and_then(|x| x.child_mut("a:ext")) {
                     let e = |v: f32| ((v.max(0.0) as f64) * EMU_PER_PX).round() as i64;
                     ext.set_attr("cx", e(img.anchor.width));
                     ext.set_attr("cy", e(img.anchor.height));
+                }
+                // An SVG picture keeps its vector source in the `svgBlip` extension beside the
+                // PNG fallback, as Excel writes it, so the vector survives a save. A picture with
+                // no raster bytes has no blip of its own: the blip is made for the vector alone.
+                if let Some(svg_rid) = svg_rid {
+                    let ext = craft_xml::El::new("a:extLst").with_child(
+                        craft_xml::El::new("a:ext")
+                            .with_attr("uri", SVG_BLIP_EXT_URI)
+                            .with_child(craft_xml::El::new("asvg:svgBlip").with_attr("r:embed", svg_rid)),
+                    );
+                    if let Some(blip) = anchor.object.child_mut("xdr:blipFill").and_then(|bf| bf.child_mut("a:blip")) {
+                        blip.push(ext);
+                    }
                 }
                 items.push(CraftItem::Anchor(anchor));
             }

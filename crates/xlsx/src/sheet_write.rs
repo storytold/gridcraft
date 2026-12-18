@@ -516,14 +516,28 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
     let mut drels = Rels::default();
     let mut objs: Vec<Obj<'_>> = vec![];
     for img in &sheet.images {
-        if img.data.is_empty() {
+        let svg = img.svg.as_ref().filter(|svg| !svg.is_empty());
+        // A picture with neither raster bytes nor a vector has nothing to write.
+        if img.data.is_empty() && svg.is_none() {
             continue;
         }
-        let ext = image_ext(&img.mime, &img.data);
-        out.default_type(ext, image_content_type(ext));
-        let file = out.image_part(ext, &img.data);
-        let rid = drels.add("image", &format!("../media/{file}"));
-        objs.push(Obj::Image(img, rid));
+        // The raster blip comes first, as in the files Excel writes; an SVG-only picture (no
+        // fallback) keeps its vector through the `svgBlip` extension alone.
+        let rid = if img.data.is_empty() {
+            None
+        } else {
+            let ext = image_ext(&img.mime, &img.data);
+            out.default_type(ext, image_content_type(ext));
+            let file = out.image_part(ext, &img.data);
+            Some(drels.add("image", &format!("../media/{file}")))
+        };
+        // An SVG picture's vector source is a media part of its own, related beside the fallback.
+        let svg_rid = svg.map(|svg| {
+            out.default_type("svg", image_content_type("svg"));
+            let svg_file = out.image_part("svg", svg);
+            drels.add("image", &format!("../media/{svg_file}"))
+        });
+        objs.push(Obj::Image(img, rid, svg_rid));
     }
     for ch in &sheet.charts {
         out.charts += 1;
