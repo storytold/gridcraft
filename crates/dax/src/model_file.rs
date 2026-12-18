@@ -1472,29 +1472,41 @@ fn backup_file_spans(text: &str) -> Result<Vec<ElementSpan>, ModelFileError> {
     let mut position = 0usize;
     let mut open: Option<(usize, usize)> = None;
     let mut depth = 0usize;
+    let mut document_depth = 0usize;
     loop {
         let event = reader.read_event().map_err(|error| ModelFileError::Corrupt(format!("backup log: {error}")))?;
         let end = usize::try_from(reader.buffer_position()).map_err(|_| ModelFileError::Corrupt("backup log offset".into()))?;
         let start = position;
         position = end;
         match event {
-            Event::Eof => break,
-            Event::Start(tag) if local_matches(tag.name().as_ref(), "BackupFile") => {
-                if open.is_none() {
-                    open = Some((start, end));
-                    depth = 1;
-                } else {
-                    depth = depth.saturating_add(1);
+            Event::Eof => {
+                if document_depth != 0 || open.is_some() {
+                    return Err(ModelFileError::Corrupt("backup log: unclosed XML element".into()));
+                }
+                break;
+            }
+            Event::Start(tag) => {
+                document_depth = document_depth.saturating_add(1);
+                if local_matches(tag.name().as_ref(), "BackupFile") {
+                    if open.is_none() {
+                        open = Some((start, end));
+                        depth = 1;
+                    } else {
+                        depth = depth.saturating_add(1);
+                    }
                 }
             }
             Event::Empty(tag) if open.is_none() && local_matches(tag.name().as_ref(), "BackupFile") => {
                 spans.push(ElementSpan { start, content_start: end, content_end: end, end });
             }
-            Event::End(tag) if open.is_some() && local_matches(tag.name().as_ref(), "BackupFile") => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    let (element_start, content_start) = open.take().ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?;
-                    spans.push(ElementSpan { start: element_start, content_start, content_end: start, end });
+            Event::End(tag) => {
+                document_depth = document_depth.checked_sub(1).ok_or_else(|| ModelFileError::Corrupt("backup log: unbalanced XML end tag".into()))?;
+                if open.is_some() && local_matches(tag.name().as_ref(), "BackupFile") {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let (element_start, content_start) = open.take().ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?;
+                        spans.push(ElementSpan { start: element_start, content_start, content_end: start, end });
+                    }
                 }
             }
             _ => {}
@@ -1506,8 +1518,11 @@ fn backup_file_spans(text: &str) -> Result<Vec<ElementSpan>, ModelFileError> {
 /// The decoded, trimmed text of `text`'s first `name` element.
 fn element_text(text: &str, name: &str) -> Result<Option<String>, ModelFileError> {
     let Some(span) = element_span(text, name, 0)? else { return Ok(None) };
-    let raw = text.get(span.content_start..span.content_end).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?;
-    Ok(unescape(raw).ok().map(|value| value.trim().to_string()))
+    let element = text.get(span.start..span.end).ok_or_else(|| ModelFileError::Corrupt("backup log offset".into()))?;
+    // Parse the element with the same tree reader the script lookup uses so CDATA, comments
+    // splitting the text and escaped entities decode identically on read and rewrite.
+    let node = parse_xml(element)?;
+    Ok(Some(node.text.trim().to_string()))
 }
 
 fn update_log_content(content: &[u8], storage_path: &str, new_size: usize) -> Result<Option<Vec<u8>>> {
@@ -1806,6 +1821,11 @@ mod tests {
         let mut content = vec![0xFF, 0xFE];
         content.extend_from_slice(&encode_utf16(log));
         assert!(update_log_content(&content, "SCRIPT", 42).is_err(), "an XML error must not read as end-of-input");
+
+        let unclosed = "<BackupLog><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath>SCRIPT</StoragePath><Size>10</Size></BackupFile>";
+        let mut content = vec![0xFF, 0xFE];
+        content.extend_from_slice(&encode_utf16(unclosed));
+        assert!(update_log_content(&content, "SCRIPT", 42).is_err(), "an unclosed backup log must be rejected before rewriting");
     }
 
     #[test]
@@ -2214,6 +2234,18 @@ mod tests {
         let updated = update_log_content(&content, "A&B", 42)?.ok_or_else(|| ModelFileError::Corrupt("no update".into()))?;
         let text = decode_utf16(updated.strip_prefix(&[0xFF, 0xFE]).unwrap_or(&updated), true)?;
         assert!(text.contains("<x:StoragePath>A&amp;B</x:StoragePath><x:Size>42</x:Size>"), "{text}");
+
+        // A CDATA section or a comment inside the path text decodes like the tree reader does.
+        for path in ["<![CDATA[SCRIPT]]>", "SCR<!-- split -->IPT"] {
+            let log = format!(
+                "<BackupLog><BackupFile><Path>MdxScript.1.scr.xml</Path><StoragePath>{path}</StoragePath><Size>10</Size></BackupFile></BackupLog>"
+            );
+            let mut content = vec![0xFF, 0xFE];
+            content.extend_from_slice(&encode_utf16(&log));
+            let updated = update_log_content(&content, "SCRIPT", 42)?.ok_or_else(|| ModelFileError::Corrupt("no update".into()))?;
+            let text = decode_utf16(updated.strip_prefix(&[0xFF, 0xFE]).unwrap_or(&updated), true)?;
+            assert!(text.contains("<Size>42</Size>"), "the CDATA/comment path still updates its size: {text}");
+        }
         Ok(())
     }
 

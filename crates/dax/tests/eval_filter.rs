@@ -1,6 +1,9 @@
 //! Evaluator tests for the filter family: window/relation navigation, lookups and the
 //! analysis-services apply/cluster forms.
 
+use std::collections::BTreeSet;
+
+use gridcraft_dax::eval::RowFilter;
 use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable, Relationship};
 use gridcraft_dax::value::{Scalar, TableValue};
 use gridcraft_dax::{Binder, Evaluator, FilterContext, ScalarKey, bind_formula, parse_expression};
@@ -897,24 +900,51 @@ fn independent_tuple_filter_tables_are_kept_separate_and_both_enforced() {
     let mut model = model();
     let sales = model.table_index("Sales").expect("Sales");
     model.tables[sales].rows = vec![
+        // Passes both tuples: (OrderKey,ProductKey) = (1,1), (Amount,Region) = (100,East).
         vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(100), Scalar::DateTime(45292.0)],
-        vec![Scalar::Integer(1), Scalar::Integer(2), Scalar::String("East".into()), Scalar::Integer(200), Scalar::DateTime(45293.0)],
-        vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::String("West".into()), Scalar::Integer(300), Scalar::DateTime(45294.0)],
-        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::String("West".into()), Scalar::Integer(400), Scalar::DateTime(45295.0)],
+        // Passes both tuples: (2,2) and (200,West).
+        vec![Scalar::Integer(2), Scalar::Integer(2), Scalar::String("West".into()), Scalar::Integer(200), Scalar::DateTime(45293.0)],
+        // Passes every column projection but violates the first tuple: (2,1), (100,East).
+        vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(100), Scalar::DateTime(45294.0)],
+        // Passes every column projection but violates the second tuple: (1,1), (200,East).
+        vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::String("East".into()), Scalar::Integer(200), Scalar::DateTime(45295.0)],
     ];
-    // Two diagonal filters on disjoint column pairs: neither may be Cartesian-joined. The first
-    // window keeps OrderKey = ProductKey rows (1,1) and (2,2); the second keeps each region's
-    // lowest-amount row (100,East) and (300,West), so only (1,1,East,100) matches both.
+    // Two diagonal filters on disjoint column pairs: neither may be Cartesian-joined. Omitting
+    // `Sales` from both windows exposes only each ordering/partition pair, so the column
+    // projections keep all four rows; only the tuples drop the row violating each restriction.
+    // Ignoring the first tuple gives [1, 2], ignoring the second gives [2, 1], and ignoring both
+    // gives [2, 2].
     let table = eval_table_on(
         &model,
         "GROUPCROSSAPPLY(Sales[OrderKey], \
-         WINDOW(1, ABS, 1, ABS, Sales, ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[ProductKey])), \
-         WINDOW(1, ABS, 1, ABS, Sales, ORDERBY(Sales[Amount]), PARTITIONBY(Sales[Region])), \
+         WINDOW(1, ABS, 1, ABS, ORDERBY(Sales[OrderKey]), PARTITIONBY(Sales[ProductKey])), \
+         WINDOW(1, ABS, 1, ABS, ORDERBY(Sales[Amount]), PARTITIONBY(Sales[Region])), \
          \"N\", COALESCE(COUNTROWS(Sales), 0))",
     )
     .expect("independent tuple filters");
     assert_eq!(column(&table, "OrderKey"), vec![Scalar::Integer(1), Scalar::Integer(2)]);
-    assert_eq!(column(&table, "N"), vec![Scalar::Integer(1), Scalar::Integer(0)]);
+    assert_eq!(column(&table, "N"), vec![Scalar::Integer(1), Scalar::Integer(1)]);
+}
+
+#[test]
+fn malformed_tuple_filter_keys_are_rejected_during_projection() {
+    let model = model();
+    let sales = model.table_index("Sales").expect("Sales");
+    let mut filters = FilterContext::default();
+    filters.tuples.insert(sales, vec![RowFilter { columns: vec![0, 1], rows: BTreeSet::from([vec![ScalarKey::Integer(1)]]) }]);
+    let evaluator = evaluator(&model);
+    for src in ["CALCULATE(COUNTROWS(Sales), ALLEXCEPT(Sales, Sales[ProductKey]))", "CALCULATE(COUNTROWS(Sales), REMOVEFILTERS(Sales[OrderKey]))"] {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let error = evaluator.evaluate_with(&bound, filters.clone()).expect_err("malformed key width must be rejected");
+        assert!(error.to_string().contains("width"), "{error}");
+    }
+    // A well-formed empty restriction is not a malformed key; it stays and matches no row.
+    let mut empty = FilterContext::default();
+    empty.tuples.insert(sales, vec![RowFilter { columns: vec![0, 1], rows: BTreeSet::new() }]);
+    let expr = parse_expression("COALESCE(COUNTROWS(Sales), 0)").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    assert_eq!(evaluator.evaluate_with(&bound, empty).expect("well-formed empty restriction"), Scalar::Integer(0));
 }
 
 #[test]

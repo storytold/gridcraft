@@ -221,18 +221,38 @@ impl FilterContext {
         }
     }
 
+    /// Rejects a tuple restriction whose stored key width does not match its column list, before
+    /// any projection indexes a row. An empty `rows` set is a well-formed restriction that matches
+    /// nothing, not a malformed key.
+    fn check_tuple_widths(&self, table: usize) -> Result<(), EvalError> {
+        let Some(restrictions) = self.tuples.get(&table) else { return Ok(()) };
+        for restriction in restrictions {
+            if restriction.rows.iter().any(|row| row.len() != restriction.columns.len()) {
+                return Err(EvalError::new(format!(
+                    "tuple filter on table {table} has a key whose width does not match its {} columns",
+                    restriction.columns.len()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Keeps only the filters on the `keep` columns of `table`, projecting tuple restrictions onto
     /// the kept columns (ALLEXCEPT semantics).
-    pub fn retain_table_columns(&mut self, table: usize, keep: &BTreeSet<usize>) {
+    pub fn retain_table_columns(&mut self, table: usize, keep: &BTreeSet<usize>) -> Result<(), EvalError> {
+        self.check_tuple_widths(table)?;
         self.filters.retain(|(filter_table, column), _| *filter_table != table || keep.contains(column));
         self.project_tuples(table, |column| keep.contains(&column));
+        Ok(())
     }
 
     /// Removes the filter on one column and projects tuple restrictions onto the remaining
     /// columns, so the cleared column no longer constrains their rows.
-    pub fn remove_column(&mut self, table: usize, column: usize) {
+    pub fn remove_column(&mut self, table: usize, column: usize) -> Result<(), EvalError> {
+        self.check_tuple_widths(table)?;
         self.filters.remove(&(table, column));
         self.project_tuples(table, |candidate| candidate != column);
+        Ok(())
     }
 
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
@@ -1139,7 +1159,7 @@ impl<'a> Evaluator<'a> {
                 let mut filters = ctx.filters.clone();
                 match arg {
                     BoundExpr::Column { table, column } => {
-                        filters.remove_column(*table, *column);
+                        filters.remove_column(*table, *column)?;
                         let source = self.table(*table, &filters);
                         let column_name = source.columns.get(*column).map(|column| column.name.clone()).unwrap_or_default();
                         let rows =
@@ -1173,7 +1193,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .collect();
                 let mut filters = ctx.filters.clone();
-                filters.retain_table_columns(*table, &keep);
+                filters.retain_table_columns(*table, &keep)?;
                 Ok(self.table(*table, &filters))
             }
             "VALUES" | "DISTINCT" => {
@@ -1406,7 +1426,7 @@ impl<'a> Evaluator<'a> {
         if let BoundExpr::Table(lineage) = argument
             && let Some(frame) = ctx.rows.last()
             && let Some(frame_table) = frame.lineage
-            && let Some(rows) = self.related_table_via_index(*lineage, frame_table, frame, &ctx.filters)
+            && let Some((rows, origins)) = self.related_table_via_index(*lineage, frame_table, frame, &ctx.filters)
         {
             let columns = self
                 .model
@@ -1414,7 +1434,7 @@ impl<'a> Evaluator<'a> {
                 .get(*lineage)
                 .map(|table| table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect())
                 .unwrap_or_default();
-            return Ok(TableValue::new(columns, rows).with_lineage(*lineage));
+            return Ok(TableValue::new(columns, rows).with_lineage(*lineage).with_row_origins(origins));
         }
         let table = self.eval_table(argument, ctx)?;
         let Some(frame) = ctx.rows.last() else {
@@ -1444,8 +1464,17 @@ impl<'a> Evaluator<'a> {
             let key_col = self.model.column_index(frame_table, key_column).ok_or_else(|| EvalError::new("bad relationship"))?;
             let row_col = self.model.column_index(lineage, row_column).ok_or_else(|| EvalError::new("bad relationship"))?;
             let key = frame.get(key_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
-            let rows = table.rows.iter().filter(|row| row.get(row_col).is_some_and(|value| value.strict_eq(&key))).cloned().collect();
-            return Ok(TableValue::new(table.columns, rows).with_lineage(lineage));
+            let mut rows = Vec::new();
+            let mut origins = Vec::new();
+            for (row_index, row) in table.rows.iter().enumerate() {
+                if row.get(row_col).is_some_and(|value| value.strict_eq(&key)) {
+                    rows.push(row.clone());
+                    if let Some(origin) = table.model_index(row_index) {
+                        origins.push(origin);
+                    }
+                }
+            }
+            return Ok(TableValue::new(table.columns, rows).with_lineage(lineage).with_row_origins(origins));
         }
         Err(EvalError::new("no active relationship for RELATEDTABLE"))
     }
@@ -1743,7 +1772,7 @@ impl<'a> Evaluator<'a> {
                     // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters.
                     for arg in args {
                         if let BoundExpr::Column { table, column } = arg {
-                            filters.remove_column(*table, *column);
+                            filters.remove_column(*table, *column)?;
                         }
                     }
                 } else if let Some(BoundExpr::Table(table)) = args.first() {
@@ -1764,7 +1793,7 @@ impl<'a> Evaluator<'a> {
                         _ => None,
                     })
                     .collect();
-                filters.retain_table_columns(*table, &keep);
+                filters.retain_table_columns(*table, &keep)?;
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "KEEPFILTERS" => {
@@ -2045,7 +2074,13 @@ impl<'a> Evaluator<'a> {
     /// `RELATEDTABLE` through the relationship index: the frame's key selects row ids in the
     /// related table, which are then intersected with its filtered rows. `None` keeps the row
     /// path, which also reproduces its errors.
-    fn related_table_via_index(&self, lineage: usize, frame_table: usize, frame: &RowFrame, filters: &FilterContext) -> Option<Vec<Vec<Scalar>>> {
+    fn related_table_via_index(
+        &self,
+        lineage: usize,
+        frame_table: usize,
+        frame: &RowFrame,
+        filters: &FilterContext,
+    ) -> Option<(Vec<Vec<Scalar>>, Vec<usize>)> {
         let storage = self.substrate()?;
         let table_storage = storage.table(lineage)?;
         for relationship in storage.relationships() {
@@ -2069,14 +2104,15 @@ impl<'a> Evaluator<'a> {
             let candidates = if forward { relationship.rows_to(&key) } else { relationship.rows_from(&key) };
             let rows = self.filtered_row_ids(lineage, filters)?;
             let columns = table_storage.columns().len();
-            let matched: Vec<Vec<Scalar>> = candidates
-                .iter()
-                .filter(|row| rows.binary_search(row).is_ok())
-                .map(|row| (0..columns).map(|column| storage.value(lineage, column, *row).unwrap_or(Scalar::Blank)).collect())
-                .collect();
+            let mut matched = Vec::new();
+            let mut origins = Vec::new();
+            for row in candidates.iter().filter(|row| rows.binary_search(row).is_ok()) {
+                matched.push((0..columns).map(|column| storage.value(lineage, column, *row).unwrap_or(Scalar::Blank)).collect());
+                origins.push(*row);
+            }
             self.bump(|counters| &counters.related_table);
             self.note_rows(matched.len());
-            return Some(matched);
+            return Some((matched, origins));
         }
         None
     }

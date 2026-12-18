@@ -4,7 +4,7 @@
 //! `ADDCOLUMNS`, whose row iteration provides the innermost row frame that the evaluator treats
 //! as the visual row. Expected values are computed by hand from the three-row `Sales` fixture.
 
-use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable};
+use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable, Relationship};
 use gridcraft_dax::value::{Scalar, TableValue};
 use gridcraft_dax::{Binder, Evaluator, parse_expression};
 
@@ -312,6 +312,57 @@ fn duplicate_rows_keep_their_own_axis_position() {
         vec![Some(10.0), Some(30.0), None],
         "navigation starts from the occurrence the row frame names"
     );
+}
+
+#[test]
+fn relatedtable_keeps_each_duplicate_rows_axis_position() {
+    // Two identical Sales rows under one Product: both RELATEDTABLE paths must carry the matching
+    // model row ids, or RUNNINGSUM matches both frames to the first Sales row and sums 10 twice.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("Widget".into())]],
+            },
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(1), Scalar::Integer(10)]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "ProductKey".into(),
+            to_table: "Products".into(),
+            to_column: "ProductKey".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    for source in [
+        // Direct table argument: the relationship-index path.
+        "ADDCOLUMNS(Products, \"Run\", SUMX(RELATEDTABLE(Sales), RUNNINGSUM(Sales[Amount])))",
+        // Materialized table argument: the row-scan path.
+        "ADDCOLUMNS(Products, \"Run\", SUMX(RELATEDTABLE(FILTER(Sales, Sales[Amount] = 10)), RUNNINGSUM(Sales[Amount])))",
+    ] {
+        let expr = parse_expression(source).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("table");
+        let index = table.column_index("Run").expect("Run column");
+        let values: Vec<Option<f64>> =
+            table.rows.iter().map(|row| row.get(index).and_then(|value| if value.is_blank() { None } else { value.to_number() })).collect();
+        assert_eq!(values, vec![Some(30.0)], "{source}");
+    }
 }
 
 #[test]
