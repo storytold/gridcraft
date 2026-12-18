@@ -611,6 +611,97 @@ fn styled_data_labels_fit_their_painted_style() {
     assert!(ApproxMeasure.text_width(text, size, bold) <= 292.0, "treemap painted width fits: {text}");
 }
 
+/// Outside labels whose legend-key swatch cannot fit are dropped instead of crossing the chart
+/// boundary; key-only labels keep drawing when their swatch fits.
+#[test]
+fn outside_labels_whose_swatch_cannot_fit_are_not_drawn() {
+    let data = |kind| ChartData {
+        categories: ["A", "B"].map(String::from).to_vec(),
+        series: vec![series("Share", &[50.0, 50.0], [20, 96, 130, 255], kind)],
+        ..Default::default()
+    };
+    for kind in [ChartKind::Pie, ChartKind::Doughnut] {
+        let mut c = chart(kind);
+        c.title = None;
+        c.legend = LegendPos::None;
+        c.data_labels = true;
+        c.format.text.insert("data_labels".into(), gridcraft_model::ChartTextFormat { size: Some(72.0), ..Default::default() });
+        c.format.data_label_options = Some(ChartDataLabels { position: Some("outsideEnd".into()), show_legend_key: true, ..Default::default() });
+        let prims = render(&c, &data(kind), 40.0, 100.0, &ApproxMeasure);
+        assert!(
+            !prims.iter().any(|p| matches!(p, Prim::Rect { w, h, .. } if (w - h).abs() < 0.01 && *w > 10.0)),
+            "{kind:?}: a swatch that cannot fit the inset is not queued: {prims:?}"
+        );
+    }
+    for kind in [ChartKind::Pie, ChartKind::Doughnut] {
+        let mut c = chart(kind);
+        c.title = None;
+        c.legend = LegendPos::None;
+        c.data_labels = true;
+        c.format.data_label_options =
+            Some(ChartDataLabels { position: Some("outsideEnd".into()), show_value: false, show_legend_key: true, ..Default::default() });
+        let prims = render(&c, &data(kind), 400.0, 300.0, &ApproxMeasure);
+        let swatches =
+            prims.iter().filter(|p| matches!(p, Prim::Rect { w, h, stroke: None, .. } if (w - h).abs() < 0.01 && *w > 1.0 && *w < 10.0)).count();
+        assert_eq!(swatches, 2, "{kind:?}: key-only labels keep their fitting swatches: {prims:?}");
+        assert!(
+            !prims.iter().any(|p| matches!(p, Prim::Text { role, .. } if role == "data_labels")),
+            "{kind:?}: key-only labels draw no text: {prims:?}"
+        );
+    }
+}
+
+/// A treemap label is checked against its painted style: the effective label height (with the
+/// backdrop's padding) and the fitted width including the legend-key swatch.
+#[test]
+fn treemap_data_labels_check_the_painted_size_and_swatch() {
+    let one = || ChartData {
+        categories: vec!["A".into()],
+        series: vec![series("t", &[10.0], [20, 96, 130, 255], ChartKind::Treemap)],
+        ..Default::default()
+    };
+    let tree = |w: f32, h: f32, options: ChartDataLabels, size: Option<f32>| {
+        let mut c = chart(ChartKind::Treemap);
+        c.title = None;
+        c.legend = LegendPos::None;
+        c.data_labels = true;
+        if let Some(size) = size {
+            c.format.text.insert("data_labels".into(), gridcraft_model::ChartTextFormat { size: Some(size), ..Default::default() });
+        }
+        c.format.data_label_options = Some(options);
+        render(&c, &one(), w, h, &ApproxMeasure)
+    };
+    // A 41 pt-high tile is too short for a 36 pt label whose backdrop starts 16.6 pt down and is
+    // 48.8 pt high.
+    let prims = tree(
+        300.0,
+        45.0,
+        ChartDataLabels { fill: ChartSurface { fill: Some([9, 8, 7, 255]), ..Default::default() }, ..Default::default() },
+        Some(36.0),
+    );
+    assert!(
+        !prims.iter().any(|p| matches!(p, Prim::Text { role, .. } if role == "data_labels")),
+        "the styled label does not fit a 41 pt tile: {prims:?}"
+    );
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), .. })), "no backdrop is drawn: {prims:?}");
+
+    // A narrow tile cannot fit a 36 pt key swatch even after all text is fitted away.
+    let key_only = ChartDataLabels { show_value: false, show_legend_key: true, ..Default::default() };
+    let narrow = tree(30.0, 200.0, key_only.clone(), Some(36.0));
+    assert!(
+        !narrow
+            .iter()
+            .any(|p| matches!(p, Prim::Rect { w, h, fill: Some(fill), .. } if (w - h).abs() < 0.01 && *w > 10.0 && *fill == [20, 96, 130, 255])),
+        "a swatch wider than the tile is not drawn: {narrow:?}"
+    );
+    // The same key-only label fits a wide tile and still draws its swatch.
+    let wide = tree(100.0, 200.0, key_only, Some(36.0));
+    assert!(
+        wide.iter().any(|p| matches!(p, Prim::Rect { w, h, .. } if (w - h).abs() < 0.01 && (*w - 30.6).abs() < 0.01)),
+        "a key-only label whose swatch fits is drawn: {wide:?}"
+    );
+}
+
 #[test]
 fn chart_trendline_labels_fit_using_effective_font_size() {
     let mut c = chart(ChartKind::ScatterLines);

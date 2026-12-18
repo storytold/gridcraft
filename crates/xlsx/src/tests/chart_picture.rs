@@ -252,6 +252,40 @@ fn picture_on_a_hidden_legend_survives_a_reopen() {
     assert!(shown_xml.contains("<c:legend"), "the legend is written: {shown_xml}");
     assert!(!shown_xml.contains("\"picture\""), "both locations are now native: {shown_xml}");
 }
+/// An extension-only classic picture (a hidden legend's fill) is kept behind a package media
+/// relationship, not base64-inlined in the chart part; alpha and crop metadata survive reopen.
+#[test]
+fn a_hidden_legend_picture_uses_a_media_reference_not_inline_bytes() {
+    let mut data = png();
+    data.extend((0..20_000u32).map(|i| (i * 7 % 251) as u8));
+    let data = Arc::new(data);
+    let fill = ChartPictureFill {
+        data: Arc::clone(&data),
+        mime: "image/png".into(),
+        alpha: Some(40),
+        source_rect: Some([10.0, 20.0, 30.0, 40.0]),
+        ..Default::default()
+    };
+    let mut ch = chart();
+    ch.legend = LegendPos::None;
+    ch.format.legend.picture = Some(fill);
+    let (bytes, xml, rels) = saved_chart(&ch);
+    assert!(!xml.contains("<c:legend"), "a hidden legend has no native element: {xml}");
+    assert!(xml.contains(r#"<gc:media loc="legend" r:embed="rId1"/>"#), "the extension references the media part: {xml}");
+    assert!(xml.contains("\"data\":\"\""), "the picture bytes are not base64-inlined in the chart part: {xml}");
+    assert!(rels.contains("../media/image1.png"), "the chart part owns the media relationship: {rels}");
+    assert_eq!(media(&bytes), data.to_vec(), "the media part holds the original bytes");
+    let inline = data.len().div_ceil(3) * 4;
+    assert!(xml.len() < inline, "the chart part stays smaller than the inline payload would be: xml={} inline={inline}", xml.len());
+
+    let back = read_xlsx(&bytes).unwrap().0;
+    let stored = back.sheets[0].charts[0].format.legend.picture.clone().expect("legend picture read back");
+    assert_eq!(stored.data.to_vec(), data.to_vec());
+    assert_eq!(stored.mime, "image/png");
+    assert_eq!(stored.alpha, Some(40));
+    assert_eq!(stored.source_rect, Some([10.0, 20.0, 30.0, 40.0]));
+}
+
 #[test]
 fn stock_picture_keeps_the_stock_line_and_marker_defaults() {
     let mut ch = chart();

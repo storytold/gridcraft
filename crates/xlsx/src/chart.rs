@@ -561,7 +561,7 @@ pub(crate) fn from_dml_chart(
     pictures: PictureLookup<'_>,
 ) -> (Chart, Vec<PivotSeriesCache>) {
     let plot = root.and_then(|r| r.path(&["chart", "plotArea"]));
-    let custom_format = root.and_then(read_custom_format);
+    let custom_format = root.and_then(|root| read_custom_format(root, pictures));
     let groups: Vec<&El> = plot.map(|p| p.children.iter().filter(|g| g.name.ends_with("Chart")).collect()).unwrap_or_default();
     fn ax_ids(g: &El) -> Vec<&str> {
         g.kids("axId").filter_map(|a| a.attr("val")).collect()
@@ -807,7 +807,7 @@ fn read_format(
     primary: &[&str],
     primary_kind: ChartKind,
 ) -> gridcraft_model::ChartFormat {
-    let mut format = read_custom_format(root).unwrap_or_else(|| gridcraft_model::ChartFormat {
+    let mut format = read_custom_format(root, pictures).unwrap_or_else(|| gridcraft_model::ChartFormat {
         legend_overlay: root.path(&["chart", "legend"]).is_some_and(|l| bool_val(l, "overlay")),
         ..Default::default()
     });
@@ -1172,16 +1172,39 @@ fn native_data_labels(plot: &El) -> bool {
     plot.children.iter().filter(|g| group_kind(g).is_some()).filter_map(|g| g.child("dLbls")).any(d_lbls_shows)
 }
 
-/// The format code of a `numFmt` that is explicitly unlinked from its source. `sourceLinked`
-/// defaults to true, so an omitted attribute keeps any stored extension override; an explicit
-/// `sourceLinked="1"` clears it, and an unlinked format replaces it.
-pub(crate) fn unlinked_number_format(num_fmt: &El) -> Option<&str> {
-    (!num_fmt.flag("sourceLinked", true)).then(|| num_fmt.attr("formatCode")).flatten().filter(|code| !code.is_empty())
+/// What a native `c:numFmt` says about the stored number-format override: nothing (keep it),
+/// an explicit link back to the source (`sourceLinked="1"`, clear it), or an unlinked format
+/// code (replace it).
+pub(crate) enum NativeNumberFormat<'a> {
+    Unstated,
+    Linked,
+    Code(&'a str),
+}
+
+/// Classifies a native `c:numFmt`. An absent element, an omitted `sourceLinked` attribute, and
+/// a linked element with no code all keep any stored extension override; an explicit
+/// `sourceLinked="1"` clears it, and an unlinked format code replaces it.
+pub(crate) fn native_number_format(num_fmt: Option<&El>) -> NativeNumberFormat<'_> {
+    let Some(num_fmt) = num_fmt else { return NativeNumberFormat::Unstated };
+    match num_fmt.attr("sourceLinked").map(str::trim) {
+        Some("1" | "true") => NativeNumberFormat::Linked,
+        Some("0" | "false") => {
+            num_fmt.attr("formatCode").filter(|code| !code.is_empty()).map_or(NativeNumberFormat::Unstated, NativeNumberFormat::Code)
+        }
+        _ => NativeNumberFormat::Unstated,
+    }
+}
+
+/// One native `c:dLbl` block plus whether its `c:numFmt` explicitly relinked the point to the
+/// source (which clears a stored point override instead of leaving it in place).
+struct NativePointLabel {
+    label: gridcraft_model::ChartPointLabels,
+    linked_number_format: bool,
 }
 
 /// Reads the `c:dLbl` overrides of one `c:dLbls` block into the format's point map. A series'
 /// own block overlays the chart group's, being the more specific statement for that point.
-fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_model::ChartPointLabels>, dl: &El, pictures: PictureLookup<'_>) {
+fn read_point_labels(points: &mut std::collections::BTreeMap<u16, NativePointLabel>, dl: &El, pictures: PictureLookup<'_>) {
     for d in dl.children.iter().filter(|e| e.name == "dLbl") {
         let Some(index) = d.child_val("idx").and_then(|v| v.parse::<u16>().ok()) else { continue };
         let flag = |name: &str| d.child(name).map(|e| e.flag("val", true));
@@ -1197,12 +1220,15 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
             fill: Default::default(),
             text: Default::default(),
         };
-        if let Some(num_fmt) = d.child("numFmt") {
-            label.number_format = unlinked_number_format(num_fmt).map(str::to_string);
+        let mut linked_number_format = false;
+        match native_number_format(d.child("numFmt")) {
+            NativeNumberFormat::Code(code) => label.number_format = Some(code.to_string()),
+            NativeNumberFormat::Linked => linked_number_format = true,
+            NativeNumberFormat::Unstated => {}
         }
         merge_native_surface_with(&mut label.fill, d.child("spPr"), pictures);
         label.text = text_props_from_part_with(d, pictures);
-        points.insert(index, label);
+        points.insert(index, NativePointLabel { label, linked_number_format });
     }
 }
 
@@ -1246,15 +1272,22 @@ fn read_data_label_options(
         read_point_labels(&mut series_points, dl, pictures);
         let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
         let has_content = ["showVal", "showSerName", "showCatName", "showPercent", "showLegendKey"].iter().any(|name| dl.child(name).is_some());
-        let number_format = dl.child("numFmt").and_then(unlinked_number_format).map(str::to_string);
-        if series_points.is_empty() && !has_content && number_format.is_none() {
+        let number_format = native_number_format(dl.child("numFmt"));
+        if series_points.is_empty() && !has_content && matches!(number_format, NativeNumberFormat::Unstated) {
             continue;
         }
         let native_idx = ser.child_val("idx").and_then(|value| value.parse::<usize>().ok());
         let existing = native_idx.and_then(|idx| format.series.get(&idx));
         let mut block = existing.and_then(|style| style.data_labels.clone()).unwrap_or_default();
         let mut inherit = existing.is_some_and(|style| style.data_labels_inherit);
-        if has_content || number_format.is_some() {
+        // The number format applies independently of the content flags: a series that states
+        // only `numFmt` keeps inheriting the group's content.
+        match number_format {
+            NativeNumberFormat::Code(code) => block.number_format = Some(code.to_string()),
+            NativeNumberFormat::Linked => block.number_format = None,
+            NativeNumberFormat::Unstated => {}
+        }
+        if has_content {
             // A series that states its own content flags overrides the group; absent flags keep
             // what the block already had (or the default for a newly created block).
             if let Some(value) = flag("showVal") {
@@ -1272,13 +1305,10 @@ fn read_data_label_options(
             if let Some(value) = flag("showLegendKey") {
                 block.show_legend_key = value;
             }
-            if number_format.is_some() {
-                block.number_format = number_format;
-            }
             inherit = false;
         } else if existing.and_then(|style| style.data_labels.as_ref()).is_none() {
-            // A block with only `c:dLbl` children inherited the group content: keep the
-            // override series-local and leave the content to the chart-wide options.
+            // A block with only `c:dLbl` children (or a `numFmt`) inherited the group content:
+            // keep the override series-local and leave the content to the chart-wide options.
             inherit = true;
         }
         for (point_index, native) in series_points {
@@ -1314,8 +1344,10 @@ fn read_data_label_options(
         if let Some(position) = dl.child_val("dLblPos").and_then(label_position_to_model) {
             options.position = Some(position.to_string());
         }
-        if let Some(num_fmt) = dl.child("numFmt") {
-            options.number_format = unlinked_number_format(num_fmt).map(str::to_string);
+        match native_number_format(dl.child("numFmt")) {
+            NativeNumberFormat::Code(code) => options.number_format = Some(code.to_string()),
+            NativeNumberFormat::Linked => options.number_format = None,
+            NativeNumberFormat::Unstated => {}
         }
         merge_native_surface_with(&mut options.fill, dl.child("spPr"), pictures);
         // Native `dLbls` text belongs to the chart-wide role (`merge_native_text` reads it there):
@@ -1656,43 +1688,43 @@ fn read_point_formats(ser: &El, count: Option<u32>) -> std::collections::BTreeMa
 }
 
 /// Overlays a native point-label block on its stored extension counterpart: a native delete
-/// keeps the stored formatting so clearing the delete restores it.
-fn merge_point_labels(
-    stored: Option<&gridcraft_model::ChartPointLabels>,
-    native: &gridcraft_model::ChartPointLabels,
-) -> gridcraft_model::ChartPointLabels {
+/// keeps the stored formatting so clearing the delete restores it. Properties native XML cannot
+/// state (a typeface `name`) keep the stored value; native properties state over it.
+fn merge_point_labels(stored: Option<&gridcraft_model::ChartPointLabels>, native: &NativePointLabel) -> gridcraft_model::ChartPointLabels {
     let mut merged = stored.cloned().unwrap_or_default();
-    if native.delete {
+    if native.label.delete {
         merged.delete = true;
         return merged;
     }
     merged.delete = false;
-    if native.show_value.is_some() {
-        merged.show_value = native.show_value;
+    if native.label.show_value.is_some() {
+        merged.show_value = native.label.show_value;
     }
-    if native.show_series_name.is_some() {
-        merged.show_series_name = native.show_series_name;
+    if native.label.show_series_name.is_some() {
+        merged.show_series_name = native.label.show_series_name;
     }
-    if native.show_category_name.is_some() {
-        merged.show_category_name = native.show_category_name;
+    if native.label.show_category_name.is_some() {
+        merged.show_category_name = native.label.show_category_name;
     }
-    if native.show_percentage.is_some() {
-        merged.show_percentage = native.show_percentage;
+    if native.label.show_percentage.is_some() {
+        merged.show_percentage = native.label.show_percentage;
     }
-    if native.show_legend_key.is_some() {
-        merged.show_legend_key = native.show_legend_key;
+    if native.label.show_legend_key.is_some() {
+        merged.show_legend_key = native.label.show_legend_key;
     }
-    if native.position.is_some() {
-        merged.position = native.position.clone();
+    if native.label.position.is_some() {
+        merged.position = native.label.position.clone();
     }
-    if native.number_format.is_some() {
-        merged.number_format = native.number_format.clone();
+    if native.label.number_format.is_some() {
+        merged.number_format = native.label.number_format.clone();
+    } else if native.linked_number_format {
+        merged.number_format = None;
     }
-    if native.fill != Default::default() {
-        merged.fill = native.fill.clone();
+    if native.label.fill != Default::default() {
+        merged.fill = native.label.fill.clone();
     }
-    if native.text != Default::default() {
-        merged.text = native.text.clone();
+    if native.label.text != Default::default() {
+        merge_text_props(&mut merged.text, &native.label.text);
     }
     merged
 }
@@ -1855,32 +1887,105 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
     }
 }
 
-/// When native data-label text only restates the extension's `data_label_options.text` fill
-/// override, keep the stored role picture/pattern/gradient as the fallback beneath it.
-pub(crate) fn preserve_data_label_role_fallback(
-    format: &gridcraft_model::ChartFormat,
-    options: &gridcraft_model::ChartDataLabels,
-    role: &str,
-    native: &mut gridcraft_model::ChartTextFormat,
+/// The fill slot a text format states: picture over pattern over gradient over solid colour.
+enum TextFillSlot<'a> {
+    None,
+    Picture(&'a gridcraft_model::ChartPictureFill),
+    Pattern(&'a gridcraft_model::ChartPattern),
+    Gradient(&'a gridcraft_model::ChartGradient),
+    Color([u8; 4]),
+}
+
+fn text_fill_slot(style: &gridcraft_model::ChartTextFormat) -> TextFillSlot<'_> {
+    if let Some(picture) = style.picture.as_ref() {
+        TextFillSlot::Picture(picture)
+    } else if let Some(pattern) = style.pattern.as_ref() {
+        TextFillSlot::Pattern(pattern)
+    } else if let Some(gradient) = style.gradient.as_ref() {
+        TextFillSlot::Gradient(gradient)
+    } else if let Some(color) = style.color {
+        TextFillSlot::Color(color)
+    } else {
+        TextFillSlot::None
+    }
+}
+
+fn same_text_fill_slot(a: &TextFillSlot<'_>, b: &TextFillSlot<'_>) -> bool {
+    match (a, b) {
+        (TextFillSlot::None, TextFillSlot::None) => true,
+        (TextFillSlot::Picture(a), TextFillSlot::Picture(b)) => a == b,
+        (TextFillSlot::Pattern(a), TextFillSlot::Pattern(b)) => a == b,
+        (TextFillSlot::Gradient(a), TextFillSlot::Gradient(b)) => a == b,
+        (TextFillSlot::Color(a), TextFillSlot::Color(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn set_text_fill_slot(style: &mut gridcraft_model::ChartTextFormat, slot: &TextFillSlot<'_>) {
+    style.picture = None;
+    style.pattern = None;
+    style.gradient = None;
+    style.color = None;
+    match slot {
+        TextFillSlot::None => {}
+        TextFillSlot::Picture(picture) => style.picture = Some((*picture).clone()),
+        TextFillSlot::Pattern(pattern) => style.pattern = Some((*pattern).clone()),
+        TextFillSlot::Gradient(gradient) => style.gradient = Some((*gradient).clone()),
+        TextFillSlot::Color(color) => style.color = Some(*color),
+    }
+}
+
+/// Merges a native `c:dLbls` text block into the `data_labels` role and its stored
+/// `data_label_options.text` override, property by property. The writer flattens the role and the
+/// override into one native block, so an unchanged flattened value must stay in the layer that
+/// already holds it (writing it into the role would mask clearing the override, and writing it
+/// into the options would mask clearing the role). A native edit lands on the layer that owns the
+/// property, so the override still wins at render time; with no override, native styles import
+/// into the role.
+pub(crate) fn merge_native_data_label_text(
+    format: &mut gridcraft_model::ChartFormat,
+    native: &gridcraft_model::ChartTextFormat,
+    states_effects: bool,
 ) {
-    if role != "data_labels" {
-        return;
-    }
-    let has_fallback =
-        format.text.get("data_labels").is_some_and(|style| style.picture.is_some() || style.pattern.is_some() || style.gradient.is_some());
-    if !has_fallback || native.picture.is_some() {
-        return;
-    }
-    if let Some(pattern) = native.pattern.as_ref() {
-        if Some(pattern) == options.text.pattern.as_ref() {
-            native.pattern = None;
+    let Some(options) = format.data_label_options.as_mut().filter(|options| options.text != gridcraft_model::ChartTextFormat::default()) else {
+        let role = format.text.entry("data_labels".to_string()).or_default();
+        merge_text_props(role, native);
+        if states_effects && native.effects.is_default() {
+            role.effects = gridcraft_model::ChartEffects::default();
         }
-    } else if let Some(gradient) = native.gradient.as_ref() {
-        if Some(gradient) == options.text.gradient.as_ref() {
-            native.gradient = None;
+        return;
+    };
+    let role = format.text.entry("data_labels".to_string()).or_default();
+    fn apply<T: Clone + PartialEq>(native: &Option<T>, options: &mut Option<T>, role: &mut Option<T>) {
+        let Some(value) = native.as_ref() else { return };
+        if options.is_some() {
+            if options.as_ref() != Some(value) {
+                *options = Some(value.clone());
+            }
+        } else if role.as_ref() != Some(value) {
+            *role = Some(value.clone());
         }
-    } else if native.color.is_some() && native.color == options.text.color {
-        native.color = None;
+    }
+    apply(&native.name, &mut options.text.name, &mut role.name);
+    apply(&native.size, &mut options.text.size, &mut role.size);
+    apply(&native.bold, &mut options.text.bold, &mut role.bold);
+    apply(&native.italic, &mut options.text.italic, &mut role.italic);
+    apply(&native.caps, &mut options.text.caps, &mut role.caps);
+    let native_slot = text_fill_slot(native);
+    if !matches!(native_slot, TextFillSlot::None) {
+        let owner = if matches!(text_fill_slot(&options.text), TextFillSlot::None) { &mut *role } else { &mut options.text };
+        if !same_text_fill_slot(&native_slot, &text_fill_slot(owner)) {
+            set_text_fill_slot(owner, &native_slot);
+        }
+    }
+    if !native.effects.is_default() {
+        let owner = if options.text.effects.is_default() { &mut *role } else { &mut options.text };
+        if owner.effects != native.effects {
+            owner.effects = native.effects.clone();
+        }
+    } else if states_effects {
+        let owner = if options.text.effects.is_default() { &mut *role } else { &mut options.text };
+        owner.effects = gridcraft_model::ChartEffects::default();
     }
 }
 
@@ -1909,16 +2014,16 @@ fn merge_native_text(
 ) {
     fn merge(format: &mut gridcraft_model::ChartFormat, role: &str, part: Option<&El>, pictures: PictureLookup<'_>) {
         let Some(part) = part else { return };
-        let mut native = text_props_from_part_with(part, pictures);
+        let native = text_props_from_part_with(part, pictures);
         let states_effects = part_states_effects(part);
         if native == gridcraft_model::ChartTextFormat::default() && !states_effects {
             return;
         }
         // The group `dLbls` `txPr` is the flattened merge of the role and the extension's
-        // `data_label_options.text`. When it only restates a stored override, keep the stored
-        // role picture/pattern/gradient as the fallback beneath it.
-        if let Some(options) = format.data_label_options.as_ref() {
-            preserve_data_label_role_fallback(&*format, options, role, &mut native);
+        // `data_label_options.text`: route each property to the layer that owns it.
+        if role == "data_labels" {
+            merge_native_data_label_text(format, &native, states_effects);
+            return;
         }
         let target = format.text.entry(role.to_string()).or_default();
         merge_text_props(target, &native);
@@ -2644,11 +2749,49 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
     });
 }
 
+/// Visits every picture slot the native writer can omit from a classic chart part, keyed by the
+/// location name the extension media sidecar and `clear_pictures` use.
+fn for_each_extension_picture(format: &mut gridcraft_model::ChartFormat, mut visit: impl FnMut(&str, &mut Option<ChartPictureFill>)) {
+    visit("chart_area", &mut format.chart_area.picture);
+    visit("plot_area", &mut format.plot_area.picture);
+    visit("legend", &mut format.legend.picture);
+    if let Some(options) = &mut format.data_label_options {
+        visit("data_label_fill", &mut options.fill.picture);
+        visit("data_label_text", &mut options.text.picture);
+    }
+    for (role, style) in format.text.iter_mut() {
+        visit(&format!("text:{role}"), &mut style.picture);
+    }
+    for (index, style) in format.series.iter_mut() {
+        visit(&format!("series:{index}"), &mut style.picture);
+    }
+}
+
+/// The mutable picture slot an extension media reference names.
+fn extension_picture_mut<'a>(format: &'a mut gridcraft_model::ChartFormat, location: &str) -> Option<&'a mut ChartPictureFill> {
+    match location {
+        "chart_area" => format.chart_area.picture.as_mut(),
+        "plot_area" => format.plot_area.picture.as_mut(),
+        "legend" => format.legend.picture.as_mut(),
+        "data_label_fill" => format.data_label_options.as_mut()?.fill.picture.as_mut(),
+        "data_label_text" => format.data_label_options.as_mut()?.text.picture.as_mut(),
+        _ => {
+            if let Some(role) = location.strip_prefix("text:") {
+                format.text.get_mut(role)?.picture.as_mut()
+            } else if let Some(index) = location.strip_prefix("series:") {
+                format.series.get_mut(&index.parse::<usize>().ok()?)?.picture.as_mut()
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// `written` is the set of picture payloads a native relationship was emitted for. Fills absent
 /// from it (a hidden legend, an undrawn element) stay in the extension as a fallback; `None`
 /// means no native output exists and every picture is stripped.
 fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&std::collections::HashSet<(String, [u8; 32])>>) {
-    let clear = |location: &str, picture: &mut Option<ChartPictureFill>| {
+    for_each_extension_picture(format, |location, picture| {
         if picture.as_ref().is_some_and(|picture| {
             written.is_none()
                 || written.is_some_and(|written| {
@@ -2658,25 +2801,23 @@ fn clear_pictures(format: &mut gridcraft_model::ChartFormat, written: Option<&st
         }) {
             *picture = None;
         }
-    };
-    clear("chart_area", &mut format.chart_area.picture);
-    clear("plot_area", &mut format.plot_area.picture);
-    clear("legend", &mut format.legend.picture);
-    if let Some(options) = &mut format.data_label_options {
-        clear("data_label_fill", &mut options.fill.picture);
-        clear("data_label_text", &mut options.text.picture);
-    }
-    for (role, style) in format.text.iter_mut() {
-        clear(&format!("text:{role}"), &mut style.picture);
-    }
-    for (index, style) in format.series.iter_mut() {
-        clear(&format!("series:{index}"), &mut style.picture);
-    }
+    });
 }
 
-pub(crate) fn read_custom_format(root: &El) -> Option<gridcraft_model::ChartFormat> {
-    let ext = root.child("extLst")?.kids("ext").find(|e| e.attr("uri") == Some("{CE01AC23-6FC7-453A-BE98-475249444346}"))?.child("format")?;
-    let mut format: gridcraft_model::ChartFormat = serde_json::from_str(&ext.text).ok()?;
+pub(crate) fn read_custom_format(root: &El, pictures: PictureLookup<'_>) -> Option<gridcraft_model::ChartFormat> {
+    let ext = root.child("extLst")?.kids("ext").find(|e| e.attr("uri") == Some("{CE01AC23-6FC7-453A-BE98-475249444346}"))?;
+    let mut format: gridcraft_model::ChartFormat = serde_json::from_str(&ext.child("format")?.text).ok()?;
+    // Extension-only pictures travel as package media references beside the JSON (never
+    // base64-inlined): attach their bytes through the chart part's relationship lookup.
+    for media in ext.kids("media") {
+        let (Some(location), Some(rid)) = (media.attr("loc"), media.attr("embed")) else { continue };
+        let Some(resolved) = pictures.and_then(|lookup| lookup(rid)) else { continue };
+        let Some(fill) = extension_picture_mut(&mut format, location) else { continue };
+        if fill.data.is_empty() {
+            fill.data = resolved.data;
+            fill.mime = resolved.mime;
+        }
+    }
     sanitize_chart_format(&mut format);
     Some(format)
 }
@@ -2703,14 +2844,45 @@ pub(crate) fn format_extension_native(
 }
 
 fn extension_xml(stored: &gridcraft_model::ChartFormat, prefix: &str) -> String {
+    extension_xml_with(stored, prefix, "")
+}
+
+fn extension_xml_with(stored: &gridcraft_model::ChartFormat, prefix: &str, media: &str) -> String {
     serde_json::to_string(stored)
         .map(|format| {
             format!(
-                "<{prefix}:extLst><{prefix}:ext uri=\"{{CE01AC23-6FC7-453A-BE98-475249444346}}\"><gc:format xmlns:gc=\"urn:gridcraft:chart-format:1\">{}</gc:format></{prefix}:ext></{prefix}:extLst>",
+                "<{prefix}:extLst><{prefix}:ext uri=\"{{CE01AC23-6FC7-453A-BE98-475249444346}}\"><gc:format xmlns:gc=\"urn:gridcraft:chart-format:1\">{}</gc:format>{media}</{prefix}:ext></{prefix}:extLst>",
                 esc(&format)
             )
         })
         .unwrap_or_default()
+}
+
+/// The GridCraft extension for a classic chart part. Pictures no native element wrote (a hidden
+/// legend, an undrawn element) stay recoverable, but not base64-inlined in the chart part: each
+/// is written as a package media part through `sink` and referenced from the extension's
+/// `gc:media` sidecar, so the chart part is bounded by the same media limits as native fills.
+fn format_extension_classic(format: &gridcraft_model::ChartFormat, prefix: &str, sink: &mut TrackingSink<'_>) -> String {
+    let mut stored = format.clone();
+    clear_pictures(&mut stored, Some(&sink.written));
+    let mut media: Vec<(String, String)> = Vec::new();
+    for_each_extension_picture(&mut stored, |location, picture| {
+        let Some(fill) = picture.as_mut() else { return };
+        if fill.data.is_empty() {
+            return;
+        }
+        if let Some(rid) = sink.embed(fill) {
+            // Only the bytes move to the media part: alpha, crop and tiling stay in the JSON
+            // so the referenced fill restores the exact format.
+            fill.data = std::sync::Arc::new(Vec::new());
+            media.push((location.to_string(), rid));
+        }
+    });
+    let mut sidecar = String::new();
+    for (location, rid) in media {
+        let _ = write!(sidecar, "<gc:media loc=\"{}\" r:embed=\"{}\"/>", esc_attr(&location), esc_attr(&rid));
+    }
+    extension_xml_with(&stored, prefix, &sidecar)
 }
 
 #[cfg(test)]
@@ -2778,7 +2950,7 @@ mod native_merge_tests {
         let root_xml = format!("<chartSpace>{}</chartSpace>", format_extension(&custom, "c"));
         let root = crate::xml::parse(root_xml.as_bytes()).unwrap();
 
-        let loaded = read_custom_format(&root).unwrap();
+        let loaded = read_custom_format(&root, None).unwrap();
 
         assert_eq!(loaded.x_axis, gridcraft_model::ChartAxis::default());
         assert_eq!(loaded.y_axis.maximum, Some(9.0));
@@ -2844,7 +3016,7 @@ mod native_merge_tests {
         let root_xml = format!("<chartSpace>{}</chartSpace>", format_extension(&custom, "c"));
         let root = crate::xml::parse(root_xml.as_bytes()).unwrap();
 
-        let loaded = read_custom_format(&root).unwrap();
+        let loaded = read_custom_format(&root, None).unwrap();
 
         assert_eq!(loaded.x_axis.minimum, None);
         assert_eq!(loaded.x_axis.maximum, Some(8.0));
@@ -4140,9 +4312,15 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
     chart_area.border_width = chart_area.border_width.or(ch.format.border_width);
     s.push_str(&surface_xml_at(&chart_area, "c", "chart_area", &mut sink));
     s.push_str(&text_txpr_at(ch.format.text.get("chart"), "c", "chart", &mut sink));
-    s.push_str(&format_extension_native(&stored_series_format(ch), "c", &sink.written));
+    s.push_str(&format_extension_classic(&stored_series_format(ch), "c", &mut sink));
     s.push_str("</c:chartSpace>");
     s
+}
+
+/// Whether a stored point label states anything the native `c:dLbl` writer cannot serialize, so
+/// the extension must keep its block even while Data Labels is on (native XML cannot restore it).
+fn point_label_has_extension_only(label: &gridcraft_model::ChartPointLabels) -> bool {
+    label.text.name.is_some() || label.position.as_deref().is_some_and(|position| label_position_to_xml(position).is_none())
 }
 
 /// Records each series' own colour beside a fill override, as the ChartEx writer does. On reopen
@@ -4174,8 +4352,11 @@ fn stored_series_format(ch: &Chart) -> gridcraft_model::ChartFormat {
         if let Some(style) = format.series.get_mut(&i) {
             if let Some(labels) = style.data_labels.as_mut() {
                 if ch.data_labels {
-                    labels.points.retain(|_, label| label.delete);
-                    if style.data_labels_inherit && labels.points.is_empty() {
+                    // Non-deleted points stay stored only for properties the native point
+                    // `c:dLbl` writer cannot serialize (a label typeface `name`); everything
+                    // native XML can state is read back from it and may be edited there.
+                    labels.points.retain(|_, label| label.delete || point_label_has_extension_only(label));
+                    if style.data_labels_inherit && labels.points.is_empty() && labels == &gridcraft_model::ChartDataLabels::default() {
                         style.data_labels = None;
                         style.data_labels_inherit = false;
                     }

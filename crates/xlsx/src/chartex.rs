@@ -174,7 +174,8 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             .join("\n");
         (!text.trim().is_empty()).then_some(text)
     };
-    let mut format = root.and_then(crate::chart::read_custom_format).unwrap_or_default();
+    // ChartEx pictures live inline in the extension: it has no picture relationships to resolve.
+    let mut format = root.and_then(|root| crate::chart::read_custom_format(root, None)).unwrap_or_default();
     if let Some(root) = root {
         if let Some(legend) = root.path(&["chart", "legend"]) {
             format.legend_overlay = legend.flag("overlay", false);
@@ -297,22 +298,21 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         if let Some(position) = dl.attr("pos").and_then(crate::chart::label_position_to_model) {
             options.position = Some(position.to_string());
         }
-        if let Some(num_fmt) = dl.child("numFmt") {
-            options.number_format = crate::chart::unlinked_number_format(num_fmt).map(str::to_string);
+        match crate::chart::native_number_format(dl.child("numFmt")) {
+            crate::chart::NativeNumberFormat::Code(code) => options.number_format = Some(code.to_string()),
+            crate::chart::NativeNumberFormat::Linked => options.number_format = None,
+            crate::chart::NativeNumberFormat::Unstated => {}
         }
         if let Some(separator) = dl.child("separator") {
             options.separator = Some(separator.text.clone());
         }
         crate::chart::merge_native_surface(&mut options.fill, dl.child("spPr"));
-        // Native text properties belong to the chart-wide role, exactly as in the classic part:
-        // copying them into the options would mask role edits (Home ▸ Font) after a reopen.
-        let mut native_text = crate::chart::text_props_from_part(dl);
-        crate::chart::preserve_data_label_role_fallback(&format, &options, "data_labels", &mut native_text);
-        crate::chart::merge_text_props(format.text.entry("data_labels".to_string()).or_default(), &native_text);
-        if crate::chart::part_states_effects(dl) && native_text.effects.is_default() {
-            options.text.effects = Default::default();
-        }
+        // Native text properties route to the layer that owns each property, exactly as in the
+        // classic part, so an edit of an options override still wins at render time.
+        let states_effects = crate::chart::part_states_effects(dl);
+        let native_text = crate::chart::text_props_from_part(dl);
         format.data_label_options = (!options.is_default()).then_some(options);
+        crate::chart::merge_native_data_label_text(&mut format, &native_text, states_effects);
     }
     crate::chart::sanitize_chart_format(&mut format);
     // The horizontal gridlines are the value axis's `majorGridlines`, exactly what the writer

@@ -371,3 +371,159 @@ fn line_label_above_and_below_round_trip_through_native_t_and_b() {
         assert_eq!(labels.position.as_deref(), Some(model), "{model} must survive reopening");
     }
 }
+
+fn chart_with_extension(plot: &str, stored: &ChartFormat) -> String {
+    format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{plot}<c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart>{}</c:chartSpace>"#,
+        crate::chart::format_extension(stored, "c")
+    )
+}
+
+/// `sourceLinked="1"` on a native `c:numFmt` relinks the labels to the source: the stored
+/// extension overrides are cleared at the group, point and series scopes. Native XML that omits
+/// `numFmt` keeps them.
+#[test]
+fn relinked_native_label_number_formats_clear_the_stored_overrides() {
+    let mut series_labels = ChartDataLabels { number_format: Some("0.00".into()), ..Default::default() };
+    series_labels.points.insert(1, ChartPointLabels { number_format: Some("0.0%".into()), ..Default::default() });
+    let mut group_labels = ChartDataLabels { number_format: Some("0.00".into()), ..Default::default() };
+    group_labels.points.insert(2, ChartPointLabels { number_format: Some("0.0%".into()), ..Default::default() });
+    let stored = ChartFormat {
+        data_label_options: Some(group_labels),
+        series: [(0usize, ChartSeriesFormat { data_labels: Some(series_labels), ..Default::default() })].into_iter().collect(),
+        ..Default::default()
+    };
+    let relinked = chart_with_extension(
+        r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:numFmt formatCode="0.00" sourceLinked="1"/><c:dLbl><c:idx val="1"/><c:numFmt formatCode="0.0%" sourceLinked="1"/><c:showVal val="1"/></c:dLbl></c:dLbls></c:ser><c:dLbls><c:numFmt formatCode="0.00" sourceLinked="1"/><c:dLbl><c:idx val="2"/><c:numFmt formatCode="0.0%" sourceLinked="1"/><c:showVal val="1"/></c:dLbl><c:showVal val="1"/></c:dLbls>"#,
+        &stored,
+    );
+    let back = read(&relinked);
+    let group = back.format.data_label_options.expect("group label options");
+    assert_eq!(group.number_format, None, "an explicit source link clears the group override");
+    assert_eq!(group.points[&2].number_format, None, "an explicit source link clears the point override");
+    let series = back.format.series[&0].data_labels.as_ref().expect("series label options");
+    assert_eq!(series.number_format, None, "an explicit source link clears the series override");
+    assert_eq!(series.points[&1].number_format, None, "an explicit source link clears the series point override");
+
+    let omitted = chart_with_extension(r#"<c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:dLbls><c:showVal val="1"/></c:dLbls>"#, &stored);
+    let back = read(&omitted);
+    let group = back.format.data_label_options.expect("group label options");
+    assert_eq!(group.number_format.as_deref(), Some("0.00"), "omitted numFmt keeps the stored group override");
+    assert_eq!(group.points[&2].number_format.as_deref(), Some("0.0%"), "omitted numFmt keeps the stored point override");
+    let series = back.format.series[&0].data_labels.as_ref().expect("series label options");
+    assert_eq!(series.number_format.as_deref(), Some("0.00"), "omitted numFmt keeps the stored series override");
+    assert_eq!(series.points[&1].number_format.as_deref(), Some("0.0%"));
+}
+
+/// A series `c:dLbls` stating only a `numFmt` keeps inheriting the group's content flags: it
+/// must not turn the category-only group into value labels or write series flags on the next save.
+#[test]
+fn a_series_number_format_only_block_keeps_the_group_content() {
+    let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:numFmt formatCode="0.00" sourceLinked="0"/></c:dLbls></c:ser><c:dLbls><c:showVal val="0"/><c:showCatName val="1"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showLegendKey val="0"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let mut ch = read(xml);
+    let group = ch.format.data_label_options.as_ref().expect("group options");
+    assert!(!group.show_value && group.show_category_name, "the group shows categories only: {group:?}");
+    let style = ch.format.series.get(&0).expect("series labels");
+    assert!(style.data_labels_inherit, "a numFmt-only series block inherits the group content");
+    let labels = style.data_labels.as_ref().expect("series label block");
+    assert_eq!(labels.number_format.as_deref(), Some("0.00"));
+    assert!(labels.show_value && !labels.show_category_name, "no native series content flags were read: {labels:?}");
+
+    ch.data_labels = true;
+    let saved = written(&ch);
+    let series = saved.split("<c:ser>").nth(1).and_then(|part| part.split("</c:ser>").next()).expect("series element");
+    assert!(series.contains(r#"<c:numFmt formatCode="0.00" sourceLinked="0"/>"#), "the series format is native: {saved}");
+    assert!(!series.contains("<c:showVal") && !series.contains("<c:showCatName"), "a numFmt-only series emits no content flags: {saved}");
+    let back = read(&saved);
+    let style = back.format.series.get(&0).expect("series labels after save");
+    assert!(style.data_labels_inherit, "the numFmt-only block stays inheriting after a save");
+    assert_eq!(style.data_labels.as_ref().and_then(|labels| labels.number_format.as_deref()), Some("0.00"));
+    let group = back.format.data_label_options.as_ref().expect("group options after save");
+    assert!(!group.show_value && group.show_category_name, "the group content survives: {group:?}");
+}
+
+/// The writer flattens the role and the option override into one native text block. Reopening an
+/// unchanged flattened value must not move it into the other layer; a native edit of an owned
+/// property lands on the override so it keeps winning at render time.
+#[test]
+fn native_label_text_edits_land_on_the_layer_that_owns_the_property() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.text.insert("data_labels".into(), ChartTextFormat { size: Some(10.0), ..Default::default() });
+    ch.format.data_label_options = Some(ChartDataLabels { text: ChartTextFormat { size: Some(24.0), ..Default::default() }, ..Default::default() });
+    let xml = written(&ch);
+    assert!(xml.contains(r#"sz="2400""#), "the effective override is flattened: {xml}");
+    let back = read(&xml);
+    assert_eq!(back.format.text.get("data_labels").and_then(|style| style.size), Some(10.0), "the flattened override stays out of the role");
+    assert_eq!(back.format.data_label_options.as_ref().expect("options").text.size, Some(24.0));
+    let mut cleared = back;
+    cleared.format.data_label_options = None;
+    let restored = written(&cleared);
+    assert!(restored.contains(r#"sz="1000""#), "clearing the override restores the role size: {restored}");
+
+    let edited = xml.replace(r#"sz="2400""#, r#"sz="1800""#);
+    let back = read(&edited);
+    assert_eq!(back.format.text.get("data_labels").and_then(|style| style.size), Some(10.0), "the role size is untouched");
+    assert_eq!(back.format.data_label_options.expect("options").text.size, Some(18.0), "the native size edit lands on the override");
+
+    // A native fill edit of an options-owned colour lands on the options, not the role.
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.text.insert("data_labels".into(), ChartTextFormat { color: Some([0, 255, 0, 255]), ..Default::default() });
+    ch.format.data_label_options =
+        Some(ChartDataLabels { text: ChartTextFormat { color: Some([255, 0, 0, 255]), ..Default::default() }, ..Default::default() });
+    let xml = written(&ch);
+    assert!(xml.contains(r#"<a:srgbClr val="FF0000">"#), "the options colour is flattened: {xml}");
+    let edited = xml.replace(r#"<a:srgbClr val="FF0000">"#, r#"<a:srgbClr val="0000FF">"#);
+    assert_ne!(edited, xml);
+    let back = read(&edited);
+    let role = back.format.text.get("data_labels").expect("role");
+    assert_eq!(role.color, Some([0, 255, 0, 255]), "the role colour is untouched by the owned edit");
+    let options = back.format.data_label_options.expect("options");
+    assert_eq!(options.text.color, Some([0, 0, 255, 255]), "the native blue edit lands on the options colour");
+}
+
+/// A point label's typeface (`text.name`) has no native DrawingML serialization. The extension
+/// must keep it while Data Labels is on, native edits of supported properties still win, and the
+/// reopened point keeps its typeface.
+#[test]
+fn a_point_label_typeface_survives_a_native_round_trip() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            data_labels: Some(ChartDataLabels {
+                show_value: true,
+                show_category_name: false,
+                points: [(
+                    1u16,
+                    ChartPointLabels {
+                        text: ChartTextFormat { name: Some("Aptos".into()), size: Some(12.0), ..Default::default() },
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let xml = written(&ch);
+    assert!(xml.contains(r#"<c:dLbl><c:idx val="1"/>"#), "the point label is written natively: {xml}");
+    let native = xml.split("<c:extLst>").next().expect("native part before the extension");
+    assert!(!native.contains("Aptos"), "the native point writer cannot state the typeface: {xml}");
+    assert!(xml.contains("\"name\":\"Aptos\""), "the extension keeps the typeface: {xml}");
+    let back = read(&xml);
+    let label = &back.format.series[&0].data_labels.as_ref().expect("labels").points[&1];
+    assert_eq!(label.text.name.as_deref(), Some("Aptos"), "the typeface survives reopening");
+    assert_eq!(label.text.size, Some(12.0));
+
+    let edited = xml.replace(r#"sz="1200""#, r#"sz="1400""#);
+    assert_ne!(edited, xml, "the point size is native: {xml}");
+    let back = read(&edited);
+    let label = &back.format.series[&0].data_labels.as_ref().expect("labels").points[&1];
+    assert_eq!(label.text.name.as_deref(), Some("Aptos"), "the typeface stays across a native edit");
+    assert_eq!(label.text.size, Some(14.0), "the native size edit wins");
+}

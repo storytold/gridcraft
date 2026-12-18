@@ -46,21 +46,188 @@ fn prims_svg(prims: &[Prim], w: f32, h: f32, style: &str) -> String {
     prims_svg_within(prims, w, h, style, usize::MAX, 0).unwrap_or_default()
 }
 
-/// The distinct picture payloads in `prims`, in first-use order. Tiles that share an allocation
-/// share one entry, so a patterned picture fill is encoded once rather than once per tile.
-fn shared_pictures(prims: &[Prim]) -> Vec<(&std::sync::Arc<Vec<u8>>, &str)> {
-    let mut pictures: Vec<(&std::sync::Arc<Vec<u8>>, &str)> = Vec::new();
-    for p in prims {
-        if let Prim::Image { data, mime, alpha, .. } = p
-            && !data.is_empty()
-            && alpha.is_finite()
-            && *alpha > 0.0
-            && !pictures.iter().any(|(seen, seen_mime)| std::sync::Arc::ptr_eq(*seen, data) && *seen_mime == mime.as_str())
-        {
-            pictures.push((data, mime.as_str()));
+/// One exported picture payload: the original bytes when the whole source is displayed, or a
+/// PNG holding only the pixels the crop and clip polygon can display.
+enum ExportBytes<'a> {
+    Original(&'a [u8], &'a str),
+    Sanitized(Vec<u8>),
+}
+
+impl ExportBytes<'_> {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Original(data, _) => data,
+            Self::Sanitized(data) => data,
         }
     }
-    pictures
+
+    fn mime(&self) -> &str {
+        match self {
+            Self::Original(_, mime) => mime,
+            Self::Sanitized(_) => "image/png",
+        }
+    }
+}
+
+/// A distinct picture payload in first-use order, with the union of the source pixels every
+/// primitive using it can display.
+struct PictureUse<'a> {
+    data: &'a std::sync::Arc<Vec<u8>>,
+    mime: &'a str,
+    /// A primitive displays the whole source (no crop and no clip): nothing is hidden.
+    full: bool,
+    size: Option<(usize, usize)>,
+    mask: Option<Vec<bool>>,
+    broken: bool,
+}
+
+fn picture_dimensions(data: &[u8]) -> Option<(usize, usize)> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    let (w, h) = (w as usize, h as usize);
+    (w > 0
+        && h > 0
+        && w as u32 <= gridcraft_chart::MAX_PICTURE_SIDE
+        && h as u32 <= gridcraft_chart::MAX_PICTURE_SIDE
+        && (w as u64).saturating_mul(h as u64) <= gridcraft_chart::MAX_PICTURE_PIXELS)
+        .then_some((w, h))
+}
+
+fn decode_rgba(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+    limits.max_image_height = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+    limits.max_alloc = Some(gridcraft_chart::MAX_PICTURE_DECODE_BYTES);
+    reader.limits(limits);
+    let image = reader.decode().ok()?.to_rgba8();
+    (image.width() as usize == w && image.height() as usize == h).then_some(image.into_raw())
+}
+
+/// Marks the source pixels one picture primitive can display in `mask`. The chart renderer
+/// scales the crop across the box and keeps only the pixels whose centres fall inside the mask
+/// polygon, so the pixel set is computed the same way here.
+#[allow(clippy::too_many_arguments)]
+fn mark_visible_pixels(mask: &mut [bool], sw: usize, sh: usize, x: f32, y: f32, w: f32, h: f32, crop: Option<[f32; 4]>, clip: Option<&[[f32; 2]]>) {
+    let [l0, t0, r0, b0] = crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let (l, r) = (l0.min(r0), l0.max(r0));
+    let (t, b) = (t0.min(b0), t0.max(b0));
+    let x0 = ((l * sw as f32).floor() as usize).min(sw - 1);
+    let x1 = ((r * sw as f32).ceil() as usize).clamp(x0 + 1, sw);
+    let y0 = ((t * sh as f32).floor() as usize).min(sh - 1);
+    let y1 = ((b * sh as f32).ceil() as usize).clamp(y0 + 1, sh);
+    let Some(clip) = clip else {
+        for py in y0..y1 {
+            for px in x0..x1 {
+                mask[py * sw + px] = true;
+            }
+        }
+        return;
+    };
+    // Map the clip polygon into source-pixel coordinates; the signed crop keeps a mirrored
+    // crop's direction, so the visible part of the source is the same region the SVG shows.
+    let mapped: Vec<[f32; 2]> =
+        clip.iter().map(|p| [(l0 + (r0 - l0) * ((p[0] - x) / w)) * sw as f32, (t0 + (b0 - t0) * ((p[1] - y) / h)) * sh as f32]).collect();
+    let mut xs: Vec<f32> = Vec::new();
+    for py in y0..y1 {
+        let scan = py as f32 + 0.5;
+        xs.clear();
+        for (k, p) in mapped.iter().enumerate() {
+            let q = mapped.get((k + 1) % mapped.len()).copied().unwrap_or(*p);
+            if (p[1] > scan) != (q[1] > scan) {
+                let cx = p[0] + (scan - p[1]) * (q[0] - p[0]) / (q[1] - p[1]);
+                if cx.is_finite() {
+                    xs.push(cx);
+                }
+            }
+        }
+        xs.sort_by(f32::total_cmp);
+        for px in x0..x1 {
+            let xc = px as f32 + 0.5;
+            if xs.as_chunks::<2>().0.iter().any(|pair| pair[0] <= xc && xc < pair[1]) {
+                mask[py * sw + px] = true;
+            }
+        }
+    }
+}
+
+/// The distinct picture payloads in `prims`, in first-use order. Tiles that share an allocation
+/// share one entry, so a patterned picture fill is encoded once rather than once per tile. A
+/// cropped or shape-clipped payload is embedded with only the pixels it can display: clipped-away
+/// source bytes are zeroed so a page export never ships hidden picture content.
+fn export_pictures<'a>(prims: &'a [Prim]) -> Vec<(&'a std::sync::Arc<Vec<u8>>, &'a str, ExportBytes<'a>)> {
+    let mut uses: Vec<PictureUse<'a>> = Vec::new();
+    for p in prims {
+        let Prim::Image { x, y, w, h, data, mime, alpha, source, clip } = p else { continue };
+        let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 };
+        if data.is_empty() || alpha <= 0.0 || !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || *w <= 0.0 || *h <= 0.0 {
+            continue;
+        }
+        let index = match uses.iter().position(|u| std::sync::Arc::ptr_eq(u.data, data) && u.mime == mime.as_str()) {
+            Some(i) => i,
+            None => {
+                uses.push(PictureUse { data, mime: mime.as_str(), full: false, size: None, mask: None, broken: false });
+                uses.len() - 1
+            }
+        };
+        let use_ = &mut uses[index];
+        let crop = source.and_then(full_crop);
+        let clip: Option<&[[f32; 2]]> = clip.as_deref().filter(|pts| pts.len() >= 3 && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+        if crop.is_none() && clip.is_none() {
+            use_.full = true;
+            continue;
+        }
+        if use_.full || use_.broken {
+            continue;
+        }
+        if use_.size.is_none() {
+            match picture_dimensions(data) {
+                Some(size) => use_.size = Some(size),
+                None => {
+                    use_.broken = true;
+                    continue;
+                }
+            }
+        }
+        let Some((sw, sh)) = use_.size else { continue };
+        let mask = use_.mask.get_or_insert_with(|| vec![false; sw * sh]);
+        mark_visible_pixels(mask, sw, sh, *x, *y, *w, *h, crop, clip);
+    }
+    let mut out = Vec::new();
+    for u in uses {
+        if u.full {
+            out.push((u.data, u.mime, ExportBytes::Original(u.data, u.mime)));
+            continue;
+        }
+        if u.broken {
+            continue;
+        }
+        let Some((sw, sh)) = u.size else { continue };
+        let Some(mask) = u.mask else { continue };
+        if mask.len() != sw * sh {
+            continue;
+        }
+        if !mask.iter().any(|&visible| visible) {
+            continue;
+        }
+        if mask.iter().all(|&visible| visible) {
+            out.push((u.data, u.mime, ExportBytes::Original(u.data, u.mime)));
+            continue;
+        }
+        let Some(mut pixels) = decode_rgba(u.data, sw, sh) else { continue };
+        for (i, &visible) in mask.iter().enumerate() {
+            if !visible {
+                pixels[i * 4..i * 4 + 4].fill(0);
+            }
+        }
+        let Some(image) = image::RgbaImage::from_raw(sw as u32, sh as u32, pixels) else { continue };
+        let mut png = Vec::new();
+        if image::DynamicImage::ImageRgba8(image).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_err() {
+            continue;
+        }
+        out.push((u.data, u.mime, ExportBytes::Sanitized(png)));
+    }
+    out
 }
 
 /// The `<svg>` element, or `None` as soon as it grows past `budget` bytes.
@@ -73,20 +240,20 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, 
     // A tiled picture fill repeats one payload across many primitives; encode each payload once
     // in `<defs>` so the base64 text does not multiply by the tile count and exhaust the page
     // budget. Tiles that share an allocation share the symbol.
-    let pictures = shared_pictures(prims);
+    let pictures = export_pictures(prims);
     let ids: Vec<String> = (0..pictures.len()).map(|i| format!("chart-pic-{chart_index}-{i}")).collect();
     if !pictures.is_empty() {
         let mut defs = String::from("<defs>");
-        for (i, (data, mime)) in pictures.iter().enumerate() {
-            let b64_len = data.len().div_ceil(3).saturating_mul(4);
+        for (i, (_, _, picture)) in pictures.iter().enumerate() {
+            let b64_len = picture.bytes().len().div_ceil(3).saturating_mul(4);
             if out.len().saturating_add(defs.len()).saturating_add(b64_len).saturating_add(512) > budget {
                 return None;
             }
             let _ = write!(
                 defs,
                 "<symbol id=\"{id}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" image-rendering=\"auto\" href=\"data:{};base64,{}\"/></symbol>",
-                esc(mime),
-                crate::io::base64_encode(data),
+                esc(picture.mime()),
+                crate::io::base64_encode(picture.bytes()),
                 id = ids[i]
             );
         }
@@ -137,8 +304,10 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, 
                 if alpha <= 0.0 {
                     continue;
                 }
-                let Some(id) =
-                    pictures.iter().position(|(seen, seen_mime)| std::sync::Arc::ptr_eq(*seen, data) && *seen_mime == mime.as_str()).map(|i| &ids[i])
+                let Some(id) = pictures
+                    .iter()
+                    .position(|(seen, seen_mime, _)| std::sync::Arc::ptr_eq(*seen, data) && *seen_mime == mime.as_str())
+                    .map(|i| &ids[i])
                 else {
                     continue;
                 };
@@ -348,6 +517,18 @@ fn num(v: f32) -> String {
 mod tests {
     use super::*;
 
+    fn encoded_png(w: u32, h: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+        let mut img = image::RgbaImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                img.put_pixel(x, y, image::Rgba(pixel(x, y)));
+            }
+        }
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
     #[test]
     fn a_fractional_picture_crop_is_kept() {
         assert_eq!(full_crop([0.0, 0.0, 0.0001, 0.5]), Some([0.0, 0.0, 0.0001, 0.5]));
@@ -449,14 +630,14 @@ mod tests {
             y: 20.0,
             w: 40.0,
             h: 20.0,
-            data: std::sync::Arc::new(b"jpeg-bytes".to_vec()),
-            mime: "image/jpeg".into(),
+            data: std::sync::Arc::new(encoded_png(8, 4, |_, _| [255, 0, 0, 255])),
+            mime: "image/png".into(),
             alpha: 1.0,
             source: Some([0.25, 0.0, 0.75, 0.5]),
             clip: None,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
-        assert!(svg.contains("href=\"data:image/jpeg;base64,"), "{svg}");
+        assert!(svg.contains("href=\"data:image/png;base64,"), "{svg}");
         // The crop is half the picture's width: the whole picture is twice the box wide and
         // starts half a box to the left, so the crop lands exactly on the box.
         assert!(svg.contains("<use href=\"#chart-pic-0-0\" x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
@@ -474,7 +655,7 @@ mod tests {
             y: 20.0,
             w: 40.0,
             h: 40.0,
-            data: std::sync::Arc::new(b"png-bytes".to_vec()),
+            data: std::sync::Arc::new(encoded_png(4, 4, |_, _| [255, 0, 0, 255])),
             mime: "image/png".into(),
             alpha: 1.0,
             source: None,
@@ -505,8 +686,8 @@ mod tests {
             y: 20.0,
             w: 40.0,
             h: 20.0,
-            data: std::sync::Arc::new(b"jpeg-bytes".to_vec()),
-            mime: "image/jpeg".into(),
+            data: std::sync::Arc::new(encoded_png(8, 4, |_, _| [255, 0, 0, 255])),
+            mime: "image/png".into(),
             alpha: 1.0,
             source: Some(crop),
             clip: Some(clip),
@@ -551,6 +732,75 @@ mod tests {
         let svg = prims_svg(&[tile(0.0), tile(10.0)], 100.0, 100.0, "");
         assert_eq!(svg.matches("image/png;base64,").count(), 1, "the payload is encoded once: {svg}");
         assert_eq!(svg.matches("<use href=\"#chart-pic-0-0\"").count(), 2, "both tiles reference it: {svg}");
+    }
+
+    #[test]
+    fn cropped_and_clipped_pictures_ship_only_visible_pixels() {
+        // 8x4: columns 0-3 red, columns 4-7 blue.
+        let png = encoded_png(8, 4, |x, _| if x < 4 { [255, 0, 0, 255] } else { [0, 0, 255, 255] });
+        let data = std::sync::Arc::new(png.clone());
+        let cropped = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 20.0,
+            h: 10.0,
+            data: data.clone(),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: Some([0.0, 0.0, 0.5, 1.0]),
+            clip: None,
+        };
+        let exported = export_pictures(std::slice::from_ref(&cropped));
+        assert_eq!(exported.len(), 1);
+        let bytes = exported[0].2.bytes();
+        assert_ne!(bytes, png.as_slice(), "the original bytes are not shipped whole");
+        let img = image::load_from_memory(bytes).unwrap().to_rgba8();
+        assert_eq!(img.dimensions(), (8, 4));
+        assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(3, 3).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(4, 0).0, [0, 0, 0, 0], "the cropped-away blue half is zeroed");
+        assert_eq!(img.get_pixel(7, 3).0, [0, 0, 0, 0]);
+
+        // A triangle clip shows only the top-left part of the picture.
+        let clip = vec![[0.0, 0.0], [20.0, 0.0], [0.0, 20.0]];
+        let clipped = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 40.0,
+            h: 40.0,
+            data: data.clone(),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: Some(clip),
+        };
+        let exported = export_pictures(std::slice::from_ref(&clipped));
+        assert_eq!(exported.len(), 1);
+        let bytes = exported[0].2.bytes();
+        assert_ne!(bytes, png.as_slice(), "the clipped original is not shipped whole");
+        let img = image::load_from_memory(bytes).unwrap().to_rgba8();
+        assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255], "inside the clip keeps its pixel");
+        assert_eq!(img.get_pixel(0, 1).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(1, 1).0, [0, 0, 0, 0], "outside the clip is zeroed");
+        assert_eq!(img.get_pixel(0, 2).0, [0, 0, 0, 0]);
+        assert_eq!(img.get_pixel(7, 0).0, [0, 0, 0, 0], "the hidden blue half is zeroed");
+
+        // A mirrored crop keeps the same visible pixel set, flipped in the box.
+        let mirrored = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 20.0,
+            h: 10.0,
+            data: data.clone(),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: Some([0.5, 0.0, 0.0, 1.0]),
+            clip: None,
+        };
+        let exported = export_pictures(std::slice::from_ref(&mirrored));
+        let img = image::load_from_memory(exported[0].2.bytes()).unwrap().to_rgba8();
+        assert_eq!(img.get_pixel(3, 0).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(7, 0).0, [0, 0, 0, 0]);
     }
 
     #[test]

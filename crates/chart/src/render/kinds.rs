@@ -455,17 +455,22 @@ const MAX_GRADIENT_WEDGE_BANDS: usize = 4096;
 
 /// Places an `outsideEnd` label inside `area`: shorten its text to the room on its side of the
 /// chart and keep the anchored text box within the boundary. The inside-label fit rule is
-/// unchanged, and a label with no position never reaches here.
-fn fit_outside_label(ctx: &Ctx, label: &PointLabel, (x, y): (f32, f32), area: Bx) -> (String, f32, f32) {
+/// unchanged, and a label with no position never reaches here. `None` when even the legend-key
+/// swatch (plus the label's padding) cannot fit on its side: the swatch cannot be shortened, so
+/// no label that would cross the chart boundary is queued.
+fn fit_outside_label(ctx: &Ctx, label: &PointLabel, (x, y): (f32, f32), area: Bx) -> Option<(String, f32, f32)> {
     let room = if x >= area.cx() { area.right() - x } else { x - area.x };
     let (text, size, style, bold) = ctx.label_paint(label, LABEL_SIZE);
     let swatch = if label.legend_key { (size * 0.85).max(1.0) + 2.0 } else { 0.0 };
+    if swatch + 6.0 > 2.0 * room {
+        return None;
+    }
     let maxw = (2.0 * room - 6.0 - swatch).max(0.0);
     let text = ctx.fit_impl(&text, size, maxw, |t| ctx.tw_styled(t, size, bold, &style));
     let half = (swatch + ctx.tw_styled(&text, size, bold, &style)) / 2.0 + 1.0;
     let x = if area.w > 2.0 * half { x.clamp(area.x + half, area.right() - half) } else { area.cx() };
     let y = if area.h > 2.0 * size { y.clamp(area.y + size, area.bottom() - size) } else { area.cy() };
-    (text, x, y)
+    Some((text, x, y))
 }
 
 /// A point's renderable gradient when the shared band budget still affords it.
@@ -590,14 +595,13 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                     let room = sweep * base;
                     let outside = !names && position == Some("outsideEnd");
                     let budget = room.max(r - ri);
-                    let (t, x, y) = if outside {
-                        let Some(label) = label.as_mut() else {
-                            continue;
-                        };
-                        let (text, x, y) = fit_outside_label(ctx, label, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
-                        // The label primitive renders `label.text`, not the measured copy.
-                        label.text = text.clone();
-                        (text, x, y)
+                    let placed = if outside {
+                        label.as_mut().and_then(|label| {
+                            let (text, x, y) = fit_outside_label(ctx, label, (cx + rr * mid.sin(), cy - rr * mid.cos()), area)?;
+                            // The label primitive renders `label.text`, not the measured copy.
+                            label.text = text.clone();
+                            Some((text, x, y))
+                        })
                     } else {
                         let t = if let Some(label) = label.as_mut() {
                             label.text = ctx.fit_label(label, LABEL_SIZE, budget);
@@ -605,11 +609,13 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                         } else {
                             t
                         };
-                        (t, cx + rr * mid.sin(), cy - rr * mid.cos())
+                        Some((t, cx + rr * mid.sin(), cy - rr * mid.cos()))
                     };
-                    let fits = label.as_ref().is_none_or(|label| ctx.label_width(label, LABEL_SIZE) <= budget);
-                    if outside || (fits && room >= LABEL_SIZE) {
-                        labels.push((x, y, label, t, color, label_fill));
+                    if let Some((t, x, y)) = placed {
+                        let fits = label.as_ref().is_none_or(|label| ctx.label_width(label, LABEL_SIZE) <= budget);
+                        if outside || (fits && room >= LABEL_SIZE) {
+                            labels.push((x, y, label, t, color, label_fill));
+                        }
                     }
                 }
             }
@@ -718,9 +724,10 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                     };
                     let room = sweep * base;
                     if label.position == Some("outsideEnd") {
-                        let (text, x, y) = fit_outside_label(ctx, &label, (cx + rr * mid.sin(), cy - rr * mid.cos()), area);
-                        label.text = text;
-                        labels.push((x, y, label, color, label_fill));
+                        if let Some((text, x, y)) = fit_outside_label(ctx, &label, (cx + rr * mid.sin(), cy - rr * mid.cos()), area) {
+                            label.text = text;
+                            labels.push((x, y, label, color, label_fill));
+                        }
                     } else {
                         let budget = room.max(*outer - *inner);
                         label.text = ctx.fit_label(&label, LABEL_SIZE, budget);
@@ -827,11 +834,20 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             let name = ctx.fit(&cat_label(data, j), ctx.font_size("x_axis", LABEL_SIZE), b.w - 8.0);
             ctx.text_role("x_axis", b.x + 4.0, b.y + 4.0, &name, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top);
             if chart.data_labels
-                && b.h > LABEL_SIZE * 3.2
                 && let Some(mut label) = point_label(chart, 0, j, v, (&s.number_format, &s.name, Some(&cat_label(data, j)), None))
             {
-                label.text = ctx.fit_label(&label, LABEL_SIZE, b.w - 8.0);
-                ctx.data_label_point(b.x + 4.0, b.y + 4.0 + LABEL_SIZE * 1.4, &label, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top, fill);
+                // Check the painted label, not the default font: a styled label is taller and
+                // wider than LABEL_SIZE, and a backdrop adds its own padding.
+                let (_, size, _, _) = ctx.label_paint(&label, LABEL_SIZE);
+                let backdrop = label.fill.is_some() || chart.format.data_label_options.as_ref().is_some_and(|options| !options.fill.is_default());
+                let painted_h = size * 1.3 + if backdrop { 2.0 } else { 0.0 };
+                let top = 4.0 + LABEL_SIZE * 1.4;
+                if b.h > top + painted_h {
+                    label.text = ctx.fit_label(&label, LABEL_SIZE, b.w - 8.0);
+                    if ctx.label_width(&label, LABEL_SIZE) <= b.w - 8.0 {
+                        ctx.data_label_point(b.x + 4.0, b.y + top, &label, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top, fill);
+                    }
+                }
             }
         }
     }

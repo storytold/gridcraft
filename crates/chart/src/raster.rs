@@ -28,6 +28,10 @@ const MAX_OPAQUE_BATCH_EDGES: usize = 1 << 20;
 /// Past this the scan stops like the work allowance does, so a path with a distinct span on every
 /// row cannot retain unbounded row state before the colour changes.
 const MAX_CARRY_ENTRIES: usize = 1 << 17;
+/// Most row-span entries one deferred scan may stage before finishing. This bounds the temporary
+/// memory of the staging list on its own, so repeating coverage the carry map already holds does
+/// not exhaust the retained allowance before insertion can coalesce it.
+const MAX_DEFERRED_ENTRIES: usize = MAX_CARRY_ENTRIES;
 
 /// Most points one stroked polyline may have: more is skipped before any segment path is built
 /// (each segment becomes its own quad). Charts hold at most 100,000 points per series and draw far
@@ -92,6 +96,9 @@ impl Canvas {
         if let Some(color) = self.carry_color.take() {
             for (y0, (y1, spans)) in std::mem::take(&mut self.carry) {
                 for y in y0..y1 {
+                    if self.work == 0 {
+                        break;
+                    }
                     self.blend_row(y, &spans, color);
                 }
             }
@@ -133,6 +140,10 @@ impl Canvas {
         bounds.sort_unstable();
         bounds.dedup();
         let mut pieces: Vec<(usize, usize, RowSpans)> = Vec::new();
+        // `overlaps` are disjoint runs sorted by start: advance one cursor as the partitions
+        // advance instead of rescanning every overlap for each partition (which is quadratic
+        // when one uniform run spans many one-row runs).
+        let mut cursor = 0usize;
         for pair in bounds.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             if a >= b {
@@ -142,11 +153,15 @@ impl Canvas {
             for (d, s) in piece.iter_mut().zip(spans.iter()) {
                 d.extend(s.iter().copied());
             }
-            for (ra, rb, rs) in &overlaps {
-                if *ra <= a && *rb >= b {
-                    for (d, s) in piece.iter_mut().zip(rs.iter()) {
-                        d.extend(s.iter().copied());
-                    }
+            while cursor < overlaps.len() && overlaps[cursor].1 <= a {
+                cursor += 1;
+            }
+            if let Some((ra, rb, rs)) = overlaps.get(cursor)
+                && *ra <= a
+                && *rb >= b
+            {
+                for (d, s) in piece.iter_mut().zip(rs.iter()) {
+                    d.extend(s.iter().copied());
                 }
             }
             for sub in &mut piece {
@@ -208,9 +223,10 @@ impl Canvas {
         true
     }
 
-    /// Blends one row's already-unioned spans with the row's accumulated coverage.
+    /// Blends one row's already-unioned spans with the row's accumulated coverage. The pixel walk
+    /// from the row's leftmost to rightmost span is charged against the scan allowance.
     fn blend_row(&mut self, py: usize, spans: &RowSpans, color: Rgba) {
-        if py >= self.h {
+        if py >= self.h || self.work == 0 {
             return;
         }
         let mut row_x0 = usize::MAX;
@@ -225,6 +241,11 @@ impl Canvas {
             return;
         }
         let bw = row_x1 - row_x0;
+        if bw as u64 > self.work {
+            self.work = 0;
+            return;
+        }
+        self.work -= bw as u64;
         if self.acc.len() < bw + 1 {
             self.acc.resize(bw + 1, 0.0);
         }
@@ -296,13 +317,17 @@ impl Canvas {
             return true;
         }
         let cost = carry_entries(spans);
-        if self.carry_entries.saturating_add(*deferred_entries).saturating_add(cost) > MAX_CARRY_ENTRIES {
+        if deferred_entries.saturating_add(cost) > MAX_DEFERRED_ENTRIES {
             self.work = 0;
             return false;
         }
         *deferred_entries += cost;
-        let taken = std::mem::replace(spans, std::array::from_fn(|_| Vec::new()));
-        deferred_runs.push((py, py + 1, taken));
+        // Copy the unioned intervals into compact rows and keep the scanned buffers as scratch:
+        // a row can collect thousands of intervals before unioning them down to one, and moving
+        // those large allocations into `deferred_runs` would retain capacity far beyond the
+        // entry count the staging bound charges.
+        let compact: RowSpans = std::array::from_fn(|i| spans[i].to_vec());
+        deferred_runs.push((py, py + 1, compact));
         true
     }
 
@@ -342,14 +367,17 @@ impl Canvas {
             }
             self.carry_color = (!self.carry.is_empty()).then_some(color);
         } else {
+            // The batch took the carried overlaps out of the map before scanning; rows past
+            // `processed_end` were not blended because the scan stopped early. Blend them
+            // directly here instead of re-inserting them: the split tails can fill the carry
+            // map, and dropping the unpainted overlap (or later overlaps on `break`) would lose
+            // accepted coverage. Progress is still charged by `blend_row`.
             for (a, b, carried) in overlap {
                 if b <= processed_end {
                     continue;
                 }
-                let start = a.max(processed_end);
-                if start < b && !self.insert_carry_run(start, b, carried) {
-                    self.work = 0;
-                    break;
+                for y in a.max(processed_end)..b {
+                    self.blend_row(y, &carried, color);
                 }
             }
         }
@@ -434,6 +462,14 @@ impl Canvas {
             active_paths.truncate(keep);
             if exhausted {
                 break;
+            }
+            if active_paths.is_empty() {
+                // A row no active path crosses still walked it: charge the row visit so a
+                // batch spanning a tall canvas cannot iterate empty rows for free.
+                if self.work == 0 {
+                    break;
+                }
+                self.work -= 1;
             }
             for sub in &mut spans {
                 merge_intervals(sub);
@@ -955,7 +991,9 @@ mod tests {
             h: 4,
             buf: vec![0; 64],
             acc: Vec::new(),
-            work: 2 * SUB as u64 * 4 + 16,
+            // One 4x4 fill spends 2 edges * SUB + 4 columns per row scanning, plus the 4-column
+            // merged-row blend walk, across its 4 rows.
+            work: (2 * SUB as u64 + 4 + 4) * 4,
             opaque: None,
             carry: BTreeMap::new(),
             carry_entries: 0,
@@ -1135,6 +1173,184 @@ mod tests {
         assert!(stroke_paths(&line(MAX_STROKE_POINTS + 1), 1.0, false, false).is_empty());
         assert!(stroke_paths(&line(MAX_STROKE_POINTS + 1), 1.0, true, false).is_empty());
         assert_eq!(stroke_paths(&line(MAX_STROKE_POINTS), 1.0, false, false).len(), MAX_STROKE_POINTS - 1);
+    }
+
+    /// Two identical deferred scans over distinct rows share one retained allowance: the staging
+    /// bound is temporary, and insertion coalesces the duplicate coverage instead of exhausting
+    /// scan work before the union is applied.
+    #[test]
+    fn duplicate_deferred_coverage_keeps_a_separate_staging_budget() {
+        let mut cv = Canvas {
+            w: 4,
+            h: 1,
+            buf: vec![0; 16],
+            acc: Vec::new(),
+            work: u64::MAX,
+            opaque: None,
+            carry: BTreeMap::new(),
+            carry_entries: 0,
+            carry_color: None,
+        };
+        let rows = MAX_CARRY_ENTRIES / 5;
+        let row_spans = |y: usize| -> RowSpans { std::array::from_fn(|s| vec![(s as f32 * 0.01, 1.0 + (y * 4 + s) as f32 * 0.0001)]) };
+        for y in 0..rows {
+            assert!(cv.insert_carry_run(10 + y, 11 + y, row_spans(y)), "filling the retained map at row {y}");
+        }
+        let before = cv.carry_entries;
+        assert!(before + 5 > MAX_CARRY_ENTRIES, "the map is too full to take another distinct row: {before}");
+        let mut deferred: Vec<(usize, usize, RowSpans)> = Vec::new();
+        let mut deferred_entries = 0usize;
+        for y in 0..rows {
+            let mut spans = row_spans(y);
+            assert!(
+                cv.defer_row(10 + y, &mut spans, &mut deferred, &mut deferred_entries),
+                "duplicate coverage must not exhaust the retained allowance at row {y}"
+            );
+        }
+        assert_eq!(cv.work, u64::MAX, "staging duplicate rows spends no scan work");
+        cv.finish_carry(true, deferred, Vec::new(), 0, [255, 4, 4, 4]);
+        assert_eq!(cv.work, u64::MAX, "inserting duplicate coverage keeps the scan allowance");
+        assert_eq!(cv.carry_entries, before, "the union adds no retained entries");
+    }
+
+    /// Deferred rows keep compact unioned copies; the scan's large pre-union buffers stay as
+    /// reusable scratch instead of being retained with the carried rows.
+    #[test]
+    fn deferred_rows_copy_compact_intervals_and_reuse_scratch() {
+        let mut cv = Canvas {
+            w: 2,
+            h: 2,
+            buf: vec![0; 16],
+            acc: Vec::new(),
+            work: u64::MAX,
+            opaque: None,
+            carry: BTreeMap::new(),
+            carry_entries: 0,
+            carry_color: None,
+        };
+        let mut spans: RowSpans = std::array::from_fn(|_| Vec::new());
+        spans[0].reserve(10_000);
+        spans[0].push((0.0, 1.0));
+        let mut deferred = Vec::new();
+        let mut deferred_entries = 0usize;
+        assert!(cv.defer_row(0, &mut spans, &mut deferred, &mut deferred_entries));
+        let stored = &deferred[0].2[0];
+        assert_eq!(stored, &vec![(0.0, 1.0)]);
+        assert_eq!(stored.capacity(), stored.len(), "the retained copy holds no stale capacity");
+        assert!(spans[0].capacity() >= 10_000, "the scanned buffer stays available as scratch");
+    }
+
+    /// When the carry map is too full to re-insert the unpainted middle of a split carried run,
+    /// the unprocessed rows are blended directly instead of being dropped.
+    #[test]
+    fn unprocessed_carried_overlap_is_blended_without_reinsertion() {
+        let mut cv = Canvas {
+            w: 2,
+            h: 2,
+            buf: vec![0; 16],
+            acc: Vec::new(),
+            work: 1_000,
+            opaque: None,
+            carry: BTreeMap::new(),
+            carry_entries: 0,
+            carry_color: None,
+        };
+        let rows = MAX_CARRY_ENTRIES / 5;
+        for y in 0..rows {
+            let spans: RowSpans = std::array::from_fn(|s| vec![(s as f32 * 0.01, 1.0 + (y * 4 + s) as f32 * 0.0001)]);
+            assert!(cv.insert_carry_run(10 + y, 11 + y, spans));
+        }
+        let carried: RowSpans = std::array::from_fn(|_| vec![(0.0, 2.0)]);
+        cv.finish_carry(false, Vec::new(), vec![(0, 1, carried)], 0, [255, 0, 0, 255]);
+        assert_eq!(&cv.buf[0..4], &[255, 0, 0, 255], "the unpainted carried row is blended directly");
+        assert_eq!(&cv.buf[4..8], &[255, 0, 0, 255], "both columns of the row are painted");
+        assert_eq!(cv.work, 998, "the direct blend charges its merged-row width");
+    }
+
+    /// The scan allowance charges the merged row width blend_row walks and the empty rows
+    /// scan_batch visits, so a crafted same-colour batch cannot spend far more loop work than
+    /// its budget allows.
+    #[test]
+    fn scan_budget_charges_merged_widths_and_empty_rows() {
+        let wide = |work: u64| {
+            let mut cv = Canvas {
+                w: 12,
+                h: 1,
+                buf: vec![0; 12 * 4],
+                acc: Vec::new(),
+                work,
+                opaque: None,
+                carry: BTreeMap::new(),
+                carry_entries: 0,
+                carry_color: None,
+            };
+            for x in [0.0, 11.0] {
+                cv.fill(&vec![rounded_rect(x, 0.0, 1.0, 1.0, 0.0)], [255, 0, 0, 255]);
+            }
+            cv.flush_cover();
+            cv
+        };
+        // Both 1 px paths scan for 9 units each; the merged row walks 12 columns.
+        let spent = wide(29);
+        assert_eq!(spent.work, 0, "the merged 12-column walk does not fit the remaining allowance");
+        assert!(spent.buf.iter().all(|&b| b == 0), "blending stops when the merged-row walk does not fit");
+        let fits = wide(30);
+        assert_eq!(&fits.buf[0..4], &[255, 0, 0, 255], "the left pixel paints");
+        assert_eq!(&fits.buf[11 * 4..12 * 4], &[255, 0, 0, 255], "the right pixel paints");
+        assert_eq!(fits.work, 0, "the budget is spent exactly");
+
+        let tall = |work: u64| {
+            let mut cv = Canvas {
+                w: 1,
+                h: 1_000,
+                buf: vec![0; 1_000 * 4],
+                acc: Vec::new(),
+                work,
+                opaque: None,
+                carry: BTreeMap::new(),
+                carry_entries: 0,
+                carry_color: None,
+            };
+            for y in [0.0, 999.0] {
+                cv.fill(&vec![rounded_rect(0.0, y, 1.0, 1.0, 0.0)], [255, 0, 0, 255]);
+            }
+            cv.flush_cover();
+            cv
+        };
+        let spent = tall(20);
+        assert_eq!(spent.work, 0);
+        assert_eq!(&spent.buf[0..4], &[255, 0, 0, 255], "row 0 is within the allowance");
+        assert_eq!(&spent.buf[999 * 4..1_000 * 4], &[0, 0, 0, 0], "the empty rows consume the allowance before row 999");
+        let fits = tall(1_018);
+        assert_eq!(&fits.buf[999 * 4..1_000 * 4], &[255, 0, 0, 255], "with room for the empty rows the far fill paints");
+    }
+
+    /// One uniform run over many one-row carried runs unions them all in a forward pass.
+    #[test]
+    fn a_uniform_run_unions_many_carried_one_row_runs() {
+        let mut cv = Canvas {
+            w: 4,
+            h: 1,
+            buf: vec![0; 16],
+            acc: Vec::new(),
+            work: u64::MAX,
+            opaque: None,
+            carry: BTreeMap::new(),
+            carry_entries: 0,
+            carry_color: None,
+        };
+        let rows = 20_000usize;
+        for y in 0..rows {
+            let spans: RowSpans = std::array::from_fn(|s| vec![(s as f32 * 0.001, 1.0 + s as f32 * 0.001)]);
+            assert!(cv.insert_carry_run(y, y + 1, spans));
+        }
+        let uniform: RowSpans = std::array::from_fn(|s| vec![(0.0, 2.0 + s as f32 * 0.01)]);
+        assert!(cv.insert_carry_run(0, rows, uniform), "a uniform run over 20,000 rows fits the allowance");
+        assert_eq!(cv.carry.len(), 1, "the union coalesces into one uniform run");
+        let (end, spans) = &cv.carry[&0];
+        assert_eq!(*end, rows);
+        assert!(spans[0].iter().any(|&(a, b)| a <= 0.0 && b >= 2.0), "every row keeps the union coverage: {spans:?}");
+        assert!(cv.carry_entries <= MAX_CARRY_ENTRIES);
     }
 
     #[test]
