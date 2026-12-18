@@ -391,12 +391,12 @@ fn wedge(
     };
     let shape = effects::Shape::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1 };
     if let Some(fx) = fx {
-        ctx.out.extend(effects::backdrop(&shape, fill, fx));
+        ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster));
     }
     if let Some(prims) = picture_prims {
         ctx.out.extend(prims);
         if let Some(fx) = fx {
-            ctx.out.extend(effects::overlay(&shape, fill, fx));
+            ctx.out.extend(effects::overlay(&shape, fill, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
         if let Some((color, width)) = stroke {
             ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
@@ -406,7 +406,7 @@ fn wedge(
     if let Some(prims) = pattern_prims {
         ctx.out.extend(prims);
         if let Some(fx) = fx {
-            ctx.out.extend(effects::overlay(&shape, fill, fx));
+            ctx.out.extend(effects::overlay(&shape, fill, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
         if let Some((color, width)) = stroke {
             ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
@@ -416,7 +416,7 @@ fn wedge(
     if let Some(bands) = bands {
         ctx.out.extend(bands);
         if let Some(fx) = fx {
-            ctx.out.extend(effects::overlay(&shape, fill, fx));
+            ctx.out.extend(effects::overlay(&shape, fill, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
         if let Some((color, width)) = stroke {
             ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });
@@ -425,7 +425,8 @@ fn wedge(
     }
     // A slice that starts past 12 o'clock still has to be split against 12 o'clock, not against
     // its unwrapped start: otherwise the half after TAU is drawn from 0 over its neighbours.
-    let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, fill, fx));
+    let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, fill, fx, &mut ctx.raster));
+    let fill_filter = if filtered.is_some() { effects::FillFilter::Rasterised } else { effects::FillFilter::Unavailable };
     if a1 <= TAU {
         if let Some(prim) = filtered {
             ctx.out.push(prim);
@@ -436,7 +437,7 @@ fn wedge(
             ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1, fill, stroke });
         }
         if let Some(fx) = fx {
-            ctx.out.extend(effects::overlay(&shape, fill, fx));
+            ctx.out.extend(effects::overlay(&shape, fill, fx, &mut ctx.raster, fill_filter));
         }
         return;
     }
@@ -449,7 +450,7 @@ fn wedge(
         ctx.out.push(Prim::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: 0.0, a1: a1 - TAU, fill, stroke: None });
     }
     if let Some(fx) = fx {
-        ctx.out.extend(effects::overlay(&shape, fill, fx));
+        ctx.out.extend(effects::overlay(&shape, fill, fx, &mut ctx.raster, fill_filter));
     }
     if let Some((color, width)) = stroke {
         ctx.out.push(Prim::Line { pts: wedge_outline(cx, cy, outer, inner, start, a1), color, width, dash: false });

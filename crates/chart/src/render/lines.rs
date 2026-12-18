@@ -426,7 +426,7 @@ pub(super) fn draw_area_run(
     outline.extend(base.iter().rev().copied());
     let shape = effects::Shape::Polygon(&outline);
     if let Some(fx) = fx {
-        ctx.out.extend(effects::backdrop(&shape, color, fx));
+        ctx.out.extend(effects::backdrop(&shape, color, fx, &mut ctx.raster));
     }
     // A gradient paints the strip as clipped band polygons (sampled to a bounded segment count).
     if let Some(g) = gradient
@@ -434,11 +434,13 @@ pub(super) fn draw_area_run(
     {
         ctx.out.extend(bands);
         if let Some(fx) = fx {
-            ctx.out.extend(effects::overlay(&shape, color, fx));
+            ctx.out.extend(effects::overlay(&shape, color, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
         return;
     }
-    if let Some(prim) = fx.and_then(|fx| effects::filtered_fill(&shape, color, fx)) {
+    let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, color, fx, &mut ctx.raster));
+    let fill_filter = if filtered.is_some() { effects::FillFilter::Rasterised } else { effects::FillFilter::Unavailable };
+    if let Some(prim) = filtered {
         ctx.out.push(prim);
     } else {
         let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
@@ -447,7 +449,7 @@ pub(super) fn draw_area_run(
         }
     }
     if let Some(fx) = fx {
-        ctx.out.extend(effects::overlay(&shape, color, fx));
+        ctx.out.extend(effects::overlay(&shape, color, fx, &mut ctx.raster, fill_filter));
     }
 }
 
@@ -492,6 +494,7 @@ mod smooth_tests {
             plot: None,
             pattern_ranges: Vec::new(),
             series_ranges: Vec::new(),
+            raster: Default::default(),
         };
         draw_runs(&mut ctx, &pts, WHITE, 1.0, Some(plot));
         let total: usize = ctx.out.iter().map(|p| if let Prim::Line { pts, .. } = p { pts.len() } else { 0 }).sum();

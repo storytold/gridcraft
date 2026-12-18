@@ -163,11 +163,18 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
         .or_else(|| style.gradient.as_ref().map(fill::mid_color))
         .unwrap_or(WHITE);
     let shape = effects::Shape::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h };
-    ctx.out.extend(effects::backdrop(&shape, fill_color, &style.effects));
+    ctx.out.extend(effects::backdrop(&shape, fill_color, &style.effects, &mut ctx.raster));
     let stroke = (width > 0.0).then_some((style.border.unwrap_or(GRID), width));
-    let filtered = (style.picture.is_none() && style.pattern.is_none() && style.gradient.is_none())
-        .then(|| effects::filtered_fill(&shape, style.solid_fill().unwrap_or(WHITE), &style.effects))
-        .flatten();
+    let filter_applies = style.picture.is_none() && style.pattern.is_none() && style.gradient.is_none();
+    let filtered =
+        filter_applies.then(|| effects::filtered_fill(&shape, style.solid_fill().unwrap_or(WHITE), &style.effects, &mut ctx.raster)).flatten();
+    let fill_filter = if !filter_applies {
+        effects::FillFilter::Skipped
+    } else if filtered.is_some() {
+        effects::FillFilter::Rasterised
+    } else {
+        effects::FillFilter::Unavailable
+    };
     if let Some(prim) = filtered {
         ctx.out.push(prim);
         if let Some((color, width)) = stroke {
@@ -176,7 +183,7 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
     } else {
         ctx.fill_rect(plot, style.picture.as_ref(), style.pattern.as_ref(), style.gradient.as_ref(), style.fill, stroke);
     }
-    ctx.out.extend(effects::overlay(&shape, fill_color, &style.effects));
+    ctx.out.extend(effects::overlay(&shape, fill_color, &style.effects, &mut ctx.raster, fill_filter));
 }
 
 fn tick(ctx: &mut Ctx, x: f32, y: f32, horizontal_axis: bool, kind: Option<&str>, style: &gridcraft_model::ChartStroke) {

@@ -10,7 +10,8 @@
 //!
 //! Every painter already draws images (screen, PDF and SVG), so a blurred effect looks the same
 //! in all three, unlike the old multi-layer primitive fan. Rasterisation is bounded
-//! ([`MAX_SIDE`], [`MAX_PIXELS`]); past the bound the caller keeps its vector approximation.
+//! ([`MAX_SIDE`], [`MAX_PIXELS`]) and its convolution work is charged against one drawing's
+//! [`Budget`]; past either bound the caller keeps its cheaper vector or crisp-fill path.
 //!
 //! The shadow/glow/soft-edge/reflection geometry lives in `effects`; this module only owns the
 //! raster and blur primitives.
@@ -24,6 +25,36 @@ use super::{Prim, Rgba};
 pub(super) const MAX_SIDE: usize = 4096;
 /// Largest raster area an effect layer may allocate; past it the vector fallback is used.
 pub(super) const MAX_PIXELS: usize = 8 * 1024 * 1024;
+/// Most convolution work (pixel-kernel operations) one chart drawing may spend across all
+/// rasterised shape effects. Past it the caller keeps its vector approximation or crisp fill, so
+/// a workbook-chosen blur radius cannot stall a drawing inside the size limits.
+pub(super) const MAX_DRAWING_WORK: u64 = 64_000_000;
+
+/// Convolution work left for the current chart drawing, shared by every effect in one render.
+#[derive(Debug, Clone)]
+pub(super) struct Budget {
+    remaining: u64,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self { remaining: MAX_DRAWING_WORK }
+    }
+}
+
+impl Budget {
+    /// Charges `work` when the drawing can still afford it; returns `false` and charges nothing
+    /// when the remaining allowance is smaller.
+    pub(super) fn spend(&mut self, work: u64) -> bool {
+        if work <= self.remaining {
+            self.remaining -= work;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Gaussian standard deviation per DrawingML blur radius. DrawingML's `rad` is the blur's
 /// extent, conventionally two standard deviations.
 const SIGMA_PER_RADIUS: f32 = 0.5;
@@ -251,11 +282,11 @@ pub(super) fn coverage(points: &[[f32; 2]], pad: f32) -> Option<Mask> {
     Some(Mask { x: x0, y: y0, w, h, alpha })
 }
 
-/// Whether [`coverage`] would allocate a mask for this geometry, without rasterising it. Callers
-/// use this to decide between the raster layer and the vector fallback.
-pub(super) fn fits(points: &[[f32; 2]], pad: f32) -> bool {
+/// The mask dimensions [`coverage`] would allocate for `points` padded by `pad`, or `None` when
+/// the geometry is outside the raster limits.
+fn mask_dims(points: &[[f32; 2]], pad: f32) -> Option<(usize, usize)> {
     if points.len() < 3 || !points.iter().all(|p| p[0].is_finite() && p[1].is_finite()) {
-        return false;
+        return None;
     }
     let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
     let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
@@ -268,17 +299,47 @@ pub(super) fn fits(points: &[[f32; 2]], pad: f32) -> bool {
     let pad = pad.max(0.0);
     let w = ((max_x + pad).ceil() - (min_x - pad).floor() + 1.0).max(0.0);
     let h = ((max_y + pad).ceil() - (min_y - pad).floor() + 1.0).max(0.0);
-    w > 0.0 && h > 0.0 && w <= MAX_SIDE as f32 && h <= MAX_SIDE as f32 && w * h <= MAX_PIXELS as f32
+    if w <= 0.0 || h <= 0.0 || w > MAX_SIDE as f32 || h > MAX_SIDE as f32 || w * h > MAX_PIXELS as f32 {
+        return None;
+    }
+    Some((w as usize, h as usize))
+}
+
+/// Whether [`coverage`] would allocate a mask for this geometry, without rasterising it. Callers
+/// use this to decide between the raster layer and the vector fallback.
+pub(super) fn fits(points: &[[f32; 2]], pad: f32) -> bool {
+    mask_dims(points, pad).is_some()
+}
+
+/// Estimated work (pixel-kernel operations) to rasterise `points` padded by `pad` and blur the
+/// mask by `radius`: the coverage scan, both Gaussian passes and the tint/encode pass. `None`
+/// when the geometry is outside the raster limits.
+pub(super) fn blur_cost(points: &[[f32; 2]], pad: f32, radius: f32) -> Option<u64> {
+    let (w, h) = mask_dims(points, pad)?;
+    let pixels = (w as u64).saturating_mul(h as u64);
+    let sigma = if radius.is_finite() { (radius * SIGMA_PER_RADIUS).max(0.0) } else { 0.0 };
+    let reach = if sigma <= 0.05 { 0 } else { (sigma * 3.0).ceil().clamp(1.0, 512.0) as u64 };
+    let kernel = reach.saturating_mul(2).saturating_add(1);
+    Some(pixels.saturating_mul(2).saturating_add(pixels.saturating_mul(kernel).saturating_mul(2)))
+}
+
+/// Charges `budget` for the convolution work of `points` padded by `pad` and blurred by `radius`;
+/// `false` when the geometry is outside the raster limits or the allowance is exhausted.
+pub(super) fn try_spend(points: &[[f32; 2]], pad: f32, radius: f32, budget: &mut Budget) -> bool {
+    blur_cost(points, pad, radius).is_some_and(|work| budget.spend(work))
 }
 
 /// The blurred fill of a shape, for `a:blur`. `None` when the blur radius is zero or the raster
-/// budget is exceeded (the caller then keeps the crisp shape).
-pub(super) fn blurred_shape(shape: &super::effects::Shape<'_>, fill: Rgba, radius: f32) -> Option<Prim> {
+/// limits or drawing work allowance are exceeded (the caller then keeps the crisp shape).
+pub(super) fn blurred_shape(shape: &super::effects::Shape<'_>, fill: Rgba, radius: f32, budget: &mut Budget) -> Option<Prim> {
     if radius <= 0.0 || !radius.is_finite() {
         return None;
     }
     let points = super::effects::shape_outline(shape);
     let pad = radius * 2.0;
+    if !try_spend(&points, pad, radius, budget) {
+        return None;
+    }
     let mask = coverage(&points, pad)?.blurred(radius);
     mask.image(fill, 1.0)
 }
@@ -328,6 +389,21 @@ mod tests {
         let mid = mask.alpha[12 * mask.w + 12];
         assert!(mid > 0.95, "interior coverage {mid}");
         assert_eq!(mask.alpha[0], 0.0, "outside the padded shape");
+    }
+
+    #[test]
+    fn drawing_budget_bounds_the_convolution_allowance() {
+        let points = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
+        let cost = blur_cost(&points, 2.0, 6.0).expect("a fitting mask has a cost");
+        assert!(cost > 0);
+        let mut budget = Budget::default();
+        assert!(budget.spend(cost));
+        assert!(budget.spend(cost));
+        assert!(!budget.spend(MAX_DRAWING_WORK), "spending past the allowance is refused");
+        let mut budget = Budget::default();
+        assert!(!budget.spend(MAX_DRAWING_WORK + 1), "an oversized cost is refused");
+        assert!(blur_cost(&points, 1000.0, 6.0).is_none(), "geometry outside the mask limits has no cost");
+        assert!(!try_spend(&points, 1000.0, 6.0, &mut budget), "out-of-limit geometry is refused");
     }
 
     #[test]

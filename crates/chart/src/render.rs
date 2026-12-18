@@ -176,6 +176,9 @@ struct Ctx<'a> {
     /// Index ranges of the primitives one series emitted, as `(first, one past last, series)`:
     /// what [`Drawing::owners`] is built from, so the UI selects a series by ownership.
     series_ranges: Vec<(usize, usize, usize)>,
+    /// Convolution work left for this drawing's raster shape effects; past it effects keep their
+    /// cheaper vector approximation or crisp fill.
+    raster: rasterfx::Budget,
 }
 
 #[cfg(test)]
@@ -365,11 +368,19 @@ impl Ctx<'_> {
                 .or_else(|| surface.pattern.as_ref().and_then(pattern::mid_color))
                 .or_else(|| surface.gradient.as_ref().map(fill::mid_color))
                 .unwrap_or([0, 0, 0, 0]);
-            self.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
+            self.out.extend(effects::backdrop(&shape, backdrop, &surface.effects, &mut self.raster));
             let stroke = surface.border.map(|c| (c, surface.border_width.unwrap_or(1.0))).filter(|(_, w)| *w > 0.0);
-            let filtered = (surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none())
-                .then(|| effects::filtered_fill(&shape, surface.solid_fill().unwrap_or(backdrop), &surface.effects))
+            let filter_applies = surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none();
+            let filtered = filter_applies
+                .then(|| effects::filtered_fill(&shape, surface.solid_fill().unwrap_or(backdrop), &surface.effects, &mut self.raster))
                 .flatten();
+            let fill_filter = if !filter_applies {
+                effects::FillFilter::Skipped
+            } else if filtered.is_some() {
+                effects::FillFilter::Rasterised
+            } else {
+                effects::FillFilter::Unavailable
+            };
             if let Some(prim) = filtered {
                 self.out.push(prim);
                 if let Some((color, width)) = stroke {
@@ -378,7 +389,7 @@ impl Ctx<'_> {
             } else {
                 self.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), fill, stroke);
             }
-            self.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
+            self.out.extend(effects::overlay(&shape, backdrop, &surface.effects, &mut self.raster, fill_filter));
         }
         self.text_picture(x, y, &text, size, align, valign, style.picture.as_ref());
         self.text_prim(Prim::Text {
@@ -579,7 +590,16 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         return Drawing::default();
     }
     let data = sanitized(data);
-    let mut ctx = Ctx { out: Vec::new(), m, format: &chart.format, size: [w, h], plot: None, pattern_ranges: Vec::new(), series_ranges: Vec::new() };
+    let mut ctx = Ctx {
+        out: Vec::new(),
+        m,
+        format: &chart.format,
+        size: [w, h],
+        plot: None,
+        pattern_ranges: Vec::new(),
+        series_ranges: Vec::new(),
+        raster: rasterfx::Budget::default(),
+    };
     let area_style = &chart.format.chart_area;
     let border = area_style.border_width.or(chart.format.border_width).unwrap_or(1.0);
     let chart_fill = area_style
@@ -588,11 +608,17 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         .or_else(|| area_style.gradient.as_ref().map(fill::mid_color))
         .unwrap_or(WHITE);
     let area_shape = effects::Shape::Rect { x: 0.0, y: 0.0, w, h };
-    ctx.out.extend(effects::backdrop(&area_shape, chart_fill, &area_style.effects));
+    ctx.out.extend(effects::backdrop(&area_shape, chart_fill, &area_style.effects, &mut ctx.raster));
     let area_stroke = (border > 0.0).then_some((area_style.border.unwrap_or(GRID), border));
-    let filtered = (area_style.picture.is_none() && area_style.pattern.is_none() && area_style.gradient.is_none())
-        .then(|| effects::filtered_fill(&area_shape, chart_fill, &area_style.effects))
-        .flatten();
+    let area_filter_applies = area_style.picture.is_none() && area_style.pattern.is_none() && area_style.gradient.is_none();
+    let filtered = area_filter_applies.then(|| effects::filtered_fill(&area_shape, chart_fill, &area_style.effects, &mut ctx.raster)).flatten();
+    let area_fill_filter = if !area_filter_applies {
+        effects::FillFilter::Skipped
+    } else if filtered.is_some() {
+        effects::FillFilter::Rasterised
+    } else {
+        effects::FillFilter::Unavailable
+    };
     if let Some(prim) = filtered {
         ctx.out.push(prim);
         if let Some((color, width)) = area_stroke {
@@ -609,7 +635,7 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         );
     }
     // Inner shadows and the overlay fallback draw over the fill, as plot_surface does.
-    ctx.out.extend(effects::overlay(&area_shape, chart_fill, &area_style.effects));
+    ctx.out.extend(effects::overlay(&area_shape, chart_fill, &area_style.effects, &mut ctx.raster, area_fill_filter));
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
     if let Some(t) = chart_title(chart, &data) {

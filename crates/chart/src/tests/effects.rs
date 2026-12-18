@@ -301,3 +301,26 @@ fn effect_raster_bounds_are_finite_and_inside_the_chart_canvas() {
     }
     assert!(images >= 3, "blur, shadow, glow, soft edge and inner shadow rasterise: {images}");
 }
+
+#[test]
+fn an_oversized_shape_blur_falls_back_to_the_crisp_fill() {
+    let kind = ChartKind::ColumnClustered;
+    let mut with = chart(kind);
+    with.format.chart_area.effects.blur = Some(gridcraft_model::ChartBlur { radius: 50.0 });
+    let prims = rendered(&with, kind);
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Image { .. })), "a blur whose convolution exceeds the drawing allowance keeps the crisp fill");
+    assert!(matches!(prims.first(), Some(Prim::Rect { fill: Some(_), .. })), "the chart-area fill is still drawn");
+}
+
+#[test]
+fn the_raster_work_allowance_is_cumulative_across_a_drawing() {
+    let kind = ChartKind::ColumnClustered;
+    let mut only_plot = chart(kind);
+    only_plot.format.plot_area.effects.blur = Some(gridcraft_model::ChartBlur { radius: 30.0 });
+    assert!(rendered(&only_plot, kind).iter().any(|p| matches!(p, Prim::Image { .. })), "the plot-area blur alone fits the drawing allowance");
+    let mut both = only_plot;
+    both.format.chart_area.effects.blur = Some(gridcraft_model::ChartBlur { radius: 30.0 });
+    let prims = rendered(&both, kind);
+    let images = prims.iter().filter(|p| matches!(p, Prim::Image { .. })).count();
+    assert_eq!(images, 1, "the chart-area blur spends the allowance and the plot-area blur falls back to its crisp fill");
+}

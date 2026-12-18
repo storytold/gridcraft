@@ -465,11 +465,11 @@ fn draw_area_run_pattern(
         let shape = effects::Shape::Polygon(&outline);
         let fx = fx.filter(|e| !e.is_default());
         if let Some(fx) = fx {
-            ctx.out.extend(effects::backdrop(&shape, color, fx));
+            ctx.out.extend(effects::backdrop(&shape, color, fx, &mut ctx.raster));
         }
         ctx.out.extend(prims);
         if let Some(fx) = fx {
-            ctx.out.extend(effects::overlay(&shape, color, fx));
+            ctx.out.extend(effects::overlay(&shape, color, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
         return;
     }
@@ -481,7 +481,7 @@ fn draw_area_run_pattern(
     let shape = effects::Shape::Polygon(&outline);
     let fx = fx.filter(|e| !e.is_default());
     if let Some(fx) = fx {
-        ctx.out.extend(effects::backdrop(&shape, fill, fx));
+        ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster));
     }
     if let Some(prims) = pattern::area_prims(&top, &base, p) {
         let from = ctx.out.len();
@@ -491,7 +491,7 @@ fn draw_area_run_pattern(
         ctx.out.push(Prim::Polygon { pts: outline.clone(), fill, stroke: None });
     }
     if let Some(fx) = fx {
-        ctx.out.extend(effects::overlay(&shape, fill, fx));
+        ctx.out.extend(effects::overlay(&shape, fill, fx, &mut ctx.raster, effects::FillFilter::Skipped));
     }
 }
 
@@ -632,11 +632,17 @@ fn draw_bar_series(
             let fx = chart.format.series.get(&opts.series).map(|f| &f.effects);
             let shape = effects::Shape::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
             if let Some(fx) = fx {
-                ctx.out.extend(effects::backdrop(&shape, fill, fx));
+                ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster));
             }
-            let filtered = fx
-                .filter(|_| picture.is_none() && bar_pattern.is_none() && gradient.is_none())
-                .and_then(|fx| effects::filtered_fill(&shape, fill, fx));
+            let filter_applies = picture.is_none() && bar_pattern.is_none() && gradient.is_none();
+            let filtered = fx.filter(|_| filter_applies).and_then(|fx| effects::filtered_fill(&shape, fill, fx, &mut ctx.raster));
+            let fill_filter = if !filter_applies {
+                effects::FillFilter::Skipped
+            } else if filtered.is_some() {
+                effects::FillFilter::Rasterised
+            } else {
+                effects::FillFilter::Unavailable
+            };
             if let Some(prim) = filtered {
                 ctx.out.push(prim);
                 if let Some((color, width)) = edge(stroke, rect.w, rect.h) {
@@ -646,7 +652,7 @@ fn draw_bar_series(
                 ctx.fill_rect(rect, picture, bar_pattern, gradient, Some(fill), edge(stroke, rect.w, rect.h));
             }
             if let Some(fx) = fx {
-                ctx.out.extend(effects::overlay(&shape, fill, fx));
+                ctx.out.extend(effects::overlay(&shape, fill, fx, &mut ctx.raster, fill_filter));
             }
         }
         if !g.labels_on {

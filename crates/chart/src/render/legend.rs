@@ -154,12 +154,20 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     // A glow (or shadow) with no explicit colour falls back to the legend's text colour, so an
     // automatic glow on an unfilled legend still draws instead of silently vanishing.
     let backdrop = fill_color.unwrap_or(TEXT);
-    ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects));
+    ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects, &mut ctx.raster));
     let stroke = (width > 0.0).then_some((surface.border.unwrap_or(GRID), width));
-    let filtered = (surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none())
+    let filter_applies = surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none();
+    let filtered = filter_applies
         // No solid fill: a transparent blur must not paint a panel the legend never asked for.
-        .then(|| effects::filtered_fill(&shape, surface.solid_fill().unwrap_or([0, 0, 0, 0]), &surface.effects))
+        .then(|| effects::filtered_fill(&shape, surface.solid_fill().unwrap_or([0, 0, 0, 0]), &surface.effects, &mut ctx.raster))
         .flatten();
+    let fill_filter = if !filter_applies {
+        effects::FillFilter::Skipped
+    } else if filtered.is_some() {
+        effects::FillFilter::Rasterised
+    } else {
+        effects::FillFilter::Unavailable
+    };
     if let Some(prim) = filtered {
         ctx.out.push(prim);
         if let Some((color, width)) = stroke {
@@ -168,7 +176,7 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     } else {
         ctx.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), surface.fill, stroke);
     }
-    ctx.out.extend(effects::overlay(&shape, backdrop, &surface.effects));
+    ctx.out.extend(effects::overlay(&shape, backdrop, &surface.effects, &mut ctx.raster, fill_filter));
 }
 
 pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos: LegendPos, area: Bx, chart: &Chart, series_count: usize) -> Bx {

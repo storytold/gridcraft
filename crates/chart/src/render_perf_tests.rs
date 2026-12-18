@@ -110,6 +110,7 @@ fn run_fit(m: &dyn Measure) {
         plot: None,
         pattern_ranges: Vec::new(),
         series_ranges: Vec::new(),
+        raster: Default::default(),
     };
     for s in corpus() {
         for size in [9.0f32, 11.0, 40.0] {
@@ -139,6 +140,7 @@ fn a_multiline_label_keeps_its_fitting_prefix() {
         plot: None,
         pattern_ranges: Vec::new(),
         series_ranges: Vec::new(),
+        raster: Default::default(),
     };
     let s = "iiii\nMM";
     let size = 10.0;
@@ -160,6 +162,7 @@ fn fit_measures_logarithmically() {
         plot: None,
         pattern_ranges: Vec::new(),
         series_ranges: Vec::new(),
+        raster: Default::default(),
     };
     let r = ctx.fit(&long, 11.0, 60.0);
     assert!(r.ends_with('…') && r.chars().count() > 3);
@@ -174,6 +177,7 @@ fn fit_measures_logarithmically() {
         plot: None,
         pattern_ranges: Vec::new(),
         series_ranges: Vec::new(),
+        raster: Default::default(),
     };
     assert_eq!(ctx2.fit("short", 11.0, 500.0), "short");
     assert_eq!(c2.1.get(), 1);
@@ -216,6 +220,7 @@ fn old_colw(m: &dyn Measure, entries: &[(String, Rgba, Swatch)], area: Bx) -> f3
         plot: None,
         pattern_ranges: Vec::new(),
         series_ranges: Vec::new(),
+        raster: Default::default(),
     };
     let size = LABEL_SIZE;
     let s = size * 0.8;
@@ -239,6 +244,7 @@ fn side_legend_matches_old_column_width_and_stops_measuring_at_the_cap() {
                     plot: None,
                     pattern_ranges: Vec::new(),
                     series_ranges: Vec::new(),
+                    raster: Default::default(),
                 };
                 let chart = test_chart();
                 let rest = draw_legend(&mut ctx, &entries, pos, area, &chart, n);
@@ -259,6 +265,7 @@ fn side_legend_matches_old_column_width_and_stops_measuring_at_the_cap() {
         plot: None,
         pattern_ranges: Vec::new(),
         series_ranges: Vec::new(),
+        raster: Default::default(),
     };
     let chart = test_chart();
     let _ = draw_legend(&mut ctx, &entries, LegendPos::Right, area, &chart, entries.len());

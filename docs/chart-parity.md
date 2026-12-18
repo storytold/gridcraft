@@ -100,6 +100,9 @@ Notes and honest limits:
   deviation extent), shared by screen, PDF and SVG.
 - Shape filters are rasterised at one pixel per chart point, so zooming the sheet scales the
   raster rather than re-rasterising at the new scale; text masks are rasterised at up to 3×.
+- A drawing's raster shape effects share a convolution work allowance. Past it, and when an
+  effect's padded mask exceeds the raster limits, the effect keeps its cheaper vector
+  approximation (or the crisp fill for `a:blur`) instead of stalling the drawing.
 - A shape with a picture, pattern or gradient fill keeps its crisp fill when it also sets
   `a:blur` or `a:softEdge`; the filter is skipped rather than replacing the fill with one colour.
 - Shadow `align` maps to the eight compass angles; `ctr`/unknown falls back to `direction`.
