@@ -770,20 +770,73 @@ pub(crate) fn ink_color(line: Color32, width_pt: f32) -> Color32 {
 /// point pair.
 const MAX_PAINT_POINTS: usize = 256;
 
-/// At most `max` points, evenly spaced and keeping both ends. Painting needs the shape, not every
-/// recorded sample; the committed data is untouched.
+/// The most a painted point may deviate from the simplified path, in sheet points: below this
+/// the difference is not visible on screen.
+const PAINT_TOLERANCE: f32 = 0.1;
+
+/// At most `max` points keeping both ends and the visible bends of the stroke. Painting needs
+/// the shape, not every recorded sample; the committed data is untouched.
 fn decimate(pts: &[Pos2], max: usize) -> Vec<Pos2> {
-    sample_indices(pts.len(), max).into_iter().map(|i| pts[i]).collect()
+    sample_indices(pts, None, max).into_iter().map(|i| pts[i]).collect()
 }
 
-/// The indices [`decimate`] keeps: at most `max`, evenly spaced, both ends included. Pressure is
-/// sampled through the same indices so a decimated stroke keeps each point's own pressure.
-fn sample_indices(len: usize, max: usize) -> Vec<usize> {
+/// The indices [`decimate`] keeps: at most `max`, both ends included, preserving points whose
+/// distance from the simplified path exceeds [`PAINT_TOLERANCE`]. When `taper` gives the pressure
+/// and painted width, a width change is part of the deviation, so a long stroke keeps its taper
+/// as well as its bends. The same indices sample the pressure, so each kept point keeps its own
+/// pressure.
+fn sample_indices(pts: &[Pos2], taper: Option<(&[u16], f32)>, max: usize) -> Vec<usize> {
+    let len = pts.len();
     if len <= max || max < 2 {
         return (0..len).collect();
     }
-    let step = (len - 1) as f32 / (max - 1) as f32;
-    (0..max).map(|i| ((i as f32 * step).round() as usize).min(len - 1)).collect()
+    let widths: Vec<f32> = match taper {
+        Some((pressure, width)) => (0..len).map(|i| ink_pressure(pressure, i, i, len) * width).collect(),
+        None => Vec::new(),
+    };
+    let deviation = |a: usize, b: usize| -> (usize, f32) {
+        let (pa, pb) = (pts[a], pts[b]);
+        let ab = pb - pa;
+        let ab2 = ab.length_sq();
+        let (wa, wb) = (widths.get(a).copied(), widths.get(b).copied());
+        let mut worst = (a, 0.0f32);
+        for i in a + 1..b {
+            let p = pts[i];
+            let t = if ab2 > 0.0 { ((p - pa).dot(ab) / ab2).clamp(0.0, 1.0) } else { 0.0 };
+            let mut dev = (p - (pa + ab * t)).length();
+            if let (Some(wa), Some(wb)) = (wa, wb) {
+                dev = dev.max((widths[i] - (wa + (wb - wa) * t)).abs());
+            }
+            if dev > worst.1 {
+                worst = (i, dev);
+            }
+        }
+        worst
+    };
+    let mut kept = vec![0, len - 1];
+    let mut spans = vec![(0usize, len - 1, deviation(0, len - 1))];
+    while kept.len() < max {
+        let mut best: Option<(usize, f32)> = None;
+        for (i, (_, _, (_, dev))) in spans.iter().enumerate() {
+            if *dev > PAINT_TOLERANCE && best.is_none_or(|(_, bd)| *dev > bd) {
+                best = Some((i, *dev));
+            }
+        }
+        let Some((best, _)) = best else { break };
+        let (a, b, (k, _)) = spans.swap_remove(best);
+        if k <= a || k >= b {
+            continue;
+        }
+        kept.push(k);
+        if k > a + 1 {
+            spans.push((a, k, deviation(a, k)));
+        }
+        if b > k + 1 {
+            spans.push((k, b, deviation(k, b)));
+        }
+    }
+    kept.sort_unstable();
+    kept
 }
 
 /// Paints an [`InkStyle`] stroke: a wide translucent band for a Highlighter, a slightly
@@ -910,7 +963,9 @@ pub(crate) struct TexturedStroke<'a> {
 /// that survive, so decimating does not flatten the brush.
 pub(crate) fn textured_mesh(pts: &[Pos2], stroke: TexturedStroke<'_>) -> egui::Mesh {
     let TexturedStroke { tool, width, pressure, tint, texture, aspect, tile } = stroke;
-    let idx = sample_indices(pts.len(), MAX_PAINT_POINTS);
+    let taper =
+        matches!(tool, gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen).then_some((pressure, width));
+    let idx = sample_indices(pts, taper, MAX_PAINT_POINTS);
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     match tool {
         gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen => {
@@ -927,7 +982,7 @@ fn paint_tapered(p: &Painter, pts: &[Pos2], width: f32, pressure: &[u16], color:
     if pts.len() < 2 {
         return;
     }
-    let idx = sample_indices(pts.len(), MAX_PAINT_POINTS);
+    let idx = sample_indices(pts, Some((pressure, width)), MAX_PAINT_POINTS);
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     let n = pts.len();
     let press = |k: usize| ink_pressure(pressure, idx[k], k, n);
@@ -1004,7 +1059,7 @@ fn paint_tapered_texture(
     if bands.is_empty() || pts.len() < 2 {
         return;
     }
-    let idx = sample_indices(pts.len(), MAX_PAINT_POINTS);
+    let idx = sample_indices(pts, Some((pressure, width)), MAX_PAINT_POINTS);
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     let n = pts.len();
     let press = |k: usize| ink_pressure(pressure, idx[k], k, n);
@@ -1187,6 +1242,47 @@ pub(crate) mod tests {
         );
         let (x0, x1) = mesh.vertices.iter().map(|v| v.pos.x).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
         assert!((x0 - 0.0).abs() < 1e-3 && (x1 - 4999.0).abs() < 1e-3, "the decimated ribbon still runs the whole stroke: {x0}..{x1}");
+    }
+
+    /// A visible bend between two uniform sample points stays in the committed textured mesh.
+    #[test]
+    fn a_textured_stroke_keeps_a_bend_between_uniform_samples() {
+        let pts: Vec<Pos2> = (0..257).map(|i| pos2(80.0 + i as f32, 80.0 + if i == 128 { 40.0 } else { 0.0 })).collect();
+        let pressure = vec![16_384u16; pts.len()];
+        let mesh = textured_mesh(
+            &pts,
+            TexturedStroke {
+                tool: gridcraft_engine::model::InkTool::Pen,
+                width: 2.0,
+                pressure: &pressure,
+                tint: Color32::WHITE,
+                texture: egui::TextureId::Managed(1),
+                aspect: 1.0,
+                tile: 2.0,
+            },
+        );
+        let lowest = mesh.vertices.iter().map(|v| v.pos.y).fold(f32::NEG_INFINITY, f32::max);
+        assert!(lowest > 100.0, "the bend at index 128 is painted: {lowest}");
+    }
+
+    /// A long tapered stroke keeps its smooth pressure swell when it is decimated.
+    #[test]
+    fn a_long_tapered_stroke_keeps_its_pressure_swell() {
+        let pts: Vec<Pos2> = (0..1000).map(|i| pos2(i as f32, 0.0)).collect();
+        let mesh = textured_mesh(
+            &pts,
+            TexturedStroke {
+                tool: gridcraft_engine::model::InkTool::FountainPen,
+                width: 4.0,
+                pressure: &[],
+                tint: Color32::WHITE,
+                texture: egui::TextureId::Managed(1),
+                aspect: 1.0,
+                tile: 4.0,
+            },
+        );
+        let (top, bottom) = mesh.vertices.iter().map(|v| v.pos.y).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)));
+        assert!(bottom - top > 3.0, "the swell widens the middle: {top}..{bottom}");
     }
 
     /// The production measure is not monotone for labels with a line break: egui lays the text out

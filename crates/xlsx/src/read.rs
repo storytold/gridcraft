@@ -439,15 +439,23 @@ fn read_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet) -> Option<Option<crate::ink_s
 /// content-derived id, so the same image is kept once; a later sheet never evicts an earlier one,
 /// and the store's entry and byte caps still bound the result. Stroke extras are merged per key:
 /// the earlier sheet's fields win, later sheets fill only what it left unset, so two sheets that
-/// describe the same stroke cannot silently change its brush.
-fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, from: crate::ink_sheet::InkSheetData) {
+/// describe the same stroke cannot silently change its brush. Combining the sheets' textures past
+/// the store's caps is refused: the later sheet is consumed, so skipping a texture would lose it
+/// on the next save.
+fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, from: crate::ink_sheet::InkSheetData) -> Result<(), IoError> {
     let mut bytes: usize = into.textures.iter().map(|t| t.data.len()).sum();
     for texture in from.textures {
-        if into.textures.len() >= gridcraft_model::MAX_INK_TEXTURES || !gridcraft_model::ink::fits_store(bytes, texture.data.len()) {
-            continue;
-        }
         if into.textures.iter().any(|t| t.id == texture.id) {
             continue;
+        }
+        if into.textures.len() >= gridcraft_model::MAX_INK_TEXTURES {
+            return Err(IoError::TooLarge(format!("more than {} ink textures across the workbook's ink sheets", gridcraft_model::MAX_INK_TEXTURES)));
+        }
+        if !gridcraft_model::ink::fits_store(bytes, texture.data.len()) {
+            return Err(IoError::TooLarge(format!(
+                "the workbook's ink textures exceed the {} byte store limit",
+                gridcraft_model::ink::MAX_INK_TEXTURE_STORE_BYTES
+            )));
         }
         bytes = bytes.saturating_add(texture.data.len());
         into.textures.push(texture);
@@ -479,6 +487,7 @@ fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, from: crate::ink_sh
     for (key, trace) in from.traces {
         into.traces.entry(key).or_insert(trace);
     }
+    Ok(())
 }
 
 /// Reads the threaded-comment person names, when the workbook has that part: id → display name.
@@ -505,14 +514,16 @@ fn sheet_visibility(se: &El) -> Visibility {
 
 /// Consumes `sheet`'s data into `ink_data` when it is a readable GridCraft ink sheet. Returns
 /// whether the sheet was consumed: a workbook holds no visible copy of it then, and a sheet this
-/// version cannot read stays an ordinary sheet (so a save never deletes it).
-fn consume_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet, ink_data: &mut Option<crate::ink_sheet::InkSheetData>) -> bool {
-    let Some(Some(data)) = read_ink_sheet(cx, sheet) else { return false };
+/// version cannot read stays an ordinary sheet (so a save never deletes it). A later readable
+/// sheet whose textures would exceed the workbook's store limits refuses the open instead of
+/// being consumed with those textures dropped.
+fn consume_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet, ink_data: &mut Option<crate::ink_sheet::InkSheetData>) -> Result<bool, IoError> {
+    let Some(Some(data)) = read_ink_sheet(cx, sheet) else { return Ok(false) };
     match ink_data {
-        Some(merged) => merge_ink_data(merged, data),
+        Some(merged) => merge_ink_data(merged, data)?,
         None => *ink_data = Some(data),
     }
-    true
+    Ok(true)
 }
 
 pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(Workbook, ReadReport), IoError> {
@@ -639,7 +650,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         // data exists), so it never shows as a sheet and never reaches the passthrough. One this
         // version cannot read (a damaged layout, or one a newer GridCraft wrote) stays an ordinary
         // model sheet, so saving here never deletes data a later version still understands.
-        if consume_ink_sheet(&mut cx, &sheet, &mut ink_data) {
+        if consume_ink_sheet(&mut cx, &sheet, &mut ink_data)? {
             // The sheet never reaches `wb.sheets`, so it must not claim an index: the next
             // retained worksheet would be handed these positions and have its own dynamic
             // references rewritten as legacy ones.
@@ -813,4 +824,42 @@ pub fn parse_print_titles(text: &str) -> (TitleSpan, TitleSpan) {
         }
     }
     (rows, cols)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gridcraft_model::InkTexture;
+
+    use super::*;
+
+    /// Merging textures past the store's byte budget is refused rather than dropping the later
+    /// sheet's textures on save.
+    #[test]
+    fn merging_textures_past_the_store_budget_is_refused() {
+        let big = |seed: u8| InkTexture {
+            id: format!("{seed:032x}"),
+            name: "t.png".into(),
+            mime: "image/png".into(),
+            data: Arc::new(vec![seed; gridcraft_model::ink::MAX_INK_TEXTURE_BYTES]),
+            width: 1,
+            height: 1,
+        };
+        let mut into = crate::ink_sheet::InkSheetData { textures: (0..4u8).map(big).collect(), ..Default::default() };
+        let from = crate::ink_sheet::InkSheetData {
+            textures: vec![InkTexture {
+                id: "f".repeat(32),
+                name: "extra.png".into(),
+                mime: "image/png".into(),
+                data: Arc::new(vec![0]),
+                width: 1,
+                height: 1,
+            }],
+            ..Default::default()
+        };
+        let err = merge_ink_data(&mut into, from).expect_err("the fifth texture is past the store byte budget");
+        assert!(matches!(err, IoError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains(&gridcraft_model::ink::MAX_INK_TEXTURE_STORE_BYTES.to_string()), "{err}");
+    }
 }

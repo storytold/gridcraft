@@ -522,6 +522,11 @@ pub(crate) fn gallery(ui: &mut egui::Ui, textures: &[InkTexture], selected: Opti
                 if resp.has_focus() {
                     painter.rect_stroke(rect.expand(1.0), 3.0, egui::Stroke::new(2.0, tokens.accent), egui::StrokeKind::Outside);
                 }
+                // A focused tile can be scrolled out of the 240-point viewport: scroll it into
+                // view when it gains focus, not on every frame, so a wheel scroll still works.
+                if resp.gained_focus() {
+                    resp.scroll_to_me(None);
+                }
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), is_selected, tile.name.clone()));
                 let resp = resp.on_hover_text(&tile.name);
                 // Enter or Space on a focused tile selects it, so the gallery is keyboard-operable.
@@ -601,6 +606,34 @@ mod tests {
         let t = ink(png(2048, 1024), 2048, 1024);
         let a = texture(&ctx, &t).expect("decodes");
         assert_eq!(a.size()[0], MAX_SIDE as usize, "patterns are downsampled to the cache side");
+    }
+
+    /// Focusing a tile scrolled below the gallery's viewport scrolls it into view.
+    #[test]
+    fn focusing_a_scrolled_out_tile_scrolls_the_gallery() {
+        use egui_kittest::kittest::Queryable as _;
+
+        let textures: Vec<InkTexture> = (0..140u8)
+            .map(|i| {
+                InkTexture::new(
+                    &format!("tile-{i:03}.png"),
+                    "image/png",
+                    Arc::new(png_tinted(2, 2, [i.wrapping_mul(37).wrapping_add(1), 30, 60, 255])),
+                    2,
+                    2,
+                )
+                .unwrap()
+            })
+            .collect();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(300.0, 400.0)).build_ui(|ui| {
+            gallery(ui, &textures, None);
+        });
+        h.run_steps(4);
+        let before = h.get_by_label("tile-139.png").rect().top();
+        h.get_by_label("tile-139.png").focus();
+        h.run_steps(20);
+        let after = h.get_by_label("tile-139.png").rect().top();
+        assert!(after < before - 10.0, "focus scrolls the last tile into view: {before} -> {after}");
     }
 
     /// A gallery wider than the dropdown's clip resolves a texture for the visible tile only.

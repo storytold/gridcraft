@@ -571,6 +571,8 @@ mod tests {
             texture_scale: 2.0,
         };
         assert!(pen_in_hand(&s, &pen), "the pen in hand is selected");
+        let twin = DrawPen { id: 4, ..pen.clone() };
+        assert!(!pen_in_hand(&s, &twin), "an identical pen with another id is not selected");
         let other = DrawPen { id: 2, texture: Some("bb".repeat(16)), ..pen.clone() };
         assert!(!pen_in_hand(&s, &other), "a pen on another texture is not");
         let scaled = DrawPen { id: 3, texture_scale: 9.0, ..pen.clone() };

@@ -702,6 +702,34 @@ fn an_unkeyed_trace_never_mints_a_later_parts_guid() {
     assert_eq!(keys[1].as_str(), GUIDE, "the later part keeps its own GUID: {keys:?}");
 }
 
+/// Two parts carrying the same GUID keep distinct hidden-sheet extras across a save and reopen:
+/// each stroke's own draw order and brush subtype follow its distinct key.
+#[test]
+fn two_parts_with_the_same_guid_keep_distinct_extras_across_a_save() {
+    let bytes = package_two_parts_with_guids("!0 !0,'100'100", "!400 !400,'500'500", Some(GUIDE), Some(GUIDE));
+    let (mut wb, _) = read(&bytes);
+    {
+        let shapes = &mut Arc::make_mut(&mut wb.sheets[0]).shapes;
+        assert_eq!(shapes.len(), 2, "{shapes:?}");
+        for (i, shape) in shapes.iter_mut().enumerate() {
+            let ink = shape.ink.as_mut().expect("an ink stroke");
+            ink.tool = if i == 0 { InkTool::FountainPen } else { InkTool::BrushPen };
+            ink.order = 3 + i as u32 * 5;
+        }
+    }
+    let saved = write_xlsx(&wb).expect("writes");
+    let (back, _) = read(&saved);
+    let inks: Vec<&InkStyle> = back.sheets[0].shapes.iter().filter_map(|s| s.ink.as_ref()).collect();
+    assert_eq!(inks.len(), 2, "both strokes keep their hidden-sheet extras");
+    let keys: std::collections::HashSet<&str> = inks.iter().filter_map(|i| i.key.as_deref()).collect();
+    assert_eq!(keys.len(), 2, "the duplicate GUID stays split: {keys:?}");
+    let mut orders: Vec<u32> = inks.iter().map(|i| i.order).collect();
+    orders.sort_unstable();
+    assert_eq!(orders, vec![3, 8], "each stroke keeps its own order: {orders:?}");
+    let tools: Vec<InkTool> = inks.iter().map(|i| i.tool).collect();
+    assert!(tools.contains(&InkTool::FountainPen) && tools.contains(&InkTool::BrushPen), "each stroke keeps its own subtype: {tools:?}");
+}
+
 /// Two parts carrying the same GUID keep distinct stroke keys: the first part claims the GUID
 /// into `ink_keys`, so the second part's `insert` finds the key already owned and mints a free
 /// key instead. Consuming the reservation never removes the owned key.

@@ -903,6 +903,25 @@ fn later_readable_ink_sheets_are_merged_not_dropped() {
     assert_eq!(second_ink.order, 4, "the later sheet's draw order is applied");
 }
 
+/// Two readable ink sheets whose textures together exceed the workbook's entry cap are refused
+/// on open instead of consuming the later sheet with its extra texture dropped.
+#[test]
+fn later_ink_sheet_textures_past_the_entry_limit_refuse_the_open() {
+    let first = InkSheetData {
+        textures: (0..gridcraft_model::MAX_INK_TEXTURES).map(|i| texture(&format!("t{i}.png"), i + 1, 2, 1)).collect(),
+        ink: Default::default(),
+        traces: Default::default(),
+    };
+    let second = InkSheetData { textures: vec![texture("extra.png", 4096, 2, 1)], ink: Default::default(), traces: Default::default() };
+    let mut wb = Workbook::new();
+    wb.sheets.push(Arc::new(build(INK_SHEET_NAME, &first)));
+    wb.sheets.push(Arc::new(build("GridCraft Ink 2", &second)));
+    let bytes = write_xlsx(&wb).expect("writes");
+    let err = read_xlsx(&bytes).expect_err("the second sheet's extra texture is refused");
+    assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+    assert!(err.to_string().contains("ink textures"), "{err}");
+}
+
 /// A `contentPart` placed directly under the anchor, outside `mc:AlternateContent`, is a native ink
 /// stroke too (Excel never writes this shape, so it has no fallback picture). It used to reach the
 /// ordinary object match, which has no `contentPart` arm, and vanish without a word.
