@@ -6,7 +6,7 @@ use std::{collections::HashMap, fmt::Write as _};
 
 use gridcraft_core::RangeRef;
 use gridcraft_formula::{Expr, SheetSel};
-use gridcraft_model::{Chart, ChartKind, LegendPos, QuartileMethod, Series, Theme, Workbook};
+use gridcraft_model::{Chart, ChartKind, ChartSurface, ChartTextFormat, LegendPos, QuartileMethod, Series, Theme, Workbook};
 
 use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, esc_attr};
@@ -248,7 +248,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 // An automatic series writes the palette accent as its native fill: that is not
                 // an override, so keep the theme reference (the writer emits `accent(i)` again).
                 let automatic = gridcraft_model::Color::Theme(4 + (i % 6) as u8, 0);
-                let series_color = series.get(i).and_then(|s| s.color.clone()).unwrap_or(automatic);
+                let series_color = series.get(i).and_then(|s| s.color).unwrap_or(automatic);
                 let same_as_series = base_color.is_none()
                     && native_color.as_ref() == Some(&series_color)
                     && fill.is_none_or(|fill| fill[3] == 255)
@@ -473,6 +473,30 @@ pub fn colors_xml() -> String {
     s
 }
 
+/// ChartEx has no picture-fill relationship in this writer: a surface picture lives in the
+/// GridCraft extension. Drop any fallback fill beside it so native fill precedence on reopen
+/// cannot replace the picture with the fallback.
+fn without_picture_fallback(mut surface: ChartSurface) -> ChartSurface {
+    if surface.picture.as_ref().is_some_and(|picture| picture.clone().sanitized().is_some()) {
+        surface.fill = None;
+        surface.pattern = None;
+        surface.gradient = None;
+    }
+    surface
+}
+
+/// The text-format counterpart of [`without_picture_fallback`]: a picture is the native fill
+/// slot's winner, so do not emit a solid, gradient, or pattern fallback that would replace it
+/// on reopen.
+fn text_without_picture_fallback(mut text: ChartTextFormat) -> ChartTextFormat {
+    if text.picture.as_ref().is_some_and(|picture| picture.clone().sanitized().is_some()) {
+        text.color = None;
+        text.pattern = None;
+        text.gradient = None;
+    }
+    text
+}
+
 /// A solid fill (and outline, for line-drawn parts like whiskers) as `cx:spPr`.
 fn fill_xml(color: &str, line: bool) -> String {
     let ln = if line { format!("<a:ln w=\"9525\"><a:solidFill>{color}</a:solidFill></a:ln>") } else { String::new() };
@@ -652,7 +676,8 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
     if pareto {
         s.push_str("<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/></cx:axis>");
     }
-    s.push_str(&crate::chart::surface_xml(&ch.format.plot_area, "cx"));
+    let plot_area = without_picture_fallback(ch.format.plot_area.clone());
+    s.push_str(&crate::chart::surface_xml(&plot_area, "cx"));
     s.push_str("</cx:plotArea>");
     let pos = match ch.legend {
         LegendPos::None => None,
@@ -662,7 +687,8 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         LegendPos::Right => Some("r"),
     };
     if let Some(p) = pos {
-        let surface = crate::chart::surface_xml(&ch.format.legend, "cx");
+        let legend = without_picture_fallback(ch.format.legend.clone());
+        let surface = crate::chart::surface_xml(&legend, "cx");
         if surface.is_empty() {
             let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"{}\"/>", u8::from(ch.format.legend_overlay));
         } else {
@@ -677,17 +703,13 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             "<cx:spPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr>"
         );
     } else {
-        let mut chart_area = ch.format.chart_area.clone();
         // ChartEx has no picture-fill relationship in this writer: a picture lives in the
         // GridCraft extension below. Do not emit a native white/other fallback beside it, or
         // native fill precedence on reopen would replace the whole fill slot and drop the
         // picture.
-        let has_picture = chart_area.picture.clone().and_then(|picture| picture.sanitized()).is_some();
-        if has_picture {
-            chart_area.fill = None;
-            chart_area.pattern = None;
-            chart_area.gradient = None;
-        } else if chart_area.fill.is_none() {
+        let mut chart_area = without_picture_fallback(ch.format.chart_area.clone());
+        let has_picture = chart_area.picture.as_ref().is_some_and(|picture| picture.clone().sanitized().is_some());
+        if !has_picture && chart_area.fill.is_none() {
             chart_area.fill = Some([255, 255, 255, 255]);
         }
         s.push_str(&crate::chart::surface_xml(&chart_area, "cx"));
@@ -713,9 +735,11 @@ fn data_labels_xml(ch: &Chart) -> String {
             if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
                 let _ = write!(s, "<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
             }
-            s.push_str(&crate::chart::surface_xml(&options.fill, "cx"));
+            let fill = without_picture_fallback(options.fill.clone());
+            s.push_str(&crate::chart::surface_xml(&fill, "cx"));
             let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
             crate::chart::merge_text_props(&mut merged, &options.text);
+            let merged = text_without_picture_fallback(merged);
             if crate::chart::text_has_props(&merged) {
                 s.push_str(&crate::chart::text_txpr(Some(&merged), "cx"));
             }
@@ -771,6 +795,44 @@ mod quartile_tests {
         let again = write_chartex(&Workbook::default(), 0, &back, &mut Vec::new());
         let back = read_chartex(&crate::xml::parse(again.as_bytes()).unwrap()).unwrap();
         assert!(back.format.chart_area.picture.is_some(), "a second save keeps the chart-area picture");
+    }
+
+    /// Plot area, visible legend, and data-label surfaces share the fill slot with pictures.
+    /// Their native serializer must not write a fallback fill beside an extension-only picture,
+    /// or native precedence drops it on reopen.
+    #[test]
+    fn pictured_plot_area_legend_and_label_surfaces_survive_repeated_chartex_saves() {
+        let xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"/></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#;
+        let mut chart = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        let picture = || gridcraft_model::ChartPictureFill {
+            data: std::sync::Arc::new(vec![0x89, b'P', b'N', b'G']),
+            mime: "image/png".into(),
+            ..Default::default()
+        };
+        chart.legend = LegendPos::Bottom;
+        chart.data_labels = true;
+        chart.format.plot_area = ChartSurface { fill: Some([0xC8, 0x00, 0x00, 255]), picture: Some(picture()), ..Default::default() };
+        chart.format.legend = ChartSurface { fill: Some([0x00, 0xC8, 0x00, 255]), picture: Some(picture()), ..Default::default() };
+        chart.format.data_label_options = Some(gridcraft_model::ChartDataLabels {
+            fill: ChartSurface { fill: Some([0x00, 0x00, 0xC8, 255]), picture: Some(picture()), ..Default::default() },
+            ..Default::default()
+        });
+        let saved = write_chartex(&Workbook::default(), 0, &chart, &mut Vec::new());
+        assert!(
+            !saved.contains("C80000") && !saved.contains("00C800") && !saved.contains("0000C8"),
+            "pictured surfaces write no fallback solid fill: {saved}"
+        );
+        let mut back = read_chartex(&crate::xml::parse(saved.as_bytes()).unwrap()).unwrap();
+        for round in 0..2 {
+            assert!(back.format.plot_area.picture.is_some(), "plot-area picture on round {round}: {saved}");
+            assert!(back.format.legend.picture.is_some(), "legend picture on round {round}: {saved}");
+            assert!(
+                back.format.data_label_options.as_ref().is_some_and(|options| options.fill.picture.is_some()),
+                "data-label picture on round {round}: {saved}"
+            );
+            let saved = write_chartex(&Workbook::default(), 0, &back, &mut Vec::new());
+            back = read_chartex(&crate::xml::parse(saved.as_bytes()).unwrap()).unwrap();
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! Text is not drawn (tests check geometry, the UI draws real glyphs).
 
 use crate::{Prim, Rgba};
+use std::collections::BTreeMap;
 
 /// Largest image we allocate (pixels).
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
@@ -30,6 +31,8 @@ const MAX_OPAQUE_BATCH_EDGES: usize = 1 << 20;
 const MAX_STROKE_POINTS: usize = 1 << 17;
 
 type Path = Vec<Vec<[f32; 2]>>;
+/// Unioned horizontal intervals per vertical sub-sample for one row.
+type RowSpans = [Vec<(f32, f32)>; SUB];
 
 /// One filled path prepared for scan-conversion inside a same-colour opaque batch.
 struct BatchPath {
@@ -66,18 +69,69 @@ struct Canvas {
     work: u64,
     /// Same-colour opaque fills waiting to be scan-converted together.
     opaque: Option<OpaqueBatch>,
+    /// Unioned row spans from capacity-flushed chunks of the current same-colour opaque run.
+    carry: BTreeMap<usize, RowSpans>,
+    /// Colour of the carried spans, or `None` when nothing is carried.
+    carry_color: Option<Rgba>,
 }
 
 impl Canvas {
-    /// Blends the union coverage of the pending same-colour opaque batch, then clears it.
+    /// Blends the union coverage of the pending same-colour opaque batch and any carried
+    /// capacity-flush chunks, then clears both.
     fn flush_cover(&mut self) {
-        let Some(batch) = self.opaque.take() else { return };
-        self.scan_batch(batch);
+        if let Some(batch) = self.opaque.take() {
+            self.scan_batch(batch, false);
+        }
+        if let Some(color) = self.carry_color.take() {
+            for (y, spans) in std::mem::take(&mut self.carry) {
+                self.blend_row(y, &spans, color);
+            }
+        } else {
+            self.carry.clear();
+        }
+    }
+
+    /// Blends one row's already-unioned spans with the row's accumulated coverage.
+    fn blend_row(&mut self, py: usize, spans: &RowSpans, color: Rgba) {
+        if py >= self.h {
+            return;
+        }
+        let mut row_x0 = usize::MAX;
+        let mut row_x1 = 0usize;
+        for sub in spans {
+            for &(a, b) in sub {
+                row_x0 = row_x0.min(a.floor() as usize);
+                row_x1 = row_x1.max((b.ceil() as usize).min(self.w));
+            }
+        }
+        if row_x0 >= row_x1 {
+            return;
+        }
+        let bw = row_x1 - row_x0;
+        if self.acc.len() < bw + 1 {
+            self.acc.resize(bw + 1, 0.0);
+        }
+        for v in self.acc.iter_mut().take(bw) {
+            *v = 0.0;
+        }
+        for sub in spans {
+            for &span in sub {
+                add_span(&mut self.acc, row_x0, span);
+            }
+        }
+        for px in row_x0..row_x1 {
+            let cov = self.acc.get(px - row_x0).copied().unwrap_or(0.0);
+            if cov > 0.0 {
+                self.blend(px, py, color, cov);
+            }
+        }
     }
 
     /// Scan-converts an opaque same-colour batch. Per row and vertical sub-sample, each path's
     /// spans are unioned across the batch before the pixel coverage is summed and blended once.
-    fn scan_batch(&mut self, mut batch: OpaqueBatch) {
+    /// `defer` stores the unioned row spans in [`Self::carry`] instead of blending, so a run
+    /// split by the geometry allowance still blends one union coverage per pixel.
+    fn scan_batch(&mut self, mut batch: OpaqueBatch, defer: bool) {
         let mut paths = std::mem::take(&mut batch.paths);
         if paths.is_empty() {
             return;
@@ -87,11 +141,9 @@ impl Canvas {
         let max_row = paths.iter().map(|p| p.y1).max().unwrap_or(0);
         let mut pending = 0usize;
         let mut active_paths: Vec<usize> = Vec::new();
-        let mut spans: [Vec<(f32, f32)>; SUB] = std::array::from_fn(|_| Vec::new());
+        let mut spans: RowSpans = std::array::from_fn(|_| Vec::new());
         let mut xs: Vec<f32> = Vec::new();
         for py in min_row..max_row {
-            let mut row_x0 = usize::MAX;
-            let mut row_x1 = 0usize;
             for sub in &mut spans {
                 sub.clear();
             }
@@ -143,47 +195,49 @@ impl Canvas {
                             continue;
                         }
                         sub.push((a, b));
-                        row_x0 = row_x0.min(a.floor() as usize);
-                        row_x1 = row_x1.max((b.ceil() as usize).min(self.w));
                     }
                 }
             }
             active_paths.truncate(keep);
             if exhausted {
-                return;
-            }
-            if row_x0 >= row_x1 {
-                continue;
-            }
-            let bw = row_x1 - row_x0;
-            if self.acc.len() < bw + 1 {
-                self.acc.resize(bw + 1, 0.0);
-            }
-            for v in self.acc.iter_mut().take(bw) {
-                *v = 0.0;
+                break;
             }
             for sub in &mut spans {
-                if sub.is_empty() {
+                merge_intervals(sub);
+            }
+            let has_spans = spans.iter().any(|sub| !sub.is_empty());
+            if defer {
+                if !has_spans {
                     continue;
                 }
-                sub.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-                let mut cur = sub[0];
-                for &(start, end) in &sub[1..] {
-                    if start <= cur.1 {
-                        cur.1 = cur.1.max(end);
-                    } else {
-                        add_span(&mut self.acc, row_x0, cur);
-                        cur = (start, end);
+                match self.carry.entry(py) {
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        let existing = entry.get_mut();
+                        for (dst, src) in existing.iter_mut().zip(spans.iter_mut()) {
+                            dst.append(src);
+                            merge_intervals(dst);
+                        }
+                    }
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let taken = std::mem::replace(&mut spans, std::array::from_fn(|_| Vec::new()));
+                        entry.insert(taken);
                     }
                 }
-                add_span(&mut self.acc, row_x0, cur);
-            }
-            for px in row_x0..row_x1 {
-                let cov = self.acc.get(px - row_x0).copied().unwrap_or(0.0);
-                if cov > 0.0 {
-                    self.blend(px, py, batch.color, cov);
+            } else {
+                let carried = self.carry.remove(&py);
+                if !has_spans && carried.is_none() {
+                    continue;
                 }
+                let mut merged = carried.unwrap_or_else(|| std::array::from_fn(|_| Vec::new()));
+                for (dst, src) in merged.iter_mut().zip(spans.iter_mut()) {
+                    dst.append(src);
+                    merge_intervals(dst);
+                }
+                self.blend_row(py, &merged, batch.color);
             }
+        }
+        if defer {
+            self.carry_color = (!self.carry.is_empty()).then_some(batch.color);
         }
     }
 
@@ -246,23 +300,52 @@ impl Canvas {
         let prepared = BatchPath { edges, next: 0, active: Vec::new(), x0, x1, y0, y1 };
         let edge_count = prepared.edges.len();
         if color[3] == 255 {
-            if self.opaque.as_ref().is_some_and(|batch| batch.color != color || batch.edges.saturating_add(edge_count) > MAX_OPAQUE_BATCH_EDGES) {
+            let color_changed = self.opaque.as_ref().is_some_and(|batch| batch.color != color)
+                || (self.opaque.is_none() && self.carry_color.is_some_and(|carried| carried != color));
+            if color_changed {
                 self.flush_cover();
             }
             if edge_count > MAX_OPAQUE_BATCH_EDGES {
-                // A single path over the aggregate allowance is scan-converted without being
-                // queued: the batch never retains more than the allowance.
-                self.scan_batch(OpaqueBatch { color, paths: vec![prepared], edges: 0 });
+                // A single path over the aggregate allowance is scanned without being queued:
+                // the batch never retains more than the allowance. A pending same-colour batch
+                // is carried, not blended on its own, so both chunks union before one blend.
+                if let Some(batch) = self.opaque.take() {
+                    self.scan_batch(batch, true);
+                }
+                self.scan_batch(OpaqueBatch { color, paths: vec![prepared], edges: 0 }, true);
             } else {
+                if self.opaque.as_ref().is_some_and(|batch| batch.color == color && batch.edges.saturating_add(edge_count) > MAX_OPAQUE_BATCH_EDGES)
+                    && let Some(batch) = self.opaque.take()
+                {
+                    self.scan_batch(batch, true);
+                }
                 let batch = self.opaque.get_or_insert_with(|| OpaqueBatch { color, paths: Vec::new(), edges: 0 });
                 batch.edges += edge_count;
                 batch.paths.push(prepared);
             }
         } else {
             self.flush_cover();
-            self.scan_batch(OpaqueBatch { color, paths: vec![prepared], edges: 0 });
+            self.scan_batch(OpaqueBatch { color, paths: vec![prepared], edges: 0 }, false);
         }
     }
+}
+
+/// Sorts and coalesces overlapping horizontal intervals.
+fn merge_intervals(spans: &mut Vec<(f32, f32)>) {
+    if spans.len() <= 1 {
+        return;
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut write = 0usize;
+    for read in 1..spans.len() {
+        if spans[read].0 <= spans[write].1 {
+            spans[write].1 = spans[write].1.max(spans[read].1);
+        } else {
+            write += 1;
+            spans[write] = spans[read];
+        }
+    }
+    spans.truncate(write + 1);
 }
 
 /// Adds one horizontal span's coverage to the row accumulator.
@@ -464,7 +547,7 @@ fn draw_picture(
             None
         };
         let v = crop[1] + (crop[3] - crop[1]) * ((py as f32 + 0.5 - y) / h).clamp(0.0, 0.999_999);
-        let sy = (v * sh as f32) as usize % sh;
+        let sy = ((v * sh as f32) as usize).min(sh - 1);
         let mut span = 0;
         for px in x0..x1 {
             if cv.work == 0 {
@@ -485,7 +568,7 @@ fn draw_picture(
                 continue;
             }
             let u = crop[0] + (crop[2] - crop[0]) * ((px as f32 + 0.5 - x) / w).clamp(0.0, 0.999_999);
-            let sx = (u * sw as f32) as usize % sw;
+            let sx = ((u * sw as f32) as usize).min(sw - 1);
             let Some(p) = raw.get((sy * sw + sx) * 4..(sy * sw + sx) * 4 + 4) else { continue };
             let a = (f32::from(p[3]) * alpha).round().clamp(0.0, 255.0) as u8;
             cv.blend(px, py, [p[0], p[1], p[2], a], 1.0);
@@ -510,7 +593,7 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
     for _ in 0..w * h {
         buf.extend_from_slice(&background);
     }
-    let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK, opaque: None };
+    let mut cv = Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK, opaque: None, carry: BTreeMap::new(), carry_color: None };
     // Tiles of one picture share their encoded bytes; decode each payload once per call.
     let mut retained: u64 = 0;
     let mut pictures: std::collections::HashMap<(usize, String), Option<image::RgbaImage>> = std::collections::HashMap::new();
@@ -647,7 +730,16 @@ mod tests {
     #[test]
     fn fills_stop_when_the_work_allowance_is_spent() {
         let square = vec![vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]];
-        let mut cv = Canvas { w: 4, h: 4, buf: vec![0; 64], acc: Vec::new(), work: 2 * SUB as u64 * 4 + 16, opaque: None };
+        let mut cv = Canvas {
+            w: 4,
+            h: 4,
+            buf: vec![0; 64],
+            acc: Vec::new(),
+            work: 2 * SUB as u64 * 4 + 16,
+            opaque: None,
+            carry: BTreeMap::new(),
+            carry_color: None,
+        };
         cv.fill(&square, [255; 4]);
         cv.flush_cover();
         assert!(cv.buf.iter().all(|&b| b == 255));
@@ -677,13 +769,40 @@ mod tests {
         let n = MAX_OPAQUE_BATCH_EDGES / 2 + 10;
         let pts: Vec<[f32; 2]> = (0..=n).map(|i| [if i % 2 == 0 { 0.0 } else { 1.0 }, i as f32 * 0.01]).collect();
         let path = vec![pts];
-        let mut cv = Canvas { w: 4, h: 4, buf: vec![0; 64], acc: Vec::new(), work: u64::MAX, opaque: None };
+        let mut cv =
+            Canvas { w: 4, h: 4, buf: vec![0; 64], acc: Vec::new(), work: u64::MAX, opaque: None, carry: BTreeMap::new(), carry_color: None };
         cv.fill(&path, [255, 0, 0, 255]);
         cv.fill(&path, [255, 0, 0, 255]);
         let queued = cv.opaque.as_ref().expect("second path is queued");
         assert!(queued.edges <= MAX_OPAQUE_BATCH_EDGES, "queued edges {} exceed allowance", queued.edges);
         assert_eq!(queued.edges, queued.paths.iter().map(|p| p.edges.len()).sum::<usize>());
-        assert!(cv.buf[3] > 0, "the flushed first path painted its pixels");
+        cv.flush_cover();
+        assert!(cv.buf[3] > 0, "the carried and queued paths unioned and painted their pixels");
+    }
+
+    /// A capacity flush and the oversized-path branch must carry union coverage: two identical
+    /// half-covered shapes stay at 50% alpha instead of two source-over blends (~75%).
+    #[test]
+    fn capacity_flushes_preserve_the_opaque_union_coverage() {
+        let rect = |x0: f32, x1: f32, n: usize| -> Prim {
+            let mut pts = Vec::with_capacity(2 * n + 2);
+            pts.push([x1, 0.0]);
+            for k in 1..=n {
+                pts.push([x1, 4.0 * k as f32 / n as f32]);
+            }
+            pts.push([x0, 4.0]);
+            for k in 1..=n {
+                pts.push([x0, 4.0 - 4.0 * k as f32 / n as f32]);
+            }
+            Prim::Polygon { pts, fill: [255, 0, 0, 255], stroke: None }
+        };
+        let n = MAX_OPAQUE_BATCH_EDGES / 2 + 1;
+        let left = || Prim::Polygon { pts: vec![[0.0, 0.0], [2.5, 0.0], [2.5, 4.0], [0.0, 4.0]], fill: [255, 0, 0, 255], stroke: None };
+        let edge = (2 + 4 * 2) * 4;
+        let identical = rasterize(&[left(), rect(0.0, 2.5, n)], 4, 4, [0, 0, 0, 0]);
+        assert_eq!(&identical[edge..edge + 4], &[255, 0, 0, 128], "identical halves union to half coverage");
+        let adjacent = rasterize(&[left(), rect(2.5, 4.0, n)], 4, 4, [0, 0, 0, 0]);
+        assert_eq!(&adjacent[edge..edge + 4], &[255, 0, 0, 255], "adjacent halves fill the shared boundary pixel");
     }
 
     /// Identical overlapping opaque fills cover the same half of a boundary pixel twice; their
@@ -696,6 +815,30 @@ mod tests {
         assert_eq!(&img[edge..edge + 4], &[255, 0, 0, 128], "the overlapped half pixel stays 50% covered");
         let inside = (1 + 4 * 2) * 4;
         assert_eq!(&img[inside..inside + 4], &[255, 0, 0, 255], "the interior is still opaque");
+    }
+
+    /// A reversed crop can sample `u`/`v` == 1.0 exactly at a tile edge; it must clamp to the
+    /// last source column/row rather than wrapping to the opposite edge.
+    #[test]
+    fn a_reversed_crop_at_a_tile_edge_samples_the_last_row_and_column() {
+        let mut image = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        image.put_pixel(1, 1, image::Rgba([0, 0, 255, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image).write_to(&mut bytes, image::ImageFormat::Png).ok();
+        let prim = Prim::Image {
+            x: 2.5,
+            y: 2.5,
+            w: 1.0,
+            h: 1.0,
+            data: std::sync::Arc::new(bytes.into_inner()),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: Some([1.0, 1.0, 0.0, 0.0]),
+            clip: None,
+        };
+        let img = rasterize(&[prim], 4, 4, [0, 0, 0, 0]);
+        let at = (2 + 4 * 2) * 4;
+        assert_eq!(&img[at..at + 4], &[0, 0, 255, 255], "the first tile pixel samples the source's last row and column");
     }
 
     /// Security: a polyline over the point cap builds no segment paths at all, solid or dashed.
