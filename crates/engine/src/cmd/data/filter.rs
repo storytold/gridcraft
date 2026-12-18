@@ -799,7 +799,11 @@ enum FilterTarget {
 }
 
 fn table_hosts_filter(table: &gridcraft_model::Table, range: RangeRef) -> bool {
-    table.header_row && table.range.start.row == range.start.row && range.start.col >= table.range.start.col && range.end.col <= table.range.end.col
+    table.header_row
+        && table.range.start.row == range.start.row
+        && range.end.row <= table.range.end.row
+        && range.start.col >= table.range.start.col
+        && range.end.col <= table.range.end.col
 }
 
 fn hosted_filter_table(sh: &Sheet) -> Option<usize> {

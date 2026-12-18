@@ -499,6 +499,36 @@ fn live_table_filter_overrides_stale_saved_column_after_table_growth() {
 }
 
 #[test]
+fn longer_sheet_filter_does_not_replace_or_clear_the_table_filter() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Flag"], ["Old", "x"], ["New", "x"], ["Keep", "y"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Old".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("A1:B4").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["New".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    s.execute("selection.set", json!({"cell": "A2"})).unwrap();
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.tables[0].filter.is_empty(), "Clear affects the selected table");
+        assert_eq!(sh.autofilter.as_ref().unwrap().range.a1(), "A1:B4");
+        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty(), "the longer sheet filter remains independent");
+    }
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1), "Reapply uses the longer sheet criterion on the old table row");
+    assert!(!sh.is_row_hidden(2), "the live sheet criterion, rather than the table's removed criterion, governs the middle row");
+    assert!(sh.is_row_hidden(3), "Reapply reaches the independent sheet-filter row beyond the table");
+}
+
+#[test]
 fn clearing_live_table_column_removes_only_its_saved_criterion() {
     let mut s = Session::new();
     s.new_workbook();
