@@ -177,7 +177,7 @@ pub(super) fn select_data(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog,
                 let current = x_ranges.get(i).and_then(Json::as_str).filter(|range| !range.is_empty()).unwrap_or_else(|| lang.tr("(default)"));
                 ui.label(lang.tr("Current X values: {range}").replace("{range}", current));
                 let label = ui.label(lang.tr("X values range for {series}").replace("{series}", &label));
-                let input = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(300.0).hint_text("A2:A10").labelled_by(label.id));
+                let input = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(300.0).hint_text("A2:A10")).labelled_by(label.id);
                 if d.values.remove("xEditFocus").is_some() {
                     input.request_focus();
                 }
