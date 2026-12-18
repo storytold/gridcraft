@@ -480,7 +480,7 @@ fn consolidate_refuses_a_new_empty_spill_child_during_recalc_atomically() {
     assert_eq!(v(&s, "K1"), Value::Error(CellError::Spill));
     assert_eq!(v(&s, "M3"), Value::Number(99.0));
     assert!(s.doc().unwrap().wb.active().unwrap().spill_anchor(CellRef::parse("M3").unwrap()).is_none());
-    s.execute("range.setValues", json!({"range": "O1", "values": [["text", 1]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "O1", "input": "text"})).unwrap();
     s.execute("cell.set", json!({"cell": "J1", "input": "redo marker"})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
 
@@ -492,7 +492,7 @@ fn consolidate_refuses_a_new_empty_spill_child_during_recalc_atomically() {
     assert_eq!(before.2, 1);
     let events = (s.journal.len(), s.ui_requests.len());
 
-    let error = s.execute("data.consolidate", json!({"sources": ["O1:P1"], "destination": "M3", "function": "sum"})).unwrap_err();
+    let error = s.execute("data.consolidate", json!({"sources": ["O1"], "destination": "M3", "function": "sum"})).unwrap_err();
     assert!(error.to_string().contains("blank result into the spill from K1"), "{error}");
     let d = s.doc().unwrap();
     assert!(std::sync::Arc::ptr_eq(&d.wb, &wb));
@@ -509,6 +509,7 @@ fn consolidate_refuses_a_new_empty_spill_child_during_recalc_atomically() {
     assert_eq!(v(&s, "K1"), Value::Empty);
     assert_eq!(v(&s, "M3"), Value::Empty);
     assert_eq!(s.doc().unwrap().wb.active().unwrap().spill_anchor(CellRef::parse("M3").unwrap()), Some(CellRef::parse("K1").unwrap()));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().spill_anchor(CellRef::parse("N3").unwrap()), Some(CellRef::parse("K1").unwrap()));
 }
 
 #[test]
