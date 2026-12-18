@@ -408,12 +408,13 @@ fn visual_keyword_name(function: &str, args: &[Expr], index: usize, arg: &Expr) 
     is_visual_keyword(function, args, index, &word).then_some(word)
 }
 
-/// Whether `expr` is a numeric literal, optionally negated. Visual-call layouts use this to
-/// tell `COLLAPSE(ROWS, 1)` (navigation: axis, N) from `COLLAPSE(ROWS, COLUMNS)` (expression, axis).
+/// Whether `expr` is a numeric literal, optionally with a unary sign. Visual-call layouts use
+/// this to tell `COLLAPSE(ROWS, 1)`/`COLLAPSE(ROWS, +1)` (navigation: axis, N) from
+/// `COLLAPSE(ROWS, COLUMNS)` (expression, axis).
 fn is_number_literal(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Literal(Literal::Integer(_) | Literal::Decimal(_)) => true,
-        ExprKind::Unary { op: UnaryOp::Neg, expr } => is_number_literal(expr),
+        ExprKind::Unary { op: UnaryOp::Neg | UnaryOp::Plus, expr } => is_number_literal(expr),
         _ => false,
     }
 }

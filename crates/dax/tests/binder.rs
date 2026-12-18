@@ -648,8 +648,14 @@ fn collapse_and_expand_bind_the_expression_position_as_a_value() {
             other => panic!("{formula}: expected a call, got {other:?}"),
         }
     }
-    // Navigation-only forms keep the axis word at position 0.
-    for (formula, axis) in [("COLLAPSE ( ROWS )", "ROWS"), ("COLLAPSE ( ROWS, 1 )", "ROWS"), ("EXPAND ( COLUMNS, 1 )", "COLUMNS")] {
+    // Navigation-only forms keep the axis word at position 0, including a signed numeric N.
+    for (formula, axis) in [
+        ("COLLAPSE ( ROWS )", "ROWS"),
+        ("COLLAPSE ( ROWS, 1 )", "ROWS"),
+        ("COLLAPSE ( ROWS, +1 )", "ROWS"),
+        ("EXPAND ( COLUMNS, 1 )", "COLUMNS"),
+        ("EXPAND ( COLUMNS, +1 )", "COLUMNS"),
+    ] {
         match bind(&model, formula) {
             BoundExpr::Call { args, .. } => assert!(
                 matches!(&args[0], BoundExpr::Keyword(word) if word == axis),
