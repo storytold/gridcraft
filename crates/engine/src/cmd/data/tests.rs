@@ -309,16 +309,22 @@ fn filter_by_on_short_hosted_table_preserves_owner_ranges() {
     s.new_workbook();
     s.execute(
         "range.setValues",
-        json!({"range": "A1", "values": [["Group", "Id", "Amount", "Flag"], ["Keep", 1, 1, "x"], ["Drop", 2, 4, "x"], ["Keep", 3, 3, "x"], ["Keep", 4, 2, "y"], ["Keep", 5, 5, "y"]]}),
+        json!({"range": "A1", "values": [["Group", "Marker", "Amount", "Flag"], ["Keep", 0, 1, "x"], ["Drop", 0, 4, "x"], ["Keep", 0, 3, "x"], ["Keep", 0, 2, "y"], ["Keep", 0, 5, "y"]]}),
     )
     .unwrap();
-    s.execute("insert.table", json!({"range": "A1:B6", "header": true})).unwrap();
-    s.execute("insert.table", json!({"range": "C1:D6", "header": true})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A6", "header": true})).unwrap();
+    s.execute("insert.table", json!({"range": "B1:D6", "header": true})).unwrap();
     {
         let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
         sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
-        sh.tables[1].filter = vec![(1, FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: vec![] })];
-        sh.autofilter = Some(AutoFilter { range: RangeRef::parse("C1:D5").unwrap(), criteria: vec![] });
+        sh.tables[1].filter = vec![
+            (1, FilterCriterion::Top10 { bottom: false, percent: false, count: 1 }),
+            (2, FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: vec![] }),
+        ];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("C1:D5").unwrap(),
+            criteria: vec![(0, FilterCriterion::Top10 { bottom: false, percent: false, count: 2 })],
+        });
     }
     s.execute("selection.set", json!({"cell": "C2"})).unwrap();
 
@@ -330,8 +336,9 @@ fn filter_by_on_short_hosted_table_preserves_owner_ranges() {
         assert!(!sh.is_row_hidden(3), "a row satisfying all three owners remains visible");
         assert!(sh.is_row_hidden(4), "the unrelated saved column stays effective");
         assert!(!sh.is_row_hidden(5), "FilterBy does not expand beyond the live mirror into grown rows");
-        assert_eq!(sh.tables[1].filter.len(), 1);
+        assert_eq!(sh.tables[1].filter.len(), 2, "the saved same-column criterion remains stored but is overridden live");
         assert_eq!(sh.tables[1].filter[0].0, 1);
+        assert_eq!(sh.tables[1].filter[1].0, 2);
         assert_eq!(sh.autofilter.as_ref().unwrap().criteria.len(), 1);
     }
 
@@ -342,8 +349,8 @@ fn filter_by_on_short_hosted_table_preserves_owner_ranges() {
     assert!(!sh.is_row_hidden(3), "clearing the hosted criterion reveals a formerly excluded row");
     assert!(sh.is_row_hidden(4), "clearing the hosted criterion retains the separate saved-column criterion");
     assert!(!sh.is_row_hidden(5), "clearing does not expand beyond the live mirror");
-    assert_eq!(sh.tables[1].filter.len(), 1);
-    assert_eq!(sh.tables[1].filter[0].0, 1);
+    assert_eq!(sh.tables[1].filter.len(), 1, "Clear removes the mapped table-relative Amount column");
+    assert_eq!(sh.tables[1].filter[0].0, 2, "the distinct Flag criterion remains stored");
     assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
 }
 

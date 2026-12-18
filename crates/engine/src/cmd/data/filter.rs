@@ -836,34 +836,24 @@ fn table_visibility_range(sh: &Sheet, index: usize, range: RangeRef) -> RangeRef
 
 /// Replaces saved table criteria with the live sheet projection on the same absolute columns.
 fn overlay_hosted_filter(table: &gridcraft_model::Table, criteria: &mut Vec<(u32, FilterCriterion)>, af: &AutoFilter) {
-    let (mut saved, live) = hosted_filter_parts(table, criteria, af);
-    saved.extend(live);
-    *criteria = saved;
+    let live_columns: HashSet<u32> = hosted_live_criteria(table, af).map(|(column, _)| column).collect();
+    criteria.retain(|(saved_column, _)| !live_columns.contains(saved_column));
+    criteria.extend(hosted_live_criteria(table, af).map(|(column, criterion)| (column, criterion.clone())));
 }
 
-fn hosted_filter_parts(
-    table: &gridcraft_model::Table,
-    criteria: &[(u32, FilterCriterion)],
-    af: &AutoFilter,
-) -> (Vec<(u32, FilterCriterion)>, Vec<(u32, FilterCriterion)>) {
-    let mut live_criteria = Vec::new();
-    let mut live_columns = HashSet::new();
-    for (offset, criterion) in &af.criteria {
-        let Some(column) = af.range.start.col.checked_add(*offset).and_then(|col| col.checked_sub(table.range.start.col)) else { continue };
-        if column < table.range.width() {
-            live_columns.insert(column);
-            live_criteria.push((column, criterion.clone()));
-        }
-    }
-    let saved_criteria = criteria.iter().filter(|(column, _)| !live_columns.contains(column)).cloned().collect();
-    (saved_criteria, live_criteria)
+fn hosted_live_criteria<'a>(table: &'a gridcraft_model::Table, af: &'a AutoFilter) -> impl Iterator<Item = (u32, &'a FilterCriterion)> + 'a {
+    af.criteria.iter().filter_map(move |(offset, criterion)| {
+        let column = af.range.start.col.checked_add(*offset)?.checked_sub(table.range.start.col)?;
+        (column < table.range.width()).then_some((column, criterion))
+    })
 }
 
 /// Builds hosted FilterBy filters with live criteria on their literal mirror and stored criteria on their owners.
 fn collect_hosted_filter_by_specs(sh: &Sheet, index: usize, af: &AutoFilter) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
     let Some(table) = sh.tables.get(index) else { return Vec::new() };
     let Some(range) = table_filter_range(table) else { return Vec::new() };
-    let (saved, _) = hosted_filter_parts(table, &table.filter, af);
+    let live_columns: HashSet<u32> = hosted_live_criteria(table, af).map(|(column, _)| column).collect();
+    let saved: Vec<_> = table.filter.iter().filter(|(column, _)| !live_columns.contains(column)).cloned().collect();
     let mut filters = Vec::new();
     if !af.criteria.is_empty() {
         filters.push((af.range, af.criteria.clone()));
