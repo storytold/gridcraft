@@ -63,10 +63,17 @@ fn unavailable_error(value: &Value) -> Option<SavedFormulaReason> {
 /// Walk in evaluation scope order. A LET value can use only earlier bindings; a LAMBDA's
 /// parameters apply only to its body. An explicit stack handles long flat operator chains.
 fn contains_unavailable_candidate(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
-    scan_expr(wb, sheet, root, &mut HashSet::new(), false)
+    scan_expr(wb, sheet, root, &mut HashSet::new(), false, false)
 }
 
-fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(usize, *const DefinedName)>, in_named_formula: bool) -> bool {
+fn scan_expr(
+    wb: &Workbook,
+    sheet: usize,
+    root: &Expr,
+    followed: &mut HashSet<(usize, *const DefinedName, bool)>,
+    in_named_formula: bool,
+    deferred: bool,
+) -> bool {
     enum Visit<'a> {
         // The invocation sheet may differ from `sheet`, and this node is an immediate callee.
         Expr(&'a Expr, bool, bool),
@@ -74,7 +81,7 @@ fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(u
         Leave(usize),
     }
     let mut locals = Vec::<&str>::new();
-    let mut pending = vec![Visit::Expr(root, false, false)];
+    let mut pending = vec![Visit::Expr(root, deferred, false)];
     while let Some(visit) = pending.pop() {
         let (expr, deferred, immediate_lambda) = match visit {
             Visit::Expr(expr, deferred, immediate_lambda) => (expr, deferred, immediate_lambda),
@@ -93,7 +100,7 @@ fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(u
                     return true;
                 }
                 if let Some((_, _, Some(definition))) = wb.parsed_name_reference(sheet, name)
-                    && enter_name(wb, definition, sheet, followed)
+                    && enter_name(wb, definition, sheet, deferred, followed)
                 {
                     return true;
                 }
@@ -145,7 +152,7 @@ fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(u
                         return true;
                     }
                     let visible_name = wb.parsed_name_reference(sheet, name).and_then(|(_, _, definition)| definition);
-                    if visible_name.is_none_or(|definition| enter_name(wb, definition, sheet, followed)) {
+                    if visible_name.is_none_or(|definition| enter_name(wb, definition, sheet, deferred, followed)) {
                         return true;
                     }
                 }
@@ -168,10 +175,18 @@ fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(u
     false
 }
 
-fn enter_name(wb: &Workbook, definition: &DefinedName, caller_sheet: usize, followed: &mut HashSet<(usize, *const DefinedName)>) -> bool {
+fn enter_name(
+    wb: &Workbook,
+    definition: &DefinedName,
+    caller_sheet: usize,
+    deferred: bool,
+    followed: &mut HashSet<(usize, *const DefinedName, bool)>,
+) -> bool {
     const MAX_NAMES_FOLLOWED: usize = 64;
     let sheet = definition.scope.unwrap_or(caller_sheet);
-    let key = (sheet, std::ptr::from_ref(definition));
+    // An explicit definition scope fixes immediate lookups. A workbook-wide name inherits the caller.
+    let unresolved_scope = deferred && definition.scope.is_none();
+    let key = (sheet, std::ptr::from_ref(definition), unresolved_scope);
     if followed.contains(&key) {
         return false;
     }
@@ -182,7 +197,7 @@ fn enter_name(wb: &Workbook, definition: &DefinedName, caller_sheet: usize, foll
     }
     followed.insert(key);
     workbook_reference_ordinals(&definition.formula).any(|(_, ordinal)| ordinal > 0)
-        || gridcraft_formula::parse_name(&definition.formula).is_ok_and(|body| scan_expr(wb, sheet, &body, followed, true))
+        || gridcraft_formula::parse_name(&definition.formula).is_ok_and(|body| scan_expr(wb, sheet, &body, followed, true, unresolved_scope))
 }
 
 #[cfg(test)]
@@ -277,6 +292,40 @@ mod tests {
         assert_eq!(sheet.value(CellRef::new(0, 3)), Value::Number(7.0));
         assert_eq!(sheet.value(CellRef::new(0, 4)), Value::Number(23.0));
         assert_eq!(wb.sheet(1).unwrap().value(CellRef::new(0, 0)), Value::Number(17.0));
+    }
+
+    #[test]
+    fn workbook_name_in_deferred_lambda_uses_invoking_sheet_scope() {
+        use crate::{Calc, SavedFormulaReason::UnknownFunction};
+        use std::sync::Arc;
+
+        let mut wb = Workbook::new();
+        wb.sheets.push(Arc::new(gridcraft_model::Sheet::new("Other")));
+        wb.sheets.push(Arc::new(gridcraft_model::Sheet::new("Invoker")));
+        wb.names.push(name("Dependency", Some(1), "7"));
+        wb.names.push(name("Dependency", Some(2), "AddInFunction()"));
+        wb.names.push(name("Bridge", None, "Dependency"));
+        wb.names.push(name("Fn", Some(1), "LAMBDA(acc,item,Other!Bridge)"));
+        wb.names.push(name("BridgeFn", None, "LET(saved,Dependency,LAMBDA(x,saved))"));
+        wb.names.push(name("CallingFn", Some(1), "LAMBDA(acc,item,[0]!BridgeFn(item))"));
+        wb.sheet_mut(2)
+            .unwrap()
+            .cells
+            .set(CellRef::new(0, 0), Cell { value: Value::Number(57.0), ..Cell::formula(Formula::new("=REDUCE(0,1,Other!Fn)")) });
+        wb.sheet_mut(2)
+            .unwrap()
+            .cells
+            .set(CellRef::new(0, 1), Cell { value: Value::Number(58.0), ..Cell::formula(Formula::new("=REDUCE(0,1,Other!CallingFn)")) });
+        wb.sheet_mut(1).unwrap().cells.set(CellRef::new(0, 0), Cell { value: Value::Number(9.0), ..Cell::formula(Formula::new("=Other!Bridge")) });
+
+        let mut calc = Calc::new();
+        assert_eq!(
+            calc.recalc_all_with_saved_unavailable(&mut wb),
+            [((2, CellRef::new(0, 0)), UnknownFunction), ((2, CellRef::new(0, 1)), UnknownFunction)]
+        );
+        assert_eq!(wb.sheet(2).unwrap().value(CellRef::new(0, 0)), Value::Number(57.0));
+        assert_eq!(wb.sheet(2).unwrap().value(CellRef::new(0, 1)), Value::Number(58.0));
+        assert_eq!(wb.sheet(1).unwrap().value(CellRef::new(0, 0)), Value::Number(7.0));
     }
 
     #[test]
