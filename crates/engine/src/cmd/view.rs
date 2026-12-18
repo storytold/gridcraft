@@ -274,8 +274,10 @@ fn default_zoom(s: &mut Session, p: &Json) -> Result<Json> {
         let percent =
             value.as_u64().filter(|n| (10..=400).contains(n)).ok_or_else(|| bad("view.defaultZoom", "percent must be an integer from 10 to 400"))?;
         s.prefs.default_zoom = percent as u16;
+        s.default_zoom_writes = s.default_zoom_writes.saturating_add(1);
     }
-    Ok(json!({"percent": s.prefs.default_zoom}))
+    // A stored value outside the range is read as new workbooks use it.
+    Ok(json!({"percent": s.prefs.default_zoom.clamp(10, 400)}))
 }
 
 fn zoom(s: &mut Session, p: &Json) -> Result<Json> {
@@ -750,6 +752,16 @@ mod tests {
         // Settings files created before this preference existed remain valid.
         let old: crate::Prefs = serde_json::from_str(r#"{"userName":"Legacy User"}"#).unwrap();
         assert_eq!(old.default_zoom, 100);
+    }
+
+    /// A stored value outside the range reads back as new workbooks use it.
+    #[test]
+    fn default_zoom_reads_back_as_new_workbooks_use_it() {
+        let mut s = Session::new();
+        s.prefs.default_zoom = 5;
+        let read = s.execute("view.defaultZoom", json!({})).unwrap()["percent"].as_u64().unwrap();
+        s.new_workbook();
+        assert_eq!(read, u64::from(s.doc().unwrap().wb.active().unwrap().zoom));
     }
 
     #[test]

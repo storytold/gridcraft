@@ -117,21 +117,14 @@ impl Debugger {
     }
 }
 
-/// Records an explicit default-zoom choice by a completed independent macro.
-/// The caller must have verified that the top-level macro succeeded.
-pub(crate) fn preserve_external_macro_zoom(s: &mut Session) {
-    let zoom = s.prefs.default_zoom;
-    if let Some(d) = s.macro_debug.as_mut().filter(|d| !d.stepping()) {
-        d.default_zoom = zoom;
-    }
-}
-
-/// Preserves an independent default-zoom change after a completed top-level command.
-/// Failed commands and nested macro steps must not update the debugger's rollback target.
-pub(crate) fn note_external_zoom(s: &mut Session, before: u16, id: &str, params: &Json, succeeded: bool) {
+/// Preserves an independent default-zoom choice after a completed top-level command, given the
+/// preference and the count of explicit choices (`Session::default_zoom_writes`) from before it.
+/// A choice counts at any depth (a script's or macro's step), also when it equals the value the
+/// run left. Failed commands must not update the debugger's rollback target.
+pub(crate) fn note_external_zoom(s: &mut Session, before: (u16, u64), succeeded: bool) {
     let now = s.prefs.default_zoom;
     if succeeded
-        && (before != now || (id == "view.defaultZoom" && params.get("percent").is_some()))
+        && (before.0 != now || before.1 != s.default_zoom_writes)
         && let Some(d) = s.macro_debug.as_mut().filter(|d| !d.stepping())
     {
         d.default_zoom = now;
@@ -188,7 +181,10 @@ pub(crate) fn drop_if_ended(s: &mut Session) -> Option<String> {
     if d.stepping() || d.token.as_ref().is_some_and(|t| s.group_is_open(t)) {
         return None;
     }
-    s.macro_debug.take().map(|d| d.name)
+    // The run's undo group is gone, and the default zoom it set goes with it.
+    let d = s.macro_debug.take()?;
+    s.prefs.default_zoom = d.default_zoom;
+    Some(d.name)
 }
 
 /// After Stop Action rolled back the undo groups of the workbook with uid `doc`: ends the
@@ -472,12 +468,13 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
         Some(token) => s.group_end(token).is_ok(),
         None => false,
     };
+    // An undo group that is gone took the run's changes with it, whether or not they were to stay.
+    if rollback || !ended {
+        s.prefs.default_zoom = d.default_zoom;
+    }
     if !ended {
         let step = error.map(|e| format!("{} ", e.describe())).unwrap_or_default();
         return Err(EngineError::Other(format!("{step}{}", already_ended(&d.name))));
-    }
-    if rollback {
-        s.prefs.default_zoom = d.default_zoom;
     }
     if let Some(e) = &error {
         return Ok(failed(&d.name, executed, e));
@@ -526,11 +523,11 @@ fn stop(s: &mut Session, keep: bool) -> Result<Json> {
         Some(token) => s.group_rollback(token).is_ok(),
         None => false,
     };
+    if !keep || !ended {
+        s.prefs.default_zoom = d.default_zoom;
+    }
     if !ended {
         return Err(EngineError::Other(already_ended(&d.name)));
-    }
-    if !keep {
-        s.prefs.default_zoom = d.default_zoom;
     }
     let wrote = d.machine.as_ref().map(|m| m.wrote_files.clone()).unwrap_or_default();
     let mut out = json!({"state": "stopped", "macro": d.name, "kept": keep, "executed": d.executed()});
@@ -602,9 +599,11 @@ fn changed(s: &Session, d: &Debugger) -> (Vec<String>, usize) {
 pub(crate) fn recover(s: &mut Session) {
     if s.macro_debug.as_ref().is_some_and(Debugger::stepping)
         && let Some(mut d) = s.macro_debug.take()
-        && let Some(token) = d.token.take()
-        && s.group_rollback(token).is_ok()
     {
+        if let Some(token) = d.token.take() {
+            let _ = s.group_rollback(token);
+        }
+        // The run is over whether or not its group could still be rolled back.
         s.prefs.default_zoom = d.default_zoom;
     }
 }
@@ -931,6 +930,86 @@ mod tests {
             assert_eq!(out["closed"], true);
             assert!(s.macro_debug.is_none());
             assert_eq!(s.prefs.default_zoom, if external { 150 } else { 100 });
+        }
+    }
+
+    /// A workbook made while a run is paused does not take the run's zoom, which is discarded.
+    #[test]
+    fn debug_new_workbook_while_paused_does_not_take_the_runs_zoom() {
+        let mut s = zoom_debug_session(json!([
+            {"command": "view.defaultZoom", "params": {"percent": 175}},
+            {"command": "cell.set", "params": {"cell": "A1", "input": "next"}}
+        ]));
+        s.execute("macro.debug", json!({"name": "ZoomDebug"})).unwrap();
+        s.execute("macro.debug", json!({"action": "step"})).unwrap();
+        assert_eq!(s.prefs.default_zoom, 175);
+
+        s.new_workbook();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().zoom, 100);
+
+        // A zoom the person chose meanwhile is used.
+        s.execute("view.defaultZoom", json!({"percent": 150})).unwrap();
+        s.new_workbook();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().zoom, 150);
+    }
+
+    /// A script or macro run on another workbook that chooses the zoom the paused run set keeps it.
+    #[test]
+    fn debug_same_value_zoom_chosen_at_any_depth_survives_discard() {
+        for through_macro in [false, true] {
+            let mut s = zoom_debug_session(json!([
+                {"command": "view.defaultZoom", "params": {"percent": 175}},
+                {"command": "cell.set", "params": {"cell": "A1", "input": "next"}}
+            ]));
+            s.new_workbook();
+            let choose = json!({"command": "view.defaultZoom", "params": {"percent": 175}});
+            if through_macro {
+                s.execute("macro.save", json!({"macro": {"name": "Other", "steps": [choose]}})).unwrap();
+                let run = json!({"command": "macro.run", "params": {"name": "Other", "onConflict": "overwrite"}});
+                s.execute("automate.newScript", json!({"name": "S", "commands": [run]})).unwrap();
+            } else {
+                s.execute("automate.newScript", json!({"name": "S", "commands": [choose]})).unwrap();
+            }
+
+            s.set_active(0);
+            s.execute("macro.debug", json!({"name": "ZoomDebug"})).unwrap();
+            s.execute("macro.debug", json!({"action": "step"})).unwrap();
+            assert_eq!(s.prefs.default_zoom, 175);
+
+            s.set_active(1);
+            s.execute("automate.runScript", json!({"name": "S"})).unwrap();
+
+            s.set_active(0);
+            s.execute("macro.debug", json!({"action": "stop", "keep": false})).unwrap();
+            assert_eq!(s.prefs.default_zoom, 175, "through_macro: {through_macro}");
+        }
+    }
+
+    /// A debugger whose undo group is gone restores the zoom when it is dropped.
+    #[test]
+    fn debug_dropped_after_its_group_ended_restores_default_zoom() {
+        let mut s = zoom_debug_session(json!([
+            {"command": "view.defaultZoom", "params": {"percent": 175}},
+            {"command": "cell.set", "params": {"cell": "A1", "input": "next"}}
+        ]));
+        let uid = s.doc().unwrap().uid;
+        s.execute("macro.debug", json!({"name": "ZoomDebug"})).unwrap();
+        s.execute("macro.debug", json!({"action": "step"})).unwrap();
+        assert!(s.abort_groups(uid));
+        s.execute("view.zoom100", json!({})).unwrap();
+        assert!(s.macro_debug.is_none());
+        assert_eq!(s.prefs.default_zoom, 100);
+
+        // Stopping and finishing find the group gone too.
+        for stop in [true, false] {
+            s.execute("macro.debug", json!({"name": "ZoomDebug"})).unwrap();
+            s.execute("macro.debug", json!({"action": "step"})).unwrap();
+            assert_eq!(s.prefs.default_zoom, 175);
+            let uid = s.doc().unwrap().uid;
+            assert!(s.abort_groups(uid));
+            let action = if stop { json!({"action": "stop", "keep": true}) } else { json!({"action": "continue"}) };
+            assert!(s.execute("macro.debug", action).is_err());
+            assert_eq!(s.prefs.default_zoom, 100);
         }
     }
 

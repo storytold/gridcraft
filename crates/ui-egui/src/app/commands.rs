@@ -153,6 +153,12 @@ impl SheetApp {
             self.open_switch_windows = true;
             return;
         }
+        // Default Zoom for New Workbooks with no percent (command search) opens the Options page,
+        // where it is chosen; programmatic callers of `run` get the current value back.
+        if id == "view.defaultZoom" && params.get("percent").is_none() {
+            self.open_backstage(backstage::Page::Options);
+            return;
+        }
         match self.run(id, params) {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}

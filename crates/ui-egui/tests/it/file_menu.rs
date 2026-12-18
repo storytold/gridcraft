@@ -461,6 +461,19 @@ fn new_workbook_keeps_the_typed_cell_in_the_first_and_switch_windows_brings_it_b
 }
 
 #[test]
+fn default_zoom_from_command_search_opens_the_options_page_and_a_percent_sets_it() {
+    let mut h = harness(Services::default());
+    h.run_steps(2);
+    h.state_mut().run_or_alert("view.defaultZoom", serde_json::json!({}));
+    h.run_steps(2);
+    assert_eq!(page(&h), Some("options"));
+    assert_eq!(h.state().session.prefs.default_zoom, 100, "choosing it without a value changes nothing");
+
+    h.state_mut().run_or_alert("view.defaultZoom", serde_json::json!({"percent": 150}));
+    assert_eq!(h.state().session.prefs.default_zoom, 150);
+}
+
+#[test]
 fn a_draft_its_workbook_refuses_stops_the_switch_and_stays_open() {
     let mut h = harness(Services::default());
     let book1 = typing_in_book1_then_new(&mut h);
