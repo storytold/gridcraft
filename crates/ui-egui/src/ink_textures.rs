@@ -10,7 +10,7 @@
 //! preview. Scrolling a long gallery therefore rebuilds cheap thumbnails without evicting the
 //! textures the canvas is painting with.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
@@ -57,25 +57,31 @@ struct Tier {
     /// next repaint. `None` until the first overflow needs it.
     fallback: Option<TextureHandle>,
 
-    /// The ids denied by either hard ceiling. An overflow texture would otherwise miss the entry
+    /// The ids denied by a hard ceiling, with the decoded size the size check refused (`None` when
+    /// the tier was refused before a decode). An overflow texture would otherwise miss the entry
     /// lookup on every repaint and be decoded and uploaded again just to be refused again.
-    overflow: HashSet<String>,
+    overflow: HashMap<String, Option<usize>>,
 }
 impl Tier {
     /// A tier that decodes at `side` and drops its least recently drawn uploads once `max_items`
     /// entries or `max_bytes` bytes would be exceeded.
     fn new(side: u32, max_bytes: usize, max_items: usize) -> Self {
-        Self { side, max_bytes, max_items, entries: HashMap::new(), bytes: 0, fallback: None, overflow: HashSet::new() }
+        Self { side, max_bytes, max_items, entries: HashMap::new(), bytes: 0, fallback: None, overflow: HashMap::new() }
     }
 
     /// The upload for `key` when this tier holds it, stamped as drawn this frame. A key denied by
-    /// the ceiling answers with the same stable fallback instead of being decoded again — until a
-    /// later frame evicts room, which forgets the denial so the caller re-admits the texture
-    /// rather than painting the fallback for the rest of the session.
+    /// a ceiling answers with the same stable fallback instead of being decoded again — until the
+    /// tier can admit that upload (or any upload, when it was refused before a decode), which
+    /// forgets the denial so the caller re-admits the texture rather than painting the fallback
+    /// for the rest of the session. Evicting stale entries makes that room when a later frame no
+    /// longer paints them.
     fn get(&mut self, ctx: &egui::Context, key: &str, frame: u64) -> Option<Option<TextureHandle>> {
-        if self.overflow.contains(key) {
-            self.evict_stale(frame);
-            if self.is_full() {
+        if let Some(required) = self.overflow.get(key).copied() {
+            while self.is_full_for(required) {
+                let Some(oldest) = self.oldest_drawn_before(frame) else { break };
+                self.remove(&oldest);
+            }
+            if self.is_full_for(required) {
                 return Some(self.fallback(ctx));
             }
             self.overflow.remove(key);
@@ -103,7 +109,7 @@ impl Tier {
         // Check both ceilings before the GPU upload: an overflow frame pays no upload at all, and
         // remembers the key so a repaint pays no decode either.
         if self.is_full_with(bytes) {
-            self.note_overflow(key);
+            self.note_overflow(key, Some(bytes));
             return self.fallback(ctx);
         }
         let texture = image.as_ref().map(|image| upload(ctx, image));
@@ -153,14 +159,24 @@ impl Tier {
         self.is_past_item_ceiling() || self.bytes >= self.max_bytes.saturating_mul(2)
     }
 
-    /// Remembers a key the ceiling denied, so a repaint answers from the stable fallback instead of
-    /// decoding the same bytes again. Bound the set by the item ceiling: an id names one texture,
-    /// and clearing on overflow keeps a workbook with many ids from growing it forever.
-    fn note_overflow(&mut self, key: &str) {
+    /// Whether an upload of `required` bytes (or any upload, when the size was not known before a
+    /// decode) would still be refused by either hard ceiling.
+    fn is_full_for(&self, required: Option<usize>) -> bool {
+        match required {
+            Some(bytes) => self.is_full_with(bytes),
+            None => self.is_full(),
+        }
+    }
+
+    /// Remembers a key the ceiling denied, with its decoded bytes when the size check refused it,
+    /// so a repaint answers from the stable fallback until the tier can admit that upload instead
+    /// of decoding the same bytes again. Bound the map by the item ceiling: an id names one
+    /// texture, and clearing on overflow keeps a workbook with many ids from growing it forever.
+    fn note_overflow(&mut self, key: &str, required: Option<usize>) {
         if self.overflow.len() >= self.max_items.saturating_mul(8) {
             self.overflow.clear();
         }
-        self.overflow.insert(key.to_string());
+        self.overflow.insert(key.to_string(), required);
     }
 
     /// Drops one upload, taking its bytes off the budget.
@@ -196,7 +212,7 @@ impl Tier {
         // decode.
         self.evict_stale(frame);
         if self.is_full() {
-            self.note_overflow(key);
+            self.note_overflow(key, None);
             return self.fallback(ctx);
         }
         self.insert(ctx, key, decode(data, self.side), frame)
@@ -232,7 +248,7 @@ impl Cache {
         // more patterns than it can hold must not pay that decode on every repaint, so answer with
         // the stable fallback before decoding when the tier cannot admit another upload.
         if self.strokes.is_full() {
-            self.strokes.note_overflow(&ink.id);
+            self.strokes.note_overflow(&ink.id, None);
             return self.strokes.fallback(ctx);
         }
         let image = decode(&ink.data, MAX_SIDE);
@@ -797,6 +813,48 @@ mod tests {
         let retry = c.stroke(&ctx, &denied).map(|h| h.id());
         assert_ne!(retry, Some(fallback), "a denial does not outlive the frame that caused it");
         assert!(c.strokes.entries.contains_key(&denied.id), "the texture is cached again");
+    }
+
+    /// A texture refused because the visible uploads leave too little space for it keeps the
+    /// fallback across repaints until enough room is free, instead of decoding it on every frame.
+    #[test]
+    fn a_size_refused_texture_keeps_the_fallback_until_enough_space_is_free() {
+        let ctx = egui::Context::default();
+        let one = 32 * 32 * 4;
+        // The soft budget is two small uploads and the hard ceiling is four, so three visible
+        // small strokes leave the tier below its hard ceiling with room for less than the large one.
+        let mut c = Cache { strokes: Tier::new(MAX_SIDE, one * 2, 64), ..Default::default() };
+        advance(&ctx);
+        let visible: Vec<InkTexture> = (0..3).map(|i| distinct(32, 32, i)).collect();
+        for t in &visible {
+            assert!(c.stroke(&ctx, t).is_some());
+        }
+        assert_eq!(c.strokes.bytes, one * 3, "below the hard ceiling of four uploads");
+        let large = distinct(64, 32, 9); // 64 × 32 RGBA = two small uploads
+        let fallback = {
+            let first = c.stroke(&ctx, &large).map(|h| h.id());
+            let fallback = c.strokes.fallback.clone().expect("the refusal mints the fallback").id();
+            assert_eq!(first, Some(fallback), "the large texture is refused and paints the fallback");
+            fallback
+        };
+        let decodes = decode_count();
+        assert_eq!(c.stroke(&ctx, &large).map(|h| h.id()), Some(fallback));
+        assert_eq!(decode_count(), decodes, "the recorded size refusal is remembered in the same frame");
+        // A repaint draws the three visible strokes first: the tier is still not at its hard
+        // ceiling, but it still cannot admit the large texture while they are on screen.
+        advance(&ctx);
+        for t in &visible {
+            assert!(c.stroke(&ctx, t).is_some());
+        }
+        assert_eq!(c.stroke(&ctx, &large).map(|h| h.id()), Some(fallback), "not enough room while the visible strokes stay");
+        assert_eq!(decode_count(), decodes, "the repaint does not decode the refused texture again");
+        assert_eq!(c.strokes.bytes, one * 3, "the visible uploads are untouched");
+        // Once the visible strokes leave the frame, eviction makes room and the texture is admitted.
+        advance(&ctx);
+        let admitted = c.stroke(&ctx, &large).map(|h| h.id());
+        assert_ne!(admitted, Some(fallback), "the texture returns once enough space is free");
+        assert!(c.strokes.entries.contains_key(&large.id), "the admitted texture is cached");
+        assert_eq!(decode_count(), decodes + 1, "the admission decodes it once");
     }
 
     /// The byte ceiling is hard too: a frame painting textures past it keeps its own uploads only
