@@ -305,6 +305,7 @@ fn html_export_embeds_images_as_data_uris() {
         data: vec![1, 2, 3].into(),
         mime: "image/png".into(),
         alt: "a \"logo\"".into(),
+        svg: None,
     });
     let html = to_html(&wb, 0).unwrap();
     assert!(
@@ -313,6 +314,64 @@ fn html_export_embeds_images_as_data_uris() {
     );
     assert!(html.contains("<div style=\"position:relative\"><table"), "{html}");
     assert!(!to_html(&Workbook::new(), 0).unwrap().contains("<img"), "no images, no <img>");
+}
+
+/// An SVG-only picture (no raster bytes) exports its vector source as the image payload, so the
+/// page shows the artwork instead of a broken image; a picture with neither raster nor vector is
+/// left out rather than written as an empty data URI.
+#[test]
+fn html_export_gives_an_svg_only_picture_its_vector_source() {
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"></svg>".to_vec();
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().images.push(gridcraft_model::Image {
+        id: 1,
+        anchor: gridcraft_model::Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 72.0, height: 36.0, mode: Default::default() },
+        data: Vec::new().into(),
+        mime: "image/svg+xml".into(),
+        alt: "a logo".into(),
+        svg: Some(svg.clone().into()),
+    });
+    let html = to_html(&wb, 0).unwrap();
+    assert!(
+        html.contains(&format!("<img src=\"data:image/svg+xml;base64,{}\" alt=\"a logo\"", gridcraft_model::b64::encode(&svg))),
+        "the vector source is the image payload: {html}"
+    );
+    assert!(!html.contains("base64,\">"), "no empty data URI: {html}");
+
+    // A picture with neither raster nor vector bytes is not written at all.
+    let mut empty = Workbook::new();
+    empty.sheet_mut(0).unwrap().images.push(gridcraft_model::Image {
+        id: 1,
+        anchor: gridcraft_model::Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 72.0, height: 36.0, mode: Default::default() },
+        data: Vec::new().into(),
+        mime: "image/svg+xml".into(),
+        alt: "nothing".into(),
+        svg: None,
+    });
+    assert!(!to_html(&empty, 0).unwrap().contains("<img"), "a picture with no bytes is left out");
+}
+
+/// A picture whose stored mime still names the raster (a zero-byte PNG part imports
+/// as `image/png`) but whose payload is the vector exports under `image/svg+xml`:
+/// a PNG-mimed base64 SVG is a broken image in browsers.
+#[test]
+fn html_export_pairs_the_svg_payload_with_the_svg_mime() {
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"></svg>".to_vec();
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().images.push(gridcraft_model::Image {
+        id: 1,
+        anchor: gridcraft_model::Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 72.0, height: 36.0, mode: Default::default() },
+        data: Vec::new().into(),
+        mime: "image/png".into(),
+        alt: "logo".into(),
+        svg: Some(svg.clone().into()),
+    });
+    let html = to_html(&wb, 0).unwrap();
+    assert!(
+        html.contains(&format!("data:image/svg+xml;base64,{}", gridcraft_model::b64::encode(&svg))),
+        "the mime follows the vector payload: {html}"
+    );
+    assert!(!html.contains("data:image/png"), "the stale raster mime is not emitted: {html}");
 }
 
 #[test]
@@ -327,6 +386,7 @@ fn html_export_places_images_at_their_anchor_using_sheet_geometry() {
         data: vec![1].into(),
         mime: "image/png".into(),
         alt: String::new(),
+        svg: None,
     });
     sh.set_value(CellRef::new(1, 1), gridcraft_core::Value::Number(1.0));
     let html = to_html(&wb, 0).unwrap();
@@ -353,6 +413,7 @@ fn book_with_picture(anchor: &str, cell_at: (u32, u32)) -> Workbook {
         data: vec![1].into(),
         mime: "image/png".into(),
         alt: String::new(),
+        svg: None,
     });
     wb
 }
@@ -1705,6 +1766,7 @@ fn html_export_spans_a_merge_over_the_rows_the_table_keeps() {
         data: vec![1].into(),
         mime: "image/png".into(),
         alt: String::new(),
+        svg: None,
     });
     let mut fixed = table_slots(&to_html(&wb, 0).unwrap());
     assert_eq!(fixed.split_off(3), after(2), "{fixed:?}");

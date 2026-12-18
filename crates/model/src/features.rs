@@ -966,6 +966,12 @@ pub struct Image {
     pub data: std::sync::Arc<Vec<u8>>,
     pub mime: String,
     pub alt: String,
+    /// The SVG vector source of a picture Excel stores as SVG: the PNG in `data` is only the
+    /// fallback, and the vector lives in this separate part (the `svgBlip` drawing extension).
+    /// Kept so a save writes both back instead of dropping the vector. `None` for a picture
+    /// without one. base64 in JSON; shared, like `data`.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::b64::opt")]
+    pub svg: Option<std::sync::Arc<Vec<u8>>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
