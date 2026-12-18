@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{LineIndex, Sheet, Workbook};
+use gridcraft_model::{CalcSettings, LineIndex, Sheet, Workbook};
 
 use crate::{EngineError, Result};
 
@@ -61,6 +61,9 @@ pub const MODIFY_PASSWORD_REQUIRED: &str = "is reserved by its author. Enter the
 pub const WRONG_PASSWORD: &str = "The password is incorrect.";
 /// The first open warning of a workbook decrypted with its password.
 pub const DECRYPTED_NOTICE: &str = "This workbook was password-protected. GridCraft saves it without the password.";
+
+/// How the open warning about Google Sheets formulas that kept their saved values begins.
+pub use gridcraft_xlsx::GOOGLE_SHEETS_ADVISORY_PREFIX;
 
 /// Parses a file's bytes into a workbook. `name` picks the format by extension when the bytes
 /// don't say. An encrypted workbook needs [`open_bytes_with_password`].
@@ -357,6 +360,10 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
         Some(FileKind::Json) => {
             let mut wb: Workbook = craft_gridcraft_format::read(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
             wb.styles.rebuild_index();
+            let chart_sheets_unreadable = wb.preserved.as_ref().is_some_and(|p| p.chart_sheets_unreadable);
+            if chart_sheets_unreadable {
+                wb.preserved = None;
+            }
             if wb.sheets.is_empty() {
                 // The file's macros are read after this (`macros::load`), so they come along, and
                 // so do its text defaults: a save would otherwise lose them.
@@ -370,10 +377,16 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             // cells themselves, dropping what is outside the sheet grid (#1008).
             let dropped: usize = wb.sheets.iter_mut().map(|sh| std::sync::Arc::make_mut(sh).cells.rebuild()).sum();
             let mut warnings = Vec::new();
+            if chart_sheets_unreadable {
+                warnings.push(format!(
+                    "{name}: its chart sheets are damaged or from a newer version of GridCraft and were left out. Saving over this file removes them."
+                ));
+            }
             if dropped > 0 {
                 warnings.push(format!("{name}: {dropped} cells outside the 1,048,576 × 16,384 grid were dropped"));
             }
             warnings.extend(drop_damaged_values(&mut wb));
+            normalize_json_calculation_settings(name, &mut wb.calc, &mut warnings);
             Ok((wb, warnings))
         }
         Some(FileKind::Sylk) => {
@@ -392,9 +405,34 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
         _ => {
             let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_as_text, ..Default::default() };
             let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+            if let Some(sh) = wb.sheet_mut(0)
+                && report.fields > sh.used_range().map_or(1, |range| range.end.col + 1)
+            {
+                sh.csv_min_columns = report.fields;
+            }
             rename_first_sheet(&mut wb, name);
-            Ok((wb, report.warnings))
+            let mut warnings = report.warnings;
+            // Text under an Excel package name is a truncated, unsynced or misnamed file far more
+            // often than a CSV; it still opens as text, but says so (#3975).
+            if kind == Some(FileKind::Xlsx) {
+                warnings.insert(0, format!("'{name}' isn't a valid .xlsx package (it is not a ZIP file), so it was read as plain text."));
+            }
+            Ok((wb, warnings))
         }
+    }
+}
+
+fn normalize_json_calculation_settings(name: &str, calc: &mut CalcSettings, warnings: &mut Vec<String>) {
+    let iterations = calc.max_iterations;
+    calc.set_max_iterations(iterations);
+    if calc.max_iterations != iterations {
+        warnings.push(format!("{name}: Maximum Iterations changed from {iterations} to {} on import.", calc.max_iterations));
+    }
+
+    let change = calc.max_change;
+    calc.set_max_change(change);
+    if calc.max_change != change {
+        warnings.push(format!("{name}: Maximum Change changed from {change} to {} on import.", calc.max_change));
     }
 }
 
@@ -610,7 +648,7 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>) -> Result<Vec<u8>> {
     let text = |c| crate::display::value_text(wb, sh, c);
     match delimiter {
-        Some(d) => gridcraft_xlsx::write_csv(sh, d, text),
+        Some(d) => gridcraft_xlsx::write_csv_with_min_columns(sh, d, sh.csv_min_columns, text),
         None => gridcraft_xlsx::write_tsv(sh, text),
     }
     .map_err(|e| EngineError::Other(e.to_string()))
@@ -624,8 +662,8 @@ pub fn csv_values_bytes(wb: &Workbook) -> Result<Vec<u8>> {
     gridcraft_xlsx::write_csv(sh, wb.csv_delimiter.unwrap_or(b','), |c| match sh.value(c) {
         gridcraft_core::Value::Number(n) if n.is_finite() => {
             let shape = crate::display::parsed(wb.styles.get(sh.style_id(c)).num_fmt.as_str()).date_shape(n);
-            match shape.zip(gridcraft_core::date::datetime_from_serial(wb.date_system, n)) {
-                Some(((date, time), d)) => iso(&d, date, time),
+            match shape.zip(gridcraft_core::date::datetime_from_serial(wb.date_system, n)).and_then(|((date, time), d)| iso(&d, date, time)) {
+                Some(s) => s,
                 None => n.to_string(),
             }
         }
@@ -636,17 +674,23 @@ pub fn csv_values_bytes(wb: &Workbook) -> Result<Vec<u8>> {
 }
 
 /// `date` and `time` say which parts the cell's format shows; a format with neither is not a date.
-fn iso(d: &gridcraft_core::date::DateTime, date: bool, time: bool) -> String {
+/// Returns `None` when a calendar date is needed but is not a valid Gregorian date (such as
+/// Excel's fictitious 1900-02-29 at serial 60 or 1900-01-00 at serial 0), so the caller falls
+/// back to the raw serial number.
+fn iso(d: &gridcraft_core::date::DateTime, date: bool, time: bool) -> Option<String> {
+    if (date || !time) && !gridcraft_core::date::is_valid_gregorian_date(d.year, d.month, d.day) {
+        return None;
+    }
     let day = format!("{:04}-{:02}-{:02}", d.year, d.month, d.day);
     let mut clock = format!("{:02}:{:02}:{:02}", d.hour, d.minute, d.second);
     if d.milli != 0 {
         clock.push_str(&format!(".{:03}", d.milli));
     }
-    match (date, time) {
+    Some(match (date, time) {
         (true, true) => format!("{day}T{clock}"),
         (false, true) => clock,
         _ => day,
-    }
+    })
 }
 
 pub(crate) fn esc(s: &str) -> String {
@@ -925,6 +969,13 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
                 let _ = write!(out, "<col style=\"width:{}px\">", sh.col_width(col));
             }
             out.push_str("</colgroup>");
+        } else if cols_before.last().copied() != Some(r.width()) {
+            // Keep every logical column so hidden cells retain their values and merges keep their spans.
+            out.push_str("<colgroup>");
+            for col in r.start.col..=r.end.col {
+                out.push_str(if sh.is_col_hidden(col) { "<col style=\"visibility:collapse;width:0\">" } else { "<col>" });
+            }
+            out.push_str("</colgroup>");
         }
         for row in r.start.row..=r.end.row {
             if sh.is_row_hidden(row) {
@@ -946,14 +997,12 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
                 let css = html_cell_css(wb, sh, c, dir);
                 let span = merge
                     .map(|m| {
-                        if fixed {
-                            // Spans count the table's visible lines: the merge is clipped to the table.
-                            let rows = visible(&rows_before, r.start.row, m.start.row, m.end.row.min(r.end.row));
-                            let cols = visible(&cols_before, r.start.col, m.start.col, m.end.col.min(r.end.col));
-                            format!(" rowspan=\"{rows}\" colspan=\"{cols}\"")
-                        } else {
-                            format!(" rowspan=\"{}\" colspan=\"{}\"", m.height(), m.width())
-                        }
+                        // Spans count the table's visible lines: the merge is clipped to the table,
+                        // and a hidden row takes no line. The ordinary table keeps hidden columns,
+                        // so its colspan is the merge's width.
+                        let rows = visible(&rows_before, r.start.row, m.start.row, m.end.row.min(r.end.row));
+                        let cols = if fixed { visible(&cols_before, r.start.col, m.start.col, m.end.col.min(r.end.col)) } else { m.width() };
+                        format!(" rowspan=\"{rows}\" colspan=\"{cols}\"")
                     })
                     .unwrap_or_default();
                 // The text is escaped only as far as the page still has room for it.
@@ -1055,13 +1104,7 @@ const MAX_READ_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
     use std::io::Read;
     script_sandbox_check(path)?;
-    // Checked before opening: opening a FIFO nobody writes to blocks the calling (GUI) thread.
-    // shortcut: a FIFO swapped in between this check and the open still blocks; close that with
-    // O_NONBLOCK when the crate takes a libc dependency.
-    if !std::fs::metadata(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?.is_file() {
-        return Err(EngineError::Other(format!("{path}: only regular files can be opened")));
-    }
-    let f = std::fs::File::open(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let f = crate::file_access::open_read(path).map_err(EngineError::Other)?;
     // A symlink to an endless device reports length 0 but streams forever, so metadata
     // alone never bounds the read: require a real file and cap the bytes actually taken.
     if !f.metadata().map_err(|e| EngineError::Other(format!("{path}: {e}")))?.is_file() {
@@ -1084,81 +1127,113 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
-    use std::io::Write;
     script_sandbox_check(path)?;
-    // Write to a temporary file, then rename: a crash never leaves a half-written workbook.
-    // The temporary file is created exclusively, so an existing file or symlink at that
-    // path (planted by another local user) makes the save fail instead of truncating the
-    // link's target; and it inherits the destination's access restrictions, so saving a
-    // private workbook doesn't widen who can read it.
-    let tmp = format!("{path}.sctmp");
-    let prior_meta = std::fs::metadata(path).ok();
-    let prior = prior_meta.as_ref().map(std::fs::Metadata::permissions);
-    let mut opts = std::fs::OpenOptions::new();
+    let roots = crate::file_access::current();
+    let (dir, name) = crate::file_access::write_parent(path, roots.as_deref()).map_err(EngineError::Other)?;
+    let metadata = dir.metadata(&name).or_else(|err| {
+        // A desktop save may replace a symlink to a file outside its immediate parent.
+        // Only follow that link with ambient authority when no automation roots are active.
+        if roots.is_none() && dir.symlink_metadata(&name).is_ok_and(|m| m.file_type().is_symlink()) {
+            std::fs::metadata(path).map(cap_std::fs::Metadata::from_just_metadata)
+        } else {
+            Err(err)
+        }
+    });
+    atomic_write(&dir, &name, bytes, metadata).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+}
+
+/// Each save owns an exclusively created, unpredictable temporary name. A stale temporary
+/// file never blocks a later save; creation, cleanup and rename stay on the pinned directory.
+#[cfg(not(target_arch = "wasm32"))]
+fn atomic_write(
+    dir: &cap_std::fs::Dir,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+    metadata: std::io::Result<cap_std::fs::Metadata>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let prior_meta = match metadata {
+        Ok(meta) => Some(meta),
+        // Only an absent leaf is new. A dangling or unresolvable symlink is not permission
+        // to replace an existing destination with the ordinary creation mode. A regular file that
+        // appeared since the first look (another save published first) is an existing destination.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match dir.symlink_metadata(name) {
+            Err(leaf) if leaf.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(leaf) if leaf.is_file() => Some(leaf),
+            _ => return Err(e),
+        },
+        Err(e) => return Err(e),
+    };
+    #[cfg(not(unix))]
+    let prior = prior_meta.as_ref().map(|m| m.permissions());
+    let mut opts = cap_std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     // Over an existing file the replacement starts owner-only, whatever the umask: its group is
     // still the saving user's primary one until it is changed below, and a member of that group
     // must not be able to open it (and keep the descriptor) before then.
     #[cfg(unix)]
-    if prior.is_some() {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    // A brand-new file gets the restrictive default: no group/other write, whatever the umask.
-    #[cfg(unix)]
-    if prior.is_none() {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o644);
-    }
-    let mut f = opts.open(&tmp).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        EngineError::Other(format!("{path}: {e}"))
-    })?;
-    // The replacement belongs to the saving user's primary group: restore the old file's group and
-    // then its mode. When the group can't be restored its access is dropped rather than handed to a
-    // different group; failing to read that back is a failed save.
-    #[cfg(unix)]
-    if let Some(m) = &prior_meta {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let _ = std::os::unix::fs::fchown(&f, None, Some(m.gid()));
-        let group_kept = f.metadata().map(|now| now.gid() == m.gid()).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            EngineError::Other(format!("{path}: {e}"))
-        })?;
-        // Best effort: a file system that can't change modes keeps the owner-only one. Without the
-        // group, the old owner and other bits are kept and the group, setuid and setgid bits dropped.
-        let _ = f.set_permissions(std::fs::Permissions::from_mode(restored_mode(m.mode(), group_kept)));
-    }
-    #[cfg(not(unix))]
-    if let Some(p) = &prior {
-        let _ = f.set_permissions(p.clone());
-    }
-    // `sync_all` before the rename: without it a power loss right after the rename can leave
-    // the new name pointing at an empty or truncated file while the old workbook is gone.
-    // A file system that cannot flush at all (some network mounts; on Apple targets std asks
-    // for F_FULLFSYNC, which they refuse) keeps the old behaviour: skip the flush, still rename.
-    let synced = |f: &std::fs::File| f.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) });
-    f.write_all(bytes).and_then(|()| f.flush()).and_then(|()| synced(&f)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        EngineError::Other(format!("{path}: {e}"))
-    })?;
-    drop(f);
-    std::fs::rename(&tmp, path).map_err(|e| {
-        // A write or rename that fails (full disk, the workbook locked by another app) leaves
-        // no temporary file beside the user's workbook.
-        let _ = std::fs::remove_file(&tmp);
-        EngineError::Other(format!("{path}: {e}"))
-    })?;
-    // Make the rename itself durable. Best effort: the workbook is already in place, so a
-    // directory that can't be opened or synced (some file systems) is not a failed save.
-    #[cfg(unix)]
     {
-        let dir = std::path::Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
-        if let Ok(d) = std::fs::File::open(dir) {
-            let _ = d.sync_all();
+        use cap_std::fs::OpenOptionsExt;
+        opts.mode(if prior_meta.is_some() { 0o600 } else { 0o644 });
+    }
+    let mut created = None;
+    for _ in 0..32 {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(std::io::Error::other)?;
+        let suffix = u128::from_le_bytes(random);
+        let tmp = format!(".gridcraft-{suffix:032x}.sctmp");
+        match dir.open_with(&tmp, &opts) {
+            Ok(file) => {
+                created = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
         }
     }
-    Ok(())
+    let (tmp, file) = created.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::AlreadyExists, "cannot create a unique save file"))?;
+    #[cfg(unix)]
+    let mut file = file.into_std();
+    // Restore the old group before its mode; a failed group restore must not grant access to
+    // the saving user's different group. The temporary file starts owner-only until this point.
+    #[cfg(unix)]
+    if let Some(m) = &prior_meta {
+        use cap_std::fs::MetadataExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let _ = std::os::unix::fs::fchown(&file, None, Some(m.gid()));
+        let group_kept = file.metadata().map(|now| now.gid() == m.gid()).inspect_err(|_| {
+            let _ = dir.remove_file(&tmp);
+        })?;
+        if let Some(mode) = restored_mode(m.mode(), group_kept) {
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(mode));
+        }
+    }
+
+    #[cfg(not(unix))]
+    let mut file = file;
+    #[cfg(not(unix))]
+    if let Some(p) = prior {
+        let _ = file.set_permissions(p);
+    }
+    // Flush before rename, preserving the unsupported-filesystem fallback.
+    let result = file
+        .write_all(bytes)
+        .and_then(|()| file.flush())
+        .and_then(|()| file.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }));
+    // Close before rename, including on Windows; no other attempt ever owns this name.
+    drop(file);
+    let result = result.and_then(|()| dir.rename(&tmp, dir, name));
+    if result.is_err() {
+        let _ = dir.remove_file(&tmp);
+    }
+    // The held directory remains the authority for the best-effort directory flush.
+    #[cfg(unix)]
+    if result.is_ok()
+        && let Ok(directory) = dir.open(".")
+    {
+        let _ = directory.sync_all();
+    }
+    result
 }
 
 /// True when a flush failed only because the file system cannot do it: on Unix ENOTTY (25, what
@@ -1179,11 +1254,11 @@ fn flush_unsupported_on(e: &std::io::Error, unix: bool, apple: bool) -> bool {
     (unix && raw == Some(25)) || (apple && raw == Some(45)) || e.kind() == std::io::ErrorKind::Unsupported
 }
 
-/// The mode a saved file gets from the file it replaces (`old`): all of it when its group was
-/// restored; without the group, the owner and other bits only.
+/// Restore the saved mode only when the old group is kept. Otherwise leave the temporary
+/// file's restrictive permissions unchanged: old group members could now match the other class.
 #[cfg(unix)]
-fn restored_mode(old: u32, group_kept: bool) -> u32 {
-    if group_kept { old & 0o7777 } else { old & 0o707 }
+fn restored_mode(old: u32, group_kept: bool) -> Option<u32> {
+    group_kept.then_some(old & 0o7777)
 }
 
 #[cfg(target_arch = "wasm32")]

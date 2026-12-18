@@ -1,11 +1,14 @@
 use super::{Key, Language, Modifiers, SheetApp, Ui, dim, i18n, json, section, vec2};
 
-/// Excel's File › Options page: General (display theme, interface language and Show formula bar),
-/// Editing (AutoComplete) and Save (the autosave checkbox toggling `app.ui.autosave`), plus Formulas
+/// Excel's File › Options page: General (display theme, interface language, default zoom for new
+/// workbooks, default Accounting currency and its position, and Show formula bar), Editing (Edit
+/// cells on double-click and AutoComplete) and Save (the autosave checkbox toggling
+/// `app.ui.autosave`), plus Formulas
 /// (calculation mode and iterative calculation) and the display options for this workbook (sheet
-/// tabs and scroll bars) when a document is active. Theme, language, formula
-/// bar, AutoComplete and calculation changes run their commands through `run_or_alert`; calculation
-/// settings are saved with the workbook.
+/// tabs and scroll bars) when a document is active. Theme, language, default zoom, currency and
+/// position (`options.defaultAccounting`), formula bar, Edit cells on double-click, AutoComplete and
+/// calculation changes run their commands through `run_or_alert`; calculation settings are saved
+/// with the workbook.
 pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
     section(ui, lang, "Options|General");
@@ -21,6 +24,10 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     }
     ui.add_space(18.0);
     section(ui, lang, "Options|Editing");
+    let mut edit_directly = app.ui.edit_directly_in_cells;
+    if ui.checkbox(&mut edit_directly, lang.tr("Edit cells on double-click")).changed() {
+        app.run_or_alert("options.editDirectlyInCells", json!({"on": edit_directly}));
+    }
     let mut autocomplete = app.ui.autocomplete;
     if ui.checkbox(&mut autocomplete, lang.tr("Enable AutoComplete for cell values")).changed() {
         app.run_or_alert("options.autoComplete", json!({"on": autocomplete}));
@@ -31,6 +38,8 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     if ui.checkbox(&mut autosave, lang.tr("Save .xlsx workbooks automatically after every change")).changed() {
         app.toggle_autosave();
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    agents_options(app, ui, lang);
     let Some((calc, view)) = app.session.active().map(|d| (d.wb.calc.clone(), d.wb.view)) else { return };
     ui.add_space(18.0);
     // Excel's Advanced › Display options for this workbook: saved with the workbook (#3101).
@@ -59,7 +68,36 @@ pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     dim(ui, lang.tr("Calculation settings are saved with the workbook."));
 }
 
-/// The display theme and interface language controls of the General section.
+/// The Agents section: the shared Agents page over the saved agent settings, with the suite's
+/// `AI-MCP` flag (the ArtCraft Launcher's switch decides; the page has no switch of its own).
+/// A change runs `options.agents`, which saves it where `gridcraft-cli mcp` reads it.
+#[cfg(not(target_arch = "wasm32"))]
+fn agents_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
+    use craft_automation::agents::AgentSettings;
+    use craft_automation::ui::agents::AgentsPage;
+    use craft_ui::patterns::preferences::SettingsDraft;
+    const PAGE: &str = "integrations";
+    let Some(agents) = app.agents.as_ref().filter(|a| a.mcp_flag()) else { return };
+    let (settings, status) = (agents.settings().clone(), agents.status().clone());
+    ui.add_space(18.0);
+    section(ui, lang, "Agents");
+    let mut draft = SettingsDraft::default();
+    if draft.replace(&json!({ PAGE: &settings })).is_err() {
+        return;
+    }
+    let out = AgentsPage::new(PAGE, &mut draft, &status).mcp_flag(true).show(ui);
+    if !out.changed {
+        return;
+    }
+    let Some(next) = draft.get::<AgentSettings>(PAGE).filter(|next| *next != settings) else { return };
+    app.run_or_alert(
+        "options.agents",
+        json!({"controlPort": next.control_port, "readRoot": next.read_root, "writeRoot": next.write_root, "whenAppClosed": next.when_app_closed}),
+    );
+}
+
+/// The display theme, interface language, default zoom, default currency and currency position
+/// controls of the General section.
 fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     egui::Grid::new("backstage_options_general").num_columns(2).spacing(vec2(18.0, 10.0)).show(ui, |ui| {
         let label = ui.label(lang.tr("Display theme"));
@@ -90,6 +128,53 @@ fn general_options(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
                 for l in i18n::Language::for_picker() {
                     if ui.selectable_label(l == lang, l.name()).clicked() {
                         app.run_or_alert("app.language.set", json!({"language": l.code()}));
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+        let label = ui.label(lang.tr("Default zoom for new workbooks"));
+        let mut zoom = app.session.prefs.default_zoom.clamp(10, 400);
+        if ui.add(egui::DragValue::new(&mut zoom).range(10..=400).suffix("%")).labelled_by(label.id).changed() {
+            app.run_or_alert("view.defaultZoom", json!({"percent": zoom}));
+        }
+        ui.end_row();
+
+        let currency = app.session.prefs.default_accounting_currency.clone();
+        let label = ui.label(lang.tr("Default currency"));
+        egui::ComboBox::from_id_salt("backstage_default_accounting_currency")
+            .width(160.0)
+            .selected_text(match currency.as_str() {
+                "EUR" => "EUR (€)",
+                "GBP" => "GBP (£)",
+                "CHF" => "CHF",
+                _ => "USD ($)",
+            })
+            .show_ui(ui, |ui| {
+                for (code, name) in [("USD", "USD ($)"), ("EUR", "EUR (€)"), ("GBP", "GBP (£)"), ("CHF", "CHF")] {
+                    if ui.selectable_label(currency.as_str() == code, name).clicked() {
+                        app.run_or_alert("options.defaultAccounting", json!({"currency": code}));
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+
+        let position = app.session.prefs.accounting_symbol_position.clone();
+        let label = ui.label(lang.tr("Currency position"));
+        egui::ComboBox::from_id_salt("backstage_accounting_position")
+            .width(160.0)
+            .selected_text(lang.tr(match position.as_str() {
+                "before" => "Before number",
+                "after" => "After number",
+                _ => "Automatic",
+            }))
+            .show_ui(ui, |ui| {
+                for (value, name) in [("auto", "Automatic"), ("before", "Before number"), ("after", "After number")] {
+                    if ui.selectable_label(position.as_str() == value, lang.tr(name)).clicked() {
+                        app.run_or_alert("options.defaultAccounting", json!({"position": value}));
                     }
                 }
             })

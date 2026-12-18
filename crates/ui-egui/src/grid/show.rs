@@ -4,7 +4,7 @@ use super::editor::{in_cell_editor, list_picker, list_search, validation_arrow};
 use super::geo::Geo;
 use super::interact::{interact, paint_freeze_handles};
 use super::menus::{context_menu, error_check_tag, fill_menu, fill_options_tag, filter_menu, header_menu, object_menu};
-use super::quadrant::{QuadrantPaint, mirror_painted, paint_quadrant};
+use super::quadrant::{LabelHit, QuadrantPaint, mirror_painted, paint_quadrant};
 use super::selection::{SelectionPaintInput, paint_selection};
 use super::tables::{TableHeading, paint_filter_button, table_headings};
 use super::{
@@ -178,6 +178,11 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     // not every frame.
     let cf_sheet = wb.sheets.get(si).map(Arc::downgrade);
     let mut cf = kept_cf(app, &wb, si);
+    let pointer = resp
+        .clicked_by(egui::PointerButton::Primary)
+        .then(|| ui.input(|i| i.pointer.press_origin().or(i.pointer.interact_pos()).or(i.pointer.hover_pos())))
+        .flatten();
+    let mut label_hit = LabelHit::new(pointer.map(|p| (geo.cell_at(sh, geo.mirror_pos(p)), p)));
     let quads = if geo.paper.is_some() {
         crate::paper_view::paint_pages(
             crate::paper_view::PagePaintInput {
@@ -192,11 +197,13 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                 tokens: &t,
             },
             &mut cf,
+            &mut label_hit,
         )
     } else {
         paint_panes(
             PanesInput { app, painter: &painter, geo: &geo, workbook: &wb, sheet_index: si, sheet: sh, selection: &sel, outline, tokens: &t },
             &mut cf,
+            &mut label_hit,
         )
     };
     app.grid.cf = cf_sheet.map(|s| (s, cf));
@@ -238,7 +245,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     if geo.paper.is_some() {
         crate::paper_view::paint_rulers(app, &painter, rect, &geo, &t);
     }
-    show_grid_interactions(app, ui, &resp, &geo, sh, &wb);
+    show_grid_interactions(app, ui, &resp, &geo, sh, &wb, label_hit.hit(&painter));
     let track_x = vertical_scroll_track(available, rect, rtl);
     // The track starts below the column headings and frozen rows; the bar's column beside them
     // takes its colour too instead of showing a light square in dark mode.
@@ -361,7 +368,15 @@ impl<F: Fn(&mut SheetApp, egui::Vec2) -> Geo> ActiveCellVisibility<'_, F> {
     }
 }
 
-fn show_grid_interactions(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &Geo, sh: &Sheet, wb: &Workbook) {
+fn show_grid_interactions(
+    app: &mut SheetApp,
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    geo: &Geo,
+    sh: &Sheet,
+    wb: &Workbook,
+    label_hit: Option<super::CellRef>,
+) {
     let window = app.session.active_window();
     let previous_popups = (app.grid.filter_menu, app.grid.list_picker, app.grid.header_menu, app.grid.fill_menu);
     // A pan the grid never saw end (it was hidden mid-drag) must not swallow the next press.
@@ -375,7 +390,7 @@ fn show_grid_interactions(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Re
         }
     } else {
         crate::paper_view::interact(app, ui, resp, geo, sh, wb);
-        interact(app, ui, resp, geo, sh, wb);
+        interact(app, ui, resp, geo, sh, wb, label_hit);
     }
     // A form button can switch windows and swap GridState; the old popup and geometry belong to the outgoing window.
     if app.session.active_window() != window {
@@ -433,7 +448,7 @@ struct PanesInput<'a> {
     tokens: &'a Tokens,
 }
 
-fn paint_panes(input: PanesInput<'_>, cf: &mut CfCache) -> Vec<PaneQuad> {
+fn paint_panes(input: PanesInput<'_>, cf: &mut CfCache, label_hit: &mut LabelHit) -> Vec<PaneQuad> {
     let PanesInput { app, painter, geo, workbook: wb, sheet_index: si, sheet: sh, selection: sel, outline, tokens: t } = input;
     // Quadrants: (rows, cols, clip).
     let (sr0, sr1) = geo.scroll_rows(sh);
@@ -466,8 +481,10 @@ fn paint_panes(input: PanesInput<'_>, cf: &mut CfCache) -> Vec<PaneQuad> {
             rows: *rows,
             cols: *cols,
             cf,
+            label_hit,
             tokens: t,
             active_row,
+            sparks: crate::sparkcache::Sparks::of(app, wb),
         });
         paint_selection(SelectionPaintInput { painter: &p, geo, sheet: sh, selection: sel, outline, tokens: t, app, rows: *rows, cols: *cols });
     }
@@ -1295,7 +1312,9 @@ mod page_break_tests {
     #[test]
     fn page_breaks_are_cut_to_the_visible_cells() {
         let sh = Sheet::new("S");
-        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 2000.0)), vec2(0.0, 50_001.0 * DEFAULT_ROW_HEIGHT));
+        // This witness needs the viewport to be one point into a dash, at either grid density.
+        let scroll = 800_016.0 / DISPLAY_SCALE;
+        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 2000.0)), vec2(0.0, scroll));
         let rows: Vec<(u32, u32)> = (0..2000).map(|i| (i * 50, i * 50 + 49)).collect();
         let lines = page_break_lines(&sh, &geo, &rows, &[(0, 4), (5, 9)], geo.cells);
         let horizontal = lines.iter().filter(|l| l[0].y == l[1].y).count();
@@ -1308,8 +1327,8 @@ mod page_break_tests {
         }
         let full_top = geo.y(&sh, 0);
         let vertical = lines.iter().find(|l| l[0].x == l[1].x).unwrap();
-        // 50,001 rows above at 16 px each put the view's top 1 px past a dash boundary of the whole
-        // line: the cut line starts at the next boundary, 4 px down (`max` would start it at the top).
+        // The view starts 1 point into a 5-point dash period: the cut line starts at the next
+        // boundary, 4 points down (`max` would start it at the top).
         assert!((vertical[0].y - (geo.cells.top() + 4.0)).abs() < 0.15, "{:?} vs {}", vertical[0], geo.cells.top());
         let phase = (vertical[0].y - full_top) % (BREAK_DASH + BREAK_GAP);
         assert!(phase.abs() < 0.15 || (BREAK_DASH + BREAK_GAP - phase).abs() < 0.15, "phase {phase}");
