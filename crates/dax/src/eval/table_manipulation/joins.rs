@@ -169,8 +169,13 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         // Charge the retained payload before pushing: each right row may carry fresh strings, and
         // the left row is copied into the output once per right row, so the final check alone
         // would let the retained tables grow far past the ceiling first.
+        // A row `GENERATE` drops (an empty second table without `keep_empty`) contributes nothing
+        // to the result, so it is neither charged nor retained.
+        let dropped = right.rows.is_empty() && !keep_empty;
         let left_bytes = row_bytes(row);
-        let charge = if right.rows.is_empty() {
+        let charge = if dropped {
+            0
+        } else if right.rows.is_empty() {
             left_bytes
         } else {
             right.rows.iter().map(|right_row| row_bytes(right_row)).sum::<usize>().saturating_add(left_bytes.saturating_mul(right.rows.len()))
@@ -179,7 +184,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         if output_bytes > MAX_GENERATED_BYTES {
             return Err(EvalError::new("GENERATE result is too large to materialize"));
         }
-        evaluated.push((row.clone(), right));
+        evaluated.push((if dropped { Vec::new() } else { row.clone() }, right));
     }
 
     // An empty first table never evaluates the second one, so its schema would be lost and a later

@@ -900,13 +900,21 @@ impl<'a> Evaluator<'a> {
         if direct.is_none() && !tuples {
             return None;
         }
-        let source = self.table(table, &FilterContext::default());
+        // Only a tuple group needs whole rows. A plain column filter reads just that column of the
+        // model rows (a missing cell is BLANK, as in `table`), so the call never copies every
+        // column of a large table.
+        let candidates: Vec<Scalar> = if tuples {
+            let source = self.table(table, &FilterContext::default());
+            source.rows.iter().filter(|row| filters.matches_tuples(table, row)).filter_map(|row| row.get(column).cloned()).collect()
+        } else {
+            let Some(model_table) = self.model.tables.get(table).filter(|model_table| column < model_table.columns.len()) else {
+                return Some(Vec::new());
+            };
+            model_table.rows.iter().map(|row| row.get(column).cloned().unwrap_or(Scalar::Blank)).collect()
+        };
         let mut seen = BTreeSet::new();
-        let values = source
-            .rows
-            .iter()
-            .filter(|row| !tuples || filters.matches_tuples(table, row))
-            .filter_map(|row| row.get(column).cloned())
+        let values = candidates
+            .into_iter()
             .filter(|value| {
                 direct.is_none_or(|keys| {
                     let wanted = folded_key(&ScalarKey::from(value));

@@ -8,6 +8,7 @@
 //! below 1 or past the end of the path is BLANK, exactly like an out-of-range `PATHITEM`.
 #![allow(unused_imports)]
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -53,15 +54,15 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     // builds them once: `ADDCOLUMNS(Sales, "Path", PATH(...))` would otherwise rescan the whole
     // hierarchy for every row. The cache sits in the evaluator's memo slot for this evaluation
     // and hands out `Arc` copies, so a lookup never clones the map itself; it keeps at most
-    // `MAX_PARENT_MAPS` hierarchies, evicting the oldest key when a new hierarchy arrives.
+    // `MAX_PARENT_ENTRIES` IDs in total, evicting the oldest hierarchies when a new one arrives.
     let cache: ParentCache =
-        ev.memoized("parent_child_path", || Arc::new(Mutex::new(BTreeMap::new())), |cache| Ok::<ParentCache, EvalError>(Arc::clone(cache)))?;
+        ev.memoized("parent_child_path", || Arc::new(Mutex::new(VecDeque::new())), |cache| Ok::<ParentCache, EvalError>(Arc::clone(cache)))?;
     let columns = (id_table, id_column, parent_column);
     // The lookup guard is released before the miss path takes the lock again: a temporary in the
     // match scrutinee would stay alive for the whole block and deadlock on the second lock.
     let existing = {
         let guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
-        guard.get(&columns).cloned()
+        guard.iter().find(|(key, _)| *key == columns).map(|(_, outcome)| outcome.clone())
     };
     let parents: Arc<ParentMap> = match existing {
         Some(Ok(map)) => map,
@@ -69,10 +70,13 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         None => {
             let cached = build_parent_map(name, table, id_column, parent_column).map(Arc::new);
             let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
-            if guard.len() >= MAX_PARENT_MAPS {
-                let _ = guard.pop_first();
+            let mut retained: usize = guard.iter().map(|(_, outcome)| outcome_weight(outcome)).sum();
+            let incoming = outcome_weight(&cached);
+            while retained.saturating_add(incoming) > MAX_PARENT_ENTRIES {
+                let Some((_, evicted)) = guard.pop_front() else { break };
+                retained = retained.saturating_sub(outcome_weight(&evicted));
             }
-            guard.insert(columns, cached.clone());
+            guard.push_back((columns, cached.clone()));
             drop(guard);
             cached?
         }
@@ -115,10 +119,20 @@ fn hierarchy_key(value: &Scalar) -> ScalarKey {
 /// The cache keeps the validation outcome, not only successful maps: a hierarchy with a bad
 /// parent fails once and every later row returns the same error instead of rebuilding the map.
 type ParentMap = BTreeMap<ScalarKey, (Scalar, ScalarKey)>;
-type ParentCache = Arc<Mutex<BTreeMap<(usize, usize, usize), Result<Arc<ParentMap>, EvalError>>>>;
-/// The most parent maps one evaluator retains across hierarchies; a long-lived evaluator cannot
-/// accumulate a model-sized map for every hierarchy it has ever evaluated.
-const MAX_PARENT_MAPS: usize = 4;
+type ParentOutcome = Result<Arc<ParentMap>, EvalError>;
+/// The retained hierarchies in insertion order, so the oldest one is the first to go.
+type ParentEntries = VecDeque<((usize, usize, usize), ParentOutcome)>;
+type ParentCache = Arc<Mutex<ParentEntries>>;
+/// The most IDs one evaluator retains across all cached parent maps. The cap is by size, not by
+/// hierarchy count: several small hierarchies must all stay cached (a count cap would evict them
+/// in turn and rebuild a map for every row), while a long-lived evaluator still cannot accumulate
+/// a model-sized map for every hierarchy it has ever evaluated.
+const MAX_PARENT_ENTRIES: usize = 2_000_000;
+
+/// How many cap units an outcome occupies: a map holds one per ID, a failure one.
+fn outcome_weight(outcome: &ParentOutcome) -> usize {
+    outcome.as_ref().map_or(1, |map| map.len().max(1))
+}
 
 fn build_parent_map(name: &str, table: &crate::model::ModelTable, id_column: usize, parent_column: usize) -> Result<ParentMap, EvalError> {
     // One parent per ID. The same ID with the same parent twice is Excel's common-parent case; a
