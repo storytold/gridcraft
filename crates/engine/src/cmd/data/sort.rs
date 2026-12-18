@@ -174,7 +174,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         // Move whole lines (cells with formulas adjusted for relative references).
         let lanes: Vec<u32> = if by_cols { (body.start.row..=body.end.row).collect() } else { (body.start.col..=body.end.col).collect() };
         // Notes and hyperlinks hang off a cell, not a row, so they travel with the row they
-        // describe — the way cell pictures and row heights do. Collect them before inserting,
+        // describe — the way cell pictures and full-row sort metadata do. Collect them before inserting,
         // so a swap can't resurrect one from a destination that is also a source.
         let side: Vec<(CellRef, Comment)> = order
             .iter()
@@ -275,7 +275,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
                 }
             }
         }
-        // Re-anchor floating objects now that the row heights are final. `objs` was collected in
+        // Re-anchor floating objects after applying row metadata where whole rows were sorted. `objs` was collected in
         // `object_anchors` order, which `object_anchors_mut` repeats.
         // Only objects anchored inside the sorted block move: within its lines on the sort axis
         // and within its span on the other axis (a picture beside the block stays put).
@@ -304,7 +304,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
 /// Re-anchor one floating object for a sort. `bottom` is the object's bottom-right line and the
 /// offset of that corner inside it, measured before the sort. `map` (via `dst_of`) translates a
 /// line index on the moving axis and is the identity outside `b0..=b1`. `sh` is the post-sort
-/// grid (row heights already reordered), so re-fitting uses the heights the object lands on.
+/// grid (row metadata reflects the sort extent), so re-fitting uses the geometry the object lands on.
 /// Objects pinned absolutely ("Don't move or size with cells") never move; "move but don't size"
 /// keeps its size; "move and size" is re-fitted when its whole extent stays inside the body, and
 /// keeps its size when the sort turns its lines around (its bottom line now sorts before its top

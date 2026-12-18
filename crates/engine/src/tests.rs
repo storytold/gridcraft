@@ -2863,6 +2863,47 @@ fn sort_with_a_sheet_prefix_sorts_the_named_sheet() {
 }
 
 #[test]
+fn sorting_a_cell_range_keeps_worksheet_row_geometry_in_place() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Key", "Value", "Outside"], [2, "two", "stay-2"], [1, "one", "stay-3"]]}))
+        .unwrap();
+    {
+        let sh = s.doc_mut().unwrap().wb.sheet_mut(0).unwrap();
+        sh.rows.insert(1, gridcraft_model::LineInfo { size: Some(36.0), ..Default::default() });
+        sh.rows.insert(2, gridcraft_model::LineInfo { size: Some(18.0), ..Default::default() });
+    }
+    s.execute("data.sort", json!({"range": "A1:B3", "header": true, "keys": [{"column": "A"}]})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::Number(1.0));
+    assert_eq!(v(&s, "B2"), Value::text("one"));
+    assert_eq!(v(&s, "A3"), Value::Number(2.0));
+    assert_eq!(v(&s, "C2"), Value::text("stay-2"));
+    assert_eq!(v(&s, "C3"), Value::text("stay-3"));
+    let rows = &s.doc().unwrap().wb.active().unwrap().rows;
+    assert_eq!(rows[&1].size, Some(36.0));
+    assert_eq!(rows[&2].size, Some(18.0));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::Number(2.0));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().rows[&1].size, Some(36.0));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::Number(1.0));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().rows[&1].size, Some(36.0));
+}
+
+#[test]
+fn sorting_a_cell_range_keeps_row_outline_at_its_worksheet_position() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Key"], [2], [1]]})).unwrap();
+    {
+        let sh = s.doc_mut().unwrap().wb.sheet_mut(0).unwrap();
+        sh.rows.insert(1, gridcraft_model::LineInfo { outline: 1, collapsed: true, ..Default::default() });
+    }
+    s.execute("data.sort", json!({"range": "A1:A3", "header": true, "keys": [{"column": "A"}]})).unwrap();
+    let rows = &s.doc().unwrap().wb.active().unwrap().rows;
+    assert_eq!(rows.get(&1).map(|info| (info.outline, info.collapsed)), Some((1, true)));
+    assert!(rows.get(&2).is_none(), "outline metadata must not be copied to the sorted destination row");
+}
+
+#[test]
 fn remove_duplicates_compares_shown_text() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Date", "Price"], ["2006-03-08", 1.01], ["2006-03-08", 1.02]]})).unwrap();
@@ -6484,8 +6525,8 @@ fn print_titles_keeps_the_axis_it_is_not_given() {
     assert_eq!(titles(&s), (Some((1, 1)), None));
 }
 
-/// Sorting and removing duplicates rewrite the rows of a range. The cells, pictures, row heights
-/// and anchors travel with them, but the notes and hyperlinks hung off their old cells: a note
+/// Sorting and removing duplicates rewrite the rows of a range. The cells, pictures and anchors
+/// travel with them, but the notes and hyperlinks hung off their old cells: a note
 /// describing one record ended up annotating whatever landed on that row, and on a removed row it
 /// annotated blank cells.
 #[test]
@@ -6523,47 +6564,6 @@ fn sort_and_remove_duplicates_move_the_rows_notes_and_links() {
     assert_eq!(v(&s, "A3"), Value::text("c"));
     let (notes, _) = notes_and_links(&s);
     assert!(notes.iter().all(Option::is_none), "a note on a removed row goes with it: {notes:?}");
-}
-
-#[test]
-fn sorting_a_cell_range_keeps_worksheet_row_geometry_in_place() {
-    let mut s = s();
-    s.execute("range.setValues", json!({"range": "A1", "values": [["Key", "Value", "Outside"], [2, "two", "stay-2"], [1, "one", "stay-3"]]}))
-        .unwrap();
-    {
-        let sh = s.doc_mut().unwrap().wb.sheet_mut(0).unwrap();
-        sh.rows.insert(1, gridcraft_model::LineInfo { size: Some(36.0), ..Default::default() });
-        sh.rows.insert(2, gridcraft_model::LineInfo { size: Some(18.0), ..Default::default() });
-    }
-    s.execute("data.sort", json!({"range": "A1:B3", "header": true, "keys": [{"column": "A"}]})).unwrap();
-    assert_eq!(v(&s, "A2"), Value::Number(1.0));
-    assert_eq!(v(&s, "B2"), Value::text("one"));
-    assert_eq!(v(&s, "A3"), Value::Number(2.0));
-    assert_eq!(v(&s, "C2"), Value::text("stay-2"));
-    assert_eq!(v(&s, "C3"), Value::text("stay-3"));
-    let rows = &s.doc().unwrap().wb.active().unwrap().rows;
-    assert_eq!(rows[&1].size, Some(36.0));
-    assert_eq!(rows[&2].size, Some(18.0));
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(v(&s, "A2"), Value::Number(2.0));
-    assert_eq!(s.doc().unwrap().wb.active().unwrap().rows[&1].size, Some(36.0));
-    s.execute("edit.redo", json!({})).unwrap();
-    assert_eq!(v(&s, "A2"), Value::Number(1.0));
-    assert_eq!(s.doc().unwrap().wb.active().unwrap().rows[&1].size, Some(36.0));
-}
-
-#[test]
-fn sorting_a_cell_range_keeps_row_outline_at_its_worksheet_position() {
-    let mut s = s();
-    s.execute("range.setValues", json!({"range": "A1", "values": [["Key"], [2], [1]]})).unwrap();
-    {
-        let sh = s.doc_mut().unwrap().wb.sheet_mut(0).unwrap();
-        sh.rows.insert(1, gridcraft_model::LineInfo { outline: 1, collapsed: true, ..Default::default() });
-    }
-    s.execute("data.sort", json!({"range": "A1:A3", "header": true, "keys": [{"column": "A"}]})).unwrap();
-    let rows = &s.doc().unwrap().wb.active().unwrap().rows;
-    assert_eq!(rows.get(&1).map(|info| (info.outline, info.collapsed)), Some((1, true)));
-    assert!(rows.get(&2).is_none(), "outline metadata must not be copied to the sorted destination row");
 }
 
 /// Insert › Link sorts a target as Excel's dialog does: a sheet reference, a defined name or `#…` is
