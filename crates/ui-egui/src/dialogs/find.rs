@@ -4,6 +4,17 @@ use gridcraft_engine::model::Visibility;
 use super::show::ok_cancel_with_button_priority;
 use super::{Dialog, Json, Key, SheetApp, json};
 
+type RegexFeedback = (String, bool, bool, Option<String>);
+
+/// Revalidate only when the pattern or its options change.
+fn regex_feedback(cache: &mut Option<RegexFeedback>, what: &str, case: bool, whole: bool) -> Option<String> {
+    if cache.as_ref().is_none_or(|(pattern, c, w, _)| pattern != what || *c != case || *w != whole) {
+        let error = if what.is_empty() { None } else { gridcraft_engine::cmd::edit::validate_find_regex(what, case, whole).err() };
+        *cache = Some((what.into(), case, whole, error));
+    }
+    cache.as_ref().and_then(|(_, _, _, error)| error.clone())
+}
+
 /// Draws the Find/Replace form with case, whole-cell and workbook options, requests field focus once, and runs find/replace with the current parameters.
 pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     // The dialog stays open over the sheet, so Undo and Redo reach the workbook (a Replace All
@@ -46,16 +57,36 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let mut case = d.values.get("matchCase").and_then(Json::as_bool).unwrap_or(false);
     let mut whole = d.values.get("wholeCell").and_then(Json::as_bool).unwrap_or(false);
     let mut wb = d.values.get("within").and_then(Json::as_str) == Some("workbook");
+    let mut regex = d.values.get("regex").and_then(Json::as_bool).unwrap_or(false);
     ui.horizontal(|ui| {
         ui.checkbox(&mut case, "Match case");
         ui.checkbox(&mut whole, "Match entire cell contents");
         ui.checkbox(&mut wb, "Within workbook");
     });
+    ui.checkbox(&mut regex, app.ui.language.tr("Use regular expression"));
+    let mut invalid_regex = false;
+    if regex {
+        let id = ui.scope_id().with("find-regex-feedback");
+        let mut cache = ui.ctx().data(|data| data.get_temp::<Option<RegexFeedback>>(id)).unwrap_or_default();
+        let error = regex_feedback(&mut cache, &what, case, whole);
+        ui.ctx().data_mut(|data| data.insert_temp(id, cache));
+        if let Some(error) = error {
+            invalid_regex = true;
+            // Text labels expose the error to assistive technology without relying on color.
+            let detail = error.strip_prefix("Invalid regular expression: ").unwrap_or(&error);
+            ui.label(format!("{}: {detail}", app.ui.language.tr("Invalid regular expression")));
+        }
+    }
     d.values.insert("what".into(), json!(what));
     d.values.insert("with".into(), json!(with));
     d.values.insert("matchCase".into(), json!(case));
     d.values.insert("wholeCell".into(), json!(whole));
+    d.values.insert("regex".into(), json!(regex));
     d.values.insert("within".into(), json!(if wb { "workbook" } else { "sheet" }));
+    // Do not reach action handlers that can commit a pending cell edit.
+    if invalid_regex {
+        return;
+    }
     // As in Excel, a selected range (more than one cell) limits the search on the sheet to it.
     // One selected cell, merged or not, searches the sheet, as in Excel.
     let range_selected = app.session.active().is_some_and(|doc| {
@@ -70,7 +101,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     } else {
         "sheet"
     };
-    let base = json!({"what": what, "matchCase": case, "wholeCell": whole, "within": within});
+    let base = json!({"what": what, "matchCase": case, "wholeCell": whole, "regex": regex, "within": within});
     ui.horizontal(|ui| {
         if d.tab == "Replace" {
             if ui.button("Replace All").clicked() {
@@ -229,5 +260,19 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
     }
     if !open {
         *confirm = true;
+    }
+}
+
+#[cfg(test)]
+mod regex_tests {
+    use super::regex_feedback;
+
+    #[test]
+    fn regex_feedback_tracks_invalid_and_corrected_patterns() {
+        let mut cache = None;
+        assert!(regex_feedback(&mut cache, "[", false, false).is_some());
+        assert!(regex_feedback(&mut cache, "[", false, false).is_some());
+        assert!(regex_feedback(&mut cache, "(word)", false, true).is_none());
+        assert!(regex_feedback(&mut cache, "", false, true).is_none());
     }
 }
