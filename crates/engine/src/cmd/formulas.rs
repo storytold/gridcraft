@@ -1022,6 +1022,9 @@ pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) ->
         let ranges: Vec<_> = found.iter().filter(|(s, _)| *s == si).filter_map(|(_, a)| RangeRef::parse(a)).collect();
         let normalized =
             trace_selection::normalize(sh, &ranges, (si == sheet).then_some(at)).ok_or_else(|| bad("cell", "Overlapping merged cells."))?;
+        if normalized.is_empty() {
+            continue;
+        }
         let probe = |(i, (r, merged)): (usize, &(RangeRef, bool))| trace_selectable_cell(&d.wb, sh, *r, *merged).map(|c| (i, c));
         let candidate = normalized
             .iter()
@@ -1036,7 +1039,7 @@ pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) ->
         let sel = crate::Selection { active, anchor: last.start, ranges };
         return super::edit::install_selection(s, si, si != sheet, sel);
     }
-    Err(bad("cell", format!("No selectable {name} cells.")))
+    Err(EngineError::Other("The cell you are trying to change is on a protected sheet that does not allow selecting it.".into()))
 }
 
 /// Find a permitted active cell without crossing row and column style boundaries.
