@@ -121,6 +121,13 @@ impl SheetApp {
             self.ui.autosave && self.editor.is_none() && self.text_box_editor.is_none() && now - self.grid.last_autosave > 2000.0 && dirty_xlsx;
         if autosave_due {
             self.grid.last_autosave = now;
+            // A failed save is held for the document revision it failed on: retrying the same
+            // unchanged workbook every two seconds would only repeat an expensive encode.
+            if let Some((uid, revision)) = self.session.active().map(|d| (d.uid, d.revision))
+                && self.held_save_errors.get(&uid).is_some_and(|(rev, _)| *rev == revision)
+            {
+                return;
+            }
             // AutoSave never drops something on its own: it waits for a Save, which asks.
             let losses = self.save_losses_to_ask(&SaveRequest::Command { id: "file.save".into(), params: json!({}) });
             if !losses.is_empty() {
@@ -134,7 +141,21 @@ impl SheetApp {
             }
             self.end_autosave_hold();
             self.store_view_state();
-            let _ = self.session.run("file.save", json!({}));
+            match self.session.run("file.save", json!({})) {
+                Ok(_) => {}
+                Err(e) => {
+                    // AutoSave must not silently drop a refused save: say why it failed and
+                    // offer the manual Save that shows the engine's full error.
+                    let text = format!("AutoSave could not save this workbook. {}", clean_error(&e));
+                    if let Some((uid, revision)) = self.session.active().map(|d| (d.uid, d.revision)) {
+                        let repeated = self.held_save_errors.get(&uid).is_some_and(|(rev, held)| *rev == revision && *held == text);
+                        self.held_save_errors.insert(uid, (revision, text.clone()));
+                        if !repeated {
+                            self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
+                        }
+                    }
+                }
+            }
         } else if self.ui.autosave && dirty_xlsx {
             // Keep checking even when no input arrives while the window is hidden.
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
@@ -146,9 +167,8 @@ impl SheetApp {
     /// and a later hold is said again.
     fn end_autosave_hold(&mut self) {
         let Some(uid) = self.session.active().map(|d| d.uid) else { return };
-        if self.held_losses.remove(&uid).is_some()
-            && self.notice.as_ref().is_some_and(|n| n.action.as_ref().is_some_and(|(_, dialog)| dialog == "saveLoss"))
-        {
+        let held = self.held_losses.remove(&uid).is_some() | self.held_save_errors.remove(&uid).is_some();
+        if held && self.notice.as_ref().is_some_and(|n| n.action.as_ref().is_some_and(|(_, dialog)| dialog == "saveLoss")) {
             self.notice = None;
         }
     }

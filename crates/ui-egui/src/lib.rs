@@ -328,6 +328,9 @@ pub struct SheetApp {
     accepted_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
     /// The losses AutoSave last held back for, per document uid, so it says so once.
     held_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
+    /// The save error AutoSave last surfaced for a document, with the revision it failed on, so a
+    /// refused save is shown once and the unchanged workbook is not re-encoded every two seconds.
+    held_save_errors: std::collections::HashMap<u64, (u64, String)>,
     /// What follows the save being run, until a question holds that save back and takes it along.
     after_save: Option<state::AfterSave>,
     /// A run of Tabs: (doc uid, sheet, column it started in, cell the last Tab landed on).

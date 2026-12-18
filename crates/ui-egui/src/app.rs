@@ -77,6 +77,7 @@ impl SheetApp {
             cut_text: None,
             accepted_losses: Default::default(),
             held_losses: Default::default(),
+            held_save_errors: Default::default(),
             after_save: None,
             tab_run: None,
             macros: macro_ui::MacroUi::default(),
@@ -550,6 +551,41 @@ mod lifecycle_tests {
         let saved_at = app.grid.last_autosave;
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
         assert_eq!(app.grid.last_autosave, saved_at, "the same change is not saved a second time");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    /// A refused AutoSave save is surfaced with a recovery action and leaves the workbook dirty.
+    fn autosave_surfaces_a_refused_save() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("gridcraft-autosave-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A directory named like the workbook makes file.save fail without a huge workbook.
+        let blocked = dir.join("blocked.xlsx");
+        std::fs::create_dir_all(&blocked).unwrap();
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        app.ui.autosave = true;
+        app.session.active_mut().unwrap().path = Some(blocked.to_string_lossy().into_owned());
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        let notice = app.notice.as_ref().expect("the refused AutoSave save is surfaced");
+        assert!(notice.text.contains("AutoSave could not save this workbook"), "{}", notice.text);
+        assert_eq!(notice.kind, NoticeKind::Warning);
+        assert!(notice.action.is_some(), "the notice offers a recovery action");
+        assert!(app.session.active().unwrap().is_dirty(), "the failed save leaves edits unsaved");
+
+        // An edit retries AutoSave; once the path is writable the save succeeds and clears the notice.
+        std::fs::remove_dir(&blocked).unwrap();
+        app.run("cell.set", serde_json::json!({"cell": "B1", "input": "7"})).unwrap();
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert!(blocked.is_file(), "an edit retries AutoSave");
+        assert!(!app.session.active().unwrap().is_dirty(), "the save clears the dirty state");
+        assert!(app.notice.as_ref().is_none_or(|n| !n.text.contains("AutoSave could not save")), "the error notice clears after a successful save");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
