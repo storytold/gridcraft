@@ -842,6 +842,29 @@ fn headless_structured_inspection_results_survive_their_dialog_requests() {
 }
 
 #[test]
+fn dialog_only_noops_do_not_enter_the_replay_journal() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
+    let prior = s.journal.clone();
+
+    // The command's menu form returns null and queues a dialog, so replay must
+    // not later invoke it with the same incomplete parameters.
+    let result = s.execute("home.formatCells", json!({})).unwrap();
+    assert!(result.is_null());
+    assert!(s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(name, _) if name == "formatCells")));
+    assert_eq!(s.journal, prior);
+
+    // The same incomplete call through the headless entry point reports the
+    // missing inputs and leaves the earlier real command intact.
+    assert!(s.execute_headless("home.formatCells", json!({})).is_err());
+    assert_eq!(s.journal, prior);
+
+    s.execute_headless("home.formatCells", json!({"range": "A1", "style": {"font": {"bold": true}}})).unwrap();
+    assert_eq!(s.journal.len(), prior.len() + 1);
+    assert_eq!(s.journal.last().map(|(id, _)| id.as_str()), Some("home.formatCells"));
+}
+
+#[test]
 fn a_call_that_only_opens_a_dialog_is_not_recorded() {
     // Menu-style calls with no parameters only queue their dialog; the dialog's confirming call
     // is the step, so playing the recording back runs each command once, with its parameters.

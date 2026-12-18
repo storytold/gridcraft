@@ -810,7 +810,8 @@ impl Session {
                 rec.attach_ran(ran);
             }
         }
-        if journals && self.journal_paused == 0 {
+        let dialog_only_noop = result.as_ref().is_ok_and(Json::is_null) && opened_dialog && !changed;
+        if journals && self.journal_paused == 0 && !dialog_only_noop {
             self.push_journal(id, cmd::journal_params(params));
         }
     }
