@@ -13,6 +13,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "selection.stats", "Selection Statistics", [], None, "{} → count, sum, average, min, max", has_doc, sel_stats),
         cmd!(query "history.list", "Undo History", [], None, "{} → undo/redo labels, grouping (an undo group is open)", has_doc, history),
         cmd!(query "app.commands", "List Commands", [], None, "{search?} → ids, labels, params", always, list_commands),
+        cmd!(query "data.validationRules", "Inspect Data Validation Rules", [], None, "{sheet?, cell?} → stored validation rules, optionally the first rule applying to cell; protected sheets are refused", has_doc, validation_rules),
     ]
 }
 
@@ -172,4 +173,119 @@ fn list_commands(s: &mut Session, p: &Json) -> Result<Json> {
         .map(|c| serde_json::to_value(c).unwrap_or_default())
         .collect();
     Ok(Json::Array(v))
+}
+
+fn validation_rules(s: &mut Session, p: &Json) -> Result<Json> {
+    if let Some(target) = p.get("sheet").filter(|value| !value.is_null()) {
+        match target {
+            Json::Number(number) => {
+                let index = number
+                    .as_u64()
+                    .and_then(|index| usize::try_from(index).ok())
+                    .ok_or_else(|| bad("sheet", "sheet index must be a nonnegative integer in range"))?;
+                if index >= s.doc()?.wb.sheets.len() {
+                    return Err(bad("sheet", "no such sheet"));
+                }
+            }
+            Json::String(_) => {}
+            _ => return Err(bad("sheet", "sheet must be a name or nonnegative integer index")),
+        }
+    }
+    let sheet = target_sheet(s, p)?;
+    let d = s.doc()?;
+    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    // The ordinary validation dialog does not gate reads on protection. This query does so
+    // deliberately because it returns configured formulas, which can disclose hidden logic.
+    if sh.protection.is_some() {
+        return Err(bad("data.validationRules", "validation rules are unavailable for a protected sheet"));
+    }
+    let cell = cell_param_on(s, p, "cell", sheet)?;
+    let project = |rule: &gridcraft_model::Validation| {
+        json!({
+            "ranges": rule.ranges.iter().map(|range| range.a1()).collect::<Vec<_>>(),
+            "kind": match rule.kind { gridcraft_model::ValidationKind::Any => "any", gridcraft_model::ValidationKind::Whole => "whole", gridcraft_model::ValidationKind::Decimal => "decimal", gridcraft_model::ValidationKind::List => "list", gridcraft_model::ValidationKind::Date => "date", gridcraft_model::ValidationKind::Time => "time", gridcraft_model::ValidationKind::TextLength => "textLength", gridcraft_model::ValidationKind::Custom => "custom" },
+            "operator": match rule.op { gridcraft_model::CfOperator::Between => "between", gridcraft_model::CfOperator::NotBetween => "notBetween", gridcraft_model::CfOperator::Equal => "equal", gridcraft_model::CfOperator::NotEqual => "notEqual", gridcraft_model::CfOperator::Greater => "greater", gridcraft_model::CfOperator::Less => "less", gridcraft_model::CfOperator::GreaterOrEqual => "greaterOrEqual", gridcraft_model::CfOperator::LessOrEqual => "lessOrEqual" },
+            "formula1": rule.f1,
+            "formula2": rule.f2,
+            "ignoreBlank": rule.allow_blank,
+            "inCellDropdown": rule.in_cell_dropdown,
+            "showInput": rule.show_input,
+            "inputTitle": rule.input_title,
+            "inputMessage": rule.input_message,
+            "showError": rule.show_error,
+            "errorTitle": rule.error_title,
+            "errorMessage": rule.error_message,
+            "errorStyle": match rule.error_style { gridcraft_model::ErrorStyle::Stop => "stop", gridcraft_model::ErrorStyle::Warning => "warning", gridcraft_model::ErrorStyle::Information => "information" },
+        })
+    };
+    let rules: Vec<Json> = match cell {
+        Some(cell) => sh.validations.iter().find(|rule| rule.ranges.iter().any(|range| range.contains(cell))).map(project).into_iter().collect(),
+        None => sh.validations.iter().map(project).collect(),
+    };
+    Ok(json!({"sheet": sh.name, "cell": cell.map(|c| c.a1()), "rules": rules}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validation_rules_are_read_only_and_can_filter_by_cell() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("data.validation", json!({"range":"A1:A3", "type":"whole", "operator":"greater", "formula1":"2", "ignoreBlank":false})).unwrap();
+        s.execute(
+            "data.validation",
+            json!({"range":"B1:B3", "type":"list", "formula1":"=\"red,blue\"", "inputTitle":"Pick", "inputMessage":"Choose one"}),
+        )
+        .unwrap();
+        s.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
+        s.execute("data.validation", json!({"sheet":"Other", "range":"B2", "type":"whole", "formula1":"5"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet":"Other"})).unwrap();
+        let selection_before = s.doc().unwrap().selection.clone();
+        let workbook_before = std::sync::Arc::clone(&s.doc().unwrap().wb);
+        let history_before = s.execute("history.list", json!({})).unwrap();
+
+        let all = s.execute("data.validationRules", json!({"sheet":"Sheet1"})).unwrap();
+        assert_eq!(s.execute("data.validationRules", json!({"sheet":0})).unwrap(), all);
+        assert_eq!(all["rules"].as_array().unwrap().len(), 2);
+        assert_eq!(all["rules"][0]["ranges"], json!(["A1:A3"]));
+        assert_eq!(all["rules"][0]["kind"], json!("whole"));
+        assert_eq!(all["rules"][0]["formula1"], json!("2"));
+        assert_eq!(all["rules"][0]["ignoreBlank"], json!(false));
+
+        let one = s.execute("data.validationRules", json!({"sheet":"Sheet1", "cell":"B2"})).unwrap();
+        assert_eq!(one["rules"].as_array().unwrap().len(), 1);
+        assert_eq!(one["rules"][0]["kind"], json!("list"));
+        assert_eq!(one["rules"][0]["formula1"], json!("\"red,blue\""));
+        let other = s.execute("data.validationRules", json!({"sheet":"Other", "cell":"B2"})).unwrap();
+        assert_eq!(other["sheet"], json!("Other"));
+        assert_eq!(other["rules"][0]["formula1"], json!("5"));
+        assert_eq!(s.doc().unwrap().selection, selection_before);
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &workbook_before));
+        assert_eq!(s.execute("history.list", json!({})).unwrap(), history_before);
+        for invalid_sheet in [json!(-1), json!(1.5), json!(true), json!([]), json!(99)] {
+            assert!(s.execute("data.validationRules", json!({"sheet":invalid_sheet})).is_err());
+        }
+        let bytes = s.execute("file.saveBytes", json!({"format":"xlsx"})).unwrap();
+        let mut reopened = Session::new();
+        reopened.execute("file.open", json!({"name":"validation-rules.xlsx", "base64":bytes["base64"]})).unwrap();
+        assert_eq!(reopened.execute("data.validationRules", json!({"sheet":"Sheet1", "cell":"A2"})).unwrap()["rules"][0]["formula1"], json!("2"));
+        let reopened_list = reopened.execute("data.validationRules", json!({"sheet":"Sheet1", "cell":"B2"})).unwrap();
+        assert_eq!(reopened_list["rules"][0]["formula1"], json!("\"red,blue\""));
+        assert_eq!(reopened_list["rules"][0]["inputTitle"], json!("Pick"));
+        let none = s.execute("data.validationRules", json!({"cell":"C1"})).unwrap();
+        assert_eq!(none["rules"], json!([]));
+    }
+
+    #[test]
+    fn validation_rules_refuse_protected_sheet_configuration() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("data.validation", json!({"range":"A1", "type":"list", "formula1":"=Secret!$A$1:$A$2"})).unwrap();
+        s.execute("review.protectSheet", json!({})).unwrap();
+        let err = s.execute("data.validationRules", json!({})).unwrap_err();
+        assert!(err.to_string().contains("protected sheet"), "{err}");
+    }
 }
