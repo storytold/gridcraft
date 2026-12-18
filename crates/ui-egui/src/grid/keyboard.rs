@@ -18,14 +18,20 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
     // An open filter menu owns the keyboard even when a click inside it left focus on nothing (#1516).
     // So do the fill menu (its Esc closes it, not the copy) and the right-drag that opens it (an
     // arrow key would move the selection the menu fills from), and a macro's question.
-    editing
+    let elsewhere = editing
         || app.dialog.is_some()
         || other_focus
         || app.message.is_some()
         || app.grid.filter_menu.is_some()
         || app.grid.fill_menu.is_some()
         || matches!(app.grid.drag, Drag::Fill { menu: true, .. })
-        || app.macros.question.is_some()
+        || app.macros.question.is_some();
+    if elsewhere && !other_focus {
+        // The grid still holds focus while a dialog or menu opened over it: release the key lock
+        // so Tab can move focus into the controls above it.
+        ctx.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter::default()));
+    }
+    elsewhere
 }
 
 /// Grid keyboard handling when no text field has focus.

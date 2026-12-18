@@ -309,9 +309,16 @@ fn keyboard_editing_a_stop_past_its_neighbour_keeps_editing_that_stop() {
 }
 
 fn focused_label(h: &egui_kittest::Harness<'static, SheetApp>) -> Option<String> {
-    [Role::Slider, Role::Button]
+    [Role::Slider, Role::Button, Role::ColorWell]
         .into_iter()
         .find_map(|role| h.get_all_by_role(role).filter(|n| n.accesskit_node().is_focused()).find_map(|n| n.accesskit_node().label()))
+}
+
+fn focused_stop_number(h: &egui_kittest::Harness<'static, SheetApp>) -> Option<usize> {
+    h.get_all_by_role(Role::Slider)
+        .filter(|n| n.accesskit_node().is_focused())
+        .find_map(|n| n.accesskit_node().label())
+        .and_then(|label| label.strip_prefix("Stop")?.parse().ok())
 }
 
 #[test]
@@ -329,7 +336,14 @@ fn keyboard_tab_reaches_stops_scrolled_out_of_the_built_rows() {
     assert!(built < total, "the list is virtualized: only {built} of {total} stops are built");
 
     // Tab from the first stop's slider through the built rows and past the last built one.
-    tab_until(&mut h, 0);
+    for _ in 0..200 {
+        if focused_stop_number(&h) == Some(1) {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.step();
+    }
+    assert_eq!(focused_stop_number(&h), Some(1), "Tab reaches the first stop's slider");
     let mut jumped = None;
     for _ in 0..200 {
         h.key_press(Key::Tab);
