@@ -4316,11 +4316,11 @@ fn three_d_horizontal_bars_use_the_value_axis_display_unit() {
     c.three_d = Some(Chart3d::default());
     c.format.y_axis.display_unit = Some(1000.0);
     c.format.y_axis.display_unit_label = true;
-    let data = ChartData {
-        categories: ["A", "B"].map(String::from).to_vec(),
-        series: vec![series("S", &[1000.0, 3000.0], [20, 96, 130, 255], c.kind)],
-        ..Default::default()
-    };
+    // The fixture's currency format rounds the scaled fractional ticks, so keep a numeric format
+    // to verify the display-unit scaling on parseable labels.
+    let mut s = series("S", &[1000.0, 3000.0], [20, 96, 130, 255], c.kind);
+    s.number_format = "General".into();
+    let data = ChartData { categories: ["A", "B"].map(String::from).to_vec(), series: vec![s], ..Default::default() };
     let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
     let ticks: Vec<_> = prims
         .iter()

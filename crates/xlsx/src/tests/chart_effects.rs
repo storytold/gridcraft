@@ -254,13 +254,18 @@ fn an_empty_native_effect_list_still_clears_the_stored_inner_shadow() {
     };
     let effects = ChartEffects { inner_shadow: Some(shadow), ..Default::default() };
     let stored = ChartFormat {
-        text: [("title".into(), ChartTextFormat { effects: effects.clone(), ..Default::default() })].into_iter().collect(),
+        // A non-effect property keeps the role alive after the empty native effect list clears
+        // the shadow; sanitize_chart_format drops an all-default entry.
+        text: [("title".into(), ChartTextFormat { size: Some(22.0), effects: effects.clone(), ..Default::default() })].into_iter().collect(),
         series: [(
             0,
             ChartSeriesFormat {
-                label_points: [(0, ChartPointLabels { text: ChartTextFormat { effects, ..Default::default() }, ..Default::default() })]
-                    .into_iter()
-                    .collect(),
+                label_points: [(
+                    0,
+                    ChartPointLabels { show_value: Some(true), text: ChartTextFormat { effects, ..Default::default() }, ..Default::default() },
+                )]
+                .into_iter()
+                .collect(),
                 ..Default::default()
             },
         )]

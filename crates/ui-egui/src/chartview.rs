@@ -490,6 +490,15 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                     ]
                     .contains(&Some(*color))
                 {
+                    // A tick's own colour names its axis role regardless of orientation: tick
+                    // marks run perpendicular to the baseline they belong to.
+                    let x_tick = chart.format.x_axis.tick_line.color == Some(*color);
+                    let y_tick = chart.format.y_axis.tick_line.color == Some(*color);
+                    match (x_tick, y_tick) {
+                        (true, false) => return remember(ChartElement::XAxis),
+                        (false, true) => return remember(ChartElement::YAxis),
+                        _ => {}
+                    }
                     // Axis roles are semantic: the x role is the category axis and the y role the
                     // value axis. Horizontal bars swap their drawn orientation (x vertical, y
                     // horizontal), so a horizontal line selects the value role only there.
@@ -1784,6 +1793,12 @@ mod selection_tests {
         chart.format.x_axis.line.width = Some(1.5);
         chart.format.y_axis.line.color = Some([40, 50, 60, 255]);
         chart.format.y_axis.line.width = Some(1.5);
+        // Explicitly coloured ticks own their axis role even though the horizontal bar layout
+        // draws them perpendicular to that axis's baseline.
+        chart.format.x_axis.major_tick = Some("out".into());
+        chart.format.x_axis.tick_line.color = Some([70, 80, 90, 255]);
+        chart.format.y_axis.major_tick = Some("in".into());
+        chart.format.y_axis.tick_line.color = Some([100, 110, 120, 255]);
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
             let data = gridcraft_chart::resolve(wb, 0, &chart);
@@ -1807,6 +1822,45 @@ mod selection_tests {
             let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(chart.anchor.width, chart.anchor.height));
             let hit = element_at(ui, wb, 0, &chart, rect, axis_pt);
             assert_eq!(hit, ChartElement::XAxis, "the vertical category-axis line selects the x role");
+            // The category tick is a short horizontal mark pointing out of the plot at plot.x;
+            // click its plot-side end so the category label's hit box does not cover the point.
+            let category_tick_pt = drawing
+                .prims
+                .iter()
+                .find_map(|prim| match prim {
+                    Prim::Line { pts, color, .. } if *color == [70, 80, 90, 255] => {
+                        let y = pts.first()?[1];
+                        let x = pts.iter().map(|q| q[0]).fold(f32::MIN, f32::max);
+                        Some(pos2(x - 0.5, y))
+                    }
+                    _ => None,
+                })
+                .expect("the horizontal bar category (x-role) tick");
+            assert_eq!(
+                element_at(ui, wb, 0, &chart, rect, category_tick_pt),
+                ChartElement::XAxis,
+                "an explicitly coloured horizontal bar category tick selects the x role"
+            );
+            // The value ticks are vertical marks pointing into the plot from the bottom edge;
+            // click the rightmost one clear of the category-axis baseline and label boxes.
+            let value_tick_pt = drawing
+                .prims
+                .iter()
+                .filter_map(|prim| match prim {
+                    Prim::Line { pts, color, .. } if *color == [100, 110, 120, 255] => {
+                        let x = pts.first()?[0];
+                        let y = pts.iter().map(|q| q[1]).fold(f32::INFINITY, f32::min);
+                        Some(pos2(x, y + 1.0))
+                    }
+                    _ => None,
+                })
+                .max_by(|a, b| a.x.total_cmp(&b.x))
+                .expect("the horizontal bar value (y-role) tick");
+            assert_eq!(
+                element_at(ui, wb, 0, &chart, rect, value_tick_pt),
+                ChartElement::YAxis,
+                "an explicitly coloured horizontal bar value tick selects the y role"
+            );
         });
         output.textures_delta.clear();
     }

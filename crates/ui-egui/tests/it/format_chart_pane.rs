@@ -67,6 +67,12 @@ fn select_element(h: &mut Harness, current: &str, label: &str) {
         .unwrap_or_else(|| panic!("the element list offers {label}"))
         .click_accesskit();
     h.run_steps(3);
+    // An AccessKit click does not deliver the pointer click egui's ComboBox uses to close its
+    // popup; dismiss the open list so the next selection is not swallowed as a click outside.
+    if h.get_all_by_role(Role::ListBox).next().is_some() {
+        h.get_by_role_and_label(Role::ComboBox, "Current Selection").click();
+        h.run_steps(3);
+    }
 }
 
 fn top(h: &Harness, label: &str) -> f32 {
@@ -1013,10 +1019,10 @@ fn horizontal_bar_axis_selector_names_and_3d_scale_controls_match_their_roles() 
     assert!(log.accesskit_node().is_disabled(), "3-D ignores logarithmic scale");
     assert!(h.query_by_label("Display Units").is_some(), "display units still apply in 3-D");
 
-    select_element(&mut h, "Chart Area", "Vertical (Category) Axis");
+    select_element(&mut h, "Horizontal (Value) Axis", "Vertical (Category) Axis");
     assert!(h.query_by_label("Categories in reverse order").is_some(), "the category axis keeps its reversal control");
     assert!(
-        h.get_all_by_role_and_label(Role::TextInput, "Minimum").find(|node| node.rect().left() > 800.0).is_none(),
+        h.query_all_by_role_and_label(Role::TextInput, "Minimum").all(|node| node.rect().left() <= 800.0),
         "the category axis has no numeric minimum"
     );
     select_element(&mut h, "Vertical (Category) Axis", "Vertical (Category) Axis Title");
