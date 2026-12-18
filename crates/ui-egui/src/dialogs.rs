@@ -1156,10 +1156,16 @@ impl Dialog {
                     let ch = sh.charts.iter().find(|c| Some(u64::from(c.id)) == id)?;
                     let data = gridcraft_chart::resolve(&doc.wb, si, ch);
                     let names: Vec<String> = data.series.iter().map(|x| x.name.clone()).collect();
+                    let scatter = ch.pivot.is_none()
+                        && matches!(ch.kind, gridcraft_engine::model::ChartKind::Scatter | gridcraft_engine::model::ChartKind::ScatterLines);
+                    let editable = ch.series.iter().take(if scatter { names.len() } else { 0 });
+                    let x_ranges: Vec<String> = editable.clone().map(|x| x.categories.clone().unwrap_or_default()).collect();
+                    let series_witness: Vec<Json> =
+                        editable.map(|x| json!({"name": x.name, "values": x.values, "categories": x.categories})).collect();
                     let cats = ch.series.first().and_then(|x| x.categories.clone()).unwrap_or_default();
-                    Some((ch.source.clone().unwrap_or_default(), cats, names))
+                    Some((ch.source.clone().unwrap_or_default(), cats, names, x_ranges, series_witness, scatter))
                 });
-                let Some((range, cats, names)) = found else {
+                let Some((range, cats, names, x_ranges, series_witness, scatter)) = found else {
                     app.message = Some(("Select Data".into(), "Select a chart first.".into()));
                     return None;
                 };
@@ -1167,7 +1173,7 @@ impl Dialog {
                 Dialog::custom(
                     "selectData",
                     "Select Data Source",
-                    json!({"chart": id, "range": eq(&range), "range0": eq(&range), "categories": eq(&cats), "categories0": eq(&cats), "names": names, "remove": []}),
+                    json!({"chart": id, "range": eq(&range), "range0": eq(&range), "categories": eq(&cats), "categories0": eq(&cats), "names": names, "remove": [], "xRanges": x_ranges, "seriesWitness": series_witness, "scatter": scatter, "sheetKey": app.sheet_key().map(|(doc, sheet)| json!([doc, sheet]))}),
                 )
             }
             "journal" => Dialog::custom("journal", "Action Journal", json!({})),
