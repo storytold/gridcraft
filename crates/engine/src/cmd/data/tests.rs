@@ -745,10 +745,12 @@ fn reapplying_hosted_totals_uses_literal_top_n_statistics() {
     s.execute("cell.set", json!({"cell": "B4", "input": "30"})).unwrap();
     s.execute(
         "range.setValues",
-        json!({"range": "D1", "values": [["Table group", "Visible"], ["x", "Pass"], ["y", "Pass"], ["z", "Pass"], ["u", "Drop"], ["v", "Pass"]]}),
+        json!({"range": "F1", "values": [["Table group", "Visible"], ["x", "Pass"], ["y", "Pass"], ["z", "Pass"], ["u", "Drop"], ["v", "Pass"]]}),
     )
     .unwrap();
-    s.execute("insert.table", json!({"range": "D1:E6", "header": true})).unwrap();
+    s.execute("insert.table", json!({"range": "F1:G6", "header": true})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().tables[0].range.a1(), "A1:C4");
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().tables[1].range.a1(), "F1:G6");
     {
         let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
         sh.tables[0].filter_button = true;
@@ -776,14 +778,14 @@ fn reapplying_hosted_totals_uses_literal_top_n_statistics() {
     assert!(sh.is_row_hidden(1), "the host's data rows are evaluated with the totals row included in Top 1 statistics");
     assert!(sh.is_row_hidden(2));
     assert!(!sh.is_row_hidden(3));
-    s.execute("selection.set", json!({"cell": "G1"})).unwrap();
+    s.execute("selection.set", json!({"cell": "I1"})).unwrap();
     s.execute("data.reapply", json!({})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(sh.is_row_hidden(1), "an outside selection resolves back to the hosted filter");
     assert!(sh.is_row_hidden(2), "the totals-inclusive Top 1 also excludes this target-table-passing row");
     assert!(!sh.is_row_hidden(3));
 
-    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("selection.set", json!({"cell": "F1"})).unwrap();
     s.execute("data.reapply", json!({})).unwrap();
     {
         let sh = s.doc().unwrap().wb.active().unwrap();
@@ -802,7 +804,7 @@ fn reapplying_hosted_totals_uses_literal_top_n_statistics() {
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(sh.is_row_hidden(2));
     assert!(sh.is_row_hidden(4));
-    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("selection.set", json!({"cell": "F1"})).unwrap();
     s.execute("data.clearFilter", json!({})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(sh.is_row_hidden(2), "clearing the competing table preserves the literal Top 1 threshold");
