@@ -2600,6 +2600,15 @@ fn accounting_default_currency_uses_preference_and_position() {
         crate::display::cell_text(&d.wb, d.wb.active().unwrap(), CellRef::parse("A1").unwrap())
     };
 
+    // A damaged value loses only that setting: the other preferences load.
+    let damaged: crate::Prefs =
+        serde_json::from_str(r#"{"userName":"Kept","defaultAccountingCurrency":5,"accountingSymbolPosition":"JPY"}"#).unwrap();
+    assert_eq!(damaged.user_name, "Kept");
+    assert_eq!(damaged.default_accounting_currency, "USD");
+    assert_eq!(damaged.accounting_symbol_position, "auto");
+    let unknown: crate::Prefs = serde_json::from_str(r#"{"defaultAccountingCurrency":"JPY"}"#).unwrap();
+    assert_eq!(unknown.default_accounting_currency, "USD");
+
     // Old preferences keep the historical USD default.
     let old: crate::Prefs = serde_json::from_str(r#"{"userName":"Old"}"#).unwrap();
     assert_eq!(old.default_accounting_currency, "USD");

@@ -431,8 +431,10 @@ pub struct Prefs {
     pub default_font: String,
     pub default_font_size: f32,
     /// ISO currency code used by Home > Accounting when no symbol is given.
+    #[serde(deserialize_with = "lenient_accounting_currency")]
     pub default_accounting_currency: String,
     /// "auto", "before" or "after" the number.
+    #[serde(deserialize_with = "lenient_accounting_position")]
     pub accounting_symbol_position: String,
     pub sheets_in_new_workbook: usize,
     pub r1c1: bool,
@@ -446,6 +448,22 @@ pub struct Prefs {
     /// (at most [`recent::MAX`]; see [`recent`]). An application list, as in Excel.
     #[serde(deserialize_with = "recent::lenient")]
     pub recent_functions: Vec<String>,
+}
+
+/// Reads a saved string leniently: one of `allowed`, else `default` (a value of another type
+/// included), so a hand-edited or damaged `prefs.json` loses this setting, never the other
+/// preferences.
+fn lenient_choice<'de, D: serde::Deserializer<'de>>(d: D, allowed: &[&str], default: &str) -> std::result::Result<String, D::Error> {
+    let raw = <Json as serde::Deserialize>::deserialize(d)?;
+    Ok(raw.as_str().filter(|v| allowed.contains(v)).unwrap_or(default).to_string())
+}
+
+fn lenient_accounting_currency<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    lenient_choice(d, &["USD", "EUR", "GBP", "CHF"], "USD")
+}
+
+fn lenient_accounting_position<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    lenient_choice(d, &["auto", "before", "after"], "auto")
 }
 
 /// The selection statistics shown on the status bar, set with `view.statusBar`. Excel turns on

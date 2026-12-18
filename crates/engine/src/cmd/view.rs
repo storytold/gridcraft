@@ -246,10 +246,11 @@ fn show_objects(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Sets the application-wide Accounting preferences without needing a workbook.
 fn default_accounting(s: &mut Session, p: &Json) -> Result<Json> {
-    if p.get("currency").is_some_and(|v| !matches!(v.as_str(), Some("USD" | "EUR" | "GBP" | "CHF"))) {
+    // An explicit null reads as "not given", as for the other optional parameters.
+    if p.get("currency").is_some_and(|v| !v.is_null() && !matches!(v.as_str(), Some("USD" | "EUR" | "GBP" | "CHF"))) {
         return Err(bad("options.defaultAccounting", "currency must be USD, EUR, GBP or CHF"));
     }
-    if p.get("position").is_some_and(|v| !matches!(v.as_str(), Some("auto" | "before" | "after"))) {
+    if p.get("position").is_some_and(|v| !v.is_null() && !matches!(v.as_str(), Some("auto" | "before" | "after"))) {
         return Err(bad("options.defaultAccounting", "position must be auto, before or after"));
     }
 
@@ -620,6 +621,12 @@ mod tests {
 
         assert!(s.execute("options.defaultAccounting", json!({"currency": "JPY", "position": "before"})).is_err());
         assert!(s.execute("options.defaultAccounting", json!({"position": "invalid"})).is_err());
+        // An explicit null is "not given".
+        assert_eq!(
+            s.execute("options.defaultAccounting", json!({"currency": null, "position": "before"})).unwrap(),
+            json!({"currency": "EUR", "position": "before"})
+        );
+        s.execute("options.defaultAccounting", json!({"position": "after"})).unwrap();
         assert_eq!(s.prefs.default_accounting_currency, "EUR");
         assert_eq!(s.prefs.accounting_symbol_position, "after");
     }

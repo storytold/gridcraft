@@ -225,6 +225,8 @@ const COMMA: &str = "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)";
 
 /// Accounting Number Format with the currency symbol to use (Excel's own button takes the system
 /// currency; `symbol` is how the control channel picks another one, e.g. `"L"` for lempiras).
+/// Without `symbol` the saved default currency and position apply (Options › General); an
+/// explicit `symbol` always goes before the number.
 fn accounting(s: &mut Session, p: &Json) -> Result<Json> {
     let code = match str_param(p, "symbol") {
         Some(symbol) => {

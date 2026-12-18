@@ -1506,25 +1506,34 @@ fn column_autocomplete_folds_case_beyond_ascii() {
 
 #[test]
 fn accounting_currency_option_validates_and_persists() {
+    use egui::accesskit::Role;
     let mut h = harness(blank());
-    let app = h.state_mut();
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().run("file.options", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "USD");
 
-    assert_eq!(app.run("options.defaultAccounting", json!({})).unwrap(), json!({"currency": "USD", "position": "auto"}));
+    // Default currency box: EUR.
+    h.get_by_role_and_label(Role::ComboBox, "Default currency").click();
+    h.run_steps(3);
+    h.get_by_label("EUR (€)").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "EUR");
+    assert_eq!(h.state().session.prefs.accounting_symbol_position, "auto", "picking a currency leaves the position alone");
 
-    assert_eq!(
-        app.run("options.defaultAccounting", json!({"currency": "EUR", "position": "after"})).unwrap(),
-        json!({"currency": "EUR", "position": "after"})
-    );
+    // Currency position box: before the number.
+    h.get_by_role_and_label(Role::ComboBox, "Currency position").click();
+    h.run_steps(3);
+    h.get_by_label("Before number").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.accounting_symbol_position, "before");
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "EUR", "picking a position leaves the currency alone");
 
-    assert!(app.run("options.defaultAccounting", json!({"currency": "JPY"})).is_err());
-    assert!(app.run("options.defaultAccounting", json!({"position": "wrong"})).is_err());
-    assert_eq!(app.session.prefs.default_accounting_currency, "EUR");
-    assert_eq!(app.session.prefs.accounting_symbol_position, "after");
-
-    let saved = serde_json::to_string(&app.session.prefs).unwrap();
-    let restored: gridcraft_engine::Prefs = serde_json::from_str(&saved).unwrap();
-    assert_eq!(restored.default_accounting_currency, "EUR");
-    assert_eq!(restored.accounting_symbol_position, "after");
+    // The Accounting command now applies the chosen currency and position.
+    h.state_mut().run("home.accounting", json!({"range": "A1"})).unwrap();
+    let doc = h.state().session.active().unwrap();
+    let text = gridcraft_engine::display::cell_text(&doc.wb, doc.wb.active().unwrap(), CellRef::parse("A1").unwrap());
+    assert!(text.contains("€ 1,234.50"), "{text:?}");
 }
 
 #[test]
