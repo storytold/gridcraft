@@ -35,22 +35,14 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
             let sh = cx.sheet_mut(sheet)?;
             let filtered: Vec<u32> = sh.rows.keys().copied().filter(|r| sh.is_row_filtered(*r)).collect();
             let mut cleared = false;
-            let mut saved_only = None;
             if let Some(index) = sh.tables.iter().position(|t| t.name == name) {
-                let turning_off = sh.tables[index].filter_button;
+                let table = &mut sh.tables[index];
+                let turning_off = table.filter_button;
                 if turning_off {
-                    let table = &sh.tables[index];
                     // The sheet AutoFilter hosted on this table's header row is the table's filter too.
                     cleared =
                         sh.autofilter.as_ref().is_some_and(|af| af.range.start.row == table.range.start.row && af.range.intersects(&table.range));
-                    if !cleared
-                        && !table.filter.is_empty()
-                        && let Some(range) = table_filter_range(table)
-                    {
-                        saved_only = Some((index, range, table.filter.clone()));
-                    }
                 }
-                let table = &mut sh.tables[index];
                 table.filter_button = !table.filter_button;
                 if turning_off {
                     table.filter.clear();
@@ -84,9 +76,6 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
                         sh.rows.entry(r).or_default().hidden = true;
                     }
                 }
-                cx.structural = true;
-            } else if let Some((index, range, criteria)) = saved_only {
-                toggle_off_saved_table_filter(&mut cx.wb, sheet, index, range, &criteria);
                 cx.structural = true;
             }
             Ok(Json::Null)
@@ -235,7 +224,7 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         {
             table.filter.retain(|(saved_col, _)| *saved_col != table_col);
         }
-        let hosted = cx.wb.sheet(sheet).and_then(|sh| {
+        let hosted = cx.wb.sheet(sheet).filter(|sh| !sh.protection.as_ref().is_some_and(|protection| !protection.format_rows)).and_then(|sh| {
             let index = hosted_filter_table(sh)?;
             let af = sh.autofilter.as_ref()?;
             Some((af.range, collect_hosted_filter_by_specs(sh, index, af)))
@@ -821,48 +810,6 @@ fn apply_filter_specs_to_range(wb: &mut Workbook, sheet: usize, range: RangeRef,
     }
 }
 
-/// Removes a saved-only table filter from its former scope while retaining other active filters.
-fn toggle_off_saved_table_filter(wb: &mut Workbook, sheet: usize, index: usize, range: RangeRef, criteria: &[(u32, FilterCriterion)]) {
-    let hidden_rows = if let Some(sh) = wb.sheet(sheet) {
-        let first = range.start.row.saturating_add(1);
-        let last = range.end.row.min(gridcraft_core::MAX_ROWS - 1);
-        if first > last {
-            return;
-        }
-        sh.rows.range(first..=last).filter(|(_, info)| info.hidden).map(|(&row, _)| row).collect::<Vec<_>>()
-    } else {
-        return;
-    };
-    if hidden_rows.is_empty() {
-        return;
-    }
-
-    // An icon criterion intentionally uses the existing hidden state as its fallback, so it
-    // cannot independently prove that a hidden row belonged to the removed filter.
-    let target_criteria: Vec<_> = criteria.iter().filter(|(_, c)| !matches!(c, FilterCriterion::Icon { .. })).cloned().collect();
-    if target_criteria.is_empty() {
-        return;
-    }
-    let reveal_rows = if let Some(sh) = wb.sheet(sheet) {
-        let target = PreparedFilter::new(sh, range, &target_criteria);
-        let others = collect_table_filter_specs(sh, index);
-        let prepared_others: Vec<_> = others.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
-        hidden_rows
-            .into_iter()
-            .filter(|row| !target.row_passes(wb, sh, *row, false) && prepared_others.iter().all(|filter| filter.row_passes(wb, sh, *row, false)))
-            .collect::<Vec<_>>()
-    } else {
-        return;
-    };
-    if let Some(sh) = wb.sheet_mut(sheet) {
-        for row in reveal_rows {
-            if let Some(info) = sh.rows.get_mut(&row) {
-                info.hidden = false;
-            }
-        }
-    }
-}
-
 enum FilterTarget {
     Table { index: usize, range: RangeRef },
     Sheet,
@@ -965,6 +912,9 @@ fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u
 
 /// Resolves the selected table before the sheet filter and distinguishes an inactive table scope.
 fn selected_filter(sh: &Sheet, active: CellRef) -> Option<FilterTarget> {
+    if sh.protection.as_ref().is_some_and(|protection| !protection.format_rows) {
+        return Some(if sh.autofilter.is_some() { FilterTarget::Sheet } else { FilterTarget::InactiveTable });
+    }
     let hosted_table = hosted_filter_table(sh);
     if let Some((index, table)) = sh.tables.iter().enumerate().find(|(_, t)| t.range.contains(active) && (t.filter_button || !t.filter.is_empty()))
         && let Some(range) = table_filter_range(table)

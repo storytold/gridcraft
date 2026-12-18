@@ -264,64 +264,6 @@ fn reopened_table_filter_reapply_and_clear_preserve_competing_filter_rows() {
 }
 
 #[test]
-fn toggling_off_saved_table_filter_restores_only_its_excluded_rows() {
-    let mut s = Session::new();
-    s.new_workbook();
-    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Id"], ["Keep", 1], ["Drop", 2], ["Keep", 3], ["Keep", 4]]})).unwrap();
-    s.execute("range.setValues", json!({"range": "D1", "values": [["Kind", "Flag"], ["yes", "x"], ["yes", "x"], ["no", "x"], ["yes", "x"]]}))
-        .unwrap();
-    s.execute("insert.table", json!({"range": "A1:B5", "header": true})).unwrap();
-    s.execute("insert.table", json!({"range": "D1:E5", "header": true})).unwrap();
-    {
-        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
-        sh.tables[0].filter_button = true;
-        sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
-        sh.tables[1].filter_button = true;
-        sh.tables[1].filter = vec![(0, FilterCriterion::Values { values: vec!["yes".into()], blanks: false, identities: vec![] })];
-    }
-    s.execute("selection.set", json!({"cell": "A2"})).unwrap();
-    s.execute("data.reapply", json!({})).unwrap();
-    Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().rows.entry(1).or_default().hidden = true;
-
-    s.execute("data.filter", json!({})).unwrap();
-    let sh = s.doc().unwrap().wb.active().unwrap();
-    assert!(sh.rows[&1].hidden, "a manually hidden row that passed the target filter stays hidden");
-    assert!(!sh.rows[&2].hidden, "the row excluded only by the saved table filter is restored");
-    assert!(sh.rows[&3].hidden, "a row still excluded by the competing filter stays hidden");
-    assert!(!sh.is_row_hidden(4));
-    assert!(!sh.tables[0].filter_button);
-    assert!(sh.tables[0].filter.is_empty());
-    assert!(sh.tables[1].filter_button);
-    assert!(!sh.tables[1].filter.is_empty());
-}
-
-#[test]
-fn toggling_off_saved_table_filter_keeps_hidden_rows_for_icon_fallback() {
-    let mut s = Session::new();
-    s.new_workbook();
-    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Id"], ["Keep", 1], ["Drop", 2]]})).unwrap();
-    s.execute("range.setValues", json!({"range": "D1", "values": [["Kind", "Flag"], ["yes", "x"], ["no", "x"]]})).unwrap();
-    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
-    s.execute("insert.table", json!({"range": "D1:E3", "header": true})).unwrap();
-    {
-        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
-        sh.tables[0].filter_button = true;
-        sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
-        sh.tables[1].filter_button = true;
-        sh.tables[1].filter = vec![(1, FilterCriterion::Icon { set: "3Arrows".into(), id: Some(0) })];
-    }
-    s.execute("selection.set", json!({"cell": "A3"})).unwrap();
-    s.execute("data.reapply", json!({})).unwrap();
-    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(2));
-
-    s.execute("data.filter", json!({})).unwrap();
-    let sh = s.doc().unwrap().wb.active().unwrap();
-    assert!(sh.is_row_hidden(2), "an opaque remaining icon filter retains the originally hidden row");
-    assert!(sh.tables[0].filter.is_empty());
-    assert!(!sh.tables[1].filter.is_empty());
-}
-
-#[test]
 fn reapplying_a_table_uses_live_projection_over_competing_table_saved_criteria() {
     let mut s = Session::new();
     s.new_workbook();
