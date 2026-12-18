@@ -44,6 +44,30 @@ fn chart() -> Chart {
     }
 }
 
+/// Checks every prefixed element name resolves to a bound namespace with a namespace-aware XML
+/// reader, as a strict Office consumer does (the local-name reader accepts an unbound prefix).
+fn assert_bound_element_prefixes(xml: &str) {
+    use quick_xml::NsReader;
+    use quick_xml::events::Event;
+    use quick_xml::name::ResolveResult;
+
+    let mut reader = NsReader::from_reader(xml.as_bytes());
+    let mut buf = Vec::new();
+    loop {
+        let (unbound, eof) = {
+            let (namespace, event) = reader.read_resolved_event_into(&mut buf).expect("well-formed chart XML");
+            let unbound = (matches!(event, Event::Start(_) | Event::Empty(_)) && matches!(namespace, ResolveResult::Unknown(_)))
+                .then(|| format!("{namespace:?}"));
+            (unbound, matches!(event, Event::Eof))
+        };
+        assert!(unbound.is_none(), "unbound element namespace {unbound:?} in chart XML");
+        if eof {
+            break;
+        }
+        buf.clear();
+    }
+}
+
 fn workbook(charts: Vec<Chart>) -> Workbook {
     let mut sheet = Sheet::new("Data");
     sheet.charts = charts;
@@ -272,6 +296,7 @@ fn a_hidden_legend_picture_uses_a_media_reference_not_inline_bytes() {
     let (bytes, xml, rels) = saved_chart(&ch);
     assert!(!xml.contains("<c:legend"), "a hidden legend has no native element: {xml}");
     assert!(xml.contains(r#"<gc:media loc="legend" r:embed="rId1"/>"#), "the extension references the media part: {xml}");
+    assert_bound_element_prefixes(&xml);
     assert!(xml.contains("\"data\":\"\""), "the picture bytes are not base64-inlined in the chart part: {xml}");
     assert!(rels.contains("../media/image1.png"), "the chart part owns the media relationship: {rels}");
     assert_eq!(media(&bytes), data.to_vec(), "the media part holds the original bytes");

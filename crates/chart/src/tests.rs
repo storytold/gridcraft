@@ -611,6 +611,40 @@ fn styled_data_labels_fit_their_painted_style() {
     assert!(ApproxMeasure.text_width(text, size, bold) <= 292.0, "treemap painted width fits: {text}");
 }
 
+/// An outside label whose painted height (including its backdrop) exceeds the chart inset is
+/// rejected instead of being centered with a clipped backdrop and oversized text.
+#[test]
+fn outside_labels_whose_painted_height_does_not_fit_are_not_drawn() {
+    let data = |kind| ChartData {
+        categories: ["A".to_string(), "B".to_string()].to_vec(),
+        series: vec![series("Share", &[50.0, 50.0], [20, 96, 130, 255], kind)],
+        ..Default::default()
+    };
+    for kind in [ChartKind::Pie, ChartKind::Doughnut] {
+        let mut c = chart(kind);
+        c.title = None;
+        c.legend = LegendPos::None;
+        c.data_labels = true;
+        c.format.text.insert("data_labels".into(), gridcraft_model::ChartTextFormat { size: Some(36.0), ..Default::default() });
+        c.format.data_label_options = Some(ChartDataLabels {
+            position: Some("outsideEnd".into()),
+            fill: ChartSurface { fill: Some([9, 8, 7, 255]), ..Default::default() },
+            ..Default::default()
+        });
+        let short = render(&c, &data(kind), 600.0, 30.0, &ApproxMeasure);
+        assert!(
+            !short.iter().any(|p| matches!(p, Prim::Text { role, .. } if role == "data_labels")),
+            "{kind:?}: no 36 pt label fits a 30 pt-high chart inset: {short:?}"
+        );
+        assert!(
+            !short.iter().any(|p| matches!(p, Prim::Rect { fill: Some([9, 8, 7, 255]), .. })),
+            "{kind:?}: no clipped backdrop is queued: {short:?}"
+        );
+        let tall = render(&c, &data(kind), 600.0, 320.0, &ApproxMeasure);
+        assert!(tall.iter().any(|p| matches!(p, Prim::Text { role, .. } if role == "data_labels")), "{kind:?}: labels draw when height fits");
+    }
+}
+
 /// Outside labels whose legend-key swatch cannot fit are dropped instead of crossing the chart
 /// boundary; key-only labels keep drawing when their swatch fits.
 #[test]
@@ -700,6 +734,29 @@ fn treemap_data_labels_check_the_painted_size_and_swatch() {
         wide.iter().any(|p| matches!(p, Prim::Rect { w, h, .. } if (w - h).abs() < 0.01 && (*w - 30.6).abs() < 0.01)),
         "a key-only label whose swatch fits is drawn: {wide:?}"
     );
+}
+
+/// The treemap value label starts below the category as painted: a 36 pt axis font pushes the
+/// value down instead of overlapping it at the default 9 pt line height.
+#[test]
+fn treemap_value_label_starts_below_the_painted_category_font() {
+    let mut c = chart(ChartKind::Treemap);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = true;
+    c.format.text.insert("x_axis".into(), gridcraft_model::ChartTextFormat { size: Some(36.0), ..Default::default() });
+    let data =
+        ChartData { categories: vec!["A".into()], series: vec![series("t", &[10.0], [20, 96, 130, 255], ChartKind::Treemap)], ..Default::default() };
+    let prims = render(&c, &data, 300.0, 300.0, &ApproxMeasure);
+    let text_pos = |role: &str| {
+        prims.iter().find_map(|p| match p {
+            Prim::Text { role: r, y, .. } if r == role => Some(*y),
+            _ => None,
+        })
+    };
+    let category_y = text_pos("x_axis").expect("treemap category label");
+    let value_y = text_pos("data_labels").expect("treemap value label");
+    assert!(value_y >= category_y + 36.0 * 1.4 - 0.01, "the value starts below the 36 pt category: category_y={category_y} value_y={value_y}");
 }
 
 #[test]
@@ -4492,6 +4549,28 @@ fn a_series_label_block_inherits_the_group_number_format() {
     );
     let label = crate::render::point_label(&c, 0, 0, 12.0, ("0", "North", None, None)).expect("label");
     assert!(label.text.contains("12.00"), "the group number format applies to the series block: {}", label.text);
+}
+
+#[test]
+fn an_explicit_source_link_uses_the_series_format_over_the_group() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.data_labels = true;
+    c.format.data_label_options = Some(ChartDataLabels { number_format: Some("0.00".into()), ..Default::default() });
+    let mut series_labels = ChartDataLabels { number_format_linked: true, ..Default::default() };
+    series_labels.points.insert(1, ChartPointLabels { number_format_linked: true, ..Default::default() });
+    c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { data_labels: Some(series_labels), ..Default::default() });
+    let series_label = crate::render::point_label(&c, 0, 0, 12.0, ("0", "North", None, None)).expect("series label");
+    assert_eq!(series_label.text, "12", "a series source link uses the source format, not the group's 0.00");
+    let point_label = crate::render::point_label(&c, 0, 1, 12.0, ("0", "North", None, None)).expect("point label");
+    assert_eq!(point_label.text, "12", "a point source link uses the source format, not the group's 0.00");
+    if let Some(style) = c.format.series.get_mut(&0).and_then(|style| style.data_labels.as_mut()) {
+        style.number_format_linked = false;
+        if let Some(point) = style.points.get_mut(&1) {
+            point.number_format_linked = false;
+        }
+    }
+    let inherited = crate::render::point_label(&c, 0, 0, 12.0, ("0", "North", None, None)).expect("inherited label");
+    assert_eq!(inherited.text, "12.00", "an omitted numFmt still inherits the group format");
 }
 
 #[derive(Default)]

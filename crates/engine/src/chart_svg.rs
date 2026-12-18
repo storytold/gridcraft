@@ -53,7 +53,7 @@ enum ExportBytes<'a> {
     Sanitized(Vec<u8>),
 }
 
-impl ExportBytes<'_> {
+impl<'a> ExportBytes<'a> {
     fn bytes(&self) -> &[u8] {
         match self {
             Self::Original(data, _) => data,
@@ -61,24 +61,41 @@ impl ExportBytes<'_> {
         }
     }
 
-    fn mime(&self) -> &str {
+    fn mime(&self) -> &'a str {
         match self {
-            Self::Original(_, mime) => mime,
+            Self::Original(_, mime) => *mime,
             Self::Sanitized(_) => "image/png",
         }
     }
 }
 
-/// A distinct picture payload in first-use order, with the union of the source pixels every
-/// primitive using it can display.
-struct PictureUse<'a> {
+/// One distinct picture payload and the primitives that display it, collected before any
+/// pixel-size work so a payload is prepared, admitted and released one at a time.
+struct PictureGroup<'a> {
     data: &'a std::sync::Arc<Vec<u8>>,
     mime: &'a str,
     /// A primitive displays the whole source (no crop and no clip): nothing is hidden.
     full: bool,
-    size: Option<(usize, usize)>,
-    mask: Option<Vec<bool>>,
-    broken: bool,
+    draws: Vec<PictureDraw<'a>>,
+}
+
+struct PictureDraw<'a> {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    crop: Option<[f32; 4]>,
+    clip: Option<&'a [[f32; 2]]>,
+}
+
+/// Result of preparing one payload within the chart's preparation budget.
+enum PreparedPicture<'a> {
+    /// The payload cannot be exported (undecodable or hides everything); omit it.
+    Omit,
+    /// Preparing it would exceed the budget left: fail the chart deliberately before allocating
+    /// its mask or decoding it.
+    Exceeded,
+    Ready(ExportBytes<'a>),
 }
 
 fn picture_dimensions(data: &[u8]) -> Option<(usize, usize)> {
@@ -104,9 +121,11 @@ fn decode_rgba(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
     (image.width() as usize == w && image.height() as usize == h).then_some(image.into_raw())
 }
 
-/// Marks the source pixels one picture primitive can display in `mask`. The chart renderer
-/// scales the crop across the box and keeps only the pixels whose centres fall inside the mask
-/// polygon, so the pixel set is computed the same way here.
+/// Marks the source pixels one picture primitive can display in `mask`: the crop window, plus
+/// every pixel whose square intersects the clip polygon. A pixel is kept when its centre is
+/// inside or any part of it overlaps the visible region, so a 1×1 picture stretched over a
+/// doughnut ring is not dropped just because its centre falls in the hole. Pixels wholly outside
+/// the region stay unmarked and are zeroed before export.
 #[allow(clippy::too_many_arguments)]
 fn mark_visible_pixels(mask: &mut [bool], sw: usize, sh: usize, x: f32, y: f32, w: f32, h: f32, crop: Option<[f32; 4]>, clip: Option<&[[f32; 2]]>) {
     let [l0, t0, r0, b0] = crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
@@ -130,6 +149,7 @@ fn mark_visible_pixels(mask: &mut [bool], sw: usize, sh: usize, x: f32, y: f32, 
         clip.iter().map(|p| [(l0 + (r0 - l0) * ((p[0] - x) / w)) * sw as f32, (t0 + (b0 - t0) * ((p[1] - y) / h)) * sh as f32]).collect();
     let mut xs: Vec<f32> = Vec::new();
     for py in y0..y1 {
+        // Pixels whose centres the polygon covers.
         let scan = py as f32 + 0.5;
         xs.clear();
         for (k, p) in mapped.iter().enumerate() {
@@ -148,84 +168,132 @@ fn mark_visible_pixels(mask: &mut [bool], sw: usize, sh: usize, x: f32, y: f32, 
                 mask[py * sw + px] = true;
             }
         }
+        // Pixels whose square intersects the polygon boundary, even when their centre is outside
+        // the region. A segment crossing this row spans a continuous x range, so every column it
+        // covers touches the segment.
+        let row_top = py as f32;
+        let row_bottom = row_top + 1.0;
+        for (k, p) in mapped.iter().enumerate() {
+            let q = mapped.get((k + 1) % mapped.len()).copied().unwrap_or(*p);
+            let (py0, py1) = (p[1].min(q[1]), p[1].max(q[1]));
+            if py1 < row_top || py0 > row_bottom {
+                continue;
+            }
+            let (lo, hi) = if p[1] == q[1] {
+                if p[1] < row_top || p[1] > row_bottom {
+                    continue;
+                }
+                (p[0].min(q[0]), p[0].max(q[0]))
+            } else {
+                let ya = py0.max(row_top);
+                let yb = py1.min(row_bottom);
+                if ya > yb {
+                    continue;
+                }
+                let x_at = |y: f32| p[0] + (y - p[1]) * (q[0] - p[0]) / (q[1] - p[1]);
+                let (xa, xb) = (x_at(ya), x_at(yb));
+                (xa.min(xb), xa.max(xb))
+            };
+            if !(lo.is_finite() && hi.is_finite()) {
+                continue;
+            }
+            let first = (lo.floor().max(x0 as f32) as usize).min(x1);
+            let last = (hi.ceil().max(x0 as f32) as usize).min(x1);
+            for px in first..last {
+                mask[py * sw + px] = true;
+            }
+        }
     }
 }
 
 /// The distinct picture payloads in `prims`, in first-use order. Tiles that share an allocation
-/// share one entry, so a patterned picture fill is encoded once rather than once per tile. A
-/// cropped or shape-clipped payload is embedded with only the pixels it can display: clipped-away
-/// source bytes are zeroed so a page export never ships hidden picture content.
-fn export_pictures<'a>(prims: &'a [Prim]) -> Vec<(&'a std::sync::Arc<Vec<u8>>, &'a str, ExportBytes<'a>)> {
-    let mut uses: Vec<PictureUse<'a>> = Vec::new();
+/// share one group, so a patterned picture fill is encoded once rather than once per tile.
+fn collect_picture_groups<'a>(prims: &'a [Prim]) -> Vec<PictureGroup<'a>> {
+    let mut groups: Vec<PictureGroup<'a>> = Vec::new();
     for p in prims {
         let Prim::Image { x, y, w, h, data, mime, alpha, source, clip } = p else { continue };
         let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 };
         if data.is_empty() || alpha <= 0.0 || !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || *w <= 0.0 || *h <= 0.0 {
             continue;
         }
-        let index = match uses.iter().position(|u| std::sync::Arc::ptr_eq(u.data, data) && u.mime == mime.as_str()) {
+        let crop = source.and_then(full_crop);
+        let clip: Option<&'a [[f32; 2]]> = clip.as_deref().filter(|pts| pts.len() >= 3 && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+        let index = match groups.iter().position(|g| std::sync::Arc::ptr_eq(g.data, data) && g.mime == mime.as_str()) {
             Some(i) => i,
             None => {
-                uses.push(PictureUse { data, mime: mime.as_str(), full: false, size: None, mask: None, broken: false });
-                uses.len() - 1
+                groups.push(PictureGroup { data, mime: mime.as_str(), full: false, draws: Vec::new() });
+                groups.len() - 1
             }
         };
-        let use_ = &mut uses[index];
-        let crop = source.and_then(full_crop);
-        let clip: Option<&[[f32; 2]]> = clip.as_deref().filter(|pts| pts.len() >= 3 && pts.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+        let group = &mut groups[index];
         if crop.is_none() && clip.is_none() {
-            use_.full = true;
+            group.full = true;
             continue;
         }
-        if use_.full || use_.broken {
+        if group.full {
             continue;
         }
-        if use_.size.is_none() {
-            match picture_dimensions(data) {
-                Some(size) => use_.size = Some(size),
-                None => {
-                    use_.broken = true;
-                    continue;
-                }
-            }
-        }
-        let Some((sw, sh)) = use_.size else { continue };
-        let mask = use_.mask.get_or_insert_with(|| vec![false; sw * sh]);
-        mark_visible_pixels(mask, sw, sh, *x, *y, *w, *h, crop, clip);
+        group.draws.push(PictureDraw { x: *x, y: *y, w: *w, h: *h, crop, clip });
     }
+    groups
+}
+
+/// Prepares one payload, charging the mask, decoded RGBA and re-encoded PNG to the chart's
+/// preparation allowance so several large clipped fills cannot accumulate memory before the
+/// SVG size check runs. Masks and intermediate buffers are released before returning.
+fn prepare_picture<'a>(group: &PictureGroup<'a>, prep_used: &mut usize, budget: usize) -> PreparedPicture<'a> {
+    if group.full {
+        return PreparedPicture::Ready(ExportBytes::Original(group.data, group.mime));
+    }
+    let Some((sw, sh)) = picture_dimensions(group.data) else { return PreparedPicture::Omit };
+    let pixels = sw.saturating_mul(sh);
+    // Charge the bool mask and its decoded RGBA buffer before allocating either: both are live
+    // together while the mask is applied.
+    let cost = pixels.saturating_mul(5);
+    if prep_used.saturating_add(cost) > budget {
+        return PreparedPicture::Exceeded;
+    }
+    *prep_used = prep_used.saturating_add(cost);
+    let mut mask = vec![false; pixels];
+    for draw in &group.draws {
+        mark_visible_pixels(&mut mask, sw, sh, draw.x, draw.y, draw.w, draw.h, draw.crop, draw.clip);
+    }
+    if !mask.iter().any(|&visible| visible) {
+        return PreparedPicture::Omit;
+    }
+    if mask.iter().all(|&visible| visible) {
+        return PreparedPicture::Ready(ExportBytes::Original(group.data, group.mime));
+    }
+    let Some(mut pixels) = decode_rgba(group.data, sw, sh) else { return PreparedPicture::Omit };
+    for (i, &visible) in mask.iter().enumerate() {
+        if !visible {
+            pixels[i * 4..i * 4 + 4].fill(0);
+        }
+    }
+    drop(mask);
+    let Some(image) = image::RgbaImage::from_raw(sw as u32, sh as u32, pixels) else { return PreparedPicture::Omit };
+    let mut png = Vec::new();
+    if image::DynamicImage::ImageRgba8(image).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_err() {
+        return PreparedPicture::Omit;
+    }
+    if prep_used.saturating_add(png.len()) > budget {
+        return PreparedPicture::Exceeded;
+    }
+    *prep_used = prep_used.saturating_add(png.len());
+    PreparedPicture::Ready(ExportBytes::Sanitized(png))
+}
+
+/// Test helper: prepare every payload without a budget and return the bytes.
+#[cfg(test)]
+fn export_pictures<'a>(prims: &'a [Prim]) -> Vec<(&'a std::sync::Arc<Vec<u8>>, &'a str, ExportBytes<'a>)> {
+    let groups = collect_picture_groups(prims);
+    let mut prep_used = 0usize;
     let mut out = Vec::new();
-    for u in uses {
-        if u.full {
-            out.push((u.data, u.mime, ExportBytes::Original(u.data, u.mime)));
-            continue;
+    for group in groups {
+        if let PreparedPicture::Ready(bytes) = prepare_picture(&group, &mut prep_used, usize::MAX) {
+            let mime = bytes.mime();
+            out.push((group.data, mime, bytes));
         }
-        if u.broken {
-            continue;
-        }
-        let Some((sw, sh)) = u.size else { continue };
-        let Some(mask) = u.mask else { continue };
-        if mask.len() != sw * sh {
-            continue;
-        }
-        if !mask.iter().any(|&visible| visible) {
-            continue;
-        }
-        if mask.iter().all(|&visible| visible) {
-            out.push((u.data, u.mime, ExportBytes::Original(u.data, u.mime)));
-            continue;
-        }
-        let Some(mut pixels) = decode_rgba(u.data, sw, sh) else { continue };
-        for (i, &visible) in mask.iter().enumerate() {
-            if !visible {
-                pixels[i * 4..i * 4 + 4].fill(0);
-            }
-        }
-        let Some(image) = image::RgbaImage::from_raw(sw as u32, sh as u32, pixels) else { continue };
-        let mut png = Vec::new();
-        if image::DynamicImage::ImageRgba8(image).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_err() {
-            continue;
-        }
-        out.push((u.data, u.mime, ExportBytes::Sanitized(png)));
     }
     out
 }
@@ -239,26 +307,35 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, 
     );
     // A tiled picture fill repeats one payload across many primitives; encode each payload once
     // in `<defs>` so the base64 text does not multiply by the tile count and exhaust the page
-    // budget. Tiles that share an allocation share the symbol.
-    let pictures = export_pictures(prims);
-    let ids: Vec<String> = (0..pictures.len()).map(|i| format!("chart-pic-{chart_index}-{i}")).collect();
-    if !pictures.is_empty() {
-        let mut defs = String::from("<defs>");
-        for (i, (_, _, picture)) in pictures.iter().enumerate() {
-            let b64_len = picture.bytes().len().div_ceil(3).saturating_mul(4);
-            if out.len().saturating_add(defs.len()).saturating_add(b64_len).saturating_add(512) > budget {
-                return None;
-            }
-            let _ = write!(
-                defs,
-                "<symbol id=\"{id}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" image-rendering=\"auto\" href=\"data:{};base64,{}\"/></symbol>",
-                esc(picture.mime()),
-                crate::io::base64_encode(picture.bytes()),
-                id = ids[i]
-            );
+    // budget. Tiles that share an allocation share the symbol. Payloads are prepared one at a
+    // time within the remaining budget: no mask or decoded buffer is retained for the next one.
+    let groups = collect_picture_groups(prims);
+    let mut included = vec![false; groups.len()];
+    let mut defs = String::new();
+    let mut prep_used = 0usize;
+    for (gi, group) in groups.iter().enumerate() {
+        let bytes = match prepare_picture(group, &mut prep_used, budget) {
+            PreparedPicture::Exceeded => return None,
+            PreparedPicture::Omit => continue,
+            PreparedPicture::Ready(bytes) => bytes,
+        };
+        let b64_len = bytes.bytes().len().div_ceil(3).saturating_mul(4);
+        if out.len().saturating_add(defs.len()).saturating_add(b64_len).saturating_add(512) > budget {
+            return None;
         }
-        defs.push_str("</defs>");
+        let encoded = crate::io::base64_encode(bytes.bytes());
+        let _ = write!(
+            defs,
+            "<symbol id=\"chart-pic-{chart_index}-{gi}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" image-rendering=\"auto\" href=\"data:{};base64,{}\"/></symbol>",
+            esc(bytes.mime()),
+            encoded,
+        );
+        included[gi] = true;
+    }
+    if !defs.is_empty() {
+        out.push_str("<defs>");
         out.push_str(&defs);
+        out.push_str("</defs>");
     }
     for p in prims {
         if out.len() > budget {
@@ -304,13 +381,14 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, 
                 if alpha <= 0.0 {
                     continue;
                 }
-                let Some(id) = pictures
+                let Some(gi) = groups
                     .iter()
-                    .position(|(seen, seen_mime, _)| std::sync::Arc::ptr_eq(*seen, data) && *seen_mime == mime.as_str())
-                    .map(|i| &ids[i])
+                    .position(|group| std::sync::Arc::ptr_eq(group.data, data) && group.mime == mime.as_str())
+                    .filter(|&gi| included[gi])
                 else {
                     continue;
                 };
+                let id = format!("chart-pic-{chart_index}-{gi}");
                 let crop = source.and_then(full_crop);
                 // A degenerate polygon would clip everything away; drop it as the chart crate does.
                 let clip: Option<&[[f32; 2]]> =
@@ -781,7 +859,8 @@ mod tests {
         let img = image::load_from_memory(bytes).unwrap().to_rgba8();
         assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255], "inside the clip keeps its pixel");
         assert_eq!(img.get_pixel(0, 1).0, [255, 0, 0, 255]);
-        assert_eq!(img.get_pixel(1, 1).0, [0, 0, 0, 0], "outside the clip is zeroed");
+        assert_eq!(img.get_pixel(1, 1).0, [255, 0, 0, 255], "a pixel the triangle edge crosses is kept even with its centre outside");
+        assert_eq!(img.get_pixel(2, 1).0, [0, 0, 0, 0], "a pixel wholly outside the clip is zeroed");
         assert_eq!(img.get_pixel(0, 2).0, [0, 0, 0, 0]);
         assert_eq!(img.get_pixel(7, 0).0, [0, 0, 0, 0], "the hidden blue half is zeroed");
 
@@ -801,6 +880,47 @@ mod tests {
         let img = image::load_from_memory(exported[0].2.bytes()).unwrap().to_rgba8();
         assert_eq!(img.get_pixel(3, 0).0, [255, 0, 0, 255]);
         assert_eq!(img.get_pixel(7, 0).0, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_pixel_intersecting_the_clip_is_kept_when_its_center_is_outside() {
+        // A 1x1 source stretched over the whole box: its single pixel maps to the box centre,
+        // which lies outside this top strip, while the pixel itself overlaps the strip.
+        let png = encoded_png(1, 1, |_, _| [255, 0, 0, 255]);
+        let prim = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 20.0,
+            h: 20.0,
+            data: std::sync::Arc::new(png),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: Some(vec![[0.0, 0.0], [20.0, 0.0], [20.0, 4.0], [0.0, 4.0]]),
+        };
+        let svg = prims_svg(std::slice::from_ref(&prim), 20.0, 20.0, "");
+        assert!(svg.contains("<symbol id=\"chart-pic-0-0\""), "the intersecting 1x1 picture is exported: {svg}");
+        assert!(svg.contains("data:image/png;base64,"), "its payload is embedded: {svg}");
+    }
+
+    #[test]
+    fn picture_preparation_beyond_the_byte_budget_is_refused_before_allocating() {
+        // A 100x100 clipped picture costs 50 kB of mask + decoded pixels; its solid PNG is tiny,
+        // so only the preparation charge makes a 2 kB page budget refuse it before allocating.
+        let png = encoded_png(100, 100, |_, _| [255, 0, 0, 255]);
+        let prim = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 200.0,
+            h: 200.0,
+            data: std::sync::Arc::new(png),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: Some([0.0, 0.0, 0.5, 1.0]),
+            clip: None,
+        };
+        assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 200.0, 200.0, "", 2_000, 0), None);
+        assert!(prims_svg(std::slice::from_ref(&prim), 200.0, 200.0, "").contains("data:image/png;base64,"));
     }
 
     #[test]

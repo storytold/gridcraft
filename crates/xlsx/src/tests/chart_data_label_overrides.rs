@@ -400,10 +400,14 @@ fn relinked_native_label_number_formats_clear_the_stored_overrides() {
     let back = read(&relinked);
     let group = back.format.data_label_options.expect("group label options");
     assert_eq!(group.number_format, None, "an explicit source link clears the group override");
+    assert!(group.number_format_linked, "the explicit group source link is kept");
     assert_eq!(group.points[&2].number_format, None, "an explicit source link clears the point override");
+    assert!(group.points[&2].number_format_linked, "the explicit point source link is kept");
     let series = back.format.series[&0].data_labels.as_ref().expect("series label options");
     assert_eq!(series.number_format, None, "an explicit source link clears the series override");
+    assert!(series.number_format_linked, "the explicit series source link is kept");
     assert_eq!(series.points[&1].number_format, None, "an explicit source link clears the series point override");
+    assert!(series.points[&1].number_format_linked, "the explicit series point source link is kept");
 
     let omitted = chart_with_extension(r#"<c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:dLbls><c:showVal val="1"/></c:dLbls>"#, &stored);
     let back = read(&omitted);
@@ -413,6 +417,48 @@ fn relinked_native_label_number_formats_clear_the_stored_overrides() {
     let series = back.format.series[&0].data_labels.as_ref().expect("series label options");
     assert_eq!(series.number_format.as_deref(), Some("0.00"), "omitted numFmt keeps the stored series override");
     assert_eq!(series.points[&1].number_format.as_deref(), Some("0.0%"));
+}
+
+#[test]
+fn explicit_source_links_round_trip_at_point_and_series_scopes() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.data_label_options = Some(ChartDataLabels { number_format: Some("0.00".into()), ..Default::default() });
+    let mut series_labels = ChartDataLabels { number_format_linked: true, ..Default::default() };
+    series_labels.points.insert(1, ChartPointLabels { number_format_linked: true, ..Default::default() });
+    ch.format.series.insert(0, ChartSeriesFormat { data_labels: Some(series_labels), ..Default::default() });
+    let xml = written(&ch);
+    let series = xml.split("<c:ser>").nth(1).and_then(|part| part.split("</c:ser>").next()).expect("series element");
+    assert!(series.contains(r#"<c:numFmt formatCode="General" sourceLinked="1"/>"#), "the series source link is written: {xml}");
+    assert!(
+        series.contains(r#"<c:dLbl><c:idx val="1"/><c:numFmt formatCode="General" sourceLinked="1"/>"#),
+        "the point source link is written: {xml}"
+    );
+    let back = read(&xml);
+    let group = back.format.data_label_options.expect("group options stay");
+    assert_eq!(group.number_format.as_deref(), Some("0.00"), "the group override is kept");
+    let labels = back.format.series[&0].data_labels.as_ref().expect("series label options");
+    assert!(labels.number_format_linked, "the series source link survives a reopen");
+    assert!(labels.points[&1].number_format_linked, "the point source link survives a reopen");
+}
+
+/// With Data Labels off the writer emits only the role's text; reopening must not overwrite an
+/// options-layer size with the role's.
+#[test]
+fn disabling_data_labels_keeps_the_options_text_override() {
+    let mut ch = chart();
+    ch.data_labels = false;
+    ch.format.text.insert("data_labels".into(), ChartTextFormat { size: Some(10.0), ..Default::default() });
+    ch.format.data_label_options = Some(ChartDataLabels { text: ChartTextFormat { size: Some(24.0), ..Default::default() }, ..Default::default() });
+    let xml = written(&ch);
+    assert!(xml.contains(r#"sz="1000""#), "the disabled block carries the role text: {xml}");
+    let back = read(&xml);
+    assert_eq!(back.format.data_label_options.as_ref().expect("options").text.size, Some(24.0), "the options override survives");
+    assert_eq!(back.format.text.get("data_labels").and_then(|style| style.size), Some(10.0), "the role keeps its size");
+    let mut reenabled = back;
+    reenabled.data_labels = true;
+    let on = written(&reenabled);
+    assert!(on.contains(r#"sz="2400""#), "re-enabling labels restores the 24 pt override: {on}");
 }
 
 /// A series `c:dLbls` stating only a `numFmt` keeps inheriting the group's content flags: it

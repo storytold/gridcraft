@@ -299,8 +299,14 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             options.position = Some(position.to_string());
         }
         match crate::chart::native_number_format(dl.child("numFmt")) {
-            crate::chart::NativeNumberFormat::Code(code) => options.number_format = Some(code.to_string()),
-            crate::chart::NativeNumberFormat::Linked => options.number_format = None,
+            crate::chart::NativeNumberFormat::Code(code) => {
+                options.number_format = Some(code.to_string());
+                options.number_format_linked = false;
+            }
+            crate::chart::NativeNumberFormat::Linked => {
+                options.number_format = None;
+                options.number_format_linked = true;
+            }
             crate::chart::NativeNumberFormat::Unstated => {}
         }
         if let Some(separator) = dl.child("separator") {
@@ -312,7 +318,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         let states_effects = crate::chart::part_states_effects(dl);
         let native_text = crate::chart::text_props_from_part(dl);
         format.data_label_options = (!options.is_default()).then_some(options);
-        crate::chart::merge_native_data_label_text(&mut format, &native_text, states_effects);
+        crate::chart::merge_native_data_label_text(&mut format, &native_text, states_effects, true);
     }
     crate::chart::sanitize_chart_format(&mut format);
     // The horizontal gridlines are the value axis's `majorGridlines`, exactly what the writer
@@ -733,7 +739,9 @@ fn data_labels_xml(ch: &Chart) -> String {
     s.push('>');
     match options {
         Some(options) => {
-            if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
+            if options.number_format_linked {
+                s.push_str("<cx:numFmt formatCode=\"General\" sourceLinked=\"1\"/>");
+            } else if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
                 let _ = write!(s, "<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
             }
             let fill = without_picture_fallback(options.fill.clone());

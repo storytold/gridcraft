@@ -137,6 +137,7 @@ fn every_data_label_flag_separator_position_format_fill_and_text_round_trip() {
         separator: Some(" | ".into()),
         position: Some("outsideEnd".into()),
         number_format: Some("0.0%".into()),
+        number_format_linked: false,
         fill: ChartSurface {
             fill: Some([0x10, 0x20, 0x30, 0xFF]),
             border: Some([0x40, 0x50, 0x60, 0xFF]),

@@ -467,9 +467,19 @@ fn fit_outside_label(ctx: &Ctx, label: &PointLabel, (x, y): (f32, f32), area: Bx
     }
     let maxw = (2.0 * room - 6.0 - swatch).max(0.0);
     let text = ctx.fit_impl(&text, size, maxw, |t| ctx.tw_styled(t, size, bold, &style));
+    // A backdrop and the painted font decide the label's height: a 9 pt default box fits in
+    // less room than a 36 pt styled label with a 48.8 pt backdrop, which finalization would clip
+    // while leaving the full-size text primitive. A shortened-to-empty label paints only its
+    // legend-key swatch, so that is the height to check.
+    let swatch_side = if label.legend_key { (size * 0.85).max(1.0) } else { 0.0 };
+    let backdrop = label.fill.is_some() || ctx.format.data_label_options.as_ref().is_some_and(|options| !options.fill.is_default());
+    let painted_h = if text.is_empty() { swatch_side } else { size * 1.3 + if backdrop { 2.0 } else { 0.0 } };
+    if painted_h > area.h {
+        return None;
+    }
     let half = (swatch + ctx.tw_styled(&text, size, bold, &style)) / 2.0 + 1.0;
     let x = if area.w > 2.0 * half { x.clamp(area.x + half, area.right() - half) } else { area.cx() };
-    let y = if area.h > 2.0 * size { y.clamp(area.y + size, area.bottom() - size) } else { area.cy() };
+    let y = y.clamp(area.y + painted_h / 2.0, area.bottom() - painted_h / 2.0);
     Some((text, x, y))
 }
 
@@ -830,18 +840,20 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     for (j, v, b) in squarify(&items, area) {
         let fill = point_color(data, j);
         ctx.rect(b.x, b.y, b.w, b.h, fill, Some((WHITE, 1.5)));
-        if b.w > 24.0 && b.h > LABEL_SIZE * 1.6 {
-            let name = ctx.fit(&cat_label(data, j), ctx.font_size("x_axis", LABEL_SIZE), b.w - 8.0);
-            ctx.text_role("x_axis", b.x + 4.0, b.y + 4.0, &name, LABEL_SIZE, on(fill), HAlign::Left, VAlign::Top);
+        let cat_size = ctx.font_size("x_axis", LABEL_SIZE);
+        if b.w > 24.0 && b.h > cat_size * 1.6 {
+            let name = ctx.fit(&cat_label(data, j), cat_size, b.w - 8.0);
+            ctx.text_role("x_axis", b.x + 4.0, b.y + 4.0, &name, cat_size, on(fill), HAlign::Left, VAlign::Top);
             if chart.data_labels
                 && let Some(mut label) = point_label(chart, 0, j, v, (&s.number_format, &s.name, Some(&cat_label(data, j)), None))
             {
                 // Check the painted label, not the default font: a styled label is taller and
-                // wider than LABEL_SIZE, and a backdrop adds its own padding.
+                // wider than LABEL_SIZE, and a backdrop adds its own padding. The value starts
+                // below the category as painted, not below the default font's line height.
                 let (_, size, _, _) = ctx.label_paint(&label, LABEL_SIZE);
                 let backdrop = label.fill.is_some() || chart.format.data_label_options.as_ref().is_some_and(|options| !options.fill.is_default());
                 let painted_h = size * 1.3 + if backdrop { 2.0 } else { 0.0 };
-                let top = 4.0 + LABEL_SIZE * 1.4;
+                let top = 4.0 + cat_size * 1.4;
                 if b.h > top + painted_h {
                     label.text = ctx.fit_label(&label, LABEL_SIZE, b.w - 8.0);
                     if ctx.label_width(&label, LABEL_SIZE) <= b.w - 8.0 {

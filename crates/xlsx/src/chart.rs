@@ -1217,6 +1217,7 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, NativePointLab
             show_legend_key: flag("showLegendKey"),
             position: d.child_val("dLblPos").and_then(label_position_to_model).map(str::to_string),
             number_format: None,
+            number_format_linked: false,
             fill: Default::default(),
             text: Default::default(),
         };
@@ -1283,8 +1284,14 @@ fn read_data_label_options(
         // The number format applies independently of the content flags: a series that states
         // only `numFmt` keeps inheriting the group's content.
         match number_format {
-            NativeNumberFormat::Code(code) => block.number_format = Some(code.to_string()),
-            NativeNumberFormat::Linked => block.number_format = None,
+            NativeNumberFormat::Code(code) => {
+                block.number_format = Some(code.to_string());
+                block.number_format_linked = false;
+            }
+            NativeNumberFormat::Linked => {
+                block.number_format = None;
+                block.number_format_linked = true;
+            }
             NativeNumberFormat::Unstated => {}
         }
         if has_content {
@@ -1345,8 +1352,14 @@ fn read_data_label_options(
             options.position = Some(position.to_string());
         }
         match native_number_format(dl.child("numFmt")) {
-            NativeNumberFormat::Code(code) => options.number_format = Some(code.to_string()),
-            NativeNumberFormat::Linked => options.number_format = None,
+            NativeNumberFormat::Code(code) => {
+                options.number_format = Some(code.to_string());
+                options.number_format_linked = false;
+            }
+            NativeNumberFormat::Linked => {
+                options.number_format = None;
+                options.number_format_linked = true;
+            }
             NativeNumberFormat::Unstated => {}
         }
         merge_native_surface_with(&mut options.fill, dl.child("spPr"), pictures);
@@ -1717,8 +1730,10 @@ fn merge_point_labels(stored: Option<&gridcraft_model::ChartPointLabels>, native
     }
     if native.label.number_format.is_some() {
         merged.number_format = native.label.number_format.clone();
+        merged.number_format_linked = false;
     } else if native.linked_number_format {
         merged.number_format = None;
+        merged.number_format_linked = true;
     }
     if native.label.fill != Default::default() {
         merged.fill = native.label.fill.clone();
@@ -1946,7 +1961,19 @@ pub(crate) fn merge_native_data_label_text(
     format: &mut gridcraft_model::ChartFormat,
     native: &gridcraft_model::ChartTextFormat,
     states_effects: bool,
+    enabled_block: bool,
 ) {
+    // A disabled `dLbls` is written from the role alone (the options are suppressed natively
+    // while the labels are off), so its text belongs to the role. Routing it through the
+    // enabled-block ownership merge would overwrite an options-layer size with the role's.
+    if !enabled_block {
+        let role = format.text.entry("data_labels".to_string()).or_default();
+        merge_text_props(role, native);
+        if states_effects && native.effects.is_default() {
+            role.effects = gridcraft_model::ChartEffects::default();
+        }
+        return;
+    }
     let Some(options) = format.data_label_options.as_mut().filter(|options| options.text != gridcraft_model::ChartTextFormat::default()) else {
         let role = format.text.entry("data_labels".to_string()).or_default();
         merge_text_props(role, native);
@@ -2022,7 +2049,8 @@ fn merge_native_text(
         // The group `dLbls` `txPr` is the flattened merge of the role and the extension's
         // `data_label_options.text`: route each property to the layer that owns it.
         if role == "data_labels" {
-            merge_native_data_label_text(format, &native, states_effects);
+            let enabled = part.name == "dLbls" && d_lbls_shows(part);
+            merge_native_data_label_text(format, &native, states_effects, enabled);
             return;
         }
         let target = format.text.entry(role.to_string()).or_default();
@@ -2676,6 +2704,9 @@ pub(crate) fn sanitize_chart_format(format: &mut gridcraft_model::ChartFormat) {
     if let Some(mut options) = format.data_label_options.take() {
         options.position = options.position.take().and_then(|position| label_position_to_model(&position).map(str::to_string));
         options.number_format = options.number_format.take().filter(|format| !format.is_empty() && format.len() <= 256);
+        if options.number_format_linked {
+            options.number_format = None;
+        }
         options.fill.gradient = options.fill.gradient.take().and_then(|gradient| gradient.sanitized());
         options.fill.pattern = options.fill.pattern.take().and_then(|pattern| pattern.sanitized());
         options.fill.picture = options.fill.picture.take().and_then(|picture| picture.sanitized());
@@ -2851,7 +2882,7 @@ fn extension_xml_with(stored: &gridcraft_model::ChartFormat, prefix: &str, media
     serde_json::to_string(stored)
         .map(|format| {
             format!(
-                "<{prefix}:extLst><{prefix}:ext uri=\"{{CE01AC23-6FC7-453A-BE98-475249444346}}\"><gc:format xmlns:gc=\"urn:gridcraft:chart-format:1\">{}</gc:format>{media}</{prefix}:ext></{prefix}:extLst>",
+                "<{prefix}:extLst><{prefix}:ext uri=\"{{CE01AC23-6FC7-453A-BE98-475249444346}}\" xmlns:gc=\"urn:gridcraft:chart-format:1\"><gc:format>{}</gc:format>{media}</{prefix}:ext></{prefix}:extLst>",
                 esc(&format)
             )
         })
@@ -3683,7 +3714,7 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
 /// content flags. Empty when the series has nothing native to state.
 fn series_labels_xml(style: &gridcraft_model::ChartSeriesFormat, show_labels: bool, sink: &mut dyn PictureSink) -> String {
     let Some(labels) = style.data_labels.as_ref() else { return String::new() };
-    if labels.points.is_empty() && labels.number_format.is_none() && !(show_labels && !style.data_labels_inherit) {
+    if labels.points.is_empty() && labels.number_format.is_none() && !labels.number_format_linked && !(show_labels && !style.data_labels_inherit) {
         return String::new();
     }
     let mut body = String::new();
@@ -3699,7 +3730,9 @@ fn series_labels_xml(style: &gridcraft_model::ChartSeriesFormat, show_labels: bo
         }
         body.push_str(&point_labels_xml(*index, label, sink));
     }
-    if let Some(number_format) = labels.number_format.as_deref().filter(|format| !format.is_empty()) {
+    if labels.number_format_linked {
+        body.push_str("<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>");
+    } else if let Some(number_format) = labels.number_format.as_deref().filter(|format| !format.is_empty()) {
         let _ = write!(body, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
     }
     // Explicit series flags override the chart group's content natively, so a reader that
@@ -3861,7 +3894,9 @@ fn point_labels_xml(index: u16, label: &gridcraft_model::ChartPointLabels, sink:
         s.push_str("<c:delete val=\"1\"/></c:dLbl>");
         return s;
     }
-    if let Some(number_format) = label.number_format.as_deref().filter(|format| !format.is_empty()) {
+    if label.number_format_linked {
+        s.push_str("<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>");
+    } else if let Some(number_format) = label.number_format.as_deref().filter(|format| !format.is_empty()) {
         let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
     }
     s.push_str(&surface_xml_with(&label.fill, "c", sink));
@@ -3907,7 +3942,9 @@ fn dlbls(ch: &Chart, sink: &mut dyn PictureSink) -> String {
                     s.push_str(&point_labels_xml(*index, label, sink));
                 }
             }
-            if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
+            if options.number_format_linked {
+                s.push_str("<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>");
+            } else if let Some(number_format) = options.number_format.as_deref().filter(|format| !format.is_empty()) {
                 let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
             }
             s.push_str(&surface_xml_with(&options.fill, "c", sink));

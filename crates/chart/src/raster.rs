@@ -404,6 +404,7 @@ impl Canvas {
         let overlap = if defer { Vec::new() } else { self.take_carry_overlaps(min_row, max_row) };
         let mut overlap_index = 0usize;
         let mut processed_end = min_row;
+        let mut refused_scan = false;
         for py in min_row..max_row {
             for sub in &mut spans {
                 sub.clear();
@@ -435,7 +436,9 @@ impl Canvas {
                 }
                 let cost = (path.active.len() * SUB) as u64 + (path.x1 - path.x0) as u64;
                 if cost > self.work {
-                    self.work = 0;
+                    // Keep the remaining work for the accepted carried rows `finish_carry`
+                    // blends below: zeroing it here drops coverage the carry map no longer owns.
+                    refused_scan = true;
                     exhausted = true;
                     break;
                 }
@@ -484,6 +487,11 @@ impl Canvas {
             }
         }
         self.finish_carry(defer, deferred_runs, overlap, processed_end, batch.color);
+        if refused_scan {
+            // After the carry-only flush has used what is left, the scan allowance is spent so
+            // later fills skip building edge lists.
+            self.work = 0;
+        }
     }
 
     fn blend(&mut self, x: usize, y: usize, c: Rgba, cov: f32) {
@@ -1238,6 +1246,34 @@ mod tests {
         assert_eq!(stored, &vec![(0.0, 1.0)]);
         assert_eq!(stored.capacity(), stored.len(), "the retained copy holds no stale capacity");
         assert!(spans[0].capacity() >= 10_000, "the scanned buffer stays available as scratch");
+    }
+
+    /// A refused new scan leaves the remaining work for the accepted carried overlap rows, so a
+    /// one-pixel carried row still paints instead of being lost to a zeroed allowance.
+    #[test]
+    fn accepted_carry_still_blends_when_a_new_scan_is_refused() {
+        let mut cv = Canvas {
+            w: 2,
+            h: 4,
+            buf: vec![0; 32],
+            acc: Vec::new(),
+            work: u64::MAX,
+            opaque: None,
+            carry: BTreeMap::new(),
+            carry_entries: 0,
+            carry_color: None,
+        };
+        let carried: RowSpans = std::array::from_fn(|_| vec![(0.0, 1.0)]);
+        assert!(cv.insert_carry_run(2, 3, carried));
+        let rect = vec![vec![[0.0, 0.0], [1.0, 0.0], [1.0, 4.0], [0.0, 4.0]]];
+        cv.fill(&rect, [255, 0, 0, 255]);
+        // Row 0 scans for 2 edges * 4 sub-samples + 1 column = 9 and blends a 1 px span, leaving
+        // 2 of 12: not enough to scan row 1 (9), but enough to blend the carried row at y = 2.
+        cv.work = 12;
+        cv.flush_cover();
+        let at = |x: usize, y: usize| (y * 2 + x) * 4;
+        assert_eq!(&cv.buf[at(0, 2)..at(0, 2) + 4], &[255, 0, 0, 255], "the accepted carried row still blends");
+        assert_eq!(cv.work, 0, "the allowance is spent once the carry flush finishes");
     }
 
     /// When the carry map is too full to re-insert the unpainted middle of a split carried run,

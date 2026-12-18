@@ -156,9 +156,18 @@ pub(crate) fn point_label<'a>(
         ),
         (None, None) => (true, false, false, false, false),
     };
-    let series_label_format = series_options.and_then(|o| o.number_format.as_deref());
-    let group_label_format = chart.format.data_label_options.as_ref().and_then(|o| o.number_format.as_deref());
-    let number_format = point.and_then(|p| p.number_format.as_deref()).or(series_label_format).or(group_label_format);
+    // An explicit source link states "use the series' source format" and must beat the group's
+    // label override; an omitted numFmt inherits it. Outer `Some` means the scope states a
+    // format, inner `None` means the stated format is the source link.
+    let point_format = point.and_then(|p| if p.number_format_linked { Some(None) } else { p.number_format.as_deref().map(Some) });
+    let series_format = series_options.and_then(|o| if o.number_format_linked { Some(None) } else { o.number_format.as_deref().map(Some) });
+    let group_format =
+        chart.format.data_label_options.as_ref().and_then(|o| if o.number_format_linked { Some(None) } else { o.number_format.as_deref().map(Some) });
+    let number_format = match point_format.or(series_format).or(group_format) {
+        Some(Some(code)) => Some(code),
+        Some(None) => Some(series_number_format),
+        None => None,
+    };
     let fmt = Fmt::new(number_format.unwrap_or(series_number_format));
     let separator = options.and_then(|o| o.separator.as_deref()).unwrap_or(", ");
     let mut parts: Vec<String> = Vec::new();

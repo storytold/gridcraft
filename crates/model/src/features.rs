@@ -1214,6 +1214,10 @@ pub struct ChartPointLabels {
     pub position: Option<String>,
     /// Number format for this point's value; `None` keeps the chart-group format.
     pub number_format: Option<String>,
+    /// DrawingML `sourceLinked="1"`: this point's value uses the source cells' number format,
+    /// overriding the chart-group label format instead of inheriting it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub number_format_linked: bool,
     pub fill: ChartSurface,
     pub text: ChartTextFormat,
 }
@@ -1240,6 +1244,10 @@ pub struct ChartDataLabels {
     pub position: Option<String>,
     /// Number format for the values; `None` uses the series' own format.
     pub number_format: Option<String>,
+    /// DrawingML `sourceLinked="1"`: labels use the source cells' number format instead of the
+    /// chart-group format. Distinct from an omitted `numFmt`, which keeps inheriting the group.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub number_format_linked: bool,
     pub fill: ChartSurface,
     pub text: ChartTextFormat,
     /// Per-point label overrides (`c:dLbl`), keyed by the point's index in the series data.
@@ -1258,6 +1266,7 @@ impl Default for ChartDataLabels {
             separator: None,
             position: None,
             number_format: None,
+            number_format_linked: false,
             fill: ChartSurface::default(),
             text: ChartTextFormat::default(),
             points: std::collections::BTreeMap::new(),
@@ -2641,6 +2650,7 @@ mod tests {
             separator: Some(", ".into()),
             position: Some("outsideEnd".into()),
             number_format: Some("#,##0.0".into()),
+            number_format_linked: false,
             fill: ChartSurface { fill: Some([9, 8, 7, 255]), ..Default::default() },
             text: ChartTextFormat { size: Some(9.0), bold: Some(true), ..Default::default() },
             points: Default::default(),
