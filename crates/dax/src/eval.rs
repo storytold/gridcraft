@@ -522,17 +522,38 @@ impl<'a> Evaluator<'a> {
         // Without a row frame the answer must be a genuine singleton of the *visible* column, with
         // the `VALUES` collation: a filter of `{"missing"}` that matches no row, or one that matches
         // both `"A"` and `"a"` (one value), must not answer as if the column held one value. The
-        // storage path answers from the column's dictionary/keys; the row scan is the fallback.
-        let visible = match self.storage_distinct_values(table, column, &ctx.filters) {
-            Some(values) => values,
-            None => self.table(table, &ctx.filters).column(column),
+        // storage path reads only this column of the visible rows and stops at the second distinct
+        // value; the row scan is the fallback when storage cannot answer.
+        let mut first: Option<(ScalarKey, Scalar)> = None;
+        let mut single = true;
+        let mut visit = |value: Scalar| {
+            let key = distinct_key(&value);
+            match &first {
+                None => first = Some((key, value)),
+                Some((seen, _)) if *seen != key => single = false,
+                Some(_) => {}
+            }
+            single
         };
-        let mut distinct: BTreeMap<ScalarKey, Scalar> = BTreeMap::new();
-        for value in visible {
-            distinct.entry(distinct_key(&value)).or_insert(value);
+        if let Some(storage) = self.substrate()
+            && let Some(rows) = self.filtered_row_ids(table, &ctx.filters)
+        {
+            self.bump(|counters| &counters.distinct_values);
+            self.note_rows(rows.len());
+            for row in rows {
+                if !visit(storage.value(table, column, row).unwrap_or(Scalar::Blank)) {
+                    break;
+                }
+            }
+        } else {
+            for value in self.table(table, &ctx.filters).column(column) {
+                if !visit(value) {
+                    break;
+                }
+            }
         }
-        match distinct.len() {
-            1 => distinct.into_values().next().ok_or_else(|| EvalError::new("empty filter")),
+        match first {
+            Some((_, value)) if single => Ok(value),
             _ => Err(EvalError::new("a column reference needs a row or a single-value filter context")),
         }
     }

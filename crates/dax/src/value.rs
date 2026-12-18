@@ -250,8 +250,8 @@ impl Scalar {
 
     /// Comparison with DAX's blank coercion for `=`/ordering and case-insensitive strings.
     ///
-    /// `None` means the types are not comparable: text against a number or a logical, a Boolean
-    /// against a numeric value, and any pair with NaN. Text is never coerced to a number here —
+    /// `None` means the types are not comparable: text against a number or a logical, and any pair
+    /// with NaN. A Boolean against a numeric value is never `Equal` but orders above the number. Text is never coerced to a number here —
     /// arithmetic coerces numeric text (`to_number`), comparison does not — so the caller decides
     /// what an incomparable pair means (the evaluator maps it to FALSE for `=`/ordering and to an
     /// error where DAX raises one).
@@ -265,10 +265,12 @@ impl Scalar {
             (Scalar::String(a), Scalar::String(b)) => Some(a.to_lowercase().cmp(&b.to_lowercase())),
             (Scalar::String(_), _) | (_, Scalar::String(_)) => None,
             (Scalar::Boolean(a), Scalar::Boolean(b)) => Some(a.cmp(b)),
-            // DAX does not compare a logical value with a number: `TRUE() = 1` and the `IN`,
-            // `SWITCH` and `MIN`/`MAX` paths built on this ordering treat them as incomparable.
-            // BLANK is not numeric, so the BLANK-converts-to-FALSE rule above is unaffected.
-            (Scalar::Boolean(_), other) | (other, Scalar::Boolean(_)) if other.is_numeric() => None,
+            // A logical value is never equal to a number, but it still has a place in the order:
+            // a logical ranks above every number, the same rule `total_order` sorts by. So
+            // `TRUE() = 1` is FALSE, `TRUE() <> 1` is TRUE and `TRUE() >= 1` is TRUE. BLANK is not
+            // numeric, so the BLANK-converts-to-FALSE rule above is unaffected.
+            (Scalar::Boolean(_), number) if number.is_numeric() => Some(Ordering::Greater),
+            (number, Scalar::Boolean(_)) if number.is_numeric() => Some(Ordering::Less),
             // Two keys of the same integer variant compare exactly: above 2^53 the `f64` route
             // would report distinct values as equal, and `IN`/`=` must not.
             (Scalar::Integer(a), Scalar::Integer(b)) => Some(a.cmp(b)),
