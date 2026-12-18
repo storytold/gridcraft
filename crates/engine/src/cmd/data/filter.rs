@@ -232,7 +232,7 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         let hosted = hosted_index.and_then(|index| {
             cx.wb.sheet(sheet).and_then(|sh| {
                 let af = sh.autofilter.as_ref()?;
-                Some((af.range, collect_hosted_filter_by_specs(sh, index, af)))
+                Some((af.range, collect_hosted_filter_by_specs(sh, index, af, af.range)))
             })
         });
         if let Some((range, filters)) = hosted {
@@ -646,13 +646,16 @@ impl<'a> PreparedFilter<'a> {
     }
 }
 
+/// Whether a filter's rows can affect a target's data rows.
+fn filter_overlaps_data_rows(filter: RangeRef, target: RangeRef) -> bool {
+    let first = target.start.row.saturating_add(1);
+    let last = target.end.row.min(gridcraft_core::MAX_ROWS - 1);
+    first <= last && filter.start.row < last && filter.end.row >= first
+}
+
 /// Collects active worksheet and table filters, optionally limited to an affected data-row span.
 fn collect_sheet_filters(sh: &Sheet, affected: Option<RangeRef>) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
-    let rows = affected.map(|range| (range.start.row.saturating_add(1), range.end.row.min(gridcraft_core::MAX_ROWS - 1)));
-    if rows.is_some_and(|(first, last)| first > last) {
-        return Vec::new();
-    }
-    let overlaps = |range: RangeRef| rows.is_none_or(|(first, last)| range.start.row < last && range.end.row >= first);
+    let overlaps = |range: RangeRef| affected.is_none_or(|target| filter_overlaps_data_rows(range, target));
     let mut out = Vec::new();
     if let Some(af) = &sh.autofilter
         && !af.criteria.is_empty()
@@ -794,7 +797,7 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
 /// Recomputes row visibility for one filter's data rows using every effective filter on the sheet.
 fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef, table_index: usize) {
     let Some(sh) = wb.sheet(sheet) else { return };
-    let filters = collect_table_filter_specs(sh, table_index);
+    let filters = collect_table_filter_specs(sh, table_index, range);
     apply_filter_specs_to_range(wb, sheet, range, filters);
 }
 
@@ -872,13 +875,17 @@ fn hosted_live_criteria<'a>(table: &'a gridcraft_model::Table, af: &'a AutoFilte
 }
 
 /// Builds hosted FilterBy filters with live criteria on their literal mirror and stored criteria on their owners.
-fn collect_hosted_filter_by_specs(sh: &Sheet, index: usize, af: &AutoFilter) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+fn collect_hosted_filter_by_specs(sh: &Sheet, index: usize, af: &AutoFilter, affected: RangeRef) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
     let Some(table) = sh.tables.get(index) else { return Vec::new() };
     let Some(range) = table_filter_range(table) else { return Vec::new() };
-    let live_columns: HashSet<u32> = hosted_live_criteria(table, af).map(|(column, _)| column).collect();
-    let saved: Vec<_> = table.filter.iter().filter(|(column, _)| !live_columns.contains(column)).cloned().collect();
+    let saved: Vec<_> = if filter_overlaps_data_rows(range, affected) {
+        let live_columns: HashSet<u32> = hosted_live_criteria(table, af).map(|(column, _)| column).collect();
+        table.filter.iter().filter(|(column, _)| !live_columns.contains(column)).cloned().collect()
+    } else {
+        Vec::new()
+    };
     let mut filters = Vec::new();
-    if !af.criteria.is_empty() {
+    if !af.criteria.is_empty() && filter_overlaps_data_rows(af.range, affected) {
         filters.push((af.range, af.criteria.clone()));
     }
     if !saved.is_empty() {
@@ -889,13 +896,13 @@ fn collect_hosted_filter_by_specs(sh: &Sheet, index: usize, af: &AutoFilter) -> 
             return None;
         }
         let range = table_filter_range(other)?;
-        (!other.filter.is_empty()).then_some((range, other.filter.clone()))
+        (!other.filter.is_empty() && filter_overlaps_data_rows(range, affected)).then(|| (range, other.filter.clone()))
     }));
     filters
 }
 
 /// Collects effective filters, with each live table projection overriding that table's saved columns.
-fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+fn collect_table_filter_specs(sh: &Sheet, index: usize, affected: RangeRef) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
     let Some(table) = sh.tables.get(index) else { return Vec::new() };
     let Some(range) = table_filter_range(table) else { return Vec::new() };
     let hosted_table = hosted_filter_table(sh);
@@ -906,16 +913,12 @@ fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u
         && !af.criteria.is_empty()
         && host.range.end.row == af.range.end.row
     {
-        return collect_hosted_filter_by_specs(sh, host_index, af);
-    }
-    let mut criteria = table.filter.clone();
-    if hosted_table == Some(index)
-        && let Some(af) = sh.autofilter.as_ref()
-    {
-        overlay_hosted_filter(table, &mut criteria, af);
+        return collect_hosted_filter_by_specs(sh, host_index, af, affected);
     }
     let mut filters = Vec::new();
-    if let Some(af) = sh.autofilter.as_ref().filter(|af| hosted_table.is_none() && !af.criteria.is_empty()) {
+    if let Some(af) =
+        sh.autofilter.as_ref().filter(|af| hosted_table.is_none() && !af.criteria.is_empty() && filter_overlaps_data_rows(af.range, affected))
+    {
         filters.push((af.range, af.criteria.clone()));
     }
     filters.extend(sh.tables.iter().enumerate().filter_map(|(other_index, other)| {
@@ -923,6 +926,9 @@ fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u
             return None;
         }
         let range = table_filter_range(other)?;
+        if !filter_overlaps_data_rows(range, affected) {
+            return None;
+        }
         let mut criteria = other.filter.clone();
         if hosted_table == Some(other_index)
             && let Some(af) = sh.autofilter.as_ref()
@@ -931,8 +937,16 @@ fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u
         }
         (!criteria.is_empty()).then_some((range, criteria))
     }));
-    if !criteria.is_empty() {
-        filters.push((range, criteria));
+    if filter_overlaps_data_rows(range, affected) {
+        let mut criteria = table.filter.clone();
+        if hosted_table == Some(index)
+            && let Some(af) = sh.autofilter.as_ref()
+        {
+            overlay_hosted_filter(table, &mut criteria, af);
+        }
+        if !criteria.is_empty() {
+            filters.push((range, criteria));
+        }
     }
     filters
 }
@@ -1515,5 +1529,45 @@ mod unicode_filter_tests {
         assert_eq!(format_calls(|| drop(filter_choices(&wb, 0, 0))), non_blank, "with a criterion on the column");
         assert_eq!(filter_choices(&wb, 0, 0), expected(false));
         assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying the criterion");
+    }
+}
+
+#[cfg(test)]
+mod filter_collection_tests {
+    use super::*;
+
+    #[test]
+    fn filter_collectors_keep_same_row_tables_and_prune_off_band_owners() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Target", "Live"], ["Keep", "Yes"], ["Drop", "No"]]})).unwrap();
+        s.execute("range.setValues", json!({"range": "D1", "values": [["Neighbor", "Value"], ["Side", "x"], ["Other", "y"]]})).unwrap();
+        s.execute("range.setValues", json!({"range": "A4", "values": [["Boundary", "Value"], ["Adjacent", "z"]]})).unwrap();
+        s.execute("range.setValues", json!({"range": "G10", "values": [["Distant", "Value"], ["Far", "a"], ["Farther", "b"]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+        s.execute("insert.table", json!({"range": "D1:E3", "header": true})).unwrap();
+        s.execute("insert.table", json!({"range": "A4:B5", "header": true})).unwrap();
+        s.execute("insert.table", json!({"range": "G10:H12", "header": true})).unwrap();
+        {
+            let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+            let values = |value: &str| FilterCriterion::Values { values: vec![value.into()], blanks: false, identities: vec![] };
+            sh.tables[0].filter = vec![(0, values("Keep"))];
+            sh.tables[1].filter = vec![(0, values("Side"))];
+            sh.tables[2].filter = vec![(0, values("Adjacent"))];
+            sh.tables[3].filter = vec![(0, values("Far"))];
+            sh.autofilter = Some(AutoFilter { range: RangeRef::parse("A1:B3").unwrap(), criteria: vec![(1, values("Yes"))] });
+        }
+
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        let affected = RangeRef::parse("A1:B3").unwrap();
+        let af = sh.autofilter.as_ref().unwrap();
+        let hosted = collect_hosted_filter_by_specs(sh, 0, af, affected);
+        assert_eq!(
+            hosted.iter().map(|(range, _)| range.a1()).collect::<Vec<_>>(),
+            vec!["A1:B3".to_string(), "A1:B3".to_string(), "D1:E3".to_string()]
+        );
+
+        let table = collect_table_filter_specs(sh, 0, affected);
+        assert_eq!(table.iter().map(|(range, _)| range.a1()).collect::<Vec<_>>(), vec!["D1:E3".to_string(), "A1:B3".to_string()]);
     }
 }
