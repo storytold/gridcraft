@@ -334,6 +334,11 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
+        // Every pasted cell is written, blank ones too, unless blanks are skipped: a blank over
+        // an unstored array cell leaves no diff, so the partial-array check reads the area here.
+        if !skip_cells && !skip_blanks {
+            cx.written.extend(without_rows(pasted, &skip_rows).into_iter().map(|r| (dest_sheet, r)));
+        }
         if !link && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
             paste_validations(cx, src_sheet, src, dest_sheet, pasted, PasteMode { transpose, skip_blanks, skip_rows: &skip_rows })?;
         }

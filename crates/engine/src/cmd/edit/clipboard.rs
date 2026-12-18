@@ -319,6 +319,10 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     let html = str_param(p, "html").map(|html| crate::clip_html::table_cells(html, h, w)).unwrap_or_default();
     edit(s, |cx| {
         for (ri, row) in rows.iter().enumerate() {
+            // The cells this row writes, blanks included, for the partial-array check.
+            if let (false, Some(first)) = (row.is_empty(), at.offset(ri as i64, 0)) {
+                cx.written.push((sheet, RangeRef::new(first, first.offset_clamped(0, row.len() as i64 - 1))));
+            }
             for (ci, v) in row.iter().enumerate() {
                 let Some(c) = at.offset(ri as i64, ci as i64) else { continue };
                 let mut cell = input_to_cell(v, sheet, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));

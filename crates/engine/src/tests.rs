@@ -2440,6 +2440,48 @@ fn clearing_a_legacy_array_across_a_filtered_row_is_refused() {
 }
 
 #[test]
+fn empty_rows_in_set_values_dont_count_as_writing_a_legacy_array() {
+    // An empty row writes nothing, so `[[999],[],[]]` writes only the formula cell.
+    let mut s = legacy_array_c1_c3();
+    let e = s.execute("range.setValues", json!({"range": "C1", "values": [[999], [], []]})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [20.0, 40.0, 60.0].map(Value::Number));
+}
+
+#[test]
+fn a_whole_array_write_running_past_the_last_column_works() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10], [20], [30]]})).unwrap();
+    s.execute("selection.set", json!({"range": "XFD1:XFD3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "XFD1", "input": "=A1:A3*2", "array": true})).unwrap();
+    s.execute("range.setValues", json!({"range": "XFD1", "values": [[999, null], [null, null], [null, null]]})).unwrap();
+    assert_eq!([v(&s, "XFD1"), v(&s, "XFD2")], [Value::Number(999.0), Value::Empty]);
+}
+
+#[test]
+fn pasting_over_a_whole_legacy_array_with_blank_cells_works() {
+    let mut s = legacy_array_c1_c3();
+    s.execute("cell.set", json!({"cell": "G1", "input": "999"})).unwrap();
+    s.execute("edit.copy", json!({"range": "G1:G3"})).unwrap();
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [Value::Number(999.0), Value::Empty, Value::Empty]);
+}
+
+#[test]
+fn a_blank_written_over_a_legacy_arrays_formula_cell_alone_is_refused() {
+    let mut s = legacy_array_c1_c3();
+    let e = s.execute("range.setValues", json!({"range": "C1", "values": [[null]]})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    s.execute("edit.copy", json!({"range": "H1"})).unwrap();
+    let e = s.execute("edit.paste", json!({"at": "C1"})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [20.0, 40.0, 60.0].map(Value::Number));
+    // Blanks over the whole array clear it.
+    s.execute("range.setValues", json!({"range": "C1", "values": [[null], [null], [null]]})).unwrap();
+    assert_eq!(v(&s, "C2"), Value::Empty);
+}
+
+#[test]
 fn create_names_from_selection() {
     let names = |s: &Session| -> Vec<(String, String)> {
         let mut v: Vec<_> = s.doc().unwrap().wb.names.iter().map(|n| (n.name.clone(), n.formula.clone())).collect();

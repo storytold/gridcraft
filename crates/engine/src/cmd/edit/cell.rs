@@ -238,8 +238,10 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                 Some(a) => a.iter().collect(),
                 None => vec![row],
             };
-            if let (Some(first), Some(last)) = (start.offset(ri as i64, 0), start.offset(ri as i64, cols.len() as i64 - 1)) {
-                cx.written.push((sheet, RangeRef::new(first, last)));
+            // Only the cells the loop below visits: none for an empty row, and none past the
+            // sheet's last column.
+            if let (false, Some(first)) = (cols.is_empty(), start.offset(ri as i64, 0)) {
+                cx.written.push((sheet, RangeRef::new(first, first.offset_clamped(0, cols.len() as i64 - 1))));
             }
             for (ci, v) in cols.iter().enumerate() {
                 let Some(at) = start.offset(ri as i64, ci as i64) else { continue };

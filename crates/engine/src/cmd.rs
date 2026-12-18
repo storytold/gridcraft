@@ -657,8 +657,10 @@ pub(crate) fn locked_cell_error(sh: &gridcraft_model::Sheet, c: CellRef, unlocke
 
 /// Refuses an edit that put something into a cell of a multi-cell legacy array other than its
 /// formula cell, while the array stays (Excel: "You can't change part of an array."). The array
-/// would show its value there while the file kept the new content. Cells shifted by row and
-/// column edits aren't edits of their content, so structural commits aren't checked.
+/// would show its value there while the file kept the new content. Also refuses an edit of the
+/// formula cell that would remove the array while leaving some of its other cells unwritten
+/// (`replaced_part_of_array`). Cells shifted by row and column edits aren't edits of their
+/// content, so structural commits aren't checked.
 fn check_arrays(old: &Workbook, new: &Workbook, written: &[(usize, RangeRef)]) -> Result<()> {
     for (si, sh) in old.sheets.iter().enumerate() {
         if sh.spill.is_empty() {
@@ -701,13 +703,18 @@ pub(crate) fn legacy_array_at(sh: &gridcraft_model::Sheet, anchor: CellRef) -> O
 /// Whether an edit put new content into a multi-cell legacy array's formula cell without writing
 /// the rest of its cells (#3894): the array would vanish, its other results with it, though only
 /// one cell was changed. Re-entering the array over at least its range, or writing every one of
-/// its cells, replaces the whole array and is fine. A formula cell left empty can't be told apart
-/// from the whole array cleared or moved here, so clearing is guarded by the commands that clear.
+/// its cells, replaces the whole array and is fine. A formula cell left empty by a command that
+/// records what it wrote (a blank written over it alone) is refused the same way; one emptied by
+/// another command can't be told apart from the whole array cleared or moved here, so that
+/// clearing is guarded by the commands that clear.
 fn replaced_part_of_array(sh: &gridcraft_model::Sheet, after: &gridcraft_model::Sheet, diff: &[CellRef], written: &[RangeRef]) -> bool {
     sh.spill_ranges.keys().any(|&anchor| {
         let Some(range) = legacy_array_at(sh, anchor) else { return false };
         let now = after.cell(anchor);
-        if same_content(sh.cell(anchor), now) || !now.is_some_and(gridcraft_model::Cell::has_content) {
+        if same_content(sh.cell(anchor), now) {
+            return false;
+        }
+        if !now.is_some_and(gridcraft_model::Cell::has_content) && !written.iter().any(|w| w.contains(anchor)) {
             return false;
         }
         if now.and_then(|x| x.formula.as_ref()).and_then(|f| f.array).is_some_and(|a| a.start == anchor && a.contains_range(&range)) {
