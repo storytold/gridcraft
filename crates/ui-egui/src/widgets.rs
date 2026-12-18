@@ -132,9 +132,12 @@ pub fn big_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> (Res
         ui.painter().rect_filled(rect, 5.0, t.hover);
         ui.painter().line_segment([pos2(rect.left() + 4.0, split), pos2(rect.right() - 4.0, split)], Stroke::new(1.0, t.separator));
     }
-    for (part, r) in [(&main, main_rect), (&arrow, arrow_rect)] {
+    for (part, rect) in [(&main, main_rect), (&arrow, arrow_rect)] {
         if part.is_pointer_button_down_on() {
-            ui.painter().rect_filled(r, 5.0, t.pressed);
+            ui.painter().rect_filled(rect, 5.0, t.pressed);
+        }
+        if part.has_focus() {
+            ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
         }
     }
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.center().x, rect.top() + 21.0), vec2(30.0, 30.0)), icon, t.text);
@@ -648,7 +651,8 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
         |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(320.0);
-                ui.label(msg);
+                let label = ui.label(msg);
+                ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
             });
         },
     );
@@ -666,24 +670,35 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
     };
     let mut dismiss = false;
     let mut action: Option<(String, String)> = None;
-    egui::Panel::top("notice_bar").frame(egui::Frame::NONE.fill(bg).inner_margin(egui::Margin::symmetric(12, 0))).show(ui, |ui| {
+    egui::Panel::top("notice_bar").frame(egui::Frame::NONE.fill(bg).inner_margin(egui::Margin::symmetric(12, 4))).show(ui, |ui| {
+        // A long warning scrolls inside the bar rather than taking over the window.
+        let max_text_height = (ui.ctx().viewport_rect().height() * 0.2).clamp(48.0, 120.0);
         // Bottom border as a 1px strip spanning the bar.
         let bar = ui.max_rect();
         ui.painter().rect_stroke(bar, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
-        ui.horizontal_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-            icons::paint(
-                ui.painter(),
-                r,
-                match notice.kind {
-                    crate::NoticeKind::Warning => Icon::Lock,
-                    crate::NoticeKind::Info => Icon::Note,
-                },
-                border,
-            );
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(&notice.text).font(theme::ui_font(12.5)).color(t.text));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Lay out the controls before wrapping the message so a long warning cannot push them offscreen.
+        egui::containers::Sides::new().shrink_left().wrap().show(
+            ui,
+            |ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                icons::paint(
+                    ui.painter(),
+                    r,
+                    match notice.kind {
+                        crate::NoticeKind::Warning => Icon::Lock,
+                        crate::NoticeKind::Info => Icon::Note,
+                    },
+                    border,
+                );
+                ui.add_space(6.0);
+                // `Sides` centres its children, so the scroll area sits in a top-down layout to shrink to its text.
+                ui.vertical(|ui| {
+                    egui::ScrollArea::vertical().max_height(max_text_height).min_scrolled_height(max_text_height).show(ui, |ui| {
+                        ui.label(egui::RichText::new(&notice.text).font(theme::ui_font(12.5)).color(t.text));
+                    });
+                });
+            },
+            |ui| {
                 if icon_button(ui, Icon::Close, t.text_dim, "Dismiss", vec2(20.0, 20.0)).clicked() {
                     dismiss = true;
                 }
@@ -692,8 +707,8 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
                 {
                     action = Some((label.clone(), dialog.clone()));
                 }
-            });
-        });
+            },
+        );
     });
     if let Some((_, dialog)) = action {
         app.open_dialog(&dialog, serde_json::json!({}));

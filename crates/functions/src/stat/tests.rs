@@ -768,7 +768,23 @@ fn t_inv_zero_probability_returns_div0() {
     is_err(ev("T.INV", vec![n(1.0), n(1.0)]), CellError::Num);
     is_err(ev("T.INV", vec![n(1.1), n(1.0)]), CellError::Num);
     is_err(ev("T.INV", vec![n(0.0), n(0.0)]), CellError::Num);
-    is_err(ev("T.INV.2T", vec![n(0.0), n(1.0)]), CellError::Num);
+}
+
+#[test]
+fn t_inv_2t_zero_probability_depends_on_degrees_of_freedom() {
+    // Native Excel comparisons cover integer degrees for T.INV.2T.
+    // TINV and fractional degrees exercise the shared implementation and existing truncation.
+    for name in ["T.INV.2T", "TINV"] {
+        is_err(ev(name, vec![n(0.0), n(1.0)]), CellError::Div0);
+        is_err(ev(name, vec![n(0.0), n(1.9)]), CellError::Div0);
+        is_err(ev(name, vec![n(0.0), n(2.0)]), CellError::Num);
+        is_err(ev(name, vec![n(0.0), n(0.9)]), CellError::Num);
+        is_err(ev(name, vec![n(-0.1), n(1.0)]), CellError::Num);
+        is_err(ev(name, vec![n(1.1), n(2.0)]), CellError::Num);
+        assert_eq!(ev(name, vec![n(1.0), n(1.0)]), nv(0.0));
+        assert_eq!(ev(name, vec![n(1.0), n(2.0)]), nv(0.0));
+        close_tol(ev(name, vec![n(0.5), n(1.0)]), 1.0, 1e-12);
+    }
 }
 
 #[test]

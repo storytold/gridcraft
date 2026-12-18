@@ -26,6 +26,10 @@ impl gridcraft_chart::Measure for EguiMeasure<'_> {
         let font = if bold { theme::ui_bold(size * self.z) } else { theme::ui_font(size * self.z) };
         self.painter.layout_no_wrap(text.to_string(), font, Color32::BLACK).size().x / self.z.max(0.01)
     }
+
+    fn pixels_per_unit(&self) -> f32 {
+        self.z * self.painter.ctx().pixels_per_point()
+    }
 }
 
 /// Paints `chart` (not necessarily on the sheet: the Recommended Charts preview) scaled to fit
@@ -268,7 +272,8 @@ fn chart_prims(app: &SheetApp, p: &Painter, z: f32, wb: &Arc<Workbook>, si: usiz
     };
     // A series that calls NOW or RAND, directly or through a defined name, must be evaluated
     // again on every paint.
-    if gridcraft_chart::has_volatile_series(wb, si, ch) {
+    let mut names = || app.name_volatility.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(wb);
+    if gridcraft_chart::has_volatile_series_with(wb, si, ch, &mut names) {
         return render_chart(p, z, wb, si, ch).into();
     }
     let mut cache = app.chart_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -332,16 +337,23 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let fill = sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::TRANSPARENT);
         let line =
             if sp.format.no_line { Color32::TRANSPARENT } else { sp.line.resolve(&wb.theme).map(theme::color32).unwrap_or(Color32::DARK_GRAY) };
+        // DrawingML zero width is a device hairline (MS-OI29500, Part 1, 20.1.2.2.24).
+        let line_width = if sp.format.stroke_width_pt() == Some(0.0) {
+            Some(p.pixels_per_point().recip())
+        } else {
+            sp.format.stroke_width_pt().map(|width| width as f32 * (4.0 / 3.0) * geo.z)
+        };
+        let outline = Stroke::new(line_width.unwrap_or(1.0), line);
         match sp.kind {
             // WordArt is only its text (no fill or outline of its own).
             ShapeKind::WordArt => {}
             ShapeKind::Rectangle | ShapeKind::TextBox => {
                 p.rect_filled(r, 0.0, fill);
-                p.rect_stroke(r, 0.0, Stroke::new(1.0, line), StrokeKind::Inside);
+                p.rect_stroke(r, 0.0, outline, StrokeKind::Inside);
             }
             ShapeKind::RoundedRectangle => {
                 p.rect_filled(r, 10.0 * geo.z, fill);
-                p.rect_stroke(r, 10.0 * geo.z, Stroke::new(1.0, line), StrokeKind::Inside);
+                p.rect_stroke(r, 10.0 * geo.z, outline, StrokeKind::Inside);
             }
             ShapeKind::Ellipse => {
                 let pts: Vec<Pos2> = (0..64)
@@ -350,10 +362,10 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                         pos2(r.center().x + r.width() / 2.0 * a.cos(), r.center().y + r.height() / 2.0 * a.sin())
                     })
                     .collect();
-                p.add(PathShape::convex_polygon(pts, fill, Stroke::new(1.0, line)));
+                p.add(PathShape::convex_polygon(pts, fill, outline));
             }
             ShapeKind::Triangle => {
-                p.add(PathShape::convex_polygon(vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()], fill, Stroke::new(1.0, line)));
+                p.add(PathShape::convex_polygon(vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()], fill, outline));
             }
             ShapeKind::Ink => {
                 let pt = gridcraft_engine::cmd::draw::ink_width(sp);
@@ -378,7 +390,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 label = false;
             }
             ShapeKind::Line | ShapeKind::Arrow => {
-                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(2.0, line));
+                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(line_width.unwrap_or(2.0), line));
                 if sp.kind == ShapeKind::Arrow {
                     let d = (r.right_bottom() - r.left_top()).normalized();
                     let n = vec2(-d.y, d.x);
@@ -743,6 +755,7 @@ fn turn_shape(shape: &mut egui::Shape, c: Pos2, deg: f32) {
     match shape {
         Shape::Noop | Shape::Callback(_) | Shape::Band(_) => {}
         Shape::Vec(v) => v.iter_mut().for_each(|s| turn_shape(s, c, deg)),
+        Shape::PaintChunk(chunk) => std::sync::Arc::make_mut(chunk).iter_mut().for_each(|clipped| turn_shape(&mut clipped.shape, c, deg)),
         Shape::Circle(k) => t(&mut k.center),
         Shape::Ellipse(e) => {
             let pts = (0..64)

@@ -1,15 +1,18 @@
 //! Workbooks.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use gridcraft_core::DateSystem;
-use gridcraft_formula::Expr;
+use gridcraft_core::{DateSystem, RangeRef};
+use gridcraft_formula::{BinOp, Expr, SheetSel};
 use serde::{Deserialize, Serialize};
 
 use crate::cell::Formula;
 use crate::sheet::Sheet;
 use crate::style::{StyleTable, Theme};
+
+#[cfg(test)]
+mod name_parses;
 
 /// Most equation source, in bytes, one [`Workbook::refresh_equations`] lays out: about 2,500
 /// typical equations, or a few seconds of the slowest 4 KB sources.
@@ -82,7 +85,18 @@ impl WorkbookView {
     }
 }
 
-/// File › Options › Formulas › Calculation options, stored per workbook (`<calcPr>`).
+/// The workbook's imported convention for cell references supplied as text to INDIRECT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndirectReferenceSyntax {
+    ExcelA1,
+    ExcelR1C1,
+    CalcA1,
+    CalcA1ExcelA1,
+    Unspecified,
+}
+
+/// File › Options › Formulas › Calculation options, stored per workbook.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalcSettings {
     pub mode: CalcMode,
@@ -99,6 +113,9 @@ pub struct CalcSettings {
     /// GridCraft itself shows and takes A1 references.
     #[serde(default)]
     pub r1c1: bool,
+    /// The separate LibreOffice reference-string setting. Absent in ordinary Excel workbooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indirect_reference_syntax: Option<IndirectReferenceSyntax>,
 }
 
 impl Default for CalcSettings {
@@ -110,6 +127,7 @@ impl Default for CalcSettings {
             max_change: Self::DEFAULT_CHANGE,
             precision_as_displayed: false,
             r1c1: false,
+            indirect_reference_syntax: None,
         }
     }
 }
@@ -194,6 +212,172 @@ impl TextDefaults {
     }
 }
 
+/// A workbook's defined names, in order, with a revision that moves on every write and each
+/// definition's parse.
+///
+/// Read through `Deref` (it reads as `&[DefinedName]`); every write goes through
+/// [`Workbook::names_mut`] or [`DefinedNames::push`], which take a new revision first. So a writer
+/// can't leave the revision behind, and when two workbooks' revisions are equal their names are too: the engine's
+/// commit then skips comparing the names definition by definition. Revisions are drawn from one
+/// process-wide counter, also for a new or deserialised list, so two lists that weren't copied one
+/// from the other never share one. The counter wraps (`fetch_add`): it would have to take 2^64
+/// revisions to come back to one in use, where saturating would give every later write the same
+/// revision and skip real changes.
+///
+/// A definition is parsed when it is written, as a cell's formula is (`Formula::new`), never
+/// where it is used: the writer's guard parses every definition whose text changed when it is
+/// dropped, and [`DefinedNames::parsed`] hands the tree to the evaluator and the precedent walk.
+///
+/// Serialised as the list alone, and compared by the list alone: two workbooks with the same names
+/// are equal whatever their revisions.
+#[derive(Clone)]
+pub struct DefinedNames {
+    list: Vec<DefinedName>,
+    /// The parse of each definition in `list`, at the same place: its text and its tree.
+    parsed: Vec<ParsedDefinition>,
+    revision: u64,
+}
+
+/// A definition's text and its tree (`None` when the text doesn't parse). The tree depends on
+/// the text alone, so a definition that moves or comes back keeps it.
+#[derive(Clone)]
+struct ParsedDefinition {
+    text: Arc<str>,
+    expr: Option<Arc<Expr>>,
+}
+
+impl ParsedDefinition {
+    fn new(text: &str) -> ParsedDefinition {
+        ParsedDefinition { text: text.into(), expr: gridcraft_formula::parse_name(text).ok().map(Arc::new) }
+    }
+}
+
+/// The next revision of any workbook's defined names.
+fn next_names_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl DefinedNames {
+    fn new(list: Vec<DefinedName>) -> DefinedNames {
+        let mut names = DefinedNames { list, parsed: Vec::new(), revision: next_names_revision() };
+        names.parse_changed();
+        names
+    }
+    /// Adds one name at the end, parsing its definition and taking a new revision, as a write
+    /// through [`Workbook::names_mut`] does. A batch of names takes one guard instead.
+    pub fn push(&mut self, name: DefinedName) {
+        self.revision = next_names_revision();
+        self.parsed.push(ParsedDefinition::new(&name.formula));
+        self.list.push(name);
+    }
+    /// The parsed definition of the name at `position`, `None` when there is none or its text
+    /// doesn't parse.
+    pub fn parsed(&self, position: usize) -> Option<&Arc<Expr>> {
+        self.parsed.get(position)?.expr.as_ref()
+    }
+    /// Whether every definition's stored parse is kept beside its present text, for a cheap check
+    /// in debug builds that texts and parses stay aligned. It compares texts, in time linear in
+    /// their length, and parses nothing, so it doesn't check the trees themselves: that a tree is
+    /// the parse of the text beside it rests on `parse_changed`.
+    pub fn parses_follow_texts(&self) -> bool {
+        self.parsed.len() == self.list.len() && self.list.iter().zip(&self.parsed).all(|(n, p)| *p.text == *n.formula)
+    }
+    /// Parses each definition whose text differs from the one its stored parse came from. The
+    /// definitions before the first change keep their parses as they are, so names added at the
+    /// end cost their own parses and a comparison of the others' text; past the first change, a
+    /// definition whose old parse isn't at its own place finds it by its text, so one that moved
+    /// keeps its tree whether the list's length changed or not (one name removed and another
+    /// pushed leaves the length as it was).
+    fn parse_changed(&mut self) {
+        let first = self.list.iter().zip(&self.parsed).take_while(|(n, p)| *p.text == *n.formula).count();
+        if first == self.list.len() && first == self.parsed.len() {
+            return;
+        }
+        let old = self.parsed.split_off(first);
+        let mut moved: Option<std::collections::HashMap<&str, &ParsedDefinition>> = None;
+        for (offset, n) in self.list[first..].iter().enumerate() {
+            let kept = match old.get(offset) {
+                Some(p) if *p.text == *n.formula => Some(p),
+                _ if old.is_empty() => None,
+                _ => moved.get_or_insert_with(|| old.iter().map(|p| (&*p.text, p)).collect()).get(n.formula.as_str()).copied(),
+            };
+            self.parsed.push(kept.cloned().unwrap_or_else(|| ParsedDefinition::new(&n.formula)));
+        }
+    }
+}
+
+/// The defined names for writing, from [`Workbook::names_mut`]: when dropped, it parses each
+/// definition whose text changed. Take one for a batch of writes, not one per write, since the
+/// drop compares every definition's text.
+pub struct NamesMut<'a>(&'a mut DefinedNames);
+
+impl std::ops::Deref for NamesMut<'_> {
+    type Target = Vec<DefinedName>;
+    fn deref(&self) -> &Vec<DefinedName> {
+        &self.0.list
+    }
+}
+
+impl std::ops::DerefMut for NamesMut<'_> {
+    fn deref_mut(&mut self) -> &mut Vec<DefinedName> {
+        &mut self.0.list
+    }
+}
+
+impl Drop for NamesMut<'_> {
+    fn drop(&mut self) {
+        self.0.parse_changed();
+    }
+}
+
+impl Default for DefinedNames {
+    fn default() -> Self {
+        DefinedNames::new(Vec::new())
+    }
+}
+
+impl Serialize for DefinedNames {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.list.serialize(serializer)
+    }
+}
+
+/// Read as the list alone, and parsed once.
+impl<'de> Deserialize<'de> for DefinedNames {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::deserialize(deserializer).map(DefinedNames::new)
+    }
+}
+
+impl std::ops::Deref for DefinedNames {
+    type Target = [DefinedName];
+    fn deref(&self) -> &[DefinedName] {
+        &self.list
+    }
+}
+
+impl<'a> IntoIterator for &'a DefinedNames {
+    type Item = &'a DefinedName;
+    type IntoIter = std::slice::Iter<'a, DefinedName>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
+impl PartialEq for DefinedNames {
+    fn eq(&self, other: &Self) -> bool {
+        self.list == other.list
+    }
+}
+
+/// Printed as the list alone, as it is serialised and compared: the revision is not content.
+impl std::fmt::Debug for DefinedNames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.list.fmt(f)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocProps {
     pub title: String,
@@ -202,6 +386,9 @@ pub struct DocProps {
     pub company: String,
     pub keywords: String,
     pub description: String,
+    /// Exact custom document property XML. Missing in older native workbooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_properties: Option<crate::CustomProperties>,
 }
 
 /// One phonetic (furigana) run of a string item (`<rPh>`): the reading `text` and the range of the
@@ -248,7 +435,8 @@ pub struct PhoneticString {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Workbook {
     pub sheets: Vec<Arc<Sheet>>,
-    pub names: Vec<DefinedName>,
+    /// Written through [`Workbook::names_mut`] only (see [`DefinedNames`]).
+    pub names: DefinedNames,
     pub styles: StyleTable,
     pub theme: Theme,
     pub date_system: DateSystem,
@@ -281,6 +469,9 @@ pub struct Workbook {
     pub custom_lists: Vec<Vec<String>>,
     /// Named cell styles (Cell Styles gallery): name → style.
     pub cell_styles: Vec<(String, crate::style::Style)>,
+    /// Imported XLSX table-style definitions carried through an ordinary XLSX save.
+    #[serde(skip)]
+    pub preserved_table_styles: Option<Arc<crate::preserved::PreservedTableStyles>>,
     /// Phonetic (furigana) data of shared strings (`xl/sharedStrings.xml`), one entry per string
     /// text, so that an open + save keeps a Japanese workbook's readings. Written back next to the
     /// `<si>` holding the same text.
@@ -324,6 +515,13 @@ pub struct Workbook {
     /// Unmodelled file content kept for saving (package root and workbook level). Not in JSON.
     #[serde(skip)]
     pub preserved: Option<Arc<crate::preserved::Preserved>>,
+    /// The workbook's data model (`xl/model/item.data`) when the reader could not keep it: above
+    /// the per-part limit, or out of the keep budget (bytes or part slots) that parts kept before
+    /// it used up. The writer refuses to save such a workbook rather than write a package whose
+    /// data model (and the PivotTables built on it) is gone; `None` = the part is kept, or the
+    /// workbook never had one. Not in JSON.
+    #[serde(skip)]
+    pub dropped_model: Option<crate::preserved::DroppedPart>,
     /// The folder the workbook was read from, which relative paths to linked workbooks in
     /// `preserved` are relative to. Saving into another folder rewrites them from there. Not in JSON.
     #[serde(skip)]
@@ -371,20 +569,34 @@ pub struct WriteReservation {
 /// Copies (undo versions, a cloned workbook) take the value at the time of the copy.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(from = "usize", into = "usize")]
-pub struct ActiveSheet(AtomicUsize);
+pub struct ActiveSheet {
+    worksheet: AtomicUsize,
+    /// One plus the imported chart's index in the workbook's preserved sheets. Zero means
+    /// ordinary worksheet selection. Only XLSX uses this extra view state.
+    imported_chart: AtomicUsize,
+}
 
 impl ActiveSheet {
     pub fn get(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+        self.worksheet.load(Ordering::Relaxed)
     }
     pub fn set(&self, i: usize) {
-        self.0.store(i, Ordering::Relaxed);
+        self.worksheet.store(i, Ordering::Relaxed);
+        self.set_imported_chart(None);
+    }
+
+    pub fn imported_chart(&self) -> Option<usize> {
+        self.imported_chart.load(Ordering::Relaxed).checked_sub(1)
+    }
+
+    pub fn set_imported_chart(&self, chart: Option<usize>) {
+        self.imported_chart.store(chart.and_then(|index| index.checked_add(1)).unwrap_or(0), Ordering::Relaxed);
     }
 }
 
 impl From<usize> for ActiveSheet {
     fn from(i: usize) -> ActiveSheet {
-        ActiveSheet(AtomicUsize::new(i))
+        ActiveSheet { worksheet: AtomicUsize::new(i), imported_chart: AtomicUsize::new(0) }
     }
 }
 
@@ -396,13 +608,15 @@ impl From<ActiveSheet> for usize {
 
 impl Clone for ActiveSheet {
     fn clone(&self) -> ActiveSheet {
-        ActiveSheet::from(self.get())
+        let view = ActiveSheet::from(self.get());
+        view.set_imported_chart(self.imported_chart());
+        view
     }
 }
 
 impl PartialEq for ActiveSheet {
     fn eq(&self, other: &ActiveSheet) -> bool {
-        self.get() == other.get()
+        self.get() == other.get() && self.imported_chart() == other.imported_chart()
     }
 }
 
@@ -445,6 +659,18 @@ fn rewrite_text(t: &mut String, f: &dyn Fn(Expr) -> Expr) -> bool {
     rewrite_with(t, f, gridcraft_formula::parse)
 }
 
+/// A parsed name reference, allowing parentheses but excluding quoted labels.
+fn reference_name(formula: &str) -> Option<String> {
+    let mut expr = gridcraft_formula::parse(formula.trim()).ok()?;
+    loop {
+        match expr {
+            Expr::Paren(inner) => expr = *inner,
+            Expr::Name(name) => return Some(name),
+            _ => return None,
+        }
+    }
+}
+
 impl Workbook {
     /// Rewrites every reference the workbook holds with `f`, given where each is held, in one
     /// place: cell formulas (keeping their array and spill kind), defined names, conditional
@@ -462,13 +688,13 @@ impl Workbook {
     /// stays shared.
     pub fn rewrite_references(&mut self, f: &dyn Fn(RefHost<'_>, Expr) -> Expr) {
         let sheet_names: Vec<String> = self.sheets.iter().map(|s| s.name.clone()).collect();
-        for n in &mut self.names {
+        for n in self.names_mut().iter_mut() {
             let name = n.scope.and_then(|i| sheet_names.get(i)).map_or(NAME_HOST, String::as_str);
             let host = RefHost { sheet: n.scope, name };
             rewrite_with(&mut n.formula, &|e| f(host, e), gridcraft_formula::parse_name);
         }
         // A series name is read by the chart as a reference when it starts with `=`, names a
-        // sheet (`!`) or is a defined name its sheet sees; anything else (a word, a table's
+        // sheet (`!`) or is a defined name (possibly parenthesized) its sheet sees; anything else (a word, a table's
         // name, `Q1`) is a label and is left as written.
         let names: Vec<(String, Option<usize>)> = self.names.iter().map(|n| (n.name.to_lowercase(), n.scope)).collect();
         // A PivotTable source that is a table's name alone reads the table before any defined
@@ -477,7 +703,12 @@ impl Workbook {
         let table_source = |t: &str| tables.contains(&t.trim().trim_start_matches('=').trim().to_lowercase());
         let label = |t: &str, si: usize| {
             let t = t.trim();
-            let defined = || names.iter().any(|(n, scope)| scope.is_none_or(|s| s == si) && *n == t.to_lowercase());
+            let defined = || {
+                reference_name(t).is_some_and(|name| {
+                    let name = name.to_lowercase();
+                    names.iter().any(|(n, scope)| scope.is_none_or(|s| s == si) && *n == name)
+                })
+            };
             !t.starts_with('=') && !t.contains('!') && !defined()
         };
         for (si, shared) in self.sheets.iter_mut().enumerate() {
@@ -619,7 +850,7 @@ impl Workbook {
     pub fn new() -> Workbook {
         Workbook {
             sheets: vec![Arc::new(Sheet::new("Sheet1"))],
-            names: vec![],
+            names: DefinedNames::default(),
             styles: StyleTable::default(),
             theme: Theme::default(),
             date_system: DateSystem::D1900,
@@ -634,6 +865,7 @@ impl Workbook {
             write_reservation: None,
             custom_lists: vec![],
             cell_styles: vec![],
+            preserved_table_styles: None,
             phonetics: vec![],
             vba_project: None,
             csv_delimiter: None,
@@ -642,10 +874,23 @@ impl Workbook {
             macros_unread: Arc::default(),
             text_defaults: TextDefaults::default(),
             preserved: None,
+            dropped_model: None,
             source_dir: None,
             region: gridcraft_core::region::default_region(),
             source_path: None,
         }
+    }
+    /// The defined names for writing. Every write to them goes through here, which moves
+    /// [`Workbook::names_revision`] first; the guard parses the changed definitions when dropped.
+    pub fn names_mut(&mut self) -> NamesMut<'_> {
+        self.names.revision = next_names_revision();
+        NamesMut(&mut self.names)
+    }
+    /// The revision of the defined names: equal in two workbooks only when one's names are a copy
+    /// of the other's, unchanged since (see [`DefinedNames`]). A write may leave the names as they
+    /// were and still move it.
+    pub fn names_revision(&self) -> u64 {
+        self.names.revision
     }
     pub fn sheet(&self, i: usize) -> Option<&Sheet> {
         self.sheets.get(i).map(|s| s.as_ref())
@@ -656,7 +901,8 @@ impl Workbook {
     pub fn sheet_index(&self, name: &str) -> Option<usize> {
         self.sheets.iter().position(|s| s.name.eq_ignore_ascii_case(name))
     }
-    /// The index of the sheet the workbook's window shows (the file's active tab).
+    /// The index of the worksheet shown by the workbook's window. XLSX can additionally
+    /// remember an imported active chart sheet that the app cannot show.
     pub fn active_sheet(&self) -> usize {
         self.active_sheet.get()
     }
@@ -699,11 +945,84 @@ impl Workbook {
         Ok(())
     }
     /// Finds a defined name visible from `sheet`: sheet scope first, then workbook scope.
+    /// Its indexed twin is `NameIndex::find` in the calc crate, which must find the same name.
     pub fn name(&self, name: &str, sheet: usize) -> Option<&DefinedName> {
-        self.names
-            .iter()
-            .find(|n| n.scope == Some(sheet) && n.name.eq_ignore_ascii_case(name))
-            .or_else(|| self.names.iter().find(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(name)))
+        self.names.get(self.name_position(name, sheet)?)
+    }
+    /// Where in `names` [`Workbook::name`] finds `name` seen from `sheet`.
+    pub fn name_position(&self, name: &str, sheet: usize) -> Option<usize> {
+        self.names.iter().position(|n| n.scope == Some(sheet) && n.name.eq_ignore_ascii_case(name)).or_else(|| self.workbook_name_position(name))
+    }
+    /// Where in `names` the workbook-wide name `name` is: the definition
+    /// [`Workbook::parsed_name_reference`] finds for `[0]!name`, whatever the sheets define.
+    pub fn workbook_name_position(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(name))
+    }
+    /// A formula that is a defined-name reference, allowing enclosing parentheses: its
+    /// explicitly qualified sheet (if any), bare name, and definition visible there. An
+    /// unknown name has no definition; other expressions and missing sheets return `None`.
+    pub fn name_reference(&self, sheet: usize, formula: &str) -> Option<(Option<usize>, String, Option<&DefinedName>)> {
+        let name = reference_name(formula)?;
+        let (at, bare, definition) = self.parsed_name_reference(sheet, &name)?;
+        Some((at, bare.to_string(), definition))
+    }
+
+    /// Resolve the spelling of a parsed name. Workbook qualification bypasses sheet shadowing.
+    pub fn parsed_name_reference<'a>(&self, sheet: usize, name: &'a str) -> Option<(Option<usize>, &'a str, Option<&DefinedName>)> {
+        if let Some(bare) = name.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+            let definition = self.names.iter().find(|n| n.scope.is_none() && n.name.eq_ignore_ascii_case(bare));
+            return Some((None, bare, definition));
+        }
+        // The parser has unquoted the sheet; preserve spaces and embedded `!`.
+        match name.rsplit_once('!') {
+            Some((qualifier, bare)) => {
+                let at = self.sheet_index(qualifier)?;
+                Some((Some(at), bare, self.name(bare, at)))
+            }
+            None => Some((None, name, self.name(name, sheet))),
+        }
+    }
+
+    /// The same-workbook areas of a reference-valued formula, in union order. Follows names
+    /// using the evaluator's A1 context: local definitions use their scope sheet, workbook
+    /// definitions the caller's sheet. Other expressions, missing sheets/names, cycles and
+    /// expansions beyond eight nested names or 64 name uses return `None`.
+    pub fn reference_areas(&self, sheet: usize, formula: &str) -> Option<Vec<(usize, RangeRef)>> {
+        const MAX_NAME_DEPTH: u8 = 8;
+        const MAX_NAMES_FOLLOWED: usize = 64;
+        let mut names_left = MAX_NAMES_FOLLOWED;
+        let mut pending = vec![(sheet, gridcraft_formula::parse(formula.trim()).ok()?, 0u8)];
+        let mut areas = Vec::new();
+        while let Some((home, e, depth)) = pending.pop() {
+            match e {
+                Expr::Ref(r) => {
+                    let si = match &r.sheet {
+                        SheetSel::Current => home,
+                        SheetSel::Named(n) => self.sheet_index(n)?,
+                        SheetSel::Span(..) => return None,
+                    };
+                    self.sheet(si)?;
+                    areas.push((si, r.range()));
+                }
+                Expr::Paren(x) => pending.push((home, *x, depth)),
+                Expr::Binary(BinOp::Union, a, b) => {
+                    pending.push((home, *b, depth));
+                    pending.push((home, *a, depth));
+                }
+                Expr::Name(n) => {
+                    if depth >= MAX_NAME_DEPTH || names_left == 0 {
+                        return None;
+                    }
+                    names_left -= 1;
+                    let (_, _, def) = self.parsed_name_reference(home, &n)?;
+                    let def = def?;
+                    let expr = gridcraft_formula::parse_name(&def.formula).ok()?;
+                    pending.push((def.scope.unwrap_or(home), expr, depth + 1));
+                }
+                _ => return None,
+            }
+        }
+        Some(areas)
     }
     /// Spells calls of LAMBDA names the way the names are defined (`Double(4)`, where the
     /// parser gives `DOUBLE(4)`: it upper-cases function names, as built-in ones are shown).
@@ -738,7 +1057,7 @@ impl Workbook {
                 }
             }
         }
-        for n in self.names.iter_mut() {
+        for n in self.names_mut().iter_mut() {
             if let Ok(e) = gridcraft_formula::parse_name(&n.formula) {
                 let ne = spell_calls(e.clone(), &lambdas);
                 if ne != e {
@@ -965,6 +1284,17 @@ mod tests {
         assert!(wb.check_sheet_name("a/b", None).is_err());
         assert!(wb.check_sheet_name(&"x".repeat(32), None).is_err());
         assert!(wb.check_sheet_name("Budget 2026", None).is_ok());
+    }
+
+    #[test]
+    fn repeatedly_used_reference_names_have_one_expansion_budget() {
+        let mut wb = Workbook::new();
+        for i in 0..=6 {
+            let formula = if i == 0 { "$A$1".into() } else { format!("Block{},Block{}", i - 1, i - 1) };
+            wb.names_mut().push(DefinedName { name: format!("Block{i}"), scope: None, formula, comment: String::new(), hidden: false });
+        }
+        assert!(wb.reference_areas(0, "Block5").is_some(), "a bounded union of repeated names resolves");
+        assert!(wb.reference_areas(0, "Block6").is_none(), "sibling branches share the expansion budget");
     }
 
     #[test]

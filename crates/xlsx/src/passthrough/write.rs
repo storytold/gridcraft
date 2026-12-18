@@ -19,6 +19,8 @@ pub struct KeptOut {
     /// only by id is written only when its cache is among them.
     pub(super) cache_ids: HashSet<u32>,
     patches: StylePatches,
+    /// One point budget for rechecking kept PivotChart caches throughout this save.
+    chart_cache_budget: Option<crate::chart::ChartReadBudget>,
 }
 
 impl KeptOut {
@@ -184,7 +186,17 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
         if !own.contains(&new) || !written.insert(new.clone()) {
             continue;
         }
-        out.part(&new, Some(&p.content_type), p.data.to_vec());
+        // The model database is found by extension, as Excel writes it (`Default
+        // Extension="data"`). Another `.data` part with a different content type keeps its own
+        // `Override`, because only one default per extension exists.
+        if p.content_type.eq_ignore_ascii_case(crate::pivot_model::CT_MODEL_DATA)
+            && new.to_ascii_lowercase().ends_with(".data")
+            && out.default_type("data", &p.content_type)
+        {
+            out.part(&new, None, p.data.to_vec());
+        } else {
+            out.part(&new, Some(&p.content_type), p.data.to_vec());
+        }
         if !p.dxfs.is_empty() || !p.num_fmts.is_empty() {
             let dxfs = p.dxfs.iter().map(|(old, s)| (*old, crate::styles::dxf_id(&mut out.dxfs, s))).collect();
             out.kept.patches.list.push((new.clone(), p.data.clone(), dxfs, p.num_fmts.clone()));
@@ -254,6 +266,8 @@ pub struct WorkbookKept {
     /// Workbook XML elements that go right after `<sheets>` (`<externalReferences>`).
     pub elements: String,
     sheets: Vec<KeptSheet>,
+    /// The imported active chart's final file index if it has survived filtering.
+    pub active_chart_tab: Option<usize>,
     /// Kept pivot caches: (`cacheId`, new relationship id).
     pivot_caches: Vec<(u32, String)>,
 }
@@ -412,14 +426,39 @@ fn chart_sheet_usable(wb: &Workbook, p: &Preserved, s: &PreservedSheet, usable: 
 /// GridCraft's chart part: the chart is unchanged since it was read (moving or resizing it only
 /// changes the drawing, which GridCraft writes), every sheet the kept formulas name still exists
 /// under the same name (a rename or delete would leave them pointing at nothing), and the kept
-/// XML still parses. `None` means: write the chart from the model.
-pub fn kept_chart<'a>(wb: &Workbook, sheet: &'a Sheet, ch: &Chart) -> Option<&'a PreservedChart> {
+/// XML still parses. When its caches can be fully compared within the cache budget, a
+/// PivotChart's caches must also still match its live source cells: reopening stale caches
+/// would replace the edited data with literals. `None` means: write the chart from the model,
+/// with fresh caches. An incomplete comparison keeps the original XML.
+pub fn kept_chart<'a>(wb: &Workbook, si: usize, sheet: &'a Sheet, ch: &Chart, out: &mut KeptOut) -> Option<&'a PreservedChart> {
     let k = sheet.preserved.as_deref()?.charts.iter().find(|k| k.id == ch.id)?;
     if unplaced(ch) != k.chart || !k.parts.iter().any(|q| normalize(&q.name) == normalize(&k.part)) {
         return None;
     }
     let names: Vec<Vec<String>> = k.parts.iter().map(plotted_sheets).collect::<Option<_>>()?;
-    names.iter().flatten().all(|n| wb.sheets.iter().any(|w| same_sheet(&w.name, n))).then_some(k)
+    if !names.iter().flatten().all(|n| wb.sheets.iter().any(|w| same_sheet(&w.name, n))) {
+        return None;
+    }
+    if ch.pivot.is_some() {
+        let budget = out.chart_cache_budget.get_or_insert_with(crate::chart::ChartReadBudget::new);
+        if budget.exceeded {
+            return Some(k);
+        }
+        let part = k.parts.iter().find(|q| normalize(&q.name) == normalize(&k.part))?;
+        let root = xml::parse(&part.data).ok()?;
+        let (_, caches) = crate::chart::read_chart_with_budget(&root, budget)?;
+        // A shortened cache can appear stale only because it no longer covers its range.
+        // Keep the original when the bounded comparison could not read every cached point.
+        if budget.exceeded {
+            return Some(k);
+        }
+        let mut plotted = ch.clone();
+        crate::chart::plot_cached(wb, si, &mut plotted, &caches);
+        if plotted != *ch {
+            return None;
+        }
+    }
+    Some(k)
 }
 
 /// Writes a kept chart (see [`kept_chart`]): the chart part as `name` (the name GridCraft's writer
@@ -439,9 +478,26 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         p.sheets.iter().partition(|s| chart_sheet_usable(wb, p, s, &mut refs))
     };
     let root_of = |s: &PreservedSheet| p.rels.iter().find(|r| r.id == s.rel_id);
-    // Pivot caches no kept PivotTable of a sheet uses any more (their sheets were deleted).
-    let sheet_parts = || wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter());
-    let mut used_caches: HashSet<String> = sheet_parts()
+    // Pivot caches no kept PivotTable uses any more (their sheets were deleted). A kept PivotTable
+    // is normally the sheet's, but the data-model writer keeps its definition at the workbook
+    // level with a sheet relationship, so both owners count — and a workbook-level definition
+    // only counts while a surviving sheet still relates to it.
+    let sheet_owned = |name: &str| {
+        let wanted = normalize(name);
+        wb.sheets.iter().any(|sheet| {
+            sheet
+                .preserved
+                .as_deref()
+                .is_some_and(|q| q.rels.iter().any(|rel| !rel.external && rel.rel_type.ends_with("/pivotTable") && normalize(&rel.target) == wanted))
+        })
+    };
+    let kept_parts = || {
+        p.parts
+            .iter()
+            .filter(|part| part.content_type != CT_PIVOT_TABLE || sheet_owned(&part.name))
+            .chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()))
+    };
+    let mut used_caches: HashSet<String> = kept_parts()
         .flat_map(|part| part.rels.iter())
         .filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]))
         .map(|r| normalize(&r.target))
@@ -458,7 +514,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         })
         .collect();
     used_caches.extend(
-        sheet_parts()
+        kept_parts()
             .filter(|part| part.content_type == CT_PIVOT_TABLE)
             .filter_map(|part| xml::parse(&part.data).ok()?.attr_u32("cacheId"))
             .filter_map(|id| cache_of_id.get(&id).cloned()),
@@ -470,6 +526,12 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
     // Parts reached only by dropped chart sheets and pivot caches go with them.
     let mut gone: HashSet<String> =
         dropped.iter().filter_map(|s| root_of(s)).chain(unused_caches.iter().copied()).flat_map(|r| reachable(p, r)).collect();
+    // A workbook-level PivotTable definition whose sheet was deleted is an orphan: it stays out
+    // of the cache scans above and its parts go with it.
+    for part in p.parts.iter().filter(|part| part.content_type == CT_PIVOT_TABLE && !sheet_owned(&part.name)) {
+        let root = PreservedRel { id: String::new(), rel_type: String::new(), target: part.name.clone(), external: false };
+        gone.extend(reachable(p, &root));
+    }
     if !gone.is_empty() {
         let others = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).flat_map(|r| reachable(p, r));
         for n in others {
@@ -496,21 +558,31 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         .collect();
     out.kept.wb_names = names;
     out.kept.cache_ids = pivot_caches.iter().map(|(id, _)| *id).collect();
+    let sheets: Vec<_> = live
+        .iter()
+        .filter_map(|s| {
+            Some(KeptSheet {
+                before: s.before,
+                name: s.name.clone(),
+                visibility: s.visibility,
+                rid: ids.get(&s.rel_id)?.clone(),
+                sheet_id: s.sheet_id,
+            })
+        })
+        .collect();
+    let imported_rid = wb.active_sheet.imported_chart().and_then(|i| p.sheets.get(i)).and_then(|s| ids.get(&s.rel_id));
+    let active_chart_tab = imported_rid.and_then(|rid| {
+        sheets
+            .iter()
+            .enumerate()
+            .find(|(_, sheet)| &sheet.rid == rid && sheet.visibility == Visibility::Visible)
+            .map(|(i, sheet)| sheet.before.min(wb.sheets.len()) + i)
+    });
     WorkbookKept {
         pivot_caches,
         elements: p.elements.iter().filter(|e| e.slot == "externalReferences").filter_map(|e| remap(&e.xml, &ids)).collect(),
-        sheets: live
-            .iter()
-            .filter_map(|s| {
-                Some(KeptSheet {
-                    before: s.before,
-                    name: s.name.clone(),
-                    visibility: s.visibility,
-                    rid: ids.get(&s.rel_id)?.clone(),
-                    sheet_id: s.sheet_id,
-                })
-            })
-            .collect(),
+        sheets,
+        active_chart_tab,
     }
 }
 
@@ -521,7 +593,8 @@ pub fn workbook_elements(wb: &Workbook, slot: &str) -> String {
 }
 
 /// Adds the kept package-root relationships (custom properties…) to `_rels/.rels`.
-pub fn write_package_rels(root: &mut Rels, out: &mut Out) {
+pub fn write_package_rels(wb: &Workbook, root: &mut Rels, out: &mut Out) {
+    crate::document_properties::write(wb, root, out);
     for (ty, target, external) in std::mem::take(&mut out.kept.root) {
         root.add_raw(&ty, &target, external);
     }
