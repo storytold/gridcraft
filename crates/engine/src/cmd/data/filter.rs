@@ -784,14 +784,28 @@ fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef) {
     }
 }
 
-/// Selects a saved table filter when the active cell is in a filtered table, otherwise the sheet filter.
-fn selected_filter(sh: &Sheet, active: CellRef) -> Option<(RangeRef, Option<usize>)> {
-    if let Some((index, table)) = sh.tables.iter().enumerate().find(|(_, t)| t.range.contains(active) && !t.filter.is_empty())
+enum FilterTarget {
+    Table { index: usize, range: RangeRef },
+    Sheet,
+    InactiveTable,
+}
+
+fn table_hosts_filter(table: &gridcraft_model::Table, range: RangeRef) -> bool {
+    table.header_row
+        && table.range.start.row == range.start.row
+        && table.range.contains_range(&range)
+        && table.data_range().is_none_or(|data| range.end.row >= data.end.row)
+}
+
+/// Resolves the selected table before the sheet filter and distinguishes an inactive table scope.
+fn selected_filter(sh: &Sheet, active: CellRef) -> Option<FilterTarget> {
+    if let Some((index, table)) = sh.tables.iter().enumerate().find(|(_, t)| t.range.contains(active) && (t.filter_button || !t.filter.is_empty()))
         && let Some(range) = table_filter_range(table)
     {
-        return Some((range, Some(index)));
+        let mirrored = sh.autofilter.as_ref().is_some_and(|af| table_hosts_filter(table, af.range) && !af.criteria.is_empty());
+        return Some(if !table.filter.is_empty() || mirrored { FilterTarget::Table { index, range } } else { FilterTarget::InactiveTable });
     }
-    sh.autofilter.as_ref().map(|af| (af.range, None))
+    sh.autofilter.as_ref().map(|_| FilterTarget::Sheet)
 }
 
 /// Clears active AutoFilter criteria for the selected table or sheet filter.
@@ -801,21 +815,27 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
     edit(s, |cx| {
         let active = cx.sel.active;
         let target = cx.wb.sheet(sheet).and_then(|sh| selected_filter(sh, active));
-        let Some((range, table_index)) = target else { return Ok(Json::Null) };
-        let sh = cx.sheet_mut(sheet)?;
-        if let Some(index) = table_index {
-            if let Some(table) = sh.tables.get_mut(index) {
-                table.filter.clear();
-                if let Some(af) = sh.autofilter.as_mut().filter(|af| af.range == range) {
+        let Some(target) = target else { return Ok(Json::Null) };
+        match target {
+            FilterTarget::Table { index, range } => {
+                let sh = cx.sheet_mut(sheet)?;
+                let clears_mirror =
+                    sh.tables.get(index).is_some_and(|table| sh.autofilter.as_ref().is_some_and(|af| table_hosts_filter(table, af.range)));
+                if let Some(table) = sh.tables.get_mut(index) {
+                    table.filter.clear();
+                    if clears_mirror && let Some(af) = sh.autofilter.as_mut() {
+                        af.criteria.clear();
+                    }
+                }
+                reapply_filter_range(&mut cx.wb, sheet, range);
+            }
+            FilterTarget::Sheet => {
+                if let Some(af) = cx.sheet_mut(sheet)?.autofilter.as_mut() {
                     af.criteria.clear();
                 }
+                apply_filter(&mut cx.wb, sheet);
             }
-            reapply_filter_range(&mut cx.wb, sheet, range);
-        } else {
-            if let Some(af) = sh.autofilter.as_mut() {
-                af.criteria.clear();
-            }
-            apply_filter(&mut cx.wb, sheet);
+            FilterTarget::InactiveTable => return Ok(Json::Null),
         }
         cx.structural = true;
         Ok(Json::Null)
@@ -828,10 +848,10 @@ pub(super) fn reapply(s: &mut Session, _: &Json) -> Result<Json> {
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     edit(s, |cx| {
         let active = cx.sel.active;
-        if let Some((range, Some(_))) = cx.wb.sheet(sheet).and_then(|sh| selected_filter(sh, active)) {
-            reapply_filter_range(&mut cx.wb, sheet, range);
-        } else {
-            apply_filter(&mut cx.wb, sheet);
+        match cx.wb.sheet(sheet).and_then(|sh| selected_filter(sh, active)) {
+            Some(FilterTarget::Table { range, .. }) => reapply_filter_range(&mut cx.wb, sheet, range),
+            Some(FilterTarget::Sheet) => apply_filter(&mut cx.wb, sheet),
+            Some(FilterTarget::InactiveTable) | None => return Ok(Json::Null),
         }
         cx.structural = true;
         Ok(Json::Null)

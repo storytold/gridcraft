@@ -255,6 +255,12 @@ fn reopened_table_filter_reapply_and_clear_preserve_competing_filter_rows() {
     assert!(sh.is_row_hidden(3)); // Clearing one table keeps the competing predicate effective.
     assert!(!sh.tables[1].filter.is_empty());
     assert!(!sh.is_row_hidden(5)); // The table totals row is outside filter visibility updates.
+
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(sh.tables[0].filter.is_empty()); // Repeated clear remains scoped to the selected table.
+    assert!(!sh.tables[1].filter.is_empty());
+    assert!(sh.is_row_hidden(3));
 }
 
 #[test]
@@ -278,6 +284,58 @@ fn reopened_table_reapply_updates_subtotal_after_40_50_60_edits() {
     assert_eq!(reopened.execute("cell.get", json!({"cell": "D2"})).unwrap()["value"].as_f64(), Some(50.0));
     reopened.execute("data.clearFilter", json!({})).unwrap();
     assert_eq!(reopened.execute("cell.get", json!({"cell": "D2"})).unwrap()["value"].as_f64(), Some(60.0));
+}
+
+#[test]
+fn repeated_table_clear_keeps_distinct_sheet_filter_until_selected() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Table group", "Amount"], ["Keep", 10], ["Hide", 20], ["Keep", 30]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["Sheet group"], ["Keep"], ["Keep"], ["Drop"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        let mirrored = sh.autofilter.take().unwrap();
+        assert_eq!(mirrored.range.a1(), "A1:B4");
+        sh.tables[0].filter = mirrored.criteria;
+    }
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("data.filter", json!({"range": "D1:D4"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "D", "values": ["Keep"]})).unwrap();
+
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "distinct-sheet-filter.xlsx", "base64": saved["base64"]})).unwrap();
+    reopened.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    {
+        let sh = reopened.doc().unwrap().wb.active().unwrap();
+        assert!(!sh.tables[0].filter.is_empty());
+        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    }
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    {
+        let sh = reopened.doc().unwrap().wb.active().unwrap();
+        assert!(sh.tables[0].filter.is_empty());
+        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+        assert!(sh.is_row_hidden(3));
+    }
+    let sh = Arc::make_mut(&mut reopened.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sh.rows.entry(1).or_default().hidden = true;
+    reopened.execute("data.reapply", json!({})).unwrap();
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(sh.tables[0].filter.is_empty());
+    assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(sh.is_row_hidden(3));
+    assert!(sh.is_row_hidden(1)); // Empty-table Reapply and Clear leave this row alone.
+
+    reopened.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(!sh.is_row_hidden(3));
 }
 
 #[test]
