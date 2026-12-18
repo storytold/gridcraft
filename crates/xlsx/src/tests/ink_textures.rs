@@ -444,6 +444,20 @@ impl Drop for SharedStringLimits {
     }
 }
 
+/// Sets the writer preflight's zip entry limit for one test and resets it on drop.
+struct PackageEntryLimit;
+impl PackageEntryLimit {
+    fn set(entries: usize) -> Self {
+        crate::write::PACKAGE_ENTRY_LIMIT_FOR_TEST.with(|c| c.set(Some(entries)));
+        PackageEntryLimit
+    }
+}
+impl Drop for PackageEntryLimit {
+    fn drop(&mut self) {
+        crate::write::PACKAGE_ENTRY_LIMIT_FOR_TEST.with(|c| c.set(None));
+    }
+}
+
 /// A workbook holding a chart sheet the passthrough keeps on save.
 fn with_preserved_chart_sheet(mut wb: Workbook) -> Workbook {
     wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
@@ -711,6 +725,26 @@ fn shared_string_count_and_part_bytes_are_refused_past_the_reader_limit() {
         let bytes = write_xlsx(&wb).expect("at the limit the save is written");
         let (back, _) = read_xlsx(&bytes).expect("the reader accepts the file it was measured against");
         assert_eq!(back.sheets[0].cell(CellRef::new(0, 2)).and_then(|c| c.value.to_text().ok()).as_deref(), Some("gamma"));
+    }
+}
+
+/// Native ink adds an InkML part and a PNG fallback part, so the save checks the final zip entry
+/// count against the reader's limit before handing the bytes back.
+#[test]
+fn a_save_with_more_zip_entries_than_the_reader_accepts_is_refused() {
+    let wb = with_shape(ink_shape(1, "{11111111-2222-3333-4444-555555555555}"));
+    let bytes = write_xlsx(&wb).expect("writes");
+    let entries = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip").len();
+    assert!(entries > 1);
+    {
+        let _limit = PackageEntryLimit::set(entries - 1);
+        let err = write_xlsx(&wb).expect_err("one entry past the limit is refused");
+        assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("zip entries"), "{err}");
+    }
+    {
+        let _limit = PackageEntryLimit::set(entries);
+        write_xlsx(&wb).expect("at the limit the save is written");
     }
 }
 

@@ -340,6 +340,21 @@ std::thread_local! {
     pub(crate) static SHARED_STRING_LIMITS_FOR_TEST: std::cell::Cell<Option<(usize, u64)>> = const { std::cell::Cell::new(None) };
 }
 
+/// The reader's zip entry limit, with a test hook.
+fn package_entry_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = PACKAGE_ENTRY_LIMIT_FOR_TEST.with(std::cell::Cell::get) {
+        return limit;
+    }
+    crate::package::MAX_ENTRIES
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Smaller zip entry limit for tests of the save preflight.
+    pub(crate) static PACKAGE_ENTRY_LIMIT_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 /// A copy of `wb` with the veryHidden `GridCraft Ink` sheet appended, when a save must keep
 /// textures or GridCraft-only stroke data; `None` when there is nothing to keep.
 fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
@@ -591,6 +606,15 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         let _ = write!(ct, "<Override PartName=\"{}\" ContentType=\"{}\"/>", esc_attr(part), esc_attr(t));
     }
     ct.push_str("</Types>");
+    // Native ink adds an InkML part and possibly a PNG fallback part to the package; the reader
+    // rejects a zip directory with more than MAX_ENTRIES entries (Content_Types included) before
+    // it can recover the ink extension, so refuse that save instead of replacing a readable file
+    // with one GridCraft itself cannot reopen.
+    let entries = out.parts.len() + 1;
+    let max_entries = package_entry_limit();
+    if entries > max_entries {
+        return Err(IoError::TooLarge(format!("the package would have {entries} zip entries, more than the {max_entries} the reader accepts")));
+    }
     let mut zip = ZipOut::new();
     zip.add("[Content_Types].xml", ct.as_bytes())?;
     // Excel's order: rels, workbook rels, workbook, the rest, document properties last. libmagic (PHP
