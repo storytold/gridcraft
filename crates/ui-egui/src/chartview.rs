@@ -81,25 +81,39 @@ pub(crate) fn set_element_scope(ctx: &egui::Context, scope: (u64, u64)) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("chart_element_scope"), scope));
 }
 
-/// The element-selection key for `id` in the current workbook and window.
+/// The lifetime generation of chart `id` in the current workbook. Replacing a chart bumps it, so
+/// every window drops the element it had selected on the old chart without sharing selections
+/// between windows that still show the same chart.
+fn element_generation(ctx: &egui::Context, id: u32) -> u64 {
+    let wb = element_scope(ctx).0;
+    ctx.data_mut(|d| d.get_temp(egui::Id::unique(("chart_element_generation", wb, id)))).unwrap_or(0)
+}
+
+/// The element-selection key for `id` in the current workbook, window and chart lifetime.
 pub(crate) fn element_id(ctx: &egui::Context, id: u32) -> egui::Id {
     let (wb, window) = element_scope(ctx);
-    egui::Id::unique(("chart_element", wb, window, id))
+    let generation = element_generation(ctx, id);
+    egui::Id::unique(("chart_element", wb, window, id, generation))
 }
 
 /// The cached-bounds key, scoped with the element selection it belongs to.
 pub(crate) fn bounds_id(ctx: &egui::Context, id: u32) -> egui::Id {
     let (wb, window) = element_scope(ctx);
-    egui::Id::unique(("chart_element_bounds", wb, window, id))
+    let generation = element_generation(ctx, id);
+    egui::Id::unique(("chart_element_bounds", wb, window, id, generation))
 }
 
 /// Drops an element selection and its bounds: a chart inserted over a deleted one may reuse
-/// the id, and must not inherit the previous chart's selection.
+/// the id, and must not inherit the previous chart's selection in any window.
 pub(crate) fn clear_element(ctx: &egui::Context, id: u32) {
     let (element, bounds) = (element_id(ctx, id), bounds_id(ctx, id));
+    let wb = element_scope(ctx).0;
+    let generation_key = egui::Id::unique(("chart_element_generation", wb, id));
     ctx.data_mut(|d| {
         d.remove::<ChartElement>(element);
         d.remove::<(ChartElement, Rect)>(bounds);
+        let generation: u64 = d.get_temp(generation_key).unwrap_or(0);
+        d.insert_temp(generation_key, generation.wrapping_add(1));
     });
 }
 
@@ -1746,6 +1760,27 @@ mod hit_tests {
 
     fn chart_rect(chart: &gridcraft_engine::model::Chart) -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(chart.anchor.width, chart.anchor.height))
+    }
+
+    #[test]
+    fn replacing_a_chart_clears_the_selection_in_every_window() {
+        let ctx = egui::Context::default();
+        set_element_scope(&ctx, (7, 1));
+        select_element(&ctx, 4, ChartElement::Title);
+        set_element_scope(&ctx, (7, 2));
+        select_element(&ctx, 4, ChartElement::Legend);
+        set_element_scope(&ctx, (7, 1));
+        clear_element(&ctx, 4);
+        assert_eq!(selected_element(&ctx, 4), ChartElement::ChartArea);
+        set_element_scope(&ctx, (7, 2));
+        assert_eq!(selected_element(&ctx, 4), ChartElement::ChartArea, "the other window's selection on the replaced chart is cleared too");
+        // A window on a different workbook keeps its selection for a chart with the same id.
+        set_element_scope(&ctx, (8, 2));
+        select_element(&ctx, 4, ChartElement::Title);
+        set_element_scope(&ctx, (7, 2));
+        clear_element(&ctx, 4);
+        set_element_scope(&ctx, (8, 2));
+        assert_eq!(selected_element(&ctx, 4), ChartElement::Title);
     }
 
     #[test]

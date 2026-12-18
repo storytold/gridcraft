@@ -419,8 +419,8 @@ mod tests {
         assert!(!budget.spend(MAX_DRAWING_WORK), "spending past the allowance is refused");
         let mut budget = Budget::default();
         assert!(!budget.spend(MAX_DRAWING_WORK + 1), "an oversized cost is refused");
-        assert!(blur_cost(&points, 1000.0, 6.0).is_none(), "geometry outside the mask limits has no cost");
-        assert!(!try_spend(&points, 1000.0, 6.0, &mut budget), "out-of-limit geometry is refused");
+        assert!(blur_cost(&points, 3000.0, 6.0).is_none(), "geometry outside the mask limits has no cost");
+        assert!(!try_spend(&points, 3000.0, 6.0, &mut budget), "out-of-limit geometry is refused");
     }
 
     #[test]

@@ -46,11 +46,25 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
             format.text.remove("chart");
         }
         ChartElement::PlotArea => format.plot_area = Default::default(),
+        ChartElement::Legend => {
+            format.legend = Default::default();
+            format.text.remove("legend");
+        }
         ChartElement::Series(i) => {
             format.series.remove(&i);
         }
-        ChartElement::XAxis => format.x_axis.line = Default::default(),
-        ChartElement::YAxis => format.y_axis.line = Default::default(),
+        ChartElement::DataLabels => {
+            format.data_label_options = None;
+            format.text.remove("data_labels");
+        }
+        ChartElement::XAxis => {
+            format.x_axis.line = Default::default();
+            format.x_axis.tick_line = Default::default();
+        }
+        ChartElement::YAxis => {
+            format.y_axis.line = Default::default();
+            format.y_axis.tick_line = Default::default();
+        }
         ChartElement::Gridlines => {
             format.horizontal_gridline = Default::default();
             format.vertical_gridline = Default::default();

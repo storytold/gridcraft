@@ -37,6 +37,10 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) -> C
             let mut format = chart.format.clone();
             crate::chart_tools::reset_element_format(&mut format, element);
             act(app, "chart.set", json!({"chart": id, "format": format}));
+            if let ChartElement::Series(i) = element {
+                // The standalone Series Color lives on the model series, outside ChartFormat.
+                act(app, "chart.formatSelection", json!({"chart": id, "series": i}));
+            }
         }
     });
     element

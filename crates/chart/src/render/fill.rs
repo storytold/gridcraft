@@ -392,8 +392,8 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
     }
     let (tw, th) = ((rect.w * sx).max(MIN_TILE), (rect.h * sy).max(MIN_TILE));
     let (ax, ay) = tile_align(tile.align.as_deref());
-    let ox = rect.x + ax * (rect.w - tw) + tile.offset_x.unwrap_or(0.0) / 100.0 * tw;
-    let oy = rect.y + ay * (rect.h - th) + tile.offset_y.unwrap_or(0.0) / 100.0 * th;
+    let ox = rect.x + ax * (rect.w - tw) + tile.offset_x.unwrap_or(0.0);
+    let oy = rect.y + ay * (rect.h - th) + tile.offset_y.unwrap_or(0.0);
     // Tile indices whose box intersects the shape. Float-to-int casts saturate, and the budget
     // stops a grid the shape cannot reasonably need.
     let k0 = (((rect.x - ox) / tw).floor() as i64).max(-MAX_IMAGE_TILES);
@@ -534,6 +534,27 @@ mod tests {
         radial.path = Some(ChartGradientPath::Circle);
         assert!(bands(rect(), &radial).is_none());
         assert_eq!(fill_prims(rect(), &radial, vec![existing.clone()]), vec![existing]);
+    }
+
+    #[test]
+    fn tile_offsets_are_distances_in_points() {
+        let picture = gridcraft_model::ChartPictureFill {
+            data: std::sync::Arc::new(vec![1, 2, 3]),
+            mime: "image/png".into(),
+            tile: Some(gridcraft_model::ChartTile { offset_x: Some(10.0), offset_y: Some(10.0), scale_x: Some(100.0), scale_y: Some(100.0), ..Default::default() }),
+            ..Default::default()
+        };
+        let prims = picture_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &picture, None).expect("tiled prims");
+        let boxes: Vec<(f32, f32)> = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Image { x, y, .. } => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        assert!(!boxes.is_empty());
+        assert!(boxes.iter().all(|(x, y)| *x >= 10.0 - 0.01 && *y >= 10.0 - 0.01), "a 100-point tile offset 10 points starts at 10: {boxes:?}");
+        assert!(boxes.iter().any(|(x, y)| (*x - 10.0).abs() < 0.01 && (*y - 10.0).abs() < 0.01), "{boxes:?}");
     }
 
     #[test]

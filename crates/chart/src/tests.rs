@@ -4144,6 +4144,22 @@ fn point_number_format_position_and_fill_override_the_chart() {
 }
 
 #[test]
+fn a_source_linked_point_label_uses_the_series_number_format() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(ChartDataLabels {
+        number_format: Some("0.00".into()),
+        points: [(0, ChartPointLabels { number_format_linked: true, ..Default::default() })].into_iter().collect(),
+        ..Default::default()
+    });
+    let mut data = column_data();
+    data.series[0].number_format = "0.0".into();
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["10.0", "20.00", "30.00"], "an explicit source link takes the series format, not the chart-group format");
+}
+
+#[test]
 fn legend_key_swatch_is_drawn_before_the_label_text() {
     let mut c = chart(ChartKind::ColumnClustered);
     c.title = None;

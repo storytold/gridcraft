@@ -1135,6 +1135,7 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, NativePointLab
             show_legend_key: flag("showLegendKey"),
             position: d.child_val("dLblPos").and_then(label_position_to_model).map(str::to_string),
             number_format: num_fmt.and_then(|num_fmt| unlinked_number_format(num_fmt).map(str::to_string)),
+            number_format_linked: num_fmt.is_some_and(|num_fmt| num_fmt.flag("sourceLinked", true)),
             fill: Default::default(),
             text: Default::default(),
         };
@@ -1188,7 +1189,12 @@ fn merge_point_label(stored: &gridcraft_model::ChartPointLabels, native: NativeP
     merged.show_percentage = label.show_percentage.or(stored.show_percentage);
     merged.show_legend_key = label.show_legend_key.or(stored.show_legend_key);
     merged.position = label.position.or_else(|| stored.position.clone());
-    merged.number_format = if number_format_stated { label.number_format } else { stored.number_format.clone() };
+    if number_format_stated {
+        merged.number_format = label.number_format;
+        merged.number_format_linked = label.number_format_linked;
+    } else {
+        merged.number_format = stored.number_format.clone();
+    }
     if label.fill != gridcraft_model::ChartSurface::default() || fill_states_effects {
         merged.fill = merge_point_surface(&stored.fill, &label.fill, fill_states_effects);
     }
@@ -3587,7 +3593,9 @@ fn point_labels_xml(index: u16, label: &gridcraft_model::ChartPointLabels, sink:
         s.push_str("<c:delete val=\"1\"/></c:dLbl>");
         return s;
     }
-    if let Some(number_format) = label.number_format.as_deref().filter(|format| !format.is_empty()) {
+    if label.number_format_linked {
+        s.push_str("<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>");
+    } else if let Some(number_format) = label.number_format.as_deref().filter(|format| !format.is_empty()) {
         let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(number_format));
     }
     s.push_str(&surface_xml_with(&label.fill, "c", sink, PictureSlot::PointLabelFill(index)));

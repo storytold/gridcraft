@@ -774,8 +774,9 @@ pub struct ChartSoftEdge {
 
 /// A mirrored reflection (`a:reflection`).
 ///
-/// `blur`, `distance`, `start_pos`, and `end_pos` are in points, `size_x`/`size_y` are percentages
-/// of the shape, `direction` is degrees clockwise, and the alpha endpoints are 0–100 percent.
+/// `blur` and `distance` are in points, `start_pos`/`end_pos` and `size_x`/`size_y` are
+/// percentages (0–100), `direction` is degrees clockwise, and the alpha endpoints are 0–100
+/// percent.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartReflection {
@@ -947,15 +948,16 @@ impl ChartPattern {
 
 /// How a picture fill repeats across the shape (`a:tile`).
 ///
-/// Offsets are percentages of the picture and may be negative; scales are percentages where 100
-/// keeps the picture's own size. [`Self::sanitized`] drops non-finite values and clamps the rest.
+/// Offsets are distances in points (DrawingML EMU) and may be negative; scales are percentages
+/// where 100 keeps the picture's own size. [`Self::sanitized`] drops non-finite values and clamps
+/// the rest.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartTile {
-    /// Horizontal offset in percent (−100 to 100).
+    /// Horizontal offset in points (−100 to 100).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_x: Option<f32>,
-    /// Vertical offset in percent (−100 to 100).
+    /// Vertical offset in points (−100 to 100).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_y: Option<f32>,
     /// Horizontal scale in percent (0 to 100).
@@ -975,7 +977,7 @@ pub struct ChartTile {
 impl ChartTile {
     /// The tile clamped to what can be rendered, or `None` when nothing is set.
     ///
-    /// Non-finite offsets and scales are dropped; offsets are clamped to −100–100 percent and
+    /// Non-finite offsets and scales are dropped; offsets are clamped to −100–100 points and
     /// scales to 0–100 percent. Empty alignment and mirror tokens are dropped.
     pub fn sanitized(self) -> Option<Self> {
         let token = |value: Option<String>| value.map(|value| value.trim().to_ascii_lowercase()).filter(|value| !value.is_empty());
@@ -1224,6 +1226,10 @@ pub struct ChartPointLabels {
     pub position: Option<String>,
     /// Number format for this point's value; `None` keeps the chart-group format.
     pub number_format: Option<String>,
+    /// The native `numFmt` explicitly links this point to the source cells' number format
+    /// (`sourceLinked="1"`), overriding the chart-group format with the series' own.
+    #[serde(default)]
+    pub number_format_linked: bool,
     pub fill: ChartSurface,
     pub text: ChartTextFormat,
 }

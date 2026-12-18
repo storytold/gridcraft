@@ -980,6 +980,28 @@ fn chart_element_text(
     crate::chart_tools::text_role(element).map(|role| format.text.entry(role.to_string()).or_default())
 }
 
+/// The box surface an element's **Effects** page styles: the legend panel and the data-label
+/// backdrop (chart-wide or one selected point) render a filled box, so their effects belong to
+/// that box rather than to the text glyphs. A `point` of 0 selects the chart-wide options.
+fn chart_element_box_effects(
+    format: &mut gridcraft_engine::model::ChartFormat,
+    element: crate::chartview::ChartElement,
+    point: usize,
+) -> Option<&mut gridcraft_engine::model::ChartEffects> {
+    match element {
+        crate::chartview::ChartElement::Legend => Some(&mut format.legend.effects),
+        crate::chartview::ChartElement::DataLabels => {
+            let options = format.data_label_options.get_or_insert_default();
+            if point > 0 {
+                Some(&mut options.points.entry((point - 1) as u16).or_default().fill.effects)
+            } else {
+                Some(&mut options.fill.effects)
+            }
+        }
+        _ => None,
+    }
+}
+
 /// The DrawingML data-label positions the pane offers, in Excel's order. Chart kinds vary in what
 /// they accept; unsupported entries stay visible but disabled so the reason stays discoverable.
 const DATA_LABEL_POSITIONS: [(&str, &str); 9] = [
@@ -1224,7 +1246,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 ChartElement::ChartArea => Some(&mut format.chart_area.effects),
                 ChartElement::PlotArea => Some(&mut format.plot_area.effects),
                 ChartElement::Series(i) if i < chart.series.len() => Some(&mut format.series.entry(i).or_default().effects),
-                ChartElement::DataLabels => chart_element_text(&mut format, selected, label_point).map(|text| &mut text.effects),
+                ChartElement::Legend | ChartElement::DataLabels => chart_element_box_effects(&mut format, selected, label_point),
                 _ => crate::chart_tools::text_role(selected).map(|role| &mut format.text.entry(role.to_string()).or_default().effects),
             };
             if let Some(effects) = effects {
@@ -2118,9 +2140,26 @@ fn chart_picture_mime(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Largest encoded picture file the fill picker will read, so a file larger than the decoded
+/// limit is rejected before it is allocated.
+const MAX_PICTURE_FILE_BYTES: u64 = gridcraft_chart::MAX_PICTURE_DECODE_BYTES;
+
+/// Reads a picture file through a byte limit: a file past `max_bytes` is rejected without
+/// allocating more than `max_bytes + 1` bytes.
+fn read_picture_file(path: &str, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the picture is too large"));
+    }
+    Ok(bytes)
+}
+
 /// Reads `path` into a picture fill and the file name shown beside it.
 fn chart_picture_from_path(path: &str) -> Result<(ChartPictureFill, String), String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("The picture could not be read: {error}"))?;
+    let bytes = read_picture_file(path, MAX_PICTURE_FILE_BYTES).map_err(|error| format!("The picture could not be read: {error}"))?;
     let mime = chart_picture_mime(&bytes).ok_or_else(|| "Choose a PNG, JPEG, GIF, BMP or TIFF picture.".to_string())?;
     // Decode before replacing the current fill: a signature alone does not prove the pixels
     // decode, and a picture fill wins over the solid, gradient or pattern it would hide.
@@ -2847,6 +2886,34 @@ mod chart_numeric_tests {
             assert!(seen.insert((point - 1) as u16), "point {point} must address its own override");
         }
         assert_eq!(seen.len(), MAX_POINT_SELECTOR);
+    }
+
+    #[test]
+    fn element_effects_style_the_box_of_the_legend_and_labels() {
+        let mut format = gridcraft_engine::model::ChartFormat::default();
+        let legend = chart_element_box_effects(&mut format, crate::chartview::ChartElement::Legend, 0).expect("legend box effects");
+        legend.outer_shadow = Some(chart_default_outer_shadow());
+        assert!(!format.legend.effects.is_default(), "Legend Effects edits the legend box, not the legend text");
+        assert!(format.text.get("legend").is_none(), "Text Effects keeps the glyph role");
+
+        let labels = chart_element_box_effects(&mut format, crate::chartview::ChartElement::DataLabels, 0).expect("label box effects");
+        labels.glow = Some(ChartGlow { color: Some([1, 2, 3, 255]), alpha: Some(50), radius: Some(4.0) });
+        assert!(!format.data_label_options.as_ref().unwrap().fill.effects.is_default());
+        let point = chart_element_box_effects(&mut format, crate::chartview::ChartElement::DataLabels, 2).expect("point label box effects");
+        point.soft_edge = Some(ChartSoftEdge { radius: 3.0 });
+        let options = format.data_label_options.as_ref().unwrap();
+        assert!(!options.points[&1].fill.effects.is_default(), "a selected point's Effects targets its own label box");
+        assert_eq!(options.fill.effects.soft_edge, None, "the chart-wide label box keeps its own effects");
+    }
+
+    #[test]
+    fn picture_files_are_read_through_a_byte_limit() {
+        let path = std::env::temp_dir().join(format!("gridcraft-chart-limit-{}.bin", std::process::id()));
+        std::fs::write(&path, vec![7u8; 16]).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        assert!(read_picture_file(&path, 8).is_err(), "a file past the limit is rejected");
+        assert_eq!(read_picture_file(&path, 16).unwrap().len(), 16, "a file at the limit is read whole");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

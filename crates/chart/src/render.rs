@@ -134,7 +134,13 @@ pub(crate) fn point_label<'a>(
         (Some(o), None) => (o.show_value, o.show_series_name, o.show_category_name, o.show_percentage, o.show_legend_key),
         (None, _) => (true, false, false, false, false),
     };
-    let number_format = point.and_then(|p| p.number_format.as_deref()).or_else(|| options.and_then(|o| o.number_format.as_deref()));
+    // An explicit source link on the point overrides the chart-group format with the series'
+    // own format; an explicit point format wins over both.
+    let number_format = if point.is_some_and(|p| p.number_format_linked) {
+        None
+    } else {
+        point.and_then(|p| p.number_format.as_deref()).or_else(|| options.and_then(|o| o.number_format.as_deref()))
+    };
     let fmt = Fmt::new(number_format.unwrap_or(series_number_format));
     let separator = options.and_then(|o| o.separator.as_deref()).unwrap_or(", ");
     let mut parts: Vec<String> = Vec::new();
