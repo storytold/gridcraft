@@ -438,8 +438,15 @@ pub(super) fn draw_area_run(
         }
         return;
     }
-    let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, color, fx, &mut ctx.raster));
-    let fill_filter = if filtered.is_some() { effects::FillFilter::Rasterised } else { effects::FillFilter::Unavailable };
+    let mut soft_edge_applied = false;
+    let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, color, fx, &mut ctx.raster, &mut soft_edge_applied));
+    let fill_filter = if soft_edge_applied {
+        effects::FillFilter::Rasterised { soft_edge: true }
+    } else if filtered.is_some() {
+        effects::FillFilter::Rasterised { soft_edge: false }
+    } else {
+        effects::FillFilter::Unavailable
+    };
     if let Some(prim) = filtered {
         ctx.out.push(prim);
     } else {
@@ -494,6 +501,8 @@ mod smooth_tests {
             plot: None,
             pattern_ranges: Vec::new(),
             series_ranges: Vec::new(),
+            tile_groups: Vec::new(),
+            legend_ranges: Vec::new(),
             raster: Default::default(),
         };
         draw_runs(&mut ctx, &pts, WHITE, 1.0, Some(plot));

@@ -394,7 +394,7 @@ fn wedge(
         ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster));
     }
     if let Some(prims) = picture_prims {
-        ctx.out.extend(prims);
+        ctx.extend_tiles(prims);
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, fill, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
@@ -425,8 +425,15 @@ fn wedge(
     }
     // A slice that starts past 12 o'clock still has to be split against 12 o'clock, not against
     // its unwrapped start: otherwise the half after TAU is drawn from 0 over its neighbours.
-    let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, fill, fx, &mut ctx.raster));
-    let fill_filter = if filtered.is_some() { effects::FillFilter::Rasterised } else { effects::FillFilter::Unavailable };
+    let mut soft_edge_applied = false;
+    let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, fill, fx, &mut ctx.raster, &mut soft_edge_applied));
+    let fill_filter = if soft_edge_applied {
+        effects::FillFilter::Rasterised { soft_edge: true }
+    } else if filtered.is_some() {
+        effects::FillFilter::Rasterised { soft_edge: false }
+    } else {
+        effects::FillFilter::Unavailable
+    };
     if a1 <= TAU {
         if let Some(prim) = filtered {
             ctx.out.push(prim);

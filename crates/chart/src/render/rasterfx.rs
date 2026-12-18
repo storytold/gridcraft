@@ -115,6 +115,29 @@ impl Mask {
         Mask { x: self.x, y: self.y, w, h, alpha: out }
     }
 
+    /// The mask translated by `(dx, dy)` points while its samples stay in place: the image's
+    /// origin moves, not the alpha grid (an outer shadow must be displaced exactly once).
+    pub(super) fn moved(&self, dx: f32, dy: f32) -> Mask {
+        Mask { x: self.x + dx, y: self.y + dy, w: self.w, h: self.h, alpha: self.alpha.clone() }
+    }
+
+    /// The mask surrounded by `pad` transparent points on every side, or `None` past the raster
+    /// limits.
+    pub(super) fn padded(&self, pad: f32) -> Option<Mask> {
+        let border = pad.max(0.0).ceil() as usize;
+        let w = self.w.checked_add(border.checked_mul(2)?)?;
+        let h = self.h.checked_add(border.checked_mul(2)?)?;
+        if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w.checked_mul(h).is_some_and(|pixels| pixels > MAX_PIXELS) {
+            return None;
+        }
+        let mut alpha = vec![0.0f32; w * h];
+        for row in 0..self.h {
+            alpha[(row + border) * w + border..(row + border) * w + border + self.w]
+                .copy_from_slice(&self.alpha[row * self.w..(row + 1) * self.w]);
+        }
+        Some(Mask { x: self.x - border as f32, y: self.y - border as f32, w, h, alpha })
+    }
+
     /// The mask translated by `(dx, dy)` points, with the origin expanded so no coverage is
     /// clipped. Sub-pixel offsets round to the nearest pixel (chart units are pixels).
     pub(super) fn shifted(&self, dx: f32, dy: f32) -> Mask {
@@ -168,8 +191,9 @@ impl Mask {
     }
 
     /// The mask mirrored below its bottom edge, narrowed to `size` (0–1 of the height) and fading
-    /// from `start` to `end` alpha. `blur` feathers the mirrored copy.
-    pub(super) fn reflected(&self, size: f32, start: f32, end: f32, blur: f32, distance: f32) -> Mask {
+    /// from `start` to `end` alpha. The mask is the shape's own coverage, so distance, height and
+    /// fade are measured from the shape rather than any blur padding around it.
+    pub(super) fn reflected(&self, size: f32, start: f32, end: f32, distance: f32) -> Mask {
         let size = size.clamp(0.0, 1.0);
         let h = (self.h as f32 * size).round() as usize;
         if h == 0 {
@@ -192,8 +216,7 @@ impl Mask {
             }
         }
         let y = self.y + self.h as f32 + distance;
-        let mask = Mask { x: self.x, y, w: self.w, h, alpha };
-        if blur > 0.0 { mask.blurred(blur) } else { mask }
+        Mask { x: self.x, y, w: self.w, h, alpha }
     }
 
     /// Encodes the coverage as a tinted RGBA image primitive.
@@ -303,12 +326,6 @@ fn mask_dims(points: &[[f32; 2]], pad: f32) -> Option<(usize, usize)> {
         return None;
     }
     Some((w as usize, h as usize))
-}
-
-/// Whether [`coverage`] would allocate a mask for this geometry, without rasterising it. Callers
-/// use this to decide between the raster layer and the vector fallback.
-pub(super) fn fits(points: &[[f32; 2]], pad: f32) -> bool {
-    mask_dims(points, pad).is_some()
 }
 
 /// Estimated work (pixel-kernel operations) to rasterise `points` padded by `pad` and blur the

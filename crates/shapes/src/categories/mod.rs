@@ -26,6 +26,12 @@ fn polygon(points: Vec<[f32; 2]>) -> Vec<Path> {
 }
 
 pub(crate) fn geometry(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
+    // A preset needs a finite, positive box. Non-positive or non-finite dimensions are not
+    // drawable geometry — the presets' clamping (`clamp(0.0, w)`) would panic on a negative size —
+    // so they paint nothing instead.
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return Vec::new();
+    }
     match preset.category() {
         Category::Lines => lines::path(preset, w, h),
         Category::BasicShapes => basic::path(preset, w, h),

@@ -176,6 +176,11 @@ struct Ctx<'a> {
     /// Index ranges of the primitives one series emitted, as `(first, one past last, series)`:
     /// what [`Drawing::owners`] is built from, so the UI selects a series by ownership.
     series_ranges: Vec<(usize, usize, usize)>,
+    /// Index ranges of one filled datum's picture tiles, as `(first, one past last)`: selection
+    /// merges tiles within one datum instead of comparing every tile in the chart.
+    tile_groups: Vec<(usize, usize)>,
+    /// Index ranges of the primitives the legend emitted (swatches and text).
+    legend_ranges: Vec<(usize, usize)>,
     /// Convolution work left for this drawing's raster shape effects; past it effects keep their
     /// cheaper vector approximation or crisp fill.
     raster: rasterfx::Budget,
@@ -371,13 +376,24 @@ impl Ctx<'_> {
             self.out.extend(effects::backdrop(&shape, backdrop, &surface.effects, &mut self.raster));
             let stroke = surface.border.map(|c| (c, surface.border_width.unwrap_or(1.0))).filter(|(_, w)| *w > 0.0);
             let filter_applies = surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none();
+            let mut soft_edge_applied = false;
             let filtered = filter_applies
-                .then(|| effects::filtered_fill(&shape, surface.solid_fill().unwrap_or(backdrop), &surface.effects, &mut self.raster))
+                .then(|| {
+                    effects::filtered_fill(
+                        &shape,
+                        surface.solid_fill().unwrap_or(backdrop),
+                        &surface.effects,
+                        &mut self.raster,
+                        &mut soft_edge_applied,
+                    )
+                })
                 .flatten();
             let fill_filter = if !filter_applies {
                 effects::FillFilter::Skipped
+            } else if soft_edge_applied {
+                effects::FillFilter::Rasterised { soft_edge: true }
             } else if filtered.is_some() {
-                effects::FillFilter::Rasterised
+                effects::FillFilter::Rasterised { soft_edge: false }
             } else {
                 effects::FillFilter::Unavailable
             };
@@ -423,13 +439,13 @@ impl Ctx<'_> {
         stroke: Option<(Rgba, f32)>,
     ) {
         if let Some(picture) = picture
-            && let Some(mut prims) = fill::picture_prims(rect, picture, None)
+            && let Some(prims) = fill::picture_prims(rect, picture, None)
             && !prims.is_empty()
         {
+            self.extend_tiles(prims);
             if let Some(stroke) = stroke {
-                prims.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
+                self.out.push(Prim::Rect { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fill: None, stroke: Some(stroke), radius: 0.0 });
             }
-            self.out.extend(prims);
             return;
         }
         if let Some(p) = pattern.filter(|p| pattern::renderable(p)) {
@@ -464,7 +480,16 @@ impl Ctx<'_> {
             VAlign::Middle => h / 2.0,
             VAlign::Bottom => h,
         };
-        self.out.extend(fill::picture_prims(Bx { x: x0, y: y0, w, h }, picture, None).unwrap_or_default());
+        self.extend_tiles(fill::picture_prims(Bx { x: x0, y: y0, w, h }, picture, None).unwrap_or_default());
+    }
+    /// Appends one filled datum's picture tiles and records their range, so selection treats
+    /// them as that datum's box without comparing them with other datums' tiles.
+    pub(crate) fn extend_tiles(&mut self, prims: Vec<Prim>) {
+        let from = self.out.len();
+        self.out.extend(prims);
+        if self.out.len() > from {
+            self.tile_groups.push((from, self.out.len()));
+        }
     }
     fn line(&mut self, pts: Vec<[f32; 2]>, color: Rgba, width: f32) {
         if pts.len() >= 2 && width > 0.0 {
@@ -598,6 +623,8 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         plot: None,
         pattern_ranges: Vec::new(),
         series_ranges: Vec::new(),
+        tile_groups: Vec::new(),
+        legend_ranges: Vec::new(),
         raster: rasterfx::Budget::default(),
     };
     let area_style = &chart.format.chart_area;
@@ -611,11 +638,16 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
     ctx.out.extend(effects::backdrop(&area_shape, chart_fill, &area_style.effects, &mut ctx.raster));
     let area_stroke = (border > 0.0).then_some((area_style.border.unwrap_or(GRID), border));
     let area_filter_applies = area_style.picture.is_none() && area_style.pattern.is_none() && area_style.gradient.is_none();
-    let filtered = area_filter_applies.then(|| effects::filtered_fill(&area_shape, chart_fill, &area_style.effects, &mut ctx.raster)).flatten();
+    let mut area_soft_edge_applied = false;
+    let filtered = area_filter_applies
+        .then(|| effects::filtered_fill(&area_shape, chart_fill, &area_style.effects, &mut ctx.raster, &mut area_soft_edge_applied))
+        .flatten();
     let area_fill_filter = if !area_filter_applies {
         effects::FillFilter::Skipped
+    } else if area_soft_edge_applied {
+        effects::FillFilter::Rasterised { soft_edge: true }
     } else if filtered.is_some() {
-        effects::FillFilter::Rasterised
+        effects::FillFilter::Rasterised { soft_edge: false }
     } else {
         effects::FillFilter::Unavailable
     };
@@ -652,16 +684,33 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
     }
     let entries = legend_entries_with(chart, &data, labels);
     if !entries.is_empty() && area.ok() && !chart.format.legend_overlay {
+        let from = ctx.out.len();
         area = draw_legend(&mut ctx, &entries, chart.legend, area, chart, data.series.len());
+        if ctx.out.len() > from {
+            ctx.legend_ranges.push((from, ctx.out.len()));
+        }
     }
     if area.ok() && !data.series.is_empty() {
         draw_kind(&mut ctx, chart, &data, area);
     }
     if chart.format.legend_overlay && !entries.is_empty() && area.ok() {
+        // The overlay keeps the chart's legend position (a Top legend stays a horizontal row
+        // rather than becoming a right-side column) and only moves where that group sits; the
+        // plot keeps its size either way.
         let plot = ctx.plot.unwrap_or(area);
         let start = ctx.out.len();
-        draw_legend(&mut ctx, &entries, LegendPos::Right, plot, chart, data.series.len());
-        let position = chart.format.legend_position.unwrap_or([plot.right() / w, (plot.y + 4.0) / h]);
+        draw_legend(&mut ctx, &entries, chart.legend, plot, chart, data.series.len());
+        if ctx.out.len() > start {
+            ctx.legend_ranges.push((start, ctx.out.len()));
+        }
+        // Default anchor: the group's configured side of the plot (Top/Left against the top-left,
+        // Bottom against the bottom, Right against the right edge).
+        let default = match chart.legend {
+            LegendPos::Left | LegendPos::Top => [plot.x / w, (plot.y + 4.0) / h],
+            LegendPos::Bottom => [plot.x / w, (plot.bottom() - 4.0) / h],
+            LegendPos::Right | LegendPos::None => [plot.right() / w, (plot.y + 4.0) / h],
+        };
+        let position = chart.format.legend_position.unwrap_or(default);
         place_group(&mut ctx, start, position, plot);
     }
     owned(ctx, w, h)
@@ -672,13 +721,28 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
 /// `finalize` only drops or clamps primitives, never reorders them, so a kept primitive's position
 /// in the filtered list identifies its pre-filter index, and that index is inside exactly the
 /// series ranges it was drawn between.
-fn owned(ctx: Ctx, w: f32, h: f32) -> Drawing {
+fn owned(mut ctx: Ctx, w: f32, h: f32) -> Drawing {
+    let (tile_groups, legend_ranges) = (std::mem::take(&mut ctx.tile_groups), std::mem::take(&mut ctx.legend_ranges));
     let (prims, kept) = finalize_mapped(ctx.out, w, h);
     let owners = kept
         .iter()
         .map(|&before| ctx.series_ranges.iter().find(|&&(from, to, _)| before >= from && before < to).map(|&(_, _, series)| series))
         .collect();
-    Drawing { prims, owners }
+    // Kept primitives preserve order, so a range `from..to` in the pre-filter list maps to a
+    // contiguous kept range; drop ranges whose primitives were all discarded.
+    let kept_ranges = |groups: Vec<(usize, usize)>| -> Vec<(usize, usize)> {
+        groups
+            .into_iter()
+            .filter_map(|(from, to)| {
+                let start = kept.partition_point(|&before| before < from);
+                let end = kept.partition_point(|&before| before < to);
+                (end > start).then_some((start, end))
+            })
+            .collect()
+    };
+    let tiles = kept_ranges(tile_groups);
+    let legend = kept_ranges(legend_ranges);
+    Drawing { prims, owners, tiles, legend }
 }
 
 fn draw_kind(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {

@@ -5,6 +5,7 @@ use super::{
     BorderLine, BorderStyle, Borders, CellRef, Color, Font, Page, PatternType, Point, RangeRef, Rect, Rgb, Sheet, Style, StyleId, Underline, Value,
     Workbook, split_sheet,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 // ---------------------------------------------------------------- drawing
@@ -104,13 +105,59 @@ impl Xf {
     }
 }
 
+/// Most decoded RGBA bytes one call's picture cache retains. A payload that would push the cache
+/// past this is still decoded for the primitive that needs it, just not kept, so the retained
+/// memory stays bounded however many distinct fills a chart has.
+const MAX_PICTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Decoded chart pictures shared by the primitives of one call, bounded by the RGBA bytes kept.
+struct PictureCache {
+    decoded: HashMap<(usize, usize, Option<image::ImageFormat>), Option<image::RgbaImage>>,
+    bytes: usize,
+    max_bytes: usize,
+}
+
+impl Default for PictureCache {
+    fn default() -> Self {
+        Self { decoded: HashMap::new(), bytes: 0, max_bytes: MAX_PICTURE_CACHE_BYTES }
+    }
+}
+
+impl PictureCache {
+    /// The decoded image for one payload: a cache hit borrows the retained image; a miss decodes
+    /// it and retains it when it fits, else returns it owned for this primitive only.
+    fn image(&mut self, key: (usize, usize, Option<image::ImageFormat>), data: &[u8], mime: &str) -> Option<Cow<'_, image::RgbaImage>> {
+        let mut unretained = None;
+        if !self.decoded.contains_key(&key) {
+            match decode_chart_picture(data, mime, key.2) {
+                None => {
+                    self.decoded.insert(key, None);
+                }
+                Some(image) => {
+                    let bytes = image.as_raw().len();
+                    if self.bytes.saturating_add(bytes) <= self.max_bytes {
+                        self.bytes += bytes;
+                        self.decoded.insert(key, Some(image));
+                    } else {
+                        unretained = Some(image);
+                    }
+                }
+            }
+        }
+        if let Some(image) = unretained {
+            return Some(Cow::Owned(image));
+        }
+        self.decoded.get(&key).and_then(Option::as_ref).map(Cow::Borrowed)
+    }
+}
+
 /// Draws chart primitives onto a page.
 pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf) {
     use gridcraft_chart::{HAlign as H, Prim, VAlign as V};
     let k = xf.k;
     // Tiles of one picture share their encoded bytes: decode each payload once per call, as the
     // chart crate's rasteriser does.
-    let mut pictures: HashMap<(usize, usize, Option<image::ImageFormat>), Option<image::RgbaImage>> = HashMap::new();
+    let mut pictures = PictureCache::default();
     let mut clip_note = false;
     for p in prims {
         match p {
@@ -249,7 +296,7 @@ fn draw_chart_picture(
     alpha: f32,
     source: Option<[f32; 4]>,
     clip: Option<&[[f32; 2]]>,
-    cache: &mut HashMap<(usize, usize, Option<image::ImageFormat>), Option<image::RgbaImage>>,
+    cache: &mut PictureCache,
 ) {
     let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 };
     let (dw, dh) = (w * xf.k, h * xf.k);
@@ -264,10 +311,9 @@ fn draw_chart_picture(
     let tw = ((dw / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
     let th = ((dh / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
     let format = image::ImageFormat::from_mime_type(mime);
-    let decoded =
-        cache.entry((std::sync::Arc::as_ptr(data) as usize, data.len(), format)).or_insert_with(|| decode_chart_picture(data, mime, format));
-    let Some(image) = decoded.as_ref() else { return };
-    let Some((mut rgba, pw, ph)) = picture_pixels(image, source, tw, th, alpha) else { return };
+    let key = (std::sync::Arc::as_ptr(data) as usize, data.len(), format);
+    let Some(image) = cache.image(key, data, mime) else { return };
+    let Some((mut rgba, pw, ph)) = picture_pixels(&image, source, tw, th, alpha) else { return };
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
         mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
     }
@@ -779,6 +825,32 @@ mod image_tests {
 
     fn image_prim(mime: &str, alpha: f32, source: Option<[f32; 4]>) -> gridcraft_chart::Prim {
         image_prim_bytes(red_png(), mime, alpha, source)
+    }
+
+    #[test]
+    fn the_decoded_picture_cache_is_bounded_by_bytes_and_reuses_small_decodes() {
+        let png = |rgb: [u8; 3]| -> Vec<u8> {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb(rgb)))
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        };
+        let (a, b, c) = (png([255, 0, 0]), png([0, 255, 0]), png([0, 0, 255]));
+        let key = |bytes: &Vec<u8>| (bytes.as_ptr() as usize, bytes.len(), Some(image::ImageFormat::Png));
+        // Each 4×4 RGBA image decodes to 64 bytes: the 128-byte cap holds two.
+        let mut cache = PictureCache { max_bytes: 128, ..Default::default() };
+        assert!(cache.image(key(&a), &a, "image/png").is_some(), "the first image fits");
+        assert!(cache.image(key(&b), &b, "image/png").is_some(), "the second image fits");
+        assert_eq!((cache.bytes, cache.decoded.len()), (128, 2), "two 64-byte images are retained");
+        assert!(cache.image(key(&c), &c, "image/png").is_some(), "an image past the cap still renders");
+        assert_eq!(cache.decoded.len(), 2, "the image past the cap is not retained");
+        assert_eq!(cache.bytes, 128, "an unretained image spends no bytes");
+        assert!(matches!(cache.image(key(&c), &c, "image/png"), Some(Cow::Owned(_))), "a payload past the cap decodes for its own call");
+        assert!(matches!(cache.image(key(&a), &a, "image/png"), Some(Cow::Borrowed(_))), "a retained image is reused");
+        let bad = b"not an image".to_vec();
+        assert!(cache.image(key(&bad), &bad, "image/x-unknown").is_none(), "a broken payload decodes to none");
+        assert_eq!((cache.bytes, cache.decoded.len()), (128, 3), "the failure is remembered without spending bytes");
     }
 
     #[test]

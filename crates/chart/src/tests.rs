@@ -315,6 +315,67 @@ fn chart_overlay_and_equation_positions_move_only_the_annotation() {
 }
 
 #[test]
+fn overlay_legend_keeps_its_selected_side_and_default_anchor() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.x_title = None;
+    c.y_title = None;
+    c.data_labels = false;
+    c.legend = LegendPos::Top;
+    c.format.legend_overlay = true;
+    let data = ChartData {
+        categories: vec!["A".into(), "B".into()],
+        series: (0..12).map(|i| series(&format!("S{}", i + 1), &[i as f64 + 1.0, 2.0], [20, 96, 130, 255], c.kind)).collect(),
+        ..Default::default()
+    };
+    let legend_texts = |c: &Chart, h: f32| -> Vec<(String, f32, f32)> {
+        render(c, &data, 1200.0, h, &ApproxMeasure)
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Text { role, text, x, y, .. } if role == "legend" => Some((text.clone(), *x, *y)),
+                _ => None,
+            })
+            .collect()
+    };
+    let top = legend_texts(&c, 160.0);
+    assert_eq!(top.len(), 12, "a wide, shallow chart fits every Top legend entry horizontally");
+    assert!(top.windows(2).all(|w| (w[0].2 - w[1].2).abs() < 0.01), "a Top overlay stays one horizontal row: {top:?}");
+
+    // The right-side column cannot fit all 12 entries at this height; a Top legend must not
+    // silently turn into one when overlay is enabled.
+    let mut right = c.clone();
+    right.legend = LegendPos::Right;
+    let right_entries = legend_texts(&right, 160.0);
+    assert!(right_entries.len() < 12, "the right-side column drops entries at this height: {}", right_entries.len());
+
+    // Without an explicit legend_position the default anchor follows the selected side.
+    let mut bottom = c.clone();
+    bottom.legend = LegendPos::Bottom;
+    let top_y = top[0].2;
+    let bottom_y = legend_texts(&bottom, 160.0)[0].2;
+    assert!(bottom_y > top_y + 20.0, "Top anchors at the plot top and Bottom at its bottom: {top_y} vs {bottom_y}");
+    let mut left = c.clone();
+    left.legend = LegendPos::Left;
+    let left_entries = legend_texts(&left, 160.0);
+    assert!(!left_entries.is_empty(), "the Left overlay draws its entries");
+    assert!(right_entries[0].1 > top[0].1, "a Right legend anchors against the plot's right edge: {} vs {}", right_entries[0].1, top[0].1);
+    assert!(left_entries[0].1 < right_entries[0].1, "a Left legend anchors against the plot's left edge");
+
+    // The overlay only moves the legend: the plot size and its bars are unchanged whichever
+    // side the legend takes.
+    let bars = |c: &Chart| -> Vec<(f32, f32, f32, f32)> {
+        render(c, &data, 1200.0, 160.0, &ApproxMeasure)
+            .into_iter()
+            .filter_map(|p| match p {
+                Prim::Rect { x, y, w, h, fill: Some([20, 96, 130, 255]), .. } if w > 30.0 => Some((x, y, w, h)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(bars(&c), bars(&right), "an overlay legend leaves the plot size and bars unchanged");
+}
+
+#[test]
 fn chart_legend_uses_series_marker_style() {
     let mut c = chart(ChartKind::ScatterLines);
     c.format.series.insert(0, gridcraft_model::ChartSeriesFormat { marker: Some("square".into()), marker_size: Some(18.0), ..Default::default() });

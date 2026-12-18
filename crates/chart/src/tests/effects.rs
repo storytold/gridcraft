@@ -303,6 +303,18 @@ fn effect_raster_bounds_are_finite_and_inside_the_chart_canvas() {
 }
 
 #[test]
+fn a_gradient_filled_surface_gets_no_solid_soft_edge_bands() {
+    let kind = ChartKind::ColumnClustered;
+    let mut with = chart(kind);
+    with.format.chart_area.gradient = Some(gridcraft_model::ChartGradient::two_stop([255, 0, 0, 255], [0, 0, 255, 255]));
+    with.format.chart_area.effects.soft_edge = Some(ChartSoftEdge { radius: 6.0 });
+    let mut crisp = with.clone();
+    crisp.format.chart_area.effects = ChartEffects::default();
+    let prims = rendered(&with, kind);
+    assert_eq!(prims, rendered(&crisp, kind), "a gradient fill skips the soft-edge bands instead of painting solid colour over it");
+}
+
+#[test]
 fn an_oversized_shape_blur_falls_back_to_the_crisp_fill() {
     let kind = ChartKind::ColumnClustered;
     let mut with = chart(kind);

@@ -95,8 +95,9 @@ pub(super) fn backdrop(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects, bu
 pub(super) enum FillFilter {
     /// No filtered fill applies: the caller kept its own fill (picture, pattern, gradient).
     Skipped,
-    /// The raster filter replaced the fill.
-    Rasterised,
+    /// The raster filter replaced the fill; `soft_edge` records whether that filter was the soft
+    /// edge itself rather than a blur that returned early.
+    Rasterised { soft_edge: bool },
     /// A filter is set but could not be rasterised (area limit or exhausted work allowance).
     Unavailable,
 }
@@ -109,16 +110,18 @@ pub(super) fn overlay(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects, bud
         return Vec::new();
     }
     let mut out = Vec::new();
-    // A soft edge the raster path can honour replaced the shape's fill; only when the mask would
-    // exceed the raster budget or the work allowance is exhausted does the vector band
-    // approximation run as an overlay fallback.
+    // The vector band fallback runs only when the raster soft edge did not replace the fill: a
+    // non-solid fill keeps its crisp fill, a blur-only filter still gets the bands, and a filter
+    // denied by the work allowance uses the cheap bands without retrying convolution. Inner
+    // shadows stay independent of the fill choice.
+    let soft_edge_bands = match fill_filter {
+        FillFilter::Skipped => false,
+        FillFilter::Rasterised { soft_edge } => !soft_edge,
+        FillFilter::Unavailable => true,
+    };
     if let Some(spec) = &effects.soft_edge
         && spec.radius > 0.0
-        && match fill_filter {
-            FillFilter::Rasterised => false,
-            FillFilter::Unavailable => true,
-            FillFilter::Skipped => !rasterfx::fits(&shape_outline(shape), spec.radius * 2.0 + 1.0),
-        }
+        && soft_edge_bands
     {
         soft_edge(shape, fill, spec, &mut out);
     }
@@ -135,7 +138,14 @@ pub(super) fn overlay(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects, bud
 /// A caller with a picture, pattern or gradient fill keeps that fill (the filters are skipped,
 /// documented in `docs/chart-parity.md`). Empty when neither effect is set, so effect-free output
 /// is byte-identical.
-pub(super) fn filtered_fill(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects, budget: &mut rasterfx::Budget) -> Option<Prim> {
+pub(super) fn filtered_fill(
+    shape: &Shape<'_>,
+    fill: Rgba,
+    effects: &ChartEffects,
+    budget: &mut rasterfx::Budget,
+    soft_edge_applied: &mut bool,
+) -> Option<Prim> {
+    *soft_edge_applied = false;
     if let Some(blur) = &effects.blur
         && blur.radius > 0.0
         && let Some(prim) = rasterfx::blurred_shape(shape, fill, blur.radius, budget)
@@ -147,8 +157,13 @@ pub(super) fn filtered_fill(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffect
     {
         let points = shape_outline(shape);
         let pad = soft.radius * 2.0 + 1.0;
-        if rasterfx::try_spend(&points, pad, soft.radius, budget) {
-            return rasterfx::coverage(&points, pad).map(|mask| mask.multiply(&mask.blurred(soft.radius))).and_then(|mask| mask.image(fill, 1.0));
+        if rasterfx::try_spend(&points, pad, soft.radius, budget)
+            && let Some(prim) = rasterfx::coverage(&points, pad)
+                .map(|mask| mask.multiply(&mask.blurred(soft.radius)))
+                .and_then(|mask| mask.image(fill, 1.0))
+        {
+            *soft_edge_applied = true;
+            return Some(prim);
         }
     }
     None
@@ -352,12 +367,13 @@ fn outer_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::
         return;
     }
     // A real raster Gaussian when the padded mask fits the budget and the drawing's work
-    // allowance affords it; the primitive fan below is the bounded fallback otherwise.
+    // allowance affords it; the primitive fan below is the bounded fallback otherwise. The origin
+    // moves; the samples stay put so the shadow is displaced exactly once.
     let pad = blur * 2.0 + dx.abs() + dy.abs() + 1.0;
     let points = shape_outline(shape);
     if rasterfx::try_spend(&points, pad, blur, budget)
         && let Some(prim) =
-            rasterfx::coverage(&points, pad).map(|mask| mask.shifted(dx, dy).blurred(blur)).and_then(|mask| mask.image(color, opacity))
+            rasterfx::coverage(&points, pad).map(|mask| mask.moved(dx, dy).blurred(blur)).and_then(|mask| mask.image(color, opacity))
     {
         out.push(prim);
         return;
@@ -417,18 +433,12 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, budget: &mut rasterfx::
     }
 }
 
-/// A soft edge: inset bands inside the boundary, painted over the fill. The band touching the edge
-/// carries the most alpha and deeper bands fade to transparent, approximating a feathered edge.
+/// A soft edge's cheap vector fallback: inset bands inside the boundary, painted over the fill.
+/// The band touching the edge carries the most alpha and deeper bands fade to transparent,
+/// approximating a feathered edge. Rasterisation lives in [`filtered_fill`].
 fn soft_edge(shape: &Shape<'_>, fill: Rgba, soft: &ChartSoftEdge, out: &mut Vec<Prim>) {
     let radius = length(Some(soft.radius));
     if radius <= 0.0 {
-        return;
-    }
-    if let Some(prim) = rasterfx::coverage(&shape_outline(shape), radius * 2.0 + 1.0)
-        .map(|mask| mask.multiply(&mask.blurred(radius)))
-        .and_then(|mask| mask.image(fill, fill[3] as f32 / 255.0))
-    {
-        out.push(prim);
         return;
     }
     let band = radius / SOFT_EDGE_LAYERS as f32;
@@ -527,14 +537,20 @@ fn reflection(shape: &Shape<'_>, fill: Rgba, reflection: &ChartReflection, budge
     let distance = length(reflection.distance);
     let blur = length(reflection.blur);
     if blur > 0.0 {
+        // Mirror the shape's own coverage first (so distance, height and fade are measured from
+        // the shape), then surround the mirror with blur padding and blur that padded mask.
         let points = shape_outline(shape);
         let pad = blur * 2.0 + distance + 1.0;
         if rasterfx::try_spend(&points, pad, blur, budget)
-            && let Some(prim) =
-                rasterfx::coverage(&points, pad).map(|mask| mask.reflected(size_y, start, end, blur, distance)).and_then(|mask| mask.image(fill, 1.0))
+            && let Some(base) = rasterfx::coverage(&points, 0.0)
         {
-            out.push(prim);
-            return;
+            let mirrored = base.reflected(size_y, start, end, distance);
+            if mirrored.h > 0
+                && let Some(prim) = mirrored.padded(blur * 2.0 + 1.0).map(|padded| padded.blurred(blur)).and_then(|mask| mask.image(fill, 1.0))
+            {
+                out.push(prim);
+                return;
+            }
         }
     }
     match *shape {
@@ -762,8 +778,15 @@ mod tests {
     fn prims(effects: &ChartEffects) -> Vec<Prim> {
         let mut budget = rasterfx::Budget::default();
         let mut out = backdrop(&rect(), FILL, effects, &mut budget);
-        let filtered = filtered_fill(&rect(), FILL, effects, &mut budget);
-        let fill_filter = if filtered.is_some() { FillFilter::Rasterised } else { FillFilter::Unavailable };
+        let mut soft_edge_applied = false;
+        let filtered = filtered_fill(&rect(), FILL, effects, &mut budget, &mut soft_edge_applied);
+        let fill_filter = if soft_edge_applied {
+            FillFilter::Rasterised { soft_edge: true }
+        } else if filtered.is_some() {
+            FillFilter::Rasterised { soft_edge: false }
+        } else {
+            FillFilter::Unavailable
+        };
         if let Some(fill) = filtered {
             out.push(fill);
         }
@@ -1031,6 +1054,89 @@ mod tests {
         let (far, far_bottom) = edges(30.0, 50.0);
         assert!(far > 0, "a distant, halved reflection still draws: {far} strips");
         assert!((far_bottom - 45.0).abs() < 0.5, "half the height below a 30pt gap: {far_bottom}");
+    }
+
+    /// The alpha-weighted centroid of a raster layer in chart coordinates, and its box.
+    fn alpha_centroid(image: &Prim) -> (f32, f32) {
+        let Prim::Image { x, y, data, .. } = image else { panic!("an image: {image:?}") };
+        let decoded = image::load_from_memory(data).expect("PNG").to_rgba8();
+        let (mut sum, mut sx, mut sy) = (0.0f64, 0.0f64, 0.0f64);
+        for (px, py, pixel) in decoded.enumerate_pixels() {
+            let a = f64::from(pixel[3]);
+            sum += a;
+            sx += a * (px as f64 + 0.5);
+            sy += a * (py as f64 + 0.5);
+        }
+        assert!(sum > 0.0, "the layer has visible pixels");
+        ((f64::from(*x) + sx / sum) as f32, (f64::from(*y) + sy / sum) as f32)
+    }
+
+    #[test]
+    fn outer_shadow_blur_offsets_the_shape_once() {
+        let effects = ChartEffects {
+            outer_shadow: Some(ChartShadow {
+                color: Some([0, 0, 0, 255]),
+                alpha: Some(100),
+                distance: Some(5.0),
+                direction: Some(0.0),
+                blur: Some(10.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = prims(&effects);
+        assert_eq!(out.len(), 1, "one raster shadow: {out:?}");
+        let (cx, cy) = alpha_centroid(&out[0]);
+        // The rectangle's centre is (30, 35); a 5 pt right shadow moves it to 35, not 40.
+        assert!((cx - 35.0).abs() < 1.5, "shadow centroid x is offset once: {cx}");
+        assert!((cy - 35.0).abs() < 1.5, "shadow centroid y is unchanged: {cy}");
+    }
+
+    #[test]
+    fn blurred_reflection_distance_is_measured_from_the_shape() {
+        let reflection = |distance: f32| ChartEffects {
+            reflection: Some(ChartReflection { distance: Some(distance), size_y: Some(50.0), blur: Some(10.0), ..Default::default() }),
+            ..Default::default()
+        };
+        let mut budget = rasterfx::Budget::default();
+        let near = backdrop(&rect(), FILL, &reflection(4.0), &mut budget);
+        let mut budget = rasterfx::Budget::default();
+        let far = backdrop(&rect(), FILL, &reflection(30.0), &mut budget);
+        assert_eq!((near.len(), far.len()), (1, 1), "each reflection is one raster layer");
+        let (_, ny, nw, nh) = image_size(&near[0]).expect("near reflection image");
+        let (_, fy, fw, fh) = image_size(&far[0]).expect("far reflection image");
+        assert!((nw - fw).abs() < 0.01 && (nh - fh).abs() < 0.01, "distance does not scale the reflected shape: {nw}x{nh} vs {fw}x{fh}");
+        assert!((fy - ny - 26.0).abs() < 0.01, "distance 4 vs 30 moves the layer by 26 points, not twice: {ny} vs {fy}");
+        // The rectangle's bottom is y=50, so a 4 pt gap begins at 54; the 21 pt blur padding
+        // around the mirrored half-height shape (16 px) starts 21 points earlier.
+        assert!((ny - 34.0).abs() <= 1.0, "the reflected shape starts 4 pt below the rectangle: {ny}");
+        assert!((nh - 58.0).abs() <= 2.0, "half the shape's height plus the blur padding: {nh}");
+    }
+
+    #[test]
+    fn soft_edge_bands_skip_non_solid_fills_but_keep_inner_shadows() {
+        let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() };
+        let mut budget = rasterfx::Budget::default();
+        assert!(
+            overlay(&rect(), FILL, &soft, &mut budget, FillFilter::Skipped).is_empty(),
+            "a picture, pattern or gradient fill keeps its crisp edges without solid-colour bands"
+        );
+        assert!(
+            !overlay(&rect(), FILL, &soft, &mut budget, FillFilter::Unavailable).is_empty(),
+            "a solid fill whose soft edge could not rasterise still gets the fallback bands"
+        );
+        assert!(
+            overlay(&rect(), FILL, &soft, &mut budget, FillFilter::Rasterised { soft_edge: true }).is_empty(),
+            "a rasterised soft edge needs no vector bands"
+        );
+        let both = ChartEffects {
+            inner_shadow: Some(ChartShadow { color: Some([0, 0, 0, 255]), alpha: Some(60), distance: Some(3.0), ..Default::default() }),
+            soft_edge: Some(ChartSoftEdge { radius: 4.0 }),
+            ..Default::default()
+        };
+        let inner_only = overlay(&rect(), FILL, &both, &mut budget, FillFilter::Skipped);
+        assert!(!inner_only.is_empty(), "an inner shadow still paints over a non-solid fill");
+        assert!(inner_only.iter().all(|p| matches!(p, Prim::Polygon { fill: [0, 0, 0, _], .. })), "only the inner shadow ring: {inner_only:?}");
     }
 
     /// A permitted blur of 1024 points is three times the raster kernel's 512-point reach:

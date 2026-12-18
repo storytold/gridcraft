@@ -23,15 +23,24 @@ impl gridcraft_chart::Measure for HelveticaMeasure {
 }
 
 /// `chart` of sheet `sheet` as an `<svg>` element placed by `style`, `None` for a degenerate size,
-/// or an error for an element longer than `budget` bytes.
-pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, style: &str, budget: usize) -> crate::Result<Option<String>> {
+/// or an error for an element longer than `budget` bytes. `key` prefixes every id in the element
+/// (and every reference to it), so several charts in one HTML page cannot resolve each other's
+/// symbols, clips, filters, masks or text.
+pub(crate) fn chart_svg(
+    wb: &Workbook,
+    sheet: usize,
+    chart: &Chart,
+    style: &str,
+    key: &str,
+    budget: usize,
+) -> crate::Result<Option<String>> {
     let (w, h) = (chart.anchor.width.min(MAX_SIDE), chart.anchor.height.min(MAX_SIDE));
     if !(w >= 1.0 && h >= 1.0) {
         return Ok(None);
     }
     let data = gridcraft_chart::resolve(wb, sheet, chart);
     let prims = gridcraft_chart::render(chart, &data, w, h, &HelveticaMeasure);
-    match prims_svg_within(&prims, w, h, style, budget) {
+    match prims_svg_within(&prims, w, h, style, key, budget) {
         Some(svg) => Ok(Some(svg)),
         None => Err(crate::EngineError::Other(format!(
             "the charts would make the web page over {} MiB. Save as .xlsx or PDF instead.",
@@ -42,7 +51,7 @@ pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, style: &str,
 
 #[cfg(test)]
 fn prims_svg(prims: &[Prim], w: f32, h: f32, style: &str) -> String {
-    prims_svg_within(prims, w, h, style, usize::MAX).unwrap_or_default()
+    prims_svg_within(prims, w, h, style, "", usize::MAX).unwrap_or_default()
 }
 
 /// The distinct picture payloads in `prims`, in first-use order. Tiles that share an allocation
@@ -62,8 +71,9 @@ fn shared_pictures(prims: &[Prim]) -> Vec<(&std::sync::Arc<Vec<u8>>, &str)> {
     pictures
 }
 
-/// The `<svg>` element, or `None` as soon as it grows past `budget` bytes.
-fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) -> Option<String> {
+/// The `<svg>` element, or `None` as soon as it grows past `budget` bytes. Every generated id is
+/// prefixed with `key` so a page holding several inline SVG charts keeps them distinct.
+fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budget: usize) -> Option<String> {
     let mut out = String::new();
     let _ = write!(
         out,
@@ -73,7 +83,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
     // in `<defs>` so the base64 text does not multiply by the tile count and exhaust the page
     // budget. Tiles that share an allocation share the symbol.
     let pictures = shared_pictures(prims);
-    let ids: Vec<String> = (0..pictures.len()).map(|i| format!("chart-pic-{i}")).collect();
+    let ids: Vec<String> = (0..pictures.len()).map(|i| format!("{key}chart-pic-{i}")).collect();
     if !pictures.is_empty() {
         let mut defs = String::from("<defs>");
         for (i, (data, mime)) in pictures.iter().enumerate() {
@@ -154,8 +164,8 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                     }
                     None => (*x, *y, *w, *h),
                 };
-                let crop_id = crop.map(|c| image_clip_id(*x, *y, *w, *h, c));
-                let poly_id = clip.map(|pts| image_poly_clip_id(*x, *y, *w, *h, crop, pts));
+                let crop_id = crop.map(|c| image_clip_id(key, *x, *y, *w, *h, c));
+                let poly_id = clip.map(|pts| image_poly_clip_id(key, *x, *y, *w, *h, crop, pts));
                 if crop_id.is_some() || poly_id.is_some() {
                     out.push_str("<defs>");
                     if let Some(id) = &crop_id {
@@ -173,27 +183,24 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                     }
                     out.push_str("</defs>");
                 }
-                // A crop scales the picture beyond its box, so both clips are needed at once:
-                // the group intersects the box, the image its polygon (SVG unions the shapes of
-                // one clipPath, which would let the box swallow the polygon).
-                let nested = crop_id.is_some() && poly_id.is_some();
-                if let Some(id) = crop_id.as_ref().filter(|_| nested) {
-                    let _ = write!(out, "<g clip-path=\"url(#{id})\">");
+                // SVG `use` coordinates also translate its `userSpaceOnUse` clip paths, so each
+                // clip wraps the positioned element in an untransformed group: the clip stays in
+                // chart coordinates. Nested groups intersect the box crop with the mask polygon
+                // (SVG unions the shapes of one clipPath, which would let the box swallow it).
+                let clips: Vec<&str> = [crop_id.as_deref(), poly_id.as_deref()].into_iter().flatten().collect();
+                for clip_id in &clips {
+                    let _ = write!(out, "<g clip-path=\"url(#{clip_id})\">");
                 }
                 let _ = write!(
                     out,
-                    "<use href=\"#{id}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" opacity=\"{:.2}\"",
+                    "<use href=\"#{id}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" opacity=\"{:.2}\"/>",
                     num(ix),
                     num(iy),
                     num(iw),
                     num(ih),
                     alpha
                 );
-                if let Some(clip_id) = poly_id.as_ref().or_else(|| crop_id.as_ref().filter(|_| !nested)) {
-                    let _ = write!(out, " clip-path=\"url(#{clip_id})\"");
-                }
-                out.push_str("/>");
-                if nested {
+                for _ in &clips {
                     out.push_str("</g>");
                 }
             }
@@ -212,8 +219,8 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                 // Inner shadow, soft edge and blur are true SVG filters; the outer shadow and glow
                 // arrive as pre-expanded text copies from the chart renderer. A reflection is a
                 // mirrored `<use>` below the baseline with a fading mask.
-                let fx_id = format!("chart-text-fx-{index}");
-                let text_id = format!("chart-text-{index}");
+                let fx_id = format!("{key}chart-text-fx-{index}");
+                let text_id = format!("{key}chart-text-{index}");
                 let filter = text_filter(&mut out, &format.effects, &fx_id);
                 let reflection = format.effects.reflection.as_ref();
                 let _ = write!(out, "<text");
@@ -238,7 +245,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) 
                 }
                 let _ = write!(out, " fill=\"{}\"{}>{}</text>", hex(*color), opacity("fill", *color), esc(text));
                 if let Some(reflection) = reflection {
-                    write_reflection(&mut out, &text_id, index, *y + dy, *size, reflection);
+                    write_reflection(&mut out, &text_id, key, index, *y + dy, *size, reflection);
                 }
             }
         }
@@ -330,7 +337,8 @@ fn text_filter(out: &mut String, effects: &ChartEffects, id: &str) -> bool {
 }
 
 /// Emits the mirrored, fading `<use>` below a text baseline for `a:reflection`.
-fn write_reflection(out: &mut String, text_id: &str, index: usize, baseline: f32, size: f32, reflection: &ChartReflection) {
+#[allow(clippy::too_many_arguments)]
+fn write_reflection(out: &mut String, text_id: &str, key: &str, index: usize, baseline: f32, size: f32, reflection: &ChartReflection) {
     let size_y = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
     let distance = reflection.distance.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
     let height = (size * size_y + distance).max(0.0);
@@ -339,9 +347,9 @@ fn write_reflection(out: &mut String, text_id: &str, index: usize, baseline: f32
     }
     let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
     let end = reflection.end_alpha.unwrap_or(0).min(100) as f32 / 100.0;
-    let gradient = format!("chart-reflect-g-{index}");
-    let mask = format!("chart-reflect-m-{index}");
-    let blur = format!("chart-reflect-b-{index}");
+    let gradient = format!("{key}chart-reflect-g-{index}");
+    let mask = format!("{key}chart-reflect-m-{index}");
+    let blur = format!("{key}chart-reflect-b-{index}");
     let _ = write!(
         out,
         "<defs><linearGradient id=\"{gradient}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\"{start:.2}\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"{end:.2}\"/></linearGradient><mask id=\"{mask}\" maskUnits=\"userSpaceOnUse\"><rect x=\"-1e5\" y=\"{}\" width=\"2e5\" height=\"{}\" fill=\"url(#{gradient})\"/></mask>",
@@ -406,18 +414,18 @@ fn full_crop(source: [f32; 4]) -> Option<[f32; 4]> {
 
 /// A clip id derived from the picture's box and crop: the same geometry on another chart yields
 /// the same rectangle, so a repeated id never shows different pixels.
-fn image_clip_id(x: f32, y: f32, w: f32, h: f32, crop: [f32; 4]) -> String {
+fn image_clip_id(key: &str, x: f32, y: f32, w: f32, h: f32, crop: [f32; 4]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for v in [x, y, w, h, crop[0], crop[1], crop[2], crop[3]] {
         hash ^= u64::from(v.to_bits());
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("img-clip-{hash:016x}")
+    format!("{key}img-clip-{hash:016x}")
 }
 
 /// A clip id for a picture's mask polygon, mixed with its box and crop so two pictures with the
 /// same geometry share an id and no other geometry does.
-fn image_poly_clip_id(x: f32, y: f32, w: f32, h: f32, crop: Option<[f32; 4]>, clip: &[[f32; 2]]) -> String {
+fn image_poly_clip_id(key: &str, x: f32, y: f32, w: f32, h: f32, crop: Option<[f32; 4]>, clip: &[[f32; 2]]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     // A crop tag keeps a polygon id from colliding with a rectangle id of the same values.
     for v in [x, y, w, h, f32::NAN] {
@@ -434,7 +442,7 @@ fn image_poly_clip_id(x: f32, y: f32, w: f32, h: f32, crop: Option<[f32; 4]>, cl
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
     }
-    format!("img-clip-{hash:016x}")
+    format!("{key}img-clip-{hash:016x}")
 }
 
 fn hex(c: Rgba) -> String {
@@ -464,9 +472,9 @@ mod tests {
         let prims = vec![rect; 10_000];
         let full = prims_svg(&prims, 100.0, 50.0, "");
         assert!(full.len() > 100_000);
-        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", full.len()), Some(full.clone()));
-        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", full.len() - 1), None);
-        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", 1_000), None);
+        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", "", full.len()), Some(full.clone()));
+        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", "", full.len() - 1), None);
+        assert_eq!(prims_svg_within(&prims, 100.0, 50.0, "", "", 1_000), None);
     }
 
     #[test]
@@ -565,7 +573,12 @@ mod tests {
         assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
         assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
         assert!(svg.contains("<rect x=\"10\" y=\"20\" width=\"40\" height=\"20\"/>"), "{svg}");
-        assert!(svg.contains("clip-path=\"url(#img-clip-"), "{svg}");
+        // The clip wraps the positioned element in an untransformed group, so its coordinates
+        // stay in chart space rather than moving with the use element.
+        assert!(svg.contains("<g clip-path=\"url(#img-clip-"), "{svg}");
+        let use_at = svg.find("<use ").unwrap();
+        let use_tag = &svg[use_at..use_at + svg[use_at..].find("/>").unwrap()];
+        assert!(!use_tag.contains("clip-path"), "the clip is on the group, not the positioned use: {use_tag}");
     }
 
     #[test]
@@ -586,9 +599,11 @@ mod tests {
         assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
         assert!(svg.contains("<polygon points=\"10,20 50,20 10,60\" clip-rule=\"evenodd\"/>"), "{svg}");
         assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"10\" y=\"20\" width=\"40\" height=\"40\""), "{svg}");
-        assert!(svg.contains("clip-path=\"url(#img-clip-"), "{svg}");
-        // A picture without a crop keeps its own box; no group is needed.
-        assert!(!svg.contains("<g "), "a clip without a crop needs no group: {svg}");
+        // Polygon-only images also clip through an untransformed group around the positioned use.
+        assert!(svg.contains("<g clip-path=\"url(#img-clip-"), "{svg}");
+        let use_at = svg.find("<use ").unwrap();
+        let use_tag = &svg[use_at..use_at + svg[use_at..].find("/>").unwrap()];
+        assert!(!use_tag.contains("clip-path"), "the polygon clip is on the group, not the use: {use_tag}");
     }
 
     #[test]
@@ -608,13 +623,17 @@ mod tests {
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert_eq!(svg.matches("<clipPath id=").count(), 2, "{svg}");
-        assert!(svg.contains("<g clip-path=\"url(#img-clip-"), "the crop becomes a group clip: {svg}");
-        assert!(svg.contains("</g>"), "{svg}");
+        assert_eq!(svg.matches("<g clip-path=\"url(#img-clip-").count(), 2, "both clips become nested groups: {svg}");
+        assert_eq!(svg.matches("</g>").count(), 2, "{svg}");
         assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"-10\" y=\"20\" width=\"80\" height=\"40\""), "{svg}");
         assert!(svg.contains("<polygon points=\"10,20 50,20 30,40\" clip-rule=\"evenodd\"/>"), "{svg}");
-        // The use element itself carries the polygon clip, inside the crop group.
-        let image = &svg[svg.find("<use ").unwrap()..];
-        assert!(image.contains("clip-path=\"url(#img-clip-"), "{svg}");
+        // Both groups wrap the positioned use: the crop box and the mask polygon intersect.
+        let use_at = svg.find("<use ").unwrap();
+        assert_eq!(svg[..use_at].matches("<g clip-path=").count(), 2, "both clip groups precede the use: {svg}");
+        let end = use_at + svg[use_at..].find("/>").unwrap();
+        let use_tag = &svg[use_at..end];
+        assert!(!use_tag.contains("clip-path"), "the use carries no clip of its own: {use_tag}");
+        assert!(svg[end..].starts_with("/></g></g>"), "both groups close after the use: {svg}");
     }
 
     #[test]
@@ -657,7 +676,7 @@ mod tests {
             source: None,
             clip: None,
         };
-        assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", 1_000), None);
+        assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", "", 1_000), None);
         assert!(prims_svg(&[prim], 10.0, 10.0, "").contains("data:image/png;base64,"));
     }
 
@@ -699,6 +718,49 @@ mod tests {
         let blurred = ChartEffects { blur: Some(gridcraft_model::ChartBlur { radius: 5.0 }), ..Default::default() };
         let svg = prims_svg(&[effect_text(blurred)], 100.0, 50.0, "");
         assert!(svg.contains("feGaussianBlur in=\"SourceGraphic\" stdDeviation=\"2.5\""), "{svg}");
+    }
+
+    #[test]
+    fn each_chart_gets_its_own_svg_ids() {
+        let data = std::sync::Arc::new(b"png-bytes".to_vec());
+        let picture = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            data,
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
+        };
+        let effects = ChartEffects {
+            inner_shadow: Some(ChartShadow {
+                color: Some([255, 0, 0, 255]),
+                distance: Some(1.0),
+                direction: Some(0.0),
+                ..Default::default()
+            }),
+            reflection: Some(ChartReflection { distance: Some(2.0), size_y: Some(50.0), start_alpha: Some(80), end_alpha: Some(10), ..Default::default() }),
+            ..Default::default()
+        };
+        let first_parts = [picture.clone(), effect_text(effects.clone())];
+        let first = prims_svg_within(&first_parts, 100.0, 50.0, "", "chart0-", usize::MAX).expect("first svg");
+        let second_parts = [picture, effect_text(effects)];
+        let second = prims_svg_within(&second_parts, 100.0, 50.0, "", "chart1-", usize::MAX).expect("second svg");
+        assert!(first.contains("<symbol id=\"chart0-chart-pic-0\"") && first.contains("<use href=\"#chart0-chart-pic-0\""), "{first}");
+        assert!(first.contains("<filter id=\"chart0-chart-text-fx-1\"") && first.contains("filter=\"url(#chart0-chart-text-fx-1)\""), "{first}");
+        assert!(first.contains("<text id=\"chart0-chart-text-1\"") && first.contains("<use href=\"#chart0-chart-text-1\""), "{first}");
+        assert!(
+            first.contains("<mask id=\"chart0-chart-reflect-m-1\"") && first.contains("mask=\"url(#chart0-chart-reflect-m-1)\""),
+            "{first}"
+        );
+        assert!(second.contains("<symbol id=\"chart1-chart-pic-0\"") && second.contains("<use href=\"#chart1-chart-pic-0\""), "{second}");
+        assert!(
+            second.contains("<mask id=\"chart1-chart-reflect-m-1\"") && second.contains("mask=\"url(#chart1-chart-reflect-m-1)\""),
+            "{second}"
+        );
+        assert!(!second.contains("chart0-"), "no reference leaks into the other chart: {second}");
     }
 
     #[test]

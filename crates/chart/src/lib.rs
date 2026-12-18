@@ -146,17 +146,31 @@ pub struct Drawing {
     pub prims: Vec<Prim>,
     /// `owners[i]` is the index into [`crate::ChartData::series`] of the series that drew `prims[i]`.
     pub owners: Vec<Option<usize>>,
+    /// Index ranges into `prims` of one filled datum's picture tiles: each bar, area run, wedge
+    /// or label keeps its own range, so selection merges tiles per datum instead of comparing
+    /// every tile in the chart. Empty when no picture fill is drawn.
+    #[serde(default)]
+    pub tiles: Vec<(usize, usize)>,
+    /// Index ranges into `prims` the legend emitted (its swatches and text): a click on a swatch
+    /// selects the Legend even though the swatch carries a series' colour.
+    #[serde(default)]
+    pub legend: Vec<(usize, usize)>,
 }
 
 impl Drawing {
     /// A drawing in which no primitive belongs to a series.
     pub fn unowned(prims: Vec<Prim>) -> Self {
-        Self { owners: vec![None; prims.len()], prims }
+        Self { owners: vec![None; prims.len()], prims, tiles: Vec::new(), legend: Vec::new() }
     }
 
     /// The series that owns `prims[index]`, if any.
     pub fn owner(&self, index: usize) -> Option<usize> {
         self.owners.get(index).copied().flatten()
+    }
+
+    /// Whether `prims[index]` is legend geometry (a swatch or its text).
+    pub fn is_legend(&self, index: usize) -> bool {
+        self.legend.iter().any(|&(from, to)| index >= from && index < to)
     }
 }
 

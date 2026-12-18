@@ -996,8 +996,11 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
             }
         }
         let mut svg_budget = crate::chart_svg::MAX_PAGE_SVG_BYTES;
-        for ch in &sh.charts {
-            if let Some(svg) = crate::chart_svg::chart_svg(wb, sheet, ch, &place(&ch.anchor), svg_budget)? {
+        for (chart_index, ch) in sh.charts.iter().enumerate() {
+            // Every chart's inline SVG numbers its symbols, clips, filters and masks; a key per
+            // chart keeps the ids document-unique when several charts share the page.
+            let key = format!("chart{chart_index}-");
+            if let Some(svg) = crate::chart_svg::chart_svg(wb, sheet, ch, &place(&ch.anchor), &key, svg_budget)? {
                 svg_budget -= svg.len();
                 out.push_str(&svg);
                 if out.len() > HTML_EXPORT_MAX_BYTES {

@@ -166,12 +166,16 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
     ctx.out.extend(effects::backdrop(&shape, fill_color, &style.effects, &mut ctx.raster));
     let stroke = (width > 0.0).then_some((style.border.unwrap_or(GRID), width));
     let filter_applies = style.picture.is_none() && style.pattern.is_none() && style.gradient.is_none();
-    let filtered =
-        filter_applies.then(|| effects::filtered_fill(&shape, style.solid_fill().unwrap_or(WHITE), &style.effects, &mut ctx.raster)).flatten();
+    let mut soft_edge_applied = false;
+    let filtered = filter_applies
+        .then(|| effects::filtered_fill(&shape, style.solid_fill().unwrap_or(WHITE), &style.effects, &mut ctx.raster, &mut soft_edge_applied))
+        .flatten();
     let fill_filter = if !filter_applies {
         effects::FillFilter::Skipped
+    } else if soft_edge_applied {
+        effects::FillFilter::Rasterised { soft_edge: true }
     } else if filtered.is_some() {
-        effects::FillFilter::Rasterised
+        effects::FillFilter::Rasterised { soft_edge: false }
     } else {
         effects::FillFilter::Unavailable
     };

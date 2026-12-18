@@ -467,7 +467,7 @@ fn draw_area_run_pattern(
         if let Some(fx) = fx {
             ctx.out.extend(effects::backdrop(&shape, color, fx, &mut ctx.raster));
         }
-        ctx.out.extend(prims);
+        ctx.extend_tiles(prims);
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, color, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
@@ -635,11 +635,16 @@ fn draw_bar_series(
                 ctx.out.extend(effects::backdrop(&shape, fill, fx, &mut ctx.raster));
             }
             let filter_applies = picture.is_none() && bar_pattern.is_none() && gradient.is_none();
-            let filtered = fx.filter(|_| filter_applies).and_then(|fx| effects::filtered_fill(&shape, fill, fx, &mut ctx.raster));
+            let mut soft_edge_applied = false;
+            let filtered = fx
+                .filter(|_| filter_applies)
+                .and_then(|fx| effects::filtered_fill(&shape, fill, fx, &mut ctx.raster, &mut soft_edge_applied));
             let fill_filter = if !filter_applies {
                 effects::FillFilter::Skipped
+            } else if soft_edge_applied {
+                effects::FillFilter::Rasterised { soft_edge: true }
             } else if filtered.is_some() {
-                effects::FillFilter::Rasterised
+                effects::FillFilter::Rasterised { soft_edge: false }
             } else {
                 effects::FillFilter::Unavailable
             };

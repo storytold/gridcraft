@@ -346,6 +346,7 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
         let bounds = match prim {
             Prim::Rect { x, y, w, h, .. } => Rect::from_min_size(pos2(*x, *y), vec2(*w, *h)),
             Prim::Circle { cx, cy, r, .. } => Rect::from_center_size(pos2(*cx, *cy), vec2(*r * 2.0, *r * 2.0)),
+            Prim::Wedge { cx, cy, r_outer, .. } => Rect::from_center_size(pos2(*cx, *cy), vec2(*r_outer * 2.0, *r_outer * 2.0)),
             Prim::Line { pts, .. } | Prim::Polygon { pts, .. } => {
                 pts.iter().fold(Rect::NOTHING, |r, p| r.union(Rect::from_min_max(pos2(p[0], p[1]), pos2(p[0], p[1]))))
             }
@@ -369,7 +370,6 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                     r.union(Rect::from_min_max(p, p))
                 })
             }
-            _ => Rect::NOTHING,
         };
         let bounds_key = bounds_id(ui.ctx(), chart.id);
         let remember = |element| {
@@ -437,6 +437,22 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                 hit = true;
                 if fill[3] == 0 { stroke.map(|(c, _)| c) } else { Some(*fill) }
             }
+            Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, fill, stroke } => {
+                // Angles run clockwise from 12 o'clock, like the chart crate's wedges.
+                let d = p - vec2(*cx, *cy);
+                let radius = d.length();
+                let inside_radii = radius <= *r_outer + 4.0 && (*r_inner <= 0.0 || radius + 4.0 >= *r_inner);
+                let start = a0.rem_euclid(std::f32::consts::TAU);
+                let sweep = (a1 - a0).clamp(-std::f32::consts::TAU, std::f32::consts::TAU);
+                let angle = d.x.atan2(-d.y).rem_euclid(std::f32::consts::TAU);
+                let delta = if sweep >= 0.0 { (angle - start).rem_euclid(std::f32::consts::TAU) } else { (start - angle).rem_euclid(std::f32::consts::TAU) };
+                if inside_radii && delta <= sweep.abs() + 0.05 {
+                    hit = true;
+                    if fill[3] == 0 { stroke.map(|(c, _)| c) } else { Some(*fill) }
+                } else {
+                    None
+                }
+            }
             // A picture-filled bar is an image rather than a coloured rect: it selects through the
             // series that drew it. A background picture has no owner, so it stays the chart area's.
             Prim::Image { .. } if bounds.contains(p.to_pos2()) => {
@@ -476,12 +492,20 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             }
             _ => None,
         };
+        // A legend swatch carries a series' colour (or a variation of it), so its role wins over
+        // ownership and the colour fallback: clicking it selects the legend.
+        if hit && drawing.is_legend(index) {
+            return remember(ChartElement::Legend);
+        }
         // Ownership first: two series drawn in the same colour still select apart. The colour match
-        // below only serves primitives the renderer left unbracketed (a legend swatch, a trendline).
+        // below only serves primitives the renderer left unbracketed (a trendline).
         // A primitive the click missed claims nothing: without the hit test, the first owned shape
         // in reverse draw order would win over the title text the pointer is actually on.
         if hit
-            && matches!(prim, Prim::Rect { .. } | Prim::Circle { .. } | Prim::Polygon { .. } | Prim::Line { .. })
+            && matches!(
+                prim,
+                Prim::Rect { .. } | Prim::Circle { .. } | Prim::Polygon { .. } | Prim::Line { .. } | Prim::Wedge { .. }
+            )
             && let Some(i) = drawing.owner(index)
         {
             return remember(ChartElement::Series(i));
@@ -520,30 +544,50 @@ fn series_selection_marks(drawing: &Drawing, colors: &[[u8; 4]], series: usize) 
     let matches = |color: [u8; 4]| colors.iter().any(|candidate| candidate[..3] == color[..3]);
     let mut marks = Vec::new();
     let mut tiles = Vec::new();
-    for (i, prim) in drawing.prims.iter().enumerate() {
-        if !takes(i) {
-            continue;
-        }
-        match prim {
-            // Tiles of one picture fill abut each other: merged into the boxes they cover, so a
-            // tiled bar is marked once instead of with a frame per tile.
-            Prim::Image { x, y, w, h, .. } => tiles.push(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
-            Prim::Rect { x, y, w, h, fill: Some(fill), .. } if owned || matches(*fill) => {
-                marks.push(SeriesSelectionMark::Shape(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))));
-            }
-            Prim::Circle { cx, cy, fill, stroke, .. } if owned || fill.is_some_and(matches) || stroke.is_some_and(|(color, _)| matches(color)) => {
-                marks.push(SeriesSelectionMark::Point(pos2(*cx, *cy)));
-            }
-            Prim::Polygon { pts, fill, stroke } if owned || matches(*fill) || stroke.is_some_and(|(color, _)| matches(color)) => {
-                // Small polygons are marker glyphs (triangles/diamonds); large ones are filled
-                // series such as areas, whose smoothed paths can contain many interpolated points.
-                let bounds = points_bounds(pts);
-                if bounds.width() <= 24.0 && bounds.height() <= 24.0 {
-                    marks.push(SeriesSelectionMark::Point(bounds.center()));
+    // The renderer records one range per picture-filled datum: its tiles cover exactly that
+    // datum's box, so the mark needs no comparisons against the chart's other bars or slices.
+    let mut group = 0usize;
+    let mut i = 0usize;
+    while i < drawing.prims.len() {
+        if let Some(&(from, to)) = drawing.tiles.get(group).filter(|&&(from, _)| from == i) {
+            let to = to.min(drawing.prims.len());
+            if takes(i) {
+                let covered = drawing.prims[from..to].iter().fold(Rect::NOTHING, |all, prim| match prim {
+                    Prim::Image { x, y, w, h, .. } => all.union(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
+                    _ => all,
+                });
+                if covered != Rect::NOTHING {
+                    marks.push(SeriesSelectionMark::Shape(covered));
                 }
             }
-            _ => {}
+            group += 1;
+            i = to.max(i + 1);
+            continue;
         }
+        let prim = &drawing.prims[i];
+        if takes(i) {
+            match prim {
+                // An image outside a tracked tile range (an effect layer, or a drawing built
+                // without the renderer's ranges): keep merging them into the boxes they cover.
+                Prim::Image { x, y, w, h, .. } => tiles.push(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
+                Prim::Rect { x, y, w, h, fill: Some(fill), .. } if owned || matches(*fill) => {
+                    marks.push(SeriesSelectionMark::Shape(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))));
+                }
+                Prim::Circle { cx, cy, fill, stroke, .. } if owned || fill.is_some_and(matches) || stroke.is_some_and(|(color, _)| matches(color)) => {
+                    marks.push(SeriesSelectionMark::Point(pos2(*cx, *cy)));
+                }
+                Prim::Polygon { pts, fill, stroke } if owned || matches(*fill) || stroke.is_some_and(|(color, _)| matches(color)) => {
+                    // Small polygons are marker glyphs (triangles/diamonds); large ones are filled
+                    // series such as areas, whose smoothed paths can contain many interpolated points.
+                    let bounds = points_bounds(pts);
+                    if bounds.width() <= 24.0 && bounds.height() <= 24.0 {
+                        marks.push(SeriesSelectionMark::Point(bounds.center()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
     }
     marks.extend(merge_tiles(tiles).into_iter().map(SeriesSelectionMark::Shape));
     marks
@@ -1686,6 +1730,111 @@ pub(crate) mod tests {
 }
 
 #[cfg(test)]
+mod hit_tests {
+    use gridcraft_engine::Session;
+    use serde_json::json;
+
+    use super::*;
+
+    fn session_with(chart_type: &str, range: &str, values: serde_json::Value) -> Session {
+        let mut session = Session::new();
+        session.new_workbook();
+        session.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+        session.execute("insert.chart", json!({"type": chart_type, "range": range, "width": 320, "height": 240})).unwrap();
+        session
+    }
+
+    fn chart_rect(chart: &gridcraft_engine::model::Chart) -> Rect {
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(chart.anchor.width, chart.anchor.height))
+    }
+
+    #[test]
+    fn solid_pie_and_doughnut_slices_hit_their_series_and_the_hole_misses() {
+        for kind in ["pie", "doughnut"] {
+            let session = session_with(kind, "A1:B3", json!([["Region", "Share"], ["North", 60], ["South", 40]]));
+            let wb = &session.doc().unwrap().wb;
+            let chart = &wb.active().unwrap().charts[0];
+            let rect = chart_rect(chart);
+            let ctx = egui::Context::default();
+            let mut checked = false;
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let data = gridcraft_chart::resolve(wb, 0, chart);
+                let m = EguiMeasure { painter: ui.painter(), z: 1.0 };
+                let drawing = gridcraft_chart::render_drawing(chart, &data, chart.anchor.width, chart.anchor.height, &m);
+                let wedge = drawing.prims.iter().find_map(|p| match p {
+                    Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, .. } => Some((*cx, *cy, *r_outer, *r_inner, (*a0 + *a1) / 2.0)),
+                    _ => None,
+                });
+                let (cx, cy, r_outer, r_inner, mid) = wedge.unwrap_or_else(|| panic!("{kind} draws wedges"));
+                let radius = (r_inner + r_outer) / 2.0;
+                let inside = rect.min + vec2(cx + radius * mid.sin(), cy - radius * mid.cos());
+                let hit = element_at(ui, wb, 0, chart, rect, inside);
+                assert_eq!(hit, ChartElement::Series(0), "{kind}: a click inside a slice selects its series, got {hit:?}");
+                if kind == "doughnut" {
+                    let cover = element_at(ui, wb, 0, chart, rect, rect.min + vec2(cx, cy));
+                    assert!(!matches!(cover, ChartElement::Series(_)), "the doughnut hole does not hit a slice: {cover:?}");
+                }
+                checked = true;
+            });
+            out.textures_delta.clear();
+            assert!(checked);
+        }
+    }
+
+    #[test]
+    fn a_click_on_an_overlaid_legend_swatch_selects_the_legend_and_a_bar_selects_its_series() {
+        let session = session_with(
+            "column",
+            "A1:C4",
+            json!([["Month", "East", "West"], ["Jan", 5, 3], ["Feb", 7, 4], ["Mar", 9, 6]]),
+        );
+        let wb = &session.doc().unwrap().wb;
+        let mut chart = wb.active().unwrap().charts[0].clone();
+        chart.format.legend_overlay = true;
+        chart.format.legend_position = Some([0.8, 0.1]);
+        let rect = chart_rect(&chart);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let data = gridcraft_chart::resolve(wb, 0, &chart);
+            let m = EguiMeasure { painter: ui.painter(), z: 1.0 };
+            let drawing = gridcraft_chart::render_drawing(&chart, &data, chart.anchor.width, chart.anchor.height, &m);
+            assert!(!drawing.legend.is_empty(), "the renderer tags the legend's primitives");
+            let swatch = drawing
+                .legend
+                .iter()
+                .find_map(|&(from, to)| {
+                    drawing.prims[from..to].iter().find_map(|p| match p {
+                        Prim::Rect { x, y, w, h, fill: Some(_), .. } => Some(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
+                        _ => None,
+                    })
+                })
+                .expect("a legend swatch box");
+            let hit = element_at(ui, wb, 0, &chart, rect, rect.min + swatch.center().to_vec2());
+            assert_eq!(hit, ChartElement::Legend, "clicking a legend swatch selects the Legend");
+
+            let bar = drawing
+                .prims
+                .iter()
+                .enumerate()
+                .find_map(|(i, p)| {
+                    if drawing.owner(i) != Some(0) || drawing.is_legend(i) {
+                        return None;
+                    }
+                    match p {
+                        Prim::Rect { x, y, w, h, .. } if *w > 10.0 && *h > 10.0 => Some(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))),
+                        _ => None,
+                    }
+                })
+                .expect("a bar owned by series 0");
+            assert!(bar.center().x < rect.width() * 0.5, "the picked bar is on the left, away from the overlay legend: {bar:?}");
+            let hit = element_at(ui, wb, 0, &chart, rect, rect.min + bar.center().to_vec2());
+            assert_eq!(hit, ChartElement::Series(0), "a direct click on a bar still selects its series");
+        });
+        out.textures_delta.clear();
+    }
+}
+
+#[cfg(test)]
 mod selection_tests {
     use super::{Drawing, Prim, Rect, SeriesSelectionMark, merge_tiles, pos2, series_selection_marks, vec2};
     use std::sync::Arc;
@@ -1701,8 +1850,12 @@ mod selection_tests {
     #[test]
     fn marks_follow_ownership_when_two_series_share_a_colour() {
         let color = [30, 100, 180, 255];
-        let drawing =
-            Drawing { prims: vec![bar(2.0, color), bar(14.0, color), tile(20.0), tile(26.0)], owners: vec![Some(0), Some(1), Some(1), Some(1)] };
+        let drawing = Drawing {
+            prims: vec![bar(2.0, color), bar(14.0, color), tile(20.0), tile(26.0)],
+            owners: vec![Some(0), Some(1), Some(1), Some(1)],
+            tiles: Vec::new(),
+            legend: Vec::new(),
+        };
         let first = series_selection_marks(&drawing, &[color], 0);
         assert_eq!(first.len(), 1, "series 0 is marked on its own bar only: {first:?}");
         let second = series_selection_marks(&drawing, &[color], 1);
@@ -1711,6 +1864,43 @@ mod selection_tests {
             second.iter().any(|m| matches!(m, SeriesSelectionMark::Shape(r) if *r == Rect::from_min_size(pos2(20.0, 20.0), vec2(12.0, 6.0)))),
             "the abutting tiles of a picture fill mark the box they cover: {second:?}"
         );
+    }
+
+    #[test]
+    fn selection_merges_tiles_within_a_datum_and_keeps_other_datums_separate() {
+        let color = [30, 100, 180, 255];
+        let drawing = Drawing {
+            prims: vec![tile(0.0), tile(4.0), tile(8.0)],
+            owners: vec![Some(0), Some(0), Some(0)],
+            tiles: vec![(0, 2), (2, 3)],
+            legend: Vec::new(),
+        };
+        let marks = series_selection_marks(&drawing, &[color], 0);
+        let boxes: Vec<Rect> = marks
+            .iter()
+            .filter_map(|m| match m {
+                SeriesSelectionMark::Shape(r) => Some(*r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(boxes.len(), 2, "one mark per picture-filled datum: {boxes:?}");
+        assert_eq!(boxes[0], Rect::from_min_size(pos2(0.0, 20.0), vec2(10.0, 6.0)), "tiles of one datum cover its box");
+        assert_eq!(boxes[1], Rect::from_min_size(pos2(8.0, 20.0), vec2(6.0, 6.0)), "a touching tile of the next datum stays separate");
+    }
+
+    #[test]
+    fn many_picture_filled_datums_are_marked_without_pairwise_intersections() {
+        let color = [30, 100, 180, 255];
+        let n = 2000;
+        let prims: Vec<Prim> = (0..n).map(|i| tile(i as f32 * 20.0)).collect();
+        let drawing = Drawing {
+            prims,
+            owners: vec![Some(0); n],
+            tiles: (0..n).map(|i| (i, i + 1)).collect(),
+            legend: Vec::new(),
+        };
+        let marks = series_selection_marks(&drawing, &[color], 0);
+        assert_eq!(marks.len(), n, "each stretched picture bar is marked once, from its own tile range");
     }
 
     #[test]

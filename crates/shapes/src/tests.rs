@@ -119,6 +119,23 @@ fn only_the_holed_presets_mark_a_hole() {
 }
 
 #[test]
+fn invalid_dimensions_return_no_geometry_instead_of_panicking() {
+    for &(width, height) in &[
+        (-20.0f32, 100.0f32),
+        (100.0, -20.0),
+        (0.0, 100.0),
+        (100.0, 0.0),
+        (f32::NAN, 100.0),
+        (100.0, f32::INFINITY),
+    ] {
+        for &preset in &ShapePreset::ALL {
+            assert!(geometry(preset, width, height).is_empty(), "{} at {width}x{height}", preset.xml_name());
+        }
+    }
+    assert!(!geometry(ShapePreset::Ellipse, 1.0, 1.0).is_empty(), "a positive box still draws");
+}
+
+#[test]
 fn legacy_kinds_keep_their_geometry() {
     let line = geometry(ShapePreset::Line, 100.0, 50.0);
     assert!(!line[0].closed);

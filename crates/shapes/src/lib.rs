@@ -331,8 +331,9 @@ presets! {
 /// The geometry of `preset` laid out in a `width` x `height` box, in the caller's units.
 ///
 /// Coordinates are local to the shape's box: `(0, 0)` is its top-left, `(width, height)` its
-/// bottom-right. The result is never empty; presets whose real path has not landed yet fall back
-/// to their bounding rectangle.
+/// bottom-right. For a positive, finite box the result is never empty; presets whose real path
+/// has not landed yet fall back to their bounding rectangle. A non-positive or non-finite box has
+/// no drawable geometry and returns an empty list.
 ///
 /// The six legacy model kinds map onto presets as: `rect` -> [`ShapePreset::Rect`], `roundRect` ->
 /// [`ShapePreset::RoundRect`], `ellipse` -> [`ShapePreset::Ellipse`], `triangle` ->

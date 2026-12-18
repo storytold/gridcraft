@@ -157,14 +157,25 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects, &mut ctx.raster));
     let stroke = (width > 0.0).then_some((surface.border.unwrap_or(GRID), width));
     let filter_applies = surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none();
+    let mut soft_edge_applied = false;
     let filtered = filter_applies
         // No solid fill: a transparent blur must not paint a panel the legend never asked for.
-        .then(|| effects::filtered_fill(&shape, surface.solid_fill().unwrap_or([0, 0, 0, 0]), &surface.effects, &mut ctx.raster))
+        .then(|| {
+            effects::filtered_fill(
+                &shape,
+                surface.solid_fill().unwrap_or([0, 0, 0, 0]),
+                &surface.effects,
+                &mut ctx.raster,
+                &mut soft_edge_applied,
+            )
+        })
         .flatten();
     let fill_filter = if !filter_applies {
         effects::FillFilter::Skipped
+    } else if soft_edge_applied {
+        effects::FillFilter::Rasterised { soft_edge: true }
     } else if filtered.is_some() {
-        effects::FillFilter::Rasterised
+        effects::FillFilter::Rasterised { soft_edge: false }
     } else {
         effects::FillFilter::Unavailable
     };
