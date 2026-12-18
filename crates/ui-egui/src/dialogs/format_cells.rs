@@ -37,7 +37,12 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     } else {
                         gridcraft_engine::cmd::format::format_code_for(name).to_string()
                     };
-                    if cols[0].selectable_label(code == c, lang.tr(name)).clicked() {
+                    // Any accounting-style code counts as Accounting, as in the ribbon's Number Format
+                    // box, so a cell formatted before the default currency changed stays highlighted.
+                    let selected = code == c
+                        || (name == "Accounting"
+                            && gridcraft_engine::display::number_format(&code).kind() == gridcraft_engine::numfmt::FormatKind::Accounting);
+                    if cols[0].selectable_label(selected, lang.tr(name)).clicked() {
                         code = c;
                     }
                 }

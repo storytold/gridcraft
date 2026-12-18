@@ -686,6 +686,19 @@ fn format_cells_draws_its_labels_in_the_interface_language() {
 }
 
 #[test]
+fn format_cells_still_highlights_accounting_after_the_default_currency_changes() {
+    let mut h = harness(blank());
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().run("home.accounting", json!({"range": "A1"})).unwrap();
+    h.state_mut().run("options.defaultAccounting", json!({"currency": "EUR"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+    // The ribbon's Number Format box also reads "Accounting"; the dialog's category is the toggle.
+    let highlighted = h.get_all_by_label("Accounting").any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+    assert!(highlighted, "a dollar Accounting cell is still Accounting");
+}
+
+#[test]
 fn name_manager_new_and_edit_open_the_name_dialog_and_come_back() {
     // #238: New… in the Name Manager did nothing (the manager put itself back over the dialog it
     // had just opened).
