@@ -216,6 +216,12 @@ impl SheetApp {
 
     /// Lays out the whole window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.ui_in_viewport(ui, None);
+    }
+
+    /// Lays out a native document window, keeping viewport ownership separate from the active
+    /// session window because opening a dropped file can activate a new window mid-pass.
+    pub(crate) fn ui_in_viewport(&mut self, ui: &mut egui::Ui, viewport: Option<u64>) {
         let ctx = ui.ctx().clone();
         if !self.fonts_ready || self.fonts_rebind {
             ctx.request_repaint();
@@ -225,7 +231,7 @@ impl SheetApp {
         // A script may have switched windows since the last frame.
         self.follow_active_window();
         let task_pane_owner = self.ui_window();
-        self.grid.task_pane_layout = None;
+        let owns_viewport = self.begin_task_pane_layout_pass(viewport, task_pane_owner);
         // This window's key tip request that waited for this frame (its tab or ribbon was just
         // shown); any other window's request was dropped before it.
         self.ui.keytip_invoke = self.ui.keytip_invoke_next.take();
@@ -268,7 +274,9 @@ impl SheetApp {
             tabs::sheet_tabs(self, ui);
             pivot_pane::show(self, ui);
             let task_pane_layout = panes::show(self, ui);
-            self.record_task_pane_layout(task_pane_owner, task_pane_layout);
+            if owns_viewport {
+                self.record_task_pane_layout(task_pane_owner, task_pane_layout);
+            }
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.grid_bg)).show(ui, |ui| {
                 let g0 = now_ms();
                 grid::show(self, ui);
@@ -357,11 +365,23 @@ impl SheetApp {
         }
     }
 
+    fn begin_task_pane_layout_pass(&mut self, viewport: Option<u64>, owner: Option<u64>) -> bool {
+        if !task_pane_cache_matches_viewport(viewport, owner) {
+            return false;
+        }
+        self.grid.task_pane_layout = None;
+        true
+    }
+
     pub(crate) fn flush_viewport_commands(&mut self, ctx: &egui::Context) {
         for command in self.viewport_commands.drain(..) {
             ctx.send_viewport_cmd(command);
         }
     }
+}
+
+fn task_pane_cache_matches_viewport(viewport: Option<u64>, owner: Option<u64>) -> bool {
+    viewport.is_none_or(|window| Some(window) == owner)
 }
 
 #[cfg(test)]
@@ -403,6 +423,24 @@ mod lifecycle_tests {
         let owner = app.ui_window();
         app.record_task_pane_layout(owner, Some(("selection".into(), 280.0)));
         assert_eq!(app.grid.task_pane_layout, Some(("selection".into(), 280.0)));
+    }
+
+    #[test]
+    fn a_different_native_viewport_does_not_clear_or_record_the_active_windows_pane() {
+        let mut app = app();
+        let owner = app.session.active_window().unwrap();
+        app.follow_active_window();
+        let viewport = app.session.new_window().unwrap();
+        app.follow_active_window();
+        app.grid.task_pane_layout = Some(("watch".into(), 240.0));
+
+        assert!(!app.begin_task_pane_layout_pass(Some(viewport), Some(owner)));
+        assert_eq!(app.grid.task_pane_layout, Some(("watch".into(), 240.0)));
+        assert!(app.begin_task_pane_layout_pass(Some(viewport), Some(viewport)));
+        assert_eq!(app.grid.task_pane_layout, None);
+        app.record_task_pane_layout(Some(viewport), Some(("selection".into(), 280.0)));
+        assert_eq!(app.grid.task_pane_layout, Some(("selection".into(), 280.0)));
+        assert!(task_pane_cache_matches_viewport(None, Some(owner)));
     }
 
     /// One headless pass; a test has no renderer for the texture atlas delta (0.37 panics when it
