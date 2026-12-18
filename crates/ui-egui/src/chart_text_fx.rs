@@ -15,8 +15,8 @@
 //! shadow and glow stay in the chart renderer's pre-expanded copies; this module returns `false`
 //! (and draws nothing) when none of its four effects is set, leaving effect-free text untouched.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -26,11 +26,16 @@ use gridcraft_engine::model::{ChartEffects, ChartReflection, ChartShadow, ChartT
 
 /// Most pixels one text mask may allocate.
 const MAX_PIXELS: usize = 4 * 1024 * 1024;
-/// Textures kept for reuse before the oldest is evicted.
+/// Textures kept for reuse before a stale one is evicted.
 const CACHE_SIZE: usize = 32;
+/// Most pixels all cached effect textures may hold together.
+const MAX_CACHE_PIXELS: usize = 16 * 1024 * 1024;
+/// Smallest mask sampling density for an effect that needs a coarser mask to fit the frame
+/// budget on its own; keeps the effect rendered and cached instead of rejected on every frame.
+const MIN_SCALE: f32 = 0.02;
 /// Most convolution work (pixel-kernel operations) one frame may spend across all chart labels.
 /// A label past the remaining budget falls back to plain text for that frame; cached layers cost
-/// no budget and the cache warms over subsequent frames.
+/// no budget. An effect that alone exceeds this renders at a coarser mask density instead.
 const MAX_FRAME_WORK: u64 = 64_000_000;
 
 #[cfg(test)]
@@ -173,12 +178,20 @@ struct CachedLayer {
     texture: TextureHandle,
 }
 
+#[derive(Clone)]
+struct CacheEntry {
+    layers: Vec<CachedLayer>,
+    pixels: usize,
+    last_frame: u64,
+}
+
 /// A bounded cache of effect textures keyed by their inputs, checked before convolution, plus the
-/// convolution budget spent in the current frame.
+/// convolution budget spent in the current frame. Entries still used in the current frame are not
+/// evicted when a new label misses: the layer is drawn without being stored, so the set of labels
+/// drawn with effects stays stable across repaints with unchanged inputs.
 #[derive(Default, Clone)]
 struct Cache {
-    entries: HashMap<u64, Vec<CachedLayer>>,
-    order: VecDeque<u64>,
+    entries: HashMap<u64, CacheEntry>,
     frame: u64,
     spent: u64,
 }
@@ -201,27 +214,24 @@ pub(crate) fn paint(
     if effects.inner_shadow.is_none() && effects.soft_edge.is_none() && effects.reflection.is_none() && effects.blur.is_none() {
         return false;
     }
-    let scale = z.clamp(1.0, 3.0);
+    let frame = p.ctx().cumulative_frame_nr();
+    let base_scale = z.clamp(1.0, 3.0);
     // `scale` is the mask's sampling density (capped so the mask stays bounded); `zoom` is the
     // chart zoom. Point-based radii and offsets scale with the zoom and are then converted to
     // mask pixels with the density, so an effect grows with the glyphs it decorates.
     let zoom = z;
-    let cache_key = layer_key(galley, color, effects, scale, zoom, rotation, pivot - top_left);
-    if let Some(layers) = cached_layers(p, cache_key) {
+    let cache_key = layer_key(galley, color, effects, base_scale, zoom, rotation, pivot - top_left);
+    if let Some(layers) = cached_layers(p, cache_key, frame) {
         draw_cached_layers(p, &layers, top_left, pivot, rotation);
         return true;
     }
     let pad = effect_padding(effects);
-    // The expansion must cover each effect's reach in mask pixels: pad points × zoom × density.
-    let border = (pad * zoom * scale).ceil() as usize;
-    let glyph_w = (galley.rect.width() * scale).ceil() as usize + 2;
-    let glyph_h = (galley.rect.height() * scale).ceil() as usize + 2;
-    // Reject oversized masks before `expand` allocates: a 3072-pixel border on a small title
-    // would otherwise allocate >144 MiB before the budget check could reject it.
-    if glyph_w == 0 || glyph_h == 0 || !within_mask_budget(glyph_w, glyph_h, border) {
+    // Pick the mask density that fits both the pixel budget and the frame work budget; an
+    // oversized expansion is rejected before `expand` allocates.
+    let Some((scale, border, work)) = fit_effect_scale(effects, galley.rect.width(), galley.rect.height(), pad, zoom, base_scale) else {
         return false;
-    }
-    if !spend_frame_budget(p, p.ctx().cumulative_frame_nr(), effect_work(effects, glyph_w, glyph_h, border, scale, zoom)) {
+    };
+    if !spend_frame_budget(p, frame, work) {
         return false;
     }
     // `top_left` cancels out of the mask; with the origin at zero the returned origin is
@@ -266,6 +276,7 @@ pub(crate) fn paint(
             images.push(refl);
         }
     }
+    let pixels: usize = images.iter().map(|layer| layer.image.size[0].saturating_mul(layer.image.size[1])).sum();
     let layers: Vec<CachedLayer> = images
         .into_iter()
         .enumerate()
@@ -274,7 +285,7 @@ pub(crate) fn paint(
             texture: p.ctx().load_texture(format!("chart-text-fx-{cache_key}-{i}"), layer.image, TextureOptions::LINEAR),
         })
         .collect();
-    store_cached_layers(p, cache_key, layers.clone(), p.ctx().cumulative_frame_nr());
+    store_cached_layers(p, cache_key, layers.clone(), pixels, frame);
     draw_cached_layers(p, &layers, top_left, pivot, rotation);
     true
 }
@@ -368,25 +379,57 @@ fn cache_id(p: &Painter) -> egui::Id {
     egui::Id::unique(("chart_text_fx_cache", p.ctx().viewport_id()))
 }
 
-fn cached_layers(p: &Painter, key: u64) -> Option<Vec<CachedLayer>> {
+fn cached_layers(p: &Painter, key: u64, frame: u64) -> Option<Vec<CachedLayer>> {
     let id = cache_id(p);
-    p.ctx().data_mut(|data| data.get_persisted::<Cache>(id).and_then(|cache| cache.entries.get(&key).cloned()))
+    p.ctx().data_mut(|data| {
+        let mut cache = data.get_persisted::<Cache>(id)?;
+        let entry = cache.entries.get_mut(&key)?;
+        let layers = entry.layers.clone();
+        if entry.last_frame != frame {
+            entry.last_frame = frame;
+            data.insert_persisted(id, cache);
+        }
+        Some(layers)
+    })
 }
 
-fn store_cached_layers(p: &Painter, key: u64, layers: Vec<CachedLayer>, frame: u64) {
+fn store_cached_layers(p: &Painter, key: u64, layers: Vec<CachedLayer>, pixels: usize, frame: u64) {
     let id = cache_id(p);
     let mut cache = p.ctx().data_mut(|data| data.get_persisted::<Cache>(id)).unwrap_or_default();
     if cache.frame != frame {
         cache.frame = frame;
         cache.spent = 0;
     }
-    while cache.order.len() >= CACHE_SIZE
-        && let Some(old) = cache.order.pop_front()
-    {
-        cache.entries.remove(&old);
+    if pixels > MAX_CACHE_PIXELS {
+        return;
     }
-    cache.order.push_back(key);
-    cache.entries.insert(key, layers);
+    let replacing = cache.entries.contains_key(&key);
+    let mut count = cache.entries.len();
+    let mut total: usize = cache.entries.iter().filter(|(entry_key, _)| **entry_key != key).map(|(_, entry)| entry.pixels).sum();
+    let fits = |count: usize, total: usize| {
+        let projected = if replacing { count } else { count + 1 };
+        projected <= CACHE_SIZE && total + pixels <= MAX_CACHE_PIXELS
+    };
+    while !fits(count, total) {
+        // Only layers from an earlier frame are reclaimable: evicting one this frame still
+        // draws makes the working set alternate between effect and plain text on identical frames.
+        let Some(old) = cache
+            .entries
+            .iter()
+            .filter(|(entry_key, entry)| **entry_key != key && entry.last_frame < frame)
+            .min_by_key(|(_, entry)| entry.last_frame)
+            .map(|(entry_key, _)| *entry_key)
+        else {
+            break;
+        };
+        if let Some(removed) = cache.entries.remove(&old) {
+            count -= 1;
+            total -= removed.pixels;
+        }
+    }
+    if fits(count, total) {
+        cache.entries.insert(key, CacheEntry { layers, pixels, last_frame: frame });
+    }
     p.ctx().data_mut(|data| data.insert_persisted(id, cache));
 }
 
@@ -448,6 +491,29 @@ fn layer_key(galley: &egui::Galley, color: Color32, effects: &ChartEffects, scal
         None => false.hash(&mut hasher),
     }
     hasher.finish()
+}
+
+/// Picks the mask density at or below `base_scale` whose padded mask fits the pixel budget and
+/// whose estimated convolution fits one frame's budget. A wide blur needs a coarser mask; the
+/// layer rectangle is still converted back to chart points with the chosen density, so the
+/// effect keeps its place. `None` when even the coarsest mask is too large or still over budget.
+fn fit_effect_scale(effects: &ChartEffects, glyph_w_pt: f32, glyph_h_pt: f32, pad: f32, zoom: f32, base_scale: f32) -> Option<(f32, usize, u64)> {
+    let mut scale = base_scale;
+    loop {
+        let border = (pad * zoom * scale).ceil() as usize;
+        let glyph_w = (glyph_w_pt * scale).ceil() as usize + 2;
+        let glyph_h = (glyph_h_pt * scale).ceil() as usize + 2;
+        if within_mask_budget(glyph_w, glyph_h, border) {
+            let work = effect_work(effects, glyph_w, glyph_h, border, scale, zoom);
+            if work <= MAX_FRAME_WORK {
+                return Some((scale, border, work));
+            }
+        }
+        if scale <= MIN_SCALE {
+            return None;
+        }
+        scale = (scale * 0.8).max(MIN_SCALE);
+    }
 }
 
 fn fits_frame_budget(spent: u64, work: u64) -> bool {
@@ -727,6 +793,64 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(results, vec![(true, true)], "the effects paint");
         assert_eq!(BLUR_CALLS.with(|calls| calls.get()), 1, "the second paint reuses the cached layer without blurring again");
+    }
+
+    #[test]
+    fn an_individually_oversized_blur_renders_at_a_bounded_scale_and_caches() {
+        let format = ChartTextFormat {
+            effects: ChartEffects { blur: Some(gridcraft_engine::model::ChartBlur { radius: 90.0 }), ..Default::default() },
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        BLUR_CALLS.with(|calls| calls.set(0));
+        let mut results = Vec::new();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let mut out = ctx.run_ui(input, |ui| {
+            let p = ui.painter().clone();
+            let galley = p.layout_no_wrap("Hi".into(), egui::FontId::proportional(20.0), Color32::WHITE);
+            let at = pos2(20.0, 20.0);
+            let first = paint(&p, &galley, at, at, 0.0, Color32::WHITE, &format, 1.0);
+            let second = paint(&p, &galley, at, at, 0.0, Color32::WHITE, &format, 1.0);
+            results.push((first, second));
+        });
+        out.textures_delta.clear();
+        assert_eq!(results, vec![(true, true)], "the oversized blur paints at a bounded resolution instead of staying plain");
+        assert_eq!(BLUR_CALLS.with(|calls| calls.get()), 1, "the second paint reuses the cached layer");
+    }
+
+    #[test]
+    fn labels_beyond_the_cache_size_stay_stable_across_identical_frames() {
+        let ctx = egui::Context::default();
+        let mut frames: Vec<Vec<bool>> = Vec::new();
+        for _ in 0..4 {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+            let mut out = ctx.run_ui(input, |ui| {
+                let p = ui.painter().clone();
+                let frame = p.ctx().cumulative_frame_nr();
+                let mut drawn = Vec::new();
+                for i in 0..65u64 {
+                    let key = 0x5a00 + i;
+                    if cached_layers(&p, key, frame).is_some() {
+                        drawn.push(true);
+                    } else if spend_frame_budget(&p, frame, 2_070_000) {
+                        store_cached_layers(&p, key, Vec::new(), 0, frame);
+                        drawn.push(true);
+                    } else {
+                        drawn.push(false);
+                    }
+                }
+                frames.push(drawn);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(
+            frames[1].iter().zip(&frames[2]).all(|(first, next)| !*first || *next),
+            "a label drawn with its effect is not rejected on the next identical frame"
+        );
+        assert_eq!(frames[2], frames[3], "identical frames draw the same labels with effects");
+        assert!(frames[2].iter().any(|drawn| *drawn), "effects paint");
     }
 
     #[test]
