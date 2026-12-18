@@ -79,8 +79,10 @@ fn source_preview(wb: &gridcraft_model::Workbook, home: usize, source: &str, bud
     if source.len() > 4096 {
         return json!({"status":"unsupported_source"});
     }
-    let Some((sheet_index, range)) = crate::chart_data::block(wb, home, source) else {
-        return json!({"status":"unsupported_source"});
+    let (sheet_index, range) = match crate::chart_data::resolve_block(wb, home, source) {
+        crate::chart_data::BlockResolution::Resolved(sheet, range) => (sheet, range),
+        crate::chart_data::BlockResolution::MissingSheet => return json!({"status":"unavailable_sheet"}),
+        crate::chart_data::BlockResolution::Unsupported => return json!({"status":"unsupported_source"}),
     };
     let Some(sheet) = wb.sheet(sheet_index) else { return json!({"status":"unavailable_sheet"}) };
     if sheet.protection.is_some() || sheet.visibility != gridcraft_model::Visibility::Visible {
@@ -136,6 +138,8 @@ mod tests {
         assert_eq!(bounded["values"].as_array().unwrap().len(), 20);
         assert_eq!(bounded["truncated"], json!(true));
         assert_eq!(source_preview(&s.doc().unwrap().wb, sheet, "Sheet1!$A:$A", &mut budget)["status"], json!("unsupported_source"));
+        assert_eq!(source_preview(&s.doc().unwrap().wb, sheet, "Missing!A1", &mut budget)["status"], json!("unavailable_sheet"));
+        assert_eq!(source_preview(&s.doc().unwrap().wb, sheet, "Missing!A:A", &mut budget)["status"], json!("unsupported_source"));
         let long_preview = source_preview(&s.doc().unwrap().wb, sheet, "Sheet1!$C$1", &mut budget);
         assert_eq!(long_preview["values"][0].as_str().unwrap().chars().count(), 128);
         assert_eq!(long_preview["textTruncated"], json!(true));
