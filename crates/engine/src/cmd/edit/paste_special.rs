@@ -67,6 +67,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     let src_wb = clip.wb.clone();
     let Some(src_sheet) = src_wb.sheet(clip.sheet) else { return Err(EngineError::Other("The copied sheet no longer exists.".into())) };
     let src_sheet_name = src_sheet.name.clone();
+    // Only a plain Paste All replaces the destination's notes and hyperlinks: Paste Link and a
+    // paste with an operation keep them, as they keep the cell's format.
+    let replace_notes = what == What::All && !link && op == "none";
+    let unlocked = s.doc()?.unlocked_ranges.clone();
     edit(s, |cx| {
         // Styles from another workbook must be re-interned.
         let dest_name = cx.wb.sheet(dest_sheet).map(|sh| sh.name.clone()).unwrap_or_default();
@@ -115,12 +119,15 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         if !link && !skip_cells {
             let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
             let held = cx.wb.sheet(dest_sheet).into_iter().flat_map(|sh| {
+                // A cell holding only a note or hyperlink joins the visit only when the paste
+                // replaces those; otherwise a blank source would write into it (an operation
+                // turns empty plus empty into 0).
+                let notes = replace_notes.then(|| sh.comments.keys().chain(sh.hyperlinks.keys())).into_iter().flatten();
                 sh.cells
                     .iter_range(pasted)
                     .map(|(c, _)| c)
                     .chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)))
-                    .chain(sh.comments.keys().copied().filter(|c| pasted.contains(*c)))
-                    .chain(sh.hyperlinks.keys().copied().filter(|c| pasted.contains(*c)))
+                    .chain(notes.copied().filter(|c| pasted.contains(*c)))
             });
             for d in held.collect::<Vec<_>>() {
                 let (dr, dc) = (d.row - at.row, d.col - at.col);
@@ -320,15 +327,40 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             }
                         }
                         What::All => {
+                            let src_note = src_sheet.comments.get(&sc).cloned();
+                            let src_link = src_sheet.hyperlinks.get(&sc).cloned();
+                            // The protection check after the edit compares cell contents only,
+                            // so removing a locked cell's note or link is refused here, as Clear
+                            // does.
+                            if replace_notes
+                                && let Some(sh) = cx.wb.sheet(dest_sheet)
+                                && sh.is_protected()
+                                && ((src_note.is_none() && sh.comments.contains_key(&dest))
+                                    || (src_link.is_none() && sh.hyperlinks.contains_key(&dest)))
+                                && cx.wb.styles.get(sh.style_id(dest)).protection.locked
+                                && let Some(m) = super::locked_cell_error(sh, dest, &unlocked)
+                            {
+                                return Err(EngineError::Other(m));
+                            }
                             let sh = cx.sheet_mut(dest_sheet)?;
-                            match src_sheet.comments.get(&sc).cloned() {
-                                Some(cm) => sh.comments.insert(dest, cm),
-                                None => sh.comments.remove(&dest),
-                            };
-                            match src_sheet.hyperlinks.get(&sc).cloned() {
-                                Some(h) => sh.hyperlinks.insert(dest, h),
-                                None => sh.hyperlinks.remove(&dest),
-                            };
+                            match src_note {
+                                Some(cm) => {
+                                    sh.comments.insert(dest, cm);
+                                }
+                                None if replace_notes => {
+                                    sh.comments.remove(&dest);
+                                }
+                                None => {}
+                            }
+                            match src_link {
+                                Some(h) => {
+                                    sh.hyperlinks.insert(dest, h);
+                                }
+                                None if replace_notes => {
+                                    sh.hyperlinks.remove(&dest);
+                                }
+                                None => {}
+                            }
                             sh.set_cell(dest, new);
                         }
                         _ => cx.sheet_mut(dest_sheet)?.set_cell(dest, new),
