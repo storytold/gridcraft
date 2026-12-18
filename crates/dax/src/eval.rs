@@ -926,6 +926,53 @@ impl<'a> Evaluator<'a> {
         Some(values)
     }
 
+    /// Whether exactly one value is filtered directly on the column, the answer of `HASONEFILTER`.
+    ///
+    /// It agrees with `direct_filter_values(..).len() == 1` but a plain column filter never
+    /// reads the table's rows per call: the folded keys of the column are built once per
+    /// evaluator and the filter's own keys are looked up in that set, so the cost follows the
+    /// filter's size and not the table's.
+    pub(crate) fn has_one_direct_filter(&self, table: usize, column: usize, filters: &FilterContext) -> bool {
+        let tuples = filters.tuples.get(&table).is_some_and(|groups| groups.iter().any(|group| group.columns.contains(&column)));
+        if tuples {
+            return self.direct_filter_values(table, column, filters).is_some_and(|values| values.len() == 1);
+        }
+        let Some(keys) = filters.filters.get(&(table, column)) else { return false };
+        let present = self.column_key_set(table, column);
+        let mut matched: BTreeSet<ScalarKey> = BTreeSet::new();
+        for key in keys {
+            let folded = folded_key(key);
+            if present.contains(&folded) {
+                matched.insert(folded);
+                if matched.len() > 1 {
+                    return false;
+                }
+            }
+        }
+        matched.len() == 1
+    }
+
+    /// The folded keys of every cell of one model column (a missing cell is BLANK), built once per
+    /// evaluator.
+    fn column_key_set(&self, table: usize, column: usize) -> std::sync::Arc<BTreeSet<ScalarKey>> {
+        use std::sync::Arc;
+        type KeySets = Arc<std::sync::Mutex<BTreeMap<(usize, usize), Arc<BTreeSet<ScalarKey>>>>>;
+        let cache: KeySets = self.memoized("column_key_sets", || Arc::new(std::sync::Mutex::new(BTreeMap::new())), Arc::clone);
+        let existing = cache.lock().unwrap_or_else(|poison| poison.into_inner()).get(&(table, column)).cloned();
+        if let Some(set) = existing {
+            return set;
+        }
+        let set: BTreeSet<ScalarKey> = match self.model.tables.get(table).filter(|model_table| column < model_table.columns.len()) {
+            Some(model_table) => {
+                model_table.rows.iter().map(|row| folded_key(&ScalarKey::from(&row.get(column).cloned().unwrap_or(Scalar::Blank)))).collect()
+            }
+            None => BTreeSet::new(),
+        };
+        let set = Arc::new(set);
+        cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert((table, column), Arc::clone(&set));
+        set
+    }
+
     pub(crate) fn column_value(&self, table: usize, column: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
         if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(table)) {
             return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));

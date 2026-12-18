@@ -247,7 +247,7 @@ fn has_one_filter(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> 
     // Only a direct filter (scalar or tuple group) counts; relationship propagation never
     // installs one here. The tuple-backed values intersect sibling groups before projecting the
     // column, matching `FILTERS`.
-    Ok(Scalar::Boolean(ev.direct_filter_values(table, column, &ctx.filters).is_some_and(|values| values.len() == 1)))
+    Ok(Scalar::Boolean(ev.has_one_direct_filter(table, column, &ctx.filters)))
 }
 
 /// `HASONEVALUE`: reports whether the filtered column holds a single distinct value.
