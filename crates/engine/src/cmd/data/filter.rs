@@ -211,6 +211,16 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
                 a.criteria.push((off, c));
             }
         }
+        if let Some(af) = sh.autofilter.as_ref().cloned()
+            && let Some(table) = sh.tables.iter_mut().find(|table| table_hosts_filter(table, af.range))
+            && let Some(table_col) = af.range.start.col.checked_add(off).and_then(|col| col.checked_sub(table.range.start.col))
+            && table_col < table.range.width()
+        {
+            table.filter.retain(|(saved_col, _)| *saved_col != table_col);
+            if let Some(criterion) = crit.clone() {
+                table.filter.push((table_col, criterion));
+            }
+        }
         apply_filter(&mut cx.wb, sheet);
         cx.structural = true;
         Ok(Json::Null)
@@ -790,7 +800,7 @@ enum FilterTarget {
 }
 
 fn table_hosts_filter(table: &gridcraft_model::Table, range: RangeRef) -> bool {
-    table.header_row && table.range.start.row == range.start.row && table.range.contains(range.start) && table.range.contains(range.end)
+    table.header_row && table.range.start.row == range.start.row && range.start.col >= table.range.start.col && range.end.col <= table.range.end.col
 }
 
 fn table_visibility_range(sh: &Sheet, index: usize, range: RangeRef) -> RangeRef {
@@ -838,7 +848,19 @@ fn selected_filter(sh: &Sheet, active: CellRef) -> Option<FilterTarget> {
         let mirrored = sh.autofilter.as_ref().is_some_and(|af| table_hosts_filter(table, af.range) && !af.criteria.is_empty());
         return Some(if !table.filter.is_empty() || mirrored { FilterTarget::Table { index, range } } else { FilterTarget::InactiveTable });
     }
-    sh.autofilter.as_ref().map(|_| FilterTarget::Sheet)
+    let mirror = sh.autofilter.as_ref()?;
+    // Outside a table the command still addresses the live sheet filter. Follow its host, when
+    // present, so Clear updates the entire span that the table's Reapply may have filtered.
+    if let Some((index, table)) = sh.tables.iter().enumerate().find(|(_, table)| table_hosts_filter(table, mirror.range))
+        && let Some(range) = table_filter_range(table)
+    {
+        return Some(if mirror.criteria.is_empty() && table.filter.is_empty() {
+            FilterTarget::InactiveTable
+        } else {
+            FilterTarget::Table { index, range }
+        });
+    }
+    Some(FilterTarget::Sheet)
 }
 
 /// Clears active AutoFilter criteria for the selected table or sheet filter.

@@ -365,6 +365,45 @@ fn live_table_filter_overrides_stale_saved_column_after_table_growth() {
     reopened.execute("file.open", json!({"name": "grown-table-filter.xlsx", "base64": saved["base64"]})).unwrap();
     let sh = reopened.doc().unwrap().wb.active().unwrap();
     assert!(matches!(&sh.tables[0].filter[0], (1, FilterCriterion::Values { values, .. }) if values == &["new".to_string()]));
+
+    // The sheet command also clears a hosted filter from outside its table. Reapply may have
+    // hidden an appended row beyond the original, shorter sheet filter range.
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(sh.tables[0].filter.is_empty());
+    assert!(!sh.is_row_hidden(3));
+}
+
+#[test]
+fn clearing_live_table_column_removes_only_its_saved_criterion() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value"], ["first", "old"], ["second", "new"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![
+            (0, FilterCriterion::Values { values: vec!["first".into()], blanks: false, identities: vec![] }),
+            (1, FilterCriterion::Values { values: vec!["old".into()], blanks: false, identities: vec![] }),
+        ];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("B1:B3").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["new".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    s.execute("selection.set", json!({"cell": "B1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "clear": true})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.tables[0].filter.len(), 1);
+    assert_eq!(sh.tables[0].filter[0].0, 0); // The independent Group criterion remains.
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "cleared-table-column.xlsx", "base64": saved["base64"]})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.tables[0].filter.len(), 1);
+    assert_eq!(sh.tables[0].filter[0].0, 0);
 }
 
 #[test]
