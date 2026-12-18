@@ -822,13 +822,17 @@ fn table_visibility_range(sh: &Sheet, index: usize, range: RangeRef) -> RangeRef
 
 /// Replaces saved table criteria with the live sheet projection on the same absolute columns.
 fn overlay_hosted_filter(table: &gridcraft_model::Table, criteria: &mut Vec<(u32, FilterCriterion)>, af: &AutoFilter) {
+    let mut live_criteria = Vec::new();
+    let mut live_columns = HashSet::new();
     for (offset, criterion) in &af.criteria {
         let Some(column) = af.range.start.col.checked_add(*offset).and_then(|col| col.checked_sub(table.range.start.col)) else { continue };
         if column < table.range.width() {
-            criteria.retain(|(saved_column, _)| *saved_column != column);
-            criteria.push((column, criterion.clone()));
+            live_columns.insert(column);
+            live_criteria.push((column, criterion.clone()));
         }
     }
+    criteria.retain(|(saved_column, _)| !live_columns.contains(saved_column));
+    criteria.extend(live_criteria);
 }
 
 /// Collects effective filters, with each live table projection overriding that table's saved columns.

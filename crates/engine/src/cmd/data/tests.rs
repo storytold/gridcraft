@@ -269,21 +269,24 @@ fn reapplying_a_table_uses_live_projection_over_competing_table_saved_criteria()
     s.new_workbook();
     s.execute(
         "range.setValues",
-        json!({"range": "A1", "values": [["Group", "Id", "Kind", "Flag"], ["Keep", 1, "Old", "x"], ["Keep", 2, "New", "x"], ["Keep", 3, "New", "y"]]}),
+        json!({"range": "A1", "values": [["Group", "Id", "Amount", "Flag"], ["Keep", 1, 1, "x"], ["Keep", 2, 2, "x"], ["Keep", 3, 3, "x"], ["Keep", 4, 4, "y"], ["Keep", 5, 5, "x"]]}),
     )
     .unwrap();
-    s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
-    s.execute("insert.table", json!({"range": "C1:D4", "header": true})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B6", "header": true})).unwrap();
+    s.execute("insert.table", json!({"range": "C1:D6", "header": true})).unwrap();
     {
         let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
         sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
         sh.tables[1].filter = vec![
-            (0, FilterCriterion::Values { values: vec!["Old".into()], blanks: false, identities: vec![] }),
+            (0, FilterCriterion::Top10 { bottom: false, percent: false, count: 1 }),
             (1, FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: vec![] }),
         ];
         sh.autofilter = Some(AutoFilter {
-            range: RangeRef::parse("C1:D4").unwrap(),
-            criteria: vec![(0, FilterCriterion::Values { values: vec!["New".into()], blanks: false, identities: vec![] })],
+            range: RangeRef::parse("C1:D6").unwrap(),
+            criteria: vec![
+                (0, FilterCriterion::Top10 { bottom: false, percent: false, count: 3 }),
+                (0, FilterCriterion::Top10 { bottom: true, percent: false, count: 4 }),
+            ],
         });
     }
 
@@ -291,11 +294,13 @@ fn reapplying_a_table_uses_live_projection_over_competing_table_saved_criteria()
     s.execute("data.reapply", json!({})).unwrap();
 
     let sh = s.doc().unwrap().wb.active().unwrap();
-    assert!(sh.is_row_hidden(1), "the other table's live value replaces its saved value");
-    assert!(!sh.is_row_hidden(2), "the live value and the other saved column both pass");
-    assert!(sh.is_row_hidden(3), "the unrelated saved column remains effective");
+    assert!(sh.is_row_hidden(1), "both live same-column criteria replace the stale saved criterion");
+    assert!(sh.is_row_hidden(2), "the top-three live criterion remains effective");
+    assert!(!sh.is_row_hidden(3), "the intersection of both live criteria and the unrelated saved column passes");
+    assert!(sh.is_row_hidden(4), "the saved criterion on another column remains effective");
+    assert!(sh.is_row_hidden(5), "the bottom-four live criterion remains effective");
     assert_eq!(sh.tables[1].filter.len(), 2, "reapply does not rewrite the saved criteria");
-    assert_eq!(sh.autofilter.as_ref().unwrap().criteria.len(), 1, "the live projection remains intact");
+    assert_eq!(sh.autofilter.as_ref().unwrap().criteria.len(), 2, "both live criteria remain intact");
 }
 
 #[test]
