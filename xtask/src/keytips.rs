@@ -20,7 +20,17 @@ const ENV_SENSITIVE: &[&str] = &["review.spelling"];
 
 /// Commands whose menu-style empty-params invocation opens a dialog. Their generated
 /// tests assert the dialog route rather than a replay-journal entry.
-const UI_DIALOG_COMMANDS: &[(&str, &str)] = &[("insert.recommendedCharts", "recommendedCharts"), ("insert.picture", "insertPicture")];
+const UI_DIALOG_COMMANDS: &[(&str, &str)] = &[
+    ("insert.recommendedCharts", "recommendedCharts"),
+    ("insert.picture", "insertPicture"),
+    ("home.formatCells", "formatCells"),
+    ("home.conditionalFormat", "newFormattingRule"),
+    ("data.validation", "dataValidation"),
+    ("data.sort", "sort"),
+    ("data.getData", "open"),
+    ("file.open", "open"),
+    ("file.saveAs", "saveAs"),
+];
 
 /// Format generated source through `rustfmt` so the checked-in file matches
 /// the emitter byte-for-byte.

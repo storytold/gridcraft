@@ -507,7 +507,7 @@ fn keytip_hfc_() {
 fn keytip_hfdc_() {
     let mut h = harness(blank());
     sequence(&mut h, "HFDC", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "HFDC must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "HFDC must open the newFormattingRule dialog");
 }
 
 #[test]
@@ -783,21 +783,21 @@ fn keytip_hlct_() {
 fn keytip_hld_() {
     let mut h = harness(blank());
     sequence(&mut h, "HLD", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "HLD must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "HLD must open the newFormattingRule dialog");
 }
 
 #[test]
 fn keytip_hlh_() {
     let mut h = harness(blank());
     sequence(&mut h, "HLH", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "HLH must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "HLH must open the newFormattingRule dialog");
 }
 
 #[test]
 fn keytip_hln_() {
     let mut h = harness(blank());
     sequence(&mut h, "HLN", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "HLN must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "HLN must open the newFormattingRule dialog");
 }
 
 #[test]
@@ -811,7 +811,7 @@ fn keytip_hlr_() {
 fn keytip_hlt_() {
     let mut h = harness(blank());
     sequence(&mut h, "HLT", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "HLT must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "HLT must open the newFormattingRule dialog");
 }
 
 #[test]
@@ -875,7 +875,7 @@ fn keytip_hod_() {
 fn keytip_hoe_() {
     let mut h = harness(blank());
     sequence(&mut h, "HOE", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.formatCells"), "HOE must journal home.formatCells");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("formatCells"), "HOE must open the formatCells dialog");
 }
 
 #[test]
@@ -1008,7 +1008,7 @@ fn keytip_hss_() {
 fn keytip_hsu_() {
     let mut h = harness(blank());
     sequence(&mut h, "HSU", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "data.sort"), "HSU must journal data.sort");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("sort"), "HSU must open the sort dialog");
 }
 
 #[test]
@@ -2127,7 +2127,7 @@ fn keytip_apne_() {
 fn keytip_apng_() {
     let mut h = harness(blank());
     sequence(&mut h, "APNG", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "data.getData"), "APNG must journal data.getData");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("open"), "APNG must open the open dialog");
 }
 
 #[test]
@@ -2335,7 +2335,7 @@ fn keytip_avr_() {
 fn keytip_avv_() {
     let mut h = harness(blank());
     sequence(&mut h, "AVV", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "data.validation"), "AVV must journal data.validation");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("dataValidation"), "AVV must open the dataValidation dialog");
 }
 
 #[test]
@@ -2730,7 +2730,7 @@ fn keytip_jtv_() {
 fn keytip_fa_() {
     let mut h = harness(blank());
     sequence(&mut h, "FA", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "file.saveAs"), "FA must journal file.saveAs");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("saveAs"), "FA must open the saveAs dialog");
 }
 
 #[test]
@@ -2751,7 +2751,7 @@ fn keytip_fea_() {
 fn keytip_fec_() {
     let mut h = harness(blank());
     sequence(&mut h, "FEC", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "file.saveAs"), "FEC must journal file.saveAs");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("saveAs"), "FEC must open the saveAs dialog");
 }
 
 #[test]
@@ -2772,7 +2772,7 @@ fn keytip_fn_() {
 fn keytip_fo_() {
     let mut h = harness(blank());
     sequence(&mut h, "FO", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "file.open"), "FO must journal file.open");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("open"), "FO must open the open dialog");
 }
 
 #[test]
@@ -2962,14 +2962,14 @@ fn keytip_ohu_() {
 fn keytip_oe_() {
     let mut h = harness(blank());
     sequence(&mut h, "OE", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.formatCells"), "OE must journal home.formatCells");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("formatCells"), "OE must open the formatCells dialog");
 }
 
 #[test]
 fn keytip_od_() {
     let mut h = harness(blank());
     sequence(&mut h, "OD", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "OD must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "OD must open the newFormattingRule dialog");
 }
 
 #[test]
@@ -3018,7 +3018,7 @@ fn keytip_dgh_() {
 fn keytip_dl_() {
     let mut h = harness(blank());
     sequence(&mut h, "DL", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "data.validation"), "DL must journal data.validation");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("dataValidation"), "DL must open the dataValidation dialog");
 }
 
 #[test]
