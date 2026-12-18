@@ -1,0 +1,14 @@
+[package]
+name = "gridcraft-numbers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GridCraft file formats: reader for Apple .numbers packages (read-only, strict)"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Calendar conversion only (the 2001-01-01 epoch instant); AGENTS.md rule 12.
+chrono = { workspace = true }
+thiserror = { workspace = true }
