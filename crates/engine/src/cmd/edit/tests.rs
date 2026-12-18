@@ -792,18 +792,52 @@ fn paste_special_all_except_borders_merges_every_tile_and_skips_filtered_rows() 
         rows.push(json!([format!("v{i}"), if i == 3 { "hide" } else { "keep" }]));
     }
     s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
-    s.execute("home.mergeCells", json!({"range": "A3:B3"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "B3:C3"})).unwrap();
     s.execute("cell.set", json!({"cell": "E1", "input": "m"})).unwrap();
     s.execute("home.mergeCells", json!({"range": "E1:F1"})).unwrap();
     s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
     s.execute("data.filter", json!({})).unwrap();
     s.execute("data.filterBy", json!({"column": "B", "values": ["keep"]})).unwrap();
-    s.execute("edit.copy", json!({"range": "E1:F1"})).unwrap();
-    s.execute("selection.set", json!({"range": "A2:B5"})).unwrap();
+    // The hidden row's merge B3:C3 differs from the pasted A3:B3, so a paste that ignored the
+    // filter would replace it.
+    s.execute("edit.copy", json!({"range": "E1:G1"})).unwrap();
+    s.execute("selection.set", json!({"range": "A2:C5"})).unwrap();
     s.execute("edit.pasteSpecial", json!({"what": "allExceptBorders"})).unwrap();
     assert_eq!(s.execute("cell.get", json!({"cell": "A2"})).unwrap()["merge"], "A2:B2");
     assert_eq!(s.execute("cell.get", json!({"cell": "A4"})).unwrap()["merge"], "A4:B4");
-    assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["merge"], "A3:B3", "hidden row's merge untouched");
+    assert_eq!(s.execute("cell.get", json!({"cell": "B3"})).unwrap()["merge"], "B3:C3", "hidden row's merge untouched");
+}
+
+#[test]
+fn paste_special_tiled_merges_skip_tiles_on_a_table() {
+    // Only the second tile lands on a table: it is pasted unmerged and the table keeps no merge,
+    // while the first tile is merged as usual.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "F1", "values": [["H1", "H2"], ["a", "b"], ["c", "d"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "F1:G3", "header": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("selection.set", json!({"range": "D2:G2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "allExceptBorders"})).unwrap();
+    let merges = s.doc().unwrap().wb.sheet(0).unwrap().merges.clone();
+    let merges: Vec<String> = merges.iter().map(|m| m.a1()).collect();
+    assert_eq!(merges, ["A1:B1", "D2:E2"], "no merge inside the table F1:G3");
+    assert_eq!(s.execute("cell.get", json!({"cell": "F2"})).unwrap()["value"], "x", "the table tile still gets its value");
+}
+
+#[test]
+fn paste_special_merge_over_spill_recalculates_it() {
+    // A merge pasted over a spill blocks it at once, without waiting for another recalculation.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=SEQUENCE(3)"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:B1"})).unwrap();
+    s.execute("selection.set", json!({"range": "D2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "allExceptBorders"})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "D1"})).unwrap()["value"]["error"], "#SPILL!");
 }
 
 #[test]
@@ -824,7 +858,7 @@ fn paste_special_tiled_merges_large_selection_and_preserves_non_overlapping() {
     }
     assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().merges.len(), 6);
 
-    // Pasting a merged block across 100,000 tiles completes without rescanning inserted tiles.
+    // A merged block pasted across 100,000 tiles gives every tile its merge.
     let mut s = Session::new();
     s.new_workbook();
     s.execute("home.mergeCells", json!({"range": "A1:B1"})).unwrap();

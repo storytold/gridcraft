@@ -357,7 +357,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             let merges: Vec<RangeRef> = src_sheet.merges.iter().filter(|m| src.contains_range(m)).copied().collect();
             if !merges.is_empty() {
                 let sh = cx.sheet_mut(dest_sheet)?;
-                let mode = PasteMergeTiles { src, at, h, w, tiles_r, tiles_c, skip_rows: &skip_rows };
+                // A table can't hold merged cells (Excel removes the table on open): a tile whose
+                // merge would land on one is pasted there unmerged and leaves that spot's merges alone.
+                let tables: Vec<RangeRef> = sh.tables.iter().map(|t| t.range).filter(|t| t.intersects(&pasted)).collect();
+                let mode = PasteMergeTiles { src, at, h, w, tiles_r, tiles_c, skip_rows: &skip_rows, tables: &tables };
                 // Resolve intersections with existing destination merges once before appending
                 // the translated tiles so we never rescan newly inserted non-overlapping merges.
                 sh.merges.retain(|x| !x.intersects(&pasted) || !merges.iter().any(|m| mode.hits(x, m)));
@@ -365,17 +368,23 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 for m in merges {
                     for tr in 0..tiles_r {
                         for tc in 0..tiles_c {
-                            let dr = at.row as i64 + i64::from(tr * h) - src.start.row as i64;
-                            let dc = at.col as i64 + i64::from(tc * w) - src.start.col as i64;
-                            if let (Some(a), Some(b)) = (m.start.offset(dr, dc), m.end.offset(dr, dc)) {
-                                if (a.row..=b.row).any(|r| skip_rows.contains(&r)) {
-                                    continue;
-                                }
-                                sh.merges.push(RangeRef::new(a, b));
+                            if let Some(nm) = mode.placed(&m, tr, tc) {
+                                sh.merges.push(nm);
                             }
                         }
                     }
                 }
+                // A merge blocks a spill, and a removed one may unblock it: spills over the pasted
+                // area, and blocked ones that could reach it, are evaluated again (as Merge Cells does).
+                let mut again: Vec<(usize, CellRef)> = sh.spill_ranges.iter().filter(|(_, r)| r.intersects(&pasted)).map(|(a, _)| (dest_sheet, *a)).collect();
+                let reach = RangeRef::new(CellRef::new(0, 0), pasted.end);
+                again.extend(
+                    sh.cells
+                        .iter_range(reach)
+                        .filter(|(_, x)| (x.formula.is_some() || x.py.is_some()) && x.value == gridcraft_core::Value::Error(gridcraft_core::CellError::Spill))
+                        .map(|(c, _)| (dest_sheet, c)),
+                );
+                cx.changed.extend(again);
             }
         }
         if cut_move {
@@ -722,40 +731,49 @@ struct PasteMergeTiles<'a> {
     tiles_r: u32,
     tiles_c: u32,
     skip_rows: &'a std::collections::BTreeSet<u32>,
+    /// Tables over the pasted area: no merge is pasted onto them.
+    tables: &'a [RangeRef],
 }
 
 impl PasteMergeTiles<'_> {
-    /// True if existing destination merge `x` intersects any non-skipped tile of source merge `m`.
+    /// Source merge `m` as pasted into tile (`tr`, `tc`), or `None` when that tile pastes it
+    /// unmerged (off the sheet, on a row a filter hides, or on a table).
+    fn placed(&self, m: &RangeRef, tr: u32, tc: u32) -> Option<RangeRef> {
+        let dr = i64::from(self.at.row) + i64::from(tr) * i64::from(self.h) - i64::from(self.src.start.row);
+        let dc = i64::from(self.at.col) + i64::from(tc) * i64::from(self.w) - i64::from(self.src.start.col);
+        let nm = RangeRef::new(m.start.offset(dr, dc)?, m.end.offset(dr, dc)?);
+        if self.skip_rows.range(nm.start.row..=nm.end.row).next().is_some() || self.tables.iter().any(|t| t.intersects(&nm)) {
+            return None;
+        }
+        Some(nm)
+    }
+
+    /// True if existing destination merge `x` intersects a tile of source merge `m` that is pasted merged.
     fn hits(&self, x: &RangeRef, m: &RangeRef) -> bool {
         let r0 = m.start.row - self.src.start.row;
         let r1 = m.end.row - self.src.start.row;
         let c0 = m.start.col - self.src.start.col;
         let c1 = m.end.col - self.src.start.col;
-        axis_hits_tiles(x.start.col, x.end.col, self.at.col, self.w, self.tiles_c, c0, c1) && self.rows_hit(x, r0, r1)
+        let quick = axis_hits_tiles(x.start.col, x.end.col, self.at.col, self.w, self.tiles_c, c0, c1) && self.rows_hit(x, r0, r1);
+        if !quick || self.tables.is_empty() {
+            return quick;
+        }
+        // Some tiles land on a table and are pasted unmerged: look at the tiles `x` overlaps.
+        let lo_r = x.start.row.max(self.at.row).saturating_sub(self.at.row) / self.h.max(1);
+        let lo_c = x.start.col.max(self.at.col).saturating_sub(self.at.col) / self.w.max(1);
+        let hi_r = (x.end.row.saturating_sub(self.at.row) / self.h.max(1)).min(self.tiles_r.saturating_sub(1));
+        let hi_c = (x.end.col.saturating_sub(self.at.col) / self.w.max(1)).min(self.tiles_c.saturating_sub(1));
+        (lo_r..=hi_r).any(|tr| (lo_c..=hi_c).any(|tc| self.placed(m, tr, tc).is_some_and(|nm| nm.intersects(x))))
     }
 
     fn rows_hit(&self, x: &RangeRef, r0: u32, r1: u32) -> bool {
         if self.skip_rows.is_empty() {
             return axis_hits_tiles(x.start.row, x.end.row, self.at.row, self.h, self.tiles_r, r0, r1);
         }
-        if self.tiles_r == 0 {
-            return false;
-        }
+        // Rows are skipped only when a single copied row is tiled, so each tile is one row high.
         let lo = x.start.row.max(self.at.row + r0);
-        let hi = x.end.row.min(self.at.row + (self.tiles_r - 1) * self.h + r1);
-        if lo > hi {
-            return false;
-        }
-        if self.h == 1 {
-            return (lo..=hi).any(|r| !self.skip_rows.contains(&r));
-        }
-        let tr_lo = (lo - self.at.row) / self.h;
-        let tr_hi = ((hi - self.at.row) / self.h).min(self.tiles_r - 1);
-        (tr_lo..=tr_hi).any(|tr| {
-            let a = self.at.row + tr * self.h + r0;
-            let b = self.at.row + tr * self.h + r1;
-            a <= hi && b >= lo && !(a..=b).any(|r| self.skip_rows.contains(&r))
-        })
+        let hi = x.end.row.min(self.at.row + self.tiles_r.saturating_sub(1) * self.h + r1);
+        lo <= hi && (lo..=hi).any(|r| !self.skip_rows.contains(&r))
     }
 }
 
