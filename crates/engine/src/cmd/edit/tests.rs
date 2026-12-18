@@ -1114,3 +1114,44 @@ fn paste_special_merge_replacing_a_blocking_merge_unblocks_the_spill() {
     assert_ne!(val(&mut s, "D1"), json!({"error": "#SPILL!"}), "the spill is no longer blocked");
     assert_eq!(val(&mut s, "D3"), json!(3.0));
 }
+
+/// A spill a pasted merge covers is only evaluated again: its formula, just below a table, is not
+/// an entry and doesn't grow the table over its row.
+#[test]
+fn paste_special_merge_over_a_spill_below_a_table_does_not_grow_it() {
+    let tables = |s: &Session| s.doc().unwrap().wb.active().unwrap().tables.iter().map(|t| t.range.a1()).collect::<Vec<_>>();
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A4", "input": "=SEQUENCE(3)"})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    assert_eq!(tables(&s), vec!["A1:B3".to_string()]);
+    s.execute("cell.set", json!({"cell": "D1", "input": "5"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "D1:D2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "D1:D2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "A6"})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A4"})).unwrap()["value"], json!({"error": "#SPILL!"}), "the merge blocks the spill");
+    assert_eq!(tables(&s), vec!["A1:B3".to_string()], "the re-evaluated spill is not an entry");
+}
+
+/// Tiled merges pasted next to, then over, earlier tiled merges replace exactly the ones they meet.
+#[test]
+fn paste_special_tiled_merges_pasted_twice_replace_only_what_they_meet() {
+    let merges = |s: &Session| s.doc().unwrap().wb.active().unwrap().merges.len();
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": "A1:A2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:A2"})).unwrap();
+    for target in ["D1:E2000", "G1:H2000"] {
+        s.execute("selection.set", json!({"range": target})).unwrap();
+        s.execute("edit.pasteSpecial", json!({"what": "formats", "transpose": true})).unwrap();
+    }
+    assert_eq!(merges(&s), 1 + 2 * 2000);
+    // The same paste again over D1:E2000 replaces its 2,000 merges and keeps G:H's.
+    s.execute("selection.set", json!({"range": "D1:E2000"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "formats", "transpose": true})).unwrap();
+    assert_eq!(merges(&s), 1 + 2 * 2000);
+    let get = |s: &mut Session, c: &str| s.execute("cell.get", json!({"cell": c})).unwrap()["merge"].clone();
+    assert_eq!(get(&mut s, "D2000"), json!("D2000:E2000"));
+    assert_eq!(get(&mut s, "H1"), json!("G1:H1"));
+}

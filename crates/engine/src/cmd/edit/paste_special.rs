@@ -446,19 +446,23 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     // A table can't hold merged cells (Excel removes the table on open): the
                     // cells are pasted there unmerged.
                     placed.retain(|nm| !sh.tables.iter().any(|t| t.range.intersects(nm)));
+                    // The placed merges, looked up by position: comparing every existing merge or
+                    // spill with every placed one would cost their product on a large tiled paste.
+                    let index = MergeIndex::new(std::mem::take(&mut placed));
+                    let mut checks = 0u64;
                     let mut removed: Option<CellRef> = None;
                     sh.merges.retain(|x| {
-                        let keep = !placed.iter().any(|nm| x.intersects(nm));
+                        let keep = !index.any_intersecting(*x, &mut checks);
                         if !keep {
                             removed = Some(removed.map_or(x.end, |e| CellRef::new(e.row.max(x.end.row), e.col.max(x.end.col))));
                         }
                         keep
                     });
-                    sh.merges.extend(placed.iter().copied());
+                    sh.merges.extend(index.rects.iter().copied());
                     // A merged cell blocks a dynamic array's spill, so an array whose spill the new
                     // merges cover is evaluated again (formatting a merge does the same). Without
                     // this the stale spilled values keep showing under the merge.
-                    touched.extend(sh.spill_ranges.iter().filter(|(_, r)| placed.iter().any(|m| m.intersects(r))).map(|(a, _)| *a));
+                    touched.extend(sh.spill_ranges.iter().filter(|(_, r)| index.any_intersecting(**r, &mut checks)).map(|(a, _)| *a));
                     // A replaced merge may have blocked a spill: as in Unmerge, the blocked formula
                     // anchors that could reach it are evaluated again.
                     if let Some(end) = removed {
@@ -469,8 +473,16 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         touched.extend(blocked.map(|(c, _)| c));
                     }
                 }
-                for a in touched {
-                    cx.touch(dest_sheet, a);
+                // These cells are only evaluated again, not entered: they must not grow a table.
+                // A cell the paste itself wrote stays an entry.
+                if !touched.is_empty() {
+                    let written: std::collections::HashSet<_> = cx.changed.iter().copied().collect();
+                    for a in touched {
+                        if !written.contains(&(dest_sheet, a)) {
+                            cx.recalc_only.push((dest_sheet, a));
+                        }
+                        cx.touch(dest_sheet, a);
+                    }
                 }
             }
         }
@@ -519,6 +531,48 @@ struct PasteMode<'a> {
     transpose: bool,
     skip_blanks: bool,
     skip_rows: &'a std::collections::BTreeSet<u32>,
+}
+
+/// Merged areas a paste places, which never overlap one another, sorted by their top-left cell so
+/// the ones that can meet a range are found by binary search instead of by a scan of them all.
+struct MergeIndex {
+    rects: Vec<RangeRef>,
+    /// The tallest and widest placed merge: one starting further up or left can't reach a range.
+    max_h: u32,
+    max_w: u32,
+}
+
+impl MergeIndex {
+    fn new(mut rects: Vec<RangeRef>) -> Self {
+        rects.sort_unstable_by_key(|r| (r.start.row, r.start.col));
+        let max_h = rects.iter().map(RangeRef::height).max().unwrap_or(1);
+        let max_w = rects.iter().map(RangeRef::width).max().unwrap_or(1);
+        MergeIndex { rects, max_h, max_w }
+    }
+
+    /// Whether a placed merge meets `x`. `checks` counts the merges compared with it.
+    fn any_intersecting(&self, x: RangeRef, checks: &mut u64) -> bool {
+        let rects = self.rects.as_slice();
+        let lo_row = x.start.row.saturating_sub(self.max_h.saturating_sub(1));
+        let lo_col = x.start.col.saturating_sub(self.max_w.saturating_sub(1));
+        let mut i = rects.partition_point(|r| r.start.row < lo_row);
+        while let Some(first) = rects.get(i)
+            && first.start.row <= x.end.row
+        {
+            let row = first.start.row;
+            let group = rects.get(i..).unwrap_or_default();
+            let group = group.get(..group.partition_point(|r| r.start.row == row)).unwrap_or_default();
+            let from = group.partition_point(|r| r.start.col < lo_col);
+            for r in group.get(from..).unwrap_or_default().iter().take_while(|r| r.start.col <= x.end.col) {
+                *checks += 1;
+                if r.intersects(&x) {
+                    return true;
+                }
+            }
+            i += group.len().max(1);
+        }
+        false
+    }
 }
 
 /// `range` less the rows in `skip`: the runs of rows between them, as ranges of its columns.
@@ -825,4 +879,38 @@ pub(crate) fn check_python_fits(py: &gridcraft_model::PyCode, sheet: &str, at: C
         at.a1(),
         gridcraft_model::python::MAX_FORMULA_CHARS
     )))
+}
+
+#[cfg(test)]
+mod merge_index_tests {
+    use super::*;
+
+    fn rows_of(col: u32, n: u32) -> Vec<RangeRef> {
+        (0..n).map(|r| RangeRef::new(CellRef::new(r, col), CellRef::new(r, col + 1))).collect()
+    }
+
+    /// A second tiled paste of 100,000 one-row merges, beside and then over the first, compares
+    /// each existing merge with a handful of placed ones, not with all 100,000.
+    #[test]
+    fn successive_tiled_pastes_check_a_bounded_number_of_candidates() {
+        let n = 100_000;
+        let existing = rows_of(3, n);
+        for (col, hits) in [(6, 0), (3, n as usize)] {
+            let index = MergeIndex::new(rows_of(col, n));
+            let mut checks = 0u64;
+            let met = existing.iter().filter(|x| index.any_intersecting(**x, &mut checks)).count();
+            assert_eq!(met, hits);
+            assert!(checks <= 2 * u64::from(n), "{checks} candidate checks for {n} merges");
+        }
+    }
+
+    #[test]
+    fn finds_a_merge_that_starts_above_or_left_of_the_range() {
+        let index =
+            MergeIndex::new(vec![RangeRef::new(CellRef::new(0, 0), CellRef::new(4, 4)), RangeRef::new(CellRef::new(10, 10), CellRef::new(10, 10))]);
+        let mut checks = 0;
+        assert!(index.any_intersecting(RangeRef::new(CellRef::new(4, 4), CellRef::new(6, 6)), &mut checks));
+        assert!(!index.any_intersecting(RangeRef::new(CellRef::new(5, 0), CellRef::new(9, 9)), &mut checks));
+        assert!(index.any_intersecting(RangeRef::new(CellRef::new(0, 9), CellRef::new(20, 10)), &mut checks));
+    }
 }

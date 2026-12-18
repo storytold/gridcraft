@@ -430,6 +430,10 @@ pub(crate) fn auto_expand_tables(cx: &mut crate::cmd::Ctx) {
     let mut changed = cx.changed.clone();
     changed.sort_unstable();
     changed.dedup();
+    if !cx.recalc_only.is_empty() {
+        let recalc_only: std::collections::HashSet<_> = cx.recalc_only.iter().copied().collect();
+        changed.retain(|k| !recalc_only.contains(k));
+    }
     // Multi-cell legacy arrays per sheet, found once and only when a table may grow: a table can't
     // hold one (as `insert.table` refuses), so it doesn't grow over one.
     let mut arrays: std::collections::HashMap<usize, Vec<RangeRef>> = std::collections::HashMap::new();
