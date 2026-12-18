@@ -860,16 +860,24 @@ fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u
 
 /// Resolves the selected table before the sheet filter and distinguishes an inactive table scope.
 fn selected_filter(sh: &Sheet, active: CellRef) -> Option<FilterTarget> {
+    let hosted_table = sh
+        .autofilter
+        .as_ref()
+        .and_then(|af| sh.tables.iter().position(|table| table_filter_range(table).is_some() && table_hosts_filter(table, af.range)));
     if let Some((index, table)) = sh.tables.iter().enumerate().find(|(_, t)| t.range.contains(active) && (t.filter_button || !t.filter.is_empty()))
         && let Some(range) = table_filter_range(table)
     {
-        let mirrored = sh.autofilter.as_ref().is_some_and(|af| table_hosts_filter(table, af.range) && !af.criteria.is_empty());
-        return Some(if !table.filter.is_empty() || mirrored { FilterTarget::Table { index, range } } else { FilterTarget::InactiveTable });
+        let mirrored = hosted_table == Some(index) && sh.autofilter.as_ref().is_some_and(|af| !af.criteria.is_empty());
+        if !table.filter.is_empty() || mirrored {
+            return Some(FilterTarget::Table { index, range });
+        }
+        let overlaps_unhosted_sheet_filter = sh.autofilter.as_ref().is_some_and(|af| af.range.contains(active) && hosted_table.is_none());
+        return Some(if overlaps_unhosted_sheet_filter { FilterTarget::Sheet } else { FilterTarget::InactiveTable });
     }
     let mirror = sh.autofilter.as_ref()?;
     // Outside a table the command still addresses the live sheet filter. Follow its host, when
     // present, so Clear updates the entire span that the table's Reapply may have filtered.
-    if let Some((index, table)) = sh.tables.iter().enumerate().find(|(_, table)| table_hosts_filter(table, mirror.range))
+    if let Some((index, table)) = sh.tables.iter().enumerate().find(|(index, _)| hosted_table == Some(*index))
         && let Some(range) = table_filter_range(table)
     {
         return Some(if mirror.criteria.is_empty() && table.filter.is_empty() {

@@ -374,6 +374,84 @@ fn repeated_table_clear_keeps_distinct_sheet_filter_until_selected() {
 }
 
 #[test]
+fn inactive_table_does_not_mask_an_overlapping_unhosted_sheet_filter() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Group", "Table value", "Other"], ["Keep", "x", 1], ["Drop", "y", 2], ["Keep", "z", 3]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "B1:C4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("A1:B4").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1));
+    assert!(sh.is_row_hidden(2), "Reapply uses the unhosted sheet filter whose range contains the active cell");
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(sh.tables[0].filter.is_empty());
+    assert!(!sh.is_row_hidden(2), "Clear targets only the overlapping sheet filter");
+    s.execute("data.clearFilter", json!({})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().tables[0].filter_button, "repeated Clear does not disable the inactive table");
+
+    let mut outside = Session::new();
+    outside.new_workbook();
+    outside.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Table value", "Other", "", "Sheet value"], ["Keep", "x", 1, "", "yes"], ["Drop", "y", 2, "", "no"], ["Keep", "z", 3, "", "yes"]]})).unwrap();
+    outside.execute("insert.table", json!({"range": "B1:C4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut outside.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("E1:E4").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["yes".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    outside.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    outside.execute("data.clearFilter", json!({})).unwrap();
+    assert!(
+        !outside.doc().unwrap().wb.active().unwrap().autofilter.as_ref().unwrap().criteria.is_empty(),
+        "an unrelated outside-range filter stays untouched"
+    );
+}
+
+#[test]
+fn active_table_filter_still_takes_priority_over_an_overlapping_sheet_filter() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Group", "Table value", "Other"], ["Keep", "x", 1], ["Drop", "y", 2], ["Keep", "z", 3]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "B1:C4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("A1:B4").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.tables[0].filter.is_empty(), "the active table's saved criteria are cleared");
+    assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty(), "the unhosted sheet filter remains independent");
+    assert!(sh.is_row_hidden(2), "the unhosted sheet filter still excludes its row");
+}
+
+#[test]
 fn live_table_filter_overrides_stale_saved_column_after_table_growth() {
     let mut s = Session::new();
     s.new_workbook();
