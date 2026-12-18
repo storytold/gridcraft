@@ -1052,7 +1052,7 @@ fn script_sandbox_check(path: &str) -> Result<()> {
 const MAX_READ_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// `O_NONBLOCK` as the platform defines it (std offers no constant and the crate takes no libc
-/// dependency); `None` on a Unix not listed, where the pathname check alone applies.
+/// dependency); `None` on a Unix or architecture not listed, where the pathname check alone applies.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 const O_NONBLOCK: Option<i32> =
     if cfg!(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))
@@ -1065,7 +1065,22 @@ const O_NONBLOCK: Option<i32> =
         Some(0x80)
     } else if cfg!(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64"))) {
         Some(0x4000)
-    } else if cfg!(any(target_os = "linux", target_os = "android")) {
+    } else if cfg!(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "arm",
+            target_arch = "aarch64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "s390x",
+            target_arch = "loongarch64"
+        )
+    )) {
+        // Listed by architecture: Linux on others (alpha, parisc) uses a different bit.
         Some(0o4000)
     } else {
         None
