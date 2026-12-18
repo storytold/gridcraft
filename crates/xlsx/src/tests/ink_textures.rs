@@ -416,6 +416,34 @@ impl Drop for OutputLimits {
     }
 }
 
+/// Sets the writer preflight's ink record limits for one test and resets them on drop.
+struct InkRecordLimits;
+impl InkRecordLimits {
+    fn set(ink: usize, traces: usize) -> Self {
+        crate::write::INK_LIMITS_FOR_TEST.with(|c| c.set(Some((ink, traces))));
+        InkRecordLimits
+    }
+}
+impl Drop for InkRecordLimits {
+    fn drop(&mut self) {
+        crate::write::INK_LIMITS_FOR_TEST.with(|c| c.set(None));
+    }
+}
+
+/// Sets the writer preflight's shared-string limits for one test and resets them on drop.
+struct SharedStringLimits;
+impl SharedStringLimits {
+    fn set(strings: usize, bytes: u64) -> Self {
+        crate::write::SHARED_STRING_LIMITS_FOR_TEST.with(|c| c.set(Some((strings, bytes))));
+        SharedStringLimits
+    }
+}
+impl Drop for SharedStringLimits {
+    fn drop(&mut self) {
+        crate::write::SHARED_STRING_LIMITS_FOR_TEST.with(|c| c.set(None));
+    }
+}
+
 /// A workbook holding a chart sheet the passthrough keeps on save.
 fn with_preserved_chart_sheet(mut wb: Workbook) -> Workbook {
     wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
@@ -616,6 +644,73 @@ fn the_ink_sheet_cells_count_toward_the_workbook_cell_limit() {
         let bytes = write_xlsx(&wb).expect("at the limit the save is written");
         let (back, _) = read_xlsx(&bytes).expect("the reader accepts the file it was measured against");
         assert_eq!(back.sheets.len(), 1);
+    }
+}
+
+/// The hidden sheet writes one metadata row and one trace row per stroke, and the reader restores
+/// at most MAX_INK_ENTRIES of each; a save past either limit is refused before writing.
+#[test]
+fn ink_metadata_and_trace_rows_are_refused_past_the_reader_limit() {
+    let mut wb = Workbook::new();
+    for (id, key) in [(1, "{11111111-2222-3333-4444-555555555555}"), (2, "{22222222-2222-3333-4444-555555555555}")] {
+        let mut shape = ink_shape(id, key);
+        // Fountain Pen needs its subtype in the metadata row, so each stroke writes both rows.
+        shape.ink.as_mut().expect("ink").tool = InkTool::FountainPen;
+        Arc::make_mut(&mut wb.sheets[0]).shapes.push(shape);
+    }
+    let data = crate::ink_sheet::from_workbook(&wb).expect("the strokes write the hidden sheet");
+    assert_eq!((data.ink.len(), data.traces.len()), (2, 2));
+    {
+        let _limits = InkRecordLimits::set(1, 2);
+        let err = write_xlsx(&wb).expect_err("two metadata rows are past the limit of one");
+        assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("stroke metadata records"), "{err}");
+    }
+    {
+        let _limits = InkRecordLimits::set(2, 1);
+        let err = write_xlsx(&wb).expect_err("two trace rows are past the limit of one");
+        assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("stroke traces"), "{err}");
+    }
+    {
+        let _limits = InkRecordLimits::set(2, 2);
+        let bytes = write_xlsx(&wb).expect("at the limit the save is written");
+        let (back, _) = read_xlsx(&bytes).expect("the reader accepts the file it was measured against");
+        assert_eq!(back.sheets[0].shapes.len(), 2);
+    }
+}
+
+/// The reader caps the shared-string table at MAX_STRINGS entries and 512 MiB decompressed, before
+/// it can skip any ink extension; a save past either limit is refused instead of emitting a copy
+/// the reader rejects.
+#[test]
+fn shared_string_count_and_part_bytes_are_refused_past_the_reader_limit() {
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        for (col, text) in ["alpha", "beta", "gamma"].into_iter().enumerate() {
+            sheet.set_value(CellRef::new(0, col as u32), Value::text(text));
+        }
+    }
+    let bytes = write_xlsx(&wb).expect("writes");
+    let part_len = zip_part(&bytes, "xl/sharedStrings.xml").len() as u64;
+    {
+        let _limits = SharedStringLimits::set(2, u64::MAX);
+        let err = write_xlsx(&wb).expect_err("three unique strings are past the limit of two");
+        assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("shared strings"), "{err}");
+    }
+    {
+        let _limits = SharedStringLimits::set(3, part_len - 1);
+        let err = write_xlsx(&wb).expect_err("one byte past the part limit is refused");
+        assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("shared-strings part"), "{err}");
+    }
+    {
+        let _limits = SharedStringLimits::set(3, part_len);
+        let bytes = write_xlsx(&wb).expect("at the limit the save is written");
+        let (back, _) = read_xlsx(&bytes).expect("the reader accepts the file it was measured against");
+        assert_eq!(back.sheets[0].cell(CellRef::new(0, 2)).and_then(|c| c.value.to_text().ok()).as_deref(), Some("gamma"));
     }
 }
 

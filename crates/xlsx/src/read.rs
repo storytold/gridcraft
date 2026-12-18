@@ -83,7 +83,7 @@ pub struct Ctx<'a> {
 pub(crate) const MAX_SHEETS: usize = 4096;
 /// The most shared strings read from one workbook (as the XLS reader allows): each is an
 /// `Arc<str>` of its own, so a hundred million tiny `<si/>` would ask for gigabytes.
-const MAX_STRINGS: usize = 4_000_000;
+pub(crate) const MAX_STRINGS: usize = 4_000_000;
 
 /// Sheet names taken while reading, compared as `Workbook::sheet_index` compares them (ASCII case
 /// folded), with the next `(n)` suffix to try for each base, so renaming duplicates stays linear.

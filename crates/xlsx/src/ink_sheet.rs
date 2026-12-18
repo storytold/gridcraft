@@ -50,7 +50,7 @@ const INK_SHEET_VERSION: f64 = 1.0;
 const CHUNK_CHARS: usize = 30_000;
 /// The most textures and ink entries a sheet may declare: far beyond any real drawing, so a
 /// hostile file can't make the reader allocate without bound.
-const MAX_INK_ENTRIES: usize = 100_000;
+pub(crate) const MAX_INK_ENTRIES: usize = 100_000;
 /// The longest stable key (a GUID is 38 characters) and name kept from a file.
 const MAX_KEY_CHARS: usize = 64;
 /// The most partial pressure samples all ink rows of one sheet may carry, so a hostile sheet

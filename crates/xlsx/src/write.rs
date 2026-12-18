@@ -9,7 +9,7 @@ use gridcraft_model::{CalcMode, CalcSettings, PhoneticString, ShowObjects, Style
 use sha2::Digest as _;
 
 use crate::package::ZipOut;
-use crate::read::MAX_SHEETS;
+use crate::read::{MAX_SHEETS, MAX_STRINGS};
 use crate::xml::{esc, esc_attr};
 use crate::{FunctionInfo, IoError, XlsxKind};
 
@@ -310,6 +310,36 @@ std::thread_local! {
     pub(crate) static OUTPUT_LIMITS_FOR_TEST: std::cell::Cell<Option<(usize, u64)>> = const { std::cell::Cell::new(None) };
 }
 
+/// The reader's ink-sheet record limits: (ink metadata rows, trace rows), with a test hook.
+fn ink_record_limits() -> (usize, usize) {
+    #[cfg(test)]
+    if let Some(limits) = INK_LIMITS_FOR_TEST.with(std::cell::Cell::get) {
+        return limits;
+    }
+    (crate::ink_sheet::MAX_INK_ENTRIES, crate::ink_sheet::MAX_INK_ENTRIES)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Smaller ink record limits for tests of the save preflight: (metadata rows, trace rows).
+    pub(crate) static INK_LIMITS_FOR_TEST: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The reader's shared-string limits: (unique strings, emitted XML part bytes), with a test hook.
+fn shared_string_limits() -> (usize, u64) {
+    #[cfg(test)]
+    if let Some(limits) = SHARED_STRING_LIMITS_FOR_TEST.with(std::cell::Cell::get) {
+        return limits;
+    }
+    (MAX_STRINGS, crate::package::MAX_PART)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Smaller shared-string limits for tests of the save preflight: (unique strings, part bytes).
+    pub(crate) static SHARED_STRING_LIMITS_FOR_TEST: std::cell::Cell<Option<(usize, u64)>> = const { std::cell::Cell::new(None) };
+}
+
 /// A copy of `wb` with the veryHidden `GridCraft Ink` sheet appended, when a save must keep
 /// textures or GridCraft-only stroke data; `None` when there is nothing to keep.
 fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
@@ -322,6 +352,21 @@ fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
         return Err(IoError::TooLarge(format!(
             "the stroke pressure lists total {pressure_samples} samples, more than the {} the reader restores",
             crate::ink_sheet::MAX_INK_PRESSURE_TOTAL
+        )));
+    }
+    // The reader keeps at most MAX_INK_ENTRIES metadata rows and MAX_INK_ENTRIES trace rows; a save
+    // that writes more would silently lose the excess on reopen, so it is refused before writing.
+    let (max_ink, max_traces) = ink_record_limits();
+    if data.ink.len() > max_ink {
+        return Err(IoError::TooLarge(format!(
+            "the ink sheet has {} stroke metadata records, more than the {max_ink} the reader restores",
+            data.ink.len()
+        )));
+    }
+    if data.traces.len() > max_traces {
+        return Err(IoError::TooLarge(format!(
+            "the ink sheet has {} stroke traces, more than the {max_traces} the reader restores",
+            data.traces.len()
         )));
     }
     let name = crate::ink_sheet::unique_name(wb);
@@ -449,12 +494,28 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     wb_rels.add("theme", "theme/theme1.xml");
     // Phonetic (furigana) data is kept per string text: the table below holds each text once, so
     // the runs of the entry with that text are written next to it (`Workbook::phonetics`).
+    // The reader rejects a shared-string table with more than MAX_STRINGS entries, before it can
+    // identify or skip any ink extension, so refuse a save that would emit one or a part past the
+    // reader's decompressed part-size limit instead of replacing a readable file with an unreadable one.
+    let (max_strings, max_sst_bytes) = shared_string_limits();
+    if out.sst.list.len() > max_strings {
+        return Err(IoError::TooLarge(format!(
+            "the workbook has {} shared strings, more than the {max_strings} the reader accepts",
+            out.sst.list.len()
+        )));
+    }
     let phonetics: HashMap<&str, &PhoneticString> = wb.phonetics.iter().map(|p| (p.text.as_str(), p)).collect();
     let mut sst = format!("{XML_DECL}<sst xmlns=\"{NS_MAIN}\" count=\"{}\" uniqueCount=\"{}\">", out.sst.count, out.sst.list.len());
     for t in &out.sst.list {
         let _ = write!(sst, "<si>{}</si>", crate::xml::si_body(t, phonetics.get(t.as_str()).copied()));
+        if sst.len() as u64 > max_sst_bytes {
+            return Err(IoError::TooLarge(format!("the shared-strings part expands to more than the {max_sst_bytes} bytes the reader accepts")));
+        }
     }
     sst.push_str("</sst>");
+    if sst.len() as u64 > max_sst_bytes {
+        return Err(IoError::TooLarge(format!("the shared-strings part expands to more than the {max_sst_bytes} bytes the reader accepts")));
+    }
     out.part("xl/sharedStrings.xml", Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"), sst.into_bytes());
     wb_rels.add("sharedStrings", "sharedStrings.xml");
     if !out.cell_pictures.is_empty() {
