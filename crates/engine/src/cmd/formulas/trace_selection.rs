@@ -147,68 +147,166 @@ pub(super) fn normalize(sheet: &Sheet, ranges: &[RangeRef], origin: Option<CellR
         }
     }
     events.sort_unstable();
-    let mut source = Coverage::new(cols.len() - 1);
-    let mut cuts_tree = Coverage::new(cols.len() - 1);
-    let mut out: Vec<(RangeRef, bool)> = Vec::new();
-    let mut previous = BTreeMap::<(u32, u32), usize>::new();
+    let mut coverage = Visibility::new(0, cols.len() - 1);
+    let mut out = Vec::new();
+    // Open maximal horizontal runs, keyed by their compressed left boundary.
+    let mut open = BTreeMap::<usize, (usize, u32)>::new();
     let mut pos = 0;
     while pos < events.len() {
         let row = events[pos].0;
+        let before = coverage.clone();
         while pos < events.len() && events[pos].0 == row {
             let (_, kind, l, h, delta) = events[pos];
-            if kind == 0 {
-                source.add(l, h, delta);
-            } else {
-                cuts_tree.add(l, h, delta);
-            }
+            Visibility::add(&mut coverage, 0, cols.len() - 1, l, h, kind, delta);
             pos += 1;
         }
-        let Some(&(next, ..)) = events.get(pos) else { break };
-        let mut spans = Vec::new();
-        collect(&source, &cuts_tree, (1, 0, cols.len() - 1), false, false, &mut spans);
-        let mut current = BTreeMap::new();
-        for (l, h) in spans {
-            let key = (cols[l], cols[h] - 1);
-            let index = if let Some(&index) = previous.get(&key)
-                && out[index].0.end.row + 1 == row
+        let mut changed = Vec::new();
+        Visibility::changes(&before, &coverage, (0, cols.len() - 1), 0, 0, &mut changed);
+        // Expand changed spans to the old run boundaries, including adjacent
+        // runs that may now join. Unchanged distant runs stay open untouched.
+        let mut affected = Vec::new();
+        for (mut l, mut h) in changed {
+            if let Some((&start, &(end, _))) = open.range(..l).next_back()
+                && end >= l
             {
-                out[index].0.end.row = next - 1;
-                index
-            } else {
-                let index = out.len();
-                out.push((RangeRef::new(CellRef::new(row, key.0), CellRef::new(next - 1, key.1)), false));
-                index
-            };
-            current.insert(key, index);
+                l = start;
+            }
+            if let Some((_, &(end, _))) = open.range(l..=h).next_back() {
+                h = h.max(end);
+            }
+            append_span(&mut affected, l, h);
         }
-        previous = current;
+        for (l, h) in affected {
+            let old: BTreeMap<_, _> = open.range(l..h).map(|(&start, &(end, row))| ((start, end), row)).collect();
+            for &(start, _) in old.keys() {
+                open.remove(&start);
+            }
+            let mut current = Vec::new();
+            Visibility::runs(&coverage, (0, cols.len() - 1), 0, (l, h), &mut current);
+            let current_set: BTreeSet<_> = current.iter().copied().collect();
+            for (&(start, end), &first_row) in &old {
+                if !current_set.contains(&(start, end)) {
+                    out.push((RangeRef::new(CellRef::new(first_row, cols[start]), CellRef::new(row - 1, cols[end] - 1)), false));
+                }
+            }
+            for (start, end) in current {
+                open.insert(start, (end, old.get(&(start, end)).copied().unwrap_or(row)));
+            }
+        }
     }
+    // Closed runs may be encountered out of start order, so retain the old
+    // first-emission order used to choose the active range.
+    out.sort_by_key(|(r, _)| (r.start.row, r.start.col));
     out.extend(cuts.into_iter().filter(|r| origin.is_none_or(|c| !r.contains(c))).map(|r| (r, true)));
     Some(out)
 }
 
-fn collect(src: &Coverage, cut: &Coverage, (i, l, r): (usize, usize, usize), covered: bool, excluded: bool, out: &mut Vec<(usize, usize)>) {
-    let covered = covered || src.count[i] > 0;
-    let excluded = excluded || cut.count[i] > 0;
-    if excluded || (!covered && !src.any[i]) {
-        return;
+fn append_span(out: &mut Vec<(usize, usize)>, l: usize, h: usize) {
+    if let Some(last) = out.last_mut()
+        && l <= last.1
+    {
+        last.1 = last.1.max(h);
+    } else {
+        out.push((l, h));
     }
-    if covered && !cut.any[i] {
-        if let Some(last) = out.last_mut()
-            && last.1 == l
-        {
-            last.1 = r;
+}
+
+// Persistent column tree. Each node caches visibility for the four possible
+// inherited source/cut states. Row updates copy only changed tree paths.
+#[derive(Clone)]
+struct Visibility {
+    counts: [i32; 2],
+    states: [u8; 4], // 0 empty, 1 full, 2 mixed
+    children: Option<(std::sync::Arc<Self>, std::sync::Arc<Self>)>,
+}
+
+impl Visibility {
+    fn new(l: usize, h: usize) -> std::sync::Arc<Self> {
+        let children = if h - l > 1 {
+            let m = (l + h) / 2;
+            Some((Self::new(l, m), Self::new(m, h)))
         } else {
-            out.push((l, r));
+            None
+        };
+        let mut node = Self { counts: [0; 2], states: [0; 4], children };
+        node.refresh();
+        std::sync::Arc::new(node)
+    }
+
+    fn mask(&self) -> usize {
+        usize::from(self.counts[0] > 0) | (usize::from(self.counts[1] > 0) << 1)
+    }
+
+    fn refresh(&mut self) {
+        for inherited in 0..4 {
+            let mask = inherited | self.mask();
+            self.states[inherited] = if mask & 2 != 0 {
+                0
+            } else if let Some((left, right)) = &self.children {
+                let (a, b) = (left.states[mask], right.states[mask]);
+                if a == b { a } else { 2 }
+            } else {
+                u8::from(mask & 1 != 0)
+            };
         }
-        return;
     }
-    if r - l <= 1 {
-        return;
+
+    fn add(node: &mut std::sync::Arc<Self>, l: usize, h: usize, lo: usize, hi: usize, kind: usize, delta: i32) {
+        if hi <= l || h <= lo {
+            return;
+        }
+        let node = std::sync::Arc::make_mut(node);
+        if lo <= l && h <= hi {
+            node.counts[kind] += delta;
+        } else if let Some((left, right)) = &mut node.children {
+            let m = (l + h) / 2;
+            Self::add(left, l, m, lo, hi, kind, delta);
+            Self::add(right, m, h, lo, hi, kind, delta);
+        }
+        node.refresh();
     }
-    let m = (l + r) / 2;
-    collect(src, cut, (i * 2, l, m), covered, excluded, out);
-    collect(src, cut, (i * 2 + 1, m, r), covered, excluded, out);
+
+    fn changes(
+        before: &std::sync::Arc<Self>,
+        after: &std::sync::Arc<Self>,
+        (l, h): (usize, usize),
+        a: usize,
+        b: usize,
+        out: &mut Vec<(usize, usize)>,
+    ) {
+        let (old, new) = (before.states[a], after.states[b]);
+        if (old == new && old != 2) || (a == b && std::sync::Arc::ptr_eq(before, after)) {
+            return;
+        }
+        if old != 2 && new != 2 {
+            append_span(out, l, h);
+            return;
+        }
+        if let (Some((al, ar)), Some((bl, br))) = (&before.children, &after.children) {
+            let m = (l + h) / 2;
+            let (a, b) = (a | before.mask(), b | after.mask());
+            Self::changes(al, bl, (l, m), a, b, out);
+            Self::changes(ar, br, (m, h), a, b, out);
+        }
+    }
+
+    fn runs(node: &Self, (l, h): (usize, usize), inherited: usize, (lo, hi): (usize, usize), out: &mut Vec<(usize, usize)>) {
+        if hi <= l || h <= lo {
+            return;
+        }
+        match node.states[inherited] {
+            0 => (),
+            1 => append_span(out, l.max(lo), h.min(hi)),
+            _ => {
+                if let Some((left, right)) = &node.children {
+                    let m = (l + h) / 2;
+                    let inherited = inherited | node.mask();
+                    Self::runs(left, (l, m), inherited, (lo, hi), out);
+                    Self::runs(right, (m, h), inherited, (lo, hi), out);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -230,6 +328,16 @@ mod tests {
         assert!(result.iter().filter(|(_, merged)| !*merged).map(|(r, _)| *r).eq((0..256).map(|i| RangeRef::cell(CellRef::new(i * 2 + 1, 0)))));
         let without_origin = normalize(&sheet, &[source], Some(CellRef::new(4, 0))).unwrap();
         assert_eq!(without_origin.len(), 511);
+    }
+
+    #[test]
+    fn unchanged_runs_keep_their_vertical_extent() {
+        let sheet = Sheet::new("Sheet");
+        let result = normalize(&sheet, &[range("A1:A20"), range("C1:C20"), range("B10:B11"), range("E5:E8")], None).unwrap();
+        let actual: Vec<_> = result.iter().map(|(r, _)| r.a1()).collect();
+        let expected: Vec<_> = ["A1:A9", "C1:C9", "E5:E8", "A10:C11", "A12:A20", "C12:C20"].into_iter().map(str::to_string).collect();
+        assert_eq!(actual, expected);
+        assert!(result.iter().all(|(_, merged)| !merged));
     }
 
     #[test]
