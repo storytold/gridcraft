@@ -49,14 +49,15 @@ fn selected_whole_rows(s: &Session, p: &Json) -> bool {
 /// When the command has already opened the dialog, `wholeRows` carries the original selection
 /// intent alongside the effective range rather than inferring it from the trimmed range again.
 pub fn sort_context(s: &Session, p: &Json) -> Result<(usize, RangeRef, bool, bool)> {
-    let whole_rows = bool_param(p, "wholeRows").unwrap_or_else(|| selected_whole_rows(s, p));
     let (sheet, explicit) = sort_target(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let sel = d.selection.current();
+    let selection_defines_range = p.get("range").is_none() && !sel.is_single();
+    let whole_rows = bool_param(p, "wholeRows").unwrap_or(selection_defines_range && sel.is_full_rows());
     // An explicit block wins over the table range, so a selected totals row can be sorted.
     let r = match sh.used_range() {
-        Some(used) if p.get("range").is_none() && !sel.is_single() => sel.intersection(&used).unwrap_or(sel),
+        Some(used) if selection_defines_range => sel.intersection(&used).unwrap_or(sel),
         _ => explicit,
     };
     Ok((sheet, r, bool_param(p, "header").unwrap_or_else(|| guess_header(&d.wb, sh, r)), whole_rows))

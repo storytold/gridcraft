@@ -186,10 +186,17 @@ fn sorting_by_the_seeded_column_orders_the_rows() {
 /// A whole-row selection keeps custom row geometry with each sorted record through Custom Sort.
 #[test]
 fn custom_sort_preserves_whole_row_geometry_after_range_trimming() {
-    let mut s = sales();
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Month", "Revenue", "Outside"], ["Mar", 30, "mar"], ["Jan", 10, "jan"], ["Feb", 20, "feb"]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
     s.execute("home.rowHeight", json!({"rows": "2:2", "height": 48})).unwrap();
     s.execute("home.rowHeight", json!({"rows": "3:3", "height": 24})).unwrap();
-    s.execute("selection.set", json!({"range": "1:4"})).unwrap();
+    s.execute("selection.set", json!({"range": "1:4", "active": "A1"})).unwrap();
     let mut h = harness(s);
     h.state_mut().run("data.sort", json!({})).unwrap();
     h.run_steps(2);
@@ -203,8 +210,11 @@ fn custom_sort_preserves_whole_row_geometry_after_range_trimming() {
     h.run_steps(2);
     let state = h.state();
     let sh = state.session.active().unwrap().wb.active().unwrap();
-    assert_eq!(sh.value(gridcraft_engine::core::CellRef::new(1, 0)).as_text(), Some("Jan"));
-    assert_eq!(sh.rows[&1].size, Some(24.0), "the January record keeps its custom height");
+    assert_eq!(sh.value(gridcraft_engine::core::CellRef::new(1, 0)).as_text(), Some("Feb"));
+    assert_eq!(sh.value(gridcraft_engine::core::CellRef::new(1, 2)).as_text(), Some("feb"), "whole-row sorting moves cells outside the table too");
+    assert_eq!(sh.rows.get(&1).and_then(|info| info.size), None, "the February record has default height");
+    assert_eq!(sh.value(gridcraft_engine::core::CellRef::new(2, 0)).as_text(), Some("Jan"));
+    assert_eq!(sh.rows[&2].size, Some(24.0), "the January record keeps its custom height");
     assert_eq!(sh.value(gridcraft_engine::core::CellRef::new(3, 0)).as_text(), Some("Mar"));
     assert_eq!(sh.rows[&3].size, Some(48.0), "the March record keeps its custom height");
     assert_eq!(state.session.active().unwrap().selection.a1(), "1:4", "confirm restores the opening whole-row selection");
