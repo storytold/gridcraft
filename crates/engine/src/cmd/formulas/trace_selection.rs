@@ -238,4 +238,11 @@ mod tests {
         let result = normalize(&sheet, &[range("A1:A3"), range("A2:A4")], None).unwrap();
         assert_eq!(result, vec![(range("A1:A4"), false)]);
     }
+
+    #[test]
+    fn origin_only_merged_reference_normalizes_to_no_candidate() {
+        let mut sheet = Sheet::new("Sheet");
+        sheet.merges.push(range("A1:B1"));
+        assert!(normalize(&sheet, &[range("A1:B1")], Some(CellRef::parse("A1").unwrap())).unwrap().is_empty());
+    }
 }

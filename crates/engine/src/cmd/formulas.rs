@@ -1017,6 +1017,7 @@ pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) ->
         return Err(bad("cell", format!("No {name} cells.")));
     }
     let sheets: std::collections::BTreeSet<_> = found.iter().map(|(si, _)| *si).collect();
+    let mut rejected_by_protection = false;
     for si in std::iter::once(sheet).filter(|si| sheets.contains(si)).chain(sheets.iter().copied().filter(|si| *si != sheet)) {
         let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
         let ranges: Vec<_> = found.iter().filter(|(s, _)| *s == si).filter_map(|(_, a)| RangeRef::parse(a)).collect();
@@ -1032,14 +1033,20 @@ pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) ->
             .next_back()
             .and_then(probe)
             .or_else(|| normalized.iter().enumerate().take(normalized.len().saturating_sub(1)).find_map(probe));
-        let Some((i, active)) = candidate else { continue };
+        let Some((i, active)) = candidate else {
+            rejected_by_protection = true;
+            continue;
+        };
         let mut ranges: Vec<_> = normalized.into_iter().map(|(r, _)| r).collect();
         let last = ranges.remove(i);
         ranges.push(last);
         let sel = crate::Selection { active, anchor: last.start, ranges };
         return super::edit::install_selection(s, si, si != sheet, sel);
     }
-    Err(EngineError::Other("The cell you are trying to change is on a protected sheet that does not allow selecting it.".into()))
+    if rejected_by_protection {
+        return Err(super::edit::selection_protection_error());
+    }
+    Err(bad("cell", format!("No selectable {name} cells.")))
 }
 
 /// Find a permitted active cell without crossing row and column style boundaries.

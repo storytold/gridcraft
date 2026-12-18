@@ -5,6 +5,11 @@ use super::{
 
 // ---------------------------------------------------------------- selection
 
+/// The standard refusal returned when protected-sheet selection is disabled.
+pub(in crate::cmd) fn selection_protection_error() -> EngineError {
+    EngineError::Other("The cell you are trying to change is on a protected sheet that does not allow selecting it.".into())
+}
+
 /// Whether the cell may be selected: a protected sheet can forbid selecting locked and/or unlocked cells.
 pub(in crate::cmd) fn cell_selectable(wb: &gridcraft_model::Workbook, sheet: &gridcraft_model::Sheet, c: CellRef) -> bool {
     let Some(p) = sheet.protection.as_ref() else { return true };
@@ -33,7 +38,7 @@ pub(in crate::cmd) fn install_selection(s: &mut Session, sheet: usize, targets_s
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     if !cell_selectable(&d.wb, sh, sel.active) {
-        return Err(EngineError::Other("The cell you are trying to change is on a protected sheet that does not allow selecting it.".into()));
+        return Err(selection_protection_error());
     }
     // Only a valid selection switches the visible worksheet or clears a retained chart tab.
     let d = s.doc_mut()?;
