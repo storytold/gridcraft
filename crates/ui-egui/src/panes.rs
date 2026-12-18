@@ -107,11 +107,11 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                     let id = ui.make_persistent_id(("thread-controls", sheet_key, &cell));
                     let row = egui::UiBuilder::new().scope_id(id).layout(egui::Layout::right_to_left(egui::Align::Center));
                     ui.scope_builder(row, |ui| {
-                        let delete = ui.small_button("Delete").clicked();
-                        if ui.small_button(if c.resolved { "Reopen" } else { "Resolve" }).clicked() {
+                        let delete = ui.small_button(app.ui.language.tr("Delete")).clicked();
+                        if ui.small_button(if c.resolved { app.ui.language.tr("Reopen") } else { app.ui.language.tr("Resolve") }).clicked() {
                             app.run_or_alert("review.resolveComment", json!({"cell": cell, "resolved": !c.resolved}));
                         }
-                        let send = ui.small_button("Send").clicked();
+                        let send = ui.small_button(app.ui.language.tr("Send")).clicked();
                         let r = ui.add(egui::TextEdit::singleline(&mut draft).hint_text("Reply…").desired_width(ui.available_width()));
                         if delete {
                             match app.run("review.deleteComment", json!({"cell": cell, "primaryOnly": true})) {

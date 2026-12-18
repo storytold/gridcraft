@@ -694,12 +694,12 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
                 // `Sides` centres its children, so the scroll area sits in a top-down layout to shrink to its text.
                 ui.vertical(|ui| {
                     egui::ScrollArea::vertical().max_height(max_text_height).min_scrolled_height(max_text_height).show(ui, |ui| {
-                        ui.label(egui::RichText::new(&notice.text).font(theme::ui_font(12.5)).color(t.text));
+                        ui.label(egui::RichText::new(app.ui.language.tr_error(&notice.text)).font(theme::ui_font(12.5)).color(t.text));
                     });
                 });
             },
             |ui| {
-                if icon_button(ui, Icon::Close, t.text_dim, "Dismiss", vec2(20.0, 20.0)).clicked() {
+                if icon_button(ui, Icon::Close, t.text_dim, app.ui.language.tr("Dismiss"), vec2(20.0, 20.0)).clicked() {
                     dismiss = true;
                 }
                 if let Some((label, dialog)) = &notice.action

@@ -12,7 +12,7 @@ pub(super) fn table_design(app: &mut SheetApp, ui: &mut Ui) {
         return;
     };
     ui.vertical(|ui| {
-        ui.label(egui::RichText::new("Table Name:").small());
+        ui.label(egui::RichText::new(app.ui.language.tr("Table Name:")).small());
         let field = egui::Id::unique(("gridcraft.table_name", &tname));
         if let Some(name) = crate::widgets::committed_text(ui, field, &tname, Some(120.0))
             && name != tname
@@ -20,24 +20,24 @@ pub(super) fn table_design(app: &mut SheetApp, ui: &mut Ui) {
             act(app, "table.rename", json!({"table": tname, "name": name}));
         }
     });
-    let __k = big_button(ui, Icon::Table, "Resize\nTable", "Resize Table", false);
+    let __k = big_button(ui, Icon::Table, app.ui.language.tr("Resize\nTable"), app.ui.language.tr("Resize Table"), false);
     control_keytip(app, ui, &__k, "dialog:tableResize");
     if __k.clicked() {
         app.open_dialog("tableResize", json!({}));
     }
     sep(ui);
-    let __k = big_button(ui, Icon::Duplicates, "Remove\nDuplicates", "Remove Duplicates", false);
+    let __k = big_button(ui, Icon::Duplicates, app.ui.language.tr("Remove\nDuplicates"), app.ui.language.tr("Remove Duplicates"), false);
     control_keytip(app, ui, &__k, "data.removeDuplicates");
     if __k.clicked() {
         act(app, "data.removeDuplicates", json!({}));
     }
-    let __k = big_button(ui, Icon::Table, "Convert\nto Range", "Convert to Range", false);
+    let __k = big_button(ui, Icon::Table, app.ui.language.tr("Convert\nto Range"), app.ui.language.tr("Convert to Range"), false);
     control_keytip(app, ui, &__k, "table.convertToRange");
     if __k.clicked() {
         act(app, "table.convertToRange", json!({"table": tname}));
     }
     sep(ui);
-    if big_button(ui, Icon::Filter, "Insert\nSlicer", "Insert Slicer", false).clicked() {
+    if big_button(ui, Icon::Filter, app.ui.language.tr("Insert\nSlicer"), app.ui.language.tr("Insert Slicer"), false).clicked() {
         act(app, "table.insertSlicer", json!({"table": tname}));
     }
     sep(ui);
@@ -48,7 +48,7 @@ pub(super) fn table_design(app: &mut SheetApp, ui: &mut Ui) {
             ("Banded Rows", "table.bandedRows", banded),
         ] {
             let mut on = v;
-            if ui.checkbox(&mut on, label).changed() {
+            if ui.checkbox(&mut on, app.ui.language.tr(label)).changed() {
                 act(app, cmd, json!({"table": tname, "on": on}));
             }
         }
@@ -60,7 +60,7 @@ pub(super) fn table_design(app: &mut SheetApp, ui: &mut Ui) {
             ("Banded Columns", "table.bandedColumns", banded_c),
         ] {
             let mut on = v;
-            if ui.checkbox(&mut on, label).changed() {
+            if ui.checkbox(&mut on, app.ui.language.tr(label)).changed() {
                 act(app, cmd, json!({"table": tname, "on": on}));
             }
         }

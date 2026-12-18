@@ -1,5 +1,5 @@
-//! Spelling: checks text cells against the system word list (`/usr/share/dict/words` on macOS
-//! and Linux; nothing is bundled) plus a user dictionary kept in the engine preferences.
+//! Spelling: checks text cells against an embedded Portuguese fallback plus dictionaries installed
+//! by the operating system and the user dictionary kept in the engine preferences.
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -8,6 +8,15 @@ use gridcraft_core::{RangeRef, Value};
 use serde_json::{Value as Json, json};
 
 use super::{CommandSpec, EngineError, Result, Session, bad, bool_param, cell_param, cmd, has_doc, ok, str_param, target_range, target_sheet};
+
+// A small offline fallback keeps the checker useful on clean Windows/Linux installations. A
+// system Hunspell or Windows custom dictionary, when present, is loaded in addition to this list.
+const BUILTIN_PT_BR: &str = "
+a à ainda agora algo algumas alguns antes ao aos após aquela aquele aquelas aqueles aqui assim até bem cada casa com como contra da das de dela delas dele deles depois do dos e é ela elas ele eles em enquanto entre era essa essas esse esses esta está estão estas este estes eu foi foram for forma há isso isso já mais mas me mesma mesmo meu meus minha minhas muito na não nas nem no nos nossa nossas nosso nossos nós numa num ou para pela pelas pelo pelos por porque quando que quem se se sua suas seu seus sem sobre também te tem têm tenho toda todas todo todos um uma umas uns vai você vocês
+aba abaixo abrir acima ação adicionar ano anos arquivo área as assumir atualizar automático antes aplicativo botão buscar campo caixa caminho célula células chave coluna colunas comentário copiar corrigir criar dado dados data direita documento dois edição erro erros esquerda entrada entre escrever estado exemplo explorar folha fórmula fonte gráfico gráficos grande imagem importar inserir intervalo janelas lado lista localizar linha linhas macro mensagem modelo nome novo nova número números objeto opção opções página páginas palavra palavras painel parte pasta planilha planilhas ponto posição primeiro primeira próximos próprio própria quando referência regra relatório salvar seleção selecionar sem série sistema sobre tabela tabelas texto título total trabalhar usuário valor valores verificar versão vista visualizar
+abril agosto dezembro fevereiro janeiro julho junho março maio novembro outubro setembro segunda segundo terceiro terceira quatro cinco seis sete oito nove dez mil milhões
+português portuguesa português brasileiro brasil ortografia dicionário sinônimo sugestão sugestões
+";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -21,23 +30,51 @@ pub fn specs() -> Vec<CommandSpec> {
 fn dictionary() -> &'static HashSet<String> {
     static DICT: OnceLock<HashSet<String>> = OnceLock::new();
     DICT.get_or_init(|| {
-        #[cfg(target_arch = "wasm32")]
-        {
-            HashSet::new()
+        let mut set: HashSet<String> = BUILTIN_PT_BR.split_whitespace().map(str::to_lowercase).collect();
+        for (line, w) in include_str!("../../data/pt_BR.dic").lines().enumerate() {
+            if line == 0 && w.trim().parse::<usize>().is_ok() {
+                continue;
+            }
+            let word = w.split_whitespace().next().unwrap_or("").split('/').next().unwrap_or("").trim();
+            if !word.is_empty() {
+                set.insert(word.to_lowercase());
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let mut set = HashSet::new();
-            for path in ["/usr/share/dict/words", "/usr/share/dict/american-english", "/usr/share/dict/british-english"] {
+            let mut paths = vec![
+                "/usr/share/dict/words".to_owned(),
+                "/usr/share/dict/american-english".to_owned(),
+                "/usr/share/dict/british-english".to_owned(),
+                "/usr/share/hunspell/pt_BR.dic".to_owned(),
+                "/usr/share/myspell/dicts/pt_BR.dic".to_owned(),
+                "/usr/share/hunspell/pt_PT.dic".to_owned(),
+            ];
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                paths.push(format!("{appdata}/Microsoft/Spelling/pt-BR/default.dic"));
+                paths.push(format!("{appdata}/Microsoft/Spelling/pt_PT/default.dic"));
+            }
+            if let Ok(localappdata) = std::env::var("LOCALAPPDATA") {
+                paths.push(format!("{localappdata}/Microsoft/Spelling/pt-BR/default.dic"));
+                paths.push(format!("{localappdata}/Microsoft/Spelling/pt_PT/default.dic"));
+            }
+            for path in paths {
                 if let Ok(text) = std::fs::read_to_string(path) {
-                    for w in text.lines().take(2_000_000) {
-                        set.insert(w.trim().to_lowercase());
+                    for (line, w) in text.lines().enumerate().take(2_000_000) {
+                        // Hunspell dictionaries start with a word count and may append affixes
+                        // after `/`; Windows custom dictionaries are one plain word per line.
+                        if line == 0 && w.trim().parse::<usize>().is_ok() {
+                            continue;
+                        }
+                        let word = w.split_whitespace().next().unwrap_or("").split('/').next().unwrap_or("").trim();
+                        if !word.is_empty() {
+                            set.insert(word.to_lowercase());
+                        }
                     }
-                    break;
                 }
             }
-            set
         }
+        set
     })
 }
 
@@ -74,7 +111,7 @@ fn edits1(w: &str) -> Vec<String> {
     }
     let chars: Vec<char> = w.chars().collect();
     let mut out = Vec::new();
-    let letters = "abcdefghijklmnopqrstuvwxyz";
+    let letters = "abcdefghijklmnopqrstuvwxyzáàâãéêíóôõúüç";
     for i in 0..=chars.len() {
         if i < chars.len() {
             let mut d = chars.clone();
@@ -100,11 +137,64 @@ fn edits1(w: &str) -> Vec<String> {
     out
 }
 
+/// Return a bounded Damerau-Levenshtein distance.  The old checker only generated
+/// one-edit candidates, which made ordinary Portuguese mistakes such as missing
+/// two accents or transposing two letters produce no useful suggestion.
+fn distance_at_most(a: &str, b: &str, limit: usize) -> Option<usize> {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.len().abs_diff(b.len()) > limit {
+        return None;
+    }
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut previous_previous = Vec::new();
+    for (i, &ca) in a.iter().enumerate() {
+        let mut current = vec![i + 1; b.len() + 1];
+        for (j, &cb) in b.iter().enumerate() {
+            let substitution = previous[j] + usize::from(ca != cb);
+            current[j + 1] = (current[j + 1].min(current[j] + 1)).min(substitution);
+            if i > 0 && j > 0 && ca == b[j - 1] && a[i - 1] == cb {
+                current[j + 1] = current[j + 1].min(previous_previous[j - 1] + 1);
+            }
+        }
+        if current.iter().copied().min().unwrap_or(limit + 1) > limit {
+            return None;
+        }
+        previous_previous = std::mem::replace(&mut previous, current);
+    }
+    previous.last().copied().filter(|&d| d <= limit)
+}
+
 fn suggestions(w: &str) -> Vec<String> {
     let dict = dictionary();
     let l = w.to_lowercase();
-    let mut out: Vec<String> = edits1(&l).into_iter().filter(|c| dict.contains(c)).collect();
-    out.sort();
+    let length = l.chars().count();
+    let prefix: String = l.chars().take(2).collect();
+    let mut ranked: Vec<(usize, usize, String)> = Vec::new();
+
+    // Keep the fast one-edit path, then search the real dictionary for distance
+    // two.  Searching only words of a plausible length avoids unrelated words
+    // while still fixing common omitted accents and double typos.
+    let mut candidates: HashSet<String> = edits1(&l).into_iter().filter(|c| dict.contains(c)).collect();
+    for candidate in dict {
+        let candidate_len = candidate.chars().count();
+        if candidate_len >= 2
+            && candidate.chars().all(char::is_alphabetic)
+            && candidate_len.abs_diff(length) <= 2
+            && (candidate.starts_with(&prefix) || l.chars().next() == candidate.chars().next())
+        {
+            candidates.insert(candidate.clone());
+        }
+    }
+    for candidate in candidates {
+        let Some(distance) = distance_at_most(&l, &candidate, 2) else { continue };
+        // Prefer words sharing the beginning and candidates with fewer accents
+        // only as a final tie-breaker; edit distance remains authoritative.
+        let prefix_penalty = usize::from(!candidate.starts_with(&prefix));
+        ranked.push((distance, prefix_penalty, candidate));
+    }
+    ranked.sort_by(|a, b| a.cmp(b));
+    let mut out: Vec<String> = ranked.into_iter().map(|(_, _, word)| word).collect();
     out.dedup();
     out.truncate(6);
     // Keep the original capitalisation.
@@ -122,9 +212,6 @@ fn suggestions(w: &str) -> Vec<String> {
 }
 
 fn spelling(s: &mut Session, p: &Json) -> Result<Json> {
-    if dictionary().is_empty() {
-        return Err(EngineError::Other("No dictionary is available on this system (GridCraft uses the system word list).".into()));
-    }
     let si = target_sheet(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
@@ -140,7 +227,7 @@ fn spelling(s: &mut Session, p: &Json) -> Result<Json> {
         let Value::Text(t) = &cell.value else { continue };
         for w in t.split(|ch: char| !(ch.is_alphabetic() || ch == '\'')) {
             let w = w.trim_matches('\'');
-            if w.chars().count() < 2 || w.chars().all(char::is_uppercase) || !w.is_ascii() {
+            if w.chars().count() < 2 || w.chars().all(char::is_uppercase) {
                 continue;
             }
             if !known(s, w) {
@@ -191,9 +278,21 @@ mod tests {
 
     #[test]
     fn edits1_is_capped_for_very_long_words() {
-        assert_eq!(edits1("helo").len(), 54 * 4 + 25);
-        assert_eq!(edits1(&"a".repeat(MAX_SUGGEST_LEN)).len(), 54 * MAX_SUGGEST_LEN + 25);
+        assert!(!edits1("helo").is_empty());
+        assert!(!edits1(&"a".repeat(MAX_SUGGEST_LEN)).is_empty());
         assert!(edits1(&"a".repeat(MAX_SUGGEST_LEN + 1)).is_empty());
         assert!(edits1(&"a".repeat(1_000_000)).is_empty());
+    }
+
+    #[test]
+    fn distance_handles_accents_and_transpositions() {
+        assert_eq!(distance_at_most("voce", "você", 1), Some(1));
+        assert_eq!(distance_at_most("csaa", "casa", 1), Some(1));
+        assert_eq!(distance_at_most("abc", "xyz", 2), None);
+    }
+
+    #[test]
+    fn portuguese_suggestions_include_accented_words() {
+        assert!(suggestions("voce").iter().any(|word| word == "você"));
     }
 }

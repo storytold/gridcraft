@@ -2,8 +2,9 @@ use super::controls::{act, control_keytip, keytip, menu_items, popup_command, se
 use super::{Icon, SheetApp, Ui, big_button, big_split_button, json, keytip_table, small_button};
 
 pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
+    let lang = app.ui.language;
     // The button opens a text or CSV file; its menu can also import the text on the clipboard.
-    let (gd, gd_menu) = big_split_button(ui, Icon::Folder, "Get Data\n(Text/CSV)", "Import a text or CSV file");
+    let (gd, gd_menu) = big_split_button(ui, Icon::Folder, lang.tr("Get Data\n(Text/CSV)"), lang.tr("Import a text or CSV file"));
     // Alt, A, P, N opens the menu with its item letters, G for a file and C for the clipboard,
     // which the button's own badge would repeat.
     let keyed = keytip_table::opens_menu(app.keytips.prefix().unwrap_or_default(), "data.getData");
@@ -18,61 +19,61 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     });
     sep(ui);
     ui.vertical(|ui| {
-        let __k = small_button(ui, Icon::SortAsc, "", "Sort A to Z", false);
+        let __k = small_button(ui, Icon::SortAsc, "", lang.tr("Sort A to Z"), false);
         control_keytip(app, ui, &__k, "data.sortAscending");
         if __k.clicked() {
             act(app, "data.sortAscending", json!({}));
         }
-        let __k = small_button(ui, Icon::SortDesc, "", "Sort Z to A", false);
+        let __k = small_button(ui, Icon::SortDesc, "", lang.tr("Sort Z to A"), false);
         control_keytip(app, ui, &__k, "data.sortDescending");
         if __k.clicked() {
             act(app, "data.sortDescending", json!({}));
         }
     });
-    let __k = big_button(ui, Icon::SortFilter, "Sort", "Custom Sort", false);
+    let __k = big_button(ui, Icon::SortFilter, lang.tr("Sort"), lang.tr("Custom Sort"), false);
     control_keytip(app, ui, &__k, "dialog:sort");
     if __k.clicked() {
         app.open_dialog("sort", json!({}));
     }
-    let __k = big_button(ui, Icon::Filter, "Filter", "Filter", false);
+    let __k = big_button(ui, Icon::Filter, lang.tr("Filter"), lang.tr("Filter"), false);
     control_keytip(app, ui, &__k, "data.filter");
     if __k.clicked() {
         act(app, "data.filter", json!({}));
     }
     ui.vertical(|ui| {
-        let __k = small_button(ui, Icon::Eraser, "Clear", "Clear Filter", false);
+        let __k = small_button(ui, Icon::Eraser, lang.tr("Clear"), lang.tr("Clear Filter"), false);
         control_keytip(app, ui, &__k, "data.clearFilter");
         if __k.clicked() {
             act(app, "data.clearFilter", json!({}));
         }
-        let __k = small_button(ui, Icon::Redo, "Reapply", "Reapply", false);
+        let __k = small_button(ui, Icon::Redo, lang.tr("Reapply"), lang.tr("Reapply"), false);
         control_keytip(app, ui, &__k, "data.reapply");
         if __k.clicked() {
             act(app, "data.reapply", json!({}));
         }
-        let __k = small_button(ui, Icon::Filter, "Advanced", "Advanced Filter", false);
+        let __k = small_button(ui, Icon::Filter, lang.tr("Advanced"), lang.tr("Advanced Filter"), false);
         control_keytip(app, ui, &__k, "dialog:advancedFilter");
         if __k.clicked() {
             app.open_dialog("advancedFilter", json!({}));
         }
     });
     sep(ui);
-    let __k = big_button(ui, Icon::TextColumns, "Text to\nColumns", "Text to Columns", false);
+    let __k = big_button(ui, Icon::TextColumns, lang.tr("Text to\nColumns"), lang.tr("Text to Columns"), false);
     control_keytip(app, ui, &__k, "dialog:textToColumns");
     if __k.clicked() {
         app.open_dialog("textToColumns", json!({}));
     }
-    let __k = big_button(ui, Icon::FillDown, "Flash\nFill", "Flash Fill", false);
+    let __k = big_button(ui, Icon::FillDown, lang.tr("Flash\nFill"), lang.tr("Flash Fill"), false);
     control_keytip(app, ui, &__k, "edit.flashFill");
     if __k.clicked() {
         act(app, "edit.flashFill", json!({}));
     }
-    let __k = big_button(ui, Icon::Duplicates, "Remove\nDuplicates", "Remove Duplicates", false);
+    let __k = big_button(ui, Icon::Duplicates, lang.tr("Remove\nDuplicates"), lang.tr("Remove Duplicates"), false);
     control_keytip(app, ui, &__k, "dialog:removeDuplicates");
     if __k.clicked() {
         app.open_dialog("removeDuplicates", json!({}));
     }
-    let dv = big_button(ui, Icon::Validation, "Data\nValidation", "Data Validation", true);
+    let dv = big_button(ui, Icon::Validation, lang.tr("Data\nValidation"), lang.tr("Data Validation"), true);
     for sequence in keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["data.validation", "data.circleInvalid"]) {
         keytip(app, ui, sequence, dv.rect.center_bottom());
     }
@@ -88,7 +89,7 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         );
     });
     sep(ui);
-    let wi = big_button(ui, Icon::Calc, "What-If\nAnalysis", "What-If Analysis", true);
+    let wi = big_button(ui, Icon::Calc, lang.tr("What-If\nAnalysis"), lang.tr("What-If Analysis"), true);
     for sequence in
         keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["dialog:goalSeek", "data.scenarioManager", "data.dataTable"])
     {
@@ -105,44 +106,44 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
             ],
         );
     });
-    if big_button(ui, Icon::ChartLine, "Forecast\nSheet", "Forecast Sheet", false).clicked() {
+    if big_button(ui, Icon::ChartLine, lang.tr("Forecast\nSheet"), lang.tr("Forecast Sheet"), false).clicked() {
         app.open_dialog("forecastSheet", json!({}));
     }
     sep(ui);
     ui.vertical(|ui| {
-        let __k = small_button(ui, Icon::Group, "Group", "Group", false);
+        let __k = small_button(ui, Icon::Group, lang.tr("Group"), lang.tr("Group"), false);
         control_keytip(app, ui, &__k, "data.group");
         if __k.clicked() {
             act(app, "data.group", json!({}));
         }
-        let __k = small_button(ui, Icon::Ungroup, "Ungroup", "Ungroup", false);
+        let __k = small_button(ui, Icon::Ungroup, lang.tr("Ungroup"), lang.tr("Ungroup"), false);
         control_keytip(app, ui, &__k, "data.ungroup");
         if __k.clicked() {
             act(app, "data.ungroup", json!({}));
         }
-        let __k = small_button(ui, Icon::Subtotal, "Subtotal", "Subtotal", false);
+        let __k = small_button(ui, Icon::Subtotal, lang.tr("Subtotal"), lang.tr("Subtotal"), false);
         control_keytip(app, ui, &__k, "dialog:subtotal");
         if __k.clicked() {
             app.open_dialog("subtotal", json!({}));
         }
     });
     ui.vertical(|ui| {
-        if small_button(ui, Icon::Plus, "Show Detail", "Show Detail", false).clicked() {
+        if small_button(ui, Icon::Plus, lang.tr("Show Detail"), lang.tr("Show Detail"), false).clicked() {
             act(app, "data.showDetail", json!({}));
         }
-        if small_button(ui, Icon::Minus, "Hide Detail", "Hide Detail", false).clicked() {
+        if small_button(ui, Icon::Minus, lang.tr("Hide Detail"), lang.tr("Hide Detail"), false).clicked() {
             act(app, "data.hideDetail", json!({}));
         }
-        if small_button(ui, Icon::Settings, "Settings", "Outline Settings", false).clicked() {
+        if small_button(ui, Icon::Settings, lang.tr("Settings"), lang.tr("Outline Settings"), false).clicked() {
             app.open_dialog("outlineSettings", json!({}));
         }
     });
     sep(ui);
-    if big_button(ui, Icon::ChartBar, "Data\nAnalysis", "Data Analysis", false).clicked() {
+    if big_button(ui, Icon::ChartBar, lang.tr("Data\nAnalysis"), lang.tr("Data Analysis"), false).clicked() {
         app.open_dialog("analysisToolPak", json!({}));
     }
     sep(ui);
-    if big_button(ui, Icon::Function, "Solver", "Solver", false).clicked() {
+    if big_button(ui, Icon::Function, lang.tr("Solver"), lang.tr("Solver"), false).clicked() {
         app.open_dialog("solver", json!({}));
     }
 }
