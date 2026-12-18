@@ -15,11 +15,35 @@ pub(super) struct MarkerBudget {
     reserved: usize,
 }
 
+/// The styling shared by the regular and point-override marker passes.
+#[derive(Clone, Copy)]
+pub(super) struct MarkerStyle {
+    pub r: f32,
+    pub color: Rgba,
+    pub plot: Option<Bx>,
+}
+
+impl MarkerStyle {
+    fn contains(self, p: [f32; 2]) -> bool {
+        self.plot.is_none_or(|b| inside_plot(p, b))
+    }
+}
+
+/// The fill and effect inputs of one area run.
+#[derive(Clone, Copy)]
+pub(super) struct AreaStyle<'a> {
+    pub cw: f32,
+    pub color: Rgba,
+    pub fill: Rgba,
+    pub stroke: Option<(Rgba, f32)>,
+    pub gradient: Option<&'a ChartGradient>,
+    pub fx: Option<&'a ChartEffects>,
+}
+
 impl MarkerBudget {
     pub(super) fn new(chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], plot: Option<Bx>) -> Self {
         let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
-        let reserved =
-            pts.iter().enumerate().filter(|(j, p)| p.as_ref().is_some_and(|p| inside(p)) && points::replaces_marker(chart, si, *j)).count();
+        let reserved = pts.iter().enumerate().filter(|(j, p)| p.as_ref().is_some_and(inside) && points::replaces_marker(chart, si, *j)).count();
         Self { used: 0, reserved }
     }
 
@@ -262,61 +286,41 @@ pub(super) fn inside_plot(p: [f32; 2], plot: Bx) -> bool {
 
 /// The series' regular markers, leaving out points whose own format replaces or hides theirs
 /// (those are drawn after [`style_series`] so the series style cannot overwrite them).
-pub(super) fn draw_base_markers(
-    ctx: &mut Ctx,
-    chart: &Chart,
-    si: usize,
-    pts: &[Option<[f32; 2]>],
-    r: f32,
-    color: Rgba,
-    plot: Option<Bx>,
-    budget: &MarkerBudget,
-) {
-    let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
+pub(super) fn draw_base_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], style: MarkerStyle, budget: &MarkerBudget) {
     if !points::has_overrides(chart, si) {
         let it = pts.iter().flatten().copied();
-        match plot {
-            Some(b) => draw_markers(ctx, it.filter(|p| inside_plot(*p, b)), r, color, budget.base_limit()),
-            None => draw_markers(ctx, it, r, color, budget.base_limit()),
+        match style.plot {
+            Some(b) => draw_markers(ctx, it.filter(|p| inside_plot(*p, b)), style.r, style.color, budget.base_limit()),
+            None => draw_markers(ctx, it, style.r, style.color, budget.base_limit()),
         }
         return;
     }
     let mut seen = HashSet::new();
     for (j, p) in pts.iter().enumerate() {
         let Some(p) = p else { continue };
-        if !inside(p) || points::hides_marker(chart, si, j) || points::replaces_marker(chart, si, j) {
+        if !style.contains(*p) || points::hides_marker(chart, si, j) || points::replaces_marker(chart, si, j) {
             continue;
         }
         if seen.len() >= budget.base_limit() {
             break;
         }
         if seen.insert(((p[0] * 0.5) as i32, (p[1] * 0.5) as i32)) {
-            ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r, fill: Some(color), stroke: Some((WHITE, 0.75)) });
+            ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r: style.r, fill: Some(style.color), stroke: Some((WHITE, 0.75)) });
         }
     }
 }
 
 /// Markers a point's own format asks for, drawn over the series-styled line and markers.
-pub(super) fn draw_point_markers(
-    ctx: &mut Ctx,
-    chart: &Chart,
-    si: usize,
-    pts: &[Option<[f32; 2]>],
-    r: f32,
-    color: Rgba,
-    plot: Option<Bx>,
-    budget: &mut MarkerBudget,
-) {
+pub(super) fn draw_point_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], style: MarkerStyle, budget: &mut MarkerBudget) {
     if !points::has_overrides(chart, si) {
         return;
     }
-    let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
     for (j, p) in pts.iter().enumerate() {
         let Some(p) = p else { continue };
-        if !inside(p) {
+        if !style.contains(*p) {
             continue;
         }
-        if let Some(m) = points::mark(chart, si, j, r, color)
+        if let Some(m) = points::mark(chart, si, j, style.r, style.color)
             && budget.spend()
         {
             points::draw_mark(ctx, *p, &m);
@@ -479,17 +483,8 @@ pub(super) fn style_series(ctx: &mut Ctx, start: usize, spec: Option<&gridcraft_
     }
 }
 
-pub(super) fn draw_area_run(
-    ctx: &mut Ctx,
-    mut top: Vec<[f32; 2]>,
-    mut base: Vec<[f32; 2]>,
-    cw: f32,
-    color: Rgba,
-    fill: Rgba,
-    stroke: Option<(Rgba, f32)>,
-    gradient: Option<&ChartGradient>,
-    fx: Option<&ChartEffects>,
-) {
+pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec<[f32; 2]>, style: AreaStyle<'_>) {
+    let AreaStyle { cw, color, fill, stroke, gradient, fx } = style;
     if top.len() == 1 {
         // A single point: give it some width.
         if let (Some(t), Some(b)) = (top.first().copied(), base.first().copied()) {

@@ -4106,9 +4106,9 @@ fn a_group_point_delete_still_applies_when_the_series_has_its_own_points() {
     let data = column_data();
     let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
     let labels = data_labels(&prims);
-    assert!(!labels.iter().any(|text| *text == "10"), "the group's delete applies to point 1: {labels:?}");
-    assert!(!labels.iter().any(|text| *text == "20"), "the series' delete applies to point 2: {labels:?}");
-    assert!(labels.iter().any(|text| *text == "30"), "the other points keep their labels: {labels:?}");
+    assert!(!labels.contains(&"10"), "the group's delete applies to point 1: {labels:?}");
+    assert!(!labels.contains(&"20"), "the series' delete applies to point 2: {labels:?}");
+    assert!(labels.contains(&"30"), "the other points keep their labels: {labels:?}");
 }
 
 #[test]
@@ -4284,7 +4284,7 @@ fn a_series_local_point_delete_leaves_other_series_labels_alone() {
             ..Default::default()
         },
     );
-    let label = |si, value, name| crate::render::point_label(&c, si, 0, value, "0", name, None, None);
+    let label = |si, value, name| crate::render::point_label(&c, si, 0, value, ("0", name, None, None));
     assert!(label(0, 1.0, "A").is_none(), "the first series deletes point 0");
     assert!(label(1, 2.0, "B").is_some_and(|l| l.text == "2"), "the second series keeps its own point 0");
 }
@@ -4307,9 +4307,9 @@ fn a_point_only_series_label_block_inherits_the_group_content() {
             ..Default::default()
         },
     );
-    let label = crate::render::point_label(&c, 0, 0, 12.0, "0", "North", Some("Q1"), None).expect("point 0 label");
+    let label = crate::render::point_label(&c, 0, 0, 12.0, ("0", "North", Some("Q1"), None)).expect("point 0 label");
     assert_eq!(label.text, "Q1", "the group's category-only content still applies");
-    assert!(crate::render::point_label(&c, 0, 1, 34.0, "0", "North", Some("Q2"), None).is_none(), "the series-local point delete still applies");
+    assert!(crate::render::point_label(&c, 0, 1, 34.0, ("0", "North", Some("Q2"), None)).is_none(), "the series-local point delete still applies");
 }
 
 /// Without a chart-group block, a point-only series block still applies its content overrides
@@ -4331,7 +4331,7 @@ fn a_point_only_series_label_block_uses_default_content_without_group_options() 
             ..Default::default()
         },
     );
-    let label = crate::render::point_label(&c, 0, 0, 12.0, "0", "North", Some("Q1"), None).expect("point 0 label");
+    let label = crate::render::point_label(&c, 0, 0, 12.0, ("0", "North", Some("Q1"), None)).expect("point 0 label");
     assert_eq!(label.text, "Q1", "the point's category flag overrides the default value-only label");
 }
 

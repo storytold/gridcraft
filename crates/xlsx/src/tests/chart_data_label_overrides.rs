@@ -257,7 +257,7 @@ fn a_point_delete_in_one_series_does_not_reach_another() {
     assert!(!group.contains("<c:dLbl><c:idx val=\"0\"/><c:delete"), "the group did not gain it");
 
     let back = read(&xml);
-    assert_eq!(back.format.series[&0].data_labels.as_ref().unwrap().points[&0].delete, true, "the scoped delete survives a reopen");
+    assert!(back.format.series[&0].data_labels.as_ref().unwrap().points[&0].delete, "the scoped delete survives a reopen");
     assert!(back.format.series.get(&1).and_then(|s| s.data_labels.as_ref()).is_none());
 }
 

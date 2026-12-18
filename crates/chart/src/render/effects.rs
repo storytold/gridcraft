@@ -865,7 +865,7 @@ mod tests {
                 assert!(pts.iter().all(|q| (10.0..=50.0).contains(&q[0]) && (20.0..=50.0).contains(&q[1])), "inside: {p:?}");
                 assert!(fill[3] > 0 && fill[3] < 255, "alpha band: {fill:?}");
             }
-            let Prim::Polygon { fill, .. } = &band[0] else { unreachable!() };
+            let Prim::Polygon { fill, .. } = &band[0] else { panic!("soft-edge band quad: {:?}", band[0]) };
             alphas.push(fill[3]);
         }
         assert!(alphas[0] < alphas[1] && alphas[1] < alphas[2], "the fill fades towards the edge: {alphas:?}");

@@ -791,7 +791,20 @@ mod tests {
         let pb = bounds(&piece).expect("piece bounds");
         let mut out = Vec::new();
         let mut tests = 0;
-        assert!(tile_motifs(&[piece.clone()], &[pb], &spec, &pat("horz", [0, 0, 0, 0]), 0.0, 0.0, 100.0, 100.0, 1, 1, &mut out, &mut tests));
+        assert!(tile_motifs(
+            std::slice::from_ref(&piece),
+            &[pb],
+            &spec,
+            &pat("horz", [0, 0, 0, 0]),
+            0.0,
+            0.0,
+            100.0,
+            100.0,
+            1,
+            1,
+            &mut out,
+            &mut tests
+        ));
         assert!(!out.is_empty(), "the hatch is drawn");
         for prim in &out {
             let quad = match prim {
@@ -863,7 +876,7 @@ mod tests {
         let pattern = pat("pct90", [0, 0, 0, 0]);
         let prims = rect_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &pattern, Vec::new());
         let pixels = crate::raster::rasterize(&prims, 100, 100, [0, 0, 0, 0]);
-        let painted = pixels.chunks_exact(4).filter(|px| px[3] > 0).count();
+        let painted = pixels.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count();
         assert!((8_500..=9_500).contains(&painted), "pct90 paints about 90% with real holes: {painted}");
     }
 

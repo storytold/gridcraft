@@ -3,7 +3,8 @@ use super::fill;
 use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::cat_label;
 use super::lines::{
-    MarkerBudget, draw_area_run, draw_base_markers, draw_clipped_runs, draw_point_markers, draw_point_segments, inside_plot, style_series,
+    AreaStyle, MarkerBudget, MarkerStyle, draw_area_run, draw_base_markers, draw_clipped_runs, draw_point_markers, draw_point_segments, inside_plot,
+    style_series,
 };
 use super::pattern;
 use super::points;
@@ -82,7 +83,7 @@ fn has_markers(chart: &Chart, series: usize, kind: ChartKind) -> bool {
 /// The marker rule the plot uses, also used to decide whether a legend swatch gets a marker:
 /// an explicit `marker="none"` never draws one even on a marker kind.
 pub(super) fn marker_visible(chart: &Chart, series: usize, kind: ChartKind) -> bool {
-    has_markers(chart, series, kind) && chart.format.series.get(&series).map_or(true, |s| s.marker.as_deref() != Some("none"))
+    has_markers(chart, series, kind) && chart.format.series.get(&series).is_none_or(|s| s.marker.as_deref() != Some("none"))
 }
 
 /// Stroke widths for explicitly selected Excel chart styles.
@@ -492,7 +493,7 @@ fn draw_area_run_pattern(
         return;
     }
     let Some(p) = pattern.filter(|p| pattern::renderable(p)) else {
-        draw_area_run(ctx, top, base, cw, color, fill, stroke, gradient, fx);
+        draw_area_run(ctx, top, base, AreaStyle { cw, color, fill, stroke, gradient, fx });
         return;
     };
     let fill = pattern::mid_color(p).unwrap_or(fill);
@@ -562,7 +563,7 @@ fn draw_area_series<'a>(
         if g.labels_on
             && sp.is_some()
             && let Some(v) = s.values.get(j).copied().flatten()
-            && let Some(label) = point_label(chart, series_index, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
+            && let Some(label) = point_label(chart, series_index, j, v, (&s.number_format, &s.name, Some(&cat_label(data, j)), None))
         {
             let (y, valign) = match label.position {
                 Some("center") => ((ty + by) / 2.0, VAlign::Middle),
@@ -684,7 +685,7 @@ fn draw_bar_series(
             continue;
         }
         let Some(v) = s.values.get(j).copied().flatten() else { continue };
-        let Some(label) = point_label(chart, opts.series, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None) else { continue };
+        let Some(label) = point_label(chart, opts.series, j, v, (&s.number_format, &s.name, Some(&cat_label(data, j)), None)) else { continue };
         let mid = (pb + pt) / 2.0;
         let inside = (HAlign::Center, VAlign::Middle);
         if g.horizontal {
@@ -770,7 +771,7 @@ fn draw_line_series(
     }
     let mut budget = MarkerBudget::new(chart, opts.series, &pts, Some(g.plot));
     if opts.markers && g.cw >= 3.0 {
-        draw_base_markers(ctx, chart, opts.series, &pts, 3.5, s.color, Some(g.plot), &budget);
+        draw_base_markers(ctx, chart, opts.series, &pts, MarkerStyle { r: 3.5, color: s.color, plot: Some(g.plot) }, &budget);
     }
     let spec = chart.format.series.get(&opts.series);
     style_series(ctx, start, spec, s.color);
@@ -780,13 +781,13 @@ fn draw_line_series(
         draw_point_segments(ctx, chart, opts.series, &pts, width, Some(g.plot), start);
     }
     if g.cw >= 3.0 {
-        draw_point_markers(ctx, chart, opts.series, &pts, 3.5, s.color, Some(g.plot), &mut budget);
+        draw_point_markers(ctx, chart, opts.series, &pts, MarkerStyle { r: 3.5, color: s.color, plot: Some(g.plot) }, &mut budget);
     }
     if g.labels_on {
         for (j, p) in pts.iter().enumerate() {
             if let (Some(p), Some(v)) = (p, s.values.get(j).copied().flatten())
                 && inside_plot(*p, g.plot)
-                && let Some(label) = point_label(chart, opts.series, j, v, &s.number_format, &s.name, Some(&cat_label(data, j)), None)
+                && let Some(label) = point_label(chart, opts.series, j, v, (&s.number_format, &s.name, Some(&cat_label(data, j)), None))
             {
                 let (x, y, align, valign) = match label.position {
                     Some("center") => (p[0], p[1], HAlign::Center, VAlign::Middle),
@@ -1044,21 +1045,21 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 draw_clipped_runs(ctx, &px, s.color, plot, smooth);
             }
             if !lines || spec.is_some_and(|s| s.no_line) || px.len() <= 500 {
-                draw_base_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot), &budget);
+                draw_base_markers(ctx, chart, i, &px, MarkerStyle { r: 3.5, color: s.color, plot: Some(plot) }, &budget);
             }
             style_series(ctx, style_start, spec, s.color);
             let width = spec.and_then(|s| s.line_width).unwrap_or(2.25);
             if lines && !smooth && !spec.is_some_and(|s| s.no_line) {
                 draw_point_segments(ctx, chart, i, &px, width, Some(plot), style_start);
             }
-            draw_point_markers(ctx, chart, i, &px, 3.5, s.color, Some(plot), &mut budget);
+            draw_point_markers(ctx, chart, i, &px, MarkerStyle { r: 3.5, color: s.color, plot: Some(plot) }, &mut budget);
         }
         if chart.data_labels && pts.len() <= MAX_LABELS {
             let x_format = Fmt::new("General");
             for (j, (p, raw)) in px.iter().zip(pts).enumerate() {
                 if let (Some(p), Some((x, y))) = (p, raw)
                     && inside_plot(*p, plot)
-                    && let Some(label) = point_label(chart, i, j, *y, &s.number_format, &s.name, Some(&x_format.format(*x, None)), None)
+                    && let Some(label) = point_label(chart, i, j, *y, (&s.number_format, &s.name, Some(&x_format.format(*x, None)), None))
                 {
                     let (dx, dy, align, valign) = match label.position {
                         Some("center") => (p[0], p[1], HAlign::Center, VAlign::Middle),

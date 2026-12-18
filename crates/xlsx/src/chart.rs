@@ -807,11 +807,6 @@ fn read_format(
     primary: &[&str],
     primary_kind: ChartKind,
 ) -> gridcraft_model::ChartFormat {
-    let scatter = plot
-        .children
-        .iter()
-        .find_map(group_kind)
-        .is_some_and(|kind| matches!(kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble));
     let mut format = read_custom_format(root).unwrap_or_else(|| gridcraft_model::ChartFormat {
         legend_overlay: root.path(&["chart", "legend"]).is_some_and(|l| bool_val(l, "overlay")),
         ..Default::default()
@@ -819,6 +814,29 @@ fn read_format(
     read_legend_overlay(&mut format, root);
     merge_native_surface_with(&mut format.legend, root.path(&["chart", "legend", "spPr"]), pictures);
     read_data_label_options(&mut format, plot, series, pictures);
+    read_axis_format(&mut format, plot, pictures, primary, primary_kind);
+    read_series_formats(plot, series, &mut format, pictures);
+    let bar_chart = plot.children.iter().find(|g| g.name == "barChart");
+    format.gap_width = bar_chart.and_then(|group| group.child_val("gapWidth")).and_then(|s| s.parse::<f32>().ok()).filter(|v| *v != 150.0);
+    format.overlap = bar_chart.and_then(|group| {
+        let overlap = group.child_val("overlap")?.parse::<f32>().ok()?;
+        let default_stacked_overlap = overlap == 100.0 && matches!(group.child_val("grouping"), Some("stacked" | "percentStacked"));
+        (!default_stacked_overlap).then_some(overlap)
+    });
+    merge_native_surface_with(&mut format.plot_area, plot.child("spPr"), pictures);
+    merge_native_surface_with(&mut format.chart_area, root.child("spPr"), pictures);
+    merge_native_text(&mut format, root, plot, pictures, primary);
+    sanitize_chart_format(&mut format);
+    format
+}
+
+/// Reads the primary axes' options and gridline strokes by where each axis is drawn.
+fn read_axis_format(format: &mut gridcraft_model::ChartFormat, plot: &El, pictures: PictureLookup<'_>, primary: &[&str], primary_kind: ChartKind) {
+    let scatter = plot
+        .children
+        .iter()
+        .find_map(group_kind)
+        .is_some_and(|kind| matches!(kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble));
     let axis_ids: Vec<(&El, Option<&str>)> =
         plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")).map(|a| (a, a.child_val("axId"))).collect();
     let scatter_axes = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
@@ -846,7 +864,7 @@ fn read_format(
             None if horizontal_bars => !role_x,
             None => role_x,
         };
-        read_axis_options(&mut format, axis, bottom, pictures);
+        read_axis_options(format, axis, bottom, pictures);
     }
     // Gridline stroke orientation follows where the axis is drawn, not its formatting role:
     // a horizontal bar chart's category axis is on the left and its value axis at the bottom.
@@ -856,7 +874,7 @@ fn read_format(
         else {
             continue;
         };
-        read_gridline_stroke(&mut format, axis, bottom, pictures);
+        read_gridline_stroke(format, axis, bottom, pictures);
     }
     format.vertical_gridlines = plot
         .children
@@ -869,6 +887,10 @@ fn read_format(
             }
         })
         .is_some_and(|axis| axis.child("majorGridlines").is_some());
+}
+
+/// Reads each XML series' native format and overlays the extension's stored per-series fallback.
+fn read_series_formats(plot: &El, series: &mut [Series], format: &mut gridcraft_model::ChartFormat, pictures: PictureLookup<'_>) {
     // Extension keys are native c:idx values. Combo groups can put series in a different XML
     // order, and the model sorts series by c:order, so map each XML series to the position it
     // took in the model before keying overrides by it.
@@ -1071,10 +1093,9 @@ fn read_format(
             // series' own colour from that record so clearing the override can reach it again.
             if series_fill.is_some()
                 && let Some(base) = custom.and_then(|style| style.base_fill_color)
+                && let Some(s) = series.get_mut(index)
             {
-                if let Some(s) = series.get_mut(index) {
-                    s.color = (base != Color::Auto).then_some(base);
-                }
+                s.color = (base != Color::Auto).then_some(base);
             }
             spec.points = read_series_points(ser, custom);
             if spec != gridcraft_model::ChartSeriesFormat::default() {
@@ -1083,18 +1104,6 @@ fn read_format(
             series_index += 1;
         }
     }
-    let bar_chart = plot.children.iter().find(|g| g.name == "barChart");
-    format.gap_width = bar_chart.and_then(|group| group.child_val("gapWidth")).and_then(|s| s.parse::<f32>().ok()).filter(|v| *v != 150.0);
-    format.overlap = bar_chart.and_then(|group| {
-        let overlap = group.child_val("overlap")?.parse::<f32>().ok()?;
-        let default_stacked_overlap = overlap == 100.0 && matches!(group.child_val("grouping"), Some("stacked" | "percentStacked"));
-        (!default_stacked_overlap).then_some(overlap)
-    });
-    merge_native_surface_with(&mut format.plot_area, plot.child("spPr"), pictures);
-    merge_native_surface_with(&mut format.chart_area, root.child("spPr"), pictures);
-    merge_native_text(&mut format, root, plot, pictures, primary);
-    sanitize_chart_format(&mut format);
-    format
 }
 
 /// Reads `c:legend/@overlay`. A hidden legend has no native element to state the property, so
@@ -3360,36 +3369,8 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
     }
     // Series-owned label overrides go in this series' own `c:dLbls`, not the chart group's:
     // the group's point indices are shared by every series and cannot express a scoped delete.
-    if let Some(style) = stored
-        && let Some(labels) = style.data_labels.as_ref()
-        && (!labels.points.is_empty() || (show_labels && !style.data_labels_inherit))
-    {
-        let mut dl = String::from("<c:dLbls>");
-        for (index, label) in &labels.points {
-            if *label != gridcraft_model::ChartPointLabels::default() {
-                dl.push_str(&point_labels_xml(*index, label, sink));
-            }
-        }
-        // Explicit series flags override the chart group's content natively, so a reader that
-        // ignores the GridCraft extension still sees them. While the chart-level Data Labels
-        // toggle is off they are suppressed natively (the group writes `showVal=0`), keeping the
-        // stored configuration in the extension so turning labels back on restores it; a
-        // point-only block stays free of content flags and inherits the group's.
-        if !style.data_labels_inherit && show_labels {
-            let flags = [
-                ("showLegendKey", labels.show_legend_key),
-                ("showVal", labels.show_value),
-                ("showCatName", labels.show_category_name),
-                ("showSerName", labels.show_series_name),
-                ("showPercent", labels.show_percentage),
-                ("showBubbleSize", false),
-            ];
-            for (name, value) in flags {
-                let _ = write!(dl, "<c:{name} val=\"{}\"/>", u8::from(value));
-            }
-        }
-        dl.push_str("</c:dLbls>");
-        x.push_str(&dl);
+    if let Some(style) = stored {
+        x.push_str(&series_labels_xml(style, show_labels, sink));
     }
     // Trendlines sit between dLbls and the data in CT_LineSer, CT_BarSer, CT_AreaSer,
     // CT_ScatterSer and CT_BubbleSer; pie and radar series have none.
@@ -3423,6 +3404,41 @@ fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut d
     }
     x.push_str("</c:ser>");
     x
+}
+
+/// A series' own `c:dLbls`: its point overrides and (while chart labels are enabled) its explicit
+/// content flags. Empty when the series has nothing native to state.
+fn series_labels_xml(style: &gridcraft_model::ChartSeriesFormat, show_labels: bool, sink: &mut dyn PictureSink) -> String {
+    let Some(labels) = style.data_labels.as_ref() else { return String::new() };
+    if labels.points.is_empty() && !(show_labels && !style.data_labels_inherit) {
+        return String::new();
+    }
+    let mut dl = String::from("<c:dLbls>");
+    for (index, label) in &labels.points {
+        if *label != gridcraft_model::ChartPointLabels::default() {
+            dl.push_str(&point_labels_xml(*index, label, sink));
+        }
+    }
+    // Explicit series flags override the chart group's content natively, so a reader that
+    // ignores the GridCraft extension still sees them. While the chart-level Data Labels
+    // toggle is off they are suppressed natively (the group writes `showVal=0`), keeping the
+    // stored configuration in the extension so turning labels back on restores it; a
+    // point-only block stays free of content flags and inherits the group's.
+    if !style.data_labels_inherit && show_labels {
+        let flags = [
+            ("showLegendKey", labels.show_legend_key),
+            ("showVal", labels.show_value),
+            ("showCatName", labels.show_category_name),
+            ("showSerName", labels.show_series_name),
+            ("showPercent", labels.show_percentage),
+            ("showBubbleSize", false),
+        ];
+        for (name, value) in flags {
+            let _ = write!(dl, "<c:{name} val=\"{}\"/>", u8::from(value));
+        }
+    }
+    dl.push_str("</c:dLbls>");
+    dl
 }
 
 /// `<c:trendline>` with children in schema order: name, spPr, trendlineType, order, period,
