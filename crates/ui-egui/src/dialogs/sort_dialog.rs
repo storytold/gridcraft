@@ -208,13 +208,9 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
     let mut header = d.values.get("header").and_then(Json::as_bool).unwrap_or(true);
     let was_header = header;
     let range = d.values.get("range").and_then(Json::as_str).and_then(|text| {
-        let (sheet, body) = gridcraft_engine::core::split_sheet(text);
-        if let Some(name) = sheet
-            && !app.session.active().is_some_and(|doc| doc.wb.sheet_index(&name) == Some(doc.wb.active_sheet()))
-        {
-            return None;
-        }
-        RangeRef::parse(body)
+        let params = json!({"range": text, "header": header});
+        let (sheet, range, _, _) = gridcraft_engine::cmd::data::sort_context(&app.session, &params).ok()?;
+        (app.session.active()?.wb.active_sheet() == sheet).then_some(range)
     });
     let lang = app.ui.language;
     let choices = cached_choices(app, d, range, header);
