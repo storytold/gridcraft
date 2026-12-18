@@ -91,6 +91,8 @@ pub struct Dialog {
     original_link_text: Option<String>,
     /// The state of the dialog's reference boxes (RefEdit).
     refs: ref_edit::RefBoxes,
+    /// Format Cells' parsed style draft and the last snapshot written to `values["style"]`.
+    format_cells: format_cells::Draft,
 }
 
 /// A formula box in point mode, as in Excel: a click on the grid writes the cell's absolute
@@ -257,6 +259,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            format_cells: Default::default(),
         }
     }
 
@@ -284,6 +287,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            format_cells: Default::default(),
         }
     }
 

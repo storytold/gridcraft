@@ -1,16 +1,46 @@
 use egui::{Sense, Stroke, StrokeKind, vec2};
-use gridcraft_engine::model::{Color as CellColor, Fill, GradientFill, GradientKind, GradientStop, PatternType, Theme};
+use gridcraft_engine::model::{Color as CellColor, Fill, GradientFill, GradientKind, GradientStop, PatternType, Style, Theme};
 
 use super::show::ok_cancel;
 use super::{Dialog, SheetApp, json, theme};
 
-fn gradient_color_button(ui: &mut egui::Ui, color: &mut CellColor, theme: &Theme, name: &str) {
+/// The Format Cells style draft kept across frames, and the last style written to
+/// `Dialog::values["style"]`. Keeping the parsed draft avoids cloning and (de)serialising a
+/// large imported gradient's stop list on every frame; the saved copy lets unchanged frames
+/// skip serialisation as well.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Draft {
+    style: Option<Style>,
+    saved: Option<Style>,
+}
+
+/// Most stops the preview paints. The tessellator caps its columns at 65; sampling a huge
+/// imported stop list keeps the preview and its colour resolution bounded while the visible
+/// rows stay editable.
+const MAX_PREVIEW_STOPS: usize = 64;
+
+/// A preview gradient with at most [`MAX_PREVIEW_STOPS`] stops, keeping the first and last and
+/// any `extra` indices (the stop being edited) so its colour shows. Sorted by position.
+fn preview_gradient(g: &GradientFill, extra: &[usize]) -> GradientFill {
+    if g.stops.len() <= MAX_PREVIEW_STOPS {
+        return GradientFill::new(g.kind, g.stops.clone());
+    }
+    let last = g.stops.len() - 1;
+    let mut picked: Vec<GradientStop> = (0..MAX_PREVIEW_STOPS).map(|i| g.stops[i * last / (MAX_PREVIEW_STOPS - 1)].clone()).collect();
+    for &i in extra {
+        if let Some(stop) = g.stops.get(i) {
+            picked.push(stop.clone());
+        }
+    }
+    GradientFill::new(g.kind, picked)
+}
+
+/// Draws a colour control for `color`; returns the newly picked colour only when it changed.
+fn gradient_color_button(ui: &mut egui::Ui, color: CellColor, theme: &Theme, name: &str) -> Option<CellColor> {
     let mut rgb = color.resolve(theme).unwrap_or([0, 0, 0]);
     let resp = ui.color_edit_button_srgb(&mut rgb);
     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(name.to_string()));
-    if resp.changed() {
-        *color = CellColor::rgb(rgb[0], rgb[1], rgb[2]);
-    }
+    resp.changed().then(|| CellColor::rgb(rgb[0], rgb[1], rgb[2]))
 }
 
 fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n::Language) {
@@ -63,17 +93,18 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             }
         }
         _ => {
-            let Some(mut g) = fill.gradient.as_deref().cloned() else { return };
+            let Some(g) = fill.gradient.as_deref() else { return };
+            let mut kind = g.kind;
             let mut linear = g.is_linear();
             ui.horizontal(|ui| {
                 ui.radio_value(&mut linear, true, lang.tr("Linear"));
                 ui.radio_value(&mut linear, false, lang.tr("Path"));
             });
             if linear != g.is_linear() {
-                g.kind =
+                kind =
                     if linear { GradientKind::Linear { degree: 90.0 } } else { GradientKind::Path { left: 0.5, right: 0.5, top: 0.5, bottom: 0.5 } };
             }
-            match &mut g.kind {
+            match &mut kind {
                 GradientKind::Linear { degree } => {
                     ui.add(egui::Slider::new(degree, 0.0..=360.0).text(lang.tr("Angle")));
                     ui.horizontal(|ui| {
@@ -108,57 +139,117 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             ui.separator();
             let count = g.stops.len();
             let mut remove = None;
+            let mut add_stop = false;
             let mut editing = false;
+            let mut color_edits: Vec<(usize, CellColor)> = Vec::new();
+            let mut position_edits: Vec<(usize, f64)> = Vec::new();
+            let row_height = ui.spacing().interact_size.y;
             // A long stop list scrolls inside a bounded height so it cannot push the preview and
-            // the dialog's OK/Cancel footer out of the window.
-            let max_height = (ui.available_height() - 54.0 - 48.0).max(48.0);
-            egui::ScrollArea::vertical().id_salt("gradientStops").max_height(max_height).auto_shrink([false, true]).show(ui, |ui| {
-                for (i, stop) in g.stops.iter_mut().enumerate().take(count) {
-                    ui.horizontal(|ui| {
-                        // Each control names the stop it edits: "×" alone says nothing in a row of stops.
-                        let stop_name = format!("{}{}", lang.tr("Gradient|Stop"), i + 1);
-                        ui.label(stop_name.as_str());
-                        gradient_color_button(ui, &mut stop.color, theme, &format!("{} {}", stop_name, lang.tr("Fill Color")));
-                        let mut pct = stop.position * 100.0;
-                        let resp = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"));
-                        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(stop_name.clone()));
-                        if resp.changed() {
-                            stop.position = pct / 100.0;
-                        }
-                        // Keyboard changes set `changed` but not `dragged`; keep the row bound to
-                        // the same stop while its slider still owns focus as well.
-                        editing |= resp.dragged() || resp.has_focus();
-                        if count > 2 {
-                            let remove_stop = ui.small_button("×");
-                            ui.ctx().accesskit_node_builder(remove_stop.id, |node| node.set_label(format!("{} {stop_name}", lang.tr("Delete"))));
-                            if remove_stop.clicked() {
-                                remove = Some(i);
+            // the dialog's OK/Cancel footer out of the window; only the visible rows are built,
+            // so an imported list of thousands of stops costs a few rows per frame.
+            let max_height = (ui.available_height() - 54.0 - 48.0 - row_height).max(48.0);
+            egui::ScrollArea::vertical().id_salt("gradientStops").max_height(max_height).auto_shrink([false, true]).show_rows(
+                ui,
+                row_height,
+                count,
+                |ui, rows| {
+                    for i in rows {
+                        let Some(stop) = g.stops.get(i) else { break };
+                        ui.horizontal(|ui| {
+                            // Each control names the stop it edits: "×" alone says nothing in a row of stops.
+                            let stop_name = format!("{}{}", lang.tr("Gradient|Stop"), i + 1);
+                            ui.label(stop_name.as_str());
+                            if let Some(color) = gradient_color_button(ui, stop.color, theme, &format!("{} {}", stop_name, lang.tr("Fill Color"))) {
+                                color_edits.push((i, color));
                             }
-                        }
-                    });
-                }
-                if let Some(i) = remove {
-                    g.stops.remove(i);
-                }
-                if ui.small_button(lang.tr("Add Stop")).clicked() {
-                    let color = g.stops.last().map(|s| s.color).unwrap_or(CellColor::Auto);
-                    g.stops.push(GradientStop { position: 0.5, color });
-                }
-            });
+                            let mut pct = stop.position * 100.0;
+                            let resp = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"));
+                            ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(stop_name.clone()));
+                            if resp.changed() {
+                                position_edits.push((i, pct / 100.0));
+                            }
+                            // Keyboard changes set `changed` but not `dragged`; keep the row bound to
+                            // the same stop while its slider still owns focus as well.
+                            editing |= resp.dragged() || resp.has_focus();
+                            if count > 2 {
+                                let remove_stop = ui.small_button("×");
+                                ui.ctx().accesskit_node_builder(remove_stop.id, |node| node.set_label(format!("{} {stop_name}", lang.tr("Delete"))));
+                                if remove_stop.clicked() {
+                                    remove = Some(i);
+                                }
+                            }
+                        });
+                    }
+                },
+            );
+            if ui.small_button(lang.tr("Add Stop")).clicked() {
+                add_stop = true;
+            }
             // Sorting while a stop is being dragged, keyboard-edited or has its colour popup open
             // would move a different stop under that control (the popup is bound to its row).
             editing |= ui.ctx().any_popup_open();
-            // Keep the row order until the edit ends; only the preview is sorted.
-            let preview = GradientFill::new(g.kind, g.stops.clone());
+            let changed = kind != g.kind || !color_edits.is_empty() || !position_edits.is_empty() || remove.is_some() || add_stop;
+            let mut focus: Vec<usize> = color_edits.iter().map(|&(i, _)| i).chain(position_edits.iter().map(|&(i, _)| i)).collect();
+            if let Some(i) = remove {
+                focus.push(i);
+            }
+            if add_stop {
+                focus.push(count);
+            }
+            let mut draft = changed.then(|| {
+                let mut draft = g.clone();
+                draft.kind = kind;
+                for (i, color) in color_edits {
+                    if let Some(stop) = draft.stops.get_mut(i) {
+                        stop.color = color;
+                    }
+                }
+                for (i, position) in position_edits {
+                    if let Some(stop) = draft.stops.get_mut(i) {
+                        stop.position = position;
+                    }
+                }
+                if let Some(i) = remove {
+                    if i < draft.stops.len() && draft.stops.len() > 2 {
+                        draft.stops.remove(i);
+                    }
+                }
+                if add_stop {
+                    let color = draft.stops.last().map(|s| s.color).unwrap_or(CellColor::Auto);
+                    draft.stops.push(GradientStop { position: 0.5, color });
+                }
+                draft
+            });
+            // Keep the row order until the edit ends; only the preview is sorted. Once the edit
+            // ends the stored fill is sorted and normalised again; an unchanged sorted fill is
+            // left in place rather than cloned and re-fingerprinted every frame.
+            let mut stored: Option<GradientFill> = None;
+            let preview = match draft.as_mut() {
+                Some(draft) if editing => preview_gradient(draft, &focus),
+                Some(draft) => {
+                    let normalized = GradientFill::new(draft.kind, std::mem::take(&mut draft.stops));
+                    let preview = preview_gradient(&normalized, &focus);
+                    stored = Some(normalized);
+                    preview
+                }
+                None if editing => preview_gradient(g, &focus),
+                None if g.stops.windows(2).all(|w| w[0].position <= w[1].position) => preview_gradient(g, &[]),
+                None => {
+                    let normalized = GradientFill::new(g.kind, g.stops.clone());
+                    let preview = preview_gradient(&normalized, &[]);
+                    stored = Some(normalized);
+                    preview
+                }
+            };
             let (rect, _) = ui.allocate_exact_size(vec2(240.0, 54.0), Sense::hover());
             crate::gradient::paint_rect(ui.painter(), rect, &preview, theme, false);
             let t = crate::theme::Tokens::get(ui.ctx());
             ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
-            *fill = if editing {
-                Fill { pattern: PatternType::None, fg: CellColor::Auto, bg: CellColor::Auto, gradient: Some(g.into()) }
-            } else {
-                Fill::gradient(preview.kind, preview.stops)
-            };
+            if let Some(normalized) = stored {
+                *fill = Fill { pattern: PatternType::None, fg: CellColor::Auto, bg: CellColor::Auto, gradient: Some(normalized.into()) };
+            } else if let Some(draft) = draft {
+                *fill = Fill { pattern: PatternType::None, fg: CellColor::Auto, bg: CellColor::Auto, gradient: Some(draft.into()) };
+            }
         }
     }
 }
@@ -184,7 +275,16 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         }
     });
     ui.separator();
-    let mut st: gridcraft_engine::model::Style = d.values.get("style").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    let mut st = match d.format_cells.style.take() {
+        Some(st) => st,
+        None => {
+            let parsed: Option<Style> = d.values.get("style").and_then(|v| serde_json::from_value(v.clone()).ok());
+            if let Some(parsed) = &parsed {
+                d.format_cells.saved = Some(parsed.clone());
+            }
+            parsed.unwrap_or_default()
+        }
+    };
     let sample = app.session.active().and_then(|doc| doc.wb.active().map(|s| s.value(doc.selection.active))).unwrap_or_default();
     match d.tab.as_str() {
         "Number" => {
@@ -378,9 +478,16 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         }
         _ => {}
     }
-    if let Ok(v) = serde_json::to_value(&st) {
-        d.values.insert("style".into(), v);
+    // Only serialise when the draft changed or on OK: unchanged frames of a large gradient do
+    // no serde work, and the parsed draft in `d.format_cells` avoids re-parsing it every frame.
+    let changed = *confirm || d.format_cells.saved.as_ref() != Some(&st);
+    if changed {
+        if let Ok(v) = serde_json::to_value(&st) {
+            d.values.insert("style".into(), v);
+            d.format_cells.saved = Some(st.clone());
+        }
     }
+    d.format_cells.style = Some(st);
     let mut open = true;
     ok_cancel(ui, confirm, &mut open);
     if *confirm && let Some(style) = d.values.get("style").cloned() {

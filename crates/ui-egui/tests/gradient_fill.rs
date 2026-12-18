@@ -216,6 +216,30 @@ fn a_long_stop_list_scrolls_and_keeps_ok_reachable() {
 }
 
 #[test]
+fn a_huge_stop_list_draws_only_the_visible_rows_and_can_be_replaced() {
+    let mut h = harness();
+    let total = 5000usize;
+    let stops: Vec<_> = (0..total).map(|i| json!({"position": i as f64 / (total - 1) as f64, "color": {"Rgb": 0x010000 + (i % 1000)}})).collect();
+    h.state_mut()
+        .run("home.formatCells", json!({"range": "A1", "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 90.0}}, "stops": stops}}}}))
+        .unwrap();
+    h.run_steps(2);
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Fill"}));
+    h.run_steps(4);
+    let sliders = h.get_all_by_role(Role::Slider).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Stop"))).count();
+    assert!(sliders > 0, "the first visible stop is drawn");
+    assert!(sliders < 100, "only the visible stop controls are built, not all {total}: {sliders}");
+    // The mode selector stays reachable: Solid replaces the huge fill in one click.
+    h.get_by_label("Solid").click();
+    h.run_steps(4);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(4);
+    let applied = fill(&h, "A1");
+    assert_eq!(applied.pattern, PatternType::Solid);
+    assert!(applied.gradient.is_none(), "Solid replaces the huge gradient");
+}
+
+#[test]
 fn an_open_colour_popup_keeps_its_stop_row_fixed() {
     let mut h = harness();
     h.state_mut().open_dialog("formatCells", json!({"tab": "Fill"}));
