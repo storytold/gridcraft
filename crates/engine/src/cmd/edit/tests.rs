@@ -1382,10 +1382,20 @@ fn go_to_special_dependency_selection_chooses_only_permitted_cells() {
 fn go_to_special_protection_obeys_cell_row_column_style_precedence() {
     let mut s = Session::new();
     s.new_workbook();
-    for (range, on) in [("A:A", false), ("1:1", true), ("2:2", false), ("A2", true), ("Z10:Z11", false)] {
+    for (range, on) in [("A:A", false), ("1:1", true), ("2:2", false), ("Z10:Z11", false)] {
         s.execute("home.lockCell", json!({"range": range, "on": on})).unwrap();
     }
+    // A styled blank that resolves to the default style would be elided by the sparse CellStore.
+    // Keep an actual value so A2 has a durable per-cell lock overriding row 2.
+    s.execute("cell.set", json!({"cell": "A2", "input": "locked override"})).unwrap();
+    s.execute("home.lockCell", json!({"range": "A2", "on": true})).unwrap();
     s.execute("cell.set", json!({"cell": "Z10", "input": "=SUM(A1:B2)"})).unwrap();
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    assert!(sheet.cells.get(CellRef::parse("A2").unwrap()).is_some());
+    assert!(s.doc().unwrap().wb.styles.get(sheet.style_id(CellRef::parse("A2").unwrap())).protection.locked);
+    assert!(s.doc().unwrap().wb.styles.get(sheet.style_id(CellRef::parse("A1").unwrap())).protection.locked);
+    assert!(s.doc().unwrap().wb.styles.get(sheet.style_id(CellRef::parse("B1").unwrap())).protection.locked);
+    assert!(!s.doc().unwrap().wb.styles.get(sheet.style_id(CellRef::parse("B2").unwrap())).protection.locked);
     s.execute("cell.set", json!({"cell": "Z11", "input": "=SUM(A1:A2)"})).unwrap();
     s.execute("selection.set", json!({"cell": "Z10"})).unwrap();
     s.execute("review.protectSheet", json!({"selectLockedCells": false, "selectUnlockedCells": true})).unwrap();
