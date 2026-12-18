@@ -604,12 +604,20 @@ mod lifecycle_tests {
         app.ui.autosave = true;
         app.session.active_mut().unwrap().path = Some(blocked.to_string_lossy().into_owned());
         app.grid.last_autosave = monotonic_ms() - 3000.0;
+        let delays = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = std::sync::Arc::clone(&delays);
+        ctx.set_repaint_observer(move |info| observed.lock().unwrap().push(info.delay));
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
         let uid = app.session.active().unwrap().uid;
         let hold = app.held_save_errors.get(&uid).expect("the failed save is held");
         assert_eq!(hold.attempts, 1);
         assert!(hold.retry_at > monotonic_ms(), "the first failure waits before retrying");
         assert!(app.notice.as_ref().is_some_and(|n| n.text.contains("AutoSave could not save")));
+        assert!(
+            delays.lock().unwrap().contains(&std::time::Duration::from_millis(2000)),
+            "the failed save schedules a repaint at the retry deadline: {:?}",
+            delays.lock().unwrap()
+        );
 
         // The transient error clears; while the backoff runs the workbook is not re-encoded.
         std::fs::remove_dir(&blocked).unwrap();

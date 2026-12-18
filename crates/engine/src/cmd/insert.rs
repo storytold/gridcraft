@@ -752,6 +752,38 @@ mod tests {
     }
 
     #[test]
+    fn a_manage_rules_combined_delete_and_edit_inherits_the_shifted_rules_style() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let red = Style { fill: Fill::solid(Color::rgb(0xff, 0x00, 0x00)), ..Style::default() };
+        let blue = Style { fill: Fill::solid(Color::rgb(0x00, 0x00, 0xff)), ..Style::default() };
+        {
+            let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+            sh.cond_formats.push(CondFormat {
+                ranges: vec![RangeRef::parse("A1:A3").unwrap()],
+                rule: CfRule::Expression { formula: "A1>1".into(), style: Box::new(red) },
+                priority: 1,
+                stop_if_true: false,
+            });
+            sh.cond_formats.push(CondFormat {
+                ranges: vec![RangeRef::parse("B1:B3").unwrap()],
+                rule: CfRule::Expression { formula: "B1>1".into(), style: Box::new(blue.clone()) },
+                priority: 2,
+                stop_if_true: false,
+            });
+        }
+        // Delete and edit in one request: the edit at index 0 names the rule shifted into that
+        // index (the blue rule), so omitting the style must inherit blue's, not the deleted red's.
+        s.execute("home.manageRules", json!({"delete": 0, "edit": 0, "rule": {"type": "expression", "formula": "B1>5"}})).unwrap();
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        assert_eq!(list["rules"].as_array().map(Vec::len), Some(1));
+        let updated: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        let CfRule::Expression { formula, style } = updated else { panic!("expected an expression rule") };
+        assert_eq!(formula, "B1>5");
+        assert_eq!(style.fill.fg, blue.fill.fg, "the edit inherits the shifted rule's style");
+    }
+
+    #[test]
     fn manage_rules_names_itself_in_a_stop_count_error() {
         let mut s = Session::new();
         s.new_workbook();

@@ -375,6 +375,7 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
             .unwrap_or_default();
         return Ok(json!({"rules": list}));
     }
+    let delete_index = u32_param(p, "delete").map(|v| v as usize);
     let edited = match (p.get("edit"), p.get("rule")) {
         (None, _) => None,
         (Some(_), None) => return Err(bad("home.manageRules", "missing `rule` for an edit")),
@@ -383,7 +384,15 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
             // A number too large for `usize` on this target names no rule: casting it would
             // wrap to a real index and replace that rule instead of reporting out of range.
             let i = usize::try_from(i).map_err(|_| bad("home.manageRules", format!("no conditional format at index {i}")))?;
-            let inherited = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.cond_formats.get(i)).and_then(|cf| cf.rule.style()).cloned();
+            // A combined delete-and-edit removes first, so inherit from the rule that the edit
+            // index names in that post-delete list, not the one it names before the shift.
+            let inherited = s.doc()?.wb.sheet(sheet).and_then(|sh| {
+                let target = match delete_index {
+                    Some(d) if d < sh.cond_formats.len() && d <= i => i.checked_add(1)?,
+                    _ => i,
+                };
+                sh.cond_formats.get(target).and_then(|cf| cf.rule.style()).cloned()
+            });
             let rule = cf_rule(rule, "home.manageRules", inherited.as_ref())?;
             check_cf_rule("home.manageRules", &rule)?;
             Some((i, rule))
@@ -392,7 +401,7 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         // The count is taken again after each step: a delete shortens the list.
-        if let Some(i) = u32_param(p, "delete").map(|v| v as usize)
+        if let Some(i) = delete_index
             && i < sh.cond_formats.len()
         {
             sh.cond_formats.remove(i);

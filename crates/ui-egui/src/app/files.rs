@@ -169,6 +169,9 @@ impl SheetApp {
                         let backoff_ms = (2000.0 * 2f64.powi(attempts.saturating_sub(1).min(5) as i32)).min(60_000.0);
                         self.held_save_errors
                             .insert(uid, crate::SaveErrorHold { revision, text: text.clone(), attempts, retry_at: now + backoff_ms });
+                        // Wake at `retry_at` even when the window is idle: no input or event
+                        // would otherwise run the logic pass that retries the save.
+                        ctx.request_repaint_after(std::time::Duration::from_millis(backoff_ms as u64));
                         if !repeated || warning_was_shown {
                             self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
                         }
