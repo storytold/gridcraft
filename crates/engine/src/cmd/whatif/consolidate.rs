@@ -1,6 +1,6 @@
 use super::{Cell, CellRef, EngineError, HashMap, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, json, parse_range, str_param};
 use crate::cmd::edit_with_validation;
-use gridcraft_model::{Sheet, Workbook};
+use gridcraft_model::Workbook;
 
 // ---------------------------------------------------------------- consolidate
 
@@ -82,20 +82,18 @@ fn output_cells(rows: usize, cols: usize, top: bool, left: bool) -> u64 {
 
 /// The first anchor, other than one the output replaces, owning a blank result cell.
 fn blank_result_spill_owner(
-    sh: &Sheet,
+    sh: &gridcraft_model::Sheet,
     output: RangeRef,
-    result_end: CellRef,
     results: &[(CellRef, Value)],
     columns: usize,
-    top: bool,
-    left: bool,
-    dest: CellRef,
+    unwritten_corner: Option<CellRef>,
 ) -> Option<CellRef> {
     let first = results.first()?.0;
+    let result_end = results.last()?.0;
     let result_range = RangeRef::new(first, result_end);
     for (anchor, spill) in &sh.spill_ranges {
         // With both labels the top-left corner is part of the reported range but is never written.
-        if output.contains(*anchor) && !(top && left && *anchor == dest) {
+        if output.contains(*anchor) && Some(*anchor) != unwritten_corner {
             continue;
         }
         if let Some(overlap) = spill.intersection(&result_range)
@@ -259,10 +257,11 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
     let sh = d.wb.sheet(dsi).ok_or(EngineError::NoDocument)?;
     let results = &cells[first_result..];
     let has_blank = results.iter().any(|(_, value)| value.is_empty());
-    if has_blank && !sh.spill_ranges.is_empty() {
-        if let Some(anchor) = blank_result_spill_owner(sh, output, end, results, col_keys.len(), top, left, dest) {
-            return Err(bad(CMD, format!("cannot write a blank result into the spill from {} without replacing its anchor", anchor.a1())));
-        }
+    if has_blank
+        && !sh.spill_ranges.is_empty()
+        && let Some(anchor) = blank_result_spill_owner(sh, output, results, col_keys.len(), (top && left).then_some(dest))
+    {
+        return Err(bad(CMD, format!("cannot write a blank result into the spill from {} without replacing its anchor", anchor.a1())));
     }
     // Table headers and newly calculated spills can both occupy a planned blank.
     let validate = has_blank.then_some(|wb: &Workbook| {
@@ -272,7 +271,7 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
                 return Err(bad(CMD, format!("the intended blank result at {} has a value after the edit", c.a1())));
             }
         }
-        if let Some(anchor) = blank_result_spill_owner(sh, output, end, results, col_keys.len(), top, left, dest) {
+        if let Some(anchor) = blank_result_spill_owner(sh, output, results, col_keys.len(), (top && left).then_some(dest)) {
             return Err(bad(CMD, format!("cannot write a blank result into the spill from {} without replacing its anchor", anchor.a1())));
         }
         Ok(())
