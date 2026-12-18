@@ -267,17 +267,21 @@ pub(super) fn table_filter(sheet: &Sheet, t: &Table) -> Vec<(u32, FilterCriterio
             && t.filter_button
             && af.range.start.row == t.range.start.row
             && af.range.intersects(&t.range)
-            && t.data_range().is_some_and(|d| af.range.end.row >= d.end.row)
+            && (t.data_range().is_none_or(|data| af.range.end.row >= data.end.row) || t.range.contains_range(&af.range))
     }) else {
         return criteria;
     };
-    for (off, c) in &af.criteria {
-        let Some(col) = af.range.start.col.checked_add(*off).and_then(|abs| abs.checked_sub(t.range.start.col)) else { continue };
-        if col < t.range.width() {
-            criteria.retain(|(o, _)| *o != col);
-            criteria.push((col, c.clone()));
-        }
-    }
+    let live: Vec<_> = af
+        .criteria
+        .iter()
+        .filter_map(|(off, criterion)| {
+            let col = af.range.start.col.checked_add(*off)?.checked_sub(t.range.start.col)?;
+            (col < t.range.width()).then_some((col, criterion))
+        })
+        .collect();
+    let live_columns: HashSet<_> = live.iter().map(|(col, _)| *col).collect();
+    criteria.retain(|(col, _)| !live_columns.contains(col));
+    criteria.extend(live.into_iter().map(|(col, criterion)| (col, criterion.clone())));
     criteria.sort_by_key(|(o, _)| *o);
     criteria
 }

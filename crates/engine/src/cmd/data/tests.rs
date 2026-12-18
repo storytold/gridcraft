@@ -220,6 +220,601 @@ fn filter_by_inside_a_table_installs_the_autofilter_and_keeps_the_button() {
 }
 
 #[test]
+fn reopened_table_filter_reapply_and_clear_preserve_competing_filter_rows() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Value", "Kind", "Other", "Group"], [40, "x", "p", "keep"], [50, "x", "q", "keep"], [60, "y", "p", "drop"], [40, "y", "q", "keep"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B5", "header": true})).unwrap();
+    s.execute("table.totalRow", json!({"on": true})).unwrap();
+    s.execute("insert.table", json!({"range": "C1:D5", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": [40]})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[1].filter_button = true;
+        sh.tables[1].filter = vec![(1, FilterCriterion::Values { values: vec!["keep".into()], blanks: false, identities: vec![] })];
+    }
+
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "reopened-filter.xlsx", "base64": saved["base64"]})).unwrap();
+    reopened.execute("cell.set", json!({"cell": "A2", "input": "50"})).unwrap();
+    reopened.execute("cell.set", json!({"cell": "A3", "input": "40"})).unwrap();
+    reopened.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    reopened.execute("data.reapply", json!({})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1)); // The selected table now excludes the edited 50.
+    assert!(!sh.is_row_hidden(2)); // The selected table now includes the edited 40.
+    assert!(sh.is_row_hidden(3)); // The other table still excludes this row.
+    assert!(sh.tables[0].totals_row);
+
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1)); // Clearing restores the row excluded by the selected table filter.
+    assert!(sh.tables[0].filter.is_empty());
+    assert!(sh.is_row_hidden(3)); // Clearing one table keeps the competing predicate effective.
+    assert!(!sh.tables[1].filter.is_empty());
+    assert!(!sh.is_row_hidden(5)); // The table totals row is outside filter visibility updates.
+
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(sh.tables[0].filter.is_empty()); // Repeated clear remains scoped to the selected table.
+    assert!(!sh.tables[1].filter.is_empty());
+    assert!(sh.is_row_hidden(3));
+}
+
+#[test]
+fn reapplying_a_table_uses_live_projection_over_competing_table_saved_criteria() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Group", "Id", "Amount", "Flag"], ["Keep", 1, 1, "x"], ["Keep", 2, 2, "x"], ["Keep", 3, 3, "x"], ["Keep", 4, 4, "y"], ["Keep", 5, 5, "x"]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:B6", "header": true})).unwrap();
+    s.execute("insert.table", json!({"range": "C1:D6", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
+        sh.tables[1].filter = vec![
+            (0, FilterCriterion::Top10 { bottom: false, percent: false, count: 1 }),
+            (1, FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: vec![] }),
+        ];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("C1:D6").unwrap(),
+            criteria: vec![
+                (0, FilterCriterion::Top10 { bottom: false, percent: false, count: 3 }),
+                (0, FilterCriterion::Top10 { bottom: true, percent: false, count: 4 }),
+            ],
+        });
+    }
+
+    s.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1), "both live same-column criteria replace the stale saved criterion");
+    assert!(sh.is_row_hidden(2), "the top-three live criterion remains effective");
+    assert!(!sh.is_row_hidden(3), "the intersection of both live criteria and the unrelated saved column passes");
+    assert!(sh.is_row_hidden(4), "the saved criterion on another column remains effective");
+    assert!(sh.is_row_hidden(5), "the bottom-four live criterion remains effective");
+    assert_eq!(sh.tables[1].filter.len(), 2, "reapply does not rewrite the saved criteria");
+    assert_eq!(sh.autofilter.as_ref().unwrap().criteria.len(), 2, "both live criteria remain intact");
+}
+
+#[test]
+fn filter_by_on_short_hosted_table_preserves_owner_ranges() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Group", "Marker", "Amount", "Flag"], ["Keep", 0, 1, "x"], ["Drop", 0, 4, "x"], ["Keep", 0, 3, "x"], ["Keep", 0, 2, "y"], ["Keep", 0, 5, "y"]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:A6", "header": true})).unwrap();
+    s.execute("insert.table", json!({"range": "B1:D6", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
+        sh.tables[1].filter = vec![
+            (1, FilterCriterion::Top10 { bottom: false, percent: false, count: 1 }),
+            (2, FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: vec![] }),
+        ];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("C1:D5").unwrap(),
+            criteria: vec![(0, FilterCriterion::Top10 { bottom: false, percent: false, count: 2 })],
+        });
+    }
+    s.execute("selection.set", json!({"cell": "C2"})).unwrap();
+
+    s.execute("data.filterBy", json!({"column": "C", "top": {"count": 2}})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.is_row_hidden(1), "the live Top 2 uses only its original shortened mirror span");
+        assert!(sh.is_row_hidden(2), "the independent table's filter stays effective");
+        assert!(!sh.is_row_hidden(3), "a row satisfying all three owners remains visible");
+        assert!(sh.is_row_hidden(4), "the unrelated saved column stays effective");
+        assert!(!sh.is_row_hidden(5), "FilterBy does not expand beyond the live mirror into grown rows");
+        assert_eq!(sh.tables[1].filter.len(), 2, "the saved same-column criterion remains stored but is overridden live");
+        assert_eq!(sh.tables[1].filter[0].0, 1);
+        assert_eq!(sh.tables[1].filter[1].0, 2);
+        assert_eq!(sh.autofilter.as_ref().unwrap().criteria.len(), 1);
+    }
+
+    s.execute("data.filterBy", json!({"column": "C", "clear": true})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1), "clearing the live criterion restores a row that satisfies the other owners");
+    assert!(sh.is_row_hidden(2), "clearing the hosted criterion retains the competing table filter");
+    assert!(!sh.is_row_hidden(3), "clearing the hosted criterion reveals a formerly excluded row");
+    assert!(sh.is_row_hidden(4), "clearing the hosted criterion retains the separate saved-column criterion");
+    assert!(!sh.is_row_hidden(5), "clearing does not expand beyond the live mirror");
+    assert_eq!(sh.tables[1].filter.len(), 1, "Clear removes the mapped table-relative Amount column");
+    assert_eq!(sh.tables[1].filter[0].0, 2, "the distinct Flag criterion remains stored");
+    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
+}
+
+#[test]
+fn reopened_table_reapply_updates_subtotal_after_40_50_60_edits() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["Keep", 10], ["Hide", 20], ["Keep", 30]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "D2", "input": "=SUBTOTAL(109,B2:B4)"})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "Hide"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "Keep"})).unwrap();
+
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "reopened-subtotal.xlsx", "base64": saved["base64"]})).unwrap();
+    reopened.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    assert_eq!(reopened.execute("cell.get", json!({"cell": "D2"})).unwrap()["value"].as_f64(), Some(40.0));
+    reopened.execute("data.reapply", json!({})).unwrap();
+    assert_eq!(reopened.execute("cell.get", json!({"cell": "D2"})).unwrap()["value"].as_f64(), Some(50.0));
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    assert_eq!(reopened.execute("cell.get", json!({"cell": "D2"})).unwrap()["value"].as_f64(), Some(60.0));
+}
+
+#[test]
+fn repeated_table_clear_keeps_distinct_sheet_filter_until_selected() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Table group", "Amount"], ["Keep", 10], ["Hide", 20], ["Keep", 30]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["Sheet group"], ["Keep"], ["Keep"], ["Drop"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        let mirrored = sh.autofilter.take().unwrap();
+        assert_eq!(mirrored.range.a1(), "A1:B4");
+        sh.tables[0].filter = mirrored.criteria;
+    }
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("data.filter", json!({"range": "D1:D4"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "D", "values": ["Keep"]})).unwrap();
+
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "distinct-sheet-filter.xlsx", "base64": saved["base64"]})).unwrap();
+    reopened.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    {
+        let sh = reopened.doc().unwrap().wb.active().unwrap();
+        assert!(!sh.tables[0].filter.is_empty());
+        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    }
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    {
+        let sh = reopened.doc().unwrap().wb.active().unwrap();
+        assert!(sh.tables[0].filter.is_empty());
+        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+        assert!(sh.is_row_hidden(3));
+    }
+    let sh = Arc::make_mut(&mut reopened.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sh.rows.entry(1).or_default().hidden = true;
+    reopened.execute("data.reapply", json!({})).unwrap();
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(sh.tables[0].filter.is_empty());
+    assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(sh.is_row_hidden(3));
+    assert!(sh.is_row_hidden(1)); // Empty-table Reapply and Clear leave this row alone.
+
+    reopened.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(!sh.is_row_hidden(3));
+}
+
+#[test]
+fn inactive_table_does_not_mask_an_overlapping_unhosted_sheet_filter() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Group", "Table value", "Other", "Kind", "Flag"], ["Keep", "x", 1, "match", "yes"], ["Drop", "y", 2, "match", "yes"], ["Keep", "z", 3, "other", "no"]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "B1:C4", "header": true})).unwrap();
+    s.execute("insert.table", json!({"range": "D1:E4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[1].filter = vec![(0, FilterCriterion::Values { values: vec!["match".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("A1:B4").unwrap(),
+            criteria: vec![(1, FilterCriterion::Values { values: vec!["x".into(), "z".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1));
+    assert!(sh.is_row_hidden(2), "Reapply uses the unhosted sheet filter whose range contains the active cell");
+    assert!(sh.is_row_hidden(3), "Reapply also keeps the independent same-row table filter effective");
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(sh.tables[0].filter.is_empty());
+    assert!(!sh.is_row_hidden(2), "Clear targets only the overlapping sheet filter");
+    assert!(sh.is_row_hidden(3), "Clear preserves the other table's exclusion on the same row band");
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().rows.entry(1).or_default().hidden = true;
+    s.execute("data.clearFilter", json!({})).unwrap();
+    assert!(
+        s.doc().unwrap().wb.active().unwrap().is_row_hidden(1),
+        "repeated Clear does not reveal a manually hidden row after the sheet criteria are empty"
+    );
+    assert!(s.doc().unwrap().wb.active().unwrap().tables[0].filter_button, "repeated Clear does not disable the inactive table");
+
+    let mut outside = Session::new();
+    outside.new_workbook();
+    outside.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Table value", "Other", "", "Sheet value"], ["Keep", "x", 1, "", "yes"], ["Drop", "y", 2, "", "no"], ["Keep", "z", 3, "", "yes"]]})).unwrap();
+    outside.execute("insert.table", json!({"range": "B1:C4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut outside.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("E1:E4").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["yes".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    outside.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    outside.execute("data.clearFilter", json!({})).unwrap();
+    assert!(
+        !outside.doc().unwrap().wb.active().unwrap().autofilter.as_ref().unwrap().criteria.is_empty(),
+        "an unrelated outside-range filter stays untouched"
+    );
+}
+
+#[test]
+fn clearing_unhosted_sheet_filter_preserves_competing_table_rows() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Sheet group", "Sheet value", "Table group", "Table value"], ["Keep", "a", "Keep", 1], ["Drop", "b", "Keep", 2], ["Keep", "c", "Drop", 3]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "C1:D4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter_button = true;
+        sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("A1:B4").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })],
+        });
+    }
+
+    s.execute("selection.set", json!({"cell": "C1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.is_row_hidden(2), "the sheet-only criterion excludes this row before Clear");
+        assert!(sh.is_row_hidden(3), "the independent table criterion excludes this row before Clear");
+    }
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().rows.entry(4).or_default().hidden = true;
+
+    s.execute("selection.set", json!({"cell": "B1"})).unwrap();
+    s.execute("data.clearFilter", json!({})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let sheet_filter = sh.autofilter.as_ref().unwrap();
+    assert_eq!(sheet_filter.range.a1(), "A1:B4");
+    assert!(sheet_filter.criteria.is_empty(), "Clear removes the selected sheet criterion");
+    assert_eq!(
+        sh.tables[0].filter,
+        vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })],
+        "the independent table criterion remains unchanged"
+    );
+    assert!(!sh.is_row_hidden(2), "the row excluded only by the sheet criterion is restored");
+    assert!(sh.is_row_hidden(3), "the competing table exclusion remains effective");
+    assert!(sh.is_row_hidden(4), "Clear does not update rows outside the sheet filter range");
+}
+
+#[test]
+fn active_table_filter_still_takes_priority_over_an_overlapping_sheet_filter() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Group", "Table value", "Other"], ["Keep", "x", 1], ["Drop", "y", 2], ["Keep", "z", 3]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "B1:C4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("A1:B4").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.tables[0].filter.is_empty(), "the active table's saved criteria are cleared");
+    assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty(), "the unhosted sheet filter remains independent");
+    assert!(sh.is_row_hidden(2), "the unhosted sheet filter still excludes its row");
+}
+
+#[test]
+fn live_table_filter_overrides_stale_saved_column_after_table_growth() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value"], ["first", "old"], ["second", "new"], ["third", "other"]]}))
+        .unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter_button = true;
+        sh.tables[0].filter = vec![(1, FilterCriterion::Values { values: vec!["old".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("B1:B3").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["new".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1)); // The stale saved `old` criterion does not remain active.
+    assert!(!sh.is_row_hidden(2)); // The live mirror's absolute column B criterion wins.
+    assert!(sh.is_row_hidden(3)); // The shortened mirror still resolves to the grown table.
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "grown-table-filter.xlsx", "base64": saved["base64"]})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(matches!(&sh.tables[0].filter[0], (1, FilterCriterion::Values { values, .. }) if values == &["new".to_string()]));
+
+    // The sheet command also clears a hosted filter from outside its table. Reapply may have
+    // hidden an appended row beyond the original, shorter sheet filter range.
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(sh.tables[0].filter.is_empty());
+    assert!(!sh.is_row_hidden(3));
+}
+
+#[test]
+fn longer_sheet_filter_does_not_replace_or_clear_the_table_filter() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Flag"], ["Old", "x"], ["New", "x"], ["Keep", "y"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Old".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("A1:B4").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["New".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    s.execute("selection.set", json!({"cell": "A2"})).unwrap();
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.tables[0].filter.is_empty(), "Clear affects the selected table");
+        assert_eq!(sh.autofilter.as_ref().unwrap().range.a1(), "A1:B4");
+        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty(), "the longer sheet filter remains independent");
+    }
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1), "Reapply uses the longer sheet criterion on the old table row");
+    assert!(!sh.is_row_hidden(2), "the live sheet criterion, rather than the table's removed criterion, governs the middle row");
+    assert!(sh.is_row_hidden(3), "Reapply reaches the independent sheet-filter row beyond the table");
+}
+
+#[test]
+fn clearing_live_table_column_removes_only_its_saved_criterion() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value"], ["first", "old"], ["second", "new"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![
+            (0, FilterCriterion::Values { values: vec!["first".into()], blanks: false, identities: vec![] }),
+            (1, FilterCriterion::Values { values: vec!["old".into()], blanks: false, identities: vec![] }),
+        ];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("B1:B3").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["new".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    s.execute("selection.set", json!({"cell": "B1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "clear": true})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.tables[0].filter.len(), 1);
+    assert_eq!(sh.tables[0].filter[0].0, 0); // The independent Group criterion remains.
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "cleared-table-column.xlsx", "base64": saved["base64"]})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.tables[0].filter.len(), 1);
+    assert_eq!(sh.tables[0].filter[0].0, 0);
+}
+
+#[test]
+fn clearing_table_mirror_reveals_totals_row_hidden_by_its_live_range() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value"], ["Keep", 10], ["Drop", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    s.execute("table.totalRow", json!({"on": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.autofilter = Some(AutoFilter { range: RangeRef::parse("A1:B4").unwrap(), criteria: vec![] });
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        let mirror = sh.autofilter.as_ref().unwrap();
+        assert_eq!(mirror.range.a1(), "A1:B4");
+        assert!(!mirror.criteria.is_empty());
+        assert!(sh.is_row_hidden(3));
+    }
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(3)); // Clear refreshes the previously covered totals row too.
+    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
+}
+
+#[test]
+fn reapplying_another_table_preserves_hosted_mirror_totals_exclusion() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value"], ["Keep", 10], ["Keep", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("table.totalRow", json!({"on": true})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["Table group", "Visible"], ["x", "Keep"], ["y", "Keep"], ["z", "Keep"]]}))
+        .unwrap();
+    s.execute("insert.table", json!({"range": "D1:E4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[1].filter_button = true;
+        sh.tables[1].filter = vec![(1, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter { range: RangeRef::parse("A1:B4").unwrap(), criteria: vec![] });
+    }
+
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.tables[0].totals_row);
+        assert_eq!(sh.autofilter.as_ref().unwrap().range.a1(), "A1:B4");
+        assert!(sh.is_row_hidden(3), "the literal live mirror currently excludes its totals row");
+    }
+
+    s.execute("data.reapply", json!({})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "host Reapply retains the literal totals exclusion");
+    s.execute("selection.set", json!({"cell": "G1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "an outside selection resolves to the host filter");
+
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1), "a passing row in the reapplied table remains visible");
+    assert!(sh.is_row_hidden(3), "reapplying another table preserves the hosted mirror's totals-row exclusion");
+    assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(!sh.tables[1].filter.is_empty());
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(3), "clearing another table preserves the hosted mirror's totals-row exclusion");
+    assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(sh.tables[1].filter.is_empty());
+}
+
+#[test]
+fn reapplying_hosted_totals_uses_literal_top_n_statistics() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value", "Saved"], ["Keep", 10, "Yes"], ["Keep", 20, "Yes"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C3", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("table.totalRow", json!({"on": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "B4", "input": "30"})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range": "F1", "values": [["Table group", "Visible"], ["x", "Pass"], ["y", "Pass"], ["z", "Pass"], ["u", "Drop"], ["v", "Pass"]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "F1:G6", "header": true})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().tables[0].range.a1(), "A1:C4");
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().tables[1].range.a1(), "F1:G6");
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter_button = true;
+        sh.tables[0].filter = vec![(2, FilterCriterion::Values { values: vec!["Yes".into()], blanks: false, identities: vec![] })];
+        sh.tables[1].filter_button = true;
+        sh.tables[1].filter = vec![(1, FilterCriterion::Values { values: vec!["Pass".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter { range: RangeRef::parse("A1:C4").unwrap(), criteria: vec![] });
+    }
+
+    assert_eq!(s.execute("cell.get", json!({"cell": "B4"})).unwrap()["value"].as_f64(), Some(30.0));
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "top": {"count": 1}})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.tables[0].totals_row);
+        assert_eq!(sh.autofilter.as_ref().unwrap().range.a1(), "A1:C4");
+        assert!(sh.is_row_hidden(1));
+        assert!(sh.is_row_hidden(2));
+        assert!(!sh.is_row_hidden(3), "the totals value is the literal Top 1 match");
+    }
+
+    // Reapply on the host itself and outside it both use its literal totals-inclusive range.
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1), "the host's data rows are evaluated with the totals row included in Top 1 statistics");
+    assert!(sh.is_row_hidden(2));
+    assert!(!sh.is_row_hidden(3));
+    s.execute("selection.set", json!({"cell": "I1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1), "an outside selection resolves back to the hosted filter");
+    assert!(sh.is_row_hidden(2), "the totals-inclusive Top 1 also excludes this target-table-passing row");
+    assert!(!sh.is_row_hidden(3));
+
+    s.execute("selection.set", json!({"cell": "F1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.is_row_hidden(1), "the competing table uses the literal Top 1 statistics");
+        assert!(sh.is_row_hidden(2));
+        assert!(!sh.is_row_hidden(3), "the totals row itself passes the literal filter");
+        assert!(sh.is_row_hidden(4), "the target table's saved column criterion remains effective");
+        assert!(!sh.is_row_hidden(5), "a passing target-table row outside the mirror remains visible");
+        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+        assert_eq!(sh.tables[0].filter.len(), 1, "the host's saved column criterion is retained");
+        assert_eq!(sh.tables[1].filter.len(), 1, "the target table's saved column criterion is retained");
+    }
+
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "top": {"count": 1}})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(2));
+    assert!(sh.is_row_hidden(4));
+    s.execute("selection.set", json!({"cell": "F1"})).unwrap();
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(2), "clearing the competing table preserves the literal Top 1 threshold");
+    assert!(!sh.is_row_hidden(3), "the totals row remains the Top 1 match");
+    assert!(!sh.is_row_hidden(4), "the cleared table's own exclusion is gone");
+    assert_eq!(sh.tables[0].filter.len(), 1);
+    assert!(sh.tables[1].filter.is_empty());
+}
+
+#[test]
 fn autofilter_range_grows_when_a_value_is_entered_in_the_row_below() {
     let mut s = Session::new();
     s.new_workbook();

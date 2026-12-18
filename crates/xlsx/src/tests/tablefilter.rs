@@ -101,6 +101,35 @@ fn sheet_autofilter_starting_left_of_the_table_maps_its_columns() {
 }
 
 #[test]
+fn shortened_contained_autofilter_keeps_all_live_criteria_on_the_mapped_column() {
+    let mut wb = filtered("C2:C5", 0);
+    let s = wb.sheet_mut(0).unwrap();
+    let saved_name = FilterCriterion::Values { values: vec!["a".into(), "b".into(), "c".into()], blanks: false, identities: vec![] };
+    let top = FilterCriterion::Top10 { bottom: false, percent: false, count: 2 };
+    let bottom = FilterCriterion::Top10 { bottom: true, percent: false, count: 3 };
+    s.tables[0].filter.push((0, saved_name.clone()));
+    s.autofilter.as_mut().unwrap().criteria = vec![(0, top.clone()), (0, bottom.clone())];
+
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let s = back.sheet(0).unwrap();
+    assert!(s.autofilter.is_none());
+    assert_eq!(s.tables[0].filter, vec![(0, saved_name), (1, top), (1, bottom)]);
+}
+
+#[test]
+fn shortened_autofilter_starting_left_of_the_table_does_not_replace_table_criteria() {
+    let mut wb = filtered("A2:B5", 1);
+    let s = wb.sheet_mut(0).unwrap();
+    let saved_name = FilterCriterion::Values { values: vec!["b".into(), "d".into()], blanks: false, identities: vec![] };
+    s.tables[0].filter.insert(0, (0, saved_name));
+    let saved = s.tables[0].filter.clone();
+
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let s = back.sheet(0).unwrap();
+    assert_eq!(s.tables[0].filter, saved);
+}
+
+#[test]
 fn sheet_autofilter_not_on_the_header_row_is_not_folded() {
     let wb = filtered("B1:C6", 0);
     let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();

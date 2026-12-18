@@ -35,12 +35,17 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
             let sh = cx.sheet_mut(sheet)?;
             let filtered: Vec<u32> = sh.rows.keys().copied().filter(|r| sh.is_row_filtered(*r)).collect();
             let mut cleared = false;
-            if let Some(t) = sh.tables.iter_mut().find(|t| t.name == name) {
-                t.filter_button = !t.filter_button;
-                if !t.filter_button {
-                    t.filter.clear();
+            if let Some(index) = sh.tables.iter().position(|t| t.name == name) {
+                let table = &mut sh.tables[index];
+                let turning_off = table.filter_button;
+                if turning_off {
                     // The sheet AutoFilter hosted on this table's header row is the table's filter too.
-                    cleared = sh.autofilter.as_ref().is_some_and(|af| af.range.start.row == t.range.start.row && af.range.intersects(&t.range));
+                    cleared =
+                        sh.autofilter.as_ref().is_some_and(|af| af.range.start.row == table.range.start.row && af.range.intersects(&table.range));
+                }
+                table.filter_button = !table.filter_button;
+                if turning_off {
+                    table.filter.clear();
                 }
             }
             if cleared {
@@ -211,7 +216,30 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
                 a.criteria.push((off, c));
             }
         }
-        apply_filter(&mut cx.wb, sheet);
+        let hosted_index = cx.wb.sheet(sheet).filter(|sh| table_aware_filtering_allowed(sh)).and_then(hosted_filter_table);
+        if crit.is_none()
+            && let Some(index) = hosted_index
+            && let Some(table_col) = cx.wb.sheet(sheet).and_then(|sh| {
+                let af = sh.autofilter.as_ref()?;
+                let table = sh.tables.get(index)?;
+                let table_col = af.range.start.col.checked_add(off)?.checked_sub(table.range.start.col)?;
+                (table_col < table.range.width()).then_some(table_col)
+            })
+            && let Some(table) = cx.sheet_mut(sheet)?.tables.get_mut(index)
+        {
+            table.filter.retain(|(saved_col, _)| *saved_col != table_col);
+        }
+        let hosted = hosted_index.and_then(|index| {
+            cx.wb.sheet(sheet).and_then(|sh| {
+                let af = sh.autofilter.as_ref()?;
+                Some((af.range, collect_hosted_filter_by_specs(sh, index, af, af.range)))
+            })
+        });
+        if let Some((range, filters)) = hosted {
+            apply_filter_specs_to_range(&mut cx.wb, sheet, range, filters);
+        } else {
+            apply_filter(&mut cx.wb, sheet);
+        }
         cx.structural = true;
         Ok(Json::Null)
     })?;
@@ -618,19 +646,29 @@ impl<'a> PreparedFilter<'a> {
     }
 }
 
-/// Collects all active filter ranges and criteria on `sh` (sheet AutoFilter plus table AutoFilters).
-fn collect_sheet_filters(sh: &Sheet) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+/// Whether a filter's rows can affect a target's data rows.
+fn filter_overlaps_data_rows(filter: RangeRef, target: RangeRef) -> bool {
+    let first = target.start.row.saturating_add(1);
+    let last = target.end.row.min(gridcraft_core::MAX_ROWS - 1);
+    first <= last && filter.start.row < last && filter.end.row >= first
+}
+
+/// Collects active worksheet and table filters, optionally limited to an affected data-row span.
+fn collect_sheet_filters(sh: &Sheet, affected: Option<RangeRef>) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+    let overlaps = |range: RangeRef| affected.is_none_or(|target| filter_overlaps_data_rows(range, target));
     let mut out = Vec::new();
     if let Some(af) = &sh.autofilter
         && !af.criteria.is_empty()
+        && overlaps(af.range)
     {
         out.push((af.range, af.criteria.clone()));
     }
-    for t in &sh.tables {
-        if !t.filter.is_empty()
-            && let Some(range) = table_filter_range(t)
+    for table in &sh.tables {
+        if !table.filter.is_empty()
+            && let Some(filter_range) = table_filter_range(table)
+            && overlaps(filter_range)
         {
-            out.push((range, t.filter.clone()));
+            out.push((filter_range, table.filter.clone()));
         }
     }
     out
@@ -660,7 +698,7 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
         changed
     };
     for si in 0..wb.sheets.len() {
-        let Some(before_filters) = wb.sheet(si).map(collect_sheet_filters) else { continue };
+        let Some(before_filters) = wb.sheet(si).map(|sh| collect_sheet_filters(sh, None)) else { continue };
         let mut any_changed = false;
         if let Some(sh) = wb.sheet_mut(si) {
             if let Some(af) = sh.autofilter.as_mut() {
@@ -674,7 +712,7 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
             continue;
         }
         let unhide: Vec<u32> = if let Some(sh) = wb.sheet(si) {
-            let after_specs = collect_sheet_filters(sh);
+            let after_specs = collect_sheet_filters(sh, None);
             let old_prepared: Vec<_> = before_filters.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
             let new_prepared: Vec<_> = after_specs.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
             sh.rows
@@ -756,16 +794,254 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
     }
 }
 
-/// Clears all active AutoFilter criteria on the active worksheet.
+/// Recomputes row visibility for one filter's data rows using every effective filter on the sheet.
+fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef, table_index: usize) {
+    let Some(sh) = wb.sheet(sheet) else { return };
+    let filters = collect_table_filter_specs(sh, table_index, range);
+    apply_filter_specs_to_range(wb, sheet, range, filters);
+}
+
+/// Applies each filter using its owner range, writing only the target range's data rows.
+fn apply_filter_specs_to_range(wb: &mut Workbook, sheet: usize, range: RangeRef, all_filters: Vec<(RangeRef, Vec<(u32, FilterCriterion)>)>) {
+    let updates = if let Some(sh) = wb.sheet(sheet) {
+        let first_row = range.start.row.saturating_add(1);
+        let last_row = range.end.row.min(gridcraft_core::MAX_ROWS - 1);
+        if first_row > last_row {
+            return;
+        }
+        let filters: Vec<_> =
+            all_filters.into_iter().filter(|(filter_range, _)| filter_range.start.row < last_row && filter_range.end.row >= first_row).collect();
+        let prepared: Vec<_> = filters.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
+        (first_row..=last_row).map(|row| (row, prepared.iter().any(|f| !f.row_passes(wb, sh, row, false)))).collect::<Vec<_>>()
+    } else {
+        return;
+    };
+    if let Some(sh) = wb.sheet_mut(sheet) {
+        for (row, hidden) in updates {
+            if hidden {
+                sh.rows.entry(row).or_default().hidden = true;
+            } else if let Some(info) = sh.rows.get_mut(&row) {
+                info.hidden = false;
+            }
+        }
+    }
+}
+
+enum FilterTarget {
+    Table { index: usize, range: RangeRef },
+    Sheet,
+    OverlappingSheet { table_index: usize, range: RangeRef },
+    InactiveTable,
+}
+
+fn table_hosts_filter(table: &gridcraft_model::Table, range: RangeRef) -> bool {
+    table.header_row
+        && table.range.start.row == range.start.row
+        && range.end.row <= table.range.end.row
+        && range.start.col >= table.range.start.col
+        && range.end.col <= table.range.end.col
+}
+
+fn hosted_filter_table(sh: &Sheet) -> Option<usize> {
+    let af = sh.autofilter.as_ref()?;
+    sh.tables.iter().position(|table| table_filter_range(table).is_some() && table_hosts_filter(table, af.range))
+}
+
+fn table_aware_filtering_allowed(sh: &Sheet) -> bool {
+    !sh.protection.as_ref().is_some_and(|protection| !protection.format_rows)
+}
+
+fn table_visibility_range(sh: &Sheet, index: usize, range: RangeRef) -> RangeRef {
+    let Some(mirror) =
+        sh.tables.get(index).and_then(|table| sh.autofilter.as_ref().filter(|af| table_hosts_filter(table, af.range)).map(|af| af.range))
+    else {
+        return range;
+    };
+    RangeRef::new(range.start, CellRef::new(range.end.row.max(mirror.end.row), range.end.col))
+}
+
+/// Replaces saved table criteria with the live sheet projection on the same absolute columns.
+fn overlay_hosted_filter(table: &gridcraft_model::Table, criteria: &mut Vec<(u32, FilterCriterion)>, af: &AutoFilter) {
+    let live_columns: HashSet<u32> = hosted_live_criteria(table, af).map(|(column, _)| column).collect();
+    criteria.retain(|(saved_column, _)| !live_columns.contains(saved_column));
+    criteria.extend(hosted_live_criteria(table, af).map(|(column, criterion)| (column, criterion.clone())));
+}
+
+fn hosted_live_criteria<'a>(table: &'a gridcraft_model::Table, af: &'a AutoFilter) -> impl Iterator<Item = (u32, &'a FilterCriterion)> + 'a {
+    af.criteria.iter().filter_map(move |(offset, criterion)| {
+        let column = af.range.start.col.checked_add(*offset)?.checked_sub(table.range.start.col)?;
+        (column < table.range.width()).then_some((column, criterion))
+    })
+}
+
+/// Builds hosted FilterBy filters with live criteria on their literal mirror and stored criteria on their owners.
+fn collect_hosted_filter_by_specs(sh: &Sheet, index: usize, af: &AutoFilter, affected: RangeRef) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+    let Some(table) = sh.tables.get(index) else { return Vec::new() };
+    let Some(range) = table_filter_range(table) else { return Vec::new() };
+    let saved: Vec<_> = if filter_overlaps_data_rows(range, affected) {
+        let live_columns: HashSet<u32> = hosted_live_criteria(table, af).map(|(column, _)| column).collect();
+        table.filter.iter().filter(|(column, _)| !live_columns.contains(column)).cloned().collect()
+    } else {
+        Vec::new()
+    };
+    let mut filters = Vec::new();
+    if !af.criteria.is_empty() && filter_overlaps_data_rows(af.range, affected) {
+        filters.push((af.range, af.criteria.clone()));
+    }
+    if !saved.is_empty() {
+        filters.push((range, saved));
+    }
+    filters.extend(sh.tables.iter().enumerate().filter_map(|(other_index, other)| {
+        if other_index == index {
+            return None;
+        }
+        let range = table_filter_range(other)?;
+        (!other.filter.is_empty() && filter_overlaps_data_rows(range, affected)).then(|| (range, other.filter.clone()))
+    }));
+    filters
+}
+
+/// Collects effective filters, with each live table projection overriding that table's saved columns.
+fn collect_table_filter_specs(sh: &Sheet, index: usize, affected: RangeRef) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+    let Some(table) = sh.tables.get(index) else { return Vec::new() };
+    let Some(range) = table_filter_range(table) else { return Vec::new() };
+    let hosted_table = hosted_filter_table(sh);
+    if let Some(host_index) = hosted_table
+        && let Some(host) = sh.tables.get(host_index)
+        && host.totals_row
+        && let Some(af) = sh.autofilter.as_ref()
+        && !af.criteria.is_empty()
+        && host.range.end.row == af.range.end.row
+    {
+        return collect_hosted_filter_by_specs(sh, host_index, af, affected);
+    }
+    let mut filters = Vec::new();
+    if let Some(af) =
+        sh.autofilter.as_ref().filter(|af| hosted_table.is_none() && !af.criteria.is_empty() && filter_overlaps_data_rows(af.range, affected))
+    {
+        filters.push((af.range, af.criteria.clone()));
+    }
+    filters.extend(sh.tables.iter().enumerate().filter_map(|(other_index, other)| {
+        if other_index == index {
+            return None;
+        }
+        let range = table_filter_range(other)?;
+        if !filter_overlaps_data_rows(range, affected) {
+            return None;
+        }
+        let mut criteria = other.filter.clone();
+        if hosted_table == Some(other_index)
+            && let Some(af) = sh.autofilter.as_ref()
+        {
+            overlay_hosted_filter(other, &mut criteria, af);
+        }
+        (!criteria.is_empty()).then_some((range, criteria))
+    }));
+    if filter_overlaps_data_rows(range, affected) {
+        let mut criteria = table.filter.clone();
+        if hosted_table == Some(index)
+            && let Some(af) = sh.autofilter.as_ref()
+        {
+            overlay_hosted_filter(table, &mut criteria, af);
+        }
+        if !criteria.is_empty() {
+            filters.push((range, criteria));
+        }
+    }
+    filters
+}
+
+/// Resolves the selected table before the sheet filter and distinguishes an inactive table scope.
+fn selected_filter(sh: &Sheet, active: CellRef) -> Option<FilterTarget> {
+    if !table_aware_filtering_allowed(sh) {
+        return Some(if sh.autofilter.is_some() { FilterTarget::Sheet } else { FilterTarget::InactiveTable });
+    }
+    let hosted_table = hosted_filter_table(sh);
+    if let Some((index, table)) = sh.tables.iter().enumerate().find(|(_, t)| t.range.contains(active) && (t.filter_button || !t.filter.is_empty()))
+        && let Some(range) = table_filter_range(table)
+    {
+        let mirrored = hosted_table == Some(index) && sh.autofilter.as_ref().is_some_and(|af| !af.criteria.is_empty());
+        if !table.filter.is_empty() || mirrored {
+            return Some(FilterTarget::Table { index, range });
+        }
+        let overlaps_unhosted_sheet_filter =
+            sh.autofilter.as_ref().filter(|af| !af.criteria.is_empty() && af.range.contains(active) && hosted_table.is_none());
+        return Some(if let Some(af) = overlaps_unhosted_sheet_filter {
+            FilterTarget::OverlappingSheet { table_index: index, range: af.range }
+        } else {
+            FilterTarget::InactiveTable
+        });
+    }
+    let mirror = sh.autofilter.as_ref()?;
+    // Outside a table the command still addresses the live sheet filter. Follow its host, when
+    // present, so Clear updates the entire span that the table's Reapply may have filtered.
+    if let Some(index) = hosted_table
+        && let Some(table) = sh.tables.get(index)
+        && let Some(range) = table_filter_range(table)
+    {
+        return Some(if mirror.criteria.is_empty() && table.filter.is_empty() {
+            FilterTarget::InactiveTable
+        } else {
+            FilterTarget::Table { index, range }
+        });
+    }
+    Some(FilterTarget::Sheet)
+}
+
+/// Clears active AutoFilter criteria for the selected table or sheet filter.
 pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     edit(s, |cx| {
-        let sh = cx.sheet_mut(sheet)?;
-        if let Some(a) = sh.autofilter.as_mut() {
-            a.criteria.clear();
+        let active = cx.sel.active;
+        let target = cx.wb.sheet(sheet).and_then(|sh| selected_filter(sh, active));
+        let Some(target) = target else { return Ok(Json::Null) };
+        match target {
+            FilterTarget::Table { index, range } => {
+                let sh = cx.sheet_mut(sheet)?;
+                let visibility_range = table_visibility_range(sh, index, range);
+                let clears_mirror =
+                    sh.tables.get(index).is_some_and(|table| sh.autofilter.as_ref().is_some_and(|af| table_hosts_filter(table, af.range)));
+                if let Some(table) = sh.tables.get_mut(index) {
+                    table.filter.clear();
+                    if clears_mirror && let Some(af) = sh.autofilter.as_mut() {
+                        af.criteria.clear();
+                    }
+                }
+                reapply_filter_range(&mut cx.wb, sheet, visibility_range, index);
+            }
+            FilterTarget::Sheet => {
+                let range = {
+                    let sh = cx.sheet_mut(sheet)?;
+                    let range = sh.autofilter.as_ref().map(|af| af.range);
+                    if let Some(af) = sh.autofilter.as_mut() {
+                        af.criteria.clear();
+                    }
+                    range
+                };
+                let remaining_filters = cx.wb.sheet(sheet).and_then(|sh| {
+                    let legacy_visibility_path = !table_aware_filtering_allowed(sh);
+                    if legacy_visibility_path || hosted_filter_table(sh).is_some() {
+                        None
+                    } else {
+                        range.map(|range| (range, collect_sheet_filters(sh, Some(range))))
+                    }
+                });
+                if let Some((range, filters)) = remaining_filters {
+                    apply_filter_specs_to_range(&mut cx.wb, sheet, range, filters);
+                } else {
+                    // Preserve the established worksheet-only behavior for hosted or protected filters.
+                    apply_filter(&mut cx.wb, sheet);
+                }
+            }
+            FilterTarget::OverlappingSheet { table_index, range } => {
+                if let Some(af) = cx.sheet_mut(sheet)?.autofilter.as_mut() {
+                    af.criteria.clear();
+                }
+                reapply_filter_range(&mut cx.wb, sheet, range, table_index);
+            }
+            FilterTarget::InactiveTable => return Ok(Json::Null),
         }
-        apply_filter(&mut cx.wb, sheet);
         cx.structural = true;
         Ok(Json::Null)
     })
@@ -776,7 +1052,16 @@ pub(super) fn reapply(s: &mut Session, _: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     edit(s, |cx| {
-        apply_filter(&mut cx.wb, sheet);
+        let active = cx.sel.active;
+        match cx.wb.sheet(sheet).and_then(|sh| selected_filter(sh, active)) {
+            Some(FilterTarget::Table { index, range }) => {
+                let visibility_range = cx.wb.sheet(sheet).map_or(range, |sh| table_visibility_range(sh, index, range));
+                reapply_filter_range(&mut cx.wb, sheet, visibility_range, index);
+            }
+            Some(FilterTarget::Sheet) => apply_filter(&mut cx.wb, sheet),
+            Some(FilterTarget::OverlappingSheet { table_index, range }) => reapply_filter_range(&mut cx.wb, sheet, range, table_index),
+            Some(FilterTarget::InactiveTable) | None => return Ok(Json::Null),
+        }
         cx.structural = true;
         Ok(Json::Null)
     })
@@ -1244,5 +1529,45 @@ mod unicode_filter_tests {
         assert_eq!(format_calls(|| drop(filter_choices(&wb, 0, 0))), non_blank, "with a criterion on the column");
         assert_eq!(filter_choices(&wb, 0, 0), expected(false));
         assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying the criterion");
+    }
+}
+
+#[cfg(test)]
+mod filter_collection_tests {
+    use super::*;
+
+    #[test]
+    fn filter_collectors_keep_same_row_tables_and_prune_off_band_owners() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Target", "Live"], ["Keep", "Yes"], ["Drop", "No"]]})).unwrap();
+        s.execute("range.setValues", json!({"range": "D1", "values": [["Neighbor", "Value"], ["Side", "x"], ["Other", "y"]]})).unwrap();
+        s.execute("range.setValues", json!({"range": "A4", "values": [["Boundary", "Value"], ["Adjacent", "z"]]})).unwrap();
+        s.execute("range.setValues", json!({"range": "G10", "values": [["Distant", "Value"], ["Far", "a"], ["Farther", "b"]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+        s.execute("insert.table", json!({"range": "D1:E3", "header": true})).unwrap();
+        s.execute("insert.table", json!({"range": "A4:B5", "header": true})).unwrap();
+        s.execute("insert.table", json!({"range": "G10:H12", "header": true})).unwrap();
+        {
+            let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+            let values = |value: &str| FilterCriterion::Values { values: vec![value.into()], blanks: false, identities: vec![] };
+            sh.tables[0].filter = vec![(0, values("Keep"))];
+            sh.tables[1].filter = vec![(0, values("Side"))];
+            sh.tables[2].filter = vec![(0, values("Adjacent"))];
+            sh.tables[3].filter = vec![(0, values("Far"))];
+            sh.autofilter = Some(AutoFilter { range: RangeRef::parse("A1:B3").unwrap(), criteria: vec![(1, values("Yes"))] });
+        }
+
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        let affected = RangeRef::parse("A1:B3").unwrap();
+        let af = sh.autofilter.as_ref().unwrap();
+        let hosted = collect_hosted_filter_by_specs(sh, 0, af, affected);
+        assert_eq!(
+            hosted.iter().map(|(range, _)| range.a1()).collect::<Vec<_>>(),
+            vec!["A1:B3".to_string(), "A1:B3".to_string(), "D1:E3".to_string()]
+        );
+
+        let table = collect_table_filter_specs(sh, 0, affected);
+        assert_eq!(table.iter().map(|(range, _)| range.a1()).collect::<Vec<_>>(), vec!["D1:E3".to_string(), "A1:B3".to_string()]);
     }
 }
