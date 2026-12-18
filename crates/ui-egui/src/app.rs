@@ -231,7 +231,7 @@ impl SheetApp {
         // A script may have switched windows since the last frame.
         self.follow_active_window();
         let task_pane_owner = self.ui_window();
-        let owns_viewport = self.begin_task_pane_layout_pass(viewport, task_pane_owner);
+        self.begin_task_pane_layout_pass(viewport, task_pane_owner);
         // This window's key tip request that waited for this frame (its tab or ribbon was just
         // shown); any other window's request was dropped before it.
         self.ui.keytip_invoke = self.ui.keytip_invoke_next.take();
@@ -274,9 +274,7 @@ impl SheetApp {
             tabs::sheet_tabs(self, ui);
             pivot_pane::show(self, ui);
             let task_pane_layout = panes::show(self, ui);
-            if owns_viewport {
-                self.record_task_pane_layout(task_pane_owner, task_pane_layout);
-            }
+            self.record_task_pane_layout(viewport, task_pane_owner, task_pane_layout);
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.grid_bg)).show(ui, |ui| {
                 let g0 = now_ms();
                 grid::show(self, ui);
@@ -359,8 +357,8 @@ impl SheetApp {
         sel.active.a1()
     }
 
-    fn record_task_pane_layout(&mut self, owner: Option<u64>, layout: Option<(String, f32)>) {
-        if owner.is_some() && self.ui_window() == owner {
+    fn record_task_pane_layout(&mut self, viewport: Option<u64>, owner: Option<u64>, layout: Option<(String, f32)>) {
+        if task_pane_cache_matches_viewport(viewport, owner) && owner.is_some() && self.ui_window() == owner {
             self.grid.task_pane_layout = layout;
         }
     }
@@ -417,28 +415,33 @@ mod lifecycle_tests {
         app.session.activate_window(second);
         app.follow_active_window();
         assert_eq!(app.grid.task_pane_layout, Some(("watch".into(), 240.0)));
-        app.record_task_pane_layout(owner, Some(("selection".into(), 280.0)));
+        app.record_task_pane_layout(Some(first), owner, Some(("selection".into(), 280.0)));
         assert_eq!(app.grid.task_pane_layout, Some(("watch".into(), 240.0)));
 
         let owner = app.ui_window();
-        app.record_task_pane_layout(owner, Some(("selection".into(), 280.0)));
+        app.record_task_pane_layout(Some(second), owner, Some(("selection".into(), 280.0)));
         assert_eq!(app.grid.task_pane_layout, Some(("selection".into(), 280.0)));
     }
 
     #[test]
     fn a_different_native_viewport_does_not_clear_or_record_the_active_windows_pane() {
         let mut app = app();
-        let owner = app.session.active_window().unwrap();
+        let viewport = app.session.active_window().unwrap();
         app.follow_active_window();
-        let viewport = app.session.new_window().unwrap();
+        let owner = app.session.new_window().unwrap();
         app.follow_active_window();
         app.grid.task_pane_layout = Some(("watch".into(), 240.0));
 
+        assert_eq!(app.session.active_window(), Some(owner));
+        assert_eq!(app.ui_window(), Some(owner));
         assert!(!app.begin_task_pane_layout_pass(Some(viewport), Some(owner)));
         assert_eq!(app.grid.task_pane_layout, Some(("watch".into(), 240.0)));
-        assert!(app.begin_task_pane_layout_pass(Some(viewport), Some(viewport)));
+        app.record_task_pane_layout(Some(viewport), Some(owner), Some(("selection".into(), 280.0)));
+        assert_eq!(app.grid.task_pane_layout, Some(("watch".into(), 240.0)));
+
+        assert!(app.begin_task_pane_layout_pass(Some(owner), Some(owner)));
         assert_eq!(app.grid.task_pane_layout, None);
-        app.record_task_pane_layout(Some(viewport), Some(("selection".into(), 280.0)));
+        app.record_task_pane_layout(Some(owner), Some(owner), Some(("selection".into(), 280.0)));
         assert_eq!(app.grid.task_pane_layout, Some(("selection".into(), 280.0)));
         assert!(task_pane_cache_matches_viewport(None, Some(owner)));
     }
