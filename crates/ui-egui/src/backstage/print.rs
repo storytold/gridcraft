@@ -42,7 +42,9 @@ pub(super) fn print(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &m
             {
                 // The thumbnails describe worksheet pages. The actual print job can also
                 // contain note pages, including notes whose boxes are hidden on the sheet.
-                ui.label(lang.tr("The print job can include legacy-note pages when the sheet uses At End. The thumbnails show worksheet pages."));
+                let label =
+                    ui.label(lang.tr("The print job can include legacy-note pages when the sheet uses At End. The thumbnails show worksheet pages."));
+                ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
             }
             let can_print = app.services.print_native.is_none() || app.printing.ready();
             if ui.add_enabled_ui(can_print, |ui| square_button(ui, Icon::Print, lang.tr("Print"))).inner.clicked()

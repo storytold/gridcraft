@@ -41,6 +41,21 @@ impl SheetApp {
     /// browser. Rendering errors use the usual alert; asynchronous spooler errors stay visible
     /// on the Print page. The engine command still returns PDF bytes without submitting.
     pub fn print_now(&mut self, params: Json) {
+        // Default interactive native print must disclose possible note pages first.
+        // Explicit Backstage submissions already carry their selected sheet scope.
+        if params.as_object().is_some_and(|p| p.is_empty()) && self.quick_print_needs_notice() {
+            if self.chrome.file_tab {
+                self.open_backstage(crate::backstage::Page::Print);
+                if let Some(bs) = &mut self.backstage
+                    && bs.page == crate::backstage::Page::Print
+                {
+                    bs.print_scope = crate::backstage::PrintScope::ActiveSheets;
+                }
+            } else {
+                self.alert("This print job may include legacy-note pages. Enable the File tab to review the print settings before printing.".into());
+            }
+            return;
+        }
         if let Err(error) = self.submit_print(params) {
             self.alert(error);
         }
@@ -85,5 +100,85 @@ impl SheetApp {
         } else {
             self.alert(text);
         }
+    }
+}
+
+impl SheetApp {
+    fn quick_print_needs_notice(&self) -> bool {
+        self.services.print_native.is_some()
+            && self
+                .session
+                .active()
+                .and_then(|d| d.wb.sheet(d.wb.active_sheet()))
+                .is_some_and(|sh| sh.print.note_print_mode == Some(gridcraft_engine::model::NotePrintMode::AtEnd) && !sh.comments.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod quick_print_tests {
+    use super::SheetApp;
+    use crate::{
+        Services,
+        backstage::{Page, PrintScope},
+        printing::Printer,
+    };
+    use gridcraft_engine::{
+        Session,
+        model::{Comment, NotePrintMode},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn quick_print_discloses_notes_before_spooling_and_keeps_ordinary_route() {
+        let mut session = Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Services::default());
+        let jobs = Arc::new(AtomicUsize::new(0));
+        let count = jobs.clone();
+        app.services.print_native = Some(Box::new(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let (sender, receiver) = std::sync::mpsc::channel();
+            sender.send(Ok("queued".into())).unwrap();
+            receiver
+        }));
+        app.printing.printers.push(Printer::new("Queue").is_default(true));
+        app.run("ui.printSettings", serde_json::json!({"printer": "Queue"})).unwrap();
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "Body"})).unwrap();
+        let doc = app.session.active_mut().unwrap();
+        let sh = Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap();
+        sh.print.note_print_mode = Some(NotePrintMode::AtEnd);
+        sh.comments.insert(
+            gridcraft_engine::core::CellRef::new(0, 0),
+            Comment {
+                uid: Default::default(),
+                author: String::new(),
+                text: "Note".into(),
+                replies: vec![],
+                other_threads: vec![],
+                threaded: false,
+                resolved: false,
+                visible: false,
+                dates: vec![],
+                note_box: None,
+                preserved_note_text: None,
+            },
+        );
+        app.open_backstage(Page::Print);
+        app.backstage.as_mut().unwrap().print_scope = PrintScope::EntireWorkbook;
+        app.print_now(serde_json::json!({}));
+        let bs = app.backstage.as_ref().unwrap();
+        assert_eq!(bs.page, Page::Print);
+        assert_eq!(bs.print_scope, PrintScope::ActiveSheets);
+        assert_eq!(jobs.load(Ordering::SeqCst), 0);
+
+        app.backstage = None;
+        let doc = app.session.active_mut().unwrap();
+        Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap().print.note_print_mode = Some(NotePrintMode::None);
+        app.print_now(serde_json::json!({}));
+        assert!(app.backstage.is_none());
+        assert_eq!(jobs.load(Ordering::SeqCst), 1);
     }
 }
