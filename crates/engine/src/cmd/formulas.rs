@@ -933,9 +933,16 @@ fn first_showing(wb: &Workbook, a: &gridcraft_calc::Area, error: CellError) -> O
     stored.into_iter().chain(spilled).min().map(|c| (a.sheet, c))
 }
 
-/// Excel's Ctrl+[ / Ctrl+]: select the precedent (or dependent) cells. When they all live on
-/// another sheet, jump there. `all` walks every level (Ctrl+Shift+[ / Ctrl+Shift+]).
-pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) -> Result<Json> {
+/// How dependency tracing formats and commits its result for its caller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TraceSelectionMode {
+    LegacyShortcuts,
+    GoToSpecial,
+}
+
+/// Select precedent or dependent cells with the caller's established range and commit behavior.
+/// Formula shortcuts jump sheets when all results live elsewhere; `all` walks every level.
+pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool, mode: TraceSelectionMode) -> Result<Json> {
     use std::collections::BTreeSet;
     let d = s.doc()?;
     let at = cell_param(s, p, "cell")?.unwrap_or(d.selection.active);
@@ -949,7 +956,7 @@ pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) ->
     while let Some((ks, kc)) = frontier.pop() {
         if precedents {
             for a in d.calc.graph.precedents_of((ks, kc)) {
-                if all {
+                if all && mode == TraceSelectionMode::GoToSpecial {
                     // Keep the referenced area, including blanks, without visiting every
                     // coordinate. Only stored formula cells need further traversal.
                     let Some(sh) = d.wb.sheet(a.sheet) else { continue };
@@ -986,6 +993,20 @@ pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) ->
                             frontier.push((a.sheet, anchor));
                         }
                     }
+                } else if all {
+                    // Legacy Ctrl-bracket keeps its established stored-cell selection shape.
+                    let Some(sh) = d.wb.sheet(a.sheet) else { continue };
+                    for (c, cell) in sh.cells.iter_range(a.range) {
+                        if matches!(cell.value, Value::Empty) {
+                            continue;
+                        }
+                        if seen.insert((a.sheet, c)) {
+                            found.insert((a.sheet, c.a1()));
+                            if cell.formula.is_some() {
+                                frontier.push((a.sheet, c));
+                            }
+                        }
+                    }
                 } else {
                     found.insert((a.sheet, a.range.a1()));
                 }
@@ -1015,6 +1036,20 @@ pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) ->
             return Ok(Json::Null);
         }
         return Err(bad("cell", format!("No {name} cells.")));
+    }
+    if mode == TraceSelectionMode::LegacyShortcuts {
+        let si = found
+            .iter()
+            .find(|(si, _)| *si == sheet)
+            .or_else(|| found.first())
+            .map(|(si, _)| *si)
+            .ok_or_else(|| bad("cell", format!("No {name} cells.")))?;
+        let list: Vec<String> = found.iter().filter(|(s, _)| *s == si).map(|(_, a)| a.clone()).collect();
+        let mut params = json!({"range": list.join(",")});
+        if si != sheet {
+            params["sheet"] = json!(si);
+        }
+        return s.execute("selection.set", params);
     }
     let sheets: std::collections::BTreeSet<_> = found.iter().map(|(si, _)| *si).collect();
     let mut rejected_by_protection = false;
@@ -1128,11 +1163,11 @@ fn trace_selectable_cell(wb: &Workbook, sheet: &gridcraft_model::Sheet, range: R
 }
 
 fn select_precedents(s: &mut Session, p: &Json) -> Result<Json> {
-    select_trace_cells(s, p, true)
+    select_trace_cells(s, p, true, TraceSelectionMode::LegacyShortcuts)
 }
 
 fn select_dependents(s: &mut Session, p: &Json) -> Result<Json> {
-    select_trace_cells(s, p, false)
+    select_trace_cells(s, p, false, TraceSelectionMode::LegacyShortcuts)
 }
 
 fn show_formulas(s: &mut Session, p: &Json) -> Result<Json> {
