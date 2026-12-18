@@ -55,7 +55,9 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             let mut checks = app.grid.filter_checks.clone().unwrap_or_else(|| gridcraft_engine::cmd::data::filter_choices(&wb, si, col));
             // A search narrows the list; Select All and Apply then only cover the matches.
             let mut search = app.grid.filter_search.clone();
-            let field = ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search").desired_width(f32::INFINITY));
+            let search_label = app.ui.language.tr("Search");
+            let field = ui.add(egui::TextEdit::singleline(&mut search).hint_text(search_label).desired_width(f32::INFINITY));
+            ui.ctx().accesskit_node_builder(field.id, |node| node.set_label(search_label));
             if !was_open {
                 field.request_focus();
             }
