@@ -1092,14 +1092,16 @@ fn check_legacy_array_shift(sh: &Sheet, e: &Edit) -> Result<()> {
         _ => None,
     };
     let refused = || EngineError::Other("This operation isn't allowed: it would shift only part of a legacy array formula.".into());
-    // An array starts at its formula cell, so anchors past the shift's cross-axis edge cannot intersect it.
-    let anchor_limit = match axis {
-        Axis::Rows => CellRef::new(MAX_ROWS - 1, r.end.col),
-        Axis::Cols => CellRef::new(r.end.row, MAX_COLS - 1),
-    };
-    let candidates = RangeRef::new(CellRef::default(), anchor_limit);
-    for (anchor, cell) in sh.cells.iter_range(candidates) {
-        let Some(array) = cell.formula.as_ref().and_then(|f| f.array).filter(|array| array.start == anchor) else { continue };
+    for (anchor, cell) in sh.cells.iter() {
+        let Some(array) = cell.formula.as_ref().and_then(|f| f.array) else { continue };
+        // Imported or restored metadata can violate Formula's normal top-left-anchor contract.
+        // Do not let a structural edit move that malformed range as if its coordinates were sound.
+        if array.start != anchor
+            && (affected.is_some_and(|area| area.contains(anchor) || area.intersects(&array))
+                || (deleting && (r.contains(anchor) || r.intersects(&array))))
+        {
+            return Err(refused());
+        }
         if let Some(affected) = affected.filter(|affected| affected.intersects(&array)) {
             let extends_off_sheet = !deleting
                 && match axis {
