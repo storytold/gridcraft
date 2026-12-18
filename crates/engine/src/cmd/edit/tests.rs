@@ -34,6 +34,27 @@ fn regex_replace_rejects_invalid_and_oversized_results_without_editing() {
 }
 
 #[test]
+fn regex_replace_checks_utf16_limit_and_rolls_back() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let text = "a😀".repeat(gridcraft_core::MAX_TEXT_CHARS / 6 + 1);
+    s.execute("range.setValues", json!({"range": "A1:A2", "values": [["a"], [text.clone()]]})).unwrap();
+    let err = s.execute("edit.replace", json!({"what": "^(.+)$", "with": "$1$1", "regex": true})).expect_err("UTF-16 limit");
+    assert!(err.to_string().contains("too long"));
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "a");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A2"})).unwrap()["value"], text);
+}
+
+#[test]
+fn regex_replacement_keeps_unclosed_references_literal() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "pear"})).unwrap();
+    s.execute("edit.replace", json!({"regex": true, "what": "(pear)", "with": "${missing ${also $1"})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "${missing ${also pear");
+}
+
+#[test]
 fn go_to_special_filters_constants_and_formulas_by_value_type() {
     let mut s = Session::new();
     s.new_workbook();

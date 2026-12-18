@@ -30,8 +30,57 @@ pub(super) fn regex_pattern(what: &str, case: bool, whole: bool, enabled: bool) 
     build(what).map(Some).map_err(|e| EngineError::Other(format!("Invalid regular expression: {e}")))
 }
 
+enum ReplacementPart<'a> {
+    Literal(&'a str),
+    Reference(&'a str),
+}
+
+/// Parse once per action. After a missing closing brace, no later reference can close either.
+fn replacement_parts(mut rest: &str) -> Vec<ReplacementPart<'_>> {
+    let mut parts = Vec::new();
+    let mut can_close = true;
+    while let Some(pos) = rest.find('$') {
+        parts.push(ReplacementPart::Literal(&rest[..pos]));
+        rest = &rest[pos + 1..];
+        if let Some(next) = rest.strip_prefix('$') {
+            parts.push(ReplacementPart::Literal("$"));
+            rest = next;
+            continue;
+        }
+        let reference = if let Some(braced) = rest.strip_prefix('{') {
+            if can_close {
+                match braced.find('}') {
+                    Some(end) => {
+                        rest = &braced[end + 1..];
+                        Some(&braced[..end])
+                    }
+                    None => {
+                        can_close = false;
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            let len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+            (len > 0).then(|| {
+                let name = &rest[..len];
+                rest = &rest[len..];
+                name
+            })
+        };
+        parts.push(match reference {
+            Some(name) => ReplacementPart::Reference(name),
+            None => ReplacementPart::Literal("$"),
+        });
+    }
+    parts.push(ReplacementPart::Literal(rest));
+    parts
+}
+
 /// Expand regex-style references directly into the bounded output, including empty matches.
-fn regex_replace_within(text: &str, re: &regex::Regex, with: &str, limit: usize) -> Option<String> {
+fn regex_replace_within(text: &str, re: &regex::Regex, parts: &[ReplacementPart<'_>], limit: usize) -> Option<String> {
     fn append(out: &mut String, s: &str, limit: usize) -> Option<()> {
         if s.len() > limit.saturating_sub(out.len()) {
             return None;
@@ -44,32 +93,10 @@ fn regex_replace_within(text: &str, re: &regex::Regex, with: &str, limit: usize)
     for caps in re.captures_iter(text) {
         let m = caps.get(0)?;
         append(&mut out, &text[end..m.start()], limit)?;
-        let mut rest = with;
-        while let Some(pos) = rest.find('$') {
-            append(&mut out, &rest[..pos], limit)?;
-            rest = &rest[pos + 1..];
-            if let Some(next) = rest.strip_prefix('$') {
-                append(&mut out, "$", limit)?;
-                rest = next;
-            } else {
-                let reference = if let Some(braced) = rest.strip_prefix('{') {
-                    if let Some(end) = braced.find('}') {
-                        rest = &braced[end + 1..];
-                        Some(&braced[..end])
-                    } else {
-                        None
-                    }
-                } else {
-                    let len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
-                    if len == 0 {
-                        None
-                    } else {
-                        let name = &rest[..len];
-                        rest = &rest[len..];
-                        Some(name)
-                    }
-                };
-                if let Some(name) = reference {
+        for part in parts {
+            match part {
+                ReplacementPart::Literal(literal) => append(&mut out, literal, limit)?,
+                ReplacementPart::Reference(name) => {
                     let m = match name.parse::<usize>() {
                         Ok(i) => caps.get(i),
                         Err(_) => caps.name(name),
@@ -77,12 +104,9 @@ fn regex_replace_within(text: &str, re: &regex::Regex, with: &str, limit: usize)
                     if let Some(m) = m {
                         append(&mut out, m.as_str(), limit)?;
                     }
-                } else {
-                    append(&mut out, "$", limit)?;
                 }
             }
         }
-        append(&mut out, rest, limit)?;
         end = m.end();
     }
     append(&mut out, &text[end..], limit)?;
@@ -266,6 +290,7 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
     let case = bool_param(p, "matchCase").unwrap_or(false);
     let whole = bool_param(p, "wholeCell").unwrap_or(false);
     let regex = regex_pattern(&what, case, whole, bool_param(p, "regex").unwrap_or(false))?;
+    let parts = regex.as_ref().map(|_| replacement_parts(with));
     let all = bool_param(p, "all").unwrap_or(true);
     let workbook = str_param(p, "within") == Some("workbook");
     let selection = (str_param(p, "within") == Some("selection")).then(|| s.doc().map(|d| d.selection.clone())).transpose()?;
@@ -289,8 +314,8 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                 if !regex.as_ref().map_or_else(|| matches(&text, &what, case, whole), |re| re.is_match(&text)) {
                     continue;
                 }
-                let new = if let Some(re) = &regex {
-                    regex_replace_within(&text, re, with, REPLACE_CELL_MAX_BYTES)
+                let new = if let (Some(re), Some(parts)) = (&regex, &parts) {
+                    regex_replace_within(&text, re, parts, REPLACE_CELL_MAX_BYTES)
                 } else if whole {
                     (with.len() <= REPLACE_CELL_MAX_BYTES).then(|| with.to_string())
                 } else if case {
@@ -298,7 +323,13 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                 } else {
                     replace_ci_within(&text, &what, with, REPLACE_CELL_MAX_BYTES)
                 };
-                let new = new.filter(|n| n.chars().count() <= REPLACE_CELL_MAX_CHARS);
+                let new = new.filter(|n| {
+                    if regex.is_some() {
+                        n.encode_utf16().count() <= gridcraft_core::MAX_TEXT_CHARS
+                    } else {
+                        n.chars().count() <= REPLACE_CELL_MAX_CHARS
+                    }
+                });
                 let Some(new) = new else {
                     return Err(EngineError::Other(format!("The replacement makes the text of {} too long.", c.a1())));
                 };
