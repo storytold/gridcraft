@@ -215,11 +215,9 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
             && let Some(table) = sh.tables.iter_mut().find(|table| table_hosts_filter(table, af.range))
             && let Some(table_col) = af.range.start.col.checked_add(off).and_then(|col| col.checked_sub(table.range.start.col))
             && table_col < table.range.width()
+            && crit.is_none()
         {
             table.filter.retain(|(saved_col, _)| *saved_col != table_col);
-            if let Some(criterion) = crit.clone() {
-                table.filter.push((table_col, criterion));
-            }
         }
         apply_filter(&mut cx.wb, sheet);
         cx.structural = true;
