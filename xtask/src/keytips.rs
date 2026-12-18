@@ -18,9 +18,9 @@ const TABS: &[&str] = &["File", "Home", "Insert", "Draw", "Page Layout", "Formul
 /// something observable" so the checked-in file stays byte-identical everywhere.
 const ENV_SENSITIVE: &[&str] = &["review.spelling"];
 
-/// Commands that the UI turns into a dialog when invoked menu-style with no params (the engine
-/// command itself errors without them). Never probed; their tests assert the dialog opens.
-const UI_DIALOG_COMMANDS: &[(&str, &str)] = &[("insert.recommendedCharts", "recommendedCharts")];
+/// Commands whose menu-style empty-params invocation opens a dialog. Their generated
+/// tests assert the dialog route rather than a replay-journal entry.
+const UI_DIALOG_COMMANDS: &[(&str, &str)] = &[("insert.recommendedCharts", "recommendedCharts"), ("insert.picture", "insertPicture")];
 
 /// Format generated source through `rustfmt` so the checked-in file matches
 /// the emitter byte-for-byte.
@@ -304,8 +304,13 @@ fn render_tests(entries: &[Entry], probe: &Probe) -> String {
             ),
             "command" if UI_DIALOG_COMMANDS.iter().any(|(c, _)| *c == e.target) => {
                 let dialog = UI_DIALOG_COMMANDS.iter().find(|(c, _)| *c == e.target).map_or("", |(_, d)| d);
+                let preview = if e.target == "insert.recommendedCharts" {
+                    "// The dialog previews chart types for the selected data, so the sheet needs some.\n    h.state_mut().session.execute(\"range.setValues\", serde_json::json!({\"range\": \"A1\", \"values\": [[\"Fruit\", \"Sales\"], [\"Apples\", 5], [\"Pears\", 3]]})).unwrap();\n    h.state_mut().session.execute(\"selection.set\", serde_json::json!({\"range\": \"A1:B3\"})).unwrap();\n    "
+                } else {
+                    ""
+                };
                 format!(
-                    "// The dialog previews chart types for the selected data, so the sheet needs some.\n    h.state_mut().session.execute(\"range.setValues\", serde_json::json!({{\"range\": \"A1\", \"values\": [[\"Fruit\", \"Sales\"], [\"Apples\", 5], [\"Pears\", 3]]}})).unwrap();\n    h.state_mut().session.execute(\"selection.set\", serde_json::json!({{\"range\": \"A1:B3\"}})).unwrap();\n    sequence(&mut h, {seq:?}, false);\n    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some({dialog:?}), \"{seq} must open the {dialog} dialog\");",
+                    "{preview}sequence(&mut h, {seq:?}, false);\n    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some({dialog:?}), \"{seq} must open the {dialog} dialog\");",
                     seq = e.seq,
                 )
             }

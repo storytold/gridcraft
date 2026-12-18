@@ -1171,7 +1171,7 @@ fn keytip_nfp_() {
 fn keytip_nfpf_() {
     let mut h = harness(blank());
     sequence(&mut h, "NFPF", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NFPF must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NFPF must open the insertPicture dialog");
 }
 
 #[test]
@@ -1224,7 +1224,7 @@ fn keytip_nj_() {
 fn keytip_nm1t_() {
     let mut h = harness(blank());
     sequence(&mut h, "NM1T", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NM1T must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NM1T must open the insertPicture dialog");
 }
 
 #[test]
@@ -1260,28 +1260,28 @@ fn keytip_np_() {
 fn keytip_npb_() {
     let mut h = harness(blank());
     sequence(&mut h, "NPB", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NPB must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NPB must open the insertPicture dialog");
 }
 
 #[test]
 fn keytip_npf_() {
     let mut h = harness(blank());
     sequence(&mut h, "NPF", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NPF must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NPF must open the insertPicture dialog");
 }
 
 #[test]
 fn keytip_npi_() {
     let mut h = harness(blank());
     sequence(&mut h, "NPI", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NPI must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NPI must open the insertPicture dialog");
 }
 
 #[test]
 fn keytip_npo_() {
     let mut h = harness(blank());
     sequence(&mut h, "NPO", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NPO must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NPO must open the insertPicture dialog");
 }
 
 #[test]
@@ -1946,14 +1946,14 @@ fn keytip_af1_() {
 fn keytip_af1c_() {
     let mut h = harness(blank());
     sequence(&mut h, "AF1C", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "AF1C must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "AF1C must open the insertPicture dialog");
 }
 
 #[test]
 fn keytip_af1p_() {
     let mut h = harness(blank());
     sequence(&mut h, "AF1P", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "AF1P must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "AF1P must open the insertPicture dialog");
 }
 
 #[test]
