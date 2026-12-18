@@ -490,6 +490,46 @@ fn inactive_table_does_not_mask_an_overlapping_unhosted_sheet_filter() {
 }
 
 #[test]
+fn clearing_unhosted_sheet_filter_preserves_competing_table_rows() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Sheet group", "Sheet value", "Table group", "Table value"], ["Keep", "a", "Keep", 1], ["Drop", "b", "Keep", 2], ["Keep", "c", "Drop", 3]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "C1:D4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter_button = true;
+        sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("A1:B4").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })],
+        });
+    }
+
+    s.execute("selection.set", json!({"cell": "C1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.is_row_hidden(2), "the sheet-only criterion excludes this row before Clear");
+        assert!(sh.is_row_hidden(3), "the independent table criterion excludes this row before Clear");
+    }
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().rows.entry(4).or_default().hidden = true;
+
+    s.execute("selection.set", json!({"cell": "B1"})).unwrap();
+    s.execute("data.clearFilter", json!({})).unwrap();
+
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty(), "Clear removes the selected sheet criterion");
+    assert!(!sh.tables[0].filter.is_empty(), "the independent table criterion remains active");
+    assert!(!sh.is_row_hidden(2), "the row excluded only by the sheet criterion is restored");
+    assert!(sh.is_row_hidden(3), "the competing table exclusion remains effective");
+    assert!(sh.is_row_hidden(4), "Clear does not update rows outside the sheet filter range");
+}
+
+#[test]
 fn active_table_filter_still_takes_priority_over_an_overlapping_sheet_filter() {
     let mut s = Session::new();
     s.new_workbook();

@@ -970,10 +970,28 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
                 reapply_filter_range(&mut cx.wb, sheet, visibility_range, index);
             }
             FilterTarget::Sheet => {
-                if let Some(af) = cx.sheet_mut(sheet)?.autofilter.as_mut() {
-                    af.criteria.clear();
+                let range = {
+                    let sh = cx.sheet_mut(sheet)?;
+                    let range = sh.autofilter.as_ref().map(|af| af.range);
+                    if let Some(af) = sh.autofilter.as_mut() {
+                        af.criteria.clear();
+                    }
+                    range
+                };
+                let remaining_filters = cx.wb.sheet(sheet).and_then(|sh| {
+                    let legacy_visibility_path = sh.protection.as_ref().is_some_and(|protection| !protection.format_rows);
+                    if legacy_visibility_path || hosted_filter_table(sh).is_some() {
+                        None
+                    } else {
+                        range.map(|range| (range, collect_sheet_filters(sh)))
+                    }
+                });
+                if let Some((range, filters)) = remaining_filters {
+                    apply_filter_specs_to_range(&mut cx.wb, sheet, range, filters);
+                } else {
+                    // Preserve the established worksheet-only behavior for hosted or protected filters.
+                    apply_filter(&mut cx.wb, sheet);
                 }
-                apply_filter(&mut cx.wb, sheet);
             }
             FilterTarget::OverlappingSheet { table_index, range } => {
                 if let Some(af) = cx.sheet_mut(sheet)?.autofilter.as_mut() {
