@@ -644,3 +644,21 @@ fn over_limit_warning_counts_shared_followers_but_not_python_cells() {
     assert!(c1.py.is_some() && c1.formula.is_none());
     assert!(!rep.warnings.iter().any(|w| w.contains("8192")), "{:?}", rep.warnings);
 }
+
+/// #4437 review: an array formula the grid parser refuses but that reads as a Python cell keeps
+/// its range, so the rest of the range stays the Python cell's cached result.
+#[test]
+fn refused_python_array_keeps_its_spill_range() {
+    use gridcraft_core::{CellRef, RangeRef, Value};
+    let py = format!("_xlfn._xlws.PY(\"[1,2]\"{},0)", "&amp;\"\"".repeat(2_800));
+    let body = format!(
+        r#"<sheetData><row r="1"><c r="A1"><f t="array" ref="A1:A2">{py}</f><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row></sheetData>"#
+    );
+    let (wb, _) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
+    let s = wb.sheet(0).unwrap();
+    let a1 = CellRef::parse("A1").unwrap();
+    let a2 = CellRef::parse("A2").unwrap();
+    assert!(s.cell(a1).is_some_and(|c| c.py.is_some()));
+    assert_eq!(s.spill_ranges.get(&a1).copied(), RangeRef::parse("A1:A2"));
+    assert_eq!(s.spill.get(&a2).cloned(), Some(Value::Number(2.0)));
+}

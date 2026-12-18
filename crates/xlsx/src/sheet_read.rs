@@ -684,6 +684,15 @@ fn read_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &El, pos
         }
     };
     if py.is_some() {
+        // An array formula the grid parser refused registered no range; as a Python cell it
+        // still owns the cached values of its range.
+        if let Some(f) = c.child("f")
+            && f.attr("t") == Some("array")
+            && let Some(range) = f.attr("ref").and_then(RangeRef::parse)
+            && !range.is_single()
+        {
+            push_dynamic(st, range);
+        }
         record_python_spill(st, sheet, pos);
     }
     if formula.is_some()
