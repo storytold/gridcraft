@@ -273,6 +273,13 @@ fn with(p: &Json, key: &str, v: Json) -> Json {
     Json::Object(m)
 }
 
+/// Whether changing a cell's style from `old` to `new` can change what `fit_row_height` computes.
+fn style_affects_row_height(old: &Style, new: &Style) -> bool {
+    old.font.size != new.font.size
+        || old.align.wrap != new.align.wrap
+        || (new.align.wrap && (old.font.bold != new.font.bold || old.num_fmt != new.num_fmt))
+}
+
 /// Applies `f` to the style of every targeted cell (whole rows/columns set the line format too).
 pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
@@ -294,7 +301,14 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 }
             };
         }
-        let mut cache: std::collections::HashMap<StyleId, StyleId> = std::collections::HashMap::new();
+        let mut cache: std::collections::HashMap<StyleId, (StyleId, bool)> = std::collections::HashMap::new();
+        let derive = |styles: &mut gridcraft_model::StyleTable, cache: &mut std::collections::HashMap<StyleId, (StyleId, bool)>, cur: StyleId| {
+            *cache.entry(cur).or_insert_with(|| {
+                let new = styles.derive(cur, &f);
+                let fits = new != cur && style_affects_row_height(styles.get(cur), styles.get(new));
+                (new, fits)
+            })
+        };
         for r in &ranges {
             let full_rows = r.is_full_rows();
             let full_cols = r.is_full_cols();
@@ -307,7 +321,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                         let info = if full_rows && !full_cols { sh.and_then(|s| s.rows.get(&line)) } else { sh.and_then(|s| s.cols.get(&line)) };
                         info.and_then(|i| i.style).unwrap_or_default()
                     };
-                    let new = *cache.entry(cur).or_insert_with(|| cx.wb.styles.derive(cur, &f));
+                    let (new, _) = derive(&mut cx.wb.styles, &mut cache, cur);
                     guard_flags!(cur, new);
                     let sh = cx.sheet_mut(sheet)?;
                     let map = if full_rows && !full_cols { &mut sh.rows } else { &mut sh.cols };
@@ -317,26 +331,30 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 let cells: Vec<(CellRef, StyleId)> =
                     cx.wb.sheet(sheet).map(|sh| sh.cells.iter_range(*r).map(|(c, x)| (c, x.style)).collect()).unwrap_or_default();
                 for (c, st) in &cells {
-                    let new = *cache.entry(*st).or_insert_with(|| cx.wb.styles.derive(*st, &f));
+                    let (new, fits) = derive(&mut cx.wb.styles, &mut cache, *st);
                     guard_flags!(*st, new);
                     cx.sheet_mut(sheet)?.set_style(*c, new);
+                    if fits {
+                        cx.fit_rows.push((sheet, c.row));
+                    }
                 }
-                // Formatting touched these cells: re-fit their rows (Excel auto-fits).
-                cx.fit_rows.extend(cells.iter().map(|(c, _)| (sheet, c.row)));
                 continue;
             }
             if r.count() > 4_000_000 {
                 return Err(bad("format", "selection too large to format cell by cell"));
             }
-            if r.height() <= 100_000 {
-                cx.fit_rows.extend((r.start.row..=r.end.row).map(|row| (sheet, row)));
-            }
+            let track_fit = r.height() <= 100_000;
+            let mut last_fit_row = None;
             for c in r.iter() {
                 let st = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
-                let new = *cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
+                let (new, fits) = derive(&mut cx.wb.styles, &mut cache, st);
                 if new != st {
                     guard_flags!(st, new);
                     cx.sheet_mut(sheet)?.set_style(c, new);
+                    if track_fit && fits && last_fit_row != Some(c.row) {
+                        cx.fit_rows.push((sheet, c.row));
+                        last_fit_row = Some(c.row);
+                    }
                 }
             }
         }
