@@ -183,6 +183,33 @@ fn sorting_by_the_seeded_column_orders_the_rows() {
     assert_eq!(nums, vec![10, 20, 30], "sort ran on the seeded column B");
 }
 
+/// A whole-row selection keeps custom row geometry with each sorted record through Custom Sort.
+#[test]
+fn custom_sort_preserves_whole_row_geometry_after_range_trimming() {
+    let mut s = sales();
+    s.execute("home.rowHeight", json!({"rows": "2:2", "height": 48})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "3:3", "height": 24})).unwrap();
+    s.execute("selection.set", json!({"range": "1:4"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().run("data.sort", json!({})).unwrap();
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Key {
+        key: Key::Enter,
+        physical_key: Some(Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(2);
+    let state = h.state();
+    let sh = state.session.active().unwrap().wb.active().unwrap();
+    assert_eq!(sh.value(gridcraft_engine::core::CellRef::new(1, 0)).as_text(), Some("Jan"));
+    assert_eq!(sh.rows[&1].size, Some(24.0), "the January record keeps its custom height");
+    assert_eq!(sh.value(gridcraft_engine::core::CellRef::new(3, 0)).as_text(), Some("Mar"));
+    assert_eq!(sh.rows[&3].size, Some(48.0), "the March record keeps its custom height");
+    assert_eq!(state.session.active().unwrap().selection.a1(), "1:4", "confirm restores the opening whole-row selection");
+}
+
 /// A request whose range cannot be read opens nothing, so OK cannot sort the selection instead.
 #[test]
 fn sort_dialog_rejects_an_invalid_range_instead_of_sorting_the_selection() {
