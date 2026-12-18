@@ -150,6 +150,7 @@ fn chart_part_matches(rel_type: &str, name: &str, content_type: &str) -> bool {
         "http://schemas.microsoft.com/office/2014/relationships/chartEx" => Some("chartEx"),
         "http://schemas.microsoft.com/office/2011/relationships/chartStyle" => Some("chartStyle"),
         "http://schemas.microsoft.com/office/2011/relationships/chartColorStyle" => Some("chartColorStyle"),
+        "http://schemas.microsoft.com/office/2007/relationships/hdphoto" => Some("hdphoto"),
         _ => None,
     });
     let Some(kind) = kind else { return false };
@@ -168,7 +169,8 @@ fn chart_part_matches(rel_type: &str, name: &str, content_type: &str) -> bool {
             (name.starts_with("xl/theme/") && name != "xl/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.themeOverride+xml")
         }
         "package" => (name.starts_with("xl/embeddings/"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
-        "image" => {
+        "oleObject" => (name.starts_with("xl/embeddings/"), "application/vnd.openxmlformats-officedocument.oleObject"),
+        "image" | "hdphoto" => {
             let is_image = content_type.split_once('/').is_some_and(|(t, s)| t.eq_ignore_ascii_case("image") && !s.is_empty());
             return name.starts_with("xl/media/") && is_image;
         }
@@ -488,6 +490,56 @@ mod tests {
         let style_part = parts.get(&style.target).ok_or("fixture style")?;
         assert!(!chart_part_matches(&image.rel_type, "xl/charts/preview.svg", &image_part.content_type));
         assert!(!chart_part_matches(&image.rel_type, &image.target, &style_part.content_type));
+        Ok(())
+    }
+
+    /// A chart's OLE embedding and HD Photo are kept like its other parts: each is accepted in the
+    /// folder and with the content type its kind uses, and a kind outside the list still makes the
+    /// graph unreadable.
+    #[test]
+    fn native_chart_sheets_keep_ole_embeddings_and_hd_photos_where_their_kind_belongs() -> Result<(), Box<dyn std::error::Error>> {
+        const OLE_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject";
+        const PHOTO_REL: &str = "http://schemas.microsoft.com/office/2007/relationships/hdphoto";
+        const OLE_TYPE: &str = "application/vnd.openxmlformats-officedocument.oleObject";
+        let part = |name: &str, content_type: &str| json!({ "name": name, "content_type": content_type, "data": crate::b64::encode(b"bytes"), "rels": json!([]) });
+        // The chart (part 2) keeps its style and picture and also reaches one embedded part through `kind`.
+        let graph = |kind: &str, target: &str, extra: serde_json::Value| {
+            let mut graph = native_graph();
+            if let Some(rels) = graph["parts"][2]["rels"].as_array_mut() {
+                rels.push(json!({ "id": "rId3", "rel_type": kind, "target": target, "external": false }));
+            }
+            if let Some(parts) = graph["parts"].as_array_mut() {
+                parts.push(extra);
+            }
+            graph
+        };
+        let accepted = |graph: serde_json::Value| -> Result<bool, serde_json::Error> {
+            let mut book = serde_json::to_value(Workbook::new())?;
+            book["chart_sheets"] = graph;
+            let book: Workbook = serde_json::from_value(book)?;
+            Ok(book.preserved.is_some_and(|p| !p.chart_sheets_unreadable && p.sheets.len() == 1))
+        };
+        let ole = part("xl/embeddings/oleObject1.bin", OLE_TYPE);
+        let photo = part("xl/media/hdphoto1.wdp", "image/vnd.ms-photo");
+
+        // Accepted: the OLE object in the embeddings folder, and the HD Photo in the media folder.
+        let mut ole_graph = graph(OLE_REL, "xl/embeddings/oleObject1.bin", ole.clone());
+        assert!(accepted(ole_graph.clone())?);
+        let photo_graph = graph(PHOTO_REL, "xl/media/hdphoto1.wdp", photo);
+        assert!(accepted(photo_graph.clone())?);
+
+        // Rejected: the same kinds outside their folder or under the wrong content type.
+        ole_graph["parts"][5]["name"] = json!("xl/media/oleObject1.bin");
+        ole_graph["parts"][2]["rels"][2]["target"] = json!("xl/media/oleObject1.bin");
+        assert!(!accepted(ole_graph)?);
+        let mut wrong_type = photo_graph;
+        wrong_type["parts"][5]["content_type"] = json!("application/octet-stream");
+        assert!(!accepted(wrong_type)?);
+        assert!(!accepted(graph(OLE_REL, "xl/embeddings/oleObject1.bin", part("xl/embeddings/oleObject1.bin", "image/png")))?);
+
+        // Rejected: a kind outside the list, even when it points at a valid embedded part.
+        let unlisted = graph("http://schemas.openxmlformats.org/officeDocument/2006/relationships/vbaProject", "xl/embeddings/oleObject1.bin", ole);
+        assert!(!accepted(unlisted)?);
         Ok(())
     }
 
