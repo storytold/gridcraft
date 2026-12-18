@@ -96,14 +96,18 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
                 }
                 if frames.len() >= MAX_TABLE_DEPTH {
                     ignored_depth = 1;
-                } else if let Some(parent) = frames.last() {
+                } else if let Some(parent) = frames.last_mut() {
                     // An open cell with no row yet will open one when it closes: reserve it.
                     let host_row = usize::from(parent.grid.rows.is_empty() && parent.cell.is_some());
                     let used_rows = parent.grid.rows.len().saturating_add(parent.pending_nested.len()).saturating_add(host_row);
                     let rem_rows = parent.grid.max_rows.saturating_sub(used_rows);
                     // Hold back what the open host cell still needs so the nested table can't drop it.
-                    let reserve = parent.cell.as_ref().map_or(0, |c| parent.grid.cells_needed(c.colspan));
-                    frames.push(TableFrame::new(rem_rows, max_cols, parent.grid.budget.saturating_sub(reserve)));
+                    // Its row, column and the rowspans above can't change while it stays open, so the
+                    // count is worked out once per host cell, not at every nested table.
+                    let grid = &parent.grid;
+                    let reserve = parent.cell.as_mut().map_or(0, |c| *c.reserve.get_or_insert_with(|| grid.cells_needed(c.colspan)));
+                    let budget = parent.grid.budget.saturating_sub(reserve);
+                    frames.push(TableFrame::new(rem_rows, max_cols, budget));
                 } else {
                     frames.push(TableFrame::new(max_rows, max_cols, MAX_HTML_CELLS));
                 }
@@ -129,7 +133,8 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
                         attr(attrs, "x:num").or_else(|| attr(attrs, "sdval")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
                     let colspan = span(attrs, "colspan", MAX_SPAN);
                     let rowspan = span(attrs, "rowspan", MAX_ROW_SPAN);
-                    frame.cell = Some(OpenCell { cell: HtmlCell { text: String::new(), num, header: name == "th" }, colspan, rowspan });
+                    frame.cell =
+                        Some(OpenCell { cell: HtmlCell { text: String::new(), num, header: name == "th" }, colspan, rowspan, reserve: None });
                 }
             }
             ("td" | "th", true) => {
@@ -223,6 +228,8 @@ struct OpenCell {
     cell: HtmlCell,
     colspan: usize,
     rowspan: usize,
+    /// Cells it will take when it closes ([`Grid::cells_needed`]), counted at its first nested table.
+    reserve: Option<usize>,
 }
 
 /// The table being read, with its size limits.
@@ -277,7 +284,7 @@ impl Grid {
     /// Closes the open cell (if any) into the current row, decoding its text: first past the
     /// columns a `rowspan` above still covers, then the cell, then a placeholder per extra column.
     fn finish(&mut self, open: &mut Option<OpenCell>) {
-        let Some(OpenCell { mut cell, colspan, rowspan }) = open.take() else { return };
+        let Some(OpenCell { mut cell, colspan, rowspan, .. }) = open.take() else { return };
         if self.full {
             // A rejected row's cells must not land in the last accepted row.
             return;
@@ -660,6 +667,18 @@ mod tests {
         let rows = table_cells(&html, usize::MAX, usize::MAX);
         assert_eq!(rows.len(), 1 + 200_000);
         assert_eq!(rows[0][0].text, "W");
+    }
+
+    #[test]
+    fn nested_tables_in_one_open_host_cell_count_its_reserve_once() {
+        // The host cell sits past 16,383 covered columns; empty nested tables use no budget, so
+        // only the cached reserve keeps this from rescanning the coverage at every table.
+        let html =
+            format!("<table><tr><td colspan=16383 rowspan=1048576>W</td></tr><tr><td>H{}</td></tr></table>", "<table><tr></table>".repeat(100_000));
+        let rows = table_cells(&html, usize::MAX, usize::MAX);
+        assert_eq!(rows.len(), 2 + 100_000);
+        assert_eq!(rows[1].len(), 16_384);
+        assert_eq!(rows[1][16_383].text.trim(), "H");
     }
 
     #[test]
