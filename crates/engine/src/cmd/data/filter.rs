@@ -219,7 +219,17 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         {
             table.filter.retain(|(saved_col, _)| *saved_col != table_col);
         }
-        apply_filter(&mut cx.wb, sheet);
+        let hosted_full_data = cx.wb.sheet(sheet).and_then(|sh| {
+            let index = hosted_filter_table(sh)?;
+            let af = sh.autofilter.as_ref()?;
+            let range = sh.tables.get(index).and_then(table_filter_range)?;
+            (af.range.end.row == range.end.row).then_some((index, range))
+        });
+        if let Some((index, range)) = hosted_full_data {
+            reapply_filter_range(&mut cx.wb, sheet, range, index);
+        } else {
+            apply_filter(&mut cx.wb, sheet);
+        }
         cx.structural = true;
         Ok(Json::Null)
     })?;

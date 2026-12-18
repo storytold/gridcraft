@@ -304,6 +304,48 @@ fn reapplying_a_table_uses_live_projection_over_competing_table_saved_criteria()
 }
 
 #[test]
+fn filter_by_on_full_hosted_table_preserves_competing_and_saved_filters() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Group", "Id", "Kind", "Flag"], ["Keep", 1, "yes", "x"], ["Drop", 2, "yes", "x"], ["Keep", 3, "no", "x"], ["Keep", 4, "yes", "y"]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:B5", "header": true})).unwrap();
+    s.execute("insert.table", json!({"range": "C1:D5", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
+        sh.tables[1].filter = vec![(1, FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter { range: RangeRef::parse("C1:D5").unwrap(), criteria: vec![] });
+    }
+    s.execute("selection.set", json!({"cell": "C2"})).unwrap();
+
+    s.execute("data.filterBy", json!({"column": "C", "values": ["yes"]})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(!sh.is_row_hidden(1));
+        assert!(sh.is_row_hidden(2), "the independent table's filter stays effective");
+        assert!(sh.is_row_hidden(3), "the hosted criterion stays effective");
+        assert!(sh.is_row_hidden(4), "the unrelated saved column stays effective");
+        assert_eq!(sh.tables[1].filter.len(), 1);
+        assert_eq!(sh.tables[1].filter[0].0, 1);
+        assert_eq!(sh.autofilter.as_ref().unwrap().criteria.len(), 1);
+    }
+
+    s.execute("data.filterBy", json!({"column": "C", "clear": true})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1));
+    assert!(sh.is_row_hidden(2), "clearing the hosted criterion retains the competing table filter");
+    assert!(!sh.is_row_hidden(3), "clearing the hosted criterion reveals its formerly excluded row");
+    assert!(sh.is_row_hidden(4), "clearing the hosted criterion retains the separate saved-column criterion");
+    assert_eq!(sh.tables[1].filter.len(), 1);
+    assert_eq!(sh.tables[1].filter[0].0, 1);
+    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
+}
+
+#[test]
 fn reopened_table_reapply_updates_subtotal_after_40_50_60_edits() {
     let mut s = Session::new();
     s.new_workbook();
