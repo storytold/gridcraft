@@ -460,6 +460,69 @@ fn single_line_wrapped_top_text_visible_in_short_row() {
     );
 }
 
+/// Words with descenders have glyph bottoms equal to their line-box
+/// bottom, so a row shorter than the line box must still show them.
+#[test]
+fn single_line_wrapped_top_text_with_descenders_visible_in_short_row() {
+    for text_value in ["Living", "Sample", "Row height"] {
+        let build = |height: f64| {
+            harness(|s| {
+                s.execute("home.columnWidth", json!({"cols": "B:B", "chars": 30})).unwrap();
+                s.execute("cell.set", json!({"cell": "B3", "input": text_value})).unwrap();
+                s.execute("home.wrapText", json!({"range": "B3", "on": true})).unwrap();
+                s.execute("home.formatCells", json!({"range": "B3", "style": {"align": {"v": "Top"}}})).unwrap();
+                s.execute("home.rowHeight", json!({"rows": "3:3", "height": height})).unwrap();
+            })
+        };
+
+        let probe = build(80.0);
+        let probe_cell = cell_rect(&probe, "B3");
+        let (logical_offset, z) = {
+            let text = probe
+                .output()
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(t) if t.galley.job.text == text_value => Some(t.clone()),
+                    _ => None,
+                })
+                .expect("expected the wrapped text shape");
+            assert_eq!(text.galley.rows.len(), 1, "text must stay on one line");
+            let app = probe.state();
+            let sheet = app.session.active().unwrap().wb.active().unwrap();
+            let z = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll).z;
+            (text.pos.y + text.galley.rows[0].rect().bottom() - probe_cell.top(), z)
+        };
+
+        // 90% of the way down the line box.
+        let row_height = (logical_offset * 0.9 / z) as f64;
+        let h = build(row_height);
+        let cell = cell_rect(&h, "B3");
+
+        let (text, clip) = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.job.text == text_value => Some((t.clone(), shape.clip_rect)),
+                _ => None,
+            })
+            .expect("expected the wrapped text shape");
+
+        assert_eq!(text.galley.rows.len(), 1, "{text_value}: text must stay on one line");
+        assert!(
+            text.pos.y + text.galley.rows[0].rect().bottom() > cell.bottom() + 0.01,
+            "{text_value}: test setup must cross the cell bottom with the line box, cell={cell:?}"
+        );
+        assert!(
+            clip.top() >= cell.top() - 0.5 && clip.bottom() <= cell.bottom() + 0.5,
+            "{text_value}: clip must stay inside its cell: clip={clip:?}"
+        );
+        let visible = text.visual_bounding_rect().intersect(clip);
+        assert!(visible.height() > 0.5, "{text_value}: text must be visible: visible={visible:?}, clip={clip:?}, cell={cell:?}");
+    }
+}
+
 /// Issue #2752: the viewport bottom can cut through a line
 /// that otherwise fits fully inside a wrapped cell.
 #[test]
