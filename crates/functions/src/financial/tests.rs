@@ -403,6 +403,15 @@ fn accrint_calc_method_false_keeps_accrual_before_the_last_coupon() {
     close_tol(ev("ACCRINT", args(false)), 75.0, 1e-9);
 }
 
+/// With an issue date well before first_interest, FALSE starts one coupon period before
+/// first_interest (37.5 in Excel), not at issue (87.5) or the last coupon (12.5).
+#[test]
+fn accrint_calc_method_false_starts_one_period_before_first_interest() {
+    let args = |m: bool| vec![d(2022, 1, 1), d(2023, 7, 1), d(2023, 10, 1), n(0.05), n(1000.0), n(2.0), n(0.0), b(m)];
+    close_tol(ev("ACCRINT", args(false)), 37.5, 1e-9);
+    close_tol(ev("ACCRINT", args(true)), 87.5, 1e-9);
+}
+
 /// Excel truncates ACCRINTM's dates to whole days and accrues nothing when issue equals
 /// settlement, in every basis and both date systems; only issue after settlement is #NUM! (#4096).
 #[test]
