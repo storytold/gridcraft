@@ -216,18 +216,24 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
                 a.criteria.push((off, c));
             }
         }
-        if let Some(af) = sh.autofilter.as_ref().cloned()
-            && let Some(table) = sh.tables.iter_mut().find(|table| table_hosts_filter(table, af.range))
-            && let Some(table_col) = af.range.start.col.checked_add(off).and_then(|col| col.checked_sub(table.range.start.col))
-            && table_col < table.range.width()
-            && crit.is_none()
+        let hosted_index = cx.wb.sheet(sheet).filter(|sh| table_aware_filtering_allowed(sh)).and_then(hosted_filter_table);
+        if crit.is_none()
+            && let Some(index) = hosted_index
+            && let Some(table_col) = cx.wb.sheet(sheet).and_then(|sh| {
+                let af = sh.autofilter.as_ref()?;
+                let table = sh.tables.get(index)?;
+                let table_col = af.range.start.col.checked_add(off)?.checked_sub(table.range.start.col)?;
+                (table_col < table.range.width()).then_some(table_col)
+            })
+            && let Some(table) = cx.sheet_mut(sheet)?.tables.get_mut(index)
         {
             table.filter.retain(|(saved_col, _)| *saved_col != table_col);
         }
-        let hosted = cx.wb.sheet(sheet).filter(|sh| !sh.protection.as_ref().is_some_and(|protection| !protection.format_rows)).and_then(|sh| {
-            let index = hosted_filter_table(sh)?;
-            let af = sh.autofilter.as_ref()?;
-            Some((af.range, collect_hosted_filter_by_specs(sh, index, af)))
+        let hosted = hosted_index.and_then(|index| {
+            cx.wb.sheet(sheet).and_then(|sh| {
+                let af = sh.autofilter.as_ref()?;
+                Some((af.range, collect_hosted_filter_by_specs(sh, index, af)))
+            })
         });
         if let Some((range, filters)) = hosted {
             apply_filter_specs_to_range(&mut cx.wb, sheet, range, filters);
@@ -837,6 +843,10 @@ fn hosted_filter_table(sh: &Sheet) -> Option<usize> {
     sh.tables.iter().position(|table| table_filter_range(table).is_some() && table_hosts_filter(table, af.range))
 }
 
+fn table_aware_filtering_allowed(sh: &Sheet) -> bool {
+    !sh.protection.as_ref().is_some_and(|protection| !protection.format_rows)
+}
+
 fn table_visibility_range(sh: &Sheet, index: usize, range: RangeRef) -> RangeRef {
     let Some(mirror) =
         sh.tables.get(index).and_then(|table| sh.autofilter.as_ref().filter(|af| table_hosts_filter(table, af.range)).map(|af| af.range))
@@ -919,7 +929,7 @@ fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u
 
 /// Resolves the selected table before the sheet filter and distinguishes an inactive table scope.
 fn selected_filter(sh: &Sheet, active: CellRef) -> Option<FilterTarget> {
-    if sh.protection.as_ref().is_some_and(|protection| !protection.format_rows) {
+    if !table_aware_filtering_allowed(sh) {
         return Some(if sh.autofilter.is_some() { FilterTarget::Sheet } else { FilterTarget::InactiveTable });
     }
     let hosted_table = hosted_filter_table(sh);
@@ -986,7 +996,7 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
                     range
                 };
                 let remaining_filters = cx.wb.sheet(sheet).and_then(|sh| {
-                    let legacy_visibility_path = sh.protection.as_ref().is_some_and(|protection| !protection.format_rows);
+                    let legacy_visibility_path = !table_aware_filtering_allowed(sh);
                     if legacy_visibility_path || hosted_filter_table(sh).is_some() {
                         None
                     } else {
