@@ -63,20 +63,21 @@ fn unavailable_error(value: &Value) -> Option<SavedFormulaReason> {
 /// Walk in evaluation scope order. A LET value can use only earlier bindings; a LAMBDA's
 /// parameters apply only to its body. An explicit stack handles long flat operator chains.
 fn contains_unavailable_candidate(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
-    scan_expr(wb, sheet, root, &mut HashSet::new())
+    scan_expr(wb, sheet, root, &mut HashSet::new(), false)
 }
 
-fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(usize, *const DefinedName)>) -> bool {
+fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(usize, *const DefinedName)>, in_named_formula: bool) -> bool {
     enum Visit<'a> {
-        Expr(&'a Expr),
+        // The invocation sheet may differ from `sheet`, and this node is an immediate callee.
+        Expr(&'a Expr, bool, bool),
         Bind(&'a str),
         Leave(usize),
     }
     let mut locals = Vec::<&str>::new();
-    let mut pending = vec![Visit::Expr(root)];
+    let mut pending = vec![Visit::Expr(root, false, false)];
     while let Some(visit) = pending.pop() {
-        let expr = match visit {
-            Visit::Expr(expr) => expr,
+        let (expr, deferred, immediate_lambda) = match visit {
+            Visit::Expr(expr, deferred, immediate_lambda) => (expr, deferred, immediate_lambda),
             Visit::Bind(name) => {
                 locals.push(name);
                 continue;
@@ -88,6 +89,9 @@ fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(u
         };
         match expr {
             Expr::Name(name) if !gridcraft_formula::may_be_bound(name) || !locals.iter().any(|local| same_name(local, name)) => {
+                if deferred && !name.contains('!') {
+                    return true;
+                }
                 if let Some((_, _, Some(definition))) = wb.parsed_name_reference(sheet, name)
                     && enter_name(wb, definition, sheet, followed)
                 {
@@ -101,11 +105,11 @@ fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(u
                     continue;
                 }
                 pending.push(Visit::Leave(locals.len()));
-                pending.push(Visit::Expr(body));
+                pending.push(Visit::Expr(body, deferred, false));
                 for pair in pairs.iter().rev() {
                     if let [Expr::Name(name), value] = pair {
                         pending.push(Visit::Bind(name));
-                        pending.push(Visit::Expr(value));
+                        pending.push(Visit::Expr(value, deferred, false));
                     }
                 }
             }
@@ -115,7 +119,9 @@ fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(u
                     continue;
                 }
                 pending.push(Visit::Leave(locals.len()));
-                pending.push(Visit::Expr(body));
+                // A named formula evaluates here, but can return a Lambda to an invoking sheet.
+                let may_change_sheet = in_named_formula && !immediate_lambda && wb.sheets.len() > 1;
+                pending.push(Visit::Expr(body, deferred || may_change_sheet, false));
                 for parameter in parameters {
                     if let Expr::Name(name) = parameter {
                         locals.push(name.trim_start_matches('[').trim_end_matches(']'));
@@ -130,27 +136,31 @@ fn scan_expr(wb: &Workbook, sheet: usize, root: &Expr, followed: &mut HashSet<(u
                     && arms.len() <= 2
                 {
                     if let Some(arm) = arms.get(usize::from(!*condition)) {
-                        pending.push(Visit::Expr(arm));
+                        pending.push(Visit::Expr(arm, deferred, false));
                     }
                     continue;
                 }
                 if !is_known_function(name) && (!gridcraft_formula::may_be_bound(name) || !locals.iter().any(|local| same_name(local, name))) {
+                    if deferred && !name.contains('!') {
+                        return true;
+                    }
                     let visible_name = wb.parsed_name_reference(sheet, name).and_then(|(_, _, definition)| definition);
                     if visible_name.is_none_or(|definition| enter_name(wb, definition, sheet, followed)) {
                         return true;
                     }
                 }
-                pending.extend(args.iter().rev().map(Visit::Expr));
+                pending.extend(args.iter().rev().map(|expr| Visit::Expr(expr, deferred, false)));
             }
-            Expr::Array(rows) => pending.extend(rows.iter().flatten().rev().map(Visit::Expr)),
-            Expr::Unary(_, expr) | Expr::Paren(expr) => pending.push(Visit::Expr(expr)),
+            Expr::Array(rows) => pending.extend(rows.iter().flatten().rev().map(|expr| Visit::Expr(expr, deferred, false))),
+            Expr::Unary(_, expr) => pending.push(Visit::Expr(expr, deferred, false)),
+            Expr::Paren(expr) => pending.push(Visit::Expr(expr, deferred, immediate_lambda)),
             Expr::Binary(_, left, right) => {
-                pending.push(Visit::Expr(right));
-                pending.push(Visit::Expr(left));
+                pending.push(Visit::Expr(right, deferred, false));
+                pending.push(Visit::Expr(left, deferred, false));
             }
             Expr::Invoke(callee, args) => {
-                pending.extend(args.iter().rev().map(Visit::Expr));
-                pending.push(Visit::Expr(callee));
+                pending.extend(args.iter().rev().map(|expr| Visit::Expr(expr, deferred, false)));
+                pending.push(Visit::Expr(callee, deferred, true));
             }
             _ => {}
         }
@@ -172,7 +182,7 @@ fn enter_name(wb: &Workbook, definition: &DefinedName, caller_sheet: usize, foll
     }
     followed.insert(key);
     workbook_reference_ordinals(&definition.formula).any(|(_, ordinal)| ordinal > 0)
-        || gridcraft_formula::parse_name(&definition.formula).is_ok_and(|body| scan_expr(wb, sheet, &body, followed))
+        || gridcraft_formula::parse_name(&definition.formula).is_ok_and(|body| scan_expr(wb, sheet, &body, followed, true))
 }
 
 #[cfg(test)]
@@ -267,5 +277,31 @@ mod tests {
         assert_eq!(sheet.value(CellRef::new(0, 3)), Value::Number(7.0));
         assert_eq!(sheet.value(CellRef::new(0, 4)), Value::Number(23.0));
         assert_eq!(wb.sheet(1).unwrap().value(CellRef::new(0, 0)), Value::Number(17.0));
+    }
+
+    #[test]
+    fn saved_formula_scan_keeps_reducer_lambda_dependency_scope_deferred() {
+        use crate::{Calc, SavedFormulaReason::UnknownFunction};
+        use std::sync::Arc;
+
+        let mut wb = Workbook::new();
+        wb.sheets.push(Arc::new(gridcraft_model::Sheet::new("Other")));
+        wb.sheets.push(Arc::new(gridcraft_model::Sheet::new("Invoker")));
+        wb.names.push(name("Dependency", Some(1), "7"));
+        wb.names.push(name("Dependency", Some(2), "AddInFunction()"));
+        wb.names.push(name("Fn", Some(1), "LAMBDA(acc,item,Dependency)"));
+        wb.sheet_mut(2)
+            .unwrap()
+            .cells
+            .set(CellRef::new(0, 0), Cell { value: Value::Number(57.0), ..Cell::formula(Formula::new("=REDUCE(0,1,Other!Fn)")) });
+        wb.sheet_mut(1)
+            .unwrap()
+            .cells
+            .set(CellRef::new(0, 0), Cell { value: Value::Number(9.0), ..Cell::formula(Formula::new("=Other!Dependency")) });
+
+        let mut calc = Calc::new();
+        assert_eq!(calc.recalc_all_with_saved_unavailable(&mut wb), [((2, CellRef::new(0, 0)), UnknownFunction)]);
+        assert_eq!(wb.sheet(2).unwrap().value(CellRef::new(0, 0)), Value::Number(57.0));
+        assert_eq!(wb.sheet(1).unwrap().value(CellRef::new(0, 0)), Value::Number(7.0));
     }
 }
