@@ -376,3 +376,38 @@ fn two_damaged_svg_vectors_still_keep_the_sheet_and_both_pictures() {
     assert_eq!(back.sheets[0].value(CellRef::parse("A1").unwrap()), Value::Text("keep me".into()));
     assert_eq!(back.sheets[0].images.len(), 2);
 }
+
+/// The writer enforces the reader's size contract: a model carrying an SVG vector over the
+/// allowance is refused before anything is written, rather than saving a file the reader would
+/// drop the vector from. Only a hand-built model can carry one this large.
+#[test]
+fn an_oversized_svg_vector_is_refused_on_save() {
+    let mut s = Sheet::new("Data");
+    s.images.push(Image {
+        id: 1,
+        anchor: Anchor { cell: CellRef::parse("B2").unwrap(), width: 40.0, height: 30.0, ..Default::default() },
+        data: png().into(),
+        mime: "image/png".into(),
+        alt: String::new(),
+        // One byte over the reader's allowance: the writer must refuse, not write a file the
+        // reader would come back and strip the vector from.
+        svg: Some(vec![b'x'; crate::drawing::MAX_SVG_PART_BYTES as usize + 1].into()),
+    });
+    let wb = Workbook { sheets: vec![std::sync::Arc::new(s)], ..Default::default() };
+    assert!(matches!(write_xlsx(&wb), Err(crate::IoError::Format(ref m)) if m.contains("larger than")), "an oversized vector is refused on save");
+
+    // At the allowance the vector is kept and the file round-trips.
+    let mut at_limit = Sheet::new("Data");
+    at_limit.images.push(Image {
+        id: 1,
+        anchor: Anchor { cell: CellRef::parse("B2").unwrap(), width: 40.0, height: 30.0, ..Default::default() },
+        data: png().into(),
+        mime: "image/png".into(),
+        alt: String::new(),
+        svg: Some(vec![b'x'; crate::drawing::MAX_SVG_PART_BYTES as usize].into()),
+    });
+    let wb = Workbook { sheets: vec![std::sync::Arc::new(at_limit)], ..Default::default() };
+    let bytes = write_xlsx(&wb).unwrap();
+    let (back, _) = read_xlsx(&bytes).unwrap();
+    assert_eq!(back.sheets[0].images[0].svg.as_ref().map(|s| s.len()), Some(crate::drawing::MAX_SVG_PART_BYTES as usize));
+}

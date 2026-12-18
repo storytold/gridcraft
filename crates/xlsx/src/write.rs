@@ -306,6 +306,19 @@ fn validate_xlsx_workbook(wb: &Workbook) -> Result<(), IoError> {
     if wb.sheets.iter().any(|sheet| sheet.cell_pictures.keys().any(|c| sheet.cell(*c).is_some_and(|cell| cell.formula.is_some()))) {
         return Err(IoError::Format("a static cell picture cannot also contain a formula".into()));
     }
+    // The reader drops an SVG vector past its size allowance with a warning, so a saved file the
+    // reader would not keep whole is refused here rather than written: the same contract on both
+    // sides. Only a hand-built model can carry one this large; an imported vector is already bounded.
+    if wb
+        .sheets
+        .iter()
+        .any(|sheet| sheet.images.iter().any(|img| img.svg.as_ref().is_some_and(|svg| svg.len() as u64 > crate::drawing::MAX_SVG_PART_BYTES)))
+    {
+        return Err(IoError::Format(format!(
+            "an SVG picture's vector source is larger than the {} the reader keeps; shrink it before saving as XLSX",
+            crate::drawing::MAX_SVG_PART_BYTES
+        )));
+    }
     check_sheet_names(wb)
 }
 

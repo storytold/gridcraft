@@ -151,7 +151,7 @@ const SVG_BLIP_EXT_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 /// instead of `MAX_PART`'s 512 MiB — many damaged parts cannot then exhaust the
 /// 1 GB budget the way two did at `MAX_PART`. A bigger vector is warned about and
 /// skipped; the raster fallback stands.
-const MAX_SVG_PART_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_SVG_PART_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The SVG source of a picture's `svgBlip` extension, or `None` when it has none. `blip` is the
 /// picture's (prefix-stripped) `a:blip`; its `extLst > ext[uri=SVG] > svgBlip` names the SVG part
