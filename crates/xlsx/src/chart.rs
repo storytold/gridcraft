@@ -1979,8 +1979,8 @@ fn read_picture_fill(fill: Option<&El>, pictures: PictureLookup<'_>) -> Option<C
         picture.source_rect = Some([l, t, (100.0 - r).max(0.0), (100.0 - b).max(0.0)]);
     }
     picture.tile = fill.child("tile").map(|tile| ChartTile {
-        offset_x: percent(tile, "tx"),
-        offset_y: percent(tile, "ty"),
+        offset_x: emu_attr(tile, "tx"),
+        offset_y: emu_attr(tile, "ty"),
         scale_x: percent(tile, "sx"),
         scale_y: percent(tile, "sy"),
         align: tile.attr("algn").map(str::to_string),
@@ -2065,6 +2065,11 @@ fn rgba_xml(c: [u8; 4]) -> String {
 /// A non-negative finite length in points as DrawingML EMUs.
 fn emu_xml(value: Option<f32>) -> Option<i64> {
     value.filter(|value| value.is_finite() && *value >= 0.0).map(|value| (f64::from(value) * 12700.0).round() as i64)
+}
+
+/// A signed length in points as DrawingML EMU (`a:tile@tx`/`@ty` allow negative offsets).
+fn signed_emu_xml(value: f32) -> i64 {
+    (f64::from(value) * 12700.0).round() as i64
 }
 
 /// A finite direction in degrees as DrawingML's 1/60000°.
@@ -2366,11 +2371,11 @@ fn blip_fill_xml(picture: &ChartPictureFill, rid: &str) -> String {
     match &picture.tile {
         Some(tile) => {
             s.push_str("<a:tile");
-            if let Some(value) = tile.offset_x {
-                let _ = write!(s, " tx=\"{}\"", percent_attr(value));
+            if let Some(value) = tile.offset_x.filter(|value| value.is_finite()) {
+                let _ = write!(s, " tx=\"{}\"", signed_emu_xml(value));
             }
-            if let Some(value) = tile.offset_y {
-                let _ = write!(s, " ty=\"{}\"", percent_attr(value));
+            if let Some(value) = tile.offset_y.filter(|value| value.is_finite()) {
+                let _ = write!(s, " ty=\"{}\"", signed_emu_xml(value));
             }
             if let Some(value) = tile.scale_x {
                 let _ = write!(s, " sx=\"{}\"", percent_attr(value));

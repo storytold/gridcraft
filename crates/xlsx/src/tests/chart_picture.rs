@@ -131,7 +131,7 @@ fn tiling_round_trips() {
     ch.format.plot_area = ChartSurface { picture: Some(fill), ..Default::default() };
 
     let (bytes, xml, _) = saved_chart(&ch);
-    assert!(xml.contains(r#"<a:tile tx="10000" ty="-5000" sx="50000" sy="25000" algn="ctr" flip="xy"/>"#), "{xml}");
+    assert!(xml.contains(r#"<a:tile tx="127000" ty="-63500" sx="50000" sy="25000" algn="ctr" flip="xy"/>"#), "{xml}");
     assert!(!xml.contains("<a:stretch>"), "{xml}");
 
     let back = read_xlsx(&bytes).unwrap().0;
