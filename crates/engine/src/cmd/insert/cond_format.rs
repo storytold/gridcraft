@@ -150,8 +150,14 @@ fn check_cf_rule(cmd: &str, rule: &CfRule) -> Result<()> {
 /// submitted list here gives a clear error instead of a workbook that cannot be saved.
 const MAX_CF_GRADIENT_STOPS: usize = 1024;
 
-fn cf_style(rule: &Json, cmd: &str) -> Result<Style> {
+fn cf_style(rule: &Json, cmd: &str, inherited: Option<&Style>) -> Result<Style> {
     let g = |k: &str| rule.get(k).and_then(Json::as_str).map(str::to_string);
+    // An edit that neither names a style nor a preset keeps the rule's existing style: an
+    // imported rule can carry more gradient stops than the submission bound below allows, and
+    // changing its formula need not resubmit them.
+    if inherited.is_some() && rule.get("style").is_none_or(Json::is_null) && rule.get("preset").is_none() {
+        return Ok(inherited.cloned().unwrap_or_default());
+    }
     match rule.get("style") {
         Some(st) if !st.is_null() => {
             let st = cf_style_json(st, cmd)?;
@@ -204,9 +210,9 @@ fn cf_value_kind(v: Option<&Json>, default: CfValueKind, cmd: &str) -> Result<Cf
     })
 }
 
-fn cf_rule(rule: &Json, cmd: &str) -> Result<CfRule> {
+fn cf_rule(rule: &Json, cmd: &str, inherited: Option<&Style>) -> Result<CfRule> {
     let g = |k: &str| rule.get(k).and_then(Json::as_str).map(str::to_string);
-    let style = Box::new(cf_style(rule, cmd)?);
+    let style = Box::new(cf_style(rule, cmd, inherited)?);
     let kind = g("type").unwrap_or_else(|| "cellIs".into());
     match kind.as_str() {
         "cellIs" => {
@@ -312,7 +318,7 @@ pub(super) fn add_cf(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("newFormattingRule".into(), json!({})));
         return ok();
     };
-    let rule = cf_rule(rule, "home.conditionalFormat")?;
+    let rule = cf_rule(rule, "home.conditionalFormat", None)?;
     check_cf_rule("home.conditionalFormat", &rule)?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
@@ -377,7 +383,8 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
             // A number too large for `usize` on this target names no rule: casting it would
             // wrap to a real index and replace that rule instead of reporting out of range.
             let i = usize::try_from(i).map_err(|_| bad("home.manageRules", format!("no conditional format at index {i}")))?;
-            let rule = cf_rule(rule, "home.manageRules")?;
+            let inherited = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.cond_formats.get(i)).and_then(|cf| cf.rule.style()).cloned();
+            let rule = cf_rule(rule, "home.manageRules", inherited.as_ref())?;
             check_cf_rule("home.manageRules", &rule)?;
             Some((i, rule))
         }

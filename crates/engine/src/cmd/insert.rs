@@ -721,6 +721,33 @@ mod tests {
     }
 
     #[test]
+    fn a_conditional_format_edit_keeps_its_style_when_none_is_submitted() {
+        let mut s = Session::new();
+        s.new_workbook();
+        // An imported rule can carry more gradient stops than the submission bound allows.
+        let stops: Vec<gridcraft_model::GradientStop> =
+            (0..=1024).map(|i| gridcraft_model::GradientStop { position: i as f64 / 1024.0, color: Color::rgb(0x01, 0x00, 0x00) }).collect();
+        let style = Style { fill: Fill::gradient(gridcraft_model::GradientKind::Linear { degree: 90.0 }, stops), ..Style::default() };
+        let rule = CfRule::Expression { formula: "A1>1".into(), style: Box::new(style) };
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.cond_formats.push(CondFormat { ranges: vec![RangeRef::parse("A1:A3").unwrap()], rule, priority: 1, stop_if_true: false });
+
+        // Editing only the formula keeps the imported style instead of resubmitting it.
+        s.execute("home.manageRules", json!({"edit": 0, "rule": {"type": "expression", "formula": "A1>5"}})).unwrap();
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let updated: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        let CfRule::Expression { formula, style } = updated else { panic!("expected an expression rule") };
+        assert_eq!(formula, "A1>5");
+        assert_eq!(style.fill.gradient.as_ref().map(|g| g.stops.len()), Some(1025), "the imported style stays");
+
+        // A newly submitted oversized gradient is still refused.
+        let mut resubmitted = list["rules"][0]["rule"].clone();
+        resubmitted["formula"] = json!("A1>9");
+        let err = s.execute("home.manageRules", json!({"edit": 0, "rule": resubmitted})).unwrap_err().to_string();
+        assert!(err.contains("at most 1024 stops"), "{err}");
+    }
+
+    #[test]
     fn manage_rules_names_itself_in_a_stop_count_error() {
         let mut s = Session::new();
         s.new_workbook();
