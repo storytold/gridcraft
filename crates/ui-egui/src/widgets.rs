@@ -282,7 +282,7 @@ pub fn small_split_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str) -> (R
     let enabled = ui.is_enabled();
     m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
     let options = tr(ui, "Options");
-    a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, split_options_name(&name, &options)));
+    a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, split_options_name(&name, options)));
     if m.hovered() || a.hovered() {
         ui.painter().rect_filled(rect, 4.0, t.hover);
         for (part, r) in [(&m, main), (&a, arrow)] {

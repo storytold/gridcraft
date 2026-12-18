@@ -410,10 +410,7 @@ mod tests {
 
     #[test]
     fn a_radar_chart_keeps_its_axes_but_not_the_axis_titles() {
-        let mut chart = Chart::default();
-        chart.kind = ChartKind::Radar;
-        chart.x_title = Some("Categories".into());
-        chart.gridlines = true;
+        let chart = Chart { kind: ChartKind::Radar, x_title: Some("Categories".into()), gridlines: true, ..Default::default() };
         let choices = element_choices(&chart, &[], |label| label.to_string());
         let has = |element: ChartElement| choices.iter().any(|(choice, _)| *choice == element);
         assert!(has(ChartElement::XAxis) && has(ChartElement::YAxis), "radar draws both axis label sets");

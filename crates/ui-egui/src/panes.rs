@@ -456,7 +456,7 @@ fn chart_alt_text_fields(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     ui.label(crate::widgets::tr(ui, "Title"));
     let title_id = egui::Id::unique(("gridcraft.alt_title", id));
     let title = format.alt_title.clone().unwrap_or_default();
-    if let Some(text) = alt_text_field(ui, title_id, &title, &crate::widgets::tr(ui, "Title"), None) {
+    if let Some(text) = alt_text_field(ui, title_id, &title, crate::widgets::tr(ui, "Title"), None) {
         format.alt_title = (!text.is_empty()).then_some(text);
         changed = true;
     }
@@ -469,7 +469,7 @@ fn chart_alt_text_fields(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
     // A decorative object carries no description: disable the field rather than accepting text
     // that this pane (and the model) would silently discard on commit.
     ui.add_enabled_ui(!decorative, |ui| {
-        if let Some(text) = alt_text_field(ui, description_id, &description, &crate::widgets::tr(ui, "Description"), Some(5)) {
+        if let Some(text) = alt_text_field(ui, description_id, &description, crate::widgets::tr(ui, "Description"), Some(5)) {
             format.alt_description = (!text.is_empty()).then_some(text);
             changed = true;
         }
@@ -1279,7 +1279,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 21 => {
                     // A default local effects block still inherits the chart-wide text effects,
                     // so "No Effects" cannot clear an inherited shadow: do not offer it.
-                    let clear = crate::chart_tools::text_role(selected).map_or(true, |role| {
+                    let clear = crate::chart_tools::text_role(selected).is_none_or(|role| {
                         let base = format.text.get("chart").map(|t| t.effects.clone()).unwrap_or_default();
                         can_clear_effects(&base, role == "chart")
                     });

@@ -574,10 +574,8 @@ mod chart_element_tests {
 
     #[test]
     fn a_radar_chart_does_not_offer_axis_titles_it_never_draws() {
-        let mut chart = gridcraft_engine::model::Chart::default();
-        chart.kind = ChartKind::Radar;
-        chart.x_title = Some("Categories".into());
-        chart.gridlines = true;
+        let mut chart =
+            gridcraft_engine::model::Chart { kind: ChartKind::Radar, x_title: Some("Categories".into()), gridlines: true, ..Default::default() };
         let elements = chart_selection_elements(&chart);
         assert!(!elements.contains(&ChartElement::XAxisTitle), "radar dispatches before axis_titles");
         // Radar labels its categories with the `x_axis` role and its values with `y_axis`, and

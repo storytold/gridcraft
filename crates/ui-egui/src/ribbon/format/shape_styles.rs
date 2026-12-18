@@ -181,8 +181,7 @@ mod tests {
 
     #[test]
     fn a_combo_series_passes_its_own_kind_so_the_outline_width_is_restored() {
-        let mut chart = Chart::default();
-        chart.kind = ChartKind::Combo;
+        let mut chart = Chart { kind: ChartKind::Combo, ..Default::default() };
         chart.series.push(Series { kind: Some(ChartKind::ColumnClustered), ..Default::default() });
         chart.series.push(Series { kind: Some(ChartKind::Line), ..Default::default() });
         assert_eq!(outline_kind(&chart, ChartElement::Series(0)), ChartKind::ColumnClustered);
