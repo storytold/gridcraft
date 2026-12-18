@@ -826,7 +826,10 @@ fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u
     let Some(table) = sh.tables.get(index) else { return Vec::new() };
     let Some(range) = table_filter_range(table) else { return Vec::new() };
     let mut criteria = table.filter.clone();
-    let hosted_table = sh.autofilter.as_ref().and_then(|af| sh.tables.iter().position(|other| table_hosts_filter(other, af.range)));
+    let hosted_table = sh
+        .autofilter
+        .as_ref()
+        .and_then(|af| sh.tables.iter().position(|other| table_filter_range(other).is_some() && table_hosts_filter(other, af.range)));
     if hosted_table == Some(index)
         && let Some(af) = sh.autofilter.as_ref()
     {
