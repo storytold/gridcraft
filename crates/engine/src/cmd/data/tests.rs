@@ -668,3 +668,81 @@ fn remove_duplicates_moved_totals_formula_handles_multiple_removed_rows_and_ref_
     assert_eq!(fc.text.trim_start_matches('='), "SUM(D4:D6)");
     assert_eq!(sh.value(CellRef::parse("C5").unwrap()), Value::Number(15.0));
 }
+
+/// The #3735 table: Orders in A1:C6, a sum total in B6 and readers of it outside the table.
+fn orders_with_outside_readers() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["Key", "Amount", "ID"], ["a", 10, "R01"], ["a", 99, "R02"], ["b", 20, "R03"], ["b", 77, "R04"]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:C5", "header": true, "name": "Orders"})).unwrap();
+    s.execute("table.totalRow", json!({"table": "Orders", "on": true})).unwrap();
+    s.execute("table.totalFunction", json!({"table": "Orders", "column": "Amount", "function": "sum"})).unwrap();
+    s.execute("cell.set", json!({"cell": "H1", "input": "=B6"})).unwrap();
+    s.execute("cell.set", json!({"cell": "H2", "input": "=SUM(B2:B5)"})).unwrap();
+    s
+}
+
+#[test]
+fn remove_duplicates_on_table_data_leaves_totals_row_and_outside_readers() {
+    // Header to last data row is the range Table Design's Remove Duplicates uses: the totals row
+    // isn't selected, so it stays put and plain references to it keep reading the total.
+    let mut s = orders_with_outside_readers();
+    s.execute("data.removeDuplicates", json!({"range": "A1:C5", "columns": ["A"], "header": true})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let total = sh.value(CellRef::parse("B6").unwrap());
+    assert_eq!(total, Value::Number(30.0));
+    assert_eq!(sh.value(CellRef::parse("H1").unwrap()), total);
+    assert_eq!(sh.value(CellRef::parse("H2").unwrap()), total, "the total isn't counted as data");
+}
+
+#[test]
+fn remove_duplicates_moved_totals_row_takes_outside_references_with_it() {
+    let mut s = orders_with_outside_readers();
+    s.execute("data.removeDuplicates", json!({"range": "A1:C6", "columns": ["A"], "header": true})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let total = sh.value(CellRef::parse("B4").unwrap());
+    assert_eq!(total, Value::Number(30.0));
+    assert_eq!(sh.value(CellRef::parse("H1").unwrap()), total, "a reference to the totals row follows it");
+}
+
+#[test]
+fn remove_duplicates_moves_a_legacy_array_total_with_its_range() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Key", "Amount"], ["a", 10], ["a", 99], ["b", 20], ["c", 30]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B5", "header": true, "name": "T"})).unwrap();
+    s.execute("table.totalRow", json!({"table": "T", "on": true})).unwrap();
+    s.execute("selection.set", json!({"range": "B6"})).unwrap();
+    s.execute("cell.set", json!({"input": "=SUM(B2:B5)", "array": true})).unwrap();
+    s.execute("data.removeDuplicates", json!({"range": "A1:B6", "columns": ["A"], "header": true})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let at = CellRef::parse("B5").unwrap();
+    let array = sh.cell(at).and_then(|c| c.formula.clone()).and_then(|f| f.array).unwrap();
+    assert!(array.contains(at), "the array range {} moved with its formula", array.a1());
+}
+
+#[test]
+fn remove_duplicates_refuses_to_make_a_moved_total_circular() {
+    // B2:C4 reaches past the table's columns, so its rows stay; moved up to B4, the total would
+    // read itself. The command fails and changes nothing.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Key", "Amount"], ["a", 10], ["a", 99], ["b", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true, "name": "T"})).unwrap();
+    s.execute("table.totalRow", json!({"table": "T", "on": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "B5", "input": "=SUM(B2:C4)"})).unwrap();
+    let before = s.doc().unwrap().wb.active().unwrap().clone();
+    let e = s.execute("data.removeDuplicates", json!({"range": "A1:B5", "columns": ["A"], "header": true})).unwrap_err();
+    assert!(e.to_string().contains("itself"), "{e}");
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.tables[0].range, before.tables[0].range);
+    for c in ["A3", "B3", "B5"] {
+        let c = CellRef::parse(c).unwrap();
+        assert_eq!(sh.value(c), before.value(c));
+    }
+    assert!(sh.cell(CellRef::parse("B4").unwrap()).and_then(|c| c.formula.clone()).is_none());
+}

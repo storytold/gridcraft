@@ -33,7 +33,8 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let start = r.start.row + header as u32;
     // If the range covers a table's columns, exclude its totals row from duplicate comparison and
-    // shrink the table (moving its totals row up) when trailing data rows are removed.
+    // shrink the table (moving its totals row up) when trailing data rows are removed. A range
+    // that stops above the totals row leaves it where it is, so references to it keep reading it.
     let table_match = sh.tables.iter().enumerate().find_map(|(ti, t)| {
         if r.start.col == t.range.start.col
             && r.end.col == t.range.end.col
@@ -42,7 +43,7 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
         {
             let data_end = if t.totals_row { t.range.end.row.saturating_sub(1) } else { t.range.end.row };
             let dedup_end = if t.totals_row && r.end.row == t.range.end.row { data_end } else { r.end.row };
-            Some((ti, dedup_end == data_end, dedup_end))
+            Some((ti, r.end.row == t.range.end.row, dedup_end))
         } else {
             None
         }
@@ -129,21 +130,30 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
             let old_end = old_range.end.row;
             let (c0, c1) = (old_range.start.col, old_range.end.col);
             let new_end = old_end.saturating_sub(removed as u32);
-            if totals_row && new_end < old_end {
-                let host = shm.name.clone();
+            let host = shm.name.clone();
+            let moves_totals = totals_row && new_end < old_end;
+            if moves_totals {
+                let shift = new_end as i64 - old_end as i64;
                 for col in c0..=c1 {
                     let src = CellRef::new(old_end, col);
                     let dst = CellRef::new(new_end, col);
                     let mut cell = shm.cell(src).cloned();
                     if let Some(cell) = cell.as_mut()
                         && let Some(f) = cell.formula.clone()
-                        && let Some(new) = f.with_expr(|x| adjust_within_table(x, &host, &removed_rows, old_range)).flatten()
                     {
-                        cell.formula = Some(std::sync::Arc::new(gridcraft_model::Formula {
-                            array: f.array,
-                            dynamic: f.dynamic,
-                            ..gridcraft_model::Formula::from_expr(new)
-                        }));
+                        let adjusted = f.with_expr(|x| adjust_within_table(x, &host, &removed_rows, old_range)).flatten();
+                        // The legacy array range moves with its formula.
+                        let array = f.array.and_then(|a| Some(RangeRef::new(a.start.offset(shift, 0)?, a.end.offset(shift, 0)?)));
+                        let moved = match adjusted {
+                            Some(new) => gridcraft_model::Formula { array, dynamic: f.dynamic, ..gridcraft_model::Formula::from_expr(new) },
+                            None => gridcraft_model::Formula { array, ..(*f).clone() },
+                        };
+                        // A reference reaching past the table's columns keeps its rows, so after the
+                        // move it can cover the totals cell itself: refuse rather than make it circular.
+                        if moved.with_expr(|x| refers_to(x, &host, dst)).unwrap_or(false) {
+                            return Err(bad("data.removeDuplicates", "moving the totals row would make a totals formula refer to itself"));
+                        }
+                        cell.formula = Some(std::sync::Arc::new(moved));
                     }
                     let pic = shm.cell_pictures.remove(&src);
                     let note = shm.comments.remove(&src);
@@ -171,6 +181,12 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
                 t.range.end.row = new_end;
             }
             cx.structural = true;
+            if moves_totals {
+                // References to the totals row (from anywhere in the workbook, and the places a
+                // macro run tracks) follow it, as they would a cut and paste.
+                let from = RangeRef::new(CellRef::new(old_end, c0), CellRef::new(old_end, c1));
+                crate::cmd::sheet::rewrite(cx, &host, &gridcraft_formula::adjust::Edit::Move { from, to_row: new_end, to_col: c0 })?;
+            }
         }
         for c in RangeRef::new(CellRef::new(start, r.start.col), CellRef::new(dedup_end, r.end.col)).iter() {
             cx.changed.push((sheet, c));
@@ -210,6 +226,26 @@ fn adjust_within_table(e: &gridcraft_formula::Expr, host: &str, removed_rows: &[
         adjusted
     });
     changed.then_some(out)
+}
+
+/// Whether `e`, a formula on sheet `host`, reads the cell `at` of that sheet.
+fn refers_to(e: &gridcraft_formula::Expr, host: &str, at: CellRef) -> bool {
+    use gridcraft_formula::{Expr, SheetSel};
+
+    let mut hit = false;
+    e.walk(&mut |x| {
+        if let Expr::Ref(r) = x
+            && match &r.sheet {
+                SheetSel::Current => true,
+                SheetSel::Named(n) => n.eq_ignore_ascii_case(host),
+                SheetSel::Span(..) => false,
+            }
+            && r.range().contains(at)
+        {
+            hit = true;
+        }
+    });
+    hit
 }
 
 /// Maps a single in-table reference across the strictly increasing `removed_rows` deleted by
