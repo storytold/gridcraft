@@ -1,8 +1,8 @@
 use super::active_row::paint_active_row;
 use super::cell_paint::{
     CellFurigana, Look, MergedArea, cell_job, cell_text_y, cell_text_y_below_reading, center_across_end, col32, display_text, furigana_is_shown,
-    galley_baseline_bounds, layout_cell_furigana, look, merged_edges, paint_border, paint_cell_galley, paint_cf_icon, painted_halign,
-    rotated_text_pos, shrink_font, wrapped_cell_text_y,
+    galley_baseline_bounds, layout_cell_furigana, look, merged_edges, paint_border, paint_cell_galley, paint_cf_icon, paint_worksheet_edge,
+    painted_halign, rotated_text_pos, shrink_font, wrapped_cell_text_y,
 };
 use super::geo::Geo;
 use super::tables::{filter_button_rect, paint_filter_button};
@@ -75,6 +75,8 @@ fn mirror_shape(shape: &mut egui::Shape, axis: f32) {
 ///
 /// Preserve the cell and viewport clip when every line fits. Otherwise,
 /// exclude overflowing lines while retaining the visible fitting lines.
+/// A single line keeps the full clip even when its logical line box (or
+/// its descenders) cross the cell bottom.
 fn wrapped_text_clip(p: &Painter, rect: Rect, galley: &egui::Galley, y: f32, valign: VAlign) -> Rect {
     let mut clip = rect.intersect(p.clip_rect());
     if valign != VAlign::Top {
@@ -89,12 +91,64 @@ fn wrapped_text_clip(p: &Painter, rect: Rect, galley: &egui::Galley, y: f32, val
         return clip;
     }
 
+    // A lone line has no complete-line alternative to fall back on, so keep
+    // it clipped to the cell rather than hiding it, descenders included.
+    if galley.rows.len() == 1 {
+        return clip;
+    }
+
     let last_full_bottom = galley.rows.iter().map(|row| y + row.rect().bottom()).rfind(|bottom| *bottom <= rect.bottom() + 0.01);
 
     clip.max.y = last_full_bottom.map(|bottom| clip.bottom().min(bottom)).unwrap_or(clip.top()).max(clip.top());
 
     clip
 }
+/// Tracks only the cell under this frame's pointer click, using the same text
+/// shapes as the paint pass (including their final pane clip and RTL position).
+pub(crate) struct LabelHit {
+    candidate: Option<(CellRef, Pos2)>,
+    text_shapes: Vec<std::ops::Range<usize>>,
+}
+
+impl LabelHit {
+    pub(super) fn new(candidate: Option<(CellRef, Pos2)>) -> Self {
+        Self { candidate, text_shapes: Vec::new() }
+    }
+
+    fn paint(&mut self, cell: CellRef, painter: &Painter, draw: impl FnOnce()) {
+        if self.candidate.is_some_and(|(candidate, _)| cell == candidate) {
+            let count = || painter.ctx().graphics(|g| g.get(painter.layer_id()).map_or(0, |list| list.next_idx().0));
+            let start = count();
+            draw();
+            self.text_shapes.push(start..count());
+        } else {
+            draw();
+        }
+    }
+
+    pub(super) fn hit(&self, painter: &Painter) -> Option<CellRef> {
+        let (cell, pointer) = self.candidate?;
+        painter.ctx().graphics(|g| {
+            let list = g.get(painter.layer_id())?;
+            self.text_shapes
+                .iter()
+                .flat_map(|range| list.all_entries().skip(range.start).take(range.len()))
+                .any(|entry| {
+                    if !entry.clip_rect.contains(pointer) {
+                        return false;
+                    }
+                    let egui::Shape::Text(text) = &entry.shape else { return false };
+                    if !text.visual_bounding_rect().contains(pointer) {
+                        return false;
+                    }
+                    let point = (egui::emath::Rot2::from_angle(-text.angle) * (pointer - text.pos)).to_pos2();
+                    text.galley.rows.iter().any(|row| row.rect().contains(point))
+                })
+                .then_some(cell)
+        })
+    }
+}
+
 pub(crate) struct QuadrantPaint<'a> {
     pub(crate) painter: &'a Painter,
     pub(crate) geo: &'a Geo,
@@ -106,9 +160,12 @@ pub(crate) struct QuadrantPaint<'a> {
     pub(crate) cf: &'a mut CfCache,
     /// Phonetic (ふりがな) readings for the sheet, when the display is on.
     pub(crate) phonetics: Option<&'a gridcraft_engine::display::PhoneticIndex<'a>>,
+    pub(crate) label_hit: &'a mut LabelHit,
     pub(crate) tokens: &'a Tokens,
     /// The row to tint, when "Highlight the active cell's row" is on.
     pub(crate) active_row: Option<u32>,
+    /// Laid-out sparklines kept between frames.
+    pub(crate) sparks: crate::sparkcache::Sparks<'a>,
 }
 
 /// Paint a worksheet quadrant, including backgrounds, borders, and text.
@@ -187,21 +244,31 @@ fn paint_backgrounds(q: &mut QuadrantPaint<'_>, cells: &[CellRef], merges: &[Ran
     let si = q.sheet_index;
     let sh = q.sheet;
     let cf = &mut *q.cf;
-    let (r0, _) = q.rows;
-    let c0 = q.cols.0;
-    let in_merge = |c: CellRef| merges.iter().find(|m| m.contains(c)).copied();
+    let (r0, r1) = q.rows;
+    let (c0, c1) = q.cols;
+    // Draw each merge once per quadrant, at its first visible cell. The stored
+    // origin still supplies the text and style, even when a filter hides its row.
+    let merge_cells: Vec<_> = merges
+        .iter()
+        .filter_map(|m| {
+            let row = geo.shown_rows(r0.max(m.start.row), r1.min(m.end.row)).next()?;
+            let col = geo.shown_cols(c0.max(m.start.col), c1.min(m.end.col)).next()?;
+            Some((m, CellRef::new(row, col)))
+        })
+        .collect();
     // Backgrounds.
     let mut looks: Vec<(CellRef, Rect, Look, Option<CfLook>)> = Vec::with_capacity(cells.len().min(20_000));
     for &c in cells {
-        let (rect, anchor) = match in_merge(c) {
-            Some(m) if m.start != c && !(c.row == r0.max(m.start.row) && c.col == c0.max(m.start.col)) => continue,
-            Some(m) => (geo.range_rect(sh, m), m.start),
+        let merge = merge_cells.iter().find(|(m, _)| m.contains(c));
+        let (rect, anchor) = match merge {
+            Some((_, first)) if *first != c => continue,
+            Some((m, _)) => (geo.range_rect(sh, **m), m.start),
             None => (geo.cell_rect(sh, c), c),
         };
         let (lk, cfl) = look(wb, si, sh, anchor, cf);
         if let Some(f) = lk.fill {
             p.rect_filled(rect.expand(0.0), 0.0, f);
-        } else if in_merge(c).is_some() {
+        } else if merge.is_some() {
             p.rect_filled(rect.shrink(0.5), 0.0, Color32::WHITE);
         }
         looks.push((anchor, rect, lk, cfl));
@@ -266,7 +333,7 @@ fn paint_cell_decorations(q: &QuadrantPaint<'_>, c: CellRef, rect: Rect, lk: &Lo
         paint_cf_icon(p, r, set, *idx);
     }
     if lk.style.num_fmt.as_str() == "checkbox" && matches!(v, Value::Bool(_) | Value::Empty) {
-        paint_checkbox(p, rect, z, v == Value::Bool(true));
+        paint_checkbox(p, rect, (11.0 * z * 1.2).clamp(8.0, 24.0), v == Value::Bool(true));
         return true;
     }
     false
@@ -295,14 +362,16 @@ fn paint_data_bar(p: &egui::Painter, rect: Rect, frac: f32, rgb: [u8; 3], gradie
     }
 }
 
-fn paint_checkbox(p: &egui::Painter, rect: Rect, z: f32, on: bool) {
-    let s = (11.0 * z * 1.2).clamp(8.0, 24.0);
-    let b = Rect::from_center_size(rect.center(), vec2(s, s));
+/// Paints a checkbox at a size chosen by the sheet or page preview.
+pub(crate) fn paint_checkbox(p: &egui::Painter, rect: Rect, size: f32, on: bool) {
+    let b = Rect::from_center_size(rect.center(), vec2(size, size));
+    let scale = (size / 8.0).min(1.0);
+    let radius = 2.0 * scale;
     let color = if on { Color32::from_rgb(0x10, 0x7C, 0x41) } else { Color32::WHITE };
-    p.rect_filled(b, 2.0, color);
-    p.rect_stroke(b, 2.0, Stroke::new(1.0, if on { color } else { Color32::from_gray(110) }), StrokeKind::Inside);
+    p.rect_filled(b, radius, color);
+    p.rect_stroke(b, radius, Stroke::new(scale, if on { color } else { Color32::from_gray(110) }), StrokeKind::Inside);
     if on {
-        crate::icons::paint_on_sheet(p, b.shrink(1.5), crate::icons::Icon::Check, Color32::WHITE);
+        crate::icons::paint_on_sheet(p, b.shrink(1.5 * scale), crate::icons::Icon::Check, Color32::WHITE);
     }
 }
 
@@ -336,6 +405,8 @@ fn cell_reading<'a>(q: &QuadrantPaint<'a>, sh: &Sheet, c: CellRef, rotation: i16
 /// A cell's wrapped text, ready to lay out: the galley job's settings, the cell's content area,
 /// and the furigana reading drawn above the text, if any.
 struct WrappedText<'a> {
+    /// The cell being painted, for the label hit region.
+    cell: CellRef,
     text: &'a str,
     font: &'a FontId,
     color: Color32,
@@ -356,7 +427,7 @@ struct WrappedText<'a> {
 /// Paints a cell's wrapped text (Wrap Text and Justify wrap the same way): the galley is wrapped
 /// at the cell's content width, placed by the cell's alignment, clipped to the cell, and the
 /// furigana reading is painted above it, the text below it. Rotated text never takes this path.
-fn paint_wrapped_text(p: &Painter, rect: Rect, w: &WrappedText<'_>) {
+fn paint_wrapped_text(p: &Painter, rect: Rect, w: &WrappedText<'_>, label_hit: &mut LabelHit) {
     let wrap_w = (rect.width() - 2.0 * w.pad - w.indent).max(4.0);
     let mut job = cell_job(w.text.to_string(), w.font.clone(), w.color, wrap_w, w.slant);
     job.direction = w.direction;
@@ -380,9 +451,19 @@ fn paint_wrapped_text(p: &Painter, rect: Rect, w: &WrappedText<'_>) {
         None => wrapped_cell_text_y(w.valign, rect, text_height, w.z),
     } - text_top;
     let text_clip = wrapped_text_clip(p, rect, &galley, y, w.valign);
-    paint_cell_galley(&p.with_clip_rect(text_clip), pos2(x, y), galley, w.color, w.bold_dx);
+    let cp = p.with_clip_rect(text_clip);
+    label_hit.paint(w.cell, &cp, || paint_cell_galley(&cp, pos2(x, y), galley, w.color, w.bold_dx));
     if let Some(f) = w.furigana {
         f.paint(p, rect);
+    }
+}
+
+fn number_fit_span(value: &Value, alignment: &gridcraft_engine::model::Alignment, show_formulas: bool, horizontal: f32, height: f32) -> f32 {
+    if alignment.wrap && matches!(alignment.rotation, -90 | 90) && matches!(value, Value::Number(_)) && !show_formulas && alignment.h != HAlign::Fill
+    {
+        height
+    } else {
+        horizontal
     }
 }
 
@@ -390,7 +471,7 @@ fn paint_wrapped_text(p: &Painter, rect: Rect, w: &WrappedText<'_>) {
 ///
 /// Handles text layout, wrapping, alignment, overflow into neighbouring cells,
 /// and clipping, while preserving cell decoration and merged-cell constraints.
-fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLook>), merges: &[RangeRef]) {
+fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLook>), merges: &[RangeRef]) {
     let (cell, rect, lk, cfl) = painted;
     let c = *cell;
     let p = q.painter;
@@ -429,7 +510,8 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     // Digits fit by the cell's own font and size, not the default 11pt (9pt marks in narrow columns).
     let char_w = p.layout_no_wrap("0".to_string(), font.clone(), Color32::PLACEHOLDER).size().x.max(1.0);
     let avail_w = rect.right() - text_left;
-    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, avail_w / z.max(0.1) * z, char_w);
+    let fit_span = number_fit_span(&v, &st.align, sh.show_formulas, avail_w, rect.height());
+    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, fit_span / z.max(0.1) * z, char_w);
     if sh.show_formulas && sh.cell(c).is_some_and(|cell| cell.formula.is_some()) {
         text = crate::formula_locale::display(&text, crate::i18n::current(p.ctx()).formula_locale(), wb, si);
     }
@@ -451,17 +533,19 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let indent = st.align.indent as f32 * 9.0 * z;
     let pad = 2.5 * z;
     let rotated = st.align.rotation != 0 && st.align.rotation != 255;
+    let can_wrap = gridcraft_engine::display::cell_can_wrap(wb, sh, c, &v);
     // ふりがな表示: the phonetic reading XLSX keeps for the cell's string, drawn above its
     // text. Rotated and vertical (255) cells are out of scope (the reading would need to
     // follow the rotation), so only horizontal cells show it.
     let reading = cell_reading(q, sh, c, st.align.rotation);
     let cell_furigana = reading.and_then(|r| layout_cell_furigana(p, *rect, z, &font, color, halign, r));
     // Rotated text wraps along its own direction (below), not across the column width.
-    if !rotated && (st.align.wrap || st.align.h == HAlign::Justify) {
+    if !rotated && can_wrap && (st.align.wrap || st.align.h == HAlign::Justify) {
         paint_wrapped_text(
             p,
             *rect,
             &WrappedText {
+                cell: c,
                 text: &text,
                 font: &font,
                 color,
@@ -477,6 +561,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
                 bold_dx: bold_dx(size),
                 furigana: cell_furigana.as_ref(),
             },
+            q.label_hit,
         );
         return;
     }
@@ -486,7 +571,8 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     let fill_char = fill_char.map(|(ch, pos)| (ch, pos.saturating_sub(text.get(..pos).map_or(0, |s| s.matches(['\n', '\r']).count()))));
     // Shrink to fit: too-wide content is drawn in a smaller font so it fits the cell (or the
     // merged area): it neither spills, nor is clipped, nor turns into ####.
-    let small = (st.align.shrink && !rotated && st.align.h != HAlign::Fill && fill_char.is_none())
+    // Wrap Text takes precedence even for values that stay on one line.
+    let small = (st.align.shrink && !st.align.wrap && !rotated && st.align.h != HAlign::Fill && fill_char.is_none())
         .then(|| shrink_font(p, &first_line, &font, avail_w - 2.0 * pad - indent))
         .flatten();
     let shrunk = small.is_some();
@@ -499,12 +585,13 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     };
     let mut galley = layout(first_line.clone());
     let mut w = galley.size().x;
-    // Numbers and dates never overflow: they show #### when too narrow.
-    let hashed = !shrunk && (numeric || matches!(v, Value::Number(_))) && w > avail_w - 2.0 * pad && st.align.h != HAlign::Fill;
+    // Wrapped upright numbers fit along the cell's height. Repeat fills keep their column span.
+    let number_avail = fill_char.map_or(fit_span, |_| avail_w) - 2.0 * pad;
+    let hashed = !shrunk && (numeric || matches!(v, Value::Number(_))) && w > number_avail && st.align.h != HAlign::Fill;
     if hashed {
         // Measured on `#` itself: it is wider than `0` in some fonts, and #### must fit its cell.
         let hash_w = p.layout_no_wrap("#".to_string(), font.clone(), color).size().x.max(1.0);
-        let n = ((avail_w - 2.0 * pad) / hash_w).floor().max(1.0) as usize;
+        let n = (number_avail / hash_w).floor().max(1.0) as usize;
         galley = layout("#".repeat(n));
         w = galley.size().x;
     }
@@ -589,7 +676,7 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     if rotated {
         let angle = -(st.align.rotation as f32).to_radians();
         // Upright (±90°) wrapped text wraps to the row height: lines then stack across the column.
-        let galley = if st.align.wrap && st.align.rotation.abs() == 90 {
+        let galley = if can_wrap && st.align.wrap && st.align.rotation.abs() == 90 {
             let mut job = cell_job(text.clone(), font.clone(), color, (rect.height() - 2.0 * pad).max(4.0), slant);
             job.direction = direction;
             p.layout_job(job)
@@ -597,9 +684,10 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
             galley.clone()
         };
         let pos = rotated_text_pos(*rect, galley.size(), angle, halign, st.align.v, pad, indent);
-        paint_rotated_galley(&cp, pos, galley, color, angle, bold_dx(font.size));
+        q.label_hit.paint(c, &cp, || paint_rotated_galley(&cp, pos, galley, color, angle, bold_dx(font.size)));
     } else {
-        paint_cell_galley(&cp, pos2(x, y), galley.clone(), color, bold_dx(font.size));
+        let text_x = unwrapped_cell_text_x(x, &galley, geo.rtl);
+        q.label_hit.paint(c, &cp, || paint_cell_galley(&cp, pos2(text_x, y), galley, color, bold_dx(font.size)));
     }
     paint_text_decorations(
         &cp,
@@ -607,6 +695,18 @@ fn paint_cell(q: &QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<CfLo
     );
     if let Some(f) = &cell_furigana {
         f.paint(p, *rect);
+    }
+}
+
+/// Cancel the RTL paint pass's ink offset so it reflects the logical alignment box.
+/// Compact-platform worksheets keep their existing reflection.
+fn unwrapped_cell_text_x(x: f32, galley: &egui::Galley, rtl: bool) -> f32 {
+    if rtl && super::DISPLAY_SCALE == 1.0 && galley.mesh_bounds.is_finite() {
+        let ink = galley.mesh_bounds;
+        let layout = galley.rect;
+        x + (layout.left() + layout.right()) - (ink.left() + ink.right())
+    } else {
+        x
     }
 }
 
@@ -683,7 +783,7 @@ fn paint_borders(q: &mut QuadrantPaint<'_>, looks: &[(CellRef, Rect, Look, Optio
                 continue;
             }
             let col = col32(line.color, wb, Color32::BLACK);
-            paint_border(p, pts, line.style, col);
+            paint_worksheet_edge(p, pts, line.style, col);
         }
         if !b.diag_down.is_none() {
             paint_border(p, [rect.left_top(), rect.right_bottom()], b.diag_down.style, col32(b.diag_down.color, wb, Color32::BLACK));
@@ -719,19 +819,13 @@ fn paint_sparklines(q: &QuadrantPaint<'_>, range: RangeRef) {
     let wb = q.workbook;
     let si = q.sheet_index;
     let sh = q.sheet;
-    // Sparklines.
-    for sp in &sh.sparklines {
+    // Sparklines, laid out once per workbook and cell size (see `crate::sparkcache`).
+    for (i, sp) in sh.sparklines.iter().enumerate() {
         if !range.contains(sp.cell) {
             continue;
         }
         let rect = geo.cell_rect(sh, sp.cell).shrink(3.0);
-        let vals: Vec<Option<f64>> = match gridcraft_engine::calc::evaluate(wb, si, sp.cell, &sp.source) {
-            Value::Array(a) => a.data.iter().map(Value::as_f64).collect(),
-            v => vec![v.as_f64()],
-        };
-        let col = sp.color.resolve(&wb.theme).unwrap_or([0x2B, 0x7C, 0xD3]);
-        let prims = gridcraft_chart::render_sparkline(sp.kind, &vals, [col[0], col[1], col[2], 255], sp.markers, rect.width(), rect.height());
-        crate::chartview::paint_prims(p, rect.min, &prims, 1.0);
+        q.sparks.with_prims(wb, si, i, sp, (rect.width(), rect.height()), |prims| crate::chartview::paint_prims(p, rect.min, prims, 1.0));
     }
 }
 

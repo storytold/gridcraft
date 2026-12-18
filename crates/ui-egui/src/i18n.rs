@@ -427,6 +427,16 @@ fn name_sort_key(name: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn file_exit_is_translated_in_every_catalog() {
+        assert_eq!(Language::En.tr("Exit"), "Exit");
+        for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+            let label = language.tr("Exit");
+            assert_ne!(label, "Exit", "{} falls back to English for Exit", language.code());
+            assert_ne!(label, language.tr("Close"), "{} uses the workbook Close label for Exit", language.code());
+        }
+    }
+
     /// Every shipped catalog names GridCraft's own Diagram and Decorative Text features, and
     /// Diagram never repeats that catalog's chart word (both sit on the Insert tab).
     #[test]
