@@ -209,7 +209,9 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                     // showing the line again does not lose it.
                     surface.border = stored.color;
                 }
-                if surface.border == Some([191, 191, 191, 255]) {
+                // Native files write the automatic gridline grey explicitly; treat it as
+                // automatic only on a visible stroke so a hidden gridline's stored colour stays.
+                if !hidden && surface.border == Some([191, 191, 191, 255]) {
                     surface.border = None;
                 }
                 if surface.border_width == Some(0.75) {
@@ -626,10 +628,11 @@ fn axes_xml(ch: &Chart, pareto: bool) -> String {
             );
         }
     }
-    s.push_str(&crate::chart::surface_xml(&ch.format.plot_area, "cx"));
     if pareto {
         s.push_str("<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/></cx:axis>");
     }
+    // `CT_PlotArea` requires every `cx:axis` before the plot-area surface.
+    s.push_str(&crate::chart::surface_xml(&ch.format.plot_area, "cx"));
     s.push_str("</cx:plotArea>");
     s
 }
@@ -853,6 +856,87 @@ mod quartile_tests {
             assert_eq!(ch.format.vertical_gridline.color, Some([0, 0, 255, 255]), "the blue colour survives a hidden stroke");
             assert_eq!(ch.format.vertical_gridline.width, Some(0.0));
         }
+    }
+
+    #[test]
+    fn a_hidden_chartex_gridline_keeps_an_explicit_default_grey() {
+        let mut ch = Chart {
+            id: 1,
+            kind: ChartKind::Histogram,
+            anchor: Default::default(),
+            title: None,
+            series: vec![gridcraft_model::Series { values: "{1,2,3}".into(), ..Default::default() }],
+            legend: LegendPos::None,
+            data_labels: false,
+            data_table: None,
+            gridlines: true,
+            style: 2,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: gridcraft_model::ChartFormat {
+                vertical_gridlines: true,
+                vertical_gridline: gridcraft_model::ChartStroke { color: Some([191, 191, 191, 255]), width: Some(0.0) },
+                ..Default::default()
+            },
+        };
+        let xml = write_chartex(&Workbook::default(), 0, &ch, &mut Vec::new());
+        assert!(xml.contains("<a:noFill/>"), "a zero-width gridline hides its stroke: {xml}");
+        ch = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert_eq!(ch.format.vertical_gridline.color, Some([191, 191, 191, 255]), "the explicit default grey survives a hidden stroke");
+        assert_eq!(ch.format.vertical_gridline.width, Some(0.0));
+
+        let native = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"/></cx:plotAreaRegion><cx:axis id="0"><cx:catScaling/><cx:majorGridlines><cx:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="BFBFBF"/></a:solidFill></a:ln></cx:spPr></cx:majorGridlines></cx:axis></cx:plotArea></cx:chart></cx:chartSpace>"#;
+        let chart = read_chartex(&crate::xml::parse(native.as_bytes()).unwrap()).unwrap();
+        assert_eq!(chart.format.vertical_gridline.color, None, "a visible native automatic grey stays automatic");
+    }
+
+    /// The plot area's own children after its series region (the series carry their own `cx:spPr`).
+    fn plot_area_axes(xml: &str) -> &str {
+        let start = xml.find("<cx:plotArea>").expect("plot area");
+        let end = xml[start..].find("</cx:plotArea>").map(|offset| start + offset).expect("plot area end");
+        let region_end = xml[start..end].find("</cx:plotAreaRegion>").map(|offset| start + offset + "</cx:plotAreaRegion>".len()).expect("plot area region end");
+        &xml[region_end..end]
+    }
+
+    #[test]
+    fn pareto_writes_the_percentage_axis_before_the_plot_area_surface() {
+        let mut ch = Chart {
+            id: 1,
+            kind: ChartKind::Pareto,
+            anchor: Default::default(),
+            title: None,
+            series: vec![gridcraft_model::Series { values: "{1,2,3}".into(), ..Default::default() }],
+            legend: LegendPos::None,
+            data_labels: false,
+            data_table: None,
+            gridlines: false,
+            style: 2,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: gridcraft_model::ChartFormat {
+                plot_area: gridcraft_model::ChartSurface { fill: Some([255, 0, 0, 255]), ..Default::default() },
+                ..Default::default()
+            },
+        };
+        let xml = write_chartex(&Workbook::default(), 0, &ch, &mut Vec::new());
+        let plot_area = plot_area_axes(&xml);
+        let axis = plot_area.find("<cx:axis id=\"2\">").expect("percentage axis");
+        let surface = plot_area.find("<cx:spPr>").expect("plot area surface");
+        assert!(axis < surface, "cx:axis must precede cx:spPr: {plot_area}");
+
+        ch.format.plot_area = Default::default();
+        let xml = write_chartex(&Workbook::default(), 0, &ch, &mut Vec::new());
+        assert!(!plot_area_axes(&xml).contains("<cx:spPr>"), "no custom plot-area surface omits cx:spPr");
     }
 
     /// A cleared override must not leave the stale base-colour marker behind: the next import

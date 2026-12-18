@@ -15,7 +15,14 @@ const CURVE_STEPS: usize = 24;
 const ARC_STEPS: usize = 72;
 
 /// Wraps open polyline points as a single stroke-only path.
-fn open(points: Vec<[f32; 2]>) -> Vec<Path> {
+fn open(mut points: Vec<[f32; 2]>) -> Vec<Path> {
+    // Collapsed sides (a zero-width or zero-height box) repeat vertices; drop consecutive
+    // duplicates so the arrowhead reads the last distinct segment. A path collapsed to one point
+    // keeps a duplicate endpoint so it still has two entries.
+    points.dedup();
+    if points.len() == 1 {
+        points.push(points[0]);
+    }
     vec![Path { points, closed: false, hole: false }]
 }
 
@@ -50,15 +57,13 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
             open(vec![[0.0, 0.0], [x1, 0.0], [x1, y2], [w, y2], [w, h]])
         }
 
-        // bentConnector5, adj1 = adj2 = adj3 = 0.5 (the per-spec formula, consecutive duplicates
-        // dropped: with the defaults x1 == x3, so the middle horizontal segment collapses).
+        // bentConnector5, adj1 = adj2 = adj3 = 0.5 (the per-spec formula; with the defaults
+        // x1 == x3, so the middle horizontal segment collapses).
         ShapePreset::BentConnector5 => {
             let x1 = w * 0.5;
             let x3 = w * 0.5;
             let y2 = h * 0.5;
-            let mut points = vec![[0.0, 0.0], [x1, 0.0], [x1, y2], [x3, y2], [x3, h], [w, h]];
-            points.dedup();
-            open(points)
+            open(vec![[0.0, 0.0], [x1, 0.0], [x1, y2], [x3, y2], [x3, h], [w, h]])
         }
 
         // curvedConnector2: a single cubic from top-left to bottom-right.
@@ -206,6 +211,19 @@ mod tests {
         let (first, last) = (arc[0], *arc.last().unwrap());
         assert!((first[0] - 50.0).abs() < 0.01 && first[1].abs() < 0.01, "arc start: {first:?}");
         assert!((last[0] - 100.0).abs() < 0.01 && (last[1] - 25.0).abs() < 0.01, "arc end: {last:?}");
+    }
+
+    #[test]
+    fn collapsed_connectors_drop_consecutive_duplicate_points() {
+        for preset in [ShapePreset::BentConnector2, ShapePreset::BentConnector3, ShapePreset::BentConnector4, ShapePreset::BentConnector5] {
+            for (w, h) in [(0.0, 100.0), (100.0, 0.0)] {
+                let path = &crate::geometry(preset, w, h)[0];
+                assert!(path.points.len() >= 2, "{preset:?} at {w}x{h}: needs an endpoint");
+                assert!(path.points.windows(2).all(|pair| pair[0] != pair[1]), "{preset:?} at {w}x{h}: {:?}", path.points);
+                let tail = &path.points[path.points.len() - 2..];
+                assert_ne!(tail[0], tail[1], "{preset:?} at {w}x{h}: collapsed arrowhead direction");
+            }
+        }
     }
 
     #[test]

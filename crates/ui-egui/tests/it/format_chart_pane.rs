@@ -701,6 +701,9 @@ fn picture_tiling_toggles_the_tile_in_one_chart_set() {
     assert_eq!(tile.scale_x, Some(100.0), "tiling starts at full scale");
     assert_eq!(tile.align.as_deref(), Some("tl"), "tiling starts at the top-left alignment");
     assert_eq!(chart_set_count(&h), sets + 1, "the toggle is one chart.set");
+    retype_focused(&mut h, "Offset X (pt)", "50");
+    let tile = chart_format(&h, id).chart_area.picture.expect("the picture stays").tile.expect("the tile stays");
+    assert_eq!(tile.offset_x, Some(50.0), "the tile offset is entered in points");
     h.get_by_label("Tile Picture").click_accesskit();
     h.run_steps(2);
     assert!(chart_format(&h, id).chart_area.picture.expect("the picture stays").tile.is_none(), "clearing the toggle drops the tiling");

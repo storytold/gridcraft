@@ -2290,8 +2290,8 @@ fn chart_picture_tile(ui: &mut Ui, tile: &mut Option<ChartTile>) -> bool {
     let scope = ui.scope_id();
     let Some(tile) = tile.as_mut() else { return changed };
     for (label, value) in [
-        ("Offset X (%)", &mut tile.offset_x),
-        ("Offset Y (%)", &mut tile.offset_y),
+        ("Offset X (pt)", &mut tile.offset_x),
+        ("Offset Y (pt)", &mut tile.offset_y),
         ("Scale X (%)", &mut tile.scale_x),
         ("Scale Y (%)", &mut tile.scale_y),
     ] {
