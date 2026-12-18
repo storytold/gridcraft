@@ -152,6 +152,28 @@ fn collect(e: &El, out: &mut Vec<RibbonButton>, depth: usize) {
     }
 }
 
+/// GridCraft's own ribbon metadata: each button id mapped to the macro add-in it runs.
+pub fn write_plugins(r: &Ribbon) -> Option<Vec<u8>> {
+    let mut plugins = serde_json::Map::new();
+    for b in r.tabs.iter().flat_map(|t| &t.groups).flat_map(|g| &g.buttons) {
+        if let Some(p) = &b.plugin {
+            plugins.insert(b.id.clone(), serde_json::Value::String(p.clone()));
+        }
+    }
+    (!plugins.is_empty()).then(|| serde_json::json!({"plugins": plugins}).to_string().into_bytes())
+}
+
+/// Applies GridCraft's ribbon metadata to the parsed buttons (matched by id).
+pub fn apply_plugins(bytes: &[u8], r: &mut Ribbon) {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else { return };
+    let Some(plugins) = v.get("plugins").and_then(serde_json::Value::as_object) else { return };
+    for b in r.tabs.iter_mut().flat_map(|t| &mut t.groups).flat_map(|g| &mut g.buttons) {
+        if let Some(p) = plugins.get(&b.id).and_then(serde_json::Value::as_str).filter(|p| !p.is_empty()) {
+            b.plugin = Some(p.to_string());
+        }
+    }
+}
+
 /// The ribbon as a `customUI14.xml` part.
 pub fn write(r: &Ribbon) -> String {
     let mut x = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<customUI xmlns=\"{NS_CUSTOM_UI14}\"><ribbon><tabs>");

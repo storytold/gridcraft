@@ -186,8 +186,9 @@ impl P {
         self.set_json(name, from_js(v));
     }
     fn set_json(&self, name: &str, value: Json) {
-        let path = self.ctx.borrow().with_current_names(&self.path);
-        self.ctx.borrow_mut().set(&path, name, value);
+        // Keep the proxy path (with its table-lookup epoch): `Ctx::set` normalizes it once,
+        // so a fresh lookup isn't redirected by renames that predate it.
+        self.ctx.borrow_mut().set(&self.path, name, value);
     }
     fn load(&self, arg: &JsValue) {
         // Keep the proxy path (with its table-lookup epoch) for the pending load record;

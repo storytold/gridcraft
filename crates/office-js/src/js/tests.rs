@@ -417,7 +417,7 @@ async fn settings_get_keeps_inflight_edits_and_removals_visible() {
     });
     let settings: JsValue = super::settings().into();
     assert_eq!(call(&settings, "get", &[s("theme")]).as_string().as_deref(), Some("dark"), "the in-flight edit is visible");
-    assert_eq!(call(&settings, "get", &[s("zoom")]).as_number(), Some(2.0), "a newer edit wins over the in-flight value");
+    assert_eq!(call(&settings, "get", &[s("zoom")]).as_f64(), Some(2.0), "a newer edit wins over the in-flight value");
     super::SETTINGS_PENDING.with(|p| {
         p.borrow_mut().clear();
     });

@@ -328,8 +328,11 @@ fn join_with(s: &mut Session, p: &Json, in_memory: bool) -> Result<Json> {
         "view" => true,
         _ => return Err(bad(ID, "`role` is `edit` or `view`")),
     };
+    let encrypt = p.get("encrypt").and_then(Json::as_bool).unwrap_or(false);
     let key = match str_param(p, "key").filter(|k| !k.trim().is_empty()) {
         Some(k) => Some(Key::from_base64(k).map_err(|e| bad(ID, format!("`key`: {e}")))?),
+        // "Encrypt end to end" with no key must never start an unencrypted room.
+        None if encrypt => return Err(bad(ID, "encryption needs a room key: enter a room key or turn off “Encrypt end to end”")),
         None => None,
     };
     let mut user = user_from_prefs(s);
@@ -391,14 +394,23 @@ fn join_with(s: &mut Session, p: &Json, in_memory: bool) -> Result<Json> {
         let title = title.clone().unwrap_or_else(|| if d.path.is_some() { d.display_title() } else { String::new() });
         let wb = d.wb.clone();
         replica.seed(wb, &title).map_err(|e| EngineError::Other(e.to_string()))?;
-    } else if let Some(state) = read_recovery(s, &room, &plugin_id, key.as_ref()) {
+    } else if let Some(chunks) = read_recovery(s, &room, &plugin_id, key.as_ref()) {
         // Our own edits from before a crash: merged with the room's when it answers.
-        if replica.apply_update(&state).is_ok() {
+        let mut restored = true;
+        for chunk in &chunks {
+            if replica.apply_update(chunk).is_err() {
+                restored = false;
+                break;
+            }
+        }
+        if restored {
             let wb = s.doc()?.wb.clone();
             if let Ok(Some(r)) = replica.refresh(&wb) {
                 apply_refreshed(s, doc, r, None);
                 joining = false;
             }
+        } else {
+            replica = Replica::new(client_id);
         }
     }
     let encrypted = key.is_some();
@@ -967,21 +979,48 @@ impl Session {
     /// Writes [`Session::collab_recovery`] into the recovery folder (the app does this with its
     /// AutoRecover timer).
     pub fn save_collab_recovery(&self) {
+        self.save_collab_recovery_at(gridcraft_collab::MAX_UPDATE);
+    }
+
+    fn save_collab_recovery_at(&self, limit: usize) {
         static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let Some(dir) = &self.collab.recovery_dir else { return };
         for r in self.collab.rooms.iter().filter(|r| r.replica.is_ready()) {
-            let state = r.replica.full_state();
-            let stored = match &r.key {
-                Some(k) => match crypto::encrypt(k, &r.room, "collab/recovery", &state) {
-                    Ok(data) => data,
-                    Err(e) => {
-                        log::warn!("collab: can't encrypt {} for recovery: {e}", r.room);
-                        continue;
-                    }
-                },
-                None => state,
+            // Chunks no larger than a remote update, so the recovery reader can restore a room
+            // that grew past 16 MiB through many small edits.
+            let chunks = match r.replica.full_state_chunks(limit) {
+                Ok(c) if !c.is_empty() => c,
+                Ok(_) => continue,
+                Err(e) => {
+                    log::warn!("collab: the room {} is too large to keep for recovery: {e}", r.room);
+                    continue;
+                }
             };
-            let body = json!({"room": r.room, "plugin": r.plugin, "keyed": r.key.is_some(), "update": gridcraft_collab::b64_encode(&stored)});
+            let mut encoded = Vec::with_capacity(chunks.len());
+            let mut failed = false;
+            for chunk in chunks {
+                let stored = match &r.key {
+                    Some(k) => match crypto::encrypt(k, &r.room, "collab/recovery", &chunk) {
+                        Ok(data) => data,
+                        Err(e) => {
+                            log::warn!("collab: can't encrypt {} for recovery: {e}", r.room);
+                            failed = true;
+                            break;
+                        }
+                    },
+                    None => chunk,
+                };
+                encoded.push(gridcraft_collab::b64_encode(&stored));
+            }
+            if failed {
+                continue;
+            }
+            let mut body = json!({"room": r.room, "plugin": r.plugin, "keyed": r.key.is_some()});
+            if encoded.len() == 1 {
+                body["update"] = json!(encoded[0]);
+            } else {
+                body["updates"] = Json::Array(encoded.into_iter().map(Json::String).collect());
+            }
             let name = recovery_name(&r.room, &r.plugin);
             let path = dir.join(&name);
             // Write the complete snapshot to a temporary file in the recovery directory and
@@ -1003,7 +1042,7 @@ fn recovery_name(room: &str, plugin: &str) -> String {
     format!("room-{hex}.json")
 }
 
-fn read_recovery(s: &Session, room: &str, plugin: &str, key: Option<&Key>) -> Option<Vec<u8>> {
+fn read_recovery(s: &Session, room: &str, plugin: &str, key: Option<&Key>) -> Option<Vec<Vec<u8>>> {
     let dir = s.collab.recovery_dir.as_ref()?;
     let text = std::fs::read_to_string(dir.join(recovery_name(room, plugin))).ok()?;
     let v: Json = serde_json::from_str(&text).ok()?;
@@ -1013,11 +1052,26 @@ fn read_recovery(s: &Session, room: &str, plugin: &str, key: Option<&Key>) -> Op
     if v.get("keyed").and_then(Json::as_bool).unwrap_or(false) != key.is_some() {
         return None;
     }
-    let data = gridcraft_collab::b64_decode(v.get("update")?.as_str()?).ok()?;
-    match key {
-        Some(k) => crypto::decrypt(k, room, "collab/recovery", &data).ok(),
-        None => Some(data),
+    let mut stored = Vec::new();
+    if let Some(list) = v.get("updates").and_then(Json::as_array) {
+        for item in list {
+            stored.push(gridcraft_collab::b64_decode(item.as_str()?).ok()?);
+        }
+    } else {
+        stored.push(gridcraft_collab::b64_decode(v.get("update")?.as_str()?).ok()?);
     }
+    if stored.is_empty() {
+        return None;
+    }
+    let mut chunks = Vec::with_capacity(stored.len());
+    for data in stored {
+        let chunk = match key {
+            Some(k) => crypto::decrypt(k, room, "collab/recovery", &data).ok()?,
+            None => data,
+        };
+        chunks.push(chunk);
+    }
+    Some(chunks)
 }
 
 fn remove_recovery(s: &Session, room: &str, plugin: &str) {
@@ -1356,6 +1410,50 @@ mod tests {
 
     fn text(s: &Session, cell: &str) -> Value {
         s.active().unwrap().wb.sheet(0).unwrap().value(CellRef::parse(cell).unwrap())
+    }
+
+    #[test]
+    fn recovery_chunks_restore_a_room_larger_than_the_chunk_limit_and_keep_the_old_file_on_failure() {
+        let dir = std::env::temp_dir().join(format!("gridcraft-recovery-chunks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut shared = Session::new();
+        shared.new_workbook();
+        for i in 0..30 {
+            put(&mut shared, &format!("A{}", i + 1), &"x".repeat(200));
+        }
+        shared.collab.recovery_dir = Some(dir.clone());
+        shared.collab_serve_in_memory("transport-a");
+        shared.execute("collab.share", json!({"plugin": "transport-a", "room": "r"})).unwrap();
+        shared.save_collab_recovery_at(1024);
+        let path = dir.join(recovery_name("r", "transport-a"));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"updates\""), "the snapshot is split into restorable chunks: {saved}");
+        let mut restored = Session::new();
+        restored.collab.recovery_dir = Some(dir.clone());
+        restored.collab_serve_in_memory("transport-a");
+        restored.execute("collab.join", json!({"plugin": "transport-a", "room": "r", "mode": "join"})).unwrap();
+        assert_eq!(text(&restored, "A1"), Value::Text("x".repeat(200).into()));
+        assert_eq!(text(&restored, "A30"), Value::Text("x".repeat(200).into()));
+        // An unsplittable limit keeps the previous usable file instead of replacing it.
+        shared.save_collab_recovery_at(1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn encryption_checked_without_a_key_never_starts_a_room() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.collab_serve_in_memory("transport-a");
+        let e = s.execute("collab.join", json!({"plugin": "transport-a", "room": "r", "mode": "share", "encrypt": true, "key": ""})).unwrap_err();
+        assert!(e.to_string().contains("room key"), "{e}");
+        assert!(s.collab.rooms.is_empty(), "no unencrypted room started");
+        let key = Key::from_bytes(&[9u8; 32]).unwrap();
+        let out = s
+            .execute("collab.join", json!({"plugin": "transport-a", "room": "r2", "mode": "share", "encrypt": true, "key": key.to_base64()}))
+            .unwrap();
+        assert_eq!(out["encrypted"], true);
     }
 
     #[test]

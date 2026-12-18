@@ -63,6 +63,13 @@ pub const CHAT_REL: &str = "urn:craft:relationships:chat";
 /// Its content type.
 pub const CHAT_CONTENT_TYPE: &str = "application/vnd.craft.chat+json";
 
+/// GridCraft's ribbon metadata (button id → macro add-in), beside the RibbonX part.
+pub const RIBBON_PART: &str = "craft/ribbon.json";
+/// Its relationship type.
+pub const RIBBON_REL: &str = "urn:craft:relationships:ribbon";
+/// Its content type.
+pub const RIBBON_CONTENT_TYPE: &str = "application/vnd.craft.ribbon+json";
+
 /// Errors from reading or writing files.
 #[derive(Debug, thiserror::Error)]
 pub enum IoError {

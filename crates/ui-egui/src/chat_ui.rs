@@ -261,11 +261,25 @@ pub fn links(text: &str) -> Vec<(usize, usize)> {
         let start = i + off;
         let len = text.get(start..).map(|r| r.find(char::is_whitespace).unwrap_or(r.len())).unwrap_or(0);
         let mut end = start + len;
-        while end > start
-            && (text.get(..end).and_then(|s| s.chars().next_back()).is_some_and(|c| ".,;:!?}]}'\"".contains(c))
-                || (text.get(..end).and_then(|s| s.chars().next_back()) == Some(')') && !text.get(start..end).is_some_and(|s| s.contains('('))))
-        {
+        while end > start && text.get(..end).and_then(|s| s.chars().next_back()).is_some_and(|c| ".,;:!?}]}'\"".contains(c)) {
             end -= text.get(..end).and_then(|s| s.chars().next_back()).map(char::len_utf8).unwrap_or(1);
+        }
+        // Trim only closing parentheses that don't have a matching opener inside the link.
+        while end > start && text.get(start..end).is_some_and(|s| s.ends_with(')')) {
+            let depth: i32 = text
+                .get(start..end)
+                .unwrap_or("")
+                .chars()
+                .map(|c| match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                })
+                .sum();
+            if depth >= 0 {
+                break;
+            }
+            end -= 1;
         }
         if end > start + 8 {
             out.push((start, end));
@@ -538,12 +552,21 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
     }
     // Typing: told to the session when it starts and stops.
     let typing_now = app.session.active_room().is_some() && !app.chat_composer.draft.trim().is_empty() && ui.memory(|m| m.has_focus(input_id));
-    if typing_now != app.chat.typing_sent && app.session.active_room().is_some() {
+    sync_typing(app, typing_now);
+    confirm_clear(app, ui);
+}
+
+/// Updates the room's typing flag, first ending it in any room the pane has switched away from.
+fn sync_typing(app: &mut SheetApp, typing_now: bool) {
+    let active = app.session.active_room().map(|r| r.doc);
+    if app.chat.typing_sent && app.chat.typing_room != active {
+        stop_typing(app);
+    }
+    if typing_now != app.chat.typing_sent && active.is_some() {
         app.chat.typing_sent = typing_now;
-        app.chat.typing_room = app.session.active_room().map(|r| r.doc);
+        app.chat.typing_room = active;
         let _ = app.run("chat.typing", json!({"typing": typing_now}));
     }
-    confirm_clear(app, ui);
 }
 
 /// Clear chat…'s question.
@@ -611,5 +634,25 @@ mod tests {
         let t = "https://example.org/Function_(mathematics)";
         let l: Vec<&str> = links(t).iter().map(|(a, b)| &t[*a..*b]).collect();
         assert_eq!(l, [t]);
+        let t = "(https://example.org/a_(b))";
+        let l: Vec<&str> = links(t).iter().map(|(a, b)| &t[*a..*b]).collect();
+        assert_eq!(l, ["https://example.org/a_(b)"], "only the unmatched outer closer is dropped");
+    }
+
+    #[test]
+    fn switching_rooms_stops_the_previous_rooms_typing() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        let user = json!({"id": "u1", "name": "A", "color": "#3B7DD8"});
+        s.collab_join_in_memory(json!({"room": "a", "mode": "join", "user": user.clone()})).unwrap();
+        let uid_a = s.active_room().unwrap().doc;
+        s.collab_join_in_memory(json!({"room": "b", "mode": "join", "user": user})).unwrap();
+        let mut app = SheetApp::new(s, crate::Services::default());
+        app.session.collab.rooms.iter_mut().find(|r| r.room == "a").unwrap().typing = true;
+        app.chat.typing_sent = true;
+        app.chat.typing_room = Some(uid_a);
+        sync_typing(&mut app, false);
+        assert!(!app.session.collab.rooms.iter().find(|r| r.room == "a").unwrap().typing, "the old room's typing flag is cleared");
+        assert!(!app.chat.typing_sent && app.chat.typing_room.is_none());
     }
 }

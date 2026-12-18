@@ -1909,6 +1909,12 @@ impl Replica {
         self.doc.transact().encode_state_as_update_v1(&StateVector::default())
     }
 
+    /// The whole document as one or more updates no larger than `limit`, for recovery: each
+    /// chunk is a bounded update the normal reader can apply in order.
+    pub fn full_state_chunks(&self, limit: usize) -> Result<Vec<Vec<u8>>, CollabError> {
+        self.diffs_for(&StateVector::default().encode_v1(), limit)
+    }
+
     // ------------------------------------------------------------ selections
 
     /// A selection as awareness carries it: `{sheet, ranges: [[rowId, colId, rowId, colId]]}`.

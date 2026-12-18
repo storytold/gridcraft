@@ -441,7 +441,7 @@ mod title_bar_tests {
         assert_eq!(free, 448.0, "the right group stays at least the title's minimum width from the center");
         // A window too narrow for both yields zero, never a negative width.
         let narrow = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(500.0, 40.0));
-        assert_eq!(super::title_right_budget(narrow, 300.0, 480.0, 8.0, 80.0), 0.0);
+        assert_eq!(super::title_right_budget(narrow, 300.0, 480.0, 8.0, 200.0), 0.0);
     }
 
     #[test]

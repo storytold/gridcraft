@@ -649,16 +649,16 @@ pub struct ConfirmOff {
     pub dependents: Vec<String>,
 }
 
-/// A required add-in's name and what came of it: its folder and release, or why it failed.
-type RequirementResult = (String, Result<(std::path::PathBuf, Option<String>), String>);
+/// A required add-in's name and what came of it: its download, or why it failed.
+type RequirementResult = (String, Result<plugin::install::Fetched, String>);
 
 /// What a download thread hands back.
 enum Done {
     /// Downloaded; the add-ins that need it don't accept its version (the messages).
     Conflicts(Box<plugin::install::Fetched>, Vec<String>),
-    /// Unpacked into this folder (from this release).
-    Unpacked(std::path::PathBuf),
-    /// Required add-ins: per add-in, its folder and release, or why it failed.
+    /// Downloaded and ready to unpack on the UI thread (swap and load stay one step).
+    Fetched(Box<plugin::install::Fetched>),
+    /// Required add-ins: per add-in, its download or why it failed.
     Requirements(Vec<RequirementResult>),
 }
 
@@ -701,27 +701,27 @@ pub fn start_install(app: &mut SheetApp, url: &str) {
     let url = url.trim().to_string();
     app.plugin_install.confirming = None;
     app.plugin_install.confirmed_url = None;
-    let Some(root) = plugin::install::install_dir() else {
+    if plugin::install::install_dir().is_none() {
         app.plugin_install.outcome = Some(Err("There's no plugins folder to install into (preferences are turned off).".into()));
         return;
-    };
+    }
     spawn(app, move || {
         let fetched = plugin::install::fetch(&url, None)?;
         let conflicts = plugin::conflicts(&fetched.manifest);
         if !conflicts.is_empty() {
             return Ok(Done::Conflicts(Box::new(fetched), conflicts.into_iter().map(|c| c.message).collect()));
         }
-        fetched.unpack(&root).map(Done::Unpacked)
+        Ok(Done::Fetched(Box::new(fetched)))
     });
 }
 
 /// Installs the ticked add-ins of the offer: for each, the newest release in its range.
 pub fn install_offer(app: &mut SheetApp) {
     let Some(offer) = app.plugin_install.offer.take() else { return };
-    let Some(root) = plugin::install::install_dir() else {
+    if plugin::install::install_dir().is_none() {
         app.plugin_install.outcome = Some(Err("There's no plugins folder to install into (preferences are turned off).".into()));
         return;
-    };
+    }
     let wanted: Vec<plugin::requires::Missing> = offer.items.into_iter().filter(|(_, on)| *on).map(|(m, _)| m).collect();
     if wanted.is_empty() {
         next_offer(app);
@@ -731,7 +731,7 @@ pub fn install_offer(app: &mut SheetApp) {
         let done = wanted
             .into_iter()
             .map(|m| {
-                let r = (|| -> Result<(std::path::PathBuf, Option<String>), String> {
+                let r = (|| -> Result<plugin::install::Fetched, String> {
                     let github = m.github.as_deref().ok_or_else(|| format!("{} has no GitHub repository to install from", m.name))?;
                     let range = plugin::version::Range::parse(&m.version)?;
                     let fetched = plugin::install::fetch(github, Some(&range))?;
@@ -745,7 +745,7 @@ pub fn install_offer(app: &mut SheetApp) {
                     if let Some(c) = plugin::conflicts(&fetched.manifest).first() {
                         return Err(c.message.clone());
                     }
-                    Ok((fetched.unpack(&root)?, fetched.release.clone()))
+                    Ok(fetched)
                 })();
                 (m.id, r)
             })
@@ -779,9 +779,42 @@ pub fn can_install_missing(id: &str) -> bool {
     plugin::missing(id).iter().any(|m| !m.optional && m.github.is_some())
 }
 
-/// Loads a plugin unpacked by a download thread (its version was checked, or the user agreed).
+/// Loads a plugin unpacked by the UI thread (its version was checked, or the user agreed).
 fn load_unpacked(app: &mut SheetApp, dir: &std::path::Path) -> Result<Json, String> {
     app.run("plugins.load", json!({"path": dir, "force": true}))
+}
+
+/// Unpacks and loads a downloaded plugin on the UI thread, stopping the previous registration
+/// first and restoring its files if the successor is rejected.
+fn install_fetched(app: &mut SheetApp, fetched: &plugin::install::Fetched) -> Result<Json, String> {
+    let root = plugin::install::install_dir().ok_or_else(|| "There's no plugins folder to install into.".to_string())?;
+    let id = fetched.manifest.id.clone();
+    let was_loaded = plugin::get(&id).is_some();
+    if was_loaded {
+        let _ = app.run("plugins.unload", json!({"id": id}));
+    }
+    let (dir, old) = match fetched.unpack_keep_old(&root) {
+        Ok(v) => v,
+        Err(e) => {
+            if was_loaded {
+                let _ = app.run("plugins.load", json!({"path": root.join(&id), "force": true}));
+            }
+            return Err(e);
+        }
+    };
+    match load_unpacked(app, &dir) {
+        Ok(info) => {
+            plugin::install::commit_old(old);
+            Ok(info)
+        }
+        Err(e) => {
+            plugin::install::restore_old(&dir, old.as_deref());
+            if was_loaded {
+                let _ = app.run("plugins.load", json!({"path": root.join(&id), "force": true}));
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Picks up a finished download and loads the plugin (every frame; nothing to do most of them).
@@ -802,8 +835,8 @@ pub fn poll_install(app: &mut SheetApp, ctx: &egui::Context) {
             let text = format!("{}. Install {} {} anyway?", why.join("; "), fetched.manifest.name, fetched.manifest.version);
             app.plugin_install.confirm_update = Some((*fetched, text));
         }
-        Ok(Done::Unpacked(dir)) => {
-            let outcome = load_unpacked(app, &dir).map(|info| {
+        Ok(Done::Fetched(fetched)) => {
+            let outcome = install_fetched(app, &fetched).map(|info| {
                 let name = info.get("name").and_then(Json::as_str).unwrap_or("The plugin");
                 let version = info.get("version").and_then(Json::as_str).unwrap_or("");
                 (info.get("id").and_then(Json::as_str).unwrap_or("").to_string(), format!("Installed {name} {version}").trim_end().to_string())
@@ -818,7 +851,10 @@ pub fn poll_install(app: &mut SheetApp, ctx: &egui::Context) {
         Ok(Done::Requirements(list)) => {
             let (mut done, mut failed, mut ids) = (Vec::new(), Vec::new(), Vec::new());
             for (id, r) in list {
-                match r.and_then(|(dir, release)| load_unpacked(app, &dir).map(|info| (info, release))) {
+                match r.and_then(|fetched| {
+                    let release = fetched.release.clone();
+                    install_fetched(app, &fetched).map(|info| (info, release))
+                }) {
                     Ok((info, release)) => {
                         let name = info.get("name").and_then(Json::as_str).unwrap_or(&id).to_string();
                         let version = info.get("version").and_then(Json::as_str).unwrap_or("").to_string();
@@ -901,9 +937,10 @@ pub fn install_row(app: &mut SheetApp, ui: &mut Ui) {
                 if ui.add_enabled(!app.plugin_install.busy(), egui::Button::new(lang.tr("Install Anyway"))).clicked()
                     && let Some((fetched, _)) = app.plugin_install.confirm_update.take()
                 {
-                    match plugin::install::install_dir() {
-                        Some(root) => spawn(app, move || fetched.unpack(&root).map(Done::Unpacked)),
-                        None => app.plugin_install.outcome = Some(Err("There's no plugins folder to install into.".into())),
+                    if plugin::install::install_dir().is_none() {
+                        app.plugin_install.outcome = Some(Err("There's no plugins folder to install into.".into()));
+                    } else {
+                        spawn(app, move || Ok(Done::Fetched(Box::new(fetched))));
                     }
                 }
                 if ui.button(lang.tr("Cancel")).clicked() {

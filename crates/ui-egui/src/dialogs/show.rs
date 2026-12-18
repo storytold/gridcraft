@@ -119,6 +119,17 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                 }
             }
         }
+        "collabShare" => {
+            if let Some(m) = v.as_object_mut() {
+                let pick = |k: &str| m.get(k).and_then(Json::as_str).map(str::trim).unwrap_or("").to_string();
+                let (id, name, color) = (pick("userId"), pick("name"), pick("color"));
+                if !id.is_empty() && !name.is_empty() && !color.is_empty() {
+                    m.insert("user".into(), json!({"id": id, "name": name, "color": color}));
+                }
+                m.remove("userId");
+                m.remove("transports");
+            }
+        }
         "pageSetup" => {
             // A margin dragged below zero is zero, as the Margins command makes it (Page Setup
             // refuses negative margins from other callers).

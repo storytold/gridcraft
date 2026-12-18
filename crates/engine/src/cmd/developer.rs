@@ -180,6 +180,7 @@ pub fn host_call(s: &mut Session, plugin: &str, method: &str, params: &Json) -> 
 /// failure takes them back.
 fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) -> Result<Json> {
     let before = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len(), d.redo.clone()));
+    let settings_before = super::office::backup_settings(s, plugin);
     let journal_len = s.journal.len();
     let paused_before = s.journal_paused;
     s.journal_paused = s.journal_paused.saturating_add(1);
@@ -196,6 +197,9 @@ fn call(s: &mut Session, _id: &str, plugin: &str, method: &str, params: Json) ->
             d.redo = redo;
             d.calc.rebuild(&d.wb);
         }
+    }
+    if r.is_err() {
+        super::office::restore_settings(&settings_before);
     }
     // The add-in's own words (a macro's `Run-time error '9': Subscript out of range`).
     r.map_err(EngineError::Other)
@@ -401,6 +405,13 @@ fn edit_ribbon_button(s: &mut Session, p: &Json) -> Result<Json> {
     let id = str_param(p, "id").ok_or_else(|| bad(ID, "missing `id`"))?.to_string();
     let on_action = macro_name(ID, p)?;
     let image = image(ID, p)?;
+    let plugin = match str_param(p, "plugin").filter(|p| !p.is_empty()) {
+        Some(pid) => {
+            macro_plugin(ID, &json!({"plugin": pid}))?;
+            Some(pid.to_string())
+        }
+        None => None,
+    };
     let r = ribbon_mut(s, ID)?;
     let b = r
         .tabs
@@ -427,9 +438,8 @@ fn edit_ribbon_button(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(t) = text(p, "tag") {
         b.tag = Some(t).filter(|t| !t.is_empty());
     }
-    if let Some(pid) = str_param(p, "plugin").filter(|p| !p.is_empty()) {
-        macro_plugin(ID, &json!({"plugin": pid}))?;
-        b.plugin = Some(pid.to_string());
+    if let Some(pid) = plugin {
+        b.plugin = Some(pid);
     }
     Ok(json!({"id": id}))
 }

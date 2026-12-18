@@ -211,9 +211,9 @@ fn set_typing(s: &mut Session, room: &str, on: bool) {
 
 fn typing(s: &mut Session, p: &Json) -> Result<Json> {
     let on = bool_param(p, "typing").or_else(|| bool_param(p, "on")).unwrap_or(true);
-    let uid = match p.get("doc").and_then(Json::as_u64) {
-        Some(doc) => doc,
+    let uid = match p.get("doc") {
         None => s.doc()?.uid,
+        Some(v) => v.as_u64().ok_or_else(|| bad("chat.typing", "`doc` must be a workbook id (a whole number)"))?,
     };
     let Some(room) = s.collab.room_of(uid).map(|r| r.room.clone()) else { return Ok(json!({"on": false})) };
     set_typing(s, &room, on);

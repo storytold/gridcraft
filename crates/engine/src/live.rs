@@ -468,6 +468,8 @@ pub struct LiveClient {
     close_save: Option<u64>,
     close_uploaded: Option<u64>,
     close_saved: bool,
+    /// The document revision of the workbook snapshot this client uploaded for the latest `save`.
+    upload_revision: Option<u64>,
 }
 
 fn rpc(method: &str, params: Json) -> Pushed {
@@ -513,6 +515,7 @@ impl LiveClient {
             close_save: None,
             close_uploaded: None,
             close_saved: false,
+            upload_revision: None,
         }
     }
 
@@ -580,6 +583,44 @@ impl LiveClient {
     fn send(&mut self, f: &Frame) {
         if self.link == Link::Open {
             self.actions.push(Action::Send { conn: self.conn, frame: f.encode() });
+        }
+    }
+
+    fn doc_state<'a>(&self, s: &'a Session) -> Option<&'a crate::DocState> {
+        let uid = self.doc?;
+        s.docs.iter().find(|d| d.uid == uid)
+    }
+
+    /// A local edit not covered by a save: queued in the outbox, or the workbook differs from
+    /// its saved snapshot because a save acknowledgment did not cover the latest revision.
+    fn has_unsaved_changes(&self, s: &Session) -> bool {
+        if s.collab_has_pending_update() {
+            return true;
+        }
+        self.doc_state(s).is_some_and(|d| d.is_dirty())
+    }
+
+    /// Sends the room's queued updates now (before a `saveNow`, so the edits go first).
+    fn flush_outgoing(&mut self, s: &mut Session) {
+        let bytes = |p: &Json, k: &str| p.get(k).and_then(Json::as_str).and_then(|t| gridcraft_collab::b64_decode(t).ok());
+        for m in s.collab_take_outgoing() {
+            let p = &m["params"];
+            if p.get("room").and_then(Json::as_str).is_some_and(|r| r != self.cfg.room) {
+                continue;
+            }
+            let frame = match m.get("method").and_then(Json::as_str).unwrap_or("") {
+                "collab/sync1" => bytes(p, "stateVector").map(Frame::Sync1),
+                "collab/sync2" => bytes(p, "update").map(Frame::Sync2),
+                "collab/update" => bytes(p, "update").map(Frame::Update),
+                "collab/awareness" => bytes(p, "update").map(|u| {
+                    self.awareness = Some(u.clone());
+                    Frame::Awareness(u)
+                }),
+                _ => None,
+            };
+            if let Some(f) = frame {
+                self.send(&f);
+            }
         }
     }
 
@@ -888,7 +929,21 @@ impl LiveClient {
             "saved" => {
                 let m = b("modified").unwrap_or(false);
                 self.set_modified(m);
+                let current = self.doc_state(s).map(|d| d.revision);
+                let pending = s.collab_has_pending_update();
+                let upload = self.upload_revision.take();
+                // A clean acknowledgment covers the snapshot this client uploaded, if any; with
+                // no upload from us its coverage is unknown, so only an already-clean workbook
+                // becomes clean. Any later local edit stays dirty and keeps the close open.
+                let covered_current = !m
+                    && !pending
+                    && match (upload, current) {
+                        (Some(snapshot), Some(rev)) => snapshot == rev,
+                        (None, Some(_)) => self.doc_state(s).is_some_and(|d| !d.is_dirty()),
+                        _ => true,
+                    };
                 if !m
+                    && covered_current
                     && let Some(uid) = self.doc
                     && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
                 {
@@ -906,7 +961,7 @@ impl LiveClient {
                 if self.save_requests_conn == self.conn && self.save_requests_pending > 0 {
                     self.save_requests_pending -= 1;
                 }
-                if self.phase == Phase::Closing && !m && self.save_requests_pending == 0 {
+                if self.phase == Phase::Closing && !m && self.save_requests_pending == 0 && covered_current {
                     self.close_saved = true;
                     self.check_close_complete(s);
                 }
@@ -998,7 +1053,7 @@ impl LiveClient {
         }
         let name = v.get("name").and_then(Json::as_str).map(|n| clip(n, 255)).filter(|n| !n.is_empty()).unwrap_or_else(|| self.cfg.name.clone());
         let format = v.get("format").and_then(Json::as_str).map(|f| clip(f, 16)).filter(|f| !f.is_empty()).unwrap_or_else(|| self.cfg.format.clone());
-        let Some(wb) = self.doc.and_then(|uid| s.docs.iter().find(|d| d.uid == uid)).map(|d| d.wb.clone()) else {
+        let Some((wb, revision)) = self.doc.and_then(|uid| s.docs.iter().find(|d| d.uid == uid)).map(|d| (d.wb.clone(), d.revision)) else {
             return fail(self, "the workbook isn't open");
         };
         match crate::io::live_file_bytes(&wb, &name, &format) {
@@ -1010,6 +1065,7 @@ impl LiveClient {
                     _ => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 };
                 self.uploading = true;
+                self.upload_revision = Some(revision);
                 let headers = vec![("X-Craft-File-Name".into(), pct_encode(&name)), ("Content-Type".into(), mime.into())];
                 self.request(Purpose::Upload(id), "PUT", url, headers, Some(bytes));
             }
@@ -1123,12 +1179,14 @@ impl LiveClient {
         self.close_tells_shell |= tell_shell;
         match self.phase {
             Phase::Closing => {}
-            Phase::Live if (self.modified == Some(true) || s.collab_has_pending_update()) && !self.cfg.view_only && self.link == Link::Open => {
+            Phase::Live if (self.modified == Some(true) || self.has_unsaved_changes(s)) && !self.cfg.view_only && self.link == Link::Open => {
                 self.phase = Phase::Closing;
                 self.close_deadline = Some(self.now.saturating_add(CLOSE_SAVE_MS));
                 self.close_save = None;
                 self.close_uploaded = None;
                 self.close_saved = false;
+                // Queued local updates go first, then the request to save them.
+                self.flush_outgoing(s);
                 // A manual save still awaiting its response may coalesce with this close's
                 // saveNow in the room: it already counts as the completion we wait for.
                 if !self.save_asked {
@@ -1168,7 +1226,7 @@ impl LiveClient {
     /// Finishes the close once the room's `saved` completion and, when this client uploaded the
     /// file, the successful local PUT response have both arrived (either order).
     fn check_close_complete(&mut self, s: &mut Session) {
-        if self.phase != Phase::Closing || !self.close_saved || self.modified == Some(true) {
+        if self.phase != Phase::Closing || !self.close_saved || self.modified == Some(true) || self.has_unsaved_changes(s) {
             return;
         }
         if let Some(id) = self.close_save
@@ -1207,27 +1265,7 @@ impl LiveClient {
         let pushed = std::mem::take(&mut self.incoming);
         let mut changed = !pushed.is_empty();
         changed |= s.collab_poll_pushed(now, pushed);
-        for m in s.collab_take_outgoing() {
-            let p = &m["params"];
-            if p.get("room").and_then(Json::as_str).is_some_and(|r| r != self.cfg.room) {
-                continue;
-            }
-            let bytes = |k: &str| p.get(k).and_then(Json::as_str).and_then(|t| gridcraft_collab::b64_decode(t).ok());
-            let frame = match m.get("method").and_then(Json::as_str).unwrap_or("") {
-                "collab/sync1" => bytes("stateVector").map(Frame::Sync1),
-                "collab/sync2" => bytes("update").map(Frame::Sync2),
-                "collab/update" => bytes("update").map(Frame::Update),
-                "collab/awareness" => bytes("update").map(|u| {
-                    // Keep it: a peer that joins later asks for everyone's awareness.
-                    self.awareness = Some(u.clone());
-                    Frame::Awareness(u)
-                }),
-                _ => None,
-            };
-            if let Some(f) = frame {
-                self.send(&f);
-            }
-        }
+        self.flush_outgoing(s);
         match self.phase {
             Phase::Live => {
                 let room = self.room_index(s).and_then(|i| s.collab.rooms.get(i));

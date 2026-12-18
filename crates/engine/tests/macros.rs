@@ -25,13 +25,14 @@ fn main() {
         serve();
         return;
     }
-    let tests: [(&str, fn()); 6] = [
+    let tests: [(&str, fn()); 7] = [
         ("macros_run_as_one_undo_step_and_call_the_host", macros_run_as_one_undo_step_and_call_the_host),
         ("a_failing_macro_changes_nothing", a_failing_macro_changes_nothing),
         ("macro_security_gates_running", macro_security_gates_running),
         ("modules_live_in_the_workbooks_vba_project", modules_live_in_the_workbooks_vba_project),
         ("ribbon_buttons_run_their_macro_and_are_saved", ribbon_buttons_run_their_macro_and_are_saved),
         ("ribbon_buttons_keep_their_add_in_plugin", ribbon_buttons_keep_their_add_in_plugin),
+        ("a_failed_macro_rolls_back_host_sync_settings", a_failed_macro_rolls_back_host_sync_settings),
     ];
     for (name, t) in tests {
         t();
@@ -85,7 +86,22 @@ fn serve() {
                 json!({"result": {}})
             }
             Some("macros/list") => {
-                json!({"result": {"macros": [{"name": "Module1.Fill", "module": "Module1", "procedure": "Fill"}, {"name": "Module1.Broken", "module": "Module1", "procedure": "Broken"}]}})
+                json!({"result": {"macros": [{"name": "Module1.Fill", "module": "Module1", "procedure": "Fill"}, {"name": "Module1.Broken", "module": "Module1", "procedure": "Broken"}, {"name": "Module1.SettingsRead", "module": "Module1", "procedure": "SettingsRead"}, {"name": "Module1.SettingsBreak", "module": "Module1", "procedure": "SettingsBreak"}]}})
+            }
+            Some("macros/run") if p["name"] == "Module1.SettingsBreak" => {
+                host(
+                    &mut out,
+                    &mut lines,
+                    "host/sync",
+                    json!({"actions": [{"op": "call", "path": [{"p": "settings"}], "method": "save", "args": [{"theme": "dark"}]}]}),
+                );
+                json!({"error": {"code": 1, "message": "boom"}})
+            }
+            Some("macros/run") if p["name"] == "Module1.SettingsRead" => {
+                let r = host(&mut out, &mut lines, "host/sync", json!({"actions": [{"op": "load", "path": [{"p": "settings"}]}]}));
+                let theme = r["result"]["results"][0]["theme"].as_str().unwrap_or("(none)").to_string();
+                host(&mut out, &mut lines, "host/sync", json!({"actions": [{"op": "set", "path": b1, "prop": "values", "value": theme}]}));
+                json!({"result": {}})
             }
             Some("macros/run") if p["name"] == "Module1.Fill" || p["name"] == "Fill" => {
                 let r = host(&mut out, &mut lines, "host/sync", json!({"actions": [{"op": "load", "path": a1, "props": ["values"]}]}));
@@ -269,6 +285,10 @@ fn ribbon_buttons_keep_their_add_in_plugin() {
         .to_string();
     let r = s.execute("developer.ribbon", json!({})).unwrap();
     assert_eq!(r["tabs"][0]["groups"][0]["buttons"][0]["plugin"], PLUGIN2);
+    assert!(s.execute("developer.editRibbonButton", json!({"id": id, "label": "Changed", "plugin": "no.such"})).is_err());
+    let r = s.execute("developer.ribbon", json!({})).unwrap();
+    assert_eq!(r["tabs"][0]["groups"][0]["buttons"][0]["label"], "Other", "a rejected plugin edit leaves the label unchanged");
+    assert_eq!(r["tabs"][0]["groups"][0]["buttons"][0]["plugin"], PLUGIN2);
     s.execute("developer.macroSecurity", json!({"level": "enable"})).unwrap();
     s.execute("developer.pressRibbonButton", json!({"id": id})).unwrap();
     assert_eq!(value(&s, "B1"), Value::Text("second".into()));
@@ -279,6 +299,18 @@ fn ribbon_buttons_keep_their_add_in_plugin() {
     assert_eq!(value(&s, "B1"), Value::Number(0.0), "the first add-in's Fill ran with A1 empty");
     assert!(gridcraft_plugin::unload(PLUGIN));
     assert!(gridcraft_plugin::unload(PLUGIN2));
+}
+
+fn a_failed_macro_rolls_back_host_sync_settings() {
+    let mut s = session();
+    s.execute("developer.enableMacros", json!({})).unwrap();
+    s.execute("developer.runMacro", json!({"name": "Module1.SettingsRead"})).unwrap();
+    assert_eq!(value(&s, "B1"), Value::Text("(none)".into()));
+    let e = s.execute("developer.runMacro", json!({"name": "Module1.SettingsBreak"})).unwrap_err().to_string();
+    assert!(e.contains("boom"), "{e}");
+    s.execute("developer.runMacro", json!({"name": "Module1.SettingsRead"})).unwrap();
+    assert_eq!(value(&s, "B1"), Value::Text("(none)".into()), "settings saved through host/sync roll back with the failed macro");
+    assert!(gridcraft_engine::plugin::unload(PLUGIN));
 }
 
 fn ribbon_buttons_run_their_macro_and_are_saved() {

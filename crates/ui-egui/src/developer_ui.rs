@@ -31,6 +31,9 @@ type BookRibbon = (u64, usize, RibbonTabs, bool);
 pub struct DevState {
     pub macros: Option<MacrosWindow>,
     pub editor: Option<Editor>,
+    /// Editors of other workbooks, with their unsaved module drafts, parked while another
+    /// workbook's editor is shown.
+    editors: std::collections::HashMap<u64, Editor>,
     pub confirm_discard_editor: bool,
     pub security: bool,
     pub buttons: Option<ButtonsWindow>,
@@ -89,6 +92,11 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// Whether any module holds unsaved edits.
+    fn has_drafts(&self) -> bool {
+        self.dirty || self.modules.iter().any(|m| m.dirty)
+    }
+
     /// Shows module `i`, leaving the current module's text (and whether it is unsaved) with it.
     fn select(&mut self, i: usize) {
         if i == self.current || i >= self.modules.len() {
@@ -482,7 +490,7 @@ pub fn open_macros(app: &mut SheetApp) {
 
 pub fn open_editor(app: &mut SheetApp, module: Option<&str>, plugin: Option<&str>) {
     let uid = app.session.active().map(|d| d.uid);
-    if app.dev.editor.as_ref().is_some_and(|e| e.doc == uid && (e.dirty || e.modules.iter().any(|m| m.dirty))) {
+    if app.dev.editor.as_ref().is_some_and(|e| e.doc == uid && e.has_drafts()) {
         // Reopening the editor for the same workbook must not discard its drafts; selecting
         // another module keeps the current one's draft attached to it.
         if let Some(e) = app.dev.editor.as_mut()
@@ -491,6 +499,26 @@ pub fn open_editor(app: &mut SheetApp, module: Option<&str>, plugin: Option<&str
         {
             e.select(i);
         }
+        return;
+    }
+    // Park another workbook's editor (with its drafts) so switching back keeps them; reload a
+    // clean editor for this workbook.
+    if let Some(prev) = app.dev.editor.take()
+        && let Some(doc) = prev.doc
+        && Some(doc) != uid
+        && prev.has_drafts()
+    {
+        app.dev.editors.insert(doc, prev);
+    }
+    if let Some(doc) = uid
+        && let Some(mut parked) = app.dev.editors.remove(&doc)
+    {
+        if let Some(name) = module
+            && let Some(i) = parked.modules.iter().position(|m| m.name == name)
+        {
+            parked.select(i);
+        }
+        app.dev.editor = Some(parked);
         return;
     }
     let mut e = Editor::default();
@@ -950,8 +978,15 @@ fn opening_the_editor_for_the_same_workbook_keeps_its_draft() {
     open_editor(&mut app, None, None);
     assert_eq!(app.dev.editor.as_ref().unwrap().text, "draft", "reopening does not reload over a draft");
     app.session.execute("file.new", json!({})).unwrap();
+    let other = app.session.active().unwrap().uid;
     open_editor(&mut app, None, None);
     assert_ne!(app.dev.editor.as_ref().unwrap().text, "draft", "a different workbook loads its own modules");
+    assert_eq!(app.dev.editor.as_ref().unwrap().doc, Some(other));
+    assert!(!app.dev.editors.is_empty(), "the first workbook's draft is parked, not dropped");
+    app.session.execute("window.activate", json!({"index": 0})).unwrap();
+    open_editor(&mut app, None, None);
+    assert_eq!(app.dev.editor.as_ref().unwrap().text, "draft", "switching back restores the first workbook's draft");
+    assert_eq!(app.dev.editor.as_ref().unwrap().doc, Some(uid));
 }
 
 #[test]

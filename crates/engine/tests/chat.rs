@@ -311,9 +311,19 @@ fn typing_shows_in_the_others_awareness() {
     r.exchange();
     assert!(r.people[0].active_room().unwrap().typing_names().is_empty());
     // An explicit document targets that document's room (not the active one).
-    let uid = r.people[1].doc().unwrap();
+    let uid = r.people[1].doc().unwrap().uid;
     assert_eq!(r.people[1].execute("chat.typing", json!({"typing": false, "doc": uid})).unwrap(), json!({"on": false}));
     assert_eq!(r.people[1].execute("chat.typing", json!({"typing": true, "doc": 9_999_999})).unwrap(), json!({"on": false}));
+    // An explicit invalid selector is an error, not the active workbook.
+    assert!(r.people[1].execute("chat.typing", json!({"typing": true, "doc": uid.to_string()})).is_err());
+    // Switching workbooks doesn't redirect an explicit numeric document.
+    r.people[1].execute("file.new", json!({})).unwrap();
+    assert_eq!(r.people[1].execute("chat.typing", json!({"typing": true, "doc": uid})).unwrap(), json!({"on": true}));
+    r.exchange();
+    assert_eq!(r.people[0].active_room().unwrap().typing_names(), ["Bob"]);
+    assert_eq!(r.people[1].execute("chat.typing", json!({"typing": false, "doc": uid})).unwrap(), json!({"on": false}));
+    r.exchange();
+    assert!(r.people[0].active_room().unwrap().typing_names().is_empty());
     // Outside a session it does nothing.
     assert_eq!(session().execute("chat.typing", json!({"on": true})).unwrap(), json!({"on": false}));
 }

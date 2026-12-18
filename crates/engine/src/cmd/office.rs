@@ -80,6 +80,41 @@ fn settings_store() -> &'static std::sync::Mutex<HashMap<(u64, String), Json>> {
     &S
 }
 
+/// One add-in's saved settings for the active workbook, before an outer command that may roll
+/// back (a plugin command or macro calling `host/sync` to save settings and then failing).
+pub(crate) struct SettingsBackup {
+    uid: u64,
+    addin: String,
+    value: Option<Json>,
+}
+
+pub(crate) fn backup_settings(s: &Session, addin: &str) -> SettingsBackup {
+    let uid = s.active().map(|d| d.uid).unwrap_or(0);
+    let value = {
+        let store = match settings_store().lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        store.get(&(uid, addin.to_string())).cloned()
+    };
+    SettingsBackup { uid, addin: addin.to_string(), value }
+}
+
+pub(crate) fn restore_settings(backup: &SettingsBackup) {
+    let mut store = match settings_store().lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    match &backup.value {
+        Some(v) => {
+            store.insert((backup.uid, backup.addin.clone()), v.clone());
+        }
+        None => {
+            store.remove(&(backup.uid, backup.addin.clone()));
+        }
+    }
+}
+
 /// Worksheets added without a name, per open workbook: the library's token → the name given.
 fn added_store() -> &'static std::sync::Mutex<HashMap<(u64, String), String>> {
     static S: std::sync::LazyLock<std::sync::Mutex<HashMap<(u64, String), String>>> = std::sync::LazyLock::new(Default::default);

@@ -83,6 +83,38 @@ fn a_ribbon_of_macro_buttons_is_modelled() {
 }
 
 #[test]
+fn a_buttons_macro_add_in_survives_save_without_invalid_ribbonx() {
+    let mut wb = Workbook::new();
+    wb.ribbon = Some(Ribbon {
+        tabs: vec![RibbonTab {
+            id: "t".into(),
+            label: "T".into(),
+            groups: vec![RibbonGroup {
+                id: "g".into(),
+                label: "G".into(),
+                buttons: vec![RibbonButton {
+                    id: "b".into(),
+                    label: "Run".into(),
+                    on_action: "Module1.Go".into(),
+                    plugin: Some("t.addin.b".into()),
+                    tag: Some("keep".into()),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        }],
+    });
+    let out = write_xlsx(&wb).unwrap();
+    let xml = part(&out, "customUI/customUI14.xml").expect("ribbon xml");
+    assert!(!xml.contains("t.addin.b"), "the plugin id stays out of RibbonX: {xml}");
+    assert!(xml.contains("tag=\"keep\""), "the tag is preserved: {xml}");
+    let meta = part(&out, "craft/ribbon.json").expect("plugin metadata");
+    assert!(meta.contains("t.addin.b"), "{meta}");
+    let (back, _) = read_xlsx(&out).unwrap();
+    assert_eq!(back.ribbon, wb.ribbon, "the button's add-in survives a save and reopen");
+}
+
+#[test]
 fn a_richer_ribbon_is_kept_unchanged_and_its_buttons_still_found() {
     // A menu, a load callback and a picture of its own: not modelled.
     let rich = r#"<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui" onLoad="RibbonLoaded"><ribbon><tabs><tab id="t" label="Mine"><group id="g" label="G"><menu id="m" label="More"><button id="b1" label="Inside" onAction="Inside"/></menu><button id="b2" image="logo" onAction="Logo"/><button idMso="Copy"/></group></tab></tabs></ribbon></customUI>"#;

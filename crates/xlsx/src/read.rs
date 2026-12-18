@@ -427,7 +427,18 @@ fn read_ribbon(cx: &mut Ctx<'_>, root_rels: &[Rel], wb: &mut Workbook, kept: &mu
     if cx.pkg.has(&crate::passthrough::rels_part_name(target)) {
         return Ok(());
     }
-    if let Some(ribbon) = crate::custom_ui::parse_exact(data) {
+    if let Some(mut ribbon) = crate::custom_ui::parse_exact(data) {
+        if let Some(meta) = root_rels.iter().find(|r| r.kind == crate::RIBBON_REL && !r.external) {
+            match cx.pkg.read(&meta.target) {
+                Ok(Some(bytes)) => {
+                    crate::custom_ui::apply_plugins(&bytes, &mut ribbon);
+                    ids.push(meta.id.clone());
+                }
+                Ok(None) => {}
+                Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
+                Err(_) => {}
+            }
+        }
         wb.ribbon = Some(ribbon);
         kept.modelled_roots.extend(ids);
         if parts.len() > 1 {

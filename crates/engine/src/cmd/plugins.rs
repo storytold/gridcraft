@@ -574,7 +574,7 @@ fn context(s: &Session) -> Json {
 /// the returned command batch are one step; every failure path restores this exact baseline.
 type HostBaseline = (u64, Arc<crate::model::Workbook>, crate::Selection, usize, Vec<crate::HistoryEntry>);
 
-fn restore_before_host(s: &mut Session, baseline: &Option<HostBaseline>) {
+fn restore_before_host(s: &mut Session, baseline: &Option<HostBaseline>, settings: &super::office::SettingsBackup) {
     if let Some((uid, wb, sel, undo_len, redo)) = baseline
         && let Some(d) = s.docs.iter_mut().find(|d| d.uid == *uid)
     {
@@ -584,6 +584,7 @@ fn restore_before_host(s: &mut Session, baseline: &Option<HostBaseline>) {
         d.selection = sel.clone();
         d.calc.rebuild(&d.wb);
     }
+    super::office::restore_settings(settings);
 }
 
 /// Commands a plugin's returned batch can't run: plugin management, history commands that pop
@@ -614,12 +615,13 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     // The plugin may read and write the workbook while it works (`host/sync`, protocol 1.1); that
     // and its answer's commands are one step (below).
     let before_host = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len(), d.redo.clone()));
+    let settings_before = super::office::backup_settings(s, plugin);
     let journal_at = s.journal.len();
     let ctx = context(s);
     let reply = gridcraft_plugin::run_command_with(plugin, command, params, ctx, &mut |m, p| super::developer::host_call(s, plugin, m, p));
     s.journal.truncate(journal_at);
     if reply.is_err() {
-        restore_before_host(s, &before_host);
+        restore_before_host(s, &before_host, &settings_before);
     }
     let reply = reply.map_err(|e| bad(ID, e))?;
     // A file the plugin asks to open must be one GridCraft can open; otherwise the command fails
@@ -627,7 +629,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(o) = &reply.open
         && let Err(e) = check_open(o)
     {
-        restore_before_host(s, &before_host);
+        restore_before_host(s, &before_host, &settings_before);
         return Err(bad(ID, format!("{plugin} › {command}: {e}")));
     }
     // An Office add-in's command opens its task pane or calls its function: nothing runs here.
@@ -644,7 +646,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"ran": 0, "office": office}));
     }
     if let Some((id, _)) = reply.commands.iter().find(|(id, _)| forbidden_batch_command(id)) {
-        restore_before_host(s, &before_host);
+        restore_before_host(s, &before_host, &settings_before);
         return Err(bad(ID, format!("a plugin command can't run `{id}`")));
     }
     // The engine commands run as one step: their own undo and journal entries are dropped (this
@@ -666,7 +668,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         d.undo.truncate(*undo_len);
     }
     if failure.is_some() {
-        restore_before_host(s, &before_host);
+        restore_before_host(s, &before_host, &settings_before);
     }
     if let Some(why) = failure {
         return Err(bad(ID, format!("{plugin} › {command} failed, nothing was changed: {why}")));

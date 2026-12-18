@@ -458,6 +458,10 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     if let Some(r) = wb.ribbon.as_ref().filter(|r| r.has_tabs() && !kept_ribbon) {
         out.part(crate::custom_ui::PART_CUSTOM_UI14, None, crate::custom_ui::write(r).into_bytes());
         root.add_uri(crate::custom_ui::REL_CUSTOM_UI14, crate::custom_ui::PART_CUSTOM_UI14);
+        if let Some(meta) = crate::custom_ui::write_plugins(r) {
+            out.part(crate::RIBBON_PART, Some(crate::RIBBON_CONTENT_TYPE), meta);
+            root.add_uri(crate::RIBBON_REL, crate::RIBBON_PART);
+        }
     }
     // The document chat (craft-collab `docs/chat.md`); an empty chat writes no part.
     if !wb.chat.is_empty() {

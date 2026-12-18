@@ -904,6 +904,92 @@ fn a_local_edit_during_close_prevents_finishing_after_saved() {
 }
 
 #[test]
+fn a_local_edit_sent_before_the_room_reports_it_still_saves_before_closing() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    assert_eq!(w.c(ada).live.modified(), Some(false));
+    w.set(ada, "A9", "just typed");
+    assert!(w.step(ada));
+    assert!(!w.c(ada).s.collab_has_pending_update(), "the update left the outbox");
+    assert_eq!(w.c(ada).live.modified(), Some(false), "the room hasn't reported modified yet");
+    let c = w.c(ada);
+    c.live.close(&mut c.s, true);
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing, "the close must wait for a save of the local edit");
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closed);
+    assert_eq!(w.room.uploads.len(), 1, "the edit was uploaded before closing");
+}
+
+#[test]
+fn a_save_ack_does_not_cover_an_edit_made_after_the_upload_snapshot() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    w.set(ada, "A9", "first");
+    w.settle();
+    w.c(ada).hold_http = true;
+    let c = w.c(ada);
+    c.live.close(&mut c.s, false);
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing);
+    let put = w.c(ada).held.remove(0);
+    let answer = w.room.http(&put);
+    // An edit after the snapshot, before the room's saved acknowledgement arrives.
+    w.set(ada, "A10", "after snapshot");
+    let saved_frame = loop {
+        let (ci, conn, data) = w.room.out.pop_front().expect("saved control");
+        if ci == ada && w.c(ada).conn == Some(conn) && matches!(&Frame::decode(&data), Ok(Frame::Control(v)) if v["type"] == "saved") {
+            break data;
+        }
+    };
+    {
+        let c = w.c(ada);
+        let conn = c.conn.unwrap();
+        c.live.on_frame(&mut c.s, conn, &saved_frame);
+    }
+    assert!(w.c(ada).s.active().unwrap().is_dirty(), "the ack must not mark the newer edit saved");
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing, "the close stays open until a save covers the newer edit");
+    let c = w.c(ada);
+    c.live.on_http(&mut c.s, put.id, Ok(answer));
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing, "the earlier PUT response must not close over the queued edit");
+}
+
+#[test]
+fn a_put_response_before_the_poll_does_not_discard_a_queued_edit() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    w.set(ada, "A9", "first");
+    w.settle();
+    w.c(ada).hold_http = true;
+    let c = w.c(ada);
+    c.live.close(&mut c.s, false);
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing);
+    let put = w.c(ada).held.remove(0);
+    let answer = w.room.http(&put);
+    // Deliver the room's `saved` now; the PUT response stays held.
+    let saved_frame = loop {
+        let (ci, conn, data) = w.room.out.pop_front().expect("saved control");
+        if ci == ada && w.c(ada).conn == Some(conn) && matches!(&Frame::decode(&data), Ok(Frame::Control(v)) if v["type"] == "saved") {
+            break data;
+        }
+    };
+    {
+        let c = w.c(ada);
+        let conn = c.conn.unwrap();
+        c.live.on_frame(&mut c.s, conn, &saved_frame);
+    }
+    // A local edit stays in the outbox, then the PUT answer arrives before the next poll.
+    w.set(ada, "A10", "queued");
+    assert!(w.c(ada).s.collab_has_pending_update());
+    let c = w.c(ada);
+    c.live.on_http(&mut c.s, put.id, Ok(answer));
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing, "the queued edit keeps the close open");
+}
+
+#[test]
 fn a_queued_room_update_is_uploaded_before_a_save_request() {
     let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
     let ada = w.add(config("ada", "edit", true));
