@@ -518,6 +518,49 @@ pub enum UiRequest {
 /// the measure takes (egui's: see `theme::cell_text_width` in the UI crate).
 pub type TextWidth = Arc<dyn Fn(&str, &model::Font, bool) -> f32 + Send + Sync>;
 
+/// The session's command journal: `(command, params)` entries paired with the external input
+/// names their redaction removed (an inline `dataModel.load`'s `json`/`model`, or `revision` for
+/// an edit whose revision precondition a rollback made unreachable on replay). The requirement
+/// travels with its entry, so the public read view cannot remove one without the other.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Journal {
+    entries: Vec<(String, Json)>,
+    requires: Vec<Vec<String>>,
+}
+
+impl std::ops::Deref for Journal {
+    type Target = Vec<(String, Json)>;
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl serde::Serialize for Journal {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        self.entries.serialize(serializer)
+    }
+}
+
+impl Journal {
+    fn push(&mut self, entry: (String, Json), requires: Vec<String>) {
+        self.entries.push(entry);
+        self.requires.push(requires);
+    }
+    fn drain(&mut self, count: usize) {
+        self.entries.drain(..count.min(self.entries.len()));
+        self.requires.drain(..count.min(self.requires.len()));
+    }
+    fn truncate(&mut self, keep: usize) {
+        self.entries.truncate(keep);
+        self.requires.truncate(keep);
+    }
+    /// Clears the journal and its audit metadata together.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.requires.clear();
+    }
+}
+
 #[derive(Default)]
 pub struct Session {
     docs: Vec<DocState>,
@@ -533,14 +576,15 @@ pub struct Session {
     pub clipboard: Option<Clipboard>,
     pub prefs: Prefs,
     pub mode: Mode,
-    /// Commands run so far, without their passwords ([`cmd::journal_params`]).
-    pub journal: Vec<(String, Json)>,
+    /// Commands run so far, without their passwords ([`cmd::journal_params`]); each entry keeps
+    /// the external input its redaction removed next to it ([`Journal`]).
+    pub journal: Journal,
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
     journal_sizes: Vec<usize>,
     journal_bytes: usize,
-    /// For each journal entry, the parameter names of external input its redaction removed (an
-    /// inline `dataModel.load`'s `json` or `model`). Empty for a replayable entry.
-    journal_requires: Vec<Vec<String>>,
+    /// Whether an observable model rollback moved `dax_revision` past the sequence a straight
+    /// journal replay would produce; revision-guarded edits recorded after it are audit-only.
+    journal_revisions_diverged: bool,
     /// While a dry run runs (the footprint, `macro.check`), its commands are not journaled: the
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
@@ -687,6 +731,7 @@ impl Session {
                 // revision separately in `macros::run::Saved`.
                 if self.dax_revision != snapshot.revision {
                     self.dax_revision = self.dax_revision.wrapping_add(1);
+                    self.journal_revisions_diverged = true;
                 }
             }
             self.groups.retain(|g| g.doc != d.uid);
@@ -722,19 +767,14 @@ impl Session {
             let mut counter = ByteCounter(0);
             serde_json::to_writer(&mut counter, e).map_or(0, |()| counter.0)
         };
-        // `journal` is public: if it was changed from outside, measure it again.
         if self.journal_sizes.len() != self.journal.len() {
             self.journal_sizes = self.journal.iter().map(size).collect();
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
-        if self.journal_requires.len() != self.journal.len() {
-            self.journal_requires.resize(self.journal.len(), Vec::new());
-        }
         let entry = (id.to_string(), params);
         let entry_size = size(&entry);
-        self.journal.push(entry);
+        self.journal.push(entry, requires);
         self.journal_sizes.push(entry_size);
-        self.journal_requires.push(requires);
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
         let len = self.journal.len();
         let mut n = if len > JOURNAL_MAX_ENTRIES { len - JOURNAL_MAX_ENTRIES / 2 } else { 0 };
@@ -747,9 +787,8 @@ impl Session {
             }
         }
         if n > 0 {
-            self.journal.drain(..n);
+            self.journal.drain(n);
             self.journal_sizes.drain(..n);
-            self.journal_requires.drain(..n);
             self.journal_bytes = kept;
             self.recording = self.recording.map(|r| r.saturating_sub(n));
         }
@@ -762,24 +801,22 @@ impl Session {
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
         self.journal.truncate(keep);
-        self.journal_requires.truncate(keep);
         self.recording = self.recording.map(|r| r.min(self.journal.len()));
     }
 
     /// The journal as `engine.journal` readers see it: each entry carries `replayable`, and an
-    /// entry whose payload the engine redacted carries `requires`, the external input that must
-    /// be supplied again to re-run it. An inline `dataModel.load` is an audit entry
-    /// (`replayable: false`, `requires: ["json"]` or `["model"]`); a path load stays replayable.
+    /// entry whose payload or precondition replay cannot reconstruct carries `requires`, the
+    /// external input that must be supplied again to re-run it. An inline `dataModel.load` is an
+    /// audit entry (`replayable: false`, `requires: ["json"]` or `["model"]`); a path load stays
+    /// replayable. A revision-guarded edit recorded after an observable model rollback is an audit
+    /// entry with `requires: ["revision"]`: the rollback bump is not a journal entry, so replaying
+    /// the earlier entries cannot reach the revision the edit was checked against.
     pub fn journal_records(&self) -> Vec<Json> {
         self.journal
             .iter()
             .enumerate()
             .map(|(index, (id, params))| {
-                let requires = if self.journal_requires.len() == self.journal.len() {
-                    self.journal_requires.get(index).cloned().unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+                let requires = self.journal.requires.get(index).cloned().unwrap_or_default();
                 let mut record = json!({"command": id, "params": params, "replayable": requires.is_empty()});
                 if !requires.is_empty() {
                     record["requires"] = json!(requires);
@@ -934,6 +971,7 @@ impl Session {
                     self.trim_history();
                     self.group_step = None;
                 }
+                self.release_redundant_dax_snapshots();
                 return Err(EngineError::Internal(id.to_string(), msg));
             }
         };
@@ -973,7 +1011,7 @@ impl Session {
                 }
             }
             if self.journal_paused == 0 {
-                let (journal_params, requires) = if id == "dataModel.load" {
+                let (journal_params, mut requires) = if id == "dataModel.load" {
                     let mut redacted = cmd::journal_params(&params);
                     let mut requires = Vec::new();
                     if let Some(entry) = redacted.as_object_mut() {
@@ -987,6 +1025,11 @@ impl Session {
                 } else {
                     (cmd::journal_params(&params), Vec::new())
                 };
+                // A revision-guarded edit after an observable rollback cannot be replayed: the
+                // rollback bump has no journal entry, so the recorded revision is unreachable.
+                if self.journal_revisions_diverged && params.get("revision").is_some_and(|value| !value.is_null()) {
+                    requires.push("revision".to_string());
+                }
                 self.push_journal(id, journal_params, requires);
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
@@ -1058,6 +1101,10 @@ impl Session {
         } else if let Some(uid) = doc_uid {
             self.bound_tail(uid);
         }
+        // A rejected edit or a preview that restored the state leaves no change to undo: release
+        // any snapshot that no longer differs from the current model, so ownership of an unchanged
+        // model does not block other workbooks.
+        self.release_redundant_dax_snapshots();
         result
     }
 
@@ -1221,9 +1268,30 @@ impl Session {
             // make a revision number that was already handed out reusable for a later model state.
             if self.dax_revision != snapshot.revision {
                 self.dax_revision = self.dax_revision.wrapping_add(1);
+                // The rollback is not a journal entry, so a straight replay cannot follow the
+                // revision sequence any more: later revision-guarded edits become audit entries.
+                self.journal_revisions_diverged = true;
             }
         }
         Ok(())
+    }
+
+    /// Releases every open group's Data Model snapshot that no longer differs from the current
+    /// model, view, metadata and revision: the edit it guarded was rejected atomically, or a
+    /// `macro.check` preview restored the state. A group that made no lasting change therefore
+    /// holds no exclusive model-write ownership over other workbooks.
+    pub(crate) fn release_redundant_dax_snapshots(&mut self) {
+        let Self { groups, dax_model, dax_view, dax_metadata, dax_revision, .. } = self;
+        for group in groups {
+            if let Some(snapshot) = &group.dax
+                && snapshot.model == *dax_model
+                && snapshot.view == *dax_view
+                && snapshot.metadata == *dax_metadata
+                && snapshot.revision == *dax_revision
+            {
+                group.dax = None;
+            }
+        }
     }
 
     /// Starts recording top-level commands into an empty buffer, replacing any recording in

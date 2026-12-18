@@ -56,7 +56,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Measure",
             ["Data", "Data Model"],
             None,
-            "{name, formula, table?, format?} → status",
+            "{name, formula, table?, format?, revision?} → status",
             has_model,
             add_measure
         ),
@@ -86,7 +86,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create Relationship",
             ["Data", "Data Model"],
             None,
-            "{from_table, from_column, to_table, to_column, bidirectional?, inactive?} → status",
+            "{from_table, from_column, to_table, to_column, bidirectional?, inactive?, revision?} → status",
             has_model,
             add_relationship
         ),
@@ -96,7 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Relationship",
             ["Data", "Data Model"],
             None,
-            "{from_table, from_column, to_table, to_column} → status",
+            "{from_table, from_column, to_table, to_column, revision?} → status",
             has_model,
             delete_relationship
         ),
@@ -198,7 +198,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Measure",
             ["Data", "Data Model"],
             None,
-            "{name, format?, preset?, decimals?} → status",
+            "{name, format?, preset?, decimals?, revision?} → status",
             has_model,
             set_format
         ),
@@ -208,7 +208,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Hide Column",
             ["Data", "Data Model"],
             None,
-            "{table, column, hidden?: bool} → status",
+            "{table, column, hidden?: bool, revision?} → status",
             has_model,
             set_column_hidden
         ),
@@ -218,7 +218,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Data Type",
             ["Data", "Data Model"],
             None,
-            "{table, column, data_type} → status (rejects a value the type cannot hold)",
+            "{table, column, data_type, revision?} → status (rejects a value the type cannot hold)",
             has_model,
             set_column_type
         ),
@@ -228,7 +228,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Summarize By",
             ["Data", "Data Model"],
             None,
-            "{table, column, summarize_by: Sum|Average|Count|Min|Max|None|null} → status",
+            "{table, column, summarize_by: Sum|Average|Count|Min|Max|None|null, revision?} → status",
             has_model,
             set_summarize_by
         ),
@@ -238,7 +238,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Mark as Date Table",
             ["Data", "Data Model"],
             None,
-            "{table, column} → status (the column must be contiguous unique dates)",
+            "{table, column, revision?} → status (the column must be contiguous unique dates)",
             has_model,
             mark_date_table
         ),
@@ -248,7 +248,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Unmark Date Table",
             ["Data", "Data Model"],
             None,
-            "{table} → status",
+            "{table, revision?} → status",
             has_model,
             unmark_date_table
         ),
@@ -1059,6 +1059,9 @@ fn bump_model_revision(s: &mut Session) {
     s.dax_revision = s.dax_revision.wrapping_add(1);
 }
 
+/// The stale-draft refusal shared by model edits selected from the window's cached status.
+const STALE_SELECTION: &str = "the data model changed since this selection was made; refresh the Data Model";
+
 /// Checks an optional `revision` edit precondition against the current model revision.
 fn require_current_revision(s: &Session, p: &Json, cmd: &str, stale: &str) -> Result<()> {
     if let Some(value) = p.get("revision").filter(|value| !value.is_null()) {
@@ -1232,6 +1235,7 @@ fn add_measure(s: &mut Session, p: &Json) -> Result<Json> {
     let name = required_str(p, CMD, "name")?;
     let formula = required_str(p, CMD, "formula")?;
     let mut model = edit_model(s, CMD)?;
+    require_current_revision(s, p, CMD, "the data model changed while this dialog was open; reopen Add Measure")?;
     if model.measure_index(name).is_some() {
         return Err(bad(CMD, format!("a measure named `{name}` already exists")));
     }
@@ -1301,6 +1305,7 @@ fn add_relationship(s: &mut Session, p: &Json) -> Result<Json> {
     let to_table = required_str(p, CMD, "to_table")?;
     let to_column = required_str(p, CMD, "to_column")?;
     let mut model = edit_model(s, CMD)?;
+    require_current_revision(s, p, CMD, STALE_SELECTION)?;
     let from_table = known_table(&model, CMD, from_table)?;
     let from_column = known_column(&model, CMD, &from_table, from_column)?;
     let to_table = known_table(&model, CMD, to_table)?;
@@ -1326,6 +1331,7 @@ fn delete_relationship(s: &mut Session, p: &Json) -> Result<Json> {
     let to_table = required_str(p, CMD, "to_table")?;
     let to_column = required_str(p, CMD, "to_column")?;
     let mut model = edit_model(s, CMD)?;
+    require_current_revision(s, p, CMD, STALE_SELECTION)?;
     let index = model
         .relationships
         .iter()
@@ -1743,6 +1749,7 @@ fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.setFormat";
     let name = required_str(p, CMD, "name")?;
     let mut model = edit_model(s, CMD)?;
+    require_current_revision(s, p, CMD, STALE_SELECTION)?;
     let index = measure_or_error(&model, CMD, name)?;
     let current = model.measures[index].format.clone();
     let next = if let Some(format) = p.get("format") {
@@ -1790,6 +1797,7 @@ fn set_column_hidden(s: &mut Session, p: &Json) -> Result<Json> {
     let table_name = required_str(p, CMD, "table")?;
     let column_name = required_str(p, CMD, "column")?;
     let hidden = bool_param(p, "hidden").unwrap_or(true);
+    require_current_revision(s, p, CMD, STALE_SELECTION)?;
     let (table, column) = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         let table = known_table(model, CMD, table_name)?;
@@ -1812,6 +1820,7 @@ fn set_column_type(s: &mut Session, p: &Json) -> Result<Json> {
     let target = ModelType::parse(type_name)
         .ok_or_else(|| bad(CMD, format!("unknown model type `{type_name}`; use Int64, Double, Decimal, Currency, String, Boolean or DateTime")))?;
     let mut model = edit_model(s, CMD)?;
+    require_current_revision(s, p, CMD, STALE_SELECTION)?;
     let table_index = model.table_index(table_name).ok_or_else(|| bad(CMD, format!("unknown table `{table_name}`")))?;
     let column = known_column(&model, CMD, table_name, column_name)?;
     let column_index = model.column_index(table_index, &column).ok_or_else(|| bad(CMD, format!("unknown column `{column}`")))?;
@@ -1858,6 +1867,7 @@ fn set_summarize_by(s: &mut Session, p: &Json) -> Result<Json> {
         ),
         Some(_) => return Err(bad(CMD, "`summarize_by` must be a string or null")),
     };
+    require_current_revision(s, p, CMD, STALE_SELECTION)?;
     let (table, column) = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         let table = known_table(model, CMD, table_name)?;
@@ -1879,6 +1889,7 @@ fn mark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     let table_name = required_str(p, CMD, "table")?;
     let column_name = required_str(p, CMD, "column")?;
     let mut model = edit_model(s, CMD)?;
+    require_current_revision(s, p, CMD, STALE_SELECTION)?;
     let table_index = model.table_index(table_name).ok_or_else(|| bad(CMD, format!("unknown table `{table_name}`")))?;
     let column = known_column(&model, CMD, table_name, column_name)?;
     let column_index = model.column_index(table_index, &column).ok_or_else(|| bad(CMD, format!("unknown column `{column}`")))?;
@@ -1956,6 +1967,7 @@ fn unmark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         known_table(model, CMD, required_str(p, CMD, "table")?)?
     };
+    require_current_revision(s, p, CMD, STALE_SELECTION)?;
     let mut metadata = s.dax_metadata.clone();
     let entry = metadata.table_mut(&table).ok_or_else(|| bad(CMD, format!("no metadata for table `{table}`")))?;
     if entry.date_column.is_none() {
@@ -2733,6 +2745,103 @@ mod tests {
         let view = s.execute("dataModel.view", json!({"table": "Money"})).expect("view");
         assert_eq!(view["rows"][0][0]["$currency"], json!(1), "the 39-digit mantissa stores one unit: {view}");
         assert_eq!(view["rows"][1][0]["$currency"], json!(10_000), "the 39-digit unit value is representable: {view}");
+    }
+
+    /// Every model or metadata edit checks a supplied revision, so a cached selection cannot be
+    /// applied to a replacement model with the same schema; a revision-guarded edit after an
+    /// observable rollback is exported as an audit entry with `requires: ["revision"]`.
+    #[test]
+    fn revision_preconditions_cover_the_other_model_edits_and_rollback_journal_entries() {
+        let first = r#"{
+            "tables": [
+                {"name":"Sales","columns":[{"name":"Region"},{"name":"Amount"}],"rows":[["East",10],["West",20]]},
+                {"name":"Regions","columns":[{"name":"Region"},{"name":"Manager"}],"rows":[["East","Ana"],["West","Bo"]]}
+            ],
+            "relationships": [{"from_table":"Sales","from_column":"Region","to_table":"Regions","to_column":"Region"}],
+            "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales","format":"0.0"}]
+        }"#;
+        let second = r#"{
+            "tables": [
+                {"name":"Sales","columns":[{"name":"Region"},{"name":"Amount"}],"rows":[["North",30],["South",40]]},
+                {"name":"Regions","columns":[{"name":"Region"},{"name":"Manager"}],"rows":[["North","Cy"],["South","Di"]]}
+            ],
+            "relationships": [{"from_table":"Sales","from_column":"Region","to_table":"Regions","to_column":"Region"}],
+            "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales","format":"0.0"}]
+        }"#;
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"json": first})).expect("load");
+        let opened = s.execute("dataModel.status", json!({})).expect("status");
+        let stale = opened["revision"].as_u64().expect("revision");
+        let column_type = opened["tables"][0]["columns"][1]["type"].clone();
+        s.execute("dataModel.load", json!({"json": second})).expect("replace");
+        for (id, params) in [
+            ("dataModel.setFormat", json!({"name": "Total", "preset": "percent", "revision": stale})),
+            (
+                "dataModel.deleteRelationship",
+                json!({"from_table": "Sales", "from_column": "Region", "to_table": "Regions", "to_column": "Region", "revision": stale}),
+            ),
+            (
+                "dataModel.addRelationship",
+                json!({"from_table": "Sales", "from_column": "Region", "to_table": "Regions", "to_column": "Region", "revision": stale}),
+            ),
+            ("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Currency", "revision": stale})),
+            ("dataModel.setColumnHidden", json!({"table": "Sales", "column": "Amount", "hidden": true, "revision": stale})),
+            ("dataModel.setSummarizeBy", json!({"table": "Sales", "column": "Amount", "summarize_by": "Average", "revision": stale})),
+            ("dataModel.addMeasure", json!({"name": "Double", "formula": "1", "revision": stale})),
+        ] {
+            let error = s.execute(id, params.clone()).expect_err("stale selection");
+            assert!(error.to_string().contains("changed"), "{id}: {error}");
+        }
+        let status = s.execute("dataModel.status", json!({})).expect("status");
+        assert_eq!(status["measures"][0]["format"], json!("0.0"), "the replacement measure is untouched");
+        assert_eq!(status["relationships"].as_array().expect("relationships").len(), 1, "the replacement relationship is untouched");
+        assert_eq!(status["tables"][0]["columns"][1]["type"], column_type, "the replacement column type is untouched");
+        let current = status["revision"].as_u64().expect("revision");
+        assert_ne!(current, stale, "the replacement load bumped the revision");
+
+        // A group rollback bumps the revision without a journal entry; a revision-guarded edit
+        // recorded after it is marked audit-only so replay does not advertise it as valid.
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"json": first})).expect("load");
+        let token = s.group_begin("Draft").unwrap();
+        s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "SUM(Sales[Amount]) + 1"})).expect("update");
+        s.group_rollback(token).unwrap();
+        let now = s.execute("dataModel.status", json!({})).expect("status")["revision"].as_u64().expect("revision");
+        s.execute("dataModel.deleteMeasure", json!({"name": "Total", "revision": now})).expect("delete");
+        let records = s.journal_records();
+        let delete = records.iter().find(|record| record["command"] == "dataModel.deleteMeasure").expect("delete record");
+        assert_eq!(delete["replayable"], json!(false), "the rollback is not in the journal: {delete}");
+        assert!(delete["requires"].as_array().expect("requires").contains(&json!("revision")), "{delete}");
+        // A revision-guarded edit recorded without a rollback stays replayable.
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"json": first})).expect("load");
+        let now = s.execute("dataModel.status", json!({})).expect("status")["revision"].as_u64().expect("revision");
+        s.execute("dataModel.setFormat", json!({"name": "Total", "preset": "percent", "revision": now})).expect("set format");
+        let record = s.journal_records().into_iter().rev().find(|record| record["command"] == "dataModel.setFormat").expect("format record");
+        assert_eq!(record["replayable"], json!(true), "no rollback means the revision sequence replays: {record}");
+        assert!(record.get("requires").is_none(), "{record}");
+    }
+
+    /// Journal audit metadata travels with its entry: clearing the public journal clears it too.
+    #[test]
+    fn journal_metadata_stays_attached_to_its_entry() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "1"})).expect("edit");
+        s.execute("dataModel.load", json!({"json": SALES_MODEL})).expect("load");
+        s.execute("cell.set", json!({"cell": "A2", "input": "2"})).expect("edit");
+        let records = s.journal_records();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[1]["command"], json!("dataModel.load"));
+        assert_eq!(records[1]["replayable"], json!(false), "{records:?}");
+        assert_eq!(records[1]["requires"], json!(["json"]), "the redacted load keeps its input requirement");
+        assert_eq!(records[2]["replayable"], json!(true), "{records:?}");
+        s.journal.clear();
+        assert!(s.journal_records().is_empty(), "clearing the journal clears its audit metadata");
+        assert_eq!(serde_json::to_value(&s.journal).expect("serialize"), json!([]));
     }
 
     /// A broken formula that still names a measure through its home table blocks rename/delete;

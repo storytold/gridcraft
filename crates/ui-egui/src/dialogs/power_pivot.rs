@@ -602,10 +602,40 @@ fn power_pivot_button_enabled(ui: &mut egui::Ui, icon: Icon, label: &str, enable
     }
 }
 
+/// Model-document edits whose names come from the window's cached status. They carry that
+/// status's revision so the engine refuses them after an automation caller replaces the model.
+const REVISION_GUARDED: &[&str] = &[
+    "dataModel.addMeasure",
+    "dataModel.updateMeasure",
+    "dataModel.deleteMeasure",
+    "dataModel.addRelationship",
+    "dataModel.deleteRelationship",
+    "dataModel.setFormat",
+    "dataModel.setColumnHidden",
+    "dataModel.setColumnType",
+    "dataModel.setSummarizeBy",
+    "dataModel.markDateTable",
+    "dataModel.unmarkDateTable",
+];
+
+/// Adds the cached model's revision to a model-document edit's parameters when absent.
+fn power_pivot_guarded(d: &Dialog, id: &str, params: &mut Json) {
+    if !REVISION_GUARDED.contains(&id) || params.get("revision").is_some_and(|value| !value.is_null()) {
+        return;
+    }
+    if let Some(revision) = d.values.get("model").and_then(|model| model.get("revision")).and_then(Json::as_u64)
+        && let Some(object) = params.as_object_mut()
+    {
+        object.insert("revision".into(), json!(revision));
+    }
+}
+
 /// Runs a `dataModel.*` command from the window and caches the status it returns. A failed
 /// command stays in the window as its error, like the other dialogs.
 fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -> bool {
     let previous = d.values.get("model").cloned().unwrap_or(Json::Null);
+    let mut params = params;
+    power_pivot_guarded(d, id, &mut params);
     match app.session.run(id, params) {
         Ok(result) => {
             if result.get("loaded").is_some() {
@@ -1673,7 +1703,7 @@ fn power_pivot_calculations(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
         if let Some(revision) = model.get("revision").and_then(Json::as_u64) {
             params["revision"] = json!(revision);
         }
-        match app.session.run("dataModel.deleteMeasure", params) {
+        match app.run("dataModel.deleteMeasure", params) {
             Ok(status) => {
                 d.values.insert("model".into(), status);
                 d.values.insert("error".into(), json!(""));
@@ -2568,12 +2598,15 @@ fn power_pivot_manage_relationships(ui: &mut egui::Ui, app: &mut SheetApp, d: &m
     }
     if delete {
         let relationship = &relationships[selected as usize];
-        let params = json!({
+        let mut params = json!({
             "from_table": relationship.get("from_table").cloned().unwrap_or(Json::Null),
             "from_column": relationship.get("from_column").cloned().unwrap_or(Json::Null),
             "to_table": relationship.get("to_table").cloned().unwrap_or(Json::Null),
             "to_column": relationship.get("to_column").cloned().unwrap_or(Json::Null),
         });
+        if let Some(revision) = model.get("revision").and_then(Json::as_u64) {
+            params["revision"] = json!(revision);
+        }
         match app.session.run("dataModel.deleteRelationship", params) {
             Ok(status) => {
                 d.values.insert("model".into(), status);
@@ -2672,13 +2705,16 @@ fn power_pivot_create_relationship(ui: &mut egui::Ui, app: &mut SheetApp, d: &mu
         }
     });
     if create {
-        let params = json!({
+        let mut params = json!({
             "from_table": from_table,
             "from_column": from_column,
             "to_table": to_table,
             "to_column": to_column,
             "bidirectional": bidirectional,
         });
+        if let Some(revision) = model.get("revision").and_then(Json::as_u64) {
+            params["revision"] = json!(revision);
+        }
         match app.session.run("dataModel.addRelationship", params) {
             Ok(status) => {
                 d.values.insert("model".into(), status);
@@ -3132,6 +3168,9 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
             }
             if !format.trim().is_empty() {
                 params.insert("format".into(), json!(format.trim()));
+            }
+            if let Some(revision) = d.values.get("measureDialogRevision").and_then(Json::as_u64) {
+                params.insert("revision".into(), json!(revision));
             }
             app.session.run("dataModel.addMeasure", Json::Object(params))
         };

@@ -213,6 +213,24 @@ fn a_group_that_owns_the_model_refuses_another_workbooks_model_edits() {
 }
 
 #[test]
+fn a_rejected_first_model_edit_does_not_hold_model_ownership() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    let token = s.group_begin("Mine").unwrap();
+    // A stale revision precondition rejects the edit atomically: no model state changed.
+    let error = s.execute("dataModel.deleteMeasure", json!({"name": "Total", "revision": 99})).expect_err("stale revision");
+    assert!(error.to_string().contains("changed since this measure was listed"), "{error}");
+    s.new_workbook();
+    s.execute("dataModel.deleteMeasure", json!({"name": "Total"})).expect("a rejected edit left no model ownership behind");
+    s.group_rollback(token).unwrap();
+    assert_eq!(
+        s.execute("dataModel.status", json!({})).unwrap()["measures"],
+        json!([]),
+        "the group had no snapshot to restore over the other workbook's edit"
+    );
+}
+
+#[test]
 fn ending_an_outer_group_ends_the_inner_ones() {
     let mut s = s();
     let outer = s.group_begin("Outer").unwrap();

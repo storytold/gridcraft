@@ -162,7 +162,7 @@ All overlays are reported through `overlay` = `""` | `openModel` | `existingConn
 | `dataModel.updateMeasure` | `{name, formula?, format?, new_name?, revision?}` | status (a `revision` from `dataModel.status` must match the current model revision) |
 | `dataModel.deleteMeasure` | `{name, revision?}` | status (a `revision` from `dataModel.status` must match the current model revision) |
 | `dataModel.addRelationship` | `{from_table, from_column, to_table, to_column, bidirectional?, inactive?}` | status |
-| `dataModel.deleteRelationship` | `{from_table, from_column, to_table, to_column}` | status |
+| `dataModel.deleteRelationship` | `{from_table, from_column, to_table, to_column, revision?}` | status |
 | `dataModel.view` | `{table, show_hidden?, row?}` | `{columns, column_indexes, rows, text_rows, row_numbers, hidden, sort, filters, filter_values, truncated}` (view state; at most 5,000 rows; `row` pages around a model row; `truncated` also covers leading rows omitted by that page; `filter_values` lists each shown column's distinct values over all model rows, capped at the first 1,000 distinct values per column — later values are omitted with no candidate-truncation flag) |
 | `dataModel.find` | `{query, table?, column?, case?}` | `{matches: [{table, column, row, value}], truncated}` (at most 500 matches; `truncated` says more exist) |
 | `dataModel.sortTable` | `{table, column, descending?}` | view state (session only) |
@@ -172,7 +172,7 @@ All overlays are reported through `overlay` = `""` | `openModel` | `existingConn
 | `dataModel.sortByColumn` | `{table, by_table, by_column, column?, descending?}` | view state (session only) |
 | `dataModel.setShowHidden` | `{show}` | status |
 | `dataModel.setShowImplicitMeasures` | `{show}` | status |
-| `dataModel.setFormat` | `{name, format?, preset?, decimals?}` (`decimals` is a delta; ignored when `format` or `preset` is given) | status (also applies to `evaluate`/`pivot` output) |
+| `dataModel.setFormat` | `{name, format?, preset?, decimals?, revision?}` (`decimals` is a delta; ignored when `format` or `preset` is given) | status (also applies to `evaluate`/`pivot` output) |
 | `dataModel.setColumnHidden` | `{table, column, hidden?}` | status |
 | `dataModel.setColumnType` | `{table, column, data_type}` | status (rejects a value the new type cannot hold) |
 | `dataModel.setSummarizeBy` | `{table, column, summarize_by: Sum\|Average\|Count\|Min\|Max\|None}` | status |
@@ -215,15 +215,17 @@ window without that slice does not register them.
   case-insensitively; stored status uses the model's spelling.
 - `addMeasure` requires `name` and a non-blank `formula`. `updateMeasure` requires `name`; an
   absent `format` leaves it unchanged, while `format: null` clears it. A `format` that is not a
-  string or `null` is a type error, as it is for `setFormat`. `updateMeasure` and `deleteMeasure`
-  also accept an optional `revision` from `status`: when present it must match the current model
-  revision or the edit is rejected as stale (the Update Measure and Delete Measure actions send
-  the revision their list came from, so a replacement model with the same status schema cannot be
-  edited or deleted from by accident). `dataModel.load` and every model or metadata edit bump
-  `revision`, and so does an observable model rollback (Stop without Keep, a failed run, closing
-  the debugged workbook); view-state commands do not bump it, and an unobservable `macro.check`
-  preview restores it exactly. `deleteMeasure` requires `name`. `deleteRelationship` identifies a
-  relationship by its four endpoints.
+  string or `null` is a type error, as it is for `setFormat`. Every model or metadata edit
+  command (`addMeasure`, `updateMeasure`, `deleteMeasure`, `addRelationship`, `deleteRelationship`,
+  `setFormat`, `setColumnHidden`, `setColumnType`, `setSummarizeBy`, `markDateTable` and
+  `unmarkDateTable`) accepts an optional `revision` from `status`: when present it must match the
+  current model revision or the edit is rejected as stale. The Power Pivot window sends the
+  revision of the status each control came from, so a replacement model with the same status
+  schema cannot be edited, formatted or deleted from by accident. `dataModel.load` and every model
+  or metadata edit bump `revision`, and so does an observable model rollback (Stop without Keep, a
+  failed run, closing the debugged workbook); view-state commands do not bump it, and an
+  unobservable `macro.check` preview restores it exactly. `deleteMeasure` requires `name`.
+  `deleteRelationship` identifies a relationship by its four endpoints.
 - `pivot` takes `rows` (required) and `columns` (optional) as arrays of `Table[Column]` strings; a
   non-string entry rejects the command rather than pivoting on the fields that happened to be
   strings. `setShowHidden` and `setShowImplicitMeasures` need a loaded model, like every other
@@ -240,7 +242,10 @@ window without that slice does not register them.
   measures resolve only while `show_implicit_measures` is enabled (`dataModel.setShowImplicitMeasures`);
   a caption-only `{measure}` request returns an explicit measure with the same caption first, so
   pass string `table` + `column` to select the implicit measure instead (a `{measure, table, column}`
-  request resolves that implicit entry before an explicit measure sharing the caption). A unique
+  request resolves that implicit entry before an explicit measure sharing the caption). A selector
+  that no longer matches an implicit entry (for example after the column's summarization changed)
+  falls back to an explicit measure with the same caption when one exists instead of erroring, so
+  callers should check the `implicit` field to confirm which measure answered. A unique
   implicit measure selected by caption alone (or by `{measure, table, column}`) returns
   `{value, display, implicit, aggregate, formula}` with no `format` field. `pivot` groups one
   measure by row fields and optional column fields; it returns a table, not a worksheet PivotTable,

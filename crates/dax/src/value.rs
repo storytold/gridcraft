@@ -412,18 +412,33 @@ fn compare_numbers(left: &Number, right: &Number) -> Option<Ordering> {
     }
 }
 
-/// Compares two numeric scalars exactly.
+/// Compares two numeric scalars with DAX's formula coercion.
 ///
-/// Integer, Currency and the other numeric variants compare by value across variants without
-/// rounding through `f64` (a Currency amount above 2^53 does not collapse onto its neighbour, so
-/// the order is transitive); `None` when a NaN is involved or a side is not numeric.
+/// An `Integer` against an integral `Decimal`/`DateTime` compares through `i128`, so a value above
+/// 2^53 is not rounded into its neighbour; every other pair coerces through `f64` as DAX's
+/// conversion table specifies (a `Currency` against a REAL compares as REAL, so `0.1000` matches
+/// the REAL literal `0.1`). `None` when a NaN is involved or a side is not numeric. This is the
+/// evaluator's formula comparison; the exact, transitive order sorting uses is
+/// [`total_numeric_cmp`].
 fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
-    compare_numbers(&number(left)?, &number(right)?)
+    fn exact(value: &Scalar) -> Option<i128> {
+        match value {
+            Scalar::Integer(number) => Some(i128::from(*number)),
+            Scalar::Decimal(number) | Scalar::DateTime(number) if number.fract() == 0.0 && number.abs() < 9.2e18 => Some(*number as i128),
+            _ => None,
+        }
+    }
+    let integer_involved = matches!(left, Scalar::Integer(_) | Scalar::Currency(_)) || matches!(right, Scalar::Integer(_) | Scalar::Currency(_));
+    if integer_involved && let (Some(a), Some(b)) = (exact(left), exact(right)) {
+        return Some(a.cmp(&b));
+    }
+    left.to_number()?.partial_cmp(&right.to_number()?)
 }
 
-/// A total numeric order for sorting (`sort_cmp`): like [`numeric_compare`] but NaN sorts after
-/// every other number (all NaNs equal), so the relation is transitive for every pair of numeric
-/// keys, finite or not.
+/// A total numeric order for sorting (`sort_cmp`): numeric variants compare by exact value without
+/// rounding through an `f64` (a Currency amount above 2^53 does not collapse onto its neighbour),
+/// and NaN sorts after every other number (all NaNs equal), so the relation is transitive for
+/// every pair of numeric keys, finite or not.
 fn total_numeric_cmp(left: &Scalar, right: &Scalar) -> Ordering {
     let (Some(a), Some(b)) = (number(left), number(right)) else { return Ordering::Equal };
     let nan = |number: &Number| matches!(number, Number::Float(value) if value.is_nan());
@@ -778,23 +793,26 @@ mod tests {
     }
 
     #[test]
-    fn numeric_comparison_is_exact_and_transitive_across_variants() {
-        // Currency(10000000000000001) is 1000000000000.0001 major units: past f64 precision,
-        // but strictly greater than Decimal(1e12) and than Currency(10000000000000000), which
-        // compare equal. The old f64 route made a == b == c yet a > c.
+    fn sorting_is_exact_and_transitive_while_formula_comparison_follows_dax_coercion() {
+        // Currency(10000000000000001) is 1000000000000.0001 major units, strictly greater than
+        // Decimal(1e12) and than Currency(10000000000000000), which sort equal. The exact sort
+        // order stays transitive (the old f64 route made a == b == c yet a > c).
         let a = Scalar::Currency(10_000_000_000_000_001);
         let b = Scalar::Decimal(1_000_000_000_000.0);
         let c = Scalar::Currency(10_000_000_000_000_000);
-        assert_eq!(a.compare(&b), Some(Ordering::Greater));
-        assert_eq!(b.compare(&c), Some(Ordering::Equal));
-        assert_eq!(a.compare(&c), Some(Ordering::Greater));
         let keys = [ScalarKey::from(&a), ScalarKey::from(&b), ScalarKey::from(&c)];
         assert_eq!(keys[0].sort_cmp(&keys[1]), Ordering::Greater);
         assert_eq!(keys[1].sort_cmp(&keys[2]), Ordering::Equal);
         assert_eq!(keys[0].sort_cmp(&keys[2]), Ordering::Greater);
-        // An Integer and a Decimal above 2^53 stay exact as well.
+        // Formula comparisons coerce Currency against a REAL (Decimal/DateTime) to REAL as DAX
+        // specifies, so a Currency amount of 0.1000 matches the REAL literal 0.1.
+        assert_eq!(Scalar::Currency(1_000).compare(&Scalar::Decimal(0.1)), Some(Ordering::Equal));
+        assert_eq!(a.compare(&b), Some(Ordering::Equal));
+        assert_eq!(b.compare(&c), Some(Ordering::Equal));
+        assert_eq!(a.compare(&c), Some(Ordering::Greater), "Currency against Currency stays exact");
+        // An Integer and a Decimal above 2^53 stay exact through the integral path.
         assert_eq!(Scalar::Integer(9_007_199_254_740_993).compare(&Scalar::Decimal(9_007_199_254_740_992.0)), Some(Ordering::Greater));
-        // Negative Currency against a positive Decimal keeps the sign order.
+        // Negative Currency against Decimal keeps the sign order.
         assert_eq!(Scalar::Currency(-10_000).compare(&Scalar::Decimal(0.5)), Some(Ordering::Less));
         assert_eq!(Scalar::Currency(-15_000).compare(&Scalar::Decimal(-2.0)), Some(Ordering::Greater));
     }

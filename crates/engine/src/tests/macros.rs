@@ -2697,6 +2697,51 @@ fn a_model_rollback_never_reuses_a_revision() {
 }
 
 #[test]
+fn check_macro_does_not_leave_a_model_snapshot_on_an_enclosing_group() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    put(
+        &mut s,
+        json!({"name": "Edit", "steps": [
+            {"command": "dataModel.updateMeasure", "params": {"name": "Total", "formula": "SUM(Sales[Amount]) + 1"}}
+        ]}),
+    );
+    let token = s.group_begin("Outer").unwrap();
+    let check = s.execute("macro.check", json!({"name": "Edit"})).unwrap();
+    assert!(check.get("footprint").is_some(), "{check}");
+    // The preview ran a successful model edit and restored the model and revision: the enclosing
+    // group must not keep model-write ownership over another workbook.
+    s.new_workbook();
+    s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "SUM(Sales[Amount]) + 2"}))
+        .expect("another workbook can edit after the preview");
+    assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Total"})).unwrap()["value"], 32.0);
+    s.group_rollback(token).unwrap();
+    assert_eq!(
+        s.execute("dataModel.evaluate", json!({"measure": "Total"})).unwrap()["value"],
+        32.0,
+        "the outer group never edited the model and does not roll back the other workbook"
+    );
+}
+
+#[test]
+fn a_check_macro_preview_does_not_mark_later_edits_unreplayable() {
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();
+    put(
+        &mut s,
+        json!({"name": "Edit", "steps": [
+            {"command": "dataModel.updateMeasure", "params": {"name": "Total", "formula": "SUM(Sales[Amount]) + 1"}}
+        ]}),
+    );
+    s.execute("macro.check", json!({"name": "Edit"})).unwrap();
+    let revision = s.execute("dataModel.status", json!({})).unwrap()["revision"].as_u64().expect("revision");
+    s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "SUM(Sales[Amount]) + 2", "revision": revision})).unwrap();
+    let record = s.journal_records().into_iter().rev().find(|record| record["command"] == "dataModel.updateMeasure").expect("update record");
+    assert_eq!(record["replayable"], json!(true), "the preview restored the revision sequence: {record}");
+    assert!(record.get("requires").is_none(), "{record}");
+}
+
+#[test]
 fn a_macro_cannot_load_a_model_file_without_file_permission() {
     let mut s = s();
     let dir = std::env::temp_dir().join(format!("gc-macro-model-{}", std::process::id()));
