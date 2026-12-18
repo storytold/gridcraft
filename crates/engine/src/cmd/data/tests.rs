@@ -522,8 +522,14 @@ fn clearing_unhosted_sheet_filter_preserves_competing_table_rows() {
     s.execute("data.clearFilter", json!({})).unwrap();
 
     let sh = s.doc().unwrap().wb.active().unwrap();
-    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty(), "Clear removes the selected sheet criterion");
-    assert!(!sh.tables[0].filter.is_empty(), "the independent table criterion remains active");
+    let sheet_filter = sh.autofilter.as_ref().unwrap();
+    assert_eq!(sheet_filter.range.a1(), "A1:B4");
+    assert!(sheet_filter.criteria.is_empty(), "Clear removes the selected sheet criterion");
+    assert_eq!(
+        sh.tables[0].filter,
+        vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })],
+        "the independent table criterion remains unchanged"
+    );
     assert!(!sh.is_row_hidden(2), "the row excluded only by the sheet criterion is restored");
     assert!(sh.is_row_hidden(3), "the competing table exclusion remains effective");
     assert!(sh.is_row_hidden(4), "Clear does not update rows outside the sheet filter range");

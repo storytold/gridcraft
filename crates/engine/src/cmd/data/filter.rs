@@ -658,6 +658,32 @@ fn collect_sheet_filters(sh: &Sheet) -> Vec<(RangeRef, Vec<(u32, FilterCriterion
     out
 }
 
+/// Collects only filters that can affect the data rows written by `range`.
+fn collect_sheet_filters_for_range(sh: &Sheet, range: RangeRef) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+    let first_row = range.start.row.saturating_add(1);
+    let last_row = range.end.row.min(gridcraft_core::MAX_ROWS - 1);
+    if first_row > last_row {
+        return Vec::new();
+    }
+    let overlaps = |filter_range: RangeRef| filter_range.start.row < last_row && filter_range.end.row >= first_row;
+    let mut out = Vec::new();
+    if let Some(af) = &sh.autofilter
+        && !af.criteria.is_empty()
+        && overlaps(af.range)
+    {
+        out.push((af.range, af.criteria.clone()));
+    }
+    for table in &sh.tables {
+        if !table.filter.is_empty()
+            && let Some(filter_range) = table_filter_range(table)
+            && overlaps(filter_range)
+        {
+            out.push((filter_range, table.filter.clone()));
+        }
+    }
+    out
+}
+
 /// Migrates legacy saved value criteria that listed whitespace-only strings into `blanks: true`
 /// on load, revealing only rows that were excluded by the legacy blank rule and are not excluded
 /// by any other filter on the sheet (preserving manually hidden rows).
@@ -983,7 +1009,7 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
                     if legacy_visibility_path || hosted_filter_table(sh).is_some() {
                         None
                     } else {
-                        range.map(|range| (range, collect_sheet_filters(sh)))
+                        range.map(|range| (range, collect_sheet_filters_for_range(sh, range)))
                     }
                 });
                 if let Some((range, filters)) = remaining_filters {
