@@ -45,7 +45,7 @@ const DENIED: &[(&str, &str)] = &[
 const ALLOWED: &[&str] = &["file.properties"];
 
 /// Commands that read a file when given a `path`.
-const READS_FILES: &[&str] = &["data.getData", "data.fromTextCsv", "data.fromPicture", "insert.picture", "pageLayout.background"];
+const READS_FILES: &[&str] = &["data.getData", "data.fromTextCsv", "insert.picture", "pageLayout.background"];
 
 /// File commands that only produce bytes unless given a `path` (then they write a file).
 const EXPORTS: &[&str] = &["file.exportPdf", "file.exportCsv", "file.exportHtml", "file.print", "file.printPreview", "file.saveBytes"];
@@ -70,12 +70,17 @@ pub fn macro_policy(id: &str, params: &Json, trust: Trust) -> Policy {
         Policy::Deny((*why).into())
     } else if let Some((_, why)) = DENIED_PREFIXES.iter().find(|(p, _)| id.starts_with(p)) {
         Policy::Deny((*why).into())
+    } else if id == "data.fromPicture" {
+        // From Picture sends the picture to the vision model, a service outside the workbook: a
+        // macro asks the person first, whatever the workbook's trust. With a `path` it reads a
+        // file too, so the question names both the file read and the vision model.
+        if has_path {
+            Policy::NeedsPermission("reads a file and sends it to the vision model".into())
+        } else {
+            Policy::Ask("sends a picture to the vision model".into())
+        }
     } else if READS_FILES.contains(&id) && has_path {
         Policy::NeedsPermission("reads a file".into())
-    } else if id == "data.fromPicture" {
-        // From Picture sends the picture to the vision model (a service outside the workbook, run
-        // by the desktop app): whatever the workbook's trust, the person approves it first.
-        Policy::Ask("sends a picture to the vision model".into())
     } else {
         Policy::Allow
     };
@@ -123,26 +128,22 @@ mod tests {
             assert!(matches!(macro_policy(id, &none, Trust::Local), Policy::Deny(_)), "{id}");
             assert!(matches!(macro_policy(id, &path, Trust::FromFile), Policy::Deny(_)), "{id}");
         }
-        for id in [
-            "data.getData",
-            "data.fromTextCsv",
-            "data.fromPicture",
-            "insert.picture",
-            "pageLayout.background",
-            "file.exportPdf",
-            "file.print",
-            "file.exportCsv",
-        ] {
+        for id in ["data.getData", "data.fromTextCsv", "insert.picture", "pageLayout.background", "file.exportPdf", "file.print", "file.exportCsv"] {
             assert!(matches!(macro_policy(id, &path, Trust::Local), Policy::NeedsPermission(_)), "{id}");
             assert!(matches!(macro_policy(id, &path, Trust::FromFile), Policy::NeedsPermission(_)), "{id}");
         }
         // From Picture sends the picture to the vision model even without a path: a macro asks
-        // before it runs, whatever the workbook's trust.
+        // before it runs, whatever the workbook's trust. With a path it also needs the file
+        // permission, and the question names both the file read and the vision model.
         for trust in [Trust::Local, Trust::FromFile] {
             assert_eq!(macro_policy("data.fromPicture", &none, trust), Policy::Ask("sends a picture to the vision model".into()));
             assert_eq!(
                 macro_policy("data.fromPicture", &json!({"base64": "iVBORw0KGgo="}), trust),
                 Policy::Ask("sends a picture to the vision model".into())
+            );
+            assert_eq!(
+                macro_policy("data.fromPicture", &path, trust),
+                Policy::NeedsPermission("reads a file and sends it to the vision model".into())
             );
         }
         // Without a path they touch no file.

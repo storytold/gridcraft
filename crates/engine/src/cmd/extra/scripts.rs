@@ -1,5 +1,39 @@
 use super::{EngineError, Json, Result, SCRIPTS_NAME, Session, Workbook, bad, bool_param, edit, json, stash_get, stash_map, stash_set, str_param};
 
+thread_local! {
+    /// How many stored-script runs are alive on this thread.
+    static STORED_SCRIPT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Why a stored script can't run From Picture (checked before its steps and again at dispatch
+/// when a nested macro or button reaches the command).
+pub(crate) const PICTURE_IN_SCRIPT: &str = "scripts can't run `data.fromPicture`: it sends a picture to the vision model";
+
+/// While one is alive, From Picture refuses to send a picture to the vision model: a stored
+/// script's steps stay inside the workbook, also when they run a macro or press a button
+/// (`macro.run`, `control.press`). Tracked apart from [`crate::io::ScriptSandbox`], because an
+/// approved macro step runs inside that file sandbox too.
+pub(crate) struct StoredScript(std::marker::PhantomData<*const ()>);
+
+impl StoredScript {
+    pub(crate) fn enter() -> Self {
+        let _ = STORED_SCRIPT.try_with(|c| c.set(c.get().saturating_add(1)));
+        StoredScript(std::marker::PhantomData)
+    }
+}
+
+impl Drop for StoredScript {
+    fn drop(&mut self) {
+        let _ = STORED_SCRIPT.try_with(|c| c.set(c.get().saturating_sub(1)));
+    }
+}
+
+/// Whether this thread is running steps of a stored script (`automate.runScript`), including
+/// nested macros and form buttons. Fails closed if the thread-local is gone.
+pub(crate) fn in_stored_script() -> bool {
+    STORED_SCRIPT.try_with(|c| c.get() > 0).unwrap_or(true)
+}
+
 pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "stop").unwrap_or(false) || s.recording.is_some() {
         let Some(start) = s.recording.take() else { return Ok(json!({"recording": false})) };
@@ -66,7 +100,7 @@ fn denied_script_step(id: &str, params: &Json) -> Option<String> {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
     }
     if id == "data.fromPicture" {
-        return Some(format!("scripts can't run `{id}`: it sends a picture to the vision model"));
+        return Some(PICTURE_IN_SCRIPT.to_string());
     }
     // Scripts are scoped to their workbook: a step that switches the active window would
     // point every later step at another open document, so those are refused too.
@@ -112,6 +146,7 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     let _sandbox = crate::io::ScriptSandbox::enter();
+    let _stored = StoredScript::enter();
     let mut n = 0;
     // What ran, for a recorder in progress: the recording keeps these steps with the run, so
     // editing or deleting the script before the recording stops does not change what it saved.

@@ -725,6 +725,12 @@ impl Session {
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        // From Picture sends image bytes to the desktop vision model, a service outside the
+        // workbook: a stored script can't reach it, also through `macro.run` or `control.press`
+        // (their nested steps dispatch here while a script step runs).
+        if id == "data.fromPicture" && crate::cmd::extra::in_stored_script() {
+            return Err(EngineError::Other(crate::cmd::extra::PICTURE_IN_SCRIPT.to_string()));
+        }
         if let Err(why) = (spec.enabled)(self) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }

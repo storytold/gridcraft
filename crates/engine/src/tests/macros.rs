@@ -2540,3 +2540,39 @@ fn a_macro_picture_step_asks_and_its_check_never_calls_the_vision_model() {
     assert!(c["footprint"]["partial"]["reason"].as_str().unwrap_or_default().contains("can't be previewed"), "{c}");
     assert_eq!(vision.calls(), 1, "Check never calls the recognizer");
 }
+
+/// A stored script cannot reach picture recognition through a macro or a form button, even when
+/// its steps supply `approve: true`; the same macro and button run directly still recognize.
+#[test]
+fn stored_scripts_cannot_reach_picture_recognition_through_a_macro_or_a_button() {
+    let mut s = s();
+    let vision = Arc::new(super::CountingVision::new(Ok(r#"{"rows":[["Item"]]}"#.into())));
+    s.vision = Some(vision.clone());
+    let png = crate::io::base64_encode(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]);
+    let picture = json!({"base64": png, "mime": "image/png"});
+    put(&mut s, json!({"name": "ReadPicture", "steps": [{"command": "data.fromPicture", "params": picture.clone()}]}));
+    let button = s.execute("insert.button", json!({"command": "data.fromPicture", "params": picture})).unwrap()["control"].as_u64().unwrap();
+    // A stored script that runs the macro and approves it itself.
+    s.execute(
+        "automate.newScript",
+        json!({"name": "ByMacro", "commands": [{"command": "macro.run", "params": {"name": "ReadPicture", "approve": true}}]}),
+    )
+    .unwrap();
+    let err = s.execute("automate.runScript", json!({"name": "ByMacro"})).unwrap_err().to_string();
+    assert!(err.contains("data.fromPicture") && err.contains("vision model"), "{err}");
+    assert_eq!(vision.calls(), 0, "a script's macro run never recognizes");
+    // A stored script that presses the button and approves it itself.
+    s.execute(
+        "automate.newScript",
+        json!({"name": "ByButton", "commands": [{"command": "control.press", "params": {"id": button, "approve": true}}]}),
+    )
+    .unwrap();
+    let err = s.execute("automate.runScript", json!({"name": "ByButton"})).unwrap_err().to_string();
+    assert!(err.contains("data.fromPicture") && err.contains("vision model"), "{err}");
+    assert_eq!(vision.calls(), 0, "a script's button press never recognizes");
+    // The same macro and button run directly by the person, with their approval, recognize once each.
+    s.execute("macro.run", json!({"name": "ReadPicture", "approve": true})).unwrap();
+    assert_eq!(vision.calls(), 1, "an approved direct macro recognizes once");
+    s.execute("control.press", json!({"id": button, "approve": true})).unwrap();
+    assert_eq!(vision.calls(), 2, "the button recognizes once when pressed directly");
+}

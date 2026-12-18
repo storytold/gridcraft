@@ -116,7 +116,9 @@ doesn't exist, a cell outside the grid), is refused before anything runs:
    `null` counts, including a blank one and a token, and the policy is checked again on the
    parameters as they are when the step runs. From Picture (`data.fromPicture`) sends its picture
    to the vision model, a service outside the workbook, so a macro that runs it asks for approval
-   first, with or without a `path`. A macro that touches files, sends a picture to the vision
+   first, with or without a `path`; with a `path` the approval names both the file read and the
+   vision model (and the command must be in `permissions`, as above). A macro that touches files,
+   sends a picture to the vision
    model, or that came with a workbook opened from a file, runs once the person approves it: the
    call fails with `approve: …` and runs with `approve: true`. Approval lasts for the session,
    until the macro changes. Every step other than an approved file step runs inside the file
@@ -373,7 +375,8 @@ recorded. A workbook can hold a script and a macro with the same name.
 
 A script step stays inside the workbook: file commands, any `path` parameter, links, window
 switches and From Picture (`data.fromPicture`, which sends the picture to the vision model) are
-refused before any step runs.
+refused before any step runs. A macro or button a script runs cannot reach From Picture either:
+the command is refused when the nested step dispatches.
 
 A VBA project in an `.xlsm` or `.xltm` file is preserved on save and never run. GridCraft macros
 are stored apart from it.
