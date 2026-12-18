@@ -132,12 +132,24 @@ const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this P
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
-    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES)
+    render_pdf_with_options(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, true)
 }
 
 /// [`render_pdf`] keeping at most `image_bytes` of picture data in the document (tests lower it
 /// to exercise the cap without building gigabytes of pictures).
+#[cfg(test)]
 fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, image_bytes: u64) -> Result<RenderedPdf> {
+    render_pdf_with_options(wb, layouts, file, path, image_bytes, true)
+}
+
+fn render_pdf_with_options(
+    wb: &Workbook,
+    layouts: &[SheetLayout],
+    file: &str,
+    path: &str,
+    image_bytes: u64,
+    include_notes: bool,
+) -> Result<RenderedPdf> {
     let mut doc = PdfDoc::new();
     doc.set_image_budget(image_bytes);
     doc.info.title = if wb.props.title.is_empty() { file.to_string() } else { wb.props.title.clone() };
@@ -223,7 +235,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
         }
         // Explicit print selections can produce several layouts for the same sheet.
         // Append its notes once, after the last of its body layouts.
-        if layouts.get(layout_index + 1).is_none_or(|next| next.sheet != lay.sheet) {
+        if include_notes && layouts.get(layout_index + 1).is_none_or(|next| next.sheet != lay.sheet) {
             note_appendix::append(&mut doc, sh, &printed_blocks, lay, total, &mut appendix_pages)?;
         }
     }
@@ -248,7 +260,13 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
-    let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
+    // file.print accepts includeNoteAppendix: false to omit legacy At End pages.
+    let omit_note_appendix = cmd == "file.print" && bool_param(p, "includeNoteAppendix") == Some(false);
+    let pdf = if omit_note_appendix {
+        render_pdf_with_options(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, false)?
+    } else {
+        render_pdf(&d.wb, &lays, &d.display_title(), &path)?
+    };
     if pdf.missing_arabic_font {
         s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
     }

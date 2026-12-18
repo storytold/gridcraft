@@ -51,8 +51,11 @@ impl SheetApp {
                 {
                     bs.print_scope = crate::backstage::PrintScope::ActiveSheets;
                 }
-            } else {
-                self.alert("This print job may include legacy-note pages. Enable the File tab to review the print settings before printing.".into());
+                return;
+            }
+            match self.submit_print(worksheet_only_params(params)) {
+                Ok(_) => self.toast = Some(("Submitted worksheet pages only. Enable File to print legacy notes.".into(), now_ms())),
+                Err(error) => self.alert(error),
             }
             return;
         }
@@ -103,6 +106,13 @@ impl SheetApp {
     }
 }
 
+/// Control and chrome-free jobs omit note appendices even when given nonobject parameters.
+pub(super) fn worksheet_only_params(params: Json) -> Json {
+    let mut params = if params.is_object() { params } else { json!({}) };
+    params["includeNoteAppendix"] = json!(false);
+    params
+}
+
 impl SheetApp {
     fn quick_print_needs_notice(&self) -> bool {
         self.services.print_native.is_some()
@@ -138,7 +148,10 @@ mod quick_print_tests {
         let mut app = SheetApp::new(session, Services::default());
         let jobs = Arc::new(AtomicUsize::new(0));
         let count = jobs.clone();
-        app.services.print_native = Some(Box::new(move |_, _| {
+        let bytes = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let captured = bytes.clone();
+        app.services.print_native = Some(Box::new(move |pdf, _| {
+            *captured.lock().unwrap() = pdf.to_vec();
             count.fetch_add(1, Ordering::SeqCst);
             let (sender, receiver) = std::sync::mpsc::channel();
             sender.send(Ok("queued".into())).unwrap();
@@ -166,6 +179,9 @@ mod quick_print_tests {
                 preserved_note_text: None,
             },
         );
+        let pdf = app.run("file.print", serde_json::json!({})).unwrap();
+        let pdf = gridcraft_engine::io::base64_decode(pdf["base64"].as_str().unwrap()).unwrap();
+        assert!(String::from_utf8_lossy(&pdf).contains("(Note: Note) Tj"));
         app.open_backstage(Page::Print);
         app.backstage.as_mut().unwrap().print_scope = PrintScope::EntireWorkbook;
         app.print_now(serde_json::json!({}));
@@ -174,11 +190,21 @@ mod quick_print_tests {
         assert_eq!(bs.print_scope, PrintScope::ActiveSheets);
         assert_eq!(jobs.load(Ordering::SeqCst), 0);
 
+        app.run("ui.printSubmit", serde_json::Value::Null).unwrap();
+        assert_eq!(jobs.load(Ordering::SeqCst), 1);
+        assert!(!String::from_utf8_lossy(&bytes.lock().unwrap()).contains("(Note: Note) Tj"));
+        app.poll_printing(&egui::Context::default());
+
         app.backstage = None;
+        app.chrome.file_tab = false;
+        app.print_now(serde_json::json!({}));
+        assert_eq!(jobs.load(Ordering::SeqCst), 2);
+        assert!(!String::from_utf8_lossy(&bytes.lock().unwrap()).contains("(Note: Note) Tj"));
+        app.poll_printing(&egui::Context::default());
         let doc = app.session.active_mut().unwrap();
         Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap().print.note_print_mode = Some(NotePrintMode::None);
         app.print_now(serde_json::json!({}));
         assert!(app.backstage.is_none());
-        assert_eq!(jobs.load(Ordering::SeqCst), 1);
+        assert_eq!(jobs.load(Ordering::SeqCst), 3);
     }
 }
