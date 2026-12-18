@@ -860,12 +860,14 @@ fn current_row_index(
     // still matches case-insensitively under the model collation.
     let mut wanted: Vec<(usize, Scalar)> = Vec::new();
     if match_by.is_empty() {
-        if let Some(frame) = relation_frame {
-            for (position, cell) in frame.model_columns.iter().enumerate() {
-                if let (Some((table, column)), Some(value)) = (cell, frame.values.get(position))
-                    && *table == relation_table
-                {
-                    wanted.push((*column, value.clone()));
+        if relation_frame.is_some() {
+            // Resolve each relation model column from the innermost frame that carries it: an
+            // inner mixed frame may hold only a subset of the relation's columns, while an outer
+            // row frame supplies the identity or ordering column.
+            let Some(model_table) = ev.model().tables.get(relation_table) else { return Ok(CurrentRow::Missing) };
+            for column in 0..model_table.columns.len() {
+                if let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(relation_table, column).cloned()) {
+                    wanted.push((column, value));
                 }
             }
         } else {

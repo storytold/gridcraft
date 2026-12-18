@@ -862,3 +862,37 @@ fn contains_row_needs_one_value_per_column() {
     assert!(eval("CONTAINSROW(Sales, \"East\", 10.0, 2, 1)").is_ok());
     assert!(!boolean("CONTAINSROW(Sales, \"East\", 20.0, 2, 1)"));
 }
+
+#[test]
+fn hasonefilter_recognizes_tuple_filters_and_folds_values() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "S".into(),
+                columns: vec![
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Seq".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("Bikes".into()), Scalar::Integer(1)], vec![Scalar::String("bikes".into()), Scalar::Integer(2)]],
+            },
+        ],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let run = |src: &str| evaluate_with_model(&model, src, FilterContext::default()).expect(src);
+    assert_eq!(run("CALCULATE(HASONEFILTER(T[A]), FILTER(T, T[A] = 1))"), Scalar::Boolean(true));
+    assert_eq!(run("CALCULATE(HASONEFILTER(T[A]), FILTER(T, TRUE()))"), Scalar::Boolean(false));
+    // Both tuple rows spell the same folded name, so Name is directly filtered to one value.
+    assert_eq!(run("CALCULATE(HASONEFILTER(S[Name]), FILTER(S, S[Name] IN {\"bikes\"}))"), Scalar::Boolean(true));
+    // A column with no direct filter is not HASONEFILTER even when another table is filtered.
+    assert_eq!(run("CALCULATE(HASONEFILTER(T[B]), T[A] = 1)"), Scalar::Boolean(false));
+}

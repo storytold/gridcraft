@@ -1339,10 +1339,17 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
             // table is the same for every row, so it is read once and each relationship's key
             // index is built once instead of rescanning the dimension for every fact row.
             let related = ev.table(*table, &filters);
-            let mut related_indexes: BTreeMap<usize, BTreeMap<ScalarKey, usize>> = BTreeMap::new();
+            let mut lookup = RelatedLookup {
+                search_table,
+                target_table: *table,
+                target_column: *column,
+                filters: &filters,
+                related_table: &related,
+                related_indexes: BTreeMap::new(),
+            };
             let mut found: Option<Scalar> = None;
             for row in visible_rows.iter().copied() {
-                let value = related_lookup(ev, search_table, row, *table, *column, &filters, &related, &mut related_indexes)?;
+                let value = lookup.value(ev, row)?;
                 match &found {
                     Some(previous) if !values_equal(previous, &value) => {
                         return Err(EvalError::new(format!("{name} result column matches more than one row")));
@@ -1368,84 +1375,89 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
     }
 }
 
-/// Evaluates a result column that lives in a table related to the search table, using the same
-/// active-relationship rules as `RELATED`.
-#[allow(clippy::too_many_arguments)]
-fn related_lookup(
-    ev: &Evaluator<'_>,
+/// Per-call state for resolving a `LOOKUP` result column through the active relationship into
+/// `target_table`.
+struct RelatedLookup<'a> {
     search_table: usize,
-    row: &[Scalar],
     target_table: usize,
     target_column: usize,
-    filters: &FilterContext,
-    related_table: &TableValue,
-    related_indexes: &mut BTreeMap<usize, BTreeMap<ScalarKey, usize>>,
-) -> Result<Scalar, EvalError> {
-    let model = ev.model();
-    let mut linked = false;
-    for (index, relationship) in model.relationships.iter().enumerate() {
-        // The effective flow, not the model default: `USERELATIONSHIP` inside the surrounding
-        // CALCULATE can activate an inactive edge, and the edges it deactivates stay excluded.
-        let flow = filters
-            .relationships
-            .get(&index)
-            .copied()
-            .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-        if flow == RelationshipFlow::NONE {
-            continue;
-        }
-        let from = model.table_index(&relationship.from_table);
-        let to = model.table_index(&relationship.to_table);
-        let (key_column, other, other_column) = if from == Some(search_table) && to == Some(target_table) {
-            (&relationship.from_column, target_table, &relationship.to_column)
-        } else if flow.many_to_one && to == Some(search_table) && from == Some(target_table) {
-            (&relationship.to_column, target_table, &relationship.from_column)
-        } else {
-            continue;
-        };
-        let Some(key_index) = model.column_index(search_table, key_column) else {
-            continue;
-        };
-        let Some(key) = row.get(key_index) else {
-            continue;
-        };
-        let Some(other_key) = model.column_index(other, other_column) else {
-            continue;
-        };
-        linked = true;
-        // The related row is matched under the model relationship key, the same identity
-        // `RELATED` uses: text folds and the numeric variants share a key, and a NaN key joins
-        // nothing, exactly as `RELATED`/`RELATEDTABLE` treat it.
-        let lookup = relationship_key(key);
-        if crate::value::is_nan_key(&lookup) {
-            continue;
-        }
-        // First matching row in table order wins, and a NaN key joins nothing: build the bucket
-        // once per relationship and keep the first non-NaN row for each key.
-        let index = related_indexes.entry(index).or_insert_with(|| {
-            let mut index: BTreeMap<ScalarKey, usize> = BTreeMap::new();
-            for (position, related) in related_table.rows.iter().enumerate() {
-                if let Some(value) = related.get(other_key) {
-                    let candidate = relationship_key(value);
-                    if !crate::value::is_nan_key(&candidate) {
-                        index.entry(candidate).or_insert(position);
+    filters: &'a FilterContext,
+    related_table: &'a TableValue,
+    related_indexes: BTreeMap<usize, BTreeMap<ScalarKey, usize>>,
+}
+
+impl RelatedLookup<'_> {
+    /// Evaluates the result column for one visible search-table row, using the same
+    /// active-relationship rules as `RELATED`.
+    fn value(&mut self, ev: &Evaluator<'_>, row: &[Scalar]) -> Result<Scalar, EvalError> {
+        let model = ev.model();
+        let mut linked = false;
+        for (index, relationship) in model.relationships.iter().enumerate() {
+            // The effective flow, not the model default: `USERELATIONSHIP` inside the surrounding
+            // CALCULATE can activate an inactive edge, and the edges it deactivates stay excluded.
+            let flow = self
+                .filters
+                .relationships
+                .get(&index)
+                .copied()
+                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+            if flow == RelationshipFlow::NONE {
+                continue;
+            }
+            let from = model.table_index(&relationship.from_table);
+            let to = model.table_index(&relationship.to_table);
+            let (key_column, other, other_column) = if from == Some(self.search_table) && to == Some(self.target_table) {
+                (&relationship.from_column, self.target_table, &relationship.to_column)
+            } else if flow.many_to_one && to == Some(self.search_table) && from == Some(self.target_table) {
+                (&relationship.to_column, self.target_table, &relationship.from_column)
+            } else {
+                continue;
+            };
+            let Some(key_index) = model.column_index(self.search_table, key_column) else {
+                continue;
+            };
+            let Some(key) = row.get(key_index) else {
+                continue;
+            };
+            let Some(other_key) = model.column_index(other, other_column) else {
+                continue;
+            };
+            linked = true;
+            // The related row is matched under the model relationship key, the same identity
+            // `RELATED` uses: text folds and the numeric variants share a key, and a NaN key joins
+            // nothing, exactly as `RELATED`/`RELATEDTABLE` treat it.
+            let lookup = relationship_key(key);
+            if crate::value::is_nan_key(&lookup) {
+                continue;
+            }
+            // First matching row in table order wins, and a NaN key joins nothing: build the bucket
+            // once per relationship and keep the first non-NaN row for each key.
+            let index = self.related_indexes.entry(index).or_insert_with(|| {
+                let mut index: BTreeMap<ScalarKey, usize> = BTreeMap::new();
+                for (position, related) in self.related_table.rows.iter().enumerate() {
+                    if let Some(value) = related.get(other_key) {
+                        let candidate = relationship_key(value);
+                        if !crate::value::is_nan_key(&candidate) {
+                            index.entry(candidate).or_insert(position);
+                        }
                     }
                 }
+                index
+            });
+            if let Some(&position) = index.get(&lookup) {
+                return self
+                    .related_table
+                    .rows
+                    .get(position)
+                    .and_then(|related| related.get(self.target_column))
+                    .cloned()
+                    .ok_or_else(|| EvalError::new("lookup result column is out of range"));
             }
-            index
-        });
-        if let Some(&position) = index.get(&lookup) {
-            return related_table
-                .rows
-                .get(position)
-                .and_then(|related| related.get(target_column))
-                .cloned()
-                .ok_or_else(|| EvalError::new("lookup result column is out of range"));
         }
+        // A relationship that reaches no related row answers BLANK, the way `RELATED` does; only
+        // a result column with no relationship at all is an error.
+        if linked { Ok(Scalar::Blank) } else { Err(EvalError::new("LOOKUP result column needs an active relationship to the search table")) }
     }
-    // A relationship that reaches no related row answers BLANK, the way `RELATED` does; only a
-    // result column with no relationship at all is an error.
-    if linked { Ok(Scalar::Blank) } else { Err(EvalError::new("LOOKUP result column needs an active relationship to the search table")) }
 }
 
 fn values_equal(left: &Scalar, right: &Scalar) -> bool {
@@ -2015,7 +2027,16 @@ impl FilterCorrelation {
                     .collect();
                 filters.push_tuples(table, model_columns, rows.into_iter())?;
             } else if let Some((index, column)) = columns.first() {
-                let values: BTreeSet<ScalarKey> = matching.iter().filter_map(|row| row.get(*index)).map(distinct_key).collect();
+                // Keep the raw variant of the first matching row so a direct column read rebuilds
+                // the original scalar (`column_value`); matching folds both sides under the model
+                // collation.
+                let mut values: BTreeSet<ScalarKey> = BTreeSet::new();
+                let mut seen: BTreeSet<ScalarKey> = BTreeSet::new();
+                for key in matching.iter().filter_map(|row| row.get(*index)).map(ScalarKey::from) {
+                    if seen.insert(folded_key(&key)) {
+                        values.insert(key);
+                    }
+                }
                 let key = (table, *column);
                 let merged = match filters.filters.get(&key) {
                     Some(existing) => fold_intersect(existing, &values),

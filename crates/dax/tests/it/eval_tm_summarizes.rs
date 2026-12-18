@@ -1287,4 +1287,108 @@ mod inner {
         .expect("GROUPBY related grouping");
         assert_eq!(grouped.rows, vec![vec![text("Devices"), money(87.0)], vec![text("Hardware"), money(35.0)]]);
     }
+
+    #[test]
+    fn summarize_calculatetable_keeps_the_pre_transition_window_selection() {
+        // The CALCULATETABLE source is evaluated inside ADDCOLUMNS' U row context. Its returned
+        // selection must be the saved pre-transition selection, not the transitioned filters that
+        // restrict the inferred INDEX relation to the current U row.
+        let mut model = DataModel {
+            tables: vec![
+                table("T", vec![column("V", "Int64")], vec![vec![int(1)]]),
+                table("U", vec![column("K", "Int64")], vec![vec![int(1)], vec![int(2)]]),
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        for source in [
+            "ADDCOLUMNS(U, \"R\", SUMX(SUMMARIZE(T, T[V], \"Ext\", COUNTROWS(INDEX(2, ORDERBY(U[K])))), [Ext]))",
+            "ADDCOLUMNS(U, \"R\", SUMX(SUMMARIZE(CALCULATETABLE(T), T[V], \"Ext\", COUNTROWS(INDEX(2, ORDERBY(U[K])))), [Ext]))",
+        ] {
+            let expr = parse_expression(source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let result = evaluator.evaluate_table(&bound).expect("evaluates");
+            assert_eq!(result.rows, vec![vec![int(1), money(1.0)], vec![int(2), money(1.0)]], "{source}");
+        }
+    }
+
+    #[test]
+    fn summarize_window_selection_keeps_a_cross_table_removefilters() {
+        // Removing the Dim filter in CALCULATETABLE(Fact, ...) must stay removed for the inferred
+        // window relation: the evaluated input holds Fact keys 1 and 2, so the first key is 1.
+        let mut model = DataModel {
+            tables: vec![
+                table("Fact", vec![column("K", "Int64")], vec![vec![int(1)], vec![int(2)]]),
+                table("Dim", vec![column("K", "Int64")], vec![vec![int(1)], vec![int(2)]]),
+            ],
+            relationships: vec![Relationship {
+                from_table: "Fact".into(),
+                from_column: "K".into(),
+                to_table: "Dim".into(),
+                to_column: "K".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = "CALCULATETABLE(SUMMARIZE(CALCULATETABLE(Fact, REMOVEFILTERS(Dim)), Fact[K], \
+                      \"First\", MAXX(INDEX(1, ORDERBY(Fact[K])), Fact[K])), Dim[K] = 2)";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(result.rows, vec![vec![int(1), int(1)], vec![int(2), int(1)]]);
+    }
+
+    #[test]
+    fn summarize_keeps_a_selected_lookup_under_a_nested_crossfilter_none() {
+        // Outer USERELATIONSHIP selects the inactive Alt link; an inner CROSSFILTER(Alt, NONE)
+        // stops its filtering without restoring the default Ship lookup. A standalone
+        // CROSSFILTER(Ship, NONE) also keeps the model-active Ship link as the lookup.
+        let mut model = DataModel {
+            tables: vec![
+                table(
+                    "Fact",
+                    vec![column("Ship", "Int64"), column("Alt", "Int64"), column("Amount", "Double")],
+                    vec![vec![int(1), int(2), money(10.0)], vec![int(2), int(1), money(20.0)]],
+                ),
+                table("Dim", vec![column("Key", "Int64"), column("Label", "String")], vec![vec![int(1), text("Ship")], vec![int(2), text("Alt")]]),
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "Fact".into(),
+                    from_column: "Ship".into(),
+                    to_table: "Dim".into(),
+                    to_column: "Key".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "Fact".into(),
+                    from_column: "Alt".into(),
+                    to_table: "Dim".into(),
+                    to_column: "Key".into(),
+                    bidirectional: false,
+                    inactive: true,
+                },
+            ],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |source: &str| {
+            let expr = parse_expression(source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).expect("evaluates")
+        };
+        let nested = run("CALCULATETABLE(CALCULATETABLE(SUMMARIZE(Fact, Dim[Label], \"Amount\", SUM(Fact[Amount])), \
+             CROSSFILTER(Fact[Alt], Dim[Key], NONE)), USERELATIONSHIP(Fact[Alt], Dim[Key]))");
+        assert_eq!(nested.rows, vec![vec![text("Alt"), money(10.0)], vec![text("Ship"), money(20.0)]]);
+        let ship_only = run("CALCULATETABLE(SUMMARIZE(Fact, Dim[Label], \"Amount\", SUM(Fact[Amount])), \
+             CROSSFILTER(Fact[Ship], Dim[Key], NONE))");
+        assert_eq!(ship_only.rows, vec![vec![text("Alt"), money(20.0)], vec![text("Ship"), money(10.0)]]);
+    }
 }

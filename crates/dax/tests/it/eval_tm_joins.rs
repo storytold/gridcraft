@@ -655,4 +655,42 @@ mod inner {
             .expect_err("qualified dynamic-series column from the wrong table");
         assert!(message.contains("not part of the table"), "{message}");
     }
+
+    #[test]
+    fn substitute_with_index_ignores_an_incompatible_common_name() {
+        // ProductKey has the same origin on both sides; the computed `Region` on the right does
+        // not join, but SUBSTITUTEWITHINDEX ignores that pair instead of rejecting the call.
+        let result = table(
+            "SUBSTITUTEWITHINDEX ( SUMMARIZECOLUMNS ( Sales[ProductKey], Sales[Region] ), \"Idx\", \
+             SUMMARIZECOLUMNS ( Sales[ProductKey], \"Region\", \"ignored\" ), [ProductKey], 1 )",
+        );
+        assert_eq!(names(&result), vec!["Region".to_string(), "Idx".to_string()]);
+        assert_eq!(result.rows.len(), 3);
+        let mut indices: Vec<i64> = result
+            .rows
+            .iter()
+            .filter_map(|row| match row.get(1) {
+                Some(Scalar::Integer(value)) => Some(*value),
+                _ => None,
+            })
+            .collect();
+        indices.sort_unstable();
+        assert_eq!(indices, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn generate_rejects_an_output_payload_over_the_byte_ceiling() {
+        let mut model = model();
+        model.tables.push(ModelTable {
+            name: "Big".into(),
+            columns: vec![ModelColumn { name: "Payload".into(), data_type: Some("String".into()) }],
+            rows: vec![vec![Scalar::String("x".repeat(1024 * 1024))]],
+        });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("GENERATE(Big, GENERATESERIES(1, 257))").expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("payload ceiling");
+        assert!(error.to_string().contains("too large"), "{error}");
+    }
 }

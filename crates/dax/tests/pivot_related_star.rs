@@ -305,3 +305,28 @@ fn related_grouping_survives_an_unfaithful_model() {
         .expect("render");
     assert_eq!(filtered.rows, vec![vec![text("North"), dec(130.0)], vec![text("South"), dec(50.0)]]);
 }
+
+#[test]
+fn related_text_key_matches_case_insensitively_on_the_model_row_fallback() {
+    // The mixed Boolean/Integer Flag column makes the storage unfaithful, so grouping uses the
+    // model-row lookup path: the text foreign key still folds case like the indexed path.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: columns(&[("ProductKey", "String"), ("Amount", "Double"), ("Flag", "Boolean")]),
+                rows: vec![vec![text("widget"), int(10), Scalar::Boolean(true)], vec![text("widget"), int(20), int(2)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: columns(&[("ProductKey", "String"), ("Name", "String")]),
+                rows: vec![vec![text("Widget"), text("Widget Name")]],
+            },
+        ],
+        relationships: vec![relationship("Sales", "ProductKey", "Product", "ProductKey")],
+        measures: vec![measure("Total Sales", "SUM(Sales[Amount])", "Sales")],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = pivot().with_row_fields(vec!["Product[Name]".into()]).with_layout(PivotLayout::Tabular).render(&model).expect("render");
+    assert_eq!(table.rows, vec![vec![text("Widget Name"), dec(30.0)]]);
+}

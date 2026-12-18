@@ -347,12 +347,6 @@ fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
     left.to_number()?.partial_cmp(&right.to_number()?)
 }
 
-/// [`relationship_key_of`] for a value: the key a relationship index stores for it under the
-/// numeric rule.
-pub(crate) fn relationship_key_of_value(value: &Scalar) -> ScalarKey {
-    relationship_key_of(&ScalarKey::from(value))
-}
-
 /// [`relationship_key`] for a key that is already normalized-except-for-variant.
 pub(crate) fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
     match key {

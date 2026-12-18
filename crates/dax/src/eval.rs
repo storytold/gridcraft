@@ -191,14 +191,14 @@ const MAX_CROSSJOIN_ROWS: usize = 1_000_000;
 const MAX_CROSSJOIN_BYTES: usize = 256 * 1024 * 1024;
 
 /// Approximate memory footprint of one scalar copied into a product row.
-fn scalar_bytes(value: &Scalar) -> usize {
+pub(crate) fn scalar_bytes(value: &Scalar) -> usize {
     match value {
         Scalar::String(text) => text.len() + 24,
         _ => 32,
     }
 }
 
-fn row_bytes(row: &[Scalar]) -> usize {
+pub(crate) fn row_bytes(row: &[Scalar]) -> usize {
     row.iter().map(scalar_bytes).sum()
 }
 
@@ -1271,9 +1271,21 @@ impl<'a> Evaluator<'a> {
         if let BoundExpr::Call { spec, args } = expr
             && spec.name.eq_ignore_ascii_case("CALCULATETABLE")
         {
-            return self.eval_calculatetable(args, ctx);
+            // A `CALCULATETABLE` chain recurses through this branch without passing `eval_table`,
+            // so count each wrapper in the shared depth budget too.
+            if ctx.depth >= MAX_EVAL_DEPTH {
+                return Err(EvalError::new(format!("evaluation is nested too deeply (limit {MAX_EVAL_DEPTH})")));
+            }
+            ctx.depth += 1;
+            let result = self.eval_calculatetable(args, ctx);
+            ctx.depth -= 1;
+            return result;
         }
-        Ok((self.eval_table(expr, ctx)?, ctx.filters.clone()))
+        // The selection is the outer window snapshot when one exists, not the context-transitioned
+        // filters the table was evaluated under: an inferred window relation must keep the caller's
+        // selection, with only an explicit `CALCULATETABLE`'s modifiers applied to it.
+        let selection = ctx.window_filters.as_deref().cloned().unwrap_or_else(|| ctx.filters.clone());
+        Ok((self.eval_table(expr, ctx)?, selection))
     }
 
     fn eval_calculatetable(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<(TableValue, FilterContext), EvalError> {
@@ -1607,8 +1619,11 @@ impl<'a> Evaluator<'a> {
                 let Some(lineage) = table.lineage else {
                     return Err(EvalError::new("RELATEDTABLE needs a model table"));
                 };
-                for relationship in &self.model.relationships {
-                    if relationship.inactive {
+                for (index, relationship) in self.model.relationships.iter().enumerate() {
+                    // Lookups follow the selected relationship for the table pair even when a
+                    // nested `CROSSFILTER` stopped its filtering; without a selection the
+                    // model-active links apply.
+                    if !self.lookup_relationship_allowed(&ctx.filters, frame_table, lineage, index) {
                         continue;
                     }
                     let from = self.model.table_index(&relationship.from_table);
@@ -2225,14 +2240,25 @@ impl<'a> Evaluator<'a> {
     /// remaining arguments with inherited and sibling semantics.
     fn apply_calculate_ops(&self, removal_ops: &[FilterOp], filter_ops: &[FilterOp], mut filters: FilterContext) -> Result<FilterContext, EvalError> {
         let empty = FilterContext::default();
+        // Relationship overrides are not filters: install them before the removal modifiers so
+        // `ALLCROSSFILTERED` walks the links the same call activates or deactivates.
+        for op in filter_ops {
+            if matches!(op, FilterOp::Relationships { .. }) {
+                self.apply_filter_op(op, &mut filters, &empty)?;
+            }
+        }
         for op in removal_ops {
             self.apply_filter_op(op, &mut filters, &empty)?;
         }
         let mut inherited = filters.clone();
         inherited.mark_inherited();
         filters.mark_inherited();
+        // The remaining column and table filters stay after the removals: a removal modifier
+        // never clears a sibling filter argument the same call installed.
         for op in filter_ops {
-            self.apply_filter_op(op, &mut filters, &inherited)?;
+            if !matches!(op, FilterOp::Relationships { .. }) {
+                self.apply_filter_op(op, &mut filters, &inherited)?;
+            }
         }
         Ok(filters)
     }
@@ -2611,6 +2637,18 @@ impl<'a> Evaluator<'a> {
         Ok((vec![(index, flow)], None))
     }
 
+    /// Whether relationship `index` may be used for a row lookup between `frame_table` and
+    /// `target` under `filters`: an explicit `USERELATIONSHIP` selection for the unordered table
+    /// pair wins (even when a nested `CROSSFILTER(..., NONE)` turned its flow off); without a
+    /// selection only the model-active links qualify.
+    fn lookup_relationship_allowed(&self, filters: &FilterContext, frame_table: usize, target: usize, index: usize) -> bool {
+        let pair = (frame_table.min(target), frame_table.max(target));
+        match filters.lookup_selection.get(&pair) {
+            Some(&selected) => index == selected,
+            None => self.model.relationships.get(index).is_some_and(|relationship| !relationship.inactive),
+        }
+    }
+
     fn related(&self, arg: Option<&BoundExpr>, ctx: &mut Context) -> Result<Scalar, EvalError> {
         let Some(BoundExpr::Column { table, column }) = arg else {
             return Err(EvalError::new("RELATED needs a column"));
@@ -2625,8 +2663,8 @@ impl<'a> Evaluator<'a> {
             return result;
         }
         let mut any_link = false;
-        for relationship in &self.model.relationships {
-            if relationship.inactive {
+        for (index, relationship) in self.model.relationships.iter().enumerate() {
+            if !self.lookup_relationship_allowed(&ctx.filters, frame_table, *table, index) {
                 continue;
             }
             let from = self.model.table_index(&relationship.from_table);
@@ -2673,8 +2711,11 @@ impl<'a> Evaluator<'a> {
         filters: &FilterContext,
     ) -> Option<Result<Scalar, EvalError>> {
         let storage = self.substrate()?;
-        for relationship in storage.relationships() {
-            if relationship.inactive || relationship.from_table != frame_table || relationship.to_table != table {
+        for (index, relationship) in storage.relationships().iter().enumerate() {
+            if relationship.from_table != frame_table
+                || relationship.to_table != table
+                || !self.lookup_relationship_allowed(filters, frame_table, table, index)
+            {
                 continue;
             }
             let key = frame.get(relationship.from_column)?;
@@ -2706,8 +2747,8 @@ impl<'a> Evaluator<'a> {
     fn related_table_via_index(&self, lineage: usize, frame_table: usize, frame: &RowFrame, filters: &FilterContext) -> Option<Vec<Vec<Scalar>>> {
         let storage = self.substrate()?;
         let table_storage = storage.table(lineage)?;
-        for relationship in storage.relationships() {
-            if relationship.inactive {
+        for (index, relationship) in storage.relationships().iter().enumerate() {
+            if !self.lookup_relationship_allowed(filters, frame_table, lineage, index) {
                 continue;
             }
             // `RELATEDTABLE` reads both directions: a many-side row lists its one-side rows and a

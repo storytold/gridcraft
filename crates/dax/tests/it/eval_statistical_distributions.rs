@@ -528,4 +528,14 @@ mod inner {
         let cauchy = number("CONFIDENCE.T(1e-310, 1e-100, 2)");
         assert!(cauchy.is_finite() && (cauchy / 4.501_581_6e209 - 1.0).abs() < 1e-3, "CONFIDENCE.T Cauchy width = {cauchy}");
     }
+
+    #[test]
+    fn confidence_t_cauchy_tails_keep_small_angle_and_subnormal_precision() {
+        close(number("CONFIDENCE.T(6.4e-9, 1, 2)"), 70_337_212.199_773_9);
+        for (alpha, expected) in [("5e-324", 9.111_302_553_98e222), ("1.5e-323", 3.037_100_851_33e222)] {
+            let actual = number(&format!("CONFIDENCE.T({alpha}, 1e-100, 2)"));
+            let tolerance = 1e-9 * expected;
+            assert!((actual - expected).abs() <= tolerance, "CONFIDENCE.T({alpha}) = {actual}, expected {expected}");
+        }
+    }
 }

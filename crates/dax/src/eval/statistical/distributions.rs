@@ -314,20 +314,17 @@ fn confidence_t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         return Err(domain("CONFIDENCE.T", "Size must be greater than 1"));
     }
     if size == 2.0 {
-        // One degree of freedom is Cauchy. The closed-form quantile stays accurate near alpha = 1;
-        // when the tiny-tail reciprocal overflows, divide the scaled standard deviation by the
-        // tangent directly, keeping the direct quotient for tiny deviations where dividing first
-        // could underflow.
-        let quantile = t_inv_upper(alpha / 2.0, 1.0);
-        if !quantile.is_finite() {
-            let tangent = (PI * (alpha / 2.0)).tan();
-            if tangent > 0.0 {
-                let divisor = size.sqrt();
-                let direct = standard_deviation / tangent;
-                let width = if direct.is_finite() { direct / divisor } else { (standard_deviation / divisor) / tangent };
-                return decimal("CONFIDENCE.T", width);
-            }
+        // One degree of freedom is Cauchy with upper-tail quantile cot(pi * alpha / 2), so the
+        // width is `standard_deviation * sqrt(2) / (pi * alpha)`. For alpha below the normal
+        // range, forming `alpha / 2` or `pi * alpha` rounds as a subnormal (and `5e-324` halves
+        // to zero); tan(x) = x to far beyond double precision there, so scale the deviation
+        // before dividing by alpha and never form a subnormal intermediate. Near alpha = 1 the
+        // t_inv_upper complementary-angle form stays accurate.
+        if alpha < 2.0 * f64::MIN_POSITIVE {
+            let width = (standard_deviation * (std::f64::consts::SQRT_2 / PI)) / alpha;
+            return decimal("CONFIDENCE.T", width);
         }
+        return decimal("CONFIDENCE.T", confidence_width(t_inv_upper(alpha / 2.0, 1.0), standard_deviation, size));
     }
     decimal("CONFIDENCE.T", confidence_width(t_inv_upper(alpha / 2.0, size - 1.0), standard_deviation, size))
 }
@@ -1342,10 +1339,10 @@ fn t_inv_upper(q: f64, freedom: f64) -> f64 {
         return 0.0;
     }
     // A Cauchy (one degree of freedom) has the closed-form quantile tan(pi*(1/2 - q)).
-    // For a tiny tail, `0.5 - q` rounds to 0.5; use cot(pi*q) instead so the magnitude survives.
+    // For small q, `0.5 - q` loses the tail digits; use the reciprocal tangent cot(pi*q) instead.
+    // Near q = 0.5 the complementary angle is exact under Sterbenz's lemma and keeps tan small.
     if freedom == 1.0 {
-        let tail = PI * q;
-        return if tail < 1.0e-8 { 1.0 / tail.tan() } else { (PI * (0.5 - q)).tan().abs() };
+        return if q < 0.25 { 1.0 / (PI * q).tan() } else { (PI * (0.5 - q)).tan().abs() };
     }
     invert(|t| t_upper(t, freedom), q, 0.0, 1.0, 1e300)
 }

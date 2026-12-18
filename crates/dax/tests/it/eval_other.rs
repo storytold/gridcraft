@@ -790,4 +790,67 @@ mod inner {
         let without_radius = run("SAMPLECARTESIANPOINTSBYCOVER(4, Scatter, Scatter[X], Scatter[Y])");
         assert_eq!(without_radius.rows.len(), 2, "without a radius the two extreme points stay separate");
     }
+
+    #[test]
+    fn nested_calculatetable_wrappers_count_toward_the_evaluation_depth() {
+        // A chain of CALCULATETABLE wrappers around a FILTER predicate referencing measures used
+        // to recurse through eval_calculatetable without incrementing the shared depth counter.
+        let mut measures = Vec::new();
+        for index in 0..100 {
+            let formula = if index == 0 { "TRUE()".to_string() } else { format!("NOT(NOT([M{}]))", index - 1) };
+            measures.push(gridcraft_dax::model::Measure { name: format!("M{index}"), formula, table: None, format: None, expr: None });
+        }
+        let mut model = model();
+        model.measures = measures;
+        model.parse_formulas().expect("model parses");
+        let mut source = "FILTER(Sales, [M99])".to_string();
+        for _ in 0..245 {
+            source = format!("CALCULATETABLE({source})");
+        }
+        let source = format!("SUMMARIZE({source}, Sales[Region])");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression(&source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("nested CALCULATETABLE depth is bounded");
+        assert!(error.to_string().contains("nested too deeply"), "{error}");
+    }
+
+    #[test]
+    fn rownumber_without_matchby_resolves_outer_identity_columns() {
+        // The inner mixed frame carries only A[Amount]; the outer ADDCOLUMNS frame supplies A[Id],
+        // so the current row identifies one A row instead of matching both.
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![vec![Scalar::Integer(7), Scalar::Integer(10)], vec![Scalar::Integer(8), Scalar::Integer(10)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Code".into(), data_type: Some("String".into()) }],
+                    rows: vec![vec![Scalar::String("x".into())]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = "ADDCOLUMNS(A, \"N\", SUMX(SUMMARIZECOLUMNS(A[Amount], B[Code]), ROWNUMBER(A, ORDERBY(A[Id]))))";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("evaluates");
+        let number = |value: &Scalar| match value {
+            Scalar::Integer(value) => *value as f64,
+            Scalar::Decimal(value) => *value,
+            other => panic!("expected a number, got {other:?}"),
+        };
+        let mut pairs: Vec<(f64, f64)> = result.rows.iter().map(|row| (number(&row[0]), number(&row[2]))).collect();
+        pairs.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+        assert_eq!(pairs, vec![(7.0, 1.0), (8.0, 2.0)]);
+    }
 }

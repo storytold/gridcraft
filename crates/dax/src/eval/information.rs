@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::model::ModelTable;
-use crate::value::distinct_key;
+use crate::value::{distinct_key, folded_key};
 
 /// The upper bound on the wildcard/BM25 work a single string pair may trigger. Text values come
 /// from the model, so their length is not under the evaluator's control.
@@ -244,8 +244,28 @@ fn wildcard_match(text: &str, pattern: &str) -> Result<bool, EvalError> {
 /// `HASONEFILTER`: reports whether exactly one filter value is applied to the column.
 fn has_one_filter(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
     let (table, column) = column_ref(ev, args.first().ok_or_else(|| EvalError::new("HASONEFILTER needs a column"))?)?;
-    let filtered = ctx.filters.filters.get(&(table, column)).is_some_and(|values| values.len() == 1);
-    Ok(Scalar::Boolean(filtered))
+    // A direct filter can be a scalar entry or a multi-column tuple group. The filters are ANDed,
+    // so the directly filtered values are the folded intersection of both representations;
+    // relationship propagation never installs a direct entry here.
+    let mut allowed: Option<BTreeSet<ScalarKey>> = None;
+    let mut narrow = |values: BTreeSet<ScalarKey>| {
+        allowed = Some(match allowed.take() {
+            Some(existing) => existing.intersection(&values).cloned().collect(),
+            None => values,
+        });
+    };
+    if let Some(keys) = ctx.filters.filters.get(&(table, column)) {
+        narrow(keys.iter().map(folded_key).collect());
+    }
+    if let Some(groups) = ctx.filters.tuples.get(&table) {
+        for group in groups {
+            if let Some(position) = group.columns.iter().position(|candidate| *candidate == column) {
+                let values: BTreeSet<ScalarKey> = group.rows.iter().filter_map(|row| row.get(position)).map(folded_key).collect();
+                narrow(values);
+            }
+        }
+    }
+    Ok(Scalar::Boolean(allowed.is_some_and(|values| values.len() == 1)))
 }
 
 /// `HASONEVALUE`: reports whether the filtered column holds a single distinct value.

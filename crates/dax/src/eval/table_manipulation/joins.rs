@@ -16,6 +16,10 @@ use crate::value::folded_key;
 /// a pathological argument from exhausting memory; real DAX results never approach it.
 const MAX_GENERATED_ROWS: usize = 1_000_000;
 
+/// Ceiling on the payload bytes a `GENERATE` result may materialize. A row ceiling alone does
+/// not stop a wide left row from being copied once per right row past the memory limit.
+const MAX_GENERATED_BYTES: usize = 256 * 1024 * 1024;
+
 pub(crate) fn call(_ev: &Evaluator<'_>, _name: &str, _args: &[BoundExpr], _ctx: &mut Context) -> Option<Result<Scalar, EvalError>> {
     None
 }
@@ -206,6 +210,24 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         columns.extend(schema_columns.iter().cloned());
         origins.extend(schema_origins.iter().copied());
     }
+    // Bound the copied payload before materializing: the row limit does not stop a wide left row
+    // from being cloned into the output once per right row.
+    let mut output_bytes = 0usize;
+    for (left_row, right) in &evaluated {
+        let left_bytes = row_bytes(left_row);
+        if right.rows.is_empty() {
+            if keep_empty {
+                output_bytes = output_bytes.saturating_add(left_bytes.saturating_add(fill.saturating_mul(scalar_bytes(&Scalar::Blank))));
+            }
+        } else {
+            for right_row in &right.rows {
+                output_bytes = output_bytes.saturating_add(left_bytes.saturating_add(row_bytes(right_row)));
+            }
+        }
+        if output_bytes > MAX_GENERATED_BYTES {
+            return Err(EvalError::new("GENERATE result is too large to materialize"));
+        }
+    }
     let mut rows = Vec::with_capacity(output_rows);
     for (left_row, right) in evaluated {
         if right.rows.is_empty() {
@@ -394,6 +416,18 @@ fn generate_integer_series(start: i64, end: i64, increment: i64) -> Result<Table
 #[allow(clippy::type_complexity)]
 // The pair is (matching column index pairs, ones holding a common column on the right).
 fn natural_join_columns(ev: &Evaluator<'_>, left: &TableValue, right: &TableValue) -> Result<(Vec<(usize, usize)>, Vec<usize>), EvalError> {
+    natural_join_columns_with(ev, left, right, false)
+}
+
+/// [`natural_join_columns`] with the `SUBSTITUTEWITHINDEX` ignore rule: a common-name column
+/// whose origins are incompatible is skipped instead of rejecting the call, because an index
+/// substitution never appends right-only columns and so cannot duplicate a header.
+fn natural_join_columns_with(
+    ev: &Evaluator<'_>,
+    left: &TableValue,
+    right: &TableValue,
+    ignore_incompatible: bool,
+) -> Result<(Vec<(usize, usize)>, Vec<usize>), EvalError> {
     let mut common = Vec::new();
     let mut right_common = vec![false; right.columns.len()];
     for (left_index, left_column) in left.columns.iter().enumerate() {
@@ -406,13 +440,18 @@ fn natural_join_columns(ev: &Evaluator<'_>, left: &TableValue, right: &TableValu
         // remains the documented exception, as in the base-table path below.
         let left_origin = resolved_origin(ev, left, left_index);
         let right_origin = resolved_origin(ev, right, right_index);
-        if let (Some(left_origin), Some(right_origin)) = (left_origin, right_origin) {
-            if left_origin != right_origin && !related_key_column(ev, left_origin.0, right_origin.0, &left_column.name) {
-                return Err(EvalError::new(format!("natural join column `{}` has a different lineage (origin) on each side", left_column.name)));
+        let incompatible = match (left_origin, right_origin) {
+            (Some(left_origin), Some(right_origin)) => {
+                left_origin != right_origin && !related_key_column(ev, left_origin.0, right_origin.0, &left_column.name)
             }
-        } else if left_origin.is_some() || right_origin.is_some() {
             // A sourced column and an anonymous column cannot be the same key, and leaving both
             // under one name would duplicate the header.
+            (left_origin, right_origin) => left_origin.is_some() || right_origin.is_some(),
+        };
+        if incompatible {
+            if ignore_incompatible {
+                continue;
+            }
             return Err(EvalError::new(format!("natural join column `{}` has a different lineage (origin) on each side", left_column.name)));
         }
         right_common[right_index] = true;
@@ -766,7 +805,7 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
         _ => return Err(EvalError::new("SUBSTITUTEWITHINDEX needs a literal index column name")),
     };
     let index_table = ev.eval_table(&args[2], ctx)?;
-    let (common, _) = natural_join_columns(ev, &table, &index_table)?;
+    let (common, _) = natural_join_columns_with(ev, &table, &index_table, true)?;
 
     // The remaining arguments alternate an order expression and an optional order flag.
     let mut order_specs: Vec<(&BoundExpr, bool)> = Vec::new();

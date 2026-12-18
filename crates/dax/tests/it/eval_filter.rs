@@ -2320,4 +2320,177 @@ mod inner {
         let source = format!("CALCULATE(SUMX(OFFSET(0, {relation}, PARTITIONBY(A[K])), A[K] * 100 + B[J]), A[K] = 1, B[J] = 10)");
         assert_eq!(eval_in(&model, &source).expect("anchored OFFSET"), Scalar::Decimal(110.0));
     }
+
+    #[test]
+    fn userrelationship_and_allcrossfiltered_resolve_in_one_calculate() {
+        // The inactive Fact[Alt] -> AltDim[K] link must be activated before ALLCROSSFILTERED
+        // computes which tables cross-filter Fact, so the inherited AltDim filter is cleared.
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![ModelColumn { name: "Alt".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "AltDim".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+            ],
+            relationships: vec![Relationship {
+                from_table: "Fact".into(),
+                from_column: "Alt".into(),
+                to_table: "AltDim".into(),
+                to_column: "K".into(),
+                bidirectional: false,
+                inactive: true,
+            }],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let source = "CALCULATE(CALCULATE(COUNTROWS(Fact), USERELATIONSHIP(Fact[Alt], AltDim[K]), \
+                      ALLCROSSFILTERED(Fact)), AltDim[K] = 1)";
+        assert_eq!(eval_in(&model, source).expect("allcrossfiltered over the activated link"), Scalar::Integer(2));
+        // A sibling column filter still applies after the removal pass.
+        let sibling = "CALCULATE(CALCULATE(COUNTROWS(Fact), USERELATIONSHIP(Fact[Alt], AltDim[K]), \
+                       ALLCROSSFILTERED(Fact), Fact[Alt] = 2), AltDim[K] = 1)";
+        assert_eq!(eval_in(&model, sibling).expect("sibling filter after removal"), Scalar::Integer(1));
+    }
+
+    #[test]
+    fn related_and_relatedtable_use_the_selected_lookup_relationship() {
+        // The inactive AltKey link is selected even after a nested CROSSFILTER(..., NONE) stops
+        // its filtering; the storage-indexed and model-row-scan paths must both honour it.
+        let build = |fallback: bool| {
+            let mut model = DataModel {
+                tables: vec![
+                    ModelTable {
+                        name: "Fact".into(),
+                        columns: vec![
+                            ModelColumn { name: "PrimaryKey".into(), data_type: Some("Int64".into()) },
+                            ModelColumn { name: "AltKey".into(), data_type: Some("Int64".into()) },
+                        ],
+                        rows: vec![vec![Scalar::Integer(10), Scalar::Integer(20)]],
+                    },
+                    ModelTable {
+                        name: "Dim".into(),
+                        columns: vec![
+                            ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                            ModelColumn { name: "Value".into(), data_type: Some("Int64".into()) },
+                        ],
+                        rows: vec![vec![Scalar::Integer(10), Scalar::Integer(10)], vec![Scalar::Integer(20), Scalar::Integer(20)]],
+                    },
+                ],
+                relationships: vec![
+                    Relationship {
+                        from_table: "Fact".into(),
+                        from_column: "PrimaryKey".into(),
+                        to_table: "Dim".into(),
+                        to_column: "Key".into(),
+                        bidirectional: false,
+                        inactive: false,
+                    },
+                    Relationship {
+                        from_table: "Fact".into(),
+                        from_column: "AltKey".into(),
+                        to_table: "Dim".into(),
+                        to_column: "Key".into(),
+                        bidirectional: false,
+                        inactive: true,
+                    },
+                ],
+                measures: Vec::new(),
+            };
+            if fallback {
+                // A relationship naming a missing table makes the storage unmaterializable, so the
+                // row-scan lookup paths answer instead of the indexed ones.
+                model.relationships.push(Relationship {
+                    from_table: "Fact".into(),
+                    from_column: "AltKey".into(),
+                    to_table: "Missing".into(),
+                    to_column: "Key".into(),
+                    bidirectional: false,
+                    inactive: true,
+                });
+            }
+            model
+        };
+        for fallback in [false, true] {
+            let model = build(fallback);
+            let evaluator = evaluator(&model);
+            let run_scalar = |src: &str| {
+                let expr = parse_expression(src).expect("parses");
+                let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+                evaluator.evaluate(&bound).map_err(|error| error.message)
+            };
+            let run_table = |src: &str| {
+                let expr = parse_expression(src).expect("parses");
+                let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+                evaluator.evaluate_table(&bound).map_err(|error| error.message)
+            };
+            let related = "CALCULATE(CALCULATE(SUMX(Fact, RELATED(Dim[Value])), \
+                          CROSSFILTER(Fact[AltKey], Dim[Key], NONE)), USERELATIONSHIP(Fact[AltKey], Dim[Key]))";
+            assert_eq!(run_scalar(related).expect("RELATED through the selected link"), Scalar::Decimal(20.0));
+            let related_table = "CALCULATETABLE(CALCULATETABLE(ADDCOLUMNS(Dim, \"R\", COUNTROWS(RELATEDTABLE(Fact))), \
+                                CROSSFILTER(Fact[AltKey], Dim[Key], NONE)), USERELATIONSHIP(Fact[AltKey], Dim[Key]))";
+            let table = run_table(related_table).expect("RELATEDTABLE through the selected link");
+            assert_eq!(
+                table.rows,
+                vec![
+                    vec![Scalar::Integer(10), Scalar::Integer(10), Scalar::Blank],
+                    vec![Scalar::Integer(20), Scalar::Integer(20), Scalar::Integer(1)],
+                ],
+                "fallback = {fallback}"
+            );
+        }
+    }
+
+    #[test]
+    fn cross_apply_correlation_keeps_raw_scalar_keys_for_direct_reads() {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![
+                        ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                        ModelColumn { name: "Qty".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![vec![Scalar::String("Bikes".into()), Scalar::Integer(10)], vec![Scalar::String("Cars".into()), Scalar::Integer(20)]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let run = |source: &str| {
+            let expr = parse_expression(source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).expect("evaluates")
+        };
+        let treate = "TREATAS(UNION(ROW(\"K\", 1, \"Name\", \"Bikes\", \"Qty\", 10), \
+                      ROW(\"K\", 2, \"Name\", \"Cars\", \"Qty\", 20)), A[K], B[Name], B[Qty])";
+        let by_qty = run(&format!("GROUPCROSSAPPLY(A[K], B[Qty], {treate}, \"NameValue\", B[Name])"));
+        assert_eq!(
+            by_qty.rows,
+            vec![
+                vec![Scalar::Integer(1), Scalar::Integer(10), Scalar::String("Bikes".into())],
+                vec![Scalar::Integer(2), Scalar::Integer(20), Scalar::String("Cars".into())],
+            ]
+        );
+        let by_name = run(&format!("GROUPCROSSAPPLY(A[K], B[Name], {treate}, \"QtyValue\", B[Qty])"));
+        assert_eq!(
+            by_name.rows,
+            vec![
+                vec![Scalar::Integer(1), Scalar::String("Bikes".into()), Scalar::Integer(10)],
+                vec![Scalar::Integer(2), Scalar::String("Cars".into()), Scalar::Integer(20)],
+            ]
+        );
+    }
 }
