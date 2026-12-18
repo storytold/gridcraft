@@ -6,7 +6,7 @@ use super::{CommandSpec, EngineError, Result, Session, anchor_mode_name, bad, cm
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "object.inspect", "Inspect Shapes and Pictures", [], None, "{sheet?, kind?: shape|image, id? (requires kind)} → shape settings or picture metadata without image bytes", has_doc, inspect),
+        cmd!(query "object.inspect", "Inspect Objects", [], None, "{sheet?, kind?: shape|image|control|slicer|equation, id? (requires kind)} → stored object settings without image bytes or execution", has_doc, inspect),
     ]
 }
 
@@ -34,8 +34,8 @@ fn inspect(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let kind = match p.get("kind") {
         None | Some(Json::Null) => None,
-        Some(Json::String(kind)) if matches!(kind.as_str(), "shape" | "image") => Some(kind.as_str()),
-        _ => return Err(bad("object.inspect", "kind must be shape or image")),
+        Some(Json::String(kind)) if matches!(kind.as_str(), "shape" | "image" | "control" | "slicer" | "equation") => Some(kind.as_str()),
+        _ => return Err(bad("object.inspect", "kind must be shape, image, control, slicer or equation")),
     };
     let id = match p.get("id") {
         None | Some(Json::Null) => None,
@@ -47,6 +47,41 @@ fn inspect(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad("object.inspect", "kind is required when selecting an object id"));
     }
     let anchor_json = |anchor: gridcraft_model::Anchor| json!({"cell":anchor.cell.a1(),"dx":anchor.dx,"dy":anchor.dy,"width":anchor.width,"height":anchor.height,"mode":anchor_mode_name(anchor.mode)});
+    if kind == Some("control") {
+        let controls: Vec<Json> = sh
+            .controls
+            .iter()
+            .filter(|control| id.is_none_or(|id| control.id == id))
+            .map(|control| {
+                let mut value = super::controls::control_json(control);
+                value["anchor"] = anchor_json(control.anchor);
+                value
+            })
+            .collect();
+        return Ok(json!({"sheet":sh.name,"controls":controls}));
+    }
+    if kind == Some("slicer") {
+        const SELECTED_CAP: usize = 100;
+        let slicers: Vec<Json> = sh.slicers.iter().filter(|slicer| id.is_none_or(|id| slicer.id == id)).map(|slicer| {
+            let selected = slicer.selected.as_ref().map(|values| values.iter().take(SELECTED_CAP).cloned().collect::<Vec<_>>());
+            let selected_count = slicer.selected.as_ref().map(Vec::len);
+            let selected_truncated = selected_count.is_some_and(|count| count > SELECTED_CAP);
+            json!({"id":slicer.id,"table":slicer.table,"column":slicer.column,"caption":slicer.caption,"anchor":anchor_json(slicer.anchor),"selected":selected,"selectedCount":selected_count,"selectedTruncated":selected_truncated,"columns":slicer.columns})
+        }).collect();
+        return Ok(json!({"sheet":sh.name,"slicers":slicers}));
+    }
+    if kind == Some("equation") {
+        let equations: Vec<Json> = sh
+            .shapes
+            .iter()
+            .filter(|shape| shape.kind == gridcraft_model::ShapeKind::Equation && id.is_none_or(|id| shape.id == id))
+            .map(|shape| {
+                let line = serde_json::to_value(shape.line).map_err(|e| EngineError::Other(e.to_string()))?;
+                Ok(json!({"id":shape.id,"anchor":anchor_json(shape.anchor),"source":shape.text,"line":line}))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return Ok(json!({"sheet":sh.name,"equations":equations}));
+    }
     let shapes: Vec<Json> = if kind.is_none_or(|kind| kind == "shape") {
         sh.shapes
             .iter()
@@ -162,5 +197,95 @@ mod tests {
         s.execute("sheet.hide", json!({"sheet":"HiddenTarget"})).unwrap();
         let error = s.execute("object.inspect", json!({"sheet":"HiddenTarget"})).unwrap_err();
         assert!(error.to_string().contains("protected or hidden sheet"));
+    }
+
+    #[test]
+    fn object_inspection_returns_control_slicer_and_equation_settings_without_execution() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let sheet = s.doc().unwrap().wb.active_sheet();
+        let workbook = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = workbook.sheet_mut(sheet).unwrap();
+        let anchor = gridcraft_model::Anchor {
+            cell: gridcraft_core::CellRef::parse("B2").unwrap(),
+            dx: 1.0,
+            dy: 2.0,
+            width: 80.0,
+            height: 24.0,
+            mode: gridcraft_model::AnchorMode::MoveOnly,
+        };
+        sh.controls.push(gridcraft_model::FormControl {
+            id: 6,
+            kind: gridcraft_model::ControlKind::Button,
+            anchor,
+            name: "Run later".into(),
+            text: "Run".into(),
+            action: Some(gridcraft_model::ControlAction::Command { id: "cell.set".into(), params: json!({"cell":"A1","input":"x"}) }),
+            ..Default::default()
+        });
+        sh.slicers.push(gridcraft_model::Slicer {
+            id: 7,
+            table: "Sales".into(),
+            column: "Region".into(),
+            caption: "Area".into(),
+            anchor,
+            selected: Some(Vec::new()),
+            columns: 2,
+        });
+        sh.slicers.push(gridcraft_model::Slicer {
+            id: 9,
+            table: "Sales".into(),
+            column: "Product".into(),
+            caption: "Product".into(),
+            anchor,
+            selected: None,
+            columns: 1,
+        });
+        sh.slicers.push(gridcraft_model::Slicer {
+            id: 10,
+            table: "Sales".into(),
+            column: "Large".into(),
+            caption: "Large".into(),
+            anchor,
+            selected: Some((0..101).map(|index| format!("item-{index}")).collect()),
+            columns: 3,
+        });
+        sh.shapes.push(gridcraft_model::Shape {
+            id: 8,
+            kind: gridcraft_model::ShapeKind::Equation,
+            anchor,
+            fill: Default::default(),
+            line: Default::default(),
+            text: "x^2".into(),
+            format: Default::default(),
+            rotation: 0.0,
+            math: Default::default(),
+        });
+        let workbook = std::sync::Arc::clone(&s.doc().unwrap().wb);
+        let selection = s.doc().unwrap().selection.clone();
+        let history = s.execute("history.list", json!({})).unwrap();
+        let control = s.execute("object.inspect", json!({"kind":"control","id":6})).unwrap();
+        assert_eq!(control["controls"][0]["text"], json!("Run"));
+        assert_eq!(control["controls"][0]["action"]["id"], json!("cell.set"));
+        assert_eq!(control["controls"][0]["anchor"]["dx"], json!(1.0));
+        assert_eq!(control["controls"][0]["anchor"]["mode"], json!("moveOnly"));
+        let slicer = s.execute("object.inspect", json!({"kind":"slicer","id":7})).unwrap();
+        assert_eq!(slicer["slicers"][0]["selected"], json!([]));
+        assert_eq!(slicer["slicers"][0]["selectedCount"], json!(0));
+        let unfiltered = s.execute("object.inspect", json!({"kind":"slicer","id":9})).unwrap();
+        assert_eq!(unfiltered["slicers"][0]["selected"], Json::Null);
+        let large = s.execute("object.inspect", json!({"kind":"slicer","id":10})).unwrap();
+        assert_eq!(large["slicers"][0]["selected"].as_array().unwrap().len(), 100);
+        assert_eq!(large["slicers"][0]["selectedCount"], json!(101));
+        assert_eq!(large["slicers"][0]["selectedTruncated"], json!(true));
+        let equation = s.execute("object.inspect", json!({"kind":"equation","id":8})).unwrap();
+        assert_eq!(equation["equations"][0]["source"], json!("x^2"));
+        assert_eq!(equation["equations"][0]["anchor"]["cell"], json!("B2"));
+        assert!(equation["equations"][0].get("line").is_some());
+        let default = s.execute("object.inspect", json!({})).unwrap();
+        assert!(default.get("controls").is_none() && default.get("slicers").is_none() && default.get("equations").is_none());
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &workbook));
+        assert_eq!(s.doc().unwrap().selection, selection);
+        assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
     }
 }
