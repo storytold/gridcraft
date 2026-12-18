@@ -208,9 +208,12 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
                 moved.push((dst, cell));
             }
         }
-        // Row heights travel with rows.
+        // Worksheet row properties belong to worksheet row positions when cells in a
+        // partial-width range are sorted. A full-row sort moves whole records, so retain
+        // its established row-property behavior there.
+        let row_info = !by_cols && body.start.col == 0 && body.end.col == gridcraft_core::MAX_COLS - 1;
         let heights: Vec<Option<LineInfo>> =
-            if by_cols { vec![] } else { order.iter().map(|&i| sh.rows.get(&(body.start.row + i)).copied()).collect() };
+            if row_info { order.iter().map(|&i| sh.rows.get(&(body.start.row + i)).copied()).collect() } else { vec![] };
         // Floating objects anchored inside the sorted body travel with their lines, unless they
         // are pinned absolutely ("Don't move or size with cells", `editAs="absolute"`). Reordering
         // is the inverse of `order`: `dst_of[src] = dst`.
