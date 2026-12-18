@@ -99,8 +99,10 @@ fn month_shifts_leave_the_date_when_the_offset_exceeds_excel_years() {
     }
     // `DATE` reaches the normalization directly with a month saturated at the `i64` bounds; the
     // month total must stay in `i128` here too instead of wrapping (or panicking in debug).
-    let extreme = eval("DATE(2024, -9223372036854775808, 1)");
-    assert!(matches!(extreme, Scalar::DateTime(serial) if serial.is_finite()), "{extreme:?}");
+    for extreme in ["9.3e18", "-9.3e18"] {
+        let date = eval(&format!("DATE(2024, {extreme}, 1)"));
+        assert!(matches!(date, Scalar::DateTime(serial) if serial.is_finite()), "{extreme}: {date:?}");
+    }
     // A shift that does fit still moves the date, so the guard is not swallowing ordinary work.
     assert_eq!(eval("EOMONTH(DATE(2024, 1, 15), 1)"), eval("DATE(2024, 2, 29)"));
     assert_eq!(eval("EDATE(DATE(2024, 1, 31), 1)"), eval("DATE(2024, 2, 29)"));
