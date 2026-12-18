@@ -895,4 +895,10 @@ fn hasonefilter_recognizes_tuple_filters_and_folds_values() {
     assert_eq!(run("CALCULATE(HASONEFILTER(S[Name]), FILTER(S, S[Name] IN {\"bikes\"}))"), Scalar::Boolean(true));
     // A column with no direct filter is not HASONEFILTER even when another table is filtered.
     assert_eq!(run("CALCULATE(HASONEFILTER(T[B]), T[A] = 1)"), Scalar::Boolean(false));
+    // Sibling tuple filters are intersected row by row before projecting the column, so only
+    // `(2, 20)` satisfies both and `A` has one filtered value.
+    let sibling_tuples = "CALCULATE(HASONEFILTER(T[A]), \
+        FILTER(T, (T[A] = 1 && T[B] = 10) || (T[A] = 2 && T[B] = 20)), \
+        FILTER(T, (T[A] = 1 && T[B] = 20) || (T[A] = 2 && T[B] = 20)))";
+    assert_eq!(run(sibling_tuples), Scalar::Boolean(true));
 }

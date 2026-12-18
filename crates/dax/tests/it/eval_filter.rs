@@ -2443,6 +2443,9 @@ mod inner {
                 ],
                 "fallback = {fallback}"
             );
+            let lookup = "CALCULATE(CALCULATE(LOOKUP(Dim[Value], Fact[PrimaryKey], 10), \
+                          CROSSFILTER(Fact[AltKey], Dim[Key], NONE)), USERELATIONSHIP(Fact[AltKey], Dim[Key]))";
+            assert_eq!(run_scalar(lookup).expect("LOOKUP through the selected link"), Scalar::Integer(20), "fallback = {fallback}");
         }
     }
 
@@ -2492,5 +2495,36 @@ mod inner {
                 vec![Scalar::Integer(2), Scalar::String("Cars".into()), Scalar::Integer(20)],
             ]
         );
+    }
+
+    #[test]
+    fn cross_apply_correlation_keeps_one_raw_key_per_folded_value() {
+        // `TREATAS` carries both spellings of one folded name; the correlation narrows the group's
+        // column to a single raw representative so a direct read can return it.
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Name".into(), data_type: Some("String".into()) }],
+                    rows: vec![vec![Scalar::String("Bikes".into())]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = evaluator(&model);
+        let source = "GROUPCROSSAPPLY(A[K], \
+            TREATAS(UNION(ROW(\"K\", 1, \"Name\", \"Bikes\"), ROW(\"K\", 1, \"Name\", \"bikes\")), A[K], B[Name]), \
+            \"NameValue\", B[Name])";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let table = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(table.rows, vec![vec![Scalar::Integer(1), Scalar::String("Bikes".into())]]);
     }
 }

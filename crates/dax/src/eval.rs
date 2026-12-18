@@ -889,6 +889,35 @@ impl<'a> Evaluator<'a> {
         self.eval(expr, &mut inner)
     }
 
+    /// The values `FILTERS` reports for a directly filtered column: `None` when neither a scalar
+    /// filter nor a tuple group names the column; otherwise the distinct values of the source
+    /// column among the rows admitted by every tuple group and the scalar filter, in source
+    /// spelling. Sibling tuple groups are intersected at the row level before the column is
+    /// projected, so only rows satisfying all of them decide the column's values.
+    pub(crate) fn direct_filter_values(&self, table: usize, column: usize, filters: &FilterContext) -> Option<Vec<Scalar>> {
+        let direct = filters.filters.get(&(table, column));
+        let tuples = filters.tuples.get(&table).is_some_and(|groups| groups.iter().any(|group| group.columns.contains(&column)));
+        if direct.is_none() && !tuples {
+            return None;
+        }
+        let source = self.table(table, &FilterContext::default());
+        let mut seen = BTreeSet::new();
+        let values = source
+            .rows
+            .iter()
+            .filter(|row| !tuples || filters.matches_tuples(table, row))
+            .filter_map(|row| row.get(column).cloned())
+            .filter(|value| {
+                direct.is_none_or(|keys| {
+                    let wanted = folded_key(&ScalarKey::from(value));
+                    keys.iter().any(|allowed| folded_key(allowed) == wanted)
+                })
+            })
+            .filter(|value| seen.insert(folded_key(&ScalarKey::from(value))))
+            .collect();
+        Some(values)
+    }
+
     pub(crate) fn column_value(&self, table: usize, column: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
         if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(table)) {
             return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));

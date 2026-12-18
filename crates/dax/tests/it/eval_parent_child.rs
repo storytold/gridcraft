@@ -80,6 +80,44 @@ mod inner {
     }
 
     #[test]
+    fn path_keeps_answers_across_more_hierarchies_than_the_cache_retains() {
+        // Six hierarchies exceed the retained-map cap, so earlier maps are evicted and rebuilt;
+        // every row must still get its own hierarchy's path.
+        let mut columns = Vec::new();
+        for chain in 1..=6 {
+            columns.push(ModelColumn { name: format!("Id{chain}"), data_type: Some("Int64".into()) });
+            columns.push(ModelColumn { name: format!("Parent{chain}"), data_type: Some("Int64".into()) });
+        }
+        let mut parent_row = Vec::new();
+        let mut child_row = Vec::new();
+        for chain in 1..=6 {
+            parent_row.extend([Scalar::Integer(chain * 10 - 1), Scalar::Blank]);
+            child_row.extend([Scalar::Integer(chain * 10), Scalar::Integer(chain * 10 - 1)]);
+        }
+        let mut model = DataModel {
+            tables: vec![ModelTable { name: "Node".into(), columns, rows: vec![parent_row, child_row] }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let mut expression = String::from("ADDCOLUMNS(Node");
+        for chain in 1..=6 {
+            expression.push_str(&format!(", \"P{chain}\", PATH(Node[Id{chain}], Node[Parent{chain}])"));
+        }
+        expression.push(')');
+        let expr = parse_expression(&expression).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("add columns");
+        for (row_index, row) in table.rows.iter().enumerate() {
+            for chain in 1..=6 {
+                let expected = if row_index == 0 { (chain * 10 - 1).to_string() } else { format!("{}|{}", chain * 10 - 1, chain * 10) };
+                assert_eq!(row[12 + chain - 1], Scalar::String(expected), "row {row_index}, chain {chain}");
+            }
+        }
+    }
+
+    #[test]
     fn counts_backwards_from_the_last_item() {
         assert_eq!(value("PATHITEMREVERSE(\"123|456|789|764\", 1)"), Scalar::String("764".into()));
         assert_eq!(value("PATHITEMREVERSE(\"123|456|789|764\", 2)"), Scalar::String("789".into()));

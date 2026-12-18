@@ -117,30 +117,27 @@ fn filters(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<
         .and_then(|model_table| model_table.columns.get(*column))
         .map(|model_column| model_column.name.clone())
         .ok_or_else(|| EvalError::new("FILTERS column is out of range"))?;
-    let source = ev.table(*table, &FilterContext::default());
-    let direct = ctx.filters.filters.get(&(*table, *column));
-    // A multi-column filter restricts the column without a per-column entry, so the rows it keeps
-    // decide the values `FILTERS` reports.
-    let tuples = ctx.filters.tuples.get(table).is_some_and(|groups| groups.iter().any(|group| group.columns.contains(column)));
-    let mut seen = BTreeSet::new();
-    let rows = source
-        .rows
-        .iter()
-        .filter(|row| !tuples || ctx.filters.matches_tuples(*table, row))
-        .filter_map(|row| row.get(*column).cloned())
-        // The filter keys keep the spelling of the source row, and the column value is compared
-        // with them under the model collation.
-        .filter(|value| {
-            direct.is_none_or(|keys| {
-                let wanted = folded_key(&ScalarKey::from(value));
-                keys.iter().any(|allowed| folded_key(allowed) == wanted)
-            })
-        })
-        // Text dedupes case-insensitively, like `VALUES`/`DISTINCTCOUNT`, so `FILTERS` and
-        // `VALUES` agree on mixed-case columns.
-        .filter(|value| seen.insert(folded_key(&ScalarKey::from(value))))
-        .map(|value| vec![value])
-        .collect();
+    // A multi-column filter restricts the column without a per-column entry, so the rows the
+    // full filter context keeps decide the values `FILTERS` reports; without a direct filter the
+    // whole column is returned.
+    let rows = match ev.direct_filter_values(*table, *column, &ctx.filters) {
+        Some(values) => values,
+        None => {
+            let source = ev.table(*table, &FilterContext::default());
+            let mut seen = BTreeSet::new();
+            source
+                .rows
+                .iter()
+                .filter_map(|row| row.get(*column).cloned())
+                // Text dedupes case-insensitively, like `VALUES`/`DISTINCTCOUNT`, so `FILTERS`
+                // and `VALUES` agree on mixed-case columns.
+                .filter(|value| seen.insert(folded_key(&ScalarKey::from(value))))
+                .collect()
+        }
+    }
+    .into_iter()
+    .map(|value| vec![value])
+    .collect();
     Ok(TableValue::new(vec![TableColumn { name }], rows).with_lineage(*table))
 }
 
@@ -156,6 +153,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
     let mut evaluated = Vec::with_capacity(left.rows.len());
     let mut output_rows = 0usize;
     let mut evaluated_work = 0usize;
+    let mut output_bytes = 0usize;
     for row in &left.rows {
         ctx.rows.push(frame_for(ev, &left, row));
         let right = ev.eval_table(second, ctx);
@@ -167,6 +165,19 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         evaluated_work = evaluated_work.saturating_add(right.rows.len().max(1));
         if output_rows > MAX_GENERATED_ROWS || evaluated_work > MAX_GENERATED_ROWS {
             return Err(EvalError::new("GENERATE result, or the work producing it, is too large"));
+        }
+        // Charge the retained payload before pushing: each right row may carry fresh strings, and
+        // the left row is copied into the output once per right row, so the final check alone
+        // would let the retained tables grow far past the ceiling first.
+        let left_bytes = row_bytes(row);
+        let charge = if right.rows.is_empty() {
+            left_bytes
+        } else {
+            right.rows.iter().map(|right_row| row_bytes(right_row)).sum::<usize>().saturating_add(left_bytes.saturating_mul(right.rows.len()))
+        };
+        output_bytes = output_bytes.saturating_add(charge);
+        if output_bytes > MAX_GENERATED_BYTES {
+            return Err(EvalError::new("GENERATE result is too large to materialize"));
         }
         evaluated.push((row.clone(), right));
     }
@@ -210,22 +221,14 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
         columns.extend(schema_columns.iter().cloned());
         origins.extend(schema_origins.iter().copied());
     }
-    // Bound the copied payload before materializing: the row limit does not stop a wide left row
-    // from being cloned into the output once per right row.
-    let mut output_bytes = 0usize;
-    for (left_row, right) in &evaluated {
-        let left_bytes = row_bytes(left_row);
-        if right.rows.is_empty() {
-            if keep_empty {
-                output_bytes = output_bytes.saturating_add(left_bytes.saturating_add(fill.saturating_mul(scalar_bytes(&Scalar::Blank))));
+    // Known rows were charged before retention; `GENERATEALL` blank padding depends on the schema
+    // width resolved above, so charge it before materializing those rows.
+    for (_, right) in &evaluated {
+        if right.rows.is_empty() && keep_empty {
+            output_bytes = output_bytes.saturating_add(fill.saturating_mul(scalar_bytes(&Scalar::Blank)));
+            if output_bytes > MAX_GENERATED_BYTES {
+                return Err(EvalError::new("GENERATE result is too large to materialize"));
             }
-        } else {
-            for right_row in &right.rows {
-                output_bytes = output_bytes.saturating_add(left_bytes.saturating_add(row_bytes(right_row)));
-            }
-        }
-        if output_bytes > MAX_GENERATED_BYTES {
-            return Err(EvalError::new("GENERATE result is too large to materialize"));
         }
     }
     let mut rows = Vec::with_capacity(output_rows);
@@ -405,6 +408,9 @@ fn generate_integer_series(start: i64, end: i64, increment: i64) -> Result<Table
     Ok(TableValue::new(columns, rows))
 }
 
+/// Matching column index pairs and the flags for right columns holding a common column.
+type NaturalJoinPlan = (Vec<(usize, usize)>, Vec<usize>);
+
 /// Matches the natural-join columns and returns the matched pairs plus the right-only columns.
 ///
 /// The engine compares columns with the same name, the same data type and a compatible lineage,
@@ -413,9 +419,7 @@ fn generate_integer_series(start: i64, end: i64, increment: i64) -> Result<Table
 /// relationship's key makes the columns the same key, so they join. Without one the lineages are
 /// incompatible and the call raises an error. A column with lineage and one without are ignored
 /// as join keys (as documented for the natural joins).
-#[allow(clippy::type_complexity)]
-// The pair is (matching column index pairs, ones holding a common column on the right).
-fn natural_join_columns(ev: &Evaluator<'_>, left: &TableValue, right: &TableValue) -> Result<(Vec<(usize, usize)>, Vec<usize>), EvalError> {
+fn natural_join_columns(ev: &Evaluator<'_>, left: &TableValue, right: &TableValue) -> Result<NaturalJoinPlan, EvalError> {
     natural_join_columns_with(ev, left, right, false)
 }
 
@@ -427,7 +431,7 @@ fn natural_join_columns_with(
     left: &TableValue,
     right: &TableValue,
     ignore_incompatible: bool,
-) -> Result<(Vec<(usize, usize)>, Vec<usize>), EvalError> {
+) -> Result<NaturalJoinPlan, EvalError> {
     let mut common = Vec::new();
     let mut right_common = vec![false; right.columns.len()];
     for (left_index, left_column) in left.columns.iter().enumerate() {

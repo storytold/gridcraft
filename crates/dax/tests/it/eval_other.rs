@@ -853,4 +853,39 @@ mod inner {
         pairs.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
         assert_eq!(pairs, vec![(7.0, 1.0), (8.0, 2.0)]);
     }
+
+    #[test]
+    fn rank_matches_a_summarized_relation_through_column_origins() {
+        // The derived `Id` column of `SUMMARIZE` has no model origin, so the outer `A[Id]`
+        // identity must not translate to it by name; only the recorded `A[Amount]` origin
+        // identifies the current relation row.
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "A".into(),
+                    columns: vec![
+                        ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                        ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                    ],
+                    rows: vec![vec![Scalar::Integer(7), Scalar::Integer(10)], vec![Scalar::Integer(8), Scalar::Integer(20)]],
+                },
+                ModelTable {
+                    name: "B".into(),
+                    columns: vec![ModelColumn { name: "Code".into(), data_type: Some("String".into()) }],
+                    rows: vec![vec![Scalar::String("x".into())]],
+                },
+            ],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = "ADDCOLUMNS(A, \"N\", SUMX(SUMMARIZECOLUMNS(A[Amount], B[Code]), \
+            RANK(SKIP, SUMMARIZE(A, A[Amount], \"Id\", 1), ORDERBY(A[Amount]))))";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("evaluates");
+        let ranks: Vec<&Scalar> = result.rows.iter().map(|row| &row[2]).collect();
+        assert_eq!(ranks, vec![&Scalar::Decimal(1.0), &Scalar::Decimal(2.0)]);
+    }
 }

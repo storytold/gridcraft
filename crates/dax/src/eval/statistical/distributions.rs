@@ -321,7 +321,14 @@ fn confidence_t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         // before dividing by alpha and never form a subnormal intermediate. Near alpha = 1 the
         // t_inv_upper complementary-angle form stays accurate.
         if alpha < 2.0 * f64::MIN_POSITIVE {
-            let width = (standard_deviation * (std::f64::consts::SQRT_2 / PI)) / alpha;
+            // Divide first when the ratio stays finite, so a subnormal deviation is not rounded
+            // to zero by the multiplication; keep the old order when the ratio overflows.
+            let ratio = standard_deviation / alpha;
+            let width = if ratio.is_finite() {
+                ratio * (std::f64::consts::SQRT_2 / PI)
+            } else {
+                (standard_deviation * (std::f64::consts::SQRT_2 / PI)) / alpha
+            };
             return decimal("CONFIDENCE.T", width);
         }
         return decimal("CONFIDENCE.T", confidence_width(t_inv_upper(alpha / 2.0, 1.0), standard_deviation, size));

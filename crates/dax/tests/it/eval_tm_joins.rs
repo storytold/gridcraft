@@ -693,4 +693,28 @@ mod inner {
         let error = evaluator.evaluate_table(&bound).expect_err("payload ceiling");
         assert!(error.to_string().contains("too large"), "{error}");
     }
+
+    #[test]
+    fn generate_checks_the_payload_budget_before_retaining_right_tables() {
+        // The right table's fresh 1 MiB string is charged as it is evaluated, so the byte ceiling
+        // stops the loop before a later per-row error is reached (`Idx > 258`).
+        let mut model = model();
+        model.tables.push(ModelTable {
+            name: "Many".into(),
+            columns: vec![ModelColumn { name: "Idx".into(), data_type: Some("Int64".into()) }],
+            rows: (1..=270).map(|index| vec![Scalar::Integer(index)]).collect(),
+        });
+        model.tables.push(ModelTable {
+            name: "Big".into(),
+            columns: vec![ModelColumn { name: "Payload".into(), data_type: Some("String".into()) }],
+            rows: vec![vec![Scalar::String("x".repeat(1024 * 1024))]],
+        });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let source = "GENERATE(Many, SELECTCOLUMNS(Big, \"Payload\", IF(Many[Idx] > 258, ERROR(\"late\"), Big[Payload])))";
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let error = evaluator.evaluate_table(&bound).expect_err("payload ceiling");
+        assert!(error.to_string().contains("too large"), "{error}");
+    }
 }

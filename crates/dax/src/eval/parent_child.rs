@@ -52,7 +52,8 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     // The parent map and its validation depend only on the hierarchy columns, so one evaluation
     // builds them once: `ADDCOLUMNS(Sales, "Path", PATH(...))` would otherwise rescan the whole
     // hierarchy for every row. The cache sits in the evaluator's memo slot for this evaluation
-    // and hands out `Arc` copies, so a lookup never clones the map itself.
+    // and hands out `Arc` copies, so a lookup never clones the map itself; it keeps at most
+    // `MAX_PARENT_MAPS` hierarchies, evicting the oldest key when a new hierarchy arrives.
     let cache: ParentCache =
         ev.memoized("parent_child_path", || Arc::new(Mutex::new(BTreeMap::new())), |cache| Ok::<ParentCache, EvalError>(Arc::clone(cache)))?;
     let columns = (id_table, id_column, parent_column);
@@ -67,7 +68,12 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         Some(Err(error)) => return Err(error),
         None => {
             let cached = build_parent_map(name, table, id_column, parent_column).map(Arc::new);
-            cache.lock().unwrap_or_else(|poison| poison.into_inner()).insert(columns, cached.clone());
+            let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
+            if guard.len() >= MAX_PARENT_MAPS {
+                let _ = guard.pop_first();
+            }
+            guard.insert(columns, cached.clone());
+            drop(guard);
             cached?
         }
     };
@@ -110,6 +116,9 @@ fn hierarchy_key(value: &Scalar) -> ScalarKey {
 /// parent fails once and every later row returns the same error instead of rebuilding the map.
 type ParentMap = BTreeMap<ScalarKey, (Scalar, ScalarKey)>;
 type ParentCache = Arc<Mutex<BTreeMap<(usize, usize, usize), Result<Arc<ParentMap>, EvalError>>>>;
+/// The most parent maps one evaluator retains across hierarchies; a long-lived evaluator cannot
+/// accumulate a model-sized map for every hierarchy it has ever evaluated.
+const MAX_PARENT_MAPS: usize = 4;
 
 fn build_parent_map(name: &str, table: &crate::model::ModelTable, id_column: usize, parent_column: usize) -> Result<ParentMap, EvalError> {
     // One parent per ID. The same ID with the same parent twice is Excel's common-parent case; a

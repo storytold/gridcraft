@@ -537,5 +537,8 @@ mod inner {
             let tolerance = 1e-9 * expected;
             assert!((actual - expected).abs() <= tolerance, "CONFIDENCE.T({alpha}) = {actual}, expected {expected}");
         }
+        // Subnormal deviations keep their magnitude because the ratio is formed before scaling.
+        close(number("CONFIDENCE.T(5e-324, 5e-324, 2)"), 0.450_158_158_078_553_1);
+        close(number("CONFIDENCE.T(5e-324, 1e-323, 2)"), 0.900_316_316_157_106_2);
     }
 }

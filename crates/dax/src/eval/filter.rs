@@ -1392,18 +1392,28 @@ impl RelatedLookup<'_> {
     fn value(&mut self, ev: &Evaluator<'_>, row: &[Scalar]) -> Result<Scalar, EvalError> {
         let model = ev.model();
         let mut linked = false;
+        let pair = (self.search_table.min(self.target_table), self.search_table.max(self.target_table));
+        let selected = self.filters.lookup_selection.get(&pair).copied();
         for (index, relationship) in model.relationships.iter().enumerate() {
-            // The effective flow, not the model default: `USERELATIONSHIP` inside the surrounding
-            // CALCULATE can activate an inactive edge, and the edges it deactivates stay excluded.
+            // `USERELATIONSHIP` selects the lookup link even when a nested `CROSSFILTER(..., NONE)`
+            // stops its propagation, exactly as `RELATED` does; without a selection only the
+            // model-active links qualify.
+            let allowed = match selected {
+                Some(selected) => index == selected,
+                None => !relationship.inactive,
+            };
+            if !allowed {
+                continue;
+            }
+            // The effective flow, not the model default: `CROSSFILTER` can turn propagation off
+            // while the selected many-to-one link still answers the lookup. A reverse lookup
+            // keeps the flow check.
             let flow = self
                 .filters
                 .relationships
                 .get(&index)
                 .copied()
                 .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-            if flow == RelationshipFlow::NONE {
-                continue;
-            }
             let from = model.table_index(&relationship.from_table);
             let to = model.table_index(&relationship.to_table);
             let (key_column, other, other_column) = if from == Some(self.search_table) && to == Some(self.target_table) {
@@ -2038,8 +2048,11 @@ impl FilterCorrelation {
                     }
                 }
                 let key = (table, *column);
+                // Keep the narrowed raw representatives: `existing` may hold several spellings of
+                // one folded value, while `values` already holds one key per folded value, which
+                // a direct column read requires.
                 let merged = match filters.filters.get(&key) {
-                    Some(existing) => fold_intersect(existing, &values),
+                    Some(existing) => fold_intersect(&values, existing),
                     None => values,
                 };
                 filters.filters.insert(key, merged);

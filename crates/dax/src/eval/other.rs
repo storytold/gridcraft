@@ -925,13 +925,20 @@ fn current_row_index(
     if wanted.is_empty() {
         return Ok(CurrentRow::Missing);
     }
-    // `wanted` holds model column indexes; the relation may be a projection of the model table
-    // (`ALL(Sales[Region])`), so translate each to its position in the relation by name.
-    let names = ev.model().tables.get(relation_table).map(|table| &table.columns);
+    // `wanted` holds model column indexes. A summarized relation records each output column's
+    // model origin, so translate through those origins: a derived column sharing a model column's
+    // name is not that column. A plain model table (lineage, no per-column origins) still
+    // translates by name.
     let wanted: Vec<(usize, Scalar)> = wanted
         .into_iter()
         .filter_map(|(column, value)| {
-            let name = names?.get(column)?.name.as_str();
+            if let Some(position) = (0..table.columns.len()).find(|position| table.column_origin(*position) == Some((relation_table, column))) {
+                return Some((position, value));
+            }
+            if table.lineage != Some(relation_table) {
+                return None;
+            }
+            let name = ev.model().tables.get(relation_table)?.columns.get(column)?.name.as_str();
             table.column_index(name).map(|position| (position, value))
         })
         .collect();
