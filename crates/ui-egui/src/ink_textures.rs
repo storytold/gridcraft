@@ -201,7 +201,7 @@ impl Tier {
     /// recently painted textures. Past twice the budget the tier is full: the caller paints the
     /// stable fallback without decoding or uploading, so an overflowing frame costs no repeated
     /// work on repaints.
-    fn texture(&mut self, ctx: &egui::Context, key: &str, data: &[u8]) -> Option<TextureHandle> {
+    fn texture(&mut self, ctx: &egui::Context, key: &str, data: &[u8], expected: Option<(u32, u32)>) -> Option<TextureHandle> {
         let frame = ctx.cumulative_frame_nr();
         if let Some(texture) = self.get(ctx, key, frame) {
             return texture;
@@ -215,7 +215,7 @@ impl Tier {
             self.note_overflow(key, None);
             return self.fallback(ctx);
         }
-        self.insert(ctx, key, decode(data, self.side), frame)
+        self.insert(ctx, key, decode(data, self.side, expected), frame)
     }
 }
 
@@ -251,7 +251,7 @@ impl Cache {
             self.strokes.note_overflow(&ink.id, None);
             return self.strokes.fallback(ctx);
         }
-        let image = decode(&ink.data, MAX_SIDE);
+        let image = decode(&ink.data, MAX_SIDE, Some((ink.width, ink.height)));
         if !self.thumbs.entries.contains_key(&ink.id) {
             let thumb = image.as_ref().map(|image| shrink_to(image, THUMB_SIDE));
             self.thumbs.insert(ctx, &ink.id, thumb, frame);
@@ -261,7 +261,7 @@ impl Cache {
 
     /// The small preview a gallery tile shows.
     fn thumb(&mut self, ctx: &egui::Context, ink: &InkTexture) -> Option<TextureHandle> {
-        self.thumbs.texture(ctx, &ink.id, &ink.data)
+        self.thumbs.texture(ctx, &ink.id, &ink.data, Some((ink.width, ink.height)))
     }
 }
 
@@ -321,11 +321,22 @@ fn decode_count() -> usize {
     DECODES.with(std::cell::Cell::get)
 }
 
+/// Whether a decoded image's header dimensions fit the model and renderer limits: the same side
+/// and pixel caps direct import applies.
+fn usable_dimensions(w: u32, h: u32) -> bool {
+    w > 0
+        && h > 0
+        && w <= gridcraft_engine::model::MAX_INK_TEXTURE_SIDE
+        && h <= gridcraft_engine::model::MAX_INK_TEXTURE_SIDE
+        && u64::from(w) * u64::from(h) <= gridcraft_engine::model::MAX_INK_TEXTURE_PIXELS
+}
+
 /// Decodes an imported image into RGBA at no more than `side` pixels a side; `None` for bytes the
 /// store never should have accepted, a format the store does not hold, or an image over the
 /// engine's own caps. The engine caps bound the decode itself, so a huge source can't allocate more
-/// than a capped image before it is shrunk.
-fn decode(data: &[u8], side: u32) -> Option<image::RgbaImage> {
+/// than a capped image before it is shrunk. When `expected` is given, the image's own header must
+/// match the stored dimensions, so rendering never trusts inconsistent fields.
+fn decode(data: &[u8], side: u32, expected: Option<(u32, u32)>) -> Option<image::RgbaImage> {
     #[cfg(test)]
     note_decode();
     let format = image::guess_format(data).ok()?;
@@ -334,7 +345,7 @@ fn decode(data: &[u8], side: u32) -> Option<image::RgbaImage> {
         return None;
     }
     let (w, h) = image::ImageReader::with_format(Cursor::new(data), format).into_dimensions().ok()?;
-    if w == 0 || h == 0 || w > gridcraft_engine::model::MAX_INK_TEXTURE_SIDE || h > gridcraft_engine::model::MAX_INK_TEXTURE_SIDE {
+    if !usable_dimensions(w, h) || expected.is_some_and(|(ew, eh)| (ew, eh) != (w, h)) {
         return None;
     }
     let mut reader = image::ImageReader::with_format(Cursor::new(data), format);
@@ -670,11 +681,14 @@ mod tests {
         let textures: Vec<InkTexture> = (0..5).map(|i| distinct(32, 32, i)).collect();
         // One frame paints all five.
         for t in &textures {
-            assert!(tier.texture(&ctx, &t.id, &t.data).is_some());
+            assert!(tier.texture(&ctx, &t.id, &t.data, None).is_some());
         }
         assert_eq!(tier.entries.len(), 4, "the hard bound is twice the item budget");
         let fallback = tier.fallback.clone().expect("the overflow mints the fallback");
-        assert!(tier.texture(&ctx, &textures[4].id, &textures[4].data).map(|h| h.id()) == Some(fallback.id()), "the overflow paints the fallback");
+        assert!(
+            tier.texture(&ctx, &textures[4].id, &textures[4].data, None).map(|h| h.id()) == Some(fallback.id()),
+            "the overflow paints the fallback"
+        );
     }
 
     /// A frame that paints more patterns than the budget keeps them cached, so the next repaint is
@@ -686,7 +700,7 @@ mod tests {
         advance(&ctx);
         let textures: Vec<InkTexture> = (0..4).map(|i| distinct(32, 32, i)).collect();
         for t in &textures {
-            tier.texture(&ctx, &t.id, &t.data);
+            tier.texture(&ctx, &t.id, &t.data, None);
         }
         let keys = |tier: &Tier| {
             let mut keys: Vec<String> = tier.entries.keys().cloned().collect();
@@ -696,7 +710,7 @@ mod tests {
         let first = keys(&tier);
         advance(&ctx);
         for t in &textures {
-            assert!(tier.texture(&ctx, &t.id, &t.data).is_some());
+            assert!(tier.texture(&ctx, &t.id, &t.data, None).is_some());
         }
         assert_eq!(keys(&tier), first, "the repaint kept every upload the frame drew");
     }
@@ -713,7 +727,7 @@ mod tests {
         // Six textures in one frame, past the hard bound of four: the overflow paints the fallback.
         let mut first: Vec<Option<egui::TextureId>> = Vec::new();
         for t in &textures {
-            first.push(tier.texture(&ctx, &t.id, &t.data).map(|h| h.id()));
+            first.push(tier.texture(&ctx, &t.id, &t.data, None).map(|h| h.id()));
         }
         assert_eq!(tier.entries.len(), 4, "the hard ceiling still bounds one frame: {}", tier.entries.len());
         let fallback = tier.fallback.clone().expect("the overflow mints the fallback");
@@ -722,7 +736,7 @@ mod tests {
         advance(&ctx);
         let mut second: Vec<Option<egui::TextureId>> = Vec::new();
         for t in &textures {
-            second.push(tier.texture(&ctx, &t.id, &t.data).map(|h| h.id()));
+            second.push(tier.texture(&ctx, &t.id, &t.data, None).map(|h| h.id()));
         }
         assert_eq!(first, second, "the repaint resolves every texture to its stable handle");
         assert_eq!(tier.fallback.clone().map(|h| h.id()), Some(fallback.id()), "the fallback is minted once");
@@ -738,12 +752,12 @@ mod tests {
         advance(&ctx);
         for i in 0..4 {
             let t = distinct(32, 32, i);
-            tier.texture(&ctx, &t.id, &t.data);
+            tier.texture(&ctx, &t.id, &t.data, None);
         }
         assert_eq!(tier.entries.len(), 4, "one big frame overshoots to the hard bound");
         advance(&ctx);
         let fresh = distinct(32, 32, 9);
-        tier.texture(&ctx, &fresh.id, &fresh.data);
+        tier.texture(&ctx, &fresh.id, &fresh.data, None);
         assert_eq!(tier.entries.len(), 2, "a later pattern trims the tier back to its budget");
         assert!(tier.entries.contains_key(&fresh.id), "the new pattern is the one kept");
     }
@@ -867,7 +881,7 @@ mod tests {
         advance(&ctx);
         let textures: Vec<InkTexture> = (0..4).map(|i| distinct(32, 32, i)).collect();
         for t in &textures {
-            tier.texture(&ctx, &t.id, &t.data);
+            tier.texture(&ctx, &t.id, &t.data, None);
         }
         assert_eq!(tier.entries.len(), 4, "the hard bound is twice the byte budget");
         assert_eq!(tier.bytes, one * 4, "the hard bound is exactly twice the budget: {}", tier.bytes);
@@ -883,18 +897,34 @@ mod tests {
         let b = distinct(32, 32, 2);
         let c = distinct(32, 32, 3);
         advance(&ctx);
-        tier.texture(&ctx, &a.id, &a.data);
+        tier.texture(&ctx, &a.id, &a.data, None);
         advance(&ctx);
-        tier.texture(&ctx, &b.id, &b.data);
+        tier.texture(&ctx, &b.id, &b.data, None);
         advance(&ctx);
-        tier.texture(&ctx, &a.id, &a.data); // still on screen, so it is not the oldest
+        tier.texture(&ctx, &a.id, &a.data, None); // still on screen, so it is not the oldest
         advance(&ctx);
-        tier.texture(&ctx, &c.id, &c.data); // needs room: the preview nothing drew goes
+        tier.texture(&ctx, &c.id, &c.data, None); // needs room: the preview nothing drew goes
         let keys: Vec<&String> = tier.entries.keys().collect();
         assert!(keys.contains(&&a.id) && keys.contains(&&c.id), "previews painted this frame stay");
         assert!(!keys.contains(&&b.id), "the preview no frame drew for longest is dropped");
         assert_eq!(tier.entries.len(), 2);
         assert_eq!(tier.bytes, 2 * 32 * 32 * 4, "evicted bytes leave the budget");
+    }
+
+    /// The renderer enforces the same actual-pixel cap as direct import and rejects a stored
+    /// texture whose fields disagree with the image header, so its decode budget and rendering
+    /// aspect never trust inconsistent dimensions.
+    #[test]
+    fn a_texture_over_the_pixel_cap_or_with_inconsistent_dimensions_is_not_rendered() {
+        assert!(usable_dimensions(4000, 4000));
+        assert!(!usable_dimensions(5000, 4000), "20 million pixels is over the 16 million cap");
+        assert!(!usable_dimensions(8192, 8192), "side limits alone do not admit 67 million pixels");
+        assert!(!usable_dimensions(0, 1));
+        assert!(!usable_dimensions(gridcraft_engine::model::MAX_INK_TEXTURE_SIDE + 1, 1));
+        let ctx = egui::Context::default();
+        let mut mismatched = ink(png(64, 32), 64, 32);
+        mismatched.width = 128;
+        assert!(texture(&ctx, &mismatched).is_none(), "stored dimensions that disagree with the header are not rendered");
     }
 
     /// Bytes that never decoded give no texture rather than a broken upload.
