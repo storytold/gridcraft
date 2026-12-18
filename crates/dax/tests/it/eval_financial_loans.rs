@@ -682,6 +682,16 @@ fn xnpv_errors_when_subnormal_denominators_keep_distinct_log_magnitudes() {
 }
 
 #[test]
+fn xnpv_keeps_the_difference_of_tiny_same_date_payments_under_a_subnormal_factor() {
+    // Rate -0.5 at 1074 years is the subnormal factor 2^-1074. Two same-date payments that
+    // differ by one ulp (about 2^-102 relative) scale to near 1e308 and their difference,
+    // about 3.99e292, must survive the log-domain path instead of cancelling to -1.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1, 0.0 }, { 1e-15, 392010.0 }, { -9.999999999999999e-16, 392010.0 } }), [Amount], [Date], -0.5)"#;
+    let expected = (1e-15_f64 - 9.999999999999999e-16) / f64::from_bits(1);
+    assert_relative_close(number(source), expected, "same-date tiny payments under a subnormal factor");
+}
+
+#[test]
 fn xirr_accepts_a_root_at_the_first_representable_rate() {
     // -1 up front and 2^-53 exactly 365 days later: the exact root is -1 + 2^-53, the first
     // representable rate above -1. The fallback must validate that lower endpoint instead of

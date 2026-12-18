@@ -1514,28 +1514,38 @@ fn discounted_term_parts(value: f64, offset: f64, rate: f64, tiny: TinyTerms) ->
             return Some(parts);
         }
     }
-    let log_magnitude = value.abs().ln() - log_factor;
-    if log_magnitude.is_nan() || log_magnitude == f64::INFINITY {
-        return None;
-    }
-    if log_magnitude == f64::NEG_INFINITY {
+    if log_factor == f64::INFINITY {
+        // The exponential factor overflows any finite f64, so the quotient is negligible.
         return Some((0.0, 0));
     }
-    let log2 = log_magnitude / std::f64::consts::LN_2;
-    if !log2.is_finite() {
+    let log2_factor = log_factor / std::f64::consts::LN_2;
+    if !log2_factor.is_finite() {
         return None;
     }
-    if log2 < -1075.0 && tiny == TinyTerms::Zero {
+    let approximate_log2 = value.abs().log2() - log2_factor;
+    if !approximate_log2.is_finite() {
+        return None;
+    }
+    if approximate_log2 < -1075.0 && tiny == TinyTerms::Zero {
         // Below half the smallest subnormal the rounded f64 term is zero, so a negligible future
         // value (`PMT(1, 1e10, 1000, 1)`) must not become a nonfinite error.
         return Some((0.0, 0));
     }
-    if log2.abs() > 1e9 {
+    if approximate_log2.abs() > 1e9 {
         return None;
     }
-    let exponent = log2.floor();
-    let mantissa = 2f64.powf(log2 - exponent).copysign(value);
-    Some((mantissa, exponent as i32))
+    // Write the exponential factor as `factor_mantissa * 2^factor_exponent` from its log and
+    // divide only by the normal mantissa: this keeps distinct tiny amounts apart even when the
+    // factor itself is subnormal or overflows `f64`, where a rounded subnormal denominator or
+    // `ln(value) - ln(factor)` would lose the difference.
+    let factor_exponent = log2_factor.floor();
+    let factor_mantissa = 2f64.powf(log2_factor - factor_exponent);
+    let (mantissa, quotient_exponent) = scaled_quotient_parts(value, factor_mantissa)?;
+    let exponent = quotient_exponent - factor_exponent as i32;
+    if tiny == TinyTerms::Zero && exponent < -1075 {
+        return Some((0.0, 0));
+    }
+    Some((mantissa, exponent))
 }
 
 /// `value / factor` as `(mantissa, exponent)` without forming the raw quotient, so a quotient

@@ -498,18 +498,16 @@ impl<'a> Evaluator<'a> {
     /// `CALCULATE`/`CALCULATETABLE` and measure references both start from this context: the
     /// innermost row frame's model columns become single-value filters and the caller then
     /// evaluates with the row frames cleared. Computed columns (`ADDCOLUMNS`/`SELECTCOLUMNS`)
-    /// carry no model column, so they contribute no filter.
+    /// carry no model column, so they contribute no filter. A mixed-table projection maps each
+    /// column to its own `(table, column)` pair and contributes a filter for each mapped column.
     pub(crate) fn transitioned_filters(&self, ctx: &Context) -> FilterContext {
         let mut filters = ctx.filters.clone();
-        if let Some(frame) = ctx.rows.last()
-            && let Some(table) = frame.lineage
-            && self.model.tables.get(table).is_some()
-        {
+        if let Some(frame) = ctx.rows.last() {
             for (index, mapped) in frame.model_columns.iter().enumerate() {
-                if let (Some((mapped_table, column)), Some(value)) = (mapped, frame.values.get(index))
-                    && *mapped_table == table
+                if let (Some((table, column)), Some(value)) = (mapped, frame.values.get(index))
+                    && self.model.tables.get(*table).is_some()
                 {
-                    filters.set(table, *column, [ScalarKey::from(value)]);
+                    filters.set(*table, *column, [ScalarKey::from(value)]);
                 }
             }
         }
@@ -1051,9 +1049,9 @@ impl<'a> Evaluator<'a> {
                         rows.push(row.clone());
                     }
                 }
-                // Keep the source lineage: CALCULATE table filters and downstream iterators need
-                // to know which model table these rows came from.
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
+                // Keep the source lineage and per-column mappings: CALCULATE table filters and
+                // downstream iterators need to know which model table these rows came from.
+                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_lineage(table.column_lineage))
             }
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
@@ -1239,8 +1237,26 @@ impl<'a> Evaluator<'a> {
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
-                // added-columns form keeps it.
-                Ok(TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }))
+                // added-columns form keeps it along with the per-column mappings, with `None`
+                // for every added computed column.
+                let column_lineage: Vec<Option<(usize, usize)>> = if select {
+                    vec![None; columns.len()]
+                } else {
+                    let mut lineage = if table.column_lineage.len() == table.columns.len() {
+                        table.column_lineage.clone()
+                    } else if let Some(table_index) = table.lineage {
+                        table
+                            .columns
+                            .iter()
+                            .map(|column| self.model.column_index(table_index, &column.name).map(|index| (table_index, index)))
+                            .collect()
+                    } else {
+                        vec![None; table.columns.len()]
+                    };
+                    lineage.resize(columns.len(), None);
+                    lineage
+                };
+                Ok(TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }).with_column_lineage(column_lineage))
             }
             "UNION" => {
                 let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
@@ -1329,7 +1345,7 @@ impl<'a> Evaluator<'a> {
                         rows.push(row.clone());
                     }
                 }
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
+                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_lineage(table.column_lineage))
             }
             "DATATABLE" => self.eval_datatable(args, ctx),
             "TREATAS" => self.eval_treatas(args, ctx),

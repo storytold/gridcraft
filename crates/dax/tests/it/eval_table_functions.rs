@@ -93,6 +93,29 @@ fn mixed_table_treatas_binds_qualified_columns_in_the_iterator_row() {
 }
 
 #[test]
+fn mixed_table_treatas_row_preserving_operations_keep_column_bindings() {
+    // FILTER, TOPN and ADDCOLUMNS rebuild the projected table; each must keep the mixed
+    // Pairs[X]/B[Z] column mapping so the downstream iterator can bind Pairs[X].
+    let filtered = eval_scalar(r#"SUMX(FILTER(TREATAS(Pairs, Pairs[X], B[Z]), TRUE()), Pairs[X])"#).expect("FILTER keeps lineage");
+    assert_eq!(filtered.to_number(), Some(3.0));
+    let topn = eval_scalar(r#"SUMX(TOPN(2, TREATAS(Pairs, Pairs[X], B[Z]), Pairs[X]), Pairs[X])"#).expect("TOPN keeps lineage");
+    assert_eq!(topn.to_number(), Some(3.0));
+    let added =
+        eval_scalar(r#"SUMX(ADDCOLUMNS(TREATAS(Pairs, Pairs[X], B[Z]), "DoubleX", Pairs[X] * 2), Pairs[X])"#).expect("ADDCOLUMNS keeps lineage");
+    assert_eq!(added.to_number(), Some(3.0));
+}
+
+#[test]
+fn mixed_table_treatas_context_transition_filters_every_mapped_column() {
+    // Each projected row carries Pairs[X] and B[Z]; CALCULATE/measure context transition must
+    // turn those mapped columns into filters even though the frame has no single table lineage.
+    let summed = eval_scalar(r#"SUMX(TREATAS(Pairs, Pairs[X], B[Z]), CALCULATE(SUM(Pairs[X])))"#).expect("CALCULATE transition");
+    assert_eq!(summed.to_number(), Some(3.0));
+    let counted = eval_scalar(r#"SUMX(TREATAS(Pairs, Pairs[X], B[Z]), CALCULATE(COUNTROWS(Pairs)))"#).expect("COUNTROWS transition");
+    assert_eq!(counted.to_number(), Some(2.0));
+}
+
+#[test]
 fn treatas_mixed_tables_match_same_table_targets_as_a_tuple() {
     // A contains (1,2) and (2,1); B[Z] contains 10. The row (x=1, y=1, z=10) must not match
     // because no A row has the pair (1,1), even though each column's value is in its domain.
