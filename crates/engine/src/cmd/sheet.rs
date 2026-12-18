@@ -1096,7 +1096,9 @@ fn check_legacy_array_shift(sh: &Sheet, e: &Edit) -> Result<()> {
         let Some(array) = cell.formula.as_ref().and_then(|f| f.array) else { continue };
         // Imported or restored metadata can violate Formula's normal top-left-anchor contract.
         // Do not let a structural edit move that malformed range as if its coordinates were sound.
+        let complete_delete = deleting && r.contains(anchor) && r.contains_range(&array);
         if array.start != anchor
+            && !complete_delete
             && (affected.is_some_and(|area| area.contains(anchor) || area.intersects(&array))
                 || (deleting && (r.contains(anchor) || r.intersects(&array))))
         {
