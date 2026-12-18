@@ -527,6 +527,16 @@ fn consolidate_keeps_xlsx_pivot_lookup_private_until_commit() {
     assert_eq!(n(&s, "D2"), 0.0);
     assert_eq!(n(&s, "J1"), 10.0);
     assert_eq!(v(&s, "F2"), Value::Empty);
+
+    // Check the graph immediately after Consolidate, before Undo or Redo can rebuild it.
+    let mut calc = d.calc.clone();
+    let mut workbook = (*d.wb).clone();
+    let sheet = workbook.active_sheet();
+    let unrelated = CellRef::parse("Z1").unwrap();
+    workbook.sheet_mut(sheet).unwrap().set_value(unrelated, Value::Number(1.0));
+    calc.cells_changed(&mut workbook, &[(sheet, unrelated)]);
+    assert_eq!(calc.last_recalc_cells, 0);
+
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(n(&s, "D2"), 1.0);
     assert_eq!(v(&s, "J1"), Value::Error(CellError::Ref));

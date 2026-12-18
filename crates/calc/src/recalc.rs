@@ -15,23 +15,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{CalcMode, Formula, PivotLookup, Workbook};
-    /// Areas the formulas of the graph hold from names, so the budget on them holds across edits
-    /// as well as within one build (see [`NameCache`]), and what each formula holding some was
-    /// charged, given back when the formula is resolved again or removed.
-    name_areas: usize,
-    name_charges: HashMap<Key, usize>,
-    /// The workbook's iterative calculation setting the graph was built for: while it is on, a
-    /// formula holding a name is dynamic (see `precedents`). [`Calc::cells_changed`] and
-    /// [`Calc::resolve_again`] build the graph again first when the workbook's setting differs.
-    iterative: bool,
-    saved_formulas: HashMap<Key, SavedFormula>,
-    /// Lazy report indices populated while checking an edit, keyed by sheet and pivot slot.
-    staged_pivot_lookups: Option<PivotLookups>,
-            name_areas: 0,
-            name_charges: HashMap::default(),
-            iterative: false,
-            saved_formulas: HashMap::default(),
-            staged_pivot_lookups: None,
 
 use crate::eval::{Area, Evaluator, Host, NameCache, precedents_with, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
@@ -77,6 +60,18 @@ pub struct Calc {
     /// `rebuild`, kept up to date by `cells_changed` and by the write-back of a run; an entry is
     /// always checked against the workbook before it is used.
     spill_errors: SpillErrors,
+    /// Areas the formulas of the graph hold from names, so the budget on them holds across edits
+    /// as well as within one build (see [`NameCache`]), and what each formula holding some was
+    /// charged, given back when the formula is resolved again or removed.
+    name_areas: usize,
+    name_charges: HashMap<Key, usize>,
+    /// The workbook's iterative calculation setting the graph was built for: while it is on, a
+    /// formula holding a name is dynamic (see `precedents`). [`Calc::cells_changed`] and
+    /// [`Calc::resolve_again`] build the graph again first when the workbook's setting differs.
+    iterative: bool,
+    saved_formulas: HashMap<Key, SavedFormula>,
+    /// Lazy report indices populated while checking an edit, keyed by sheet and pivot slot.
+    staged_pivot_lookups: Option<PivotLookups>,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -185,6 +180,11 @@ impl Default for Calc {
             last_recalc_cells: 0,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
+            name_areas: 0,
+            name_charges: HashMap::default(),
+            iterative: false,
+            saved_formulas: HashMap::default(),
+            staged_pivot_lookups: None,
         }
     }
 }
@@ -420,14 +420,20 @@ impl Calc {
 
     /// Publish the indices calculated for an accepted workbook, leaving its predecessor untouched.
     pub fn publish_staged_pivot_lookups(&mut self, wb: &mut Workbook) {
-        if let Some(lookups) = self.staged_pivot_lookups.take() {
-            for ((sheet, pivot), lookup) in lookups {
-                if lookup.cells().is_some()
-                    && let Some(pt) = wb.sheet_mut(sheet).and_then(|sh| sh.pivots.get_mut(pivot))
-                {
-                    pt.data_index = lookup;
-                }
+        let Some(lookups) = self.staged_pivot_lookups.take() else {
+            return;
+        };
+        let mut indexed_report = false;
+        for ((sheet, pivot), lookup) in lookups {
+            if lookup.cells().is_some()
+                && let Some(pt) = wb.sheet_mut(sheet).and_then(|sh| sh.pivots.get_mut(pivot))
+            {
+                indexed_report |= pt.last_range.is_some() && pt.data_index.cells().is_none();
+                pt.data_index = lookup;
             }
+        }
+        if indexed_report {
+            self.resolve_indexed_readers(wb);
         }
     }
 
