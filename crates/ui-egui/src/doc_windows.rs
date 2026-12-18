@@ -196,7 +196,7 @@ impl DocWindows {
                 for path in dropped {
                     app.open_path(&path);
                 }
-                app.ui(ui);
+                app.ui_in_viewport(ui, Some(*w));
                 if app.session.active_window() != Some(*w) {
                     requested = app.session.active_window();
                 }
