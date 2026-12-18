@@ -686,6 +686,19 @@ fn format_cells_draws_its_labels_in_the_interface_language() {
 }
 
 #[test]
+fn format_cells_still_highlights_accounting_after_the_default_currency_changes() {
+    let mut h = harness(blank());
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().run("home.accounting", json!({"range": "A1"})).unwrap();
+    h.state_mut().run("options.defaultAccounting", json!({"currency": "EUR"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+    // The ribbon's Number Format box also reads "Accounting"; the dialog's category is the toggle.
+    let highlighted = h.get_all_by_label("Accounting").any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+    assert!(highlighted, "a dollar Accounting cell is still Accounting");
+}
+
+#[test]
 fn format_cells_preserves_each_selected_cells_hidden_font_effects_through_xlsx() {
     let mut session = blank();
     session.execute("range.setValues", json!({"range": "A1:B1", "values": [[1, 3]]})).unwrap();
@@ -1534,6 +1547,38 @@ fn column_autocomplete_folds_case_beyond_ascii() {
     assert_eq!(completion(&h), ("straß".into(), Some("STRAẞENBAHN".into())));
     let painted = h.output().shapes.iter().any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.job.text == "ENBAHN"));
     assert!(painted, "the rest \"ENBAHN\" is drawn after the caret");
+}
+
+#[test]
+fn accounting_currency_option_validates_and_persists() {
+    use egui::accesskit::Role;
+    let mut h = harness(blank());
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().run("file.options", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "USD");
+
+    // Default currency box: EUR.
+    h.get_by_role_and_label(Role::ComboBox, "Default currency").click();
+    h.run_steps(3);
+    h.get_by_label("EUR (€)").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "EUR");
+    assert_eq!(h.state().session.prefs.accounting_symbol_position, "auto", "picking a currency leaves the position alone");
+
+    // Currency position box: before the number.
+    h.get_by_role_and_label(Role::ComboBox, "Currency position").click();
+    h.run_steps(3);
+    h.get_by_label("Before number").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.accounting_symbol_position, "before");
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "EUR", "picking a position leaves the currency alone");
+
+    // The Accounting command now applies the chosen currency and position.
+    h.state_mut().run("home.accounting", json!({"range": "A1"})).unwrap();
+    let doc = h.state().session.active().unwrap();
+    let text = gridcraft_engine::display::cell_text(&doc.wb, doc.wb.active().unwrap(), CellRef::parse("A1").unwrap());
+    assert!(text.contains("€ 1,234.50"), "{text:?}");
 }
 
 #[test]
