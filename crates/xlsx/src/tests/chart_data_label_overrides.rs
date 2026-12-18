@@ -183,26 +183,6 @@ fn an_explicit_empty_effect_list_clears_point_label_shadows() {
 }
 
 #[test]
-fn a_reopened_data_label_picture_does_not_freeze_an_option_owned_size_in_the_role() {
-    use gridcraft_model::ChartPictureFill;
-    let fill = ChartPictureFill { data: std::sync::Arc::new(vec![1, 2, 3, 4]), mime: "image/png".into(), ..Default::default() };
-    let mut ch = chart();
-    ch.data_labels = true;
-    ch.format.text.insert("data_labels".into(), ChartTextFormat { picture: Some(fill), ..Default::default() });
-    ch.format.data_label_options = Some(ChartDataLabels { text: ChartTextFormat { size: Some(12.0), ..Default::default() }, ..Default::default() });
-    let mut back = read(&written(&ch));
-    assert_eq!(back.format.text.get("data_labels").and_then(|style| style.size), None, "the option-owned size stays out of the role");
-    assert_eq!(
-        back.format.text.get("data_labels").and_then(|style| style.picture.as_ref()).map(|picture| picture.data.to_vec()),
-        Some(vec![1, 2, 3, 4]),
-        "the role picture is restored"
-    );
-    assert_eq!(back.format.data_label_style().size, Some(12.0));
-    back.format.data_label_options = None;
-    assert_eq!(back.format.data_label_style().size, None, "clearing the options restores the inherited size");
-}
-
-#[test]
 fn default_charts_write_no_point_labels() {
     for labels in [false, true] {
         let mut ch = chart();

@@ -303,6 +303,27 @@ fn a_data_label_option_picture_without_a_role_picture_is_restored_to_the_options
 }
 
 #[test]
+fn a_reopened_data_label_picture_does_not_freeze_an_option_owned_size_in_the_role() {
+    let fill = picture();
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.text.insert("data_labels".into(), ChartTextFormat { picture: Some(fill.clone()), ..Default::default() });
+    ch.format.data_label_options = Some(ChartDataLabels { text: ChartTextFormat { size: Some(12.0), ..Default::default() }, ..Default::default() });
+    let bytes = write_xlsx(&workbook(vec![ch])).unwrap();
+    let back = read_xlsx(&bytes).unwrap().0;
+    let mut chart = back.sheets[0].charts[0].clone();
+    assert_eq!(chart.format.text.get("data_labels").and_then(|style| style.size), None, "the option-owned size stays out of the role");
+    assert_eq!(
+        chart.format.text.get("data_labels").and_then(|style| style.picture.as_ref()).map(|picture| picture.data.to_vec()),
+        Some(png()),
+        "the role picture is restored"
+    );
+    assert_eq!(chart.format.data_label_style().size, Some(12.0));
+    chart.format.data_label_options = None;
+    assert_eq!(chart.format.data_label_style().size, None, "clearing the options restores the inherited size");
+}
+
+#[test]
 fn stock_picture_keeps_the_stock_line_and_marker_defaults() {
     let mut ch = chart();
     ch.kind = ChartKind::Stock;
