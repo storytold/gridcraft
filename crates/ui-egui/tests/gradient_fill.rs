@@ -307,3 +307,83 @@ fn keyboard_editing_a_stop_past_its_neighbour_keeps_editing_that_stop() {
     assert!(first.position > 0.6, "first stop should be near 80%: {gradient:?}");
     assert!((0.3..0.7).contains(&second.position), "second stop should be near 50%: {gradient:?}");
 }
+
+fn focused_label(h: &egui_kittest::Harness<'static, SheetApp>) -> Option<String> {
+    [Role::Slider, Role::Button]
+        .into_iter()
+        .find_map(|role| h.get_all_by_role(role).filter(|n| n.accesskit_node().is_focused()).find_map(|n| n.accesskit_node().label()))
+}
+
+#[test]
+fn keyboard_tab_reaches_stops_scrolled_out_of_the_built_rows() {
+    let mut h = harness();
+    let total = 40usize;
+    let stops: Vec<_> = (0..total).map(|i| json!({"position": i as f64 / (total - 1) as f64, "color": {"Rgb": 0x010000 + i}})).collect();
+    h.state_mut()
+        .run("home.formatCells", json!({"range": "A1", "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 90.0}}, "stops": stops}}}}))
+        .unwrap();
+    h.run_steps(2);
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Fill"}));
+    h.run_steps(6);
+    let built = h.get_all_by_role(Role::Slider).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Stop"))).count();
+    assert!(built < total, "the list is virtualized: only {built} of {total} stops are built");
+
+    // Tab from the first stop's slider through the built rows and past the last built one.
+    tab_until(&mut h, 0);
+    let mut jumped = None;
+    for _ in 0..200 {
+        h.key_press(Key::Tab);
+        h.step();
+        if let Some(rest) = focused_label(&h).and_then(|l| l.strip_prefix("Stop").map(str::to_string))
+            && let Some((num, tail)) = rest.split_once(' ')
+            && let Ok(n) = num.parse::<usize>()
+            && n > built
+        {
+            jumped = Some((n, tail.to_string()));
+            break;
+        }
+    }
+    let (stop_number, control) = jumped.expect("Tab should scroll to and focus a stop outside the built rows");
+    assert_eq!(control, "Fill Color", "the jump focuses the stop's first control");
+
+    // The scrolled-in stop's slider is reachable and edits that stop.
+    h.key_press(Key::Tab);
+    h.step();
+    assert_eq!(focused_label(&h).as_deref(), Some(format!("Stop{stop_number}").as_str()));
+    for _ in 0..5 {
+        h.key_press(Key::ArrowRight);
+        h.step();
+    }
+    h.get_by_label("   OK   ").click();
+    h.run_steps(6);
+    let gradient = fill(&h, "A1").gradient.expect("gradient fill");
+    let edited = gradient.stops.iter().find(|s| s.color == Color::Rgb(0x010000 + stop_number as u32 - 1)).expect("edited stop");
+    let original = (stop_number - 1) as f64 / (total - 1) as f64;
+    assert!(edited.position > original + 0.03, "the keyboard edit reached the stop beyond the viewport: {edited:?} vs {original}");
+}
+
+#[test]
+fn an_external_style_update_refreshes_the_format_cells_draft() {
+    use gridcraft_ui_egui::control::handle;
+    let mut h = harness();
+    h.state_mut().run("home.formatCells", json!({"range": "A1", "style": {"fill": {"pattern": "Solid", "fg": {"Rgb": 16711680}}}})).unwrap();
+    assert_eq!(fill(&h, "A1").fg, Color::Rgb(16711680));
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Font"}));
+    h.run_steps(4);
+    // The dialog's cached draft holds the red style; an external update replaces it with blue.
+    let mut style = h.state().dialog.as_ref().unwrap().values.get("style").expect("style").clone();
+    style["fill"] = json!({"pattern": "Solid", "fg": {"Rgb": 255}, "bg": "Auto"});
+    let ctx = h.ctx.clone();
+    handle(h.state_mut(), &ctx, "ui.dialog.set", &json!({"field": "style", "value": style}));
+    h.run_steps(4);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(4);
+
+    let doc = h.state().session.active().unwrap();
+    let sheet = doc.wb.active().unwrap();
+    let style = doc.wb.styles.get(sheet.style_id(CellRef::parse("A1").unwrap()));
+    assert_eq!(style.fill.fg, Color::Rgb(255), "the external blue fill is kept, not overwritten by the stale red draft");
+    assert!(style.font.bold, "the Bold toggle applies on top of the external style");
+}

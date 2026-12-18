@@ -591,6 +591,45 @@ mod lifecycle_tests {
     }
 
     #[test]
+    /// A transient AutoSave failure is retried after its backoff without an edit entering.
+    fn a_failed_autosave_retries_after_backoff_without_an_edit() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("gridcraft-autosave-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocked = dir.join("blocked.xlsx");
+        std::fs::create_dir_all(&blocked).unwrap();
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        app.ui.autosave = true;
+        app.session.active_mut().unwrap().path = Some(blocked.to_string_lossy().into_owned());
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        let uid = app.session.active().unwrap().uid;
+        let hold = app.held_save_errors.get(&uid).expect("the failed save is held");
+        assert_eq!(hold.attempts, 1);
+        assert!(hold.retry_at > monotonic_ms(), "the first failure waits before retrying");
+        assert!(app.notice.as_ref().is_some_and(|n| n.text.contains("AutoSave could not save")));
+
+        // The transient error clears; while the backoff runs the workbook is not re-encoded.
+        std::fs::remove_dir(&blocked).unwrap();
+        app.held_save_errors.get_mut(&uid).unwrap().retry_at = monotonic_ms() + 10_000.0;
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert!(app.session.active().unwrap().is_dirty(), "no retry during the backoff");
+        assert_eq!(app.held_save_errors.get(&uid).unwrap().attempts, 1);
+
+        // Once the backoff elapsed, AutoSave retries the unchanged revision and saves it.
+        app.held_save_errors.get_mut(&uid).unwrap().retry_at = monotonic_ms() - 1.0;
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        assert!(blocked.is_file(), "a transient failure retries without an edit");
+        assert!(!app.session.active().unwrap().is_dirty());
+        assert!(app.notice.as_ref().is_none_or(|n| !n.text.contains("AutoSave could not save")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     /// The title is sent on the first tick and after a rename, but not on every unchanged frame.
     fn a_logic_only_tick_updates_the_title_once_per_change() {
         let ctx = egui::Context::default();

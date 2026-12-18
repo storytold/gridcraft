@@ -235,6 +235,20 @@ pub struct Notice {
     pub action: Option<(String, String)>,
 }
 
+/// Whether `notice` is AutoSave's save-loss warning (the one whose Save… action opens `saveLoss`).
+pub(crate) fn is_save_loss_notice(notice: &Notice) -> bool {
+    notice.action.as_ref().is_some_and(|(_, dialog)| dialog == "saveLoss")
+}
+
+/// A failed AutoSave save for a workbook revision, with the backoff for its next attempt.
+#[derive(Clone, Debug)]
+pub(crate) struct SaveErrorHold {
+    pub(crate) revision: u64,
+    pub(crate) text: String,
+    pub(crate) attempts: u32,
+    pub(crate) retry_at: f64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Perf {
     pub frame_ms: f64,
@@ -328,9 +342,10 @@ pub struct SheetApp {
     accepted_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
     /// The losses AutoSave last held back for, per document uid, so it says so once.
     held_losses: std::collections::HashMap<u64, gridcraft_engine::cmd::file::SaveLosses>,
-    /// The save error AutoSave last surfaced for a document, with the revision it failed on, so a
-    /// refused save is shown once and the unchanged workbook is not re-encoded every two seconds.
-    held_save_errors: std::collections::HashMap<u64, (u64, String)>,
+    /// The save error AutoSave last surfaced for a document, with the revision it failed on and
+    /// when its backoff next retries, so a refused save is shown once and an unchanged workbook
+    /// is not re-encoded on every tick while a transient failure still recovers without an edit.
+    held_save_errors: std::collections::HashMap<u64, SaveErrorHold>,
     /// What follows the save being run, until a question holds that save back and takes it along.
     after_save: Option<state::AfterSave>,
     /// A run of Tabs: (doc uid, sheet, column it started in, cell the last Tab landed on).

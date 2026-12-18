@@ -12,6 +12,12 @@ use super::{Dialog, SheetApp, json, theme};
 pub(super) struct Draft {
     style: Option<Style>,
     saved: Option<Style>,
+    /// A stop that Tab/Shift+Tab asked to focus after the list scrolls its row into the built
+    /// viewport: `(stop index, focus its first control instead of its last)`.
+    pending_stop_focus: Option<(usize, bool)>,
+    /// The first and last built stop controls last frame: `(index, first control id, index,
+    /// last control id)`, so Tab past them can jump to the next unbuilt stop.
+    stop_edges: Option<(usize, egui::Id, usize, egui::Id)>,
 }
 
 /// Most stops the preview paints. The tessellator caps its columns at 65; sampling a huge
@@ -35,15 +41,17 @@ fn preview_gradient(g: &GradientFill, extra: &[usize]) -> GradientFill {
     GradientFill::new(g.kind, picked)
 }
 
-/// Draws a colour control for `color`; returns the newly picked colour only when it changed.
-fn gradient_color_button(ui: &mut egui::Ui, color: CellColor, theme: &Theme, name: &str) -> Option<CellColor> {
+/// Draws a colour control for `color`; returns its response and the newly picked colour when it
+/// changed.
+fn gradient_color_button(ui: &mut egui::Ui, color: CellColor, theme: &Theme, name: &str) -> (egui::Response, Option<CellColor>) {
     let mut rgb = color.resolve(theme).unwrap_or([0, 0, 0]);
     let resp = ui.color_edit_button_srgb(&mut rgb);
     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(name.to_string()));
-    resp.changed().then(|| CellColor::rgb(rgb[0], rgb[1], rgb[2]))
+    let picked = resp.changed().then(|| CellColor::rgb(rgb[0], rgb[1], rgb[2]));
+    (resp, picked)
 }
 
-fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n::Language) {
+fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n::Language, draft: &mut Draft) {
     let was = if fill.is_gradient() {
         2
     } else if fill.pattern != PatternType::None {
@@ -144,6 +152,43 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             let mut color_edits: Vec<(usize, CellColor)> = Vec::new();
             let mut position_edits: Vec<(usize, f64)> = Vec::new();
             let row_height = ui.spacing().interact_size.y;
+            let step = row_height + ui.spacing().item_spacing.y;
+            // Tab moves only among the controls built this frame: from the last built stop's last
+            // control it jumps to the next stop (scrolling it into the built rows and focusing
+            // its first control next frame), and Shift+Tab does the same backwards.
+            let prev_edges = draft.stop_edges;
+            let focused_before = ui.memory(|m| m.focused());
+            let (tab_next, tab_prev) = ui.input(|i| {
+                let mut next = false;
+                let mut prev = false;
+                for event in &i.events {
+                    if let egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } = event {
+                        next |= !modifiers.any();
+                        prev |= modifiers.shift_only();
+                    }
+                }
+                (next, prev)
+            });
+            let jump = match (prev_edges, focused_before) {
+                (Some((first_i, first_id, last_i, last_id)), Some(focused)) if count > 0 => {
+                    if tab_next && focused == last_id && last_i + 1 < count {
+                        Some((last_i + 1, true))
+                    } else if tab_prev && focused == first_id && first_i > 0 {
+                        Some((first_i - 1, false))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if jump.is_some() {
+                // Cancel egui's Tab traversal for this frame, or it would land on `Add Stop`
+                // instead of the stop outside the built rows.
+                ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                draft.pending_stop_focus = jump;
+            }
+            let mut pending = draft.pending_stop_focus;
+            let mut edges: Option<(usize, egui::Id, usize, egui::Id)> = None;
             // A long stop list scrolls inside a bounded height so it cannot push the preview and
             // the dialog's OK/Cancel footer out of the window; only the visible rows are built,
             // so an imported list of thousands of stops costs a few rows per frame.
@@ -153,35 +198,70 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
                 row_height,
                 count,
                 |ui, rows| {
+                    let top = ui.cursor().top() - rows.start as f32 * step;
+                    let mut first_edge: Option<(usize, egui::Id)> = None;
+                    let mut last_edge: Option<(usize, egui::Id)> = None;
                     for i in rows {
                         let Some(stop) = g.stops.get(i) else { break };
-                        ui.horizontal(|ui| {
-                            // Each control names the stop it edits: "×" alone says nothing in a row of stops.
-                            let stop_name = format!("{}{}", lang.tr("Gradient|Stop"), i + 1);
-                            ui.label(stop_name.as_str());
-                            if let Some(color) = gradient_color_button(ui, stop.color, theme, &format!("{} {}", stop_name, lang.tr("Fill Color"))) {
-                                color_edits.push((i, color));
-                            }
-                            let mut pct = stop.position * 100.0;
-                            let resp = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"));
-                            ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(stop_name.clone()));
-                            if resp.changed() {
-                                position_edits.push((i, pct / 100.0));
-                            }
-                            // Keyboard changes set `changed` but not `dragged`; keep the row bound to
-                            // the same stop while its slider still owns focus as well.
-                            editing |= resp.dragged() || resp.has_focus();
-                            if count > 2 {
-                                let remove_stop = ui.small_button("×");
-                                ui.ctx().accesskit_node_builder(remove_stop.id, |node| node.set_label(format!("{} {stop_name}", lang.tr("Delete"))));
-                                if remove_stop.clicked() {
-                                    remove = Some(i);
+                        ui.push_id(("gradient_stop", i), |ui| {
+                            ui.horizontal(|ui| {
+                                // Each control names the stop it edits: "×" alone says nothing in a row of stops.
+                                let stop_name = format!("{}{}", lang.tr("Gradient|Stop"), i + 1);
+                                ui.label(stop_name.as_str());
+                                let (color_resp, color) =
+                                    gradient_color_button(ui, stop.color, theme, &format!("{} {}", stop_name, lang.tr("Fill Color")));
+                                if let Some(color) = color {
+                                    color_edits.push((i, color));
                                 }
-                            }
+                                let color_id = color_resp.id;
+                                let mut pct = stop.position * 100.0;
+                                let resp = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"));
+                                ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(stop_name.clone()));
+                                if resp.changed() {
+                                    position_edits.push((i, pct / 100.0));
+                                }
+                                // A dragged slider keeps keyboard focus afterwards, so the row stays
+                                // bound to its stop until the edit ends.
+                                if resp.dragged() {
+                                    resp.request_focus();
+                                }
+                                // Keyboard changes set `changed` but not `dragged`; keep the row bound to
+                                // the same stop while its slider still owns focus as well.
+                                editing |= resp.dragged() || resp.has_focus();
+                                let mut last_id = resp.id;
+                                if count > 2 {
+                                    let remove_stop = ui.small_button("×");
+                                    ui.ctx()
+                                        .accesskit_node_builder(remove_stop.id, |node| node.set_label(format!("{} {stop_name}", lang.tr("Delete"))));
+                                    if remove_stop.clicked() {
+                                        remove = Some(i);
+                                    }
+                                    last_id = remove_stop.id;
+                                }
+                                if pending.is_some_and(|(target, _)| target == i) {
+                                    let want_first = pending.take().is_some_and(|(_, first)| first);
+                                    ui.memory_mut(|m| m.request_focus(if want_first { color_id } else { last_id }));
+                                }
+                                first_edge.get_or_insert((i, color_id));
+                                last_edge = Some((i, last_id));
+                            });
                         });
+                    }
+                    if let (Some((first_i, first_id)), Some((last_i, last_id))) = (first_edge, last_edge) {
+                        edges = Some((first_i, first_id, last_i, last_id));
+                    }
+                    if let Some((target, want_first)) = pending {
+                        let rect = egui::Rect::from_min_size(
+                            egui::pos2(ui.min_rect().left(), top + target as f32 * step),
+                            vec2(ui.available_width().max(1.0), row_height),
+                        );
+                        let align = if want_first { egui::Align::Max } else { egui::Align::Min };
+                        ui.scroll_to_rect_animation(rect, Some(align), egui::style::ScrollAnimation::none());
                     }
                 },
             );
+            draft.pending_stop_focus = pending;
+            draft.stop_edges = edges;
             if ui.small_button(lang.tr("Add Stop")).clicked() {
                 add_stop = true;
             }
@@ -464,7 +544,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         }
         "Fill" => {
             let theme = app.session.active().map(|doc| doc.wb.theme.clone()).unwrap_or_default();
-            fill_tab(ui, &mut st.fill, &theme, lang);
+            fill_tab(ui, &mut st.fill, &theme, lang, &mut d.format_cells);
         }
         "Protection" => {
             ui.checkbox(&mut st.protection.locked, lang.tr("Locked"));

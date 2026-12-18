@@ -8,7 +8,7 @@
 
 use gridcraft_engine::core::CellRef;
 
-use crate::{Notice, SheetApp, backstage, dialogs, editor, grid, keytips, text_box};
+use crate::{Notice, NoticeKind, SheetApp, backstage, dialogs, editor, grid, keytips, text_box};
 
 /// One window's parked interface state (see the module docs).
 #[derive(Default)]
@@ -116,6 +116,7 @@ impl SheetApp {
         let Some(previous) = self.ui_window else {
             // The first window: the fields are already its state.
             self.ui_window = active;
+            self.show_held_save_error();
             return;
         };
         let mut outgoing = WindowUi::fresh(&self.grid, &self.ui.ribbon_tab);
@@ -134,6 +135,38 @@ impl SheetApp {
         self.ui_window = active;
         let session = &self.session;
         self.parked.retain(|w, _| session.window(*w).is_some());
+        // A new window, or the window left after closing the one that showed the warning, still
+        // has to show AutoSave's refused save for this workbook and revision.
+        self.show_held_save_error();
+    }
+
+    /// The workbook whose notice the current window's fields hold.
+    fn current_window_doc(&self) -> Option<u64> {
+        self.ui_window.and_then(|w| self.session.window(w)).map(|w| w.doc_uid).or_else(|| self.session.active().map(|d| d.uid))
+    }
+
+    /// Clears AutoSave's save-loss/save-error warning in every window of `doc`; notices about
+    /// anything else stay where they are.
+    pub(crate) fn clear_save_loss_notices(&mut self, doc: u64) {
+        if self.current_window_doc() == Some(doc) && self.notice.as_ref().is_some_and(crate::is_save_loss_notice) {
+            self.notice = None;
+        }
+        for (id, ui) in &mut self.parked {
+            if self.session.window(*id).is_some_and(|w| w.doc_uid == doc) && ui.notice.as_ref().is_some_and(crate::is_save_loss_notice) {
+                ui.notice = None;
+            }
+        }
+    }
+
+    /// Shows the held AutoSave save error in the window that just came forward, unless that
+    /// window is showing a notice about something else.
+    fn show_held_save_error(&mut self) {
+        let Some((uid, revision)) = self.session.active().map(|d| (d.uid, d.revision)) else { return };
+        let Some(hold) = self.held_save_errors.get(&uid).filter(|hold| hold.revision == revision) else { return };
+        if self.notice.as_ref().is_some_and(|n| !crate::is_save_loss_notice(n)) {
+            return;
+        }
+        self.notice = Some(Notice { text: hold.text.clone(), kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
     }
 
     /// Activates window `id` (it becomes the most recently active) with its interface state.

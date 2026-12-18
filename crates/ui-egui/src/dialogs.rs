@@ -147,6 +147,11 @@ impl Dialog {
         if self.name == "fromClipboard" && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
             self.values.insert("separator".into(), json!("other"));
         }
+        // Format Cells caches the parsed style draft across frames; an external style update
+        // must discard it so the controls and the next edit start from the new style.
+        if key == "style" {
+            self.format_cells = format_cells::Draft::default();
+        }
         self.values.insert(key.into(), value);
     }
 

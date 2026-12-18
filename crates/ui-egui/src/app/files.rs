@@ -121,11 +121,16 @@ impl SheetApp {
             self.ui.autosave && self.editor.is_none() && self.text_box_editor.is_none() && now - self.grid.last_autosave > 2000.0 && dirty_xlsx;
         if autosave_due {
             self.grid.last_autosave = now;
-            // A failed save is held for the document revision it failed on: retrying the same
-            // unchanged workbook every two seconds would only repeat an expensive encode.
-            if let Some((uid, revision)) = self.session.active().map(|d| (d.uid, d.revision))
-                && self.held_save_errors.get(&uid).is_some_and(|(rev, _)| *rev == revision)
+            // A failed save is retried with a backoff (2 s, 4 s, … capped at 60 s) for the
+            // revision it failed on: a transient write error recovers without an edit, while an
+            // unchanged workbook is not re-encoded every tick.
+            let active = self.session.active().map(|d| (d.uid, d.revision));
+            if let Some((uid, revision)) = active
+                && let Some(hold) = self.held_save_errors.get(&uid)
+                && hold.revision == revision
+                && now < hold.retry_at
             {
+                ctx.request_repaint_after(std::time::Duration::from_millis((hold.retry_at - now).max(1.0).ceil() as u64));
                 return;
             }
             // AutoSave never drops something on its own: it waits for a Save, which asks.
@@ -139,6 +144,11 @@ impl SheetApp {
                 }
                 return;
             }
+            // Ending the hold clears its notice; keep what a repeat failure needs to back off
+            // and whether its warning was still on screen (not dismissed) before that.
+            let previous = active
+                .and_then(|(uid, revision)| self.held_save_errors.get(&uid).filter(|hold| hold.revision == revision).map(|hold| (uid, hold.clone())));
+            let warning_was_shown = self.notice.as_ref().is_some_and(crate::is_save_loss_notice);
             self.end_autosave_hold();
             self.store_view_state();
             match self.session.run("file.save", json!({})) {
@@ -147,10 +157,19 @@ impl SheetApp {
                     // AutoSave must not silently drop a refused save: say why it failed and
                     // offer the manual Save that shows the engine's full error.
                     let text = format!("AutoSave could not save this workbook. {}", clean_error(&e));
-                    if let Some((uid, revision)) = self.session.active().map(|d| (d.uid, d.revision)) {
-                        let repeated = self.held_save_errors.get(&uid).is_some_and(|(rev, held)| *rev == revision && *held == text);
-                        self.held_save_errors.insert(uid, (revision, text.clone()));
-                        if !repeated {
+                    if let Some((uid, revision)) = active {
+                        let repeated =
+                            matches!(previous.as_ref(), Some((held_uid, hold)) if *held_uid == uid && hold.revision == revision && hold.text == text);
+                        let attempts = match previous.as_ref() {
+                            Some((held_uid, hold)) if *held_uid == uid && hold.revision == revision && hold.text == text => {
+                                hold.attempts.saturating_add(1)
+                            }
+                            _ => 1,
+                        };
+                        let backoff_ms = (2000.0 * 2f64.powi(attempts.saturating_sub(1).min(5) as i32)).min(60_000.0);
+                        self.held_save_errors
+                            .insert(uid, crate::SaveErrorHold { revision, text: text.clone(), attempts, retry_at: now + backoff_ms });
+                        if !repeated || warning_was_shown {
                             self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
                         }
                     }
@@ -168,8 +187,10 @@ impl SheetApp {
     fn end_autosave_hold(&mut self) {
         let Some(uid) = self.session.active().map(|d| d.uid) else { return };
         let held = self.held_losses.remove(&uid).is_some() | self.held_save_errors.remove(&uid).is_some();
-        if held && self.notice.as_ref().is_some_and(|n| n.action.as_ref().is_some_and(|(_, dialog)| dialog == "saveLoss")) {
-            self.notice = None;
+        if held {
+            // The hold belongs to the workbook, so its warning must clear in every window of
+            // that workbook, including the ones parked behind this one.
+            self.clear_save_loss_notices(uid);
         }
     }
 
