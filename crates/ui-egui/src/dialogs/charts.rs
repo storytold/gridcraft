@@ -192,22 +192,19 @@ pub(super) fn select_data(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog,
                                 if saved_doc.as_u64() == Some(doc) && saved_sheet.as_u64() == Some(sheet)
                         );
                         let chart_id = d.values.get("chart").and_then(Json::as_u64);
-                        let expected = d.values.get("seriesWitness").and_then(Json::as_array).and_then(|series| series.get(i));
-                        let actual = app
-                            .session
-                            .active()
-                            .and_then(|doc| doc.wb.active())
-                            .and_then(|sheet| sheet.charts.iter().find(|chart| Some(u64::from(chart.id)) == chart_id))
-                            .and_then(|chart| chart.series.get(i));
-                        let same_series = expected.zip(actual).is_some_and(|(old, current)| {
-                            old == &json!({"name": current.name, "values": current.values, "categories": current.categories})
+                        let saved_revision = d.values.get("revision").and_then(Json::as_u64);
+                        let same_chart_revision = app.session.active().is_some_and(|doc| {
+                            Some(doc.revision) == saved_revision
+                                && doc.wb.active().is_some_and(|sheet| {
+                                    sheet.charts.iter().any(|chart| Some(u64::from(chart.id)) == chart_id && chart.series.get(i).is_some())
+                                })
                         });
                         if !unchanged {
                             app.message = Some((
                                 d.title.clone(),
                                 lang.tr("Apply or discard the other Select Data changes before editing a series X range.").into(),
                             ));
-                        } else if !same_sheet || !same_series {
+                        } else if !same_sheet || !same_chart_revision {
                             app.message = Some((
                                 d.title.clone(),
                                 lang.tr("The chart or worksheet changed. Close Select Data and reopen it for the current chart.").into(),

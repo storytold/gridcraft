@@ -911,6 +911,34 @@ fn select_data_applies_an_x_range_to_only_the_selected_scatter_series() {
 }
 
 #[test]
+fn select_data_stale_series_draft_is_rejected_after_chart_revision_changes() {
+    let mut s = blank();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [["X1", "Live", "Forecast", "X2"], [1, 11, 24, 10], [2, 12, 26, 20], [3, 13, 28, 30]]}),
+    )
+    .unwrap();
+    s.execute("insert.chart", json!({"range": "A1:C4", "type": "scatter"})).unwrap();
+    let id = s.doc().unwrap().wb.active().unwrap().charts[0].id as u64;
+    let mut h = harness(s);
+    h.state_mut().open_dialog("selectData", json!({"chart": id}));
+    h.run_steps(3);
+    h.get_by_label("Edit X for Forecast").click();
+    h.run_steps(2);
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    text(&mut h, "D2:D4");
+    h.state_mut().run("chart.setScatterSeriesX", json!({"chart": id, "series": 0, "xRange": "D2:D4"})).unwrap();
+    let after_other_edit = h.state().session.active().unwrap().wb.active().unwrap().charts[0].clone();
+    assert_eq!(after_other_edit.series[0].categories.as_deref(), Some("Sheet1!$D$2:$D$4"));
+    assert_ne!(after_other_edit.series[1].categories.as_deref(), Some("Sheet1!$D$2:$D$4"));
+    h.get_by_label("Apply X range").click();
+    h.run_steps(2);
+    assert!(h.state().dialog.is_some(), "the stale editor stays available for cancel or reopen");
+    assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().charts[0], after_other_edit);
+    assert!(h.state().message.as_ref().is_some_and(|(_, message)| message.contains("chart or worksheet changed")));
+}
+
+#[test]
 /// Each listed dialog opens, passes accessibility and closes.
 fn dialogs_open_and_close() {
     let mut h = harness(blank());

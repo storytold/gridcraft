@@ -1151,6 +1151,7 @@ impl Dialog {
                 // Chart Design › Select Data: data range, series to keep, category axis labels.
                 let id = p("chart").as_u64();
                 let found = app.session.active().and_then(|doc| {
+                    let revision = doc.revision;
                     let si = doc.wb.active_sheet();
                     let sh = doc.wb.sheet(si)?;
                     let ch = sh.charts.iter().find(|c| Some(u64::from(c.id)) == id)?;
@@ -1158,14 +1159,12 @@ impl Dialog {
                     let names: Vec<String> = data.series.iter().map(|x| x.name.clone()).collect();
                     let scatter = ch.pivot.is_none()
                         && matches!(ch.kind, gridcraft_engine::model::ChartKind::Scatter | gridcraft_engine::model::ChartKind::ScatterLines);
-                    let editable = ch.series.iter().take(if scatter { names.len() } else { 0 });
-                    let x_ranges: Vec<String> = editable.clone().map(|x| x.categories.clone().unwrap_or_default()).collect();
-                    let series_witness: Vec<Json> =
-                        editable.map(|x| json!({"name": x.name, "values": x.values, "categories": x.categories})).collect();
+                    let x_ranges: Vec<String> =
+                        ch.series.iter().take(if scatter { names.len() } else { 0 }).map(|x| x.categories.clone().unwrap_or_default()).collect();
                     let cats = ch.series.first().and_then(|x| x.categories.clone()).unwrap_or_default();
-                    Some((ch.source.clone().unwrap_or_default(), cats, names, x_ranges, series_witness, scatter))
+                    Some((revision, ch.source.clone().unwrap_or_default(), cats, names, x_ranges, scatter))
                 });
-                let Some((range, cats, names, x_ranges, series_witness, scatter)) = found else {
+                let Some((revision, range, cats, names, x_ranges, scatter)) = found else {
                     app.message = Some(("Select Data".into(), "Select a chart first.".into()));
                     return None;
                 };
@@ -1173,7 +1172,7 @@ impl Dialog {
                 Dialog::custom(
                     "selectData",
                     "Select Data Source",
-                    json!({"chart": id, "range": eq(&range), "range0": eq(&range), "categories": eq(&cats), "categories0": eq(&cats), "names": names, "remove": [], "xRanges": x_ranges, "seriesWitness": series_witness, "scatter": scatter, "sheetKey": app.sheet_key().map(|(doc, sheet)| json!([doc, sheet]))}),
+                    json!({"chart": id, "range": eq(&range), "range0": eq(&range), "categories": eq(&cats), "categories0": eq(&cats), "names": names, "remove": [], "xRanges": x_ranges, "scatter": scatter, "revision": revision, "sheetKey": app.sheet_key().map(|(doc, sheet)| json!([doc, sheet]))}),
                 )
             }
             "journal" => Dialog::custom("journal", "Action Journal", json!({})),
