@@ -105,6 +105,9 @@ impl SheetApp {
     /// `logic` so a hidden or logic-only frame still saves; the monotonic timestamp check keeps a
     /// forced hidden UI pass from saving the same change twice.
     pub(super) fn autosave(&mut self, ctx: &egui::Context) {
+        // A targeted control command may have switched the engine's active window without its
+        // interface state: the failure marker and message belong to the window being saved.
+        self.follow_active_window();
         let failed = self.grid.autosave_failed;
         let dirty_xlsx = self
             .session

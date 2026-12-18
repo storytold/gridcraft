@@ -537,6 +537,40 @@ mod lifecycle_tests {
     }
 
     #[test]
+    /// #4351: when the engine's active window changed without its interface state, AutoSave's
+    /// refusal is recorded and shown in the window whose workbook it refused.
+    fn a_refused_autosave_is_reported_in_the_saved_window() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("gridcraft-refused-autosave-window-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("conflict.xlsx");
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        app.ui.autosave = true;
+        let d = app.session.active_mut().unwrap();
+        d.path = Some(path.to_string_lossy().into_owned());
+        std::sync::Arc::make_mut(&mut d.wb).vba_project = Some(std::sync::Arc::new(b"inert vbaProject bytes".to_vec()));
+        d.vba_in_file = true;
+        d.package_kind = Some(gridcraft_xlsx::XlsxKind::Workbook);
+        let first = app.session.active_window().unwrap();
+        app.follow_active_window();
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+        app.session.new_workbook();
+        app.follow_active_window();
+        assert_ne!(app.ui_window(), Some(first), "the second window's state is current");
+        // The engine goes back to the first window, as a targeted command would, without the UI.
+        app.session.activate_window(first);
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.autosave(ctx));
+
+        assert_eq!(app.ui_window(), Some(first), "AutoSave works in the window it saves");
+        assert!(app.message.as_ref().is_some_and(|(_, m)| m.contains("VBA project")), "the refusal is shown in that window");
+        assert!(app.grid.autosave_failed.is_some(), "the failure is recorded for that window");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     /// The title is sent on the first tick and after a rename, but not on every unchanged frame.
     fn a_logic_only_tick_updates_the_title_once_per_change() {
         let ctx = egui::Context::default();
