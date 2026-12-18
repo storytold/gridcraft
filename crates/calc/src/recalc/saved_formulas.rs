@@ -353,4 +353,22 @@ mod tests {
         assert_eq!(wb.sheet(2).unwrap().value(CellRef::new(0, 0)), Value::Number(57.0));
         assert_eq!(wb.sheet(1).unwrap().value(CellRef::new(0, 0)), Value::Number(7.0));
     }
+
+    #[test]
+    fn saved_scalar_fallback_tracks_missing_function_in_named_lambda_tail_call() {
+        use crate::{Calc, SavedFormulaReason::UnknownFunction};
+
+        let mut wb = Workbook::new();
+        wb.names.push(name("TailFunction", None, "LAMBDA(x,AddInFunction())"));
+        wb.names.push(name("TailError", None, "LAMBDA(x,1/0)"));
+        let sheet = wb.sheet_mut(0).unwrap();
+        sheet.cells.set(CellRef::new(0, 0), Cell { value: Value::Number(42.0), ..Cell::formula(Formula::new("=TailFunction(1)")) });
+        sheet.cells.set(CellRef::new(0, 1), Cell { value: Value::Number(99.0), ..Cell::formula(Formula::new("=TailError(1)")) });
+
+        let mut calc = Calc::new();
+        assert_eq!(calc.recalc_all_with_saved_unavailable(&mut wb), [((0, CellRef::new(0, 0)), UnknownFunction)]);
+        let sheet = wb.sheet(0).unwrap();
+        assert_eq!(sheet.value(CellRef::new(0, 0)), Value::Number(42.0));
+        assert_eq!(sheet.value(CellRef::new(0, 1)), Value::Error(CellError::Div0));
+    }
 }
