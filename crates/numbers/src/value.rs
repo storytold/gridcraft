@@ -69,7 +69,9 @@ pub struct Cell {
 /// epoch, and the reader refuses it as its own thing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CellValue {
-    /// No cell: the column's slot read `0xFFFF`, or the row had no record.
+    /// No value: the column's slot read `0xFFFF`, the row had no record,
+    /// or the stored record was kind 0 — the empty cell of the storage,
+    /// whose extra slots, if any, are still reported in `tail_u32s`.
     Empty,
     /// Shared text, resolved through the table's string list.
     Text(Arc<str>),
@@ -283,7 +285,15 @@ pub fn decode_record(buffer: &[u8], offset: usize, strings: Option<&StringList>)
         // An empty record with the computed bit is a formula cell that stores
         // no value: still a formula cell, never a silent empty.
         KIND_EMPTY if flags & COMPUTED_BIT != 0 => Err(Refusal::FormulaCell { kind, flag: flags, entry: None }.into()),
-        KIND_EMPTY => Ok(Cell::empty()),
+        // The measured kind-0 record is the 12-byte header — every
+        // decoded kind-0 record in the 49 documents is exactly that — but
+        // a longer stored record's extra slots are STORED bytes, and the
+        // `Cell` contract reports stored tail slots as stored, never
+        // drops them.
+        KIND_EMPTY => {
+            let tail = tail_u32s(record, 12)?;
+            Ok(Cell { value: CellValue::Empty, tail_u32s: tail })
+        }
         KIND_DURATION => Err(Refusal::DurationCell.into()),
         // Errors are kind 8, class `00`, flags `02`, and hold no value
         // bytes — the record's only content after the header is the formula

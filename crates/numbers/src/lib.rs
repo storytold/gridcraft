@@ -35,8 +35,9 @@
 //! encryption, and an archive whose parts do not sit under `Index/` with
 //! the `.iwa` suffix. A tile or string list shared by several tables is
 //! parsed once and shared as one allocation. A refusal never comes with a substituted
-//! value; it reports what it found, and whole-document guards name their
-//! location.
+//! value; it reports what it found, and guards name their location — the
+//! address and enumeration guards refuse one lookup on a document that
+//! opened, while the rest of that document stays readable.
 //!
 //! All entry points work on byte slices, so the crate builds for WebAssembly.
 

@@ -220,21 +220,41 @@ fn a_configured_missing_fixture_panics_rather_than_skipping() {
     load_pinned("GRIDCRAFT_NUMBERS_TEST_MISSING", std::path::Path::new("/nonexistent/fixture.numbers"));
 }
 
+/// A path that is not a Unicode string, built with the platform's own
+/// representation: raw bytes on Unix, an unpaired surrogate on Windows
+/// (`OsString` there is WTF-16, so one lone surrogate makes the value not
+/// valid Unicode). `var` would report either as `NotUnicode` and let the
+/// loader skip a configured path, so both must reach the file read and
+/// fail there. The pair below runs on BOTH platforms a run can happen on;
+/// it is absent only where an environment value cannot be non-Unicode at
+/// all. The check never exists in a build that silently skips it.
+#[cfg(unix)]
+fn non_unicode_path() -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    std::ffi::OsString::from_vec(b"/nonexistent/not-utf8-\xff.numbers".to_vec())
+}
+
+#[cfg(windows)]
+fn non_unicode_path() -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt;
+    let mut wide: Vec<u16> = "/nonexistent/not-utf8-".encode_utf16().collect();
+    wide.push(0xD800); // a lone high surrogate: no character, not Unicode
+    wide.extend(".numbers".encode_utf16());
+    std::ffi::OsString::from_wide(&wide)
+}
+
+#[cfg(any(unix, windows))]
 #[test]
 fn a_configured_non_unicode_path_reaches_the_file_read() {
-    // A path with a byte that is not valid UTF-8 is still a configured
-    // path: `var` would report `NotUnicode` and let the loader skip, so it
-    // must reach the file read and fail there. `set_var` is unsafe and the
-    // crate forbids unsafe, so the variable is set on a child process of
-    // this same binary, which runs the loader through its ignored test.
-    use std::os::unix::ffi::OsStringExt;
+    // `set_var` is unsafe and the crate forbids unsafe, so the variable
+    // is set on a child process of this same binary, which runs the
+    // loader through the child test below.
     use std::process::Command;
-    let bad = std::ffi::OsString::from_vec(b"/nonexistent/not-utf8-\xff.numbers".to_vec());
     let child = Command::new(std::env::current_exe().expect("the test binary locates itself"))
         .arg("--exact")
         .arg("non_unicode_child_loads_its_configured_path")
         .arg("--nocapture")
-        .env("GRIDCRAFT_NUMBERS_NON_UNICODE", bad)
+        .env("GRIDCRAFT_NUMBERS_NON_UNICODE", non_unicode_path())
         .output()
         .expect("the child test runs");
     let stderr = String::from_utf8_lossy(&child.stderr);
@@ -242,6 +262,7 @@ fn a_configured_non_unicode_path_reaches_the_file_read() {
     assert!(stderr.contains("but the file cannot be read"), "the failure must name the read, not a skip: {stderr}");
 }
 
+#[cfg(any(unix, windows))]
 #[test]
 fn non_unicode_child_loads_its_configured_path() {
     // Runs standalone as a no-op when the variable is unset (the loader

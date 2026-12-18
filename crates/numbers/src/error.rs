@@ -5,11 +5,18 @@
 //!   formula cell, a duration cell, an error cell, …). A refusal never comes
 //!   with a substituted or partially decoded value; it reports what was
 //!   found. Refusals are per cell: the caller already holds the address.
-//! * [`Guard`] — a whole-document refusal: the package, a part, or a table's
-//!   layout holds a fact the reader will not interpret (a compressed entry, a
-//!   row of an unproven storage version, a tile that is missing). A guard
-//!   carries a [`Location`] naming the table, tile and row where the fact is
-//!   known, and the resource bound it enforced.
+//! * [`Guard`] — a refusal of a fact the reader will not interpret: the
+//!   package, a part, or a table's layout (a compressed entry, a row of an
+//!   unproven storage version, a tile that is missing). A guard carries a
+//!   [`Location`] naming the table, tile and row where the fact is known,
+//!   and the resource bound it enforced. Most guards refuse the whole
+//!   document — an open that returns `Err(Guard)` yielded nothing. Some
+//!   address one lookup: [`Guard::NoTileFor`] and the column guard refuse
+//!   that address alone, the document stays open and every other address
+//!   stays readable (`every_remaining_guard_refuses_from_built_bytes`
+//!   proves it: the same table answers `Err(NoTileFor)` for row 0 and
+//!   reads row 256). Callers must not treat an address or
+//!   sheet-enumeration guard as an open failure.
 //! * [`FormatError`] — the bytes are not a package this reader can walk at
 //!   all: bad zip, bad chunk framing, a truncated record, two objects making
 //!   contradictory claims. Corruption, not interpretation.
@@ -18,8 +25,11 @@ use std::fmt;
 
 /// The crate's error type: a [`FormatError`] (bytes that break the proven
 /// layout), a [`Refusal`] (cell content the specification does not prove), or
-/// a [`Guard`] (a whole-document refusal with its location). Match on it, or
-/// take one arm with [`Error::refusal`] / [`Error::guard`].
+/// a [`Guard`] (a fact the reader will not interpret, with its location).
+/// A guard is not automatically an open failure: guards reached through
+/// `Table::cell` or `Document::sheets` refuse that one lookup while the
+/// opened document and its other addresses stay usable — see [`Guard`].
+/// Match on it, or take one arm with [`Error::refusal`] / [`Error::guard`].
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum Error {
@@ -40,7 +50,10 @@ impl Error {
         }
     }
 
-    /// The whole-document gate behind this error, if it is one.
+    /// The gate behind this error, if it is one. Not every guard failed
+    /// an open: the address and enumeration guards (`NoTileFor`,
+    /// `ColumnBeyondTable`, `SheetsUnproven`) refuse a single lookup on a
+    /// document that opened and stays readable elsewhere.
     pub fn guard(&self) -> Option<&Guard> {
         match self {
             Error::Guard(guard) => Some(guard),
@@ -78,10 +91,13 @@ impl fmt::Display for Location {
     }
 }
 
-/// A whole-document refusal: a fact about the package, a part, or a table's
-/// layout that the reader will not interpret, with the [`Location`] where the
-/// fact is known. Match on this to tell the user which feature a document
-/// uses or which bound a hostile file crossed.
+/// A fact about the package, a part, or a table's layout that the reader
+/// will not interpret, with the [`Location`] where the fact is known. Most
+/// guards refuse the whole document; the address and enumeration guards
+/// (`NoTileFor`, `ColumnBeyondTable`, `SheetsUnproven`) refuse only the
+/// lookup that reached them, and the document stays open and readable at
+/// every other address. Match on this to tell the user which feature a
+/// document uses or which bound a hostile file crossed.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum Guard {
@@ -157,6 +173,9 @@ pub enum Guard {
     TileMissing { at: Location, ordinal: u64, tile: u64 },
     #[error("{at} names shared string list {list}, but the package holds no data list object with that identifier")]
     DataListMissing { at: Location, list: u64 },
+    /// One address is refused, not the document: the table opened and
+    /// every row its tiles do cover still reads (the guard's own test
+    /// reads row 256 beside this refusal of row 0).
     #[error("{at} holds no tile covering that row, so its content is unknown rather than empty")]
     NoTileFor { at: Location },
     #[error("{at} covers {columns} columns, so column {requested} lies outside the table")]
@@ -265,6 +284,94 @@ pub enum FormatError {
         declared: u64,
         /// The bytes the entries actually consumed.
         consumed: u64,
+    },
+    /// The directory's declared range is not the directory the end record
+    /// closes: the stated bytes do not end where the end-of-central-directory
+    /// record begins. A range ending early leaves entries outside it unread —
+    /// an index part, and the tables in it, vanish from an `Ok` document.
+    /// The sum is computed with checked addition, so a range that cannot be
+    /// represented on a 32-bit target reports this error rather than
+    /// overflowing.
+    #[error(
+        "the central directory declares {size} bytes from byte {offset}, but the end-of-central-directory record begins at byte {eocd} — the declared range does not end exactly where the record begins"
+    )]
+    CentralDirectoryRange {
+        /// The offset the end record declares for the directory.
+        offset: usize,
+        /// The size the end record declares for the directory.
+        size: u64,
+        /// Where the end-of-central-directory record actually begins.
+        eocd: usize,
+    },
+    /// A central-directory entry claims room inside the directory as its
+    /// extra field or comment. All 2,130 central entries of the 49
+    /// measured documents carry neither, and either one, sized up, lets
+    /// an entry swallow the next entry's header while every total the
+    /// walk checks still adds up — so the swallowed entry, an index part
+    /// with a table in it, never opens.
+    #[error(
+        "central directory entry {name} declares {extra} bytes of extra field and {comment} bytes of comment inside the directory, which the measured layout carries neither and which could hide the next entry"
+    )]
+    CentralDirectoryEntryTail {
+        /// The entry's archive name.
+        name: String,
+        /// The extra-field length the entry declares.
+        extra: u16,
+        /// The comment length the entry declares.
+        comment: u16,
+    },
+    /// The directory does not begin where the measured layout begins it:
+    /// with the entry whose local header is the file's first four bytes.
+    /// Bytes before a later start are an entry the walk never reads.
+    #[error(
+        "the first central-directory entry names its local header at byte {offset}, but the measured layout opens the file with that header at byte 0 — bytes before the declared start hold an entry the walk would never read"
+    )]
+    CentralDirectoryStart {
+        /// The local offset the first entry declares.
+        offset: u32,
+    },
+    /// A central-directory entry opens its name with `Index/` but does
+    /// not close it with the `.iwa` suffix. Measured across the 49
+    /// documents: no entry starts `Index/` without the suffix — the two
+    /// always travel together. A name split apart is a flipped byte in
+    /// the name that used to select an index part; read past in silence,
+    /// it drops a table and still answers `Ok`.
+    #[error("central-directory entry {name} opens Index/ without the .iwa suffix the measured layout joins to every part under it")]
+    IndexNameWithoutIwa {
+        /// The entry's archive name.
+        name: String,
+    },
+    /// The mirror image: a name closes with `.iwa` outside `Index/`.
+    /// The measured set is the same — no entry ends `.iwa` outside the
+    /// index — and the same silent loss follows: the part is skipped.
+    #[error("central-directory entry {name} closes .iwa outside Index/, where the measured layout keeps every object part")]
+    IwaNameOutsideIndex {
+        /// The entry's archive name.
+        name: String,
+    },
+    /// A local file header lacks the zip `PK\x03\x04` signature: the bytes
+    /// at that offset are not a local header at all.
+    #[error("byte {offset} of zip entry {name} is not a local file header: the signature is missing")]
+    LocalHeaderSignature {
+        /// The central entry's archive name.
+        name: String,
+        /// The offset the central entry named.
+        offset: usize,
+    },
+    /// The local file header a central entry names does not agree with the
+    /// entry that named it: the stored name bytes differ, or either
+    /// declared size does. All 2,130 entries of the 49 measured documents
+    /// agree on both halves. A disagreement lets one entry's bytes be
+    /// served under another entry's name — the hidden part answers as a
+    /// table no one declared.
+    #[error("the local header at byte {offset} does not agree with central-directory entry {name}: {detail}")]
+    LocalHeaderMismatch {
+        /// The central entry's archive name.
+        name: String,
+        /// The local header's offset.
+        offset: usize,
+        /// Which half disagrees.
+        detail: String,
     },
     #[error("the zip central directory is truncated at offset {offset}")]
     CentralDirectoryTruncated { offset: usize },

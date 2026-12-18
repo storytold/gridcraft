@@ -65,7 +65,14 @@ pub(crate) const WALKED_RETENTION_OVERHEAD: usize = 128;
 pub(crate) const WALKED_TYPES: [u64; 3] = [6001, 6002, 6005];
 
 /// What one collected `MessageInfo` entry costs the temporary vector: the
-/// tuple, its slot in the growing vector and the version copy's header.
+/// tuple, its slot in the growing vector and their headers. The entry no
+/// longer owns a version copy — the version is borrowed from the stream
+/// until the retention charge buys a copy — so the length this joins with
+/// at the declaration is charged as DECLARED content, on purpose: a
+/// declaration storm pays for the bytes it states before the walk knows
+/// which objects it will retain. Walked objects pay again for the real
+/// copy at retention; the double payment for those is the honest price of
+/// refusing storms before they allocate.
 const MESSAGE_INFO_TEMPORARY_OVERHEAD: usize = 64;
 
 /// Walks the fields of one message body LAZILY: each `next` parses exactly
@@ -321,7 +328,11 @@ fn parse_objects(
         let envelope = stream.get(body_at..envelope_end).ok_or_else(|| broken(pos, "envelope runs off the stream".to_string()))?;
 
         let mut identifier: Option<u64> = None;
-        let mut infos: Vec<(u64, Option<Vec<u8>>, usize)> = Vec::new();
+        // The version is held BORROWED from the decompressed stream: it can
+        // run the length of the part, and a copy made at declaration would be
+        // allocated before the charge below pays for it. Only the retention
+        // charge, below, buys a copy — of the objects this reader keeps.
+        let mut infos: Vec<(u64, Option<&[u8]>, usize)> = Vec::new();
         for item in fields(envelope, "ArchiveInfo") {
             let (number, value) = item.map_err(|why| broken(pos, why))?;
             match (number, &value) {
@@ -334,7 +345,7 @@ fn parse_objects(
                 (1, _) => return Err(broken(pos, "ArchiveInfo carries its identifier with the wrong wire type".to_string())),
                 (2, Field::Bytes(mi)) => {
                     let mut type_number = None;
-                    let mut version: Option<Vec<u8>> = None;
+                    let mut version: Option<&[u8]> = None;
                     let mut length = None;
                     for item in fields(mi, "MessageInfo") {
                         let (g, v) = item.map_err(|why| broken(pos, why))?;
@@ -349,7 +360,7 @@ fn parse_objects(
                                 if version.is_some() {
                                     return Err(broken(pos, "MessageInfo repeats its version".to_string()));
                                 }
-                                version = Some(v.to_vec());
+                                version = Some(*v);
                             }
                             (3, Field::Varint(v)) => {
                                 if length.is_some() {
@@ -370,11 +381,14 @@ fn parse_objects(
                     // The envelope walk collects one temporary entry per
                     // declaration, and a single `ArchiveInfo` may repeat
                     // six stored bytes millions of times. The entry — its
-                    // tuple, its vector slot, the growth slack and the
-                    // version copy — is charged as it arrives, so the
-                    // temporary can never outrun the budget that pays for
-                    // it. The charge is not refunded: the same budget
-                    // that limits retention limits declaration storms.
+                    // tuple, its vector slot and the growth slack — is
+                    // charged as it arrives, together with the length of
+                    // the version the entry names (declared content,
+                    // borrowed, not yet copied: see
+                    // MESSAGE_INFO_TEMPORARY_OVERHEAD), so the temporary
+                    // can never outrun the budget that pays for it. The
+                    // charge is not refunded: the same budget that limits
+                    // retention limits declaration storms.
                     charge(MESSAGE_INFO_TEMPORARY_OVERHEAD + version.as_ref().map_or(0, |held| held.len()))?;
                     infos.push((type_number, version, length));
                 }
@@ -419,7 +433,7 @@ fn parse_objects(
                 // The version vector is retained beside the payload, so it
                 // is charged with the same care as both.
                 charge(payload_bytes.len() + version.as_ref().map_or(0, |held| held.len()) + WALKED_RETENTION_OVERHEAD)?;
-                out.push(Object { identifier, type_number, version, payload: payload_bytes.to_vec() });
+                out.push(Object { identifier, type_number, version: version.map(<[u8]>::to_vec), payload: payload_bytes.to_vec() });
             }
             at = end;
         }
@@ -534,6 +548,58 @@ mod tests {
         })
         .err();
         assert!(matches!(err, Some(Error::Guard(Guard::BudgetExceeded { .. }))), "{err:?}");
+    }
+
+    #[test]
+    fn a_long_version_field_is_charged_at_its_declaration() {
+        // The declaration's charged bytes include the version copy: a
+        // MessageInfo whose version field does not fit the remaining
+        // budget refuses AT the declaration, before the walk holds
+        // anything. The version is not bounded by the 65,536-byte chunk:
+        // its field can run the length of the decompressed part, so the
+        // copy must be charged before it exists — kept borrowed until
+        // the retention charge pays for it. (The ordering itself is
+        // visible in the code; allocation timing is not externally
+        // observable, and no test pretends otherwise.)
+        fn vi(mut value: u64) -> Vec<u8> {
+            let mut out = Vec::new();
+            loop {
+                let byte = (value & 0x7f) as u8;
+                value >>= 7;
+                if value == 0 {
+                    out.push(byte);
+                    return out;
+                }
+                out.push(byte | 0x80);
+            }
+        }
+        let version = vec![0xABu8; 4_000];
+        let mut mi = vec![0x08, 0x01]; // type 1, unwalked
+        mi.push(0x12);
+        mi.extend(vi(version.len() as u64));
+        mi.extend(&version);
+        mi.extend([0x18, 0x00]); // payload length 0
+        let mut env = vec![0x08, 0x09]; // identifier 9
+        env.push(0x12);
+        env.extend(vi(mi.len() as u64));
+        env.extend(&mi);
+        let stream: Vec<u8> = [vi(env.len() as u64), env].concat();
+        let err = parse_objects("t.iwa", &stream, &mut Vec::new(), &mut false, &mut |used| {
+            if used > 4_000 {
+                return Err(Error::from(Guard::BudgetExceeded { limit: 4_000 }));
+            }
+            Ok(())
+        })
+        .err();
+        assert!(
+            matches!(err, Some(Error::Guard(Guard::BudgetExceeded { .. }))),
+            "the version bytes count against the budget at the declaration; got {err:?}"
+        );
+        // Control: a budget that covers 64 + 4,000 walks the declaration
+        // and still retains nothing (type 1 is unwalked).
+        let mut out = Vec::new();
+        parse_objects("t.iwa", &stream, &mut out, &mut false, &mut |_| Ok(())).expect("the declaration fits a real budget");
+        assert!(out.is_empty(), "unwalked type 1 keeps nothing");
     }
 
     #[test]

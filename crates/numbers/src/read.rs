@@ -115,6 +115,13 @@ struct Tile {
 /// node — charged when the row is kept, so a tile's retained memory is
 /// bounded by what the package budget saw.
 const ROW_RETENTION_OVERHEAD: usize = 64;
+
+/// What one retained cell tail costs beyond the slots it holds: the same
+/// one-allocation charge the crate already applies to every retained
+/// allocation (`ROW_RETENTION_OVERHEAD`, `ENTRY_RETENTION_OVERHEAD`) —
+/// the `Box<[u32]>` header and the allocator's rounding. Charged at the
+/// row parse, once, never at the lookup.
+const CELL_TAIL_RETENTION_OVERHEAD: usize = 64;
 /// What one `Table` costs beyond the tiles and string list it shares: the
 /// struct, its vectors' headers and their amortized growth — charged the
 /// same way.
@@ -171,7 +178,8 @@ impl Document {
         // The same budget that paid for the package's bytes and the
         // retained payloads pays for everything assemble and the table,
         // tile and string-list parsers keep: rows, slot arrays, decoded
-        // lists and reference vectors. Nothing retained escapes the budget.
+        // lists, reference vectors and the cell tails the rows retain.
+        // Nothing retained escapes the budget.
         assemble(objects, saw_object, &mut |used| package.charge(used as u64))
     }
 }
@@ -663,8 +671,15 @@ fn fit_slots(raw: &[u16], buffer: &[u8], scale: u32) -> Result<Vec<u32>, String>
             }
             // The record at `previous` ends where the next declared start
             // begins, so that span IS the record's length — a span below
-            // the measured minimum makes this reading structurally
-            // impossible, not merely unlucky.
+            // the measured 12-byte minimum makes this reading structurally
+            // impossible, not merely unlucky. This is the ONLY length
+            // floor that eliminates a candidate: the round-five probes
+            // proved that a kind-specific floor (16 text, 20 date, 28
+            // number) reads a byte the other reading calls payload, and
+            // eliminating a candidate on that byte can pick the wrong
+            // unit silently — a substituted value, which no row rule may
+            // produce. Kind length is the decoder's business, per cell,
+            // where currency and formula records still refuse by name.
             if offset - previous < MIN_RECORD_LENGTH {
                 return Err(format!(
                     "the record at byte {previous} has only {} bytes before byte {offset}, below the {MIN_RECORD_LENGTH}-byte minimum record length",
@@ -803,7 +818,38 @@ impl Tile {
             }
             let table_slots = choose_unit(&raw_slots, buffer).map_err(|detail| Error::from(FormatError::RowRecord { detail }))?;
 
-            charge(buffer.len() + table_slots.len() * 4 + ROW_RETENTION_OVERHEAD)?;
+            // The widest retention the file can produce, paid once here at
+            // the row that keeps the cell buffer: every record's whole
+            // slots past the 12-byte header, four bytes each, plus one
+            // allocation charge per non-empty tail (round seven: the
+            // charge lived at the lookup, so sweeping the same opened
+            // document twice charged the same tails twice and the second
+            // sweep refused with `BudgetExceeded` while nothing new was
+            // kept). A cell that later refuses to decode never allocates
+            // its tail, so this upper bound over-charges it and cannot
+            // under-charge a kept one. No refund on drop: `Cell` is
+            // public and cloneable, and a refund would under-count.
+            let mut tail_retention = 0usize;
+            // The record starts are the retained slot values — the byte
+            // offsets the span gate in `fit_slots` checked, scaled by the
+            // row's unit (word-unit rows store quarter-positions, and the
+            // unscaled values would charge the wrong bytes: round eight).
+            // The array is the row's own, not trimmed to any column
+            // count; a `u32::from(NO_CELL)` mark per gap pays nothing.
+            let mut starts: Vec<usize> = table_slots
+                .iter()
+                .filter(|&&offset| offset != u32::from(NO_CELL))
+                .map(|&offset| usize::try_from(offset).unwrap_or(usize::MAX))
+                .collect();
+            starts.push(buffer.len());
+            for pair in starts.windows(2) {
+                let slots = pair[1].saturating_sub(pair[0]).saturating_sub(MIN_RECORD_LENGTH) / 4;
+                if slots > 0 {
+                    tail_retention += slots * 4 + CELL_TAIL_RETENTION_OVERHEAD;
+                }
+            }
+
+            charge(buffer.len() + table_slots.len() * 4 + ROW_RETENTION_OVERHEAD + tail_retention)?;
             if rows.insert(index, StoredRow { buffer: buffer.to_vec(), offsets: table_slots }).is_some() {
                 return Err(bad(format!("tile {identifier} stores row {index} twice")));
             }
@@ -826,11 +872,16 @@ mod tests {
     use crate::value::CellValue;
 
     /// A buffer of `count` records, each `width` bytes, each starting with
-    /// the `05 <kind>` header a row's slots must land on.
+    /// the `05 <kind>` header a row's slots must land on. The kind is text:
+    /// every width here (24, 36) is at least a text record's 16-byte read.
+    /// The byte this used to carry — 0x02, number — asked a 24-byte span to
+    /// hold a 28-byte read, a record no file can hold; the kind byte is
+    /// decoration for a slot-unit test, and it must at least name a kind
+    /// the span can frame.
     fn packed(count: usize, width: usize) -> Vec<u8> {
         let mut buffer = Vec::new();
         for i in 0..count {
-            let mut record = vec![0x05u8, 0x02];
+            let mut record = vec![0x05u8, crate::value::KIND_TEXT];
             record.resize(width, (i % 251) as u8 + 1);
             buffer.extend_from_slice(&record);
         }
@@ -1407,14 +1458,83 @@ mod tests {
         // start 4 bytes after a record that cannot be shorter than 12, so
         // only the word candidate is structurally valid and it must win —
         // the span between EVERY pair of starts is checked, not only the
-        // room after the last one.
+        // room after the last one. (The kind byte reads 03, text — the
+        // record this test's comment has always described; the 02 it
+        // carried was the number kind, whose 28-byte floor the round-2
+        // finding exposes and would have refused BOTH readings of the
+        // 16-byte span, for reasons this test never meant to probe.)
         let mut buffer = vec![0u8; 28];
         buffer[0] = 0x05;
-        buffer[1] = 0x02;
+        buffer[1] = crate::value::KIND_TEXT;
         buffer[4] = 0x05;
         buffer[16] = 0x05;
         let unit = choose_unit(&[0u16, 4], &buffer).expect("the word reading is the only structurally valid candidate");
         assert_eq!(unit, vec![0u32, 16], "the word reading frames both records");
+    }
+
+    #[test]
+    fn the_ambiguous_row_from_the_round_five_probe_still_refuses() {
+        // The reviewer's round-five trigger 1, proven against the
+        // working tree: slots [0, 12], a 60-byte buffer with `05 02`
+        // at byte 0 and `05 00` at bytes 12 and 48. BOTH readings pass
+        // the 12-byte span floor, so this row is a genuine tie — and a
+        // kind byte sitting at a candidate start must never select a
+        // floor that eliminates the other reading: that byte is
+        // evidence only for the reading that calls it a record header,
+        // and choosing on it can serve every cell at the wrong offset.
+        // A substituted value is the failure this crate forbids above
+        // all others, so the row refuses, named as the tie it is.
+        let mut buffer = vec![0u8; 60];
+        buffer[0] = 0x05;
+        buffer[1] = 0x02;
+        buffer[12] = 0x05;
+        buffer[48] = 0x05;
+        let err = choose_unit(&[0u16, 12], &buffer).err();
+        let detail = err.map(|why| why.to_string()).unwrap_or_default();
+        assert!(
+            detail.contains("both slot readings fit") && detail.contains("refusing rather than choosing"),
+            "the tie must still refuse, got: {detail}"
+        );
+    }
+
+    #[test]
+    fn per_cell_refusals_survive_the_row_and_open_the_document() {
+        // The reviewer's round-five trigger 2, proven against the
+        // working tree: a kind-2 record holding the euro footprint
+        // (byte 4 non-zero) and a computed record (byte 9 carrying the
+        // computed bit) are PER-CELL refusals — CurrencyCell and
+        // FormulaCell — on a document that opens. The row step must
+        // not kill them: the document opens, the refused cell refuses
+        // alone, and its empty neighbour still reads.
+        let mut euro = vec![0u8; 16];
+        euro[0] = 0x05;
+        euro[1] = crate::value::KIND_NUMBER;
+        euro[4] = 0x02; // the euro footprint byte
+        let mut computed = vec![0u8; 12];
+        computed[0] = 0x05;
+        computed[1] = crate::value::KIND_NUMBER;
+        computed[9] = 0x02; // the computed bit
+        let mut empty = vec![0u8; 12];
+        empty[0] = 0x05;
+        let buffer = [euro.as_slice(), computed.as_slice(), empty.as_slice()].concat();
+        let mut slots = vec![0xffu8; 510];
+        slots[0] = 0;
+        slots[1] = 0;
+        slots[2] = 16;
+        slots[3] = 0;
+        slots[4] = 28;
+        slots[5] = 0;
+        let row = [vfield(1, 0), vfield(2, 3), vfield(5, 5), bfield(6, &buffer), bfield(7, &slots)].concat();
+        let document =
+            assemble(vec![tile_object(Some(TILE_VERSION), &[row]), list_object(), table_object(900, 0, 3, Some(TABLE_VERSION))], true, &mut |_| {
+                Ok(())
+            })
+            .expect("the document opens: these refusals are per cell, not per document");
+        let cell = document.tables[0].cell(0, 0).err();
+        assert!(matches!(cell, Some(Error::Refusal(Refusal::CurrencyCell { .. }))), "the euro footprint refuses as CurrencyCell, got {cell:?}");
+        let cell = document.tables[0].cell(0, 1).err();
+        assert!(matches!(cell, Some(Error::Refusal(Refusal::FormulaCell { .. }))), "the computed record refuses as FormulaCell, got {cell:?}");
+        assert_eq!(document.tables[0].cell(0, 2).unwrap().value, CellValue::Empty, "the empty neighbour reads");
     }
 
     #[test]
@@ -1452,6 +1572,175 @@ mod tests {
         assert!(calls.iter().any(|&used| used > 512), "the refusal came from the row charge, whose size is {calls:?}");
         // Control: the same tile reads when the row fits the budget.
         Tile::parse(TILE_ID, &payload, 255, 900, &mut |_| Ok(())).expect("the tile reads when the row fits");
+    }
+
+    #[test]
+    fn a_stored_empty_record_reports_its_tail_slots() {
+        // The `Cell` contract: stored tail slots are reported as stored —
+        // never silently dropped. A kind-0 record with one u32 after the
+        // 12-byte header must surface that tail like every other kind
+        // does. (Every decoded kind-0 record in the 49 measured documents
+        // is exactly 12 bytes — measured, not assumed; this record is
+        // built.)
+        let mut record = empty_cell();
+        record.extend(7u32.to_le_bytes());
+        let row = [vfield(1, 0), vfield(2, 1), vfield(5, 5), bfield(6, &record), bfield(7, &slots_one_filled())].concat();
+        let payload = bfield(5, &row);
+        let tile = Tile::parse(TILE_ID, &payload, 255, 900, &mut |_| Ok(())).expect("the tile reads");
+        let stored = tile.rows.get(&0).expect("row 0 is stored");
+        let start = usize::try_from(stored.offsets[0]).expect("the filled slot names a start");
+        let cell = decode_record(&stored.buffer[start..], 0, None).expect("the record decodes");
+        assert_eq!(cell.value, CellValue::Empty, "kind 0 stays an empty cell");
+        assert_eq!(&*cell.tail_u32s, &[7u32], "the stored tail is reported as stored, not discarded");
+    }
+
+    #[test]
+    fn the_row_charge_covers_each_records_tail_once() {
+        // The round-seven placement: the tail pays at the row, where the
+        // buffer charge already lives — once, when the row is parsed and
+        // its cell buffer is kept. Relative form (no magic numbers): a
+        // row whose single record carries one tail slot pays exactly
+        // four bytes plus the one-allocation charge more than a row of
+        // the measured empty 12-byte record; and adding a second empty
+        // record grows the charge by the twelve bytes of buffer alone,
+        // because an empty tail allocates nothing.
+        let charges = |row: &Vec<u8>| {
+            let payload = bfield(5, row);
+            let mut calls: Vec<usize> = Vec::new();
+            Tile::parse(TILE_ID, &payload, 255, 900, &mut |used| {
+                calls.push(used);
+                Ok(())
+            })
+            .expect("the tile reads");
+            calls
+        };
+        let empty = charges(&plain_row(0));
+        assert_eq!(empty.len(), 1, "one row, one charge");
+        let mut one_tail = empty_cell();
+        one_tail.extend(7u32.to_le_bytes());
+        let tail_row = [vfield(1, 0), vfield(2, 1), vfield(5, 5), bfield(6, &one_tail), bfield(7, &slots_one_filled())].concat();
+        let tail = charges(&tail_row);
+        assert_eq!(tail.len(), 1, "one row, one charge");
+        // The row's buffer grows by the four bytes of the one slot (4) and
+        // the tail pays its slot again as RETENTION plus the allocation.
+        assert_eq!(
+            tail[0] - empty[0],
+            4 + 4 + CELL_TAIL_RETENTION_OVERHEAD,
+            "the one-slot tail charged its buffer byte, its retained slot and its allocation, once"
+        );
+        let mut two_empty = empty_cell();
+        two_empty.extend(empty_cell());
+        let mut slots = vec![0xffu8; 510];
+        slots[0] = 0;
+        slots[1] = 0;
+        slots[2] = 12;
+        slots[3] = 0;
+        let double = charges(&[vfield(1, 0), vfield(2, 2), vfield(5, 5), bfield(6, &two_empty), bfield(7, &slots)].concat());
+        assert_eq!(double[0] - empty[0], 12, "a second EMPTY record adds its buffer bytes and no tail charge");
+    }
+
+    #[test]
+    fn a_word_unit_row_pays_the_same_charge_as_the_same_bytes_read_as_byte_offsets() {
+        // The round-eight blocker: the tail charge read the UNSCALED slot
+        // values, so a word-unit row under-charged its retained tails —
+        // interior word pairs with a span of 15 or less charged nothing
+        // at all. The charge must not depend on the unit the row's slots
+        // are written in: the same records, the same retained bytes, the
+        // same charge. Both readings hold 60-byte records at byte 0 and
+        // byte 60 of a 120-byte buffer.
+        let mut buffer = vec![0u8; 120];
+        buffer[0] = 0x05;
+        buffer[60] = 0x05;
+        let slots = |values: [u16; 2]| {
+            let mut s = vec![0xffu8; 510];
+            for (i, v) in values.iter().enumerate() {
+                s[i * 2] = u8::try_from(v & 0xff).expect("u16 low");
+                s[i * 2 + 1] = u8::try_from(v >> 8).expect("u16 high");
+            }
+            s
+        };
+        let row_charge = |values: [u16; 2]| {
+            let row = [vfield(1, 0), vfield(2, 2), vfield(5, 5), bfield(6, &buffer), bfield(7, &slots(values))].concat();
+            let payload = bfield(5, &row);
+            let mut calls: Vec<usize> = Vec::new();
+            Tile::parse(TILE_ID, &payload, 255, 900, &mut |used| {
+                calls.push(used);
+                Ok(())
+            })
+            .expect("the row reads");
+            assert_eq!(calls.len(), 1, "one row, one charge");
+            calls[0]
+        };
+        // Words: 0 and 15 scaled by four land on bytes 0 and 60. The byte
+        // reading dies on buffer[15] not starting a record, so the word
+        // reading is the only one this row can mean.
+        let word = row_charge([0, 15]);
+        // Bytes: 0 and 60 start records; the word reading dies on 60*4
+        // past the buffer. Same row, same retention, other unit.
+        let byte = row_charge([0, 60]);
+        assert_eq!(word, byte, "the same retained bytes charge the same whatever unit the slots are written in");
+    }
+
+    #[test]
+    fn a_row_whose_tail_charge_the_budget_cannot_pay_refuses_at_parse() {
+        // The budget test, at the new placement: a row holding one kind-0
+        // record with a 64 KiB tail refuses at the row's own charge, one
+        // byte below the total the row needs, and fits at exactly that
+        // total. The refusal arrives before the row's buffer is kept.
+        let mut record = empty_cell();
+        record.resize(record.len() + 64 * 1024, 0);
+        let row = [vfield(1, 0), vfield(2, 1), vfield(5, 5), bfield(6, &record), bfield(7, &slots_one_filled())].concat();
+        let payload = bfield(5, &row);
+        let mut needed = 0usize;
+        Tile::parse(TILE_ID, &payload, 255, 900, &mut |used| {
+            needed += used;
+            Ok(())
+        })
+        .expect("the tile reads when the row is paid for");
+        assert!(needed >= 64 * 1024, "the row's charge covers the tail bytes");
+        let err = Tile::parse(TILE_ID, &payload, 255, 900, &mut |used| {
+            if used > needed - 1 {
+                return Err(Error::from(Guard::BudgetExceeded { limit: needed as u64 - 1 }));
+            }
+            Ok(())
+        })
+        .err();
+        assert!(matches!(err, Some(Error::Guard(Guard::BudgetExceeded { limit })) if limit == needed as u64 - 1), "{err:?}");
+        Tile::parse(TILE_ID, &payload, 255, 900, &mut |used| {
+            if used > needed {
+                return Err(Error::from(Guard::BudgetExceeded { limit: needed as u64 - 1 }));
+            }
+            Ok(())
+        })
+        .expect("the needed total fits");
+    }
+
+    #[test]
+    fn a_cell_lookup_charges_nothing_a_second_time() {
+        // The reviewer's double sweep: the tail charged on EVERY lookup
+        // and the budget never refunds, so the second sweep of the same
+        // document refused with `BudgetExceeded` while nothing new was
+        // retained. Now the row pays its tails once at the parse, and a
+        // lookup on an opened document charges nothing at all: neither
+        // sweep adds a charge call, and both sweeps read every cell.
+        let mut record = empty_cell();
+        record.resize(record.len() + 4096, 0);
+        let row = [vfield(1, 0), vfield(2, 1), vfield(5, 5), bfield(6, &record), bfield(7, &slots_one_filled())].concat();
+        let mut calls: Vec<usize> = Vec::new();
+        let document =
+            assemble(vec![tile_object(Some(TILE_VERSION), &[row]), list_object(), table_object(900, 0, 3, Some(TABLE_VERSION))], true, &mut |used| {
+                calls.push(used);
+                Ok(())
+            })
+            .expect("the open pays for the rows, tails included");
+        let charges_after_open = calls.len();
+        assert!(charges_after_open > 0, "the open charged the rows");
+        for sweep in 0..2 {
+            for (_row, _column, outcome) in document.tables[0].cells() {
+                outcome.expect("both sweeps read every cell: the tail was paid at the row, once");
+            }
+            assert_eq!(calls.len(), charges_after_open, "sweep {sweep} charged nothing new");
+        }
     }
 
     #[test]
