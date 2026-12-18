@@ -1358,3 +1358,105 @@ fn cut_and_paste_whole_table_moves_table_and_clears_source() {
     assert_eq!(dest.tables.len(), 2);
     assert!(dest.tables.iter().any(|t| t.name == "Sales" && t.range == RangeRef::parse("B2:C4").unwrap()));
 }
+
+#[test]
+fn table_copy_and_cut_reject_legacy_array_overlap() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C7", "values": [["Item", "Amount"], ["A", 10], ["B", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C7", "name": "Sales", "header": true})).unwrap();
+
+    // Multi-cell legacy CSE array at E5:F6.
+    s.execute("selection.set", json!({"range": "E5:F6"})).unwrap();
+    s.execute("cell.set", json!({"cell": "E5", "input": "={1,2;3,4}", "array": true})).unwrap();
+
+    // Copying or cutting the table onto a non-anchor cell of the legacy array must be rejected.
+    s.execute("edit.copy", json!({"range": "B5:C7"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "F6"})).is_err());
+    s.execute("edit.cut", json!({"range": "B5:C7"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "F6"})).is_err());
+
+    // Even pasting onto a range that overlaps the array without modifying its non-anchor cells
+    // (here a blank table cell over F5 while anchor E5 survives) must refuse to place a table
+    // over the surviving array.
+    s.execute("range.setValues", json!({"range": "H5:I6", "values": [["H1", "H2"], ["", ""]]})).unwrap();
+    s.execute("insert.table", json!({"range": "H5:I6", "name": "BlankTbl", "header": true})).unwrap();
+    s.execute("edit.copy", json!({"range": "H5:I6"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "F4"})).is_err());
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().tables.len(), 2);
+}
+
+#[test]
+fn table_copy_generates_valid_bounded_names_and_clears_column_bindings() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:B2", "values": [["H1", "H2"], [1, 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B2", "name": "Q", "header": true})).unwrap();
+    {
+        let t = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables[0];
+        t.columns[0].unique_name = Some("ColUnique".into());
+        t.columns[0].query_field_id = Some(42);
+        t.columns[0].xml =
+            Some(gridcraft_model::XmlColumnPr { map_id: 1, xpath: "/root/item".into(), data_type: "string".into(), denormalized: false });
+    }
+
+    s.execute("edit.copy", json!({"range": "A1:B2"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let copy = sh.tables.iter().find(|t| t.range == RangeRef::parse("D1:E2").unwrap()).unwrap();
+    assert!(crate::cmd::insert::table::valid_table_name(&copy.name), "generated name `{}` must be valid", copy.name);
+    assert!(copy.columns[0].unique_name.is_none());
+    assert!(copy.columns[0].query_field_id.is_none());
+    assert!(copy.columns[0].xml.is_none());
+
+    // 255-character table name stays within 255 characters when copied.
+    let long_name = "A".repeat(255);
+    s.execute("range.setValues", json!({"range": "A5:B6", "values": [["H1", "H2"], [1, 2]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A5:B6", "name": long_name, "header": true})).unwrap();
+    s.execute("edit.copy", json!({"range": "A5:B6"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D5"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let long_copy = sh.tables.iter().find(|t| t.range == RangeRef::parse("D5:E6").unwrap()).unwrap();
+    assert!(long_copy.name.chars().count() <= 255);
+    assert!(crate::cmd::insert::table::valid_table_name(&long_copy.name));
+
+    // Tiled copy across many rows allocates unique sequential names in one pass.
+    s.execute("edit.copy", json!({"range": "A1:B2"})).unwrap();
+    s.execute("selection.set", json!({"range": "G1:H40"})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let unique: std::collections::HashSet<&str> = sh.tables.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(sh.tables.len(), 24);
+    assert_eq!(unique.len(), 24);
+}
+
+#[test]
+fn table_copy_and_cut_relocate_column_and_custom_totals_formulas() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:D7", "values": [["Item", "Val", "Double"], ["A", 10, "=C6*2"], ["B", 20, "=C7*2"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:D7", "name": "CalcTbl", "header": true})).unwrap();
+    {
+        let t = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables[0];
+        t.columns[2].formula = Some("C6*2".into());
+        t.columns[2].totals = gridcraft_model::TotalsFn::Custom;
+        t.columns[2].totals_label = Some("SUM(D6:D7)".into());
+    }
+
+    // Copy B5:D7 -> F10:H12 (dr = +5, dc = +4).
+    s.execute("edit.copy", json!({"range": "B5:D7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "F10"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let copied = sh.tables.iter().find(|t| t.range == RangeRef::parse("F10:H12").unwrap()).unwrap();
+    assert_eq!(copied.columns[2].formula.as_deref(), Some("G11*2"));
+    assert_eq!(copied.columns[2].totals_label.as_deref(), Some("SUM(H11:H12)"));
+
+    // Cut B5:D7 -> J15:L17 (dr = +10, dc = +8).
+    s.execute("edit.cut", json!({"range": "B5:D7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "J15"})).unwrap();
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    let moved = sh.tables.iter().find(|t| t.range == RangeRef::parse("J15:L17").unwrap()).unwrap();
+    assert_eq!(moved.columns[2].formula.as_deref(), Some("K16*2"));
+    assert_eq!(moved.columns[2].totals_label.as_deref(), Some("SUM(L16:L17)"));
+}
