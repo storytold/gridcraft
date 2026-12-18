@@ -349,6 +349,16 @@ fn replace_drawing_block(xml: &str, open: &str, close: &str, with: &str) -> Stri
 /// `moved_to` is given, the picture's anchor is moved to that (row, col) first, as an older
 /// GridCraft user moving the fallback picture would.
 fn legacy_picture_save_moved(bytes: &[u8], moved_to: Option<(u32, u32)>) -> Vec<u8> {
+    legacy_picture_save_with(bytes, moved_to, None)
+}
+
+/// Rewrites a written package the way an older GridCraft saves it, shrinking the fallback
+/// picture's box to `(col_off, row_off)` EMU at the anchor's cell.
+fn legacy_picture_save_resized(bytes: &[u8], col_off: i64, row_off: i64) -> Vec<u8> {
+    legacy_picture_save_with(bytes, None, Some((col_off, row_off)))
+}
+
+fn legacy_picture_save_with(bytes: &[u8], moved_to: Option<(u32, u32)>, resized_to: Option<(i64, i64)>) -> Vec<u8> {
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).expect("a zip");
     let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default();
@@ -370,6 +380,12 @@ fn legacy_picture_save_moved(bytes: &[u8], moved_to: Option<(u32, u32)>) -> Vec<
                     row + 2
                 );
                 xml = replace_drawing_block(&xml, "<xdr:from>", "</xdr:from>", &from);
+                xml = replace_drawing_block(&xml, "<xdr:to>", "</xdr:to>", &to);
+            }
+            if let Some((col_off, row_off)) = resized_to {
+                let to = format!(
+                    "<xdr:to><xdr:col>0</xdr:col><xdr:colOff>{col_off}</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>{row_off}</xdr:rowOff></xdr:to>"
+                );
                 xml = replace_drawing_block(&xml, "<xdr:to>", "</xdr:to>", &to);
             }
             data = xml.into_bytes();
@@ -531,6 +547,32 @@ fn an_older_gridcraft_save_that_moved_the_picture_recovers_the_stroke_there() {
     assert_eq!(got.anchor.dy, 0.0);
     assert_eq!(got.text, original.text);
     assert_eq!(got.ink, original.ink);
+}
+
+/// Resizing the fallback picture does not shrink the recovered stroke's bounds: the trace points
+/// do not scale with the box, so the next save keeps the whole trace on its full-size fallback.
+#[test]
+fn an_older_gridcraft_save_that_resized_the_picture_keeps_the_trace_bounds() {
+    let key = "{33333333-2222-3333-4444-555555555555}";
+    let wb = with_shape(ink_shape(1, key));
+    let original = wb.sheets[0].shapes[0].clone();
+    let bytes = write_xlsx(&wb).expect("writes");
+    // The picture's box shrinks to 60 × 30 px (571500 × 285750 EMU) at the same A1 anchor.
+    let resized = legacy_picture_save_resized(&bytes, 571_500, 285_750);
+    let (back, _) = read_xlsx(&resized).expect("reads");
+    assert!(back.sheets[0].images.is_empty(), "the resized picture is replaced by the editable stroke");
+    let got = &back.sheets[0].shapes[0];
+    assert_eq!(got.anchor, original.anchor, "the trace's full 120 × 60 bounds are kept, not the shrunken picture's");
+    assert_eq!(got.text, original.text);
+    let second = write_xlsx(&back).expect("writes");
+    let png = zip_part(&second, "xl/media/image1.png");
+    let decoder = png::Decoder::new(std::io::Cursor::new(png));
+    let mut reader = decoder.read_info().expect("a PNG");
+    let mut buf = vec![0; reader.output_buffer_size().expect("output buffer size")];
+    let info = reader.next_frame(&mut buf).expect("frame");
+    assert_eq!((info.width, info.height), (120, 60), "the regenerated fallback canvas matches the trace bounds");
+    let painted_at_right = (0..info.height).any(|y| (100..info.width).any(|x| buf[((y * info.width + x) * 4 + 3) as usize] > 0));
+    assert!(painted_at_right, "the whole trace stays in the fallback, not clipped to the resized picture");
 }
 
 /// A preserved chart sheet the passthrough keeps spends one of the reader's `<sheet>` slots, so

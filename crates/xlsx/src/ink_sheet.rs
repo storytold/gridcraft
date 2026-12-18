@@ -515,8 +515,16 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) {
                 id: image.id,
                 kind: ShapeKind::Ink,
                 // The picture's anchor is where the older build left the stroke (possibly moved
-                // since the trace was written); the trace supplies the editable geometry and brush.
-                anchor: image.anchor,
+                // since the trace was written); the trace supplies the editable points and their
+                // bounds, since the points do not scale with the picture's box.
+                anchor: Anchor {
+                    cell: image.anchor.cell,
+                    dx: image.anchor.dx,
+                    dy: image.anchor.dy,
+                    width: trace.anchor.width,
+                    height: trace.anchor.height,
+                    mode: image.anchor.mode,
+                },
                 fill: trace.fill,
                 line: trace.line,
                 text: trace.text.clone(),
