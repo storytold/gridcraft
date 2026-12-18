@@ -181,50 +181,81 @@ fn optimise(ev: &mut Evaluator, m: &Model, goal: Goal, x0: &[f64], bounds: Bound
 }
 
 /// Rounds `x` to each variable cell's displayed precision when enabled and verifies that the
-/// committed values still satisfy every bound, integrality and general constraint.
+/// committed values still satisfy every bound, integrality and general constraint, and still
+/// reach a Value Of target.
 ///
-/// A point rounding leaves alone keeps the method's own verdict. A rounded point is checked with
-/// an absolute tolerance (Constraint Precision, plus floating-point noise in proportion to the
-/// bound): one relative to the bound grows to a whole displayed step at large values (1 at a
-/// million) and would accept the very violations rounding causes.
-fn verify_displayed_solution(wb: &Workbook, sheet: usize, ev: &mut Evaluator, prob: &problem::Problem, x: Vec<f64>) -> Option<Vec<f64>> {
+/// The methods search on unrounded values (rounded trial inputs would flatten their gradients);
+/// only the point to commit is rounded. A point rounding leaves alone keeps the method's own
+/// verdict. A rounded point is checked with an absolute tolerance (Constraint Precision, plus
+/// floating-point noise in proportion to the values compared): one relative to the bound grows
+/// to a whole displayed step at large values (1 at a million) and would accept the very
+/// violations rounding causes.
+fn verify_displayed_solution(wb: &Workbook, ev: &mut Evaluator, prob: &problem::Problem, goal: Goal, x: Vec<f64>) -> Option<Vec<f64>> {
     if !wb.calc.precision_as_displayed {
         return Some(x);
     }
     let mut prec = gridcraft_calc::DisplayedPrecision::new();
-    let rounded: Vec<f64> = ev.vars.iter().zip(&x).map(|(c, v)| prec.round(wb, sheet, *c, *v)).collect();
+    let rounded: Vec<f64> = ev.vars.iter().zip(&x).map(|(c, v)| prec.round(wb, ev.sheet, *c, *v)).collect();
     if rounded.iter().any(|v| !v.is_finite()) {
         return None;
     }
     if rounded.iter().zip(&x).all(|(r, v)| r.to_bits() == v.to_bits()) {
         return Some(x);
     }
-    let tol = |b: f64| PRECISION + 1e-12 * b.abs();
+    let tol = |a: f64, b: f64| PRECISION + 1e-12 * a.abs().max(b.abs());
     for ((&v, &lo), &hi) in rounded.iter().zip(&prob.lo).zip(&prob.hi) {
-        if v < lo - tol(lo) || v > hi + tol(hi) {
+        if v < lo - tol(lo, v) || v > hi + tol(hi, v) {
             return None;
         }
     }
     for (&v, &is_int) in rounded.iter().zip(&prob.integer) {
-        if is_int && (v - v.round()).abs() > tol(v) {
+        if is_int && (v - v.round()).abs() > tol(v, 0.0) {
             return None;
         }
     }
-    if !prob.rows.is_empty() {
-        ev.budget = ev.budget.saturating_add(1);
-        let p = ev.eval(&rounded)?;
-        if !p.f.is_finite() || p.g.iter().any(|v| !v.is_finite()) {
+    // The objective and both sides of every row, read directly so a cell-valued right side
+    // scales the tolerance by its own magnitude.
+    let mut reads = vec![(ev.sheet, ev.objective)];
+    for r in &prob.rows {
+        reads.push((ev.sheet, r.lhs));
+        if let Some(c) = r.rhs {
+            reads.push((ev.sheet, c));
+        }
+    }
+    let read_at = |ev: &mut Evaluator, x: &[f64]| {
+        ev.evals += 1;
+        let sets: Vec<(usize, CellRef, Value)> = ev.vars.iter().zip(x).map(|(c, v)| (ev.sheet, *c, Value::number(*v))).collect();
+        ev.trial.run(&sets, &reads).iter().map(as_num).collect::<Vec<f64>>()
+    };
+    let vals = read_at(ev, &rounded);
+    let mut it = vals.iter().copied();
+    let f = it.next().unwrap_or(f64::NAN);
+    if !f.is_finite() {
+        return None;
+    }
+    for r in &prob.rows {
+        let l = it.next().unwrap_or(f64::NAN);
+        let rv = if r.rhs.is_some() { it.next().unwrap_or(f64::NAN) } else { r.rhs_const };
+        if !l.is_finite() || !rv.is_finite() {
             return None;
         }
-        for (g, r) in p.g.iter().zip(&prob.rows) {
-            let viol = match r.sense {
-                lp::Sense::Le => *g,
-                lp::Sense::Ge => -*g,
-                lp::Sense::Eq => g.abs(),
-            };
-            if viol > tol(r.rhs_const) {
-                return None;
-            }
+        let g = l - rv;
+        let viol = match r.sense {
+            lp::Sense::Le => g,
+            lp::Sense::Ge => -g,
+            lp::Sense::Eq => g.abs(),
+        };
+        if viol > tol(l, rv) {
+            return None;
+        }
+    }
+    // A Value Of target is an equality too (Simplex adds it outside `prob.rows`): rounding may not
+    // move the objective further from it than the method's own point was.
+    if let Goal::Value(target) = goal {
+        let unrounded = read_at(ev, &x).first().copied().unwrap_or(f64::NAN);
+        let reached = if unrounded.is_finite() { (unrounded - target).abs() } else { 0.0 };
+        if (f - target).abs() > reached + tol(f, target) {
+            return None;
         }
     }
     Some(rounded)
@@ -288,7 +319,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let Solve { outcome, not_linear, evo_end } =
         optimise(&mut ev, &model, model.goal, &x0, Bounds { lo: &prob.lo, hi: &prob.hi, integer: &prob.integer }, gap);
     let outcome = match outcome {
-        Outcome::Solved(x, obj, converged) if !not_linear => match verify_displayed_solution(&d.wb, model.sheet, &mut ev, &prob, x) {
+        Outcome::Solved(x, obj, converged) if !not_linear => match verify_displayed_solution(&d.wb, &mut ev, &prob, model.goal, x) {
             Some(x) => Outcome::Solved(x, obj, converged),
             None => Outcome::Infeasible,
         },
