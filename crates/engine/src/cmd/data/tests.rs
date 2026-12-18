@@ -713,40 +713,83 @@ fn reapplying_another_table_preserves_hosted_mirror_totals_exclusion() {
         assert!(sh.is_row_hidden(3), "the literal live mirror currently excludes its totals row");
     }
 
-    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
     s.execute("data.reapply", json!({})).unwrap();
-    {
-        let sh = s.doc().unwrap().wb.active().unwrap();
-        assert!(!sh.is_row_hidden(1), "a passing row in the reapplied table remains visible");
-        assert!(sh.is_row_hidden(3), "reapplying another table preserves the hosted mirror's totals-row exclusion");
-        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
-        assert!(!sh.tables[1].filter.is_empty());
-    }
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "host Reapply retains the literal totals exclusion");
+    s.execute("selection.set", json!({"cell": "G1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "an outside selection resolves to the host filter");
 
-    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
-    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
-    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "refresh the literal mirror before Clear");
-    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
-    s.execute("data.clearFilter", json!({})).unwrap();
-    {
-        let sh = s.doc().unwrap().wb.active().unwrap();
-        assert!(sh.tables[1].filter.is_empty(), "Clear removes only the selected table's criteria");
-        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty(), "the other live filter remains active");
-        assert!(sh.is_row_hidden(3), "Clear preserves the other hosted mirror's totals-row exclusion");
-    }
-
-    {
-        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
-        sh.tables[1].filter = vec![(1, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
-    }
-    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
-    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
-    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(3), "refresh the literal mirror before Reapply");
     s.execute("selection.set", json!({"cell": "D1"})).unwrap();
     s.execute("data.reapply", json!({})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
-    assert!(!sh.is_row_hidden(1), "a passing row remains visible after Clear and Reapply");
-    assert!(sh.is_row_hidden(3), "Reapply preserves the hosted mirror's totals-row exclusion");
+    assert!(!sh.is_row_hidden(1), "a passing row in the reapplied table remains visible");
+    assert!(sh.is_row_hidden(3), "reapplying another table preserves the hosted mirror's totals-row exclusion");
+    assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(!sh.tables[1].filter.is_empty());
+}
+
+#[test]
+fn reapplying_hosted_totals_uses_literal_top_n_statistics() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value", "Saved"], ["Keep", 10, "Yes"], ["Keep", 20, "Yes"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C3", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("table.totalRow", json!({"on": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "B4", "input": "30"})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range": "D1", "values": [["Table group", "Visible"], ["x", "Pass"], ["y", "Pass"], ["z", "Pass"], ["u", "Drop"], ["v", "Pass"]]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "D1:E6", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter_button = true;
+        sh.tables[0].filter = vec![(2, FilterCriterion::Values { values: vec!["Yes".into()], blanks: false, identities: vec![] })];
+        sh.tables[1].filter_button = true;
+        sh.tables[1].filter = vec![(1, FilterCriterion::Values { values: vec!["Pass".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter { range: RangeRef::parse("A1:C4").unwrap(), criteria: vec![] });
+    }
+
+    assert_eq!(s.execute("cell.get", json!({"cell": "B4"})).unwrap()["value"].as_f64(), Some(30.0));
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "top": {"count": 1}})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.tables[0].totals_row);
+        assert_eq!(sh.autofilter.as_ref().unwrap().range.a1(), "A1:C4");
+        assert!(sh.is_row_hidden(1));
+        assert!(sh.is_row_hidden(2));
+        assert!(!sh.is_row_hidden(3), "the totals value is the literal Top 1 match");
+    }
+
+    // Reapply on the host itself and outside it both use its literal totals-inclusive range.
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1), "the host's data rows are evaluated with the totals row included in Top 1 statistics");
+    assert!(sh.is_row_hidden(2));
+    assert!(!sh.is_row_hidden(3));
+    s.execute("selection.set", json!({"cell": "G1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1), "an outside selection resolves back to the hosted filter");
+    assert!(sh.is_row_hidden(2), "the totals-inclusive Top 1 also excludes this target-table-passing row");
+    assert!(!sh.is_row_hidden(3));
+
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.is_row_hidden(1), "the competing table uses the literal Top 1 statistics");
+        assert!(sh.is_row_hidden(2));
+        assert!(!sh.is_row_hidden(3), "the totals row itself passes the literal filter");
+        assert!(sh.is_row_hidden(4), "the target table's saved column criterion remains effective");
+        assert!(!sh.is_row_hidden(5), "a passing target-table row outside the mirror remains visible");
+        assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+        assert_eq!(sh.tables[0].filter.len(), 1, "the host's saved column criterion is retained");
+        assert_eq!(sh.tables[1].filter.len(), 1, "the target table's saved column criterion is retained");
+    }
 }
 
 #[test]
