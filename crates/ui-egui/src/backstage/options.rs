@@ -1,11 +1,11 @@
 use super::{Key, Language, Modifiers, SheetApp, Ui, dim, i18n, json, section, vec2};
 
-/// Excel's File › Options page: General (display theme, interface language and Show formula bar),
-/// Editing (AutoComplete) and Save (the autosave checkbox toggling `app.ui.autosave`), plus Formulas
-/// (calculation mode and iterative calculation) and the display options for this workbook (sheet
-/// tabs and scroll bars) when a document is active. Theme, language, formula
-/// bar, AutoComplete and calculation changes run their commands through `run_or_alert`; calculation
-/// settings are saved with the workbook.
+/// Excel's File › Options page: General (display theme, interface language, Show formula bar and the
+/// default column width for new workbooks), Editing (AutoComplete) and Save (the autosave checkbox
+/// toggling `app.ui.autosave`), plus Formulas (calculation mode and iterative calculation) and the
+/// display options for this workbook (sheet tabs and scroll bars) when a document is active. Theme,
+/// language, formula bar, new-workbook column width, AutoComplete and calculation changes run their
+/// commands through `run_or_alert`; calculation settings are saved with the workbook.
 pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
     section(ui, lang, "Options|General");
@@ -65,6 +65,18 @@ fn new_workbook_width_option(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
         let id = ui.make_persistent_id("backstage_new_workbook_default_width");
         let draft_id = id.with("draft");
         let edited_id = id.with("edited");
+        let drawn_id = id.with("drawn");
+        // A draft is only live while the field was drawn in the previous pass; egui can drop focus
+        // without the field seeing it (the page closed), which would leave a stale draft behind.
+        let pass = ui.ctx().cumulative_pass_nr();
+        let drawn_last_pass = ui.data_mut(|d| d.get_temp::<u64>(drawn_id)).is_some_and(|p| p + 1 >= pass);
+        ui.data_mut(|d| d.insert_temp(drawn_id, pass));
+        if !drawn_last_pass {
+            ui.data_mut(|d| {
+                d.remove::<String>(draft_id);
+                d.remove::<bool>(edited_id);
+            });
+        }
         let mut text = ui.data_mut(|d| d.get_temp::<String>(draft_id)).unwrap_or_else(|| display_width.clone());
         let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(80.0)).labelled_by(label.id);
         let edited = ui.data_mut(|d| d.get_temp::<bool>(edited_id)).unwrap_or(false) || response.changed();

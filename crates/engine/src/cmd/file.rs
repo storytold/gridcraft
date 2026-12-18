@@ -247,14 +247,16 @@ fn options(s: &mut Session, _: &Json) -> Result<Json> {
 
 /// Application preference, not a workbook edit. An empty request reads it.
 fn new_workbook_column_width(s: &mut Session, p: &Json) -> Result<Json> {
-    if let Some(value) = p.get("width") {
+    if let Some(value) = p.get("width").filter(|v| !v.is_null()) {
         let width = value
             .as_f64()
             .filter(|w| w.is_finite() && (0.0..=1800.0).contains(w))
             .ok_or_else(|| bad("options.newWorkbookColumnWidth", "`width` must be a number from 0 to 1800 pixels"))?;
         s.prefs.default_column_width = width as f32;
     }
-    Ok(json!({"width": s.prefs.new_workbook_column_width()}))
+    // Reply with the shortest decimal the stored f32 prints as (112.3, not 112.30000305175781).
+    let width = s.prefs.new_workbook_column_width();
+    Ok(json!({"width": width.to_string().parse::<f64>().unwrap_or(f64::from(width))}))
 }
 fn activate_window(s: &mut Session, p: &Json) -> Result<Json> {
     let id = match u32_param(p, "index").filter(|_| p.get("window").is_none_or(Json::is_null) && p.get("doc").is_none_or(Json::is_null)) {

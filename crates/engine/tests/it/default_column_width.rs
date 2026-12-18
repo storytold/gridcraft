@@ -1,4 +1,5 @@
 use gridcraft_engine::Session;
+use gridcraft_model::DEFAULT_COL_WIDTH;
 use serde_json::{Value, json};
 
 /// Helper that writes `defaultColumnWidth` into `Session::prefs` via JSON round-trip.
@@ -34,7 +35,7 @@ fn changing_default_width_does_not_modify_existing_workbooks() {
     let mut session = Session::new();
 
     let old = session.new_workbook();
-    assert_eq!(session.documents()[old].wb.sheets[0].default_col_width, 64.0);
+    let old_width = session.documents()[old].wb.sheets[0].default_col_width;
 
     set_preferred_width(&mut session, 120.0);
 
@@ -42,7 +43,7 @@ fn changing_default_width_does_not_modify_existing_workbooks() {
 
     assert_eq!(session.documents()[new].wb.sheets[0].default_col_width, 120.0, "New workbooks must use the new preference");
 
-    assert_eq!(session.documents()[old].wb.sheets[0].default_col_width, 64.0, "Existing workbooks must retain their original width");
+    assert_eq!(session.documents()[old].wb.sheets[0].default_col_width, old_width, "Existing workbooks must retain their original width");
 }
 
 /// `options.newWorkbookColumnWidth` validates bounds and persists across preference reloads.
@@ -53,16 +54,27 @@ fn command_updates_new_workbook_column_width() {
 
     let command = "options.newWorkbookColumnWidth";
 
-    assert_eq!(session.execute(command, json!({})).unwrap(), json!({"width": 64.0}));
+    assert_eq!(session.execute(command, json!({})).unwrap(), json!({"width": DEFAULT_COL_WIDTH}));
 
     assert_eq!(session.execute(command, json!({"width": 112.5})).unwrap(), json!({"width": 112.5}));
 
-    for invalid in [json!({"width": -1.0}), json!({"width": 1800.5}), json!({"width": "112"}), json!({"width": true}), json!({"width": null})] {
+    for invalid in [json!({"width": -1.0}), json!({"width": 1800.5}), json!({"width": "112"}), json!({"width": true})] {
         assert!(session.execute(command, invalid).is_err(), "Invalid width must be refused");
         assert_eq!(session.prefs.default_column_width, 112.5);
     }
 
-    assert_eq!(session.documents()[original].wb.sheets[0].default_col_width, 64.0, "Changing a preference must not resize an existing workbook");
+    // A null width is absent: it reads the preference instead of refusing.
+    assert_eq!(session.execute(command, json!({"width": null})).unwrap(), json!({"width": 112.5}));
+
+    // The reply is the width as typed, not the stored f32 widened to f64.
+    assert_eq!(session.execute(command, json!({"width": 112.3})).unwrap(), json!({"width": 112.3}));
+    session.execute(command, json!({"width": 112.5})).unwrap();
+
+    assert_eq!(
+        session.documents()[original].wb.sheets[0].default_col_width,
+        DEFAULT_COL_WIDTH,
+        "Changing a preference must not resize an existing workbook"
+    );
 
     let created = session.new_workbook();
     assert_eq!(session.documents()[created].wb.sheets[0].default_col_width, 112.5);
@@ -90,7 +102,7 @@ fn invalid_pref_keeps_sibling_settings_and_zero_width_roundtrips_xlsx() {
     }))
     .unwrap();
     assert_eq!(prefs.enter_direction, "right");
-    assert_eq!(prefs.default_column_width, 64.0);
+    assert_eq!(prefs.default_column_width, DEFAULT_COL_WIDTH);
 
     let mut session = Session::new();
     session.execute("options.newWorkbookColumnWidth", json!({"width": 0.0})).unwrap();
@@ -104,7 +116,7 @@ fn invalid_pref_keeps_sibling_settings_and_zero_width_roundtrips_xlsx() {
     // Malformed JSON syntax errors still fail deserialization, while tiny negative floats fall back to 64.
     assert!(serde_json::from_str::<gridcraft_engine::Prefs>(r#"{"enterDirection":"right","defaultColumnWidth":}"#).is_err());
     let neg_prefs: gridcraft_engine::Prefs = serde_json::from_str(r#"{"defaultColumnWidth":-1e-50}"#).unwrap();
-    assert_eq!(neg_prefs.default_column_width, 64.0);
+    assert_eq!(neg_prefs.default_column_width, DEFAULT_COL_WIDTH);
 
     // Positive subpixel widths remain positive across XLSX round-trip rather than collapsing to zero,
     // including styled `<col>` records that inherit the sheet's default column width.

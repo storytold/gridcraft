@@ -482,8 +482,9 @@ impl Prefs {
 }
 
 /// Deserializes `defaultColumnWidth` leniently so an invalid hand-edited preference falls back to
-/// [`gridcraft_model::DEFAULT_COL_WIDTH`] without discarding sibling settings, while propagating
-/// malformed JSON syntax errors.
+/// [`gridcraft_model::DEFAULT_COL_WIDTH`] without discarding sibling settings. Malformed JSON
+/// syntax errors, and numbers outside the `f64` range (such as `1e400`) that `serde_json` refuses
+/// while parsing, still fail the whole preferences parse.
 fn deserialize_default_col_width<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f32, D::Error> {
     use serde::Deserialize;
     let val = serde_json::Value::deserialize(d)?;
