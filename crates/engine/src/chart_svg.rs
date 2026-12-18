@@ -63,7 +63,7 @@ impl<'a> ExportBytes<'a> {
 
     fn mime(&self) -> &'a str {
         match self {
-            Self::Original(_, mime) => *mime,
+            Self::Original(_, mime) => mime,
             Self::Sanitized(_) => "image/png",
         }
     }
