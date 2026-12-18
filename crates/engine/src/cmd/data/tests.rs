@@ -220,6 +220,67 @@ fn filter_by_inside_a_table_installs_the_autofilter_and_keeps_the_button() {
 }
 
 #[test]
+fn reopened_table_filter_reapply_and_clear_preserve_competing_filter_rows() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Value", "Kind", "Other", "Group"], [40, "x", "p", "keep"], [50, "x", "q", "keep"], [60, "y", "p", "drop"], [40, "y", "q", "keep"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B5", "header": true})).unwrap();
+    s.execute("table.totalRow", json!({"on": true})).unwrap();
+    s.execute("insert.table", json!({"range": "C1:D5", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": [40]})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[1].filter_button = true;
+        sh.tables[1].filter = vec![(1, FilterCriterion::Values { values: vec!["keep".into()], blanks: false, identities: vec![] })];
+    }
+
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "reopened-filter.xlsx", "base64": saved["base64"]})).unwrap();
+    reopened.execute("cell.set", json!({"cell": "A2", "input": "50"})).unwrap();
+    reopened.execute("cell.set", json!({"cell": "A3", "input": "40"})).unwrap();
+    reopened.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    reopened.execute("data.reapply", json!({})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1)); // The selected table now excludes the edited 50.
+    assert!(!sh.is_row_hidden(2)); // The selected table now includes the edited 40.
+    assert!(sh.is_row_hidden(3)); // The other table still excludes this row.
+    assert!(sh.tables[0].totals_row);
+
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1)); // Clearing restores the row excluded by the selected table filter.
+    assert!(sh.tables[0].filter.is_empty());
+    assert!(sh.is_row_hidden(3)); // Clearing one table keeps the competing predicate effective.
+    assert!(!sh.tables[1].filter.is_empty());
+    assert!(!sh.is_row_hidden(5)); // The table totals row is outside filter visibility updates.
+}
+
+#[test]
+fn reopened_table_reapply_updates_subtotal_after_40_50_60_edits() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["Keep", 10], ["Hide", 20], ["Keep", 30]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "D2", "input": "=SUBTOTAL(109,B2:B4)"})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "Hide"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "Keep"})).unwrap();
+
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "reopened-subtotal.xlsx", "base64": saved["base64"]})).unwrap();
+    reopened.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    assert_eq!(reopened.execute("cell.get", json!({"cell": "D2"})).unwrap()["value"].as_f64(), Some(40.0));
+    reopened.execute("data.reapply", json!({})).unwrap();
+    assert_eq!(reopened.execute("cell.get", json!({"cell": "D2"})).unwrap()["value"].as_f64(), Some(50.0));
+    reopened.execute("data.clearFilter", json!({})).unwrap();
+    assert_eq!(reopened.execute("cell.get", json!({"cell": "D2"})).unwrap()["value"].as_f64(), Some(60.0));
+}
+
+#[test]
 fn autofilter_range_grows_when_a_value_is_entered_in_the_row_below() {
     let mut s = Session::new();
     s.new_workbook();

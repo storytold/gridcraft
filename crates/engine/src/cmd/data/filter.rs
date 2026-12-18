@@ -756,16 +756,67 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
     }
 }
 
-/// Clears all active AutoFilter criteria on the active worksheet.
+/// Recomputes row visibility for one filter's data rows using every effective filter on the sheet.
+fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef) {
+    let updates = if let Some(sh) = wb.sheet(sheet) {
+        let first_row = range.start.row.saturating_add(1);
+        let last_row = range.end.row.min(gridcraft_core::MAX_ROWS - 1);
+        if first_row > last_row {
+            return;
+        }
+        let filters: Vec<_> = collect_sheet_filters(sh)
+            .into_iter()
+            .filter(|(filter_range, _)| filter_range.start.row < last_row && filter_range.end.row >= first_row)
+            .collect();
+        let prepared: Vec<_> = filters.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
+        (first_row..=last_row).map(|row| (row, prepared.iter().any(|f| !f.row_passes(wb, sh, row, false)))).collect::<Vec<_>>()
+    } else {
+        return;
+    };
+    if let Some(sh) = wb.sheet_mut(sheet) {
+        for (row, hidden) in updates {
+            if hidden {
+                sh.rows.entry(row).or_default().hidden = true;
+            } else if let Some(info) = sh.rows.get_mut(&row) {
+                info.hidden = false;
+            }
+        }
+    }
+}
+
+/// Selects a saved table filter when the active cell is in a filtered table, otherwise the sheet filter.
+fn selected_filter(sh: &Sheet, active: CellRef) -> Option<(RangeRef, Option<usize>)> {
+    if let Some((index, table)) = sh.tables.iter().enumerate().find(|(_, t)| t.range.contains(active) && !t.filter.is_empty())
+        && let Some(range) = table_filter_range(table)
+    {
+        return Some((range, Some(index)));
+    }
+    sh.autofilter.as_ref().map(|af| (af.range, None))
+}
+
+/// Clears active AutoFilter criteria for the selected table or sheet filter.
 pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     edit(s, |cx| {
+        let active = cx.sel.active;
+        let target = cx.wb.sheet(sheet).and_then(|sh| selected_filter(sh, active));
+        let Some((range, table_index)) = target else { return Ok(Json::Null) };
         let sh = cx.sheet_mut(sheet)?;
-        if let Some(a) = sh.autofilter.as_mut() {
-            a.criteria.clear();
+        if let Some(index) = table_index {
+            if let Some(table) = sh.tables.get_mut(index) {
+                table.filter.clear();
+                if let Some(af) = sh.autofilter.as_mut().filter(|af| af.range == range) {
+                    af.criteria.clear();
+                }
+            }
+            reapply_filter_range(&mut cx.wb, sheet, range);
+        } else {
+            if let Some(af) = sh.autofilter.as_mut() {
+                af.criteria.clear();
+            }
+            apply_filter(&mut cx.wb, sheet);
         }
-        apply_filter(&mut cx.wb, sheet);
         cx.structural = true;
         Ok(Json::Null)
     })
@@ -776,7 +827,12 @@ pub(super) fn reapply(s: &mut Session, _: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     edit(s, |cx| {
-        apply_filter(&mut cx.wb, sheet);
+        let active = cx.sel.active;
+        if let Some((range, Some(_))) = cx.wb.sheet(sheet).and_then(|sh| selected_filter(sh, active)) {
+            reapply_filter_range(&mut cx.wb, sheet, range);
+        } else {
+            apply_filter(&mut cx.wb, sheet);
+        }
         cx.structural = true;
         Ok(Json::Null)
     })
