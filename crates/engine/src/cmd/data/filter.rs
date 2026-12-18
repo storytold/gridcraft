@@ -829,7 +829,7 @@ fn toggle_off_saved_table_filter(wb: &mut Workbook, sheet: usize, index: usize, 
         if first > last {
             return;
         }
-        (first..=last).filter(|row| sh.is_row_hidden(*row)).collect::<Vec<_>>()
+        sh.rows.range(first..=last).filter(|(_, info)| info.hidden).map(|(&row, _)| row).collect::<Vec<_>>()
     } else {
         return;
     };
@@ -837,34 +837,26 @@ fn toggle_off_saved_table_filter(wb: &mut Workbook, sheet: usize, index: usize, 
         return;
     }
 
-    // Evaluate the other criteria as if the removed owner had first revealed these rows.
-    if let Some(sh) = wb.sheet_mut(sheet) {
-        for row in &hidden_rows {
-            if let Some(info) = sh.rows.get_mut(row) {
-                info.hidden = false;
-            }
-        }
+    // An icon criterion intentionally uses the existing hidden state as its fallback, so it
+    // cannot independently prove that a hidden row belonged to the removed filter.
+    let target_criteria: Vec<_> = criteria.iter().filter(|(_, c)| !matches!(c, FilterCriterion::Icon { .. })).cloned().collect();
+    if target_criteria.is_empty() {
+        return;
     }
-    let updates = if let Some(sh) = wb.sheet(sheet) {
-        let target = PreparedFilter::new(sh, range, criteria);
+    let reveal_rows = if let Some(sh) = wb.sheet(sheet) {
+        let target = PreparedFilter::new(sh, range, &target_criteria);
         let others = collect_table_filter_specs(sh, index);
         let prepared_others: Vec<_> = others.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
         hidden_rows
             .into_iter()
-            .map(|row| {
-                let target_passes = target.row_passes(wb, sh, row, false);
-                let hidden_by_other = !target_passes && prepared_others.iter().any(|filter| !filter.row_passes(wb, sh, row, false));
-                (row, target_passes || hidden_by_other)
-            })
+            .filter(|row| !target.row_passes(wb, sh, *row, false) && prepared_others.iter().all(|filter| filter.row_passes(wb, sh, *row, false)))
             .collect::<Vec<_>>()
     } else {
         return;
     };
     if let Some(sh) = wb.sheet_mut(sheet) {
-        for (row, hidden) in updates {
-            if hidden {
-                sh.rows.entry(row).or_default().hidden = true;
-            } else if let Some(info) = sh.rows.get_mut(&row) {
+        for row in reveal_rows {
+            if let Some(info) = sh.rows.get_mut(&row) {
                 info.hidden = false;
             }
         }
