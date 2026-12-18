@@ -317,15 +317,41 @@ fn covering_latin_fixture() -> Option<Vec<u8>> {
     Some(font)
 }
 
+/// A uniquely created temporary directory removed automatically when dropped.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn create(label: &str) -> std::io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = std::env::temp_dir().join(format!("gridcraft-{label}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 /// The Latin loader rejects a readable face that lacks ẞ/ự and takes a later candidate that maps
 /// them; with no covering candidate it installs nothing.
 fn latin_fallback_checks_the_loaded_face_covers_the_glyphs() {
     use super::font_fallback::latin_covers;
-    let dir = std::env::temp_dir().join(format!("gridcraft-latin-coverage-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    let incomplete_path = dir.join("incomplete.ttf");
+    let dir = TempDir::create("latin-coverage").expect("temp dir");
+    let incomplete_path = dir.path().join("incomplete.ttf");
     std::fs::write(&incomplete_path, epaint_default_fonts::UBUNTU_LIGHT).expect("font fixture");
     let incomplete = incomplete_path.to_string_lossy().into_owned();
     assert!(!latin_covers(&try_load(&[(incomplete.as_str(), 0)]).expect("the fixture parses")), "the fixture lacks ẞ and ự");
@@ -335,7 +361,7 @@ fn latin_fallback_checks_the_loaded_face_covers_the_glyphs() {
     assert!(loaded.is_empty(), "a face without ẞ/ự is not accepted");
     assert!(!none.font_data.contains_key("sys-latin"));
 
-    let covering_path = dir.join("covering.ttf");
+    let covering_path = dir.path().join("covering.ttf");
     std::fs::write(&covering_path, covering_latin_fixture().expect("covering fixture")).expect("write covering fixture");
     let covering = covering_path.to_string_lossy().into_owned();
     assert!(latin_covers(&try_load(&[(covering.as_str(), 0)]).expect("the covering fixture parses")), "the covering fixture maps ẞ and ự");
@@ -345,7 +371,6 @@ fn latin_fallback_checks_the_loaded_face_covers_the_glyphs() {
     assert_eq!(loaded, vec!["sys-latin".to_string()], "the later covering candidate is loaded");
     let face = fonts.font_data.get("sys-latin").expect("loaded");
     assert!(latin_covers(face), "the loaded face maps ẞ and ự");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
