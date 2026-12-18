@@ -640,32 +640,13 @@ impl<'a> PreparedFilter<'a> {
     }
 }
 
-/// Collects all active filter ranges and criteria on `sh` (sheet AutoFilter plus table AutoFilters).
-fn collect_sheet_filters(sh: &Sheet) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
-    let mut out = Vec::new();
-    if let Some(af) = &sh.autofilter
-        && !af.criteria.is_empty()
-    {
-        out.push((af.range, af.criteria.clone()));
-    }
-    for t in &sh.tables {
-        if !t.filter.is_empty()
-            && let Some(range) = table_filter_range(t)
-        {
-            out.push((range, t.filter.clone()));
-        }
-    }
-    out
-}
-
-/// Collects only filters that can affect the data rows written by `range`.
-fn collect_sheet_filters_for_range(sh: &Sheet, range: RangeRef) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
-    let first_row = range.start.row.saturating_add(1);
-    let last_row = range.end.row.min(gridcraft_core::MAX_ROWS - 1);
-    if first_row > last_row {
+/// Collects active worksheet and table filters, optionally limited to an affected data-row span.
+fn collect_sheet_filters(sh: &Sheet, affected: Option<RangeRef>) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+    let rows = affected.map(|range| (range.start.row.saturating_add(1), range.end.row.min(gridcraft_core::MAX_ROWS - 1)));
+    if rows.is_some_and(|(first, last)| first > last) {
         return Vec::new();
     }
-    let overlaps = |filter_range: RangeRef| filter_range.start.row < last_row && filter_range.end.row >= first_row;
+    let overlaps = |range: RangeRef| rows.is_none_or(|(first, last)| range.start.row < last && range.end.row >= first);
     let mut out = Vec::new();
     if let Some(af) = &sh.autofilter
         && !af.criteria.is_empty()
@@ -708,7 +689,7 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
         changed
     };
     for si in 0..wb.sheets.len() {
-        let Some(before_filters) = wb.sheet(si).map(collect_sheet_filters) else { continue };
+        let Some(before_filters) = wb.sheet(si).map(|sh| collect_sheet_filters(sh, None)) else { continue };
         let mut any_changed = false;
         if let Some(sh) = wb.sheet_mut(si) {
             if let Some(af) = sh.autofilter.as_mut() {
@@ -722,7 +703,7 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
             continue;
         }
         let unhide: Vec<u32> = if let Some(sh) = wb.sheet(si) {
-            let after_specs = collect_sheet_filters(sh);
+            let after_specs = collect_sheet_filters(sh, None);
             let old_prepared: Vec<_> = before_filters.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
             let new_prepared: Vec<_> = after_specs.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
             sh.rows
@@ -1009,7 +990,7 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
                     if legacy_visibility_path || hosted_filter_table(sh).is_some() {
                         None
                     } else {
-                        range.map(|range| (range, collect_sheet_filters_for_range(sh, range)))
+                        range.map(|range| (range, collect_sheet_filters(sh, Some(range))))
                     }
                 });
                 if let Some((range, filters)) = remaining_filters {
