@@ -339,6 +339,61 @@ fn repeated_table_clear_keeps_distinct_sheet_filter_until_selected() {
 }
 
 #[test]
+fn live_table_filter_overrides_stale_saved_column_after_table_growth() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value"], ["first", "old"], ["second", "new"], ["third", "other"]]}))
+        .unwrap();
+    s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[0].filter_button = true;
+        sh.tables[0].filter = vec![(1, FilterCriterion::Values { values: vec!["old".into()], blanks: false, identities: vec![] })];
+        sh.autofilter = Some(AutoFilter {
+            range: RangeRef::parse("B1:B3").unwrap(),
+            criteria: vec![(0, FilterCriterion::Values { values: vec!["new".into()], blanks: false, identities: vec![] })],
+        });
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1)); // The stale saved `old` criterion does not remain active.
+    assert!(!sh.is_row_hidden(2)); // The live mirror's absolute column B criterion wins.
+    assert!(sh.is_row_hidden(3)); // The shortened mirror still resolves to the grown table.
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "grown-table-filter.xlsx", "base64": saved["base64"]})).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(matches!(&sh.tables[0].filter[0], (1, FilterCriterion::Values { values, .. }) if values == &["new".to_string()]));
+}
+
+#[test]
+fn clearing_table_mirror_reveals_totals_row_hidden_by_its_live_range() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Value"], ["Keep", 10], ["Drop", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B3", "header": true})).unwrap();
+    s.execute("table.totalRow", json!({"on": true})).unwrap();
+    {
+        let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.autofilter = Some(AutoFilter { range: RangeRef::parse("A1:B4").unwrap(), criteria: vec![] });
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    {
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        let mirror = sh.autofilter.as_ref().unwrap();
+        assert_eq!(mirror.range.a1(), "A1:B4");
+        assert!(!mirror.criteria.is_empty());
+        assert!(sh.is_row_hidden(3));
+    }
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(3)); // Clear refreshes the previously covered totals row too.
+    assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
+}
+
+#[test]
 fn autofilter_range_grows_when_a_value_is_entered_in_the_row_below() {
     let mut s = Session::new();
     s.new_workbook();

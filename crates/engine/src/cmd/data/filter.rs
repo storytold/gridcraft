@@ -757,17 +757,16 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
 }
 
 /// Recomputes row visibility for one filter's data rows using every effective filter on the sheet.
-fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef) {
+fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef, table_index: usize) {
     let updates = if let Some(sh) = wb.sheet(sheet) {
         let first_row = range.start.row.saturating_add(1);
         let last_row = range.end.row.min(gridcraft_core::MAX_ROWS - 1);
         if first_row > last_row {
             return;
         }
-        let filters: Vec<_> = collect_sheet_filters(sh)
-            .into_iter()
-            .filter(|(filter_range, _)| filter_range.start.row < last_row && filter_range.end.row >= first_row)
-            .collect();
+        let all_filters = collect_table_filter_specs(sh, table_index);
+        let filters: Vec<_> =
+            all_filters.into_iter().filter(|(filter_range, _)| filter_range.start.row < last_row && filter_range.end.row >= first_row).collect();
         let prepared: Vec<_> = filters.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
         (first_row..=last_row).map(|row| (row, prepared.iter().any(|f| !f.row_passes(wb, sh, row, false)))).collect::<Vec<_>>()
     } else {
@@ -791,10 +790,44 @@ enum FilterTarget {
 }
 
 fn table_hosts_filter(table: &gridcraft_model::Table, range: RangeRef) -> bool {
-    table.header_row
-        && table.range.start.row == range.start.row
-        && table.range.contains_range(&range)
-        && table.data_range().is_none_or(|data| range.end.row >= data.end.row)
+    table.header_row && table.range.start.row == range.start.row && table.range.contains(range.start) && table.range.contains(range.end)
+}
+
+fn table_visibility_range(sh: &Sheet, index: usize, range: RangeRef) -> RangeRef {
+    let Some(mirror) =
+        sh.tables.get(index).and_then(|table| sh.autofilter.as_ref().filter(|af| table_hosts_filter(table, af.range)).map(|af| af.range))
+    else {
+        return range;
+    };
+    RangeRef::new(range.start, CellRef::new(range.end.row.max(mirror.end.row), range.end.col))
+}
+
+/// Collects the target table's effective criteria, with its live sheet projection overriding saved columns.
+fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+    let Some(table) = sh.tables.get(index) else { return Vec::new() };
+    let Some(range) = table_filter_range(table) else { return Vec::new() };
+    let mut criteria = table.filter.clone();
+    let hosted = sh.autofilter.as_ref().filter(|af| table_hosts_filter(table, af.range));
+    if let Some(af) = hosted {
+        for (offset, criterion) in &af.criteria {
+            let Some(column) = af.range.start.col.checked_add(*offset).and_then(|col| col.checked_sub(table.range.start.col)) else { continue };
+            if column < table.range.width() {
+                criteria.retain(|(saved_column, _)| *saved_column != column);
+                criteria.push((column, criterion.clone()));
+            }
+        }
+    }
+    let mut filters = Vec::new();
+    if let Some(af) = sh.autofilter.as_ref().filter(|af| !table_hosts_filter(table, af.range) && !af.criteria.is_empty()) {
+        filters.push((af.range, af.criteria.clone()));
+    }
+    filters.extend(sh.tables.iter().enumerate().filter_map(|(other_index, other)| {
+        (other_index != index && !other.filter.is_empty()).then(|| table_filter_range(other).map(|range| (range, other.filter.clone()))).flatten()
+    }));
+    if !criteria.is_empty() {
+        filters.push((range, criteria));
+    }
+    filters
 }
 
 /// Resolves the selected table before the sheet filter and distinguishes an inactive table scope.
@@ -819,6 +852,7 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
         match target {
             FilterTarget::Table { index, range } => {
                 let sh = cx.sheet_mut(sheet)?;
+                let visibility_range = table_visibility_range(sh, index, range);
                 let clears_mirror =
                     sh.tables.get(index).is_some_and(|table| sh.autofilter.as_ref().is_some_and(|af| table_hosts_filter(table, af.range)));
                 if let Some(table) = sh.tables.get_mut(index) {
@@ -827,7 +861,7 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
                         af.criteria.clear();
                     }
                 }
-                reapply_filter_range(&mut cx.wb, sheet, range);
+                reapply_filter_range(&mut cx.wb, sheet, visibility_range, index);
             }
             FilterTarget::Sheet => {
                 if let Some(af) = cx.sheet_mut(sheet)?.autofilter.as_mut() {
@@ -849,7 +883,10 @@ pub(super) fn reapply(s: &mut Session, _: &Json) -> Result<Json> {
     edit(s, |cx| {
         let active = cx.sel.active;
         match cx.wb.sheet(sheet).and_then(|sh| selected_filter(sh, active)) {
-            Some(FilterTarget::Table { range, .. }) => reapply_filter_range(&mut cx.wb, sheet, range),
+            Some(FilterTarget::Table { index, range }) => {
+                let visibility_range = cx.wb.sheet(sheet).map_or(range, |sh| table_visibility_range(sh, index, range));
+                reapply_filter_range(&mut cx.wb, sheet, visibility_range, index);
+            }
             Some(FilterTarget::Sheet) => apply_filter(&mut cx.wb, sheet),
             Some(FilterTarget::InactiveTable) | None => return Ok(Json::Null),
         }

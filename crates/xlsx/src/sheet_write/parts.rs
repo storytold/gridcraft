@@ -266,8 +266,8 @@ pub(super) fn table_filter(sheet: &Sheet, t: &Table) -> Vec<(u32, FilterCriterio
         t.header_row
             && t.filter_button
             && af.range.start.row == t.range.start.row
-            && af.range.intersects(&t.range)
-            && t.data_range().is_some_and(|d| af.range.end.row >= d.end.row)
+            && t.range.contains(af.range.start)
+            && t.range.contains(af.range.end)
     }) else {
         return criteria;
     };
