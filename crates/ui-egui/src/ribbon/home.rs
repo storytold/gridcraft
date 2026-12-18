@@ -26,6 +26,14 @@ const BORDER_MENU: [(&str, &str); 14] = [
     ("Inside Borders", "inside"),
 ];
 
+/// Labels of the presets the menu does not list but commands can apply, for the button's name.
+const BORDER_EXTRA_LABELS: [(&str, &str); 4] = [
+    ("Inside Horizontal Border", "insideHorizontal"),
+    ("Inside Vertical Border", "insideVertical"),
+    ("Diagonal Down Border", "diagonalDown"),
+    ("Diagonal Up Border", "diagonalUp"),
+];
+
 /// The Accounting Number Format dropdown: label and the code Excel applies for that symbol.
 const ACCOUNTING_SYMBOLS: &[(&str, &str)] = &[
     ("$ English (United States)", "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)"),
@@ -171,8 +179,11 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 act(app, "home.strikethrough", json!({}));
             }
             // The face shows the preset a click applies, so its name is part of the control's state.
-            let border_state =
-                BORDER_MENU.iter().find(|(_, preset)| *preset == app.grid.last_border).map_or(app.grid.last_border.as_str(), |(label, _)| *label);
+            let border_state = BORDER_MENU
+                .iter()
+                .chain(&BORDER_EXTRA_LABELS)
+                .find(|(_, preset)| *preset == app.grid.last_border)
+                .map_or(app.grid.last_border.as_str(), |(label, _)| *label);
             let border_state = app.ui.language.tr(border_state).to_owned();
             let (b, ba) = crate::widgets::split_button_with_icon(ui, None, "Borders", Some(&border_state), |painter, rect, color| {
                 crate::border_preview::paint_preset_icon(painter, rect, &app.grid.last_border, color);
