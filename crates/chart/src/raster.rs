@@ -244,6 +244,117 @@ impl Canvas {
         }
     }
 
+    /// Removes the carried rows overlapping `[min_row, max_row)` and returns those slices, leaving
+    /// the rows outside the batch in place.
+    fn take_carry_overlaps(&mut self, min_row: usize, max_row: usize) -> Vec<(usize, usize, RowSpans)> {
+        let mut keys: Vec<usize> = self.carry.range(min_row..max_row).map(|(start, _)| *start).collect();
+        if let Some((&start, (end, _))) = self.carry.range(..min_row).next_back()
+            && *end > min_row
+        {
+            keys.insert(0, start);
+        }
+        let mut overlap = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some((end, carried)) = self.carry.remove(&key) {
+                let cost = carry_entries(&carried);
+                self.carry_entries = self.carry_entries.saturating_sub(cost);
+                if key < min_row {
+                    self.carry_entries += cost;
+                    self.carry.insert(key, (min_row, carried.clone()));
+                }
+                if end > max_row {
+                    self.carry_entries += cost;
+                    self.carry.insert(max_row, (end, carried.clone()));
+                }
+                let a = key.max(min_row);
+                let b = end.min(max_row);
+                if a < b {
+                    overlap.push((a, b, carried));
+                }
+            }
+        }
+        overlap
+    }
+
+    /// Adds one deferred row's spans to the carried run list, coalescing identical adjacent rows.
+    /// Returns false when the carry allowance is spent (leaving the scan stopped).
+    fn defer_row(
+        &mut self,
+        py: usize,
+        spans: &mut RowSpans,
+        deferred_runs: &mut Vec<(usize, usize, RowSpans)>,
+        deferred_entries: &mut usize,
+    ) -> bool {
+        if spans.iter().all(Vec::is_empty) {
+            return true;
+        }
+        if let Some(last) = deferred_runs.last_mut()
+            && last.1 == py
+            && same_spans(&last.2, spans)
+        {
+            last.1 = py + 1;
+            return true;
+        }
+        let cost = carry_entries(spans);
+        if self.carry_entries.saturating_add(*deferred_entries).saturating_add(cost) > MAX_CARRY_ENTRIES {
+            self.work = 0;
+            return false;
+        }
+        *deferred_entries += cost;
+        let taken = std::mem::replace(spans, std::array::from_fn(|_| Vec::new()));
+        deferred_runs.push((py, py + 1, taken));
+        true
+    }
+
+    /// Blends one scanned row with the carried rows overlapping it, if any.
+    fn blend_carried_row(&mut self, py: usize, spans: &mut RowSpans, overlap: &[(usize, usize, RowSpans)], overlap_index: &mut usize, color: Rgba) {
+        while *overlap_index < overlap.len() && overlap[*overlap_index].1 <= py {
+            *overlap_index += 1;
+        }
+        let carried = overlap.get(*overlap_index).filter(|(a, b, _)| *a <= py && py < *b).map(|(_, _, s)| s);
+        if spans.iter().all(Vec::is_empty) && carried.is_none() {
+            return;
+        }
+        let mut merged = carried.cloned().unwrap_or_else(|| std::array::from_fn(|_| Vec::new()));
+        for (dst, src) in merged.iter_mut().zip(spans.iter_mut()) {
+            dst.append(src);
+            merge_intervals(dst);
+        }
+        self.blend_row(py, &merged, color);
+    }
+
+    /// Stores the deferred rows or keeps the batch's unreached carried rows, then records the
+    /// carry colour for a deferred batch.
+    fn finish_carry(
+        &mut self,
+        defer: bool,
+        deferred_runs: Vec<(usize, usize, RowSpans)>,
+        overlap: Vec<(usize, usize, RowSpans)>,
+        processed_end: usize,
+        color: Rgba,
+    ) {
+        if defer {
+            for (y0, y1, carried) in deferred_runs {
+                if !self.insert_carry_run(y0, y1, carried) {
+                    self.work = 0;
+                    break;
+                }
+            }
+            self.carry_color = (!self.carry.is_empty()).then_some(color);
+        } else {
+            for (a, b, carried) in overlap {
+                if b <= processed_end {
+                    continue;
+                }
+                let start = a.max(processed_end);
+                if start < b && !self.insert_carry_run(start, b, carried) {
+                    self.work = 0;
+                    break;
+                }
+            }
+        }
+    }
+
     /// Scan-converts an opaque same-colour batch. Per row and vertical sub-sample, each path's
     /// spans are unioned across the batch before the pixel coverage is summed and blended once.
     /// `defer` stores the unioned row spans in [`Self::carry`] instead of blending, so a run
@@ -262,34 +373,7 @@ impl Canvas {
         let mut xs: Vec<f32> = Vec::new();
         let mut deferred_runs: Vec<(usize, usize, RowSpans)> = Vec::new();
         let mut deferred_entries = 0usize;
-        let mut overlap: Vec<(usize, usize, RowSpans)> = Vec::new();
-        if !defer {
-            let mut keys: Vec<usize> = self.carry.range(min_row..max_row).map(|(start, _)| *start).collect();
-            if let Some((&start, (end, _))) = self.carry.range(..min_row).next_back()
-                && *end > min_row
-            {
-                keys.insert(0, start);
-            }
-            for key in keys {
-                if let Some((end, carried)) = self.carry.remove(&key) {
-                    let cost = carry_entries(&carried);
-                    self.carry_entries = self.carry_entries.saturating_sub(cost);
-                    if key < min_row {
-                        self.carry_entries += cost;
-                        self.carry.insert(key, (min_row, carried.clone()));
-                    }
-                    if end > max_row {
-                        self.carry_entries += cost;
-                        self.carry.insert(max_row, (end, carried.clone()));
-                    }
-                    let a = key.max(min_row);
-                    let b = end.min(max_row);
-                    if a < b {
-                        overlap.push((a, b, carried));
-                    }
-                }
-            }
-        }
+        let overlap = if defer { Vec::new() } else { self.take_carry_overlaps(min_row, max_row) };
         let mut overlap_index = 0usize;
         let mut processed_end = min_row;
         for py in min_row..max_row {
@@ -355,62 +439,15 @@ impl Canvas {
                 merge_intervals(sub);
             }
             processed_end = py + 1;
-            let has_spans = spans.iter().any(|sub| !sub.is_empty());
             if defer {
-                if !has_spans {
-                    continue;
-                }
-                if let Some(last) = deferred_runs.last_mut()
-                    && last.1 == py
-                    && same_spans(&last.2, &spans)
-                {
-                    last.1 = py + 1;
-                } else {
-                    let cost = carry_entries(&spans);
-                    if self.carry_entries.saturating_add(deferred_entries).saturating_add(cost) > MAX_CARRY_ENTRIES {
-                        self.work = 0;
-                        break;
-                    }
-                    deferred_entries += cost;
-                    let taken = std::mem::replace(&mut spans, std::array::from_fn(|_| Vec::new()));
-                    deferred_runs.push((py, py + 1, taken));
+                if !self.defer_row(py, &mut spans, &mut deferred_runs, &mut deferred_entries) {
+                    break;
                 }
             } else {
-                while overlap_index < overlap.len() && overlap[overlap_index].1 <= py {
-                    overlap_index += 1;
-                }
-                let carried = overlap.get(overlap_index).filter(|(a, b, _)| *a <= py && py < *b).map(|(_, _, s)| s);
-                if !has_spans && carried.is_none() {
-                    continue;
-                }
-                let mut merged = carried.cloned().unwrap_or_else(|| std::array::from_fn(|_| Vec::new()));
-                for (dst, src) in merged.iter_mut().zip(spans.iter_mut()) {
-                    dst.append(src);
-                    merge_intervals(dst);
-                }
-                self.blend_row(py, &merged, batch.color);
+                self.blend_carried_row(py, &mut spans, &overlap, &mut overlap_index, batch.color);
             }
         }
-        if defer {
-            for (y0, y1, carried) in deferred_runs {
-                if !self.insert_carry_run(y0, y1, carried) {
-                    self.work = 0;
-                    break;
-                }
-            }
-            self.carry_color = (!self.carry.is_empty()).then_some(batch.color);
-        } else {
-            for (a, b, carried) in overlap {
-                if b <= processed_end {
-                    continue;
-                }
-                let start = a.max(processed_end);
-                if start < b && !self.insert_carry_run(start, b, carried) {
-                    self.work = 0;
-                    break;
-                }
-            }
-        }
+        self.finish_carry(defer, deferred_runs, overlap, processed_end, batch.color);
     }
 
     fn blend(&mut self, x: usize, y: usize, c: Rgba, cov: f32) {
