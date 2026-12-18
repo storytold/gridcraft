@@ -136,6 +136,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         };
         let mut moved_formulas = std::collections::BTreeMap::new();
         let mut moved_pictures = std::collections::BTreeMap::new();
+        let mut moved_tables = Vec::new();
         // A cut moves the rules its cells hold now, not the clipboard's: rules cleared or added
         // since the cut would otherwise come back or be lost.
         let live_source = if cut_move { cx.wb.sheet(clip.sheet).cloned() } else { None };
@@ -144,13 +145,24 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             let source = cx.sheet_mut(clip.sheet)?;
             moved_pictures = source.cell_pictures.iter().filter(|(c, _)| src.contains(**c)).map(|(c, p)| (*c, p.clone())).collect();
             let taken = source.take_cells(src);
-            // Notes, hyperlinks and merged areas sit beside the cells, and a cut takes them
-            // with the block: the destination is written from the clipboard snapshot taken
-            // before the cut, so removing them here loses nothing and leaves the old place
-            // clean instead of leaving one merged block and one note behind.
+            // Notes, hyperlinks, merged areas and whole tables sit beside the cells, and a cut
+            // takes them with the block: the destination is written from the clipboard snapshot
+            // taken before the cut, so removing them here loses nothing and leaves the old place
+            // clean instead of leaving one merged block, one note, or an empty table shell behind.
             source.comments.retain(|c, _| !src.contains(*c));
             source.hyperlinks.retain(|c, _| !src.contains(*c));
             source.merges.retain(|m| !src.contains_range(m));
+            if clip.areas.is_empty() {
+                let mut kept = Vec::with_capacity(source.tables.len());
+                for t in std::mem::take(&mut source.tables) {
+                    if src.contains_range(&t.range) {
+                        moved_tables.push(t);
+                    } else {
+                        kept.push(t);
+                    }
+                }
+                source.tables = kept;
+            }
             for (c, _) in &taken {
                 cx.touch(clip.sheet, *c);
             }
@@ -428,6 +440,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     cols.cols.insert(pasted.start.col + dc, info);
                 }
             }
+        }
+        // Whole tables inside the copied or cut block travel with a plain Paste.
+        if cut_move {
+            move_pasted_tables(cx, clip.sheet, dest_sheet, src, at, moved_tables)?;
+        } else if what == What::All && !link && !transpose && !skip_blanks && op == "none" && clip.areas.is_empty() && skip_rows.is_empty() {
+            copy_pasted_tables(cx, src_sheet, src, dest_sheet, at, (tiles_r, tiles_c), (h, w))?;
         }
         // Merged areas inside the copied block travel with it.
         if matches!(what, What::All | What::Formats) && !transpose {
@@ -799,4 +817,96 @@ pub(crate) fn check_python_fits(py: &gridcraft_model::PyCode, sheet: &str, at: C
         at.a1(),
         gridcraft_model::python::MAX_FORMULA_CHARS
     )))
+}
+
+fn move_pasted_tables(
+    cx: &mut crate::cmd::Ctx<'_>,
+    src_sheet: usize,
+    dest_sheet: usize,
+    src: RangeRef,
+    at: CellRef,
+    moved_tables: Vec<gridcraft_model::Table>,
+) -> Result<()> {
+    if moved_tables.is_empty() {
+        return Ok(());
+    }
+    let dr = at.row as i64 - src.start.row as i64;
+    let dc = at.col as i64 - src.start.col as i64;
+    for mut t in moved_tables {
+        let Some(a) = t.range.start.offset(dr, dc) else { continue };
+        let Some(b) = t.range.end.offset(dr, dc) else { continue };
+        let dest_range = RangeRef::new(a, b);
+        if cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.tables.iter().any(|existing| existing.range.intersects(&dest_range))) {
+            return Err(EngineError::Other("A table can't overlap another table.".into()));
+        }
+        t.range = dest_range;
+        if dest_sheet != src_sheet || dr != 0 {
+            t.filter.clear();
+        }
+        let sh = cx.sheet_mut(dest_sheet)?;
+        sh.merges.retain(|m| !m.intersects(&dest_range));
+        sh.tables.push(t);
+        cx.structural = true;
+    }
+    Ok(())
+}
+
+fn copy_pasted_tables(
+    cx: &mut crate::cmd::Ctx<'_>,
+    src_sheet: &gridcraft_model::Sheet,
+    src: RangeRef,
+    dest_sheet: usize,
+    at: CellRef,
+    (tiles_r, tiles_c): (u32, u32),
+    (h, w): (u32, u32),
+) -> Result<()> {
+    let src_tables: Vec<&gridcraft_model::Table> = src_sheet.tables.iter().filter(|t| src.contains_range(&t.range)).collect();
+    if src_tables.is_empty() {
+        return Ok(());
+    }
+    for tr in 0..tiles_r {
+        for tc in 0..tiles_c {
+            for t in &src_tables {
+                let off_r = t.range.start.row - src.start.row;
+                let off_c = t.range.start.col - src.start.col;
+                let Some(a) = at.offset(i64::from(tr * h + off_r), i64::from(tc * w + off_c)) else { continue };
+                let Some(b) = a.offset(i64::from(t.range.height()) - 1, i64::from(t.range.width()) - 1) else { continue };
+                let dest_range = RangeRef::new(a, b);
+                if cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.tables.iter().any(|existing| existing.range.intersects(&dest_range))) {
+                    continue;
+                }
+                let id = cx.wb.next_object_id();
+                let name = unique_pasted_table_name(&cx.wb, &t.name);
+                let mut copy = (*t).clone();
+                copy.id = id;
+                copy.name = name;
+                copy.range = dest_range;
+                copy.filter.clear();
+                copy.table_type = None;
+                copy.connection_id = None;
+                copy.query_table = None;
+                let sh = cx.sheet_mut(dest_sheet)?;
+                sh.merges.retain(|m| !m.intersects(&dest_range));
+                sh.tables.push(copy);
+                cx.structural = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn unique_pasted_table_name(wb: &gridcraft_model::Workbook, base: &str) -> String {
+    let free = |name: &str| wb.table(name).is_none() && !wb.names.iter().any(|n| n.name.eq_ignore_ascii_case(name));
+    if !base.is_empty() && free(base) {
+        return base.to_string();
+    }
+    let stem = base.trim_end_matches(|c: char| c.is_ascii_digit());
+    let (prefix, start) = if stem.is_empty() {
+        ("Table", 1u32)
+    } else if stem.len() < base.len() {
+        (stem, 1u32)
+    } else {
+        (stem, 2u32)
+    };
+    (start..).map(|n| format!("{prefix}{n}")).find(|cand| free(cand)).unwrap_or_else(|| "Table".into())
 }

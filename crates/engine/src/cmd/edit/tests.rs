@@ -1284,3 +1284,77 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+#[test]
+fn copy_and_paste_whole_table_creates_new_table() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C7", "values": [["Item", "Amount"], ["A", 10], ["B", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C7", "name": "Sales", "header": true})).unwrap();
+
+    s.execute("edit.copy", json!({"range": "B5:C7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E5"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.tables.len(), 2, "pasting a copied table should create a second table");
+    let orig = sh.tables.iter().find(|t| t.range == RangeRef::parse("B5:C7").unwrap()).unwrap();
+    let copy = sh.tables.iter().find(|t| t.range == RangeRef::parse("E5:F7").unwrap()).unwrap();
+    assert_eq!(orig.name, "Sales");
+    assert_ne!(copy.name, orig.name, "copied table must get a unique name");
+    assert_ne!(copy.id, orig.id, "copied table must get a unique id");
+    assert_eq!(copy.style, orig.style);
+    assert_eq!(copy.filter_button, orig.filter_button);
+    assert_eq!(copy.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Item", "Amount"]);
+
+    // Paste Values does not create a table object.
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "H5"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().tables.len(), 2);
+}
+
+#[test]
+fn cut_and_paste_whole_table_moves_table_and_clears_source() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B5:C7", "values": [["Item", "Amount"], ["A", 10], ["B", 20]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B5:C7", "name": "Sales", "header": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SUM(Sales[Amount])"})).unwrap();
+    let orig_id = s.doc().unwrap().wb.sheet(0).unwrap().tables[0].id;
+
+    s.execute("edit.cut", json!({"range": "B5:C7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E5"})).unwrap();
+
+    let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+    assert_eq!(sh.tables.len(), 1, "cutting a table moves it instead of leaving a shell behind");
+    assert_eq!(sh.tables[0].name, "Sales");
+    assert_eq!(sh.tables[0].id, orig_id);
+    assert_eq!(sh.tables[0].range, RangeRef::parse("E5:F7").unwrap());
+    assert!(sh.value(CellRef::parse("B5").unwrap()).is_empty(), "old header cell must stay empty, not reset to Column1");
+    assert!(sh.value(CellRef::parse("C5").unwrap()).is_empty(), "old header cell must stay empty, not reset to Column2");
+    assert_eq!(sh.value(CellRef::parse("A1").unwrap()), gridcraft_core::Value::number(30.0));
+
+    // Moving a table onto an area overlapping its own old range succeeds.
+    s.execute("edit.cut", json!({"range": "E5:F7"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E6"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().tables[0].range, RangeRef::parse("E6:F8").unwrap());
+
+    // Moving a table onto another sheet moves the ListObject there.
+    s.execute("home.insertSheet", json!({"name": "Dest"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("edit.cut", json!({"range": "E6:F8"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Dest"})).unwrap();
+    s.execute("edit.paste", json!({"at": "B2"})).unwrap();
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().tables.is_empty());
+    let dest = s.doc().unwrap().wb.sheet(1).unwrap();
+    assert_eq!(dest.tables.len(), 1);
+    assert_eq!(dest.tables[0].name, "Sales");
+    assert_eq!(dest.tables[0].range, RangeRef::parse("B2:C4").unwrap());
+
+    // Moving a table onto a different existing table is refused without losing the source table.
+    s.execute("range.setValues", json!({"range": "F2:G4", "values": [["X", "Y"], [1, 2], [3, 4]]})).unwrap();
+    s.execute("insert.table", json!({"range": "F2:G4", "name": "Other", "header": true})).unwrap();
+    s.execute("edit.cut", json!({"range": "B2:C4"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "F2"})).is_err());
+    let dest = s.doc().unwrap().wb.sheet(1).unwrap();
+    assert_eq!(dest.tables.len(), 2);
+    assert!(dest.tables.iter().any(|t| t.name == "Sales" && t.range == RangeRef::parse("B2:C4").unwrap()));
+}
