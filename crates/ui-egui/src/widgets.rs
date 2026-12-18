@@ -244,15 +244,17 @@ pub fn small_toggle_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, on: 
 /// A split button: main part runs the default action, the arrow opens a menu.
 /// Returns (main clicked, arrow response).
 pub fn split_button(ui: &mut Ui, icon: Icon, accent: Option<Color32>, tip: &str) -> (bool, Response) {
-    split_button_with_icon(ui, accent, tip, |painter, rect, color| icons::paint(painter, rect, icon, color))
+    split_button_with_icon(ui, accent, tip, None, |painter, rect, color| icons::paint(painter, rect, icon, color))
 }
 
 /// A split button whose main icon is drawn by the caller.
-/// Its interaction regions, tooltip and arrow are identical to `split_button`.
+/// Its interaction regions, tooltip and arrow are identical to `split_button`. `state` is what
+/// the icon shows (already translated); it joins the main part's accessible name.
 pub fn split_button_with_icon(
     ui: &mut Ui,
     accent: Option<Color32>,
     tip: &str,
+    state: Option<&str>,
     paint_icon: impl FnOnce(&egui::Painter, Rect, Color32),
 ) -> (bool, Response) {
     let t = Tokens::get(ui.ctx());
@@ -261,6 +263,11 @@ pub fn split_button_with_icon(
     let arrow = Rect::from_min_max(pos2(main.right(), rect.top()), rect.max);
     let m = ui.interact(main, ui.scope_id().with((tip, "main")), Sense::click());
     let a = ui.interact(arrow, ui.scope_id().with((tip, "arrow")), Sense::click());
+    if let Some(state) = state {
+        let enabled = ui.is_enabled();
+        let name = format!("{}: {state}", tr(ui, tip).replace('\n', " "));
+        m.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
+    }
     if m.hovered() || a.hovered() {
         ui.painter().rect_filled(rect, 4.0, t.hover);
         ui.painter().line_segment([pos2(main.right(), rect.top() + 3.0), pos2(main.right(), rect.bottom() - 3.0)], Stroke::new(1.0, t.separator));

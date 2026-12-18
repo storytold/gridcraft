@@ -551,6 +551,47 @@ fn no_border_handles_sheet_corners_without_creating_out_of_bounds_cells() {
     }
 }
 
+/// A preset in the allow-list must be listed in the command's catalog text and style the cells
+/// (or clear them, for `none`); a name outside the list fails without touching the workbook.
+#[test]
+fn borders_accept_every_listed_preset_and_reject_the_rest() {
+    use gridcraft_core::RangeRef;
+    use gridcraft_model::Borders;
+
+    let params = s().commands().into_iter().find(|c| c.id == "home.borders").unwrap().params;
+    for preset in crate::cmd::format::BORDER_PRESETS {
+        assert!(params.contains(preset), "{preset} missing from the catalog text");
+        let mut s = s();
+        if preset == "none" {
+            s.execute("home.borders", json!({"range": "A1:C3", "preset": "all"})).unwrap();
+        }
+        s.execute("home.borders", json!({"range": "A1:C3", "preset": preset})).unwrap();
+        let styled = RangeRef::parse("A1:C3")
+            .unwrap()
+            .iter()
+            .any(|c| s.execute("cell.get", json!({"cell": c.a1()})).unwrap()["style"]["borders"] != json!(Borders::default()));
+        assert_eq!(styled, preset != "none", "{preset}");
+    }
+    let mut s = s();
+    let undo_count = s.doc().unwrap().undo.len();
+    for bad in [json!("outsidee"), json!(""), json!(42), json!(true), json!(["all"])] {
+        assert!(s.execute("home.borders", json!({"range": "A1", "preset": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(s.doc().unwrap().undo.len(), undo_count);
+    assert!(s.doc().unwrap().wb.active().unwrap().cells.iter().next().is_none());
+}
+
+#[test]
+fn borders_treat_a_missing_or_null_preset_as_bottom() {
+    for params in [json!({"range": "A1"}), json!({"range": "A1", "preset": null})] {
+        let mut s = s();
+        s.execute("home.borders", params).unwrap();
+        let borders = &s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"]["borders"];
+        assert_ne!(borders["bottom"]["style"], "None");
+        assert_eq!(borders["top"]["style"], "None");
+    }
+}
+
 #[test]
 fn borders_respect_sheet_formatting_protection() {
     let mut s = s();

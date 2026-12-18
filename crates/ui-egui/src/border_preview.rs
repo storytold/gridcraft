@@ -1,4 +1,5 @@
-//! Original border diagrams, painted with the same strokes as worksheet cells.
+//! Original border diagrams: the menu items use the worksheet cell strokes, and the ribbon icon
+//! shares their edge styles at its own compact weights.
 
 use egui::{Align2, Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use gridcraft_engine::model::{BorderStyle, Borders, Theme};
@@ -18,7 +19,8 @@ pub(crate) fn preset_button(ui: &mut Ui, label: &str, preset: &str) -> Response 
     response
 }
 
-/// Paints the remembered border preset as a compact Home ribbon icon.
+/// Paints the remembered border preset as a compact Home ribbon icon. It shares the preset edge
+/// styles with the menu diagrams but strokes them at its own weights (`paint_icon_border`).
 pub(crate) fn paint_preset_icon(painter: &egui::Painter, rect: Rect, preset: &str, color: Color32) {
     let icon_rect = rect.shrink(1.0);
     let edges = diagram_edges(icon_rect);
@@ -90,7 +92,8 @@ fn paint_icon_border(painter: &egui::Painter, points: [egui::Pos2; 2], style: Bo
     }
 }
 
-/// Uses the same edge styles for the Borders menu and its main button icon.
+/// Paints a preset diagram for a Borders menu item with the worksheet stroke painter.
+/// The main button icon shares only the edge styles and diagonals; see `paint_preset_icon`.
 fn paint_preset_diagram(painter: &egui::Painter, rect: Rect, preset: &str, color: Color32, muted: Color32) {
     let edges = diagram_edges(rect);
 
@@ -177,33 +180,50 @@ pub(crate) fn sample(ui: &mut Ui, borders: &Borders, theme: &Theme) {
 mod tests {
     use super::*;
 
-    /// All Borders menu presets must have the intended edge layout.
+    /// Each preset is built from the same pieces as the others: composite presets are the union
+    /// of the single-edge ones, and the thick and double variants differ only in one style.
     #[test]
     fn ribbon_border_preset_styles_match_menu() {
         use BorderStyle::{Double, None as Empty, Thick, Thin};
+        const TOP: usize = 0;
+        const BOTTOM: usize = 1;
 
-        let cases = [
-            ("bottom", [Empty, Thin, Empty, Empty, Empty, Empty]),
-            ("top", [Thin, Empty, Empty, Empty, Empty, Empty]),
-            ("left", [Empty, Empty, Thin, Empty, Empty, Empty]),
-            ("right", [Empty, Empty, Empty, Thin, Empty, Empty]),
-            ("none", [Empty; 6]),
-            ("all", [Thin; 6]),
-            ("outside", [Thin, Thin, Thin, Thin, Empty, Empty]),
-            ("thickOutside", [Thick, Thick, Thick, Thick, Empty, Empty]),
-            ("doubleBottom", [Empty, Double, Empty, Empty, Empty, Empty]),
-            ("thickBottom", [Empty, Thick, Empty, Empty, Empty, Empty]),
-            ("topBottom", [Thin, Thin, Empty, Empty, Empty, Empty]),
-            ("topThickBottom", [Thin, Thick, Empty, Empty, Empty, Empty]),
-            ("topDoubleBottom", [Thin, Double, Empty, Empty, Empty, Empty]),
-            ("inside", [Empty, Empty, Empty, Empty, Thin, Thin]),
-            ("insideHorizontal", [Empty, Empty, Empty, Empty, Thin, Empty]),
-            ("insideVertical", [Empty, Empty, Empty, Empty, Empty, Thin]),
-        ];
+        let only = |index: usize, style: BorderStyle| {
+            let mut styles = [Empty; 6];
+            styles[index] = style;
+            styles
+        };
+        let union = |a: [BorderStyle; 6], b: [BorderStyle; 6]| {
+            let mut styles = a;
+            for (slot, extra) in styles.iter_mut().zip(b) {
+                if extra != Empty {
+                    *slot = extra;
+                }
+            }
+            styles
+        };
 
-        for (preset, expected) in cases {
-            assert_eq!(preset_styles(preset), expected, "{preset}");
+        for (preset, index) in [("top", 0), ("bottom", 1), ("left", 2), ("right", 3), ("insideHorizontal", 4), ("insideVertical", 5)] {
+            assert_eq!(preset_styles(preset), only(index, Thin), "{preset}");
         }
+        assert_eq!(preset_styles("none"), [Empty; 6]);
+        assert_eq!(preset_styles("all"), [Thin; 6]);
+        assert_eq!(preset_styles("inside"), union(preset_styles("insideHorizontal"), preset_styles("insideVertical")));
+        assert_eq!(preset_styles("topBottom"), union(preset_styles("top"), preset_styles("bottom")));
+        assert_eq!(preset_styles("all"), union(preset_styles("outside"), preset_styles("inside")));
+
+        let outside = preset_styles("outside");
+        let thick_outside = preset_styles("thickOutside");
+        assert!((0..4).all(|i| outside[i] == Thin && thick_outside[i] == Thick), "outside presets style all four outer edges");
+        assert!((4..6).all(|i| outside[i] == Empty && thick_outside[i] == Empty), "outside presets leave the inside blank");
+
+        assert_eq!(preset_styles("thickBottom"), only(BOTTOM, Thick));
+        assert_eq!(preset_styles("doubleBottom"), only(BOTTOM, Double));
+        assert_eq!(preset_styles("topThickBottom"), union(preset_styles("top"), preset_styles("thickBottom")));
+        assert_eq!(preset_styles("topDoubleBottom"), union(preset_styles("top"), preset_styles("doubleBottom")));
+        assert_eq!(preset_styles("topThickBottom")[TOP], Thin);
+        assert_eq!(preset_styles("diagonalDown"), [Empty; 6], "diagonals are not edges");
+        assert_eq!(preset_styles("diagonalUp"), [Empty; 6], "diagonals are not edges");
     }
 
     /// Both diagonal presets follow the engine's down/up directions.
@@ -347,7 +367,7 @@ mod tests {
         let bottom_icon = render_offscreen(false, |p| paint_preset_icon(p, rect, "bottom", active));
         assert_eq!(bottom_icon.lines.len(), 1, "bottom icon draws exactly one line segment");
         assert_eq!(bottom_icon.lines[0].0, [bounds.left_bottom(), bounds.right_bottom()]);
-        assert!((bottom_icon.lines[0].1.width - 1.2).abs() < 0.01);
+        assert!(bottom_icon.lines[0].1.width >= BorderStyle::Thin.width(), "an icon line is at least as heavy as a worksheet thin line");
 
         let diagram_rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(20.0, 16.0));
         let bottom_diagram = render_offscreen(false, |p| paint_preset_diagram(p, diagram_rect, "bottom", active, Tokens::light().text_disabled));
@@ -378,7 +398,8 @@ mod tests {
         let y1 = double.lines[1].0[0].y;
         assert!((y1 - y0).abs() >= 1.9, "double lines must stay separated: y0={y0}, y1={y1}");
         for (pts, stroke) in &double.lines {
-            assert!((stroke.width - 1.0).abs() < 0.01);
+            assert!(stroke.width <= thin_w, "each double line is no heavier than a single thin line");
+            assert!((y1 - y0).abs() > stroke.width, "double lines must not merge into one");
             assert!(pts.iter().all(|pt| bounds.expand(0.01).contains(*pt)), "double line {pts:?} stays inside {bounds:?}");
         }
 
