@@ -117,6 +117,7 @@ fn source_preview(wb: &gridcraft_model::Workbook, home: usize, source: &str, bud
 #[cfg(test)]
 mod tests {
     use super::super::*;
+    use super::source_preview;
     use serde_json::json;
 
     #[test]
