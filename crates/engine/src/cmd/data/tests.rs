@@ -277,7 +277,7 @@ fn toggling_off_saved_table_filter_restores_only_its_excluded_rows() {
         sh.tables[0].filter_button = true;
         sh.tables[0].filter = vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })];
         sh.tables[1].filter_button = true;
-        sh.tables[1].filter = vec![(1, FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: vec![] })];
+        sh.tables[1].filter = vec![(0, FilterCriterion::Values { values: vec!["yes".into()], blanks: false, identities: vec![] })];
     }
     s.execute("selection.set", json!({"cell": "A2"})).unwrap();
     s.execute("data.reapply", json!({})).unwrap();
@@ -288,7 +288,7 @@ fn toggling_off_saved_table_filter_restores_only_its_excluded_rows() {
     assert!(sh.rows[&1].hidden, "a manually hidden row that passed the target filter stays hidden");
     assert!(!sh.rows[&2].hidden, "the row excluded only by the saved table filter is restored");
     assert!(sh.rows[&3].hidden, "a row still excluded by the competing filter stays hidden");
-    assert!(!sh.rows[&4].hidden);
+    assert!(!sh.is_row_hidden(4));
     assert!(!sh.tables[0].filter_button);
     assert!(sh.tables[0].filter.is_empty());
     assert!(sh.tables[1].filter_button);
