@@ -332,6 +332,8 @@ fn arity_boundaries_accept_and_reject_the_right_calls() {
         "ERROR ( )",
         "ERROR ( \"a\", \"b\" )",
         "EXTERNALMEASURE ( )",
+        "EXTERNALMEASURE ( \"a\", \"b\", \"c\", \"d\" )",
+        "HASH ( )",
         "INFO.STORAGETABLES ( \"DATABASE_NAME\" )",
         "INFO.STORAGETABLES ( \"A\", \"B\", \"C\" )",
         "ISATLEVEL ( )",
@@ -434,6 +436,7 @@ fn variadic_functions_accept_repeatable_arguments() {
     ] {
         assert_valid(src);
     }
+    assert_invalid_kind("HASH ( )", ValidationErrorKind::Arity);
     assert_invalid_kind("INFO.STORAGETABLES ( \"A\" )", ValidationErrorKind::Arity);
     assert_invalid_kind("INFO.STORAGETABLES ( \"A\", \"B\", \"C\", \"D\", \"E\" )", ValidationErrorKind::Arity);
 }

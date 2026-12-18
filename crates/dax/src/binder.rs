@@ -254,7 +254,6 @@ impl<'a> Binder<'a> {
         Err(BindError::new(format!("unknown name `{}`", name.name.text), span))
     }
 
-    #[allow(clippy::cognitive_complexity)]
     fn bind_call(&self, call: &Call, span: crate::Span, vars: &mut Vec<String>) -> Result<BoundExpr, BindError> {
         let Some(spec) = lookup(&call.name.text) else {
             return Err(BindError::new(format!("unknown DAX function `{}`", call.name.text), span));
@@ -268,90 +267,7 @@ impl<'a> Binder<'a> {
             // as bare names. The parser cannot tell them from table/measure names, so each
             // documented slot is matched by function and position below; anything else goes
             // through normal name resolution.
-            let keyword = match spec.name {
-                // DATATABLE's type words (`DATATABLE ( "Id", INTEGER, ... )`) and CONVERT's data
-                // type (`CONVERT ( "123", INTEGER )`) are documented enumerations the catalog
-                // types as `Text`/`Any`: only the documented words bind as keywords, so a typo
-                // stays an unknown name instead of reaching the evaluator as a string.
-                "DATATABLE" if index % 2 == 1 => clause_keyword(arg, DATA_TYPE_KEYWORDS),
-                "CONVERT" if index == 1 => clause_keyword(arg, DATA_TYPE_KEYWORDS),
-                // The interval and calendar-flag slots are documented enumerations the catalog
-                // types as `Text`: `DATEADD` takes an interval plus optional extension and
-                // truncation flags, `DATESINPERIOD` an interval plus an end behaviour,
-                // `PARALLELPERIOD` an interval.
-                "DATEADD" if index == 2 => clause_keyword(arg, &["DAY", "MONTH", "QUARTER", "YEAR"]),
-                // Extension and Truncation are separate enumerations, not one shared list: the
-                // extension says how a shorter selection grows into a longer period and the
-                // truncation how a longer one shrinks into a shorter period.
-                "DATEADD" if index == 3 => clause_keyword(arg, &["EXTENDING", "PRECISE", "ENDALIGNED"]),
-                "DATEADD" if index == 4 => clause_keyword(arg, &["BLANKS", "ANCHORED"]),
-                "DATESINPERIOD" if index == 3 => clause_keyword(arg, &["DAY", "WEEK", "MONTH", "QUARTER", "YEAR"]),
-                "DATESINPERIOD" if index == 4 => clause_keyword(arg, &["PRECISE", "ENDALIGNED"]),
-                "PARALLELPERIOD" if index == 2 => clause_keyword(arg, &["MONTH", "QUARTER", "YEAR"]),
-                // RANKX's Ties argument is documented as `Dense`/`Skip` but catalogued as a
-                // Scalar; only the documented words bind as keywords so a typo stays an
-                // unknown name instead of reaching the evaluator as a keyword.
-                "RANKX" if index == 4 => clause_keyword(arg, &["SKIP", "DENSE"]),
-                // RANKX's Order argument is catalogued as a Scalar too, but it is `ASC`/`DESC`.
-                "RANKX" if index == 3 => clause_keyword(arg, &["ASC", "DESC"]),
-                // DATEDIFF's interval is a documented enumeration the catalog types as `Any`.
-                "DATEDIFF" if index == 2 => datediff_interval_keyword(arg)?,
-                // TOPN's `(expression, Order)` pairs: ASC/DESC sit at every odd index from 3.
-                "TOPN" if index >= 3 && index % 2 == 1 => clause_keyword(arg, &["ASC", "DESC"]),
-                "CROSSFILTER" if index == 2 => {
-                    clause_keyword(arg, &["NONE", "ONE", "ONEWAY", "BOTH", "TWOWAY", "ONEWAY_LEFTFILTERSRIGHT", "ONEWAY_RIGHTFILTERSLEFT"])
-                }
-                // RANK/ROWNUMBER's Reset argument is `NONE`, `LOWESTPARENT` or `HIGHESTPARENT`,
-                // catalogued as `Any` so that a relation expression still binds there.
-                // RANK's Ties and Blanks arguments are documented enumerations the catalog types
-                // as `Text`: `RANK ( DENSE, ... )`, `RANK ( ..., DEFAULT, ... )`.
-                "RANK" if index == 0 => clause_keyword(arg, &["DENSE", "SKIP"]),
-                "RANK" if index == 3 => clause_keyword(arg, &["DEFAULT", "FIRST", "LAST"]),
-                // ROWNUMBER's Blanks argument takes the same three ordering words.
-                "ROWNUMBER" if index == 2 => clause_keyword(arg, &["DEFAULT", "FIRST", "LAST"]),
-                // RANK/ROWNUMBER's Reset argument is `NONE`, `LOWESTPARENT` or `HIGHESTPARENT`,
-                // catalogued as `Any` so that a relation expression still binds there.
-                "RANK" if index == 6 => clause_keyword(arg, &["NONE", "LOWESTPARENT", "HIGHESTPARENT"]),
-                // The documented bare ASC/DESC slots: RANKX and RANK.EQ take Order at index 3/2,
-                // TOPNSKIP/CONCATENATEX at index 4 and SAMPLE at index 3.
-                "RANK.EQ" if index == 2 => clause_keyword(arg, &["ASC", "DESC"]),
-                // SAMPLE and TOPNSKIP repeat `(orderBy, Order)` pairs, so every order word sits at
-                // an even offset from the first one: 3, 5, 7, ... for SAMPLE and 4, 6, 8, ... for
-                // TOPNSKIP.
-                "TOPNSKIP" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
-                "SAMPLE" if index >= 3 && (index - 3) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
-                // CONCATENATEX takes `(orderBy, Order)` pairs from index 4 on, so every even
-                // offset from 4 is an order word.
-                "CONCATENATEX" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
-                "ROWNUMBER" if index == 5 => clause_keyword(arg, &["NONE", "LOWESTPARENT", "HIGHESTPARENT"]),
-                // Window/relation clauses take bare enum words: `ORDERBY(x, DESC)`,
-                // `WINDOW(1, ABS, 1, ABS, ...)`, `INDEX(..., KEEP, PARTITIONBY(...))`, and the
-                // LOOKUP associated-columns behaviour (`INFERRED`).
-                "ORDERBY" if index % 2 == 1 => clause_keyword(arg, &["ASC", "DESC"]),
-                "INDEX" | "OFFSET" if index >= 2 => clause_keyword(arg, WINDOW_KEYWORDS),
-                // FromType/ToType are optional, so the blanks/reset slots move with the layout;
-                // `window_table` identifies each slot by its value.
-                "WINDOW" if index >= 1 => clause_keyword(arg, WINDOW_KEYWORDS),
-                "LOOKUP" | "LOOKUPWITHTOTALS" if index % 2 == 1 && index + 1 == call.args.len() => {
-                    clause_keyword(arg, &["EXPLICIT", "INFERRED", "DEFAULT"])
-                }
-                // PATHITEM's optional Type is documented as `TEXT`/`INTEGER` but catalogued as
-                // `Any` so that the numeric `0`/`1` spellings still bind.
-                "PATHITEM" | "PATHITEMREVERSE" if index == 2 => clause_keyword(arg, &["TEXT", "INTEGER"]),
-                // NAMEOF's optional Component and Escaped slots are documented enumerations
-                // catalogued as Text. Keep each slot's own words so the evaluator can use them
-                // while an undefined bare word still reports an unknown name.
-                "NAMEOF" if index == 1 => clause_keyword(arg, &["TABLE", "COLUMN", "MEASURE", "CALENDAR", "FULL", "SELF", "PARENT"]),
-                "NAMEOF" if index == 2 => clause_keyword(arg, &["ESCAPED", "UNESCAPED", "MINIMALLYESCAPED"]),
-                // TEXTCONTAINS/TEXTSIMILARITY catalog MatchMode as Text; the evaluator accepts
-                // these three bare words. The text argument at index 1 stays a value.
-                "TEXTCONTAINS" | "TEXTSIMILARITY" if index == 2 => clause_keyword(arg, &["TEXTMATCHING", "FUZZYMATCHING", "PHRASEMATCHING"]),
-                // Every other Text position (LEFT's text, FORMAT's pattern, INFO restriction
-                // names) takes a value, not an enumeration: a bare word there resolves as a
-                // name, so an undefined word reports "unknown name" instead of silently
-                // becoming text. Table, measure and variable names still bind normally.
-                _ => visual_keyword_name(spec.name, call.args.len(), index, arg),
-            };
+            let keyword = keyword_argument(spec.name, call.args.len(), index, arg)?;
             if let Some(keyword) = keyword {
                 args.push(BoundExpr::Keyword(keyword));
             } else {
@@ -359,6 +275,121 @@ impl<'a> Binder<'a> {
             }
         }
         Ok(BoundExpr::Call { spec, args })
+    }
+}
+
+/// The documented keyword at `index` of a call to `spec_name`, or `None` when the slot takes a
+/// value. Matching is by function and position so a documented word is never captured by a
+/// table, measure or in-scope variable; `DATEDIFF`'s interval is the single slot whose unknown
+/// bare word reports an interval typo instead of falling through to name resolution.
+fn keyword_argument(spec_name: &str, arity: usize, index: usize, arg: &Expr) -> Result<Option<String>, BindError> {
+    if let Some(keyword) = data_type_keyword(spec_name, index, arg) {
+        return Ok(Some(keyword));
+    }
+    if let Some(keyword) = interval_keyword(spec_name, index, arg)? {
+        return Ok(Some(keyword));
+    }
+    if let Some(keyword) = ordering_keyword(spec_name, index, arg) {
+        return Ok(Some(keyword));
+    }
+    if let Some(keyword) = clause_keyword_argument(spec_name, arity, index, arg) {
+        return Ok(Some(keyword));
+    }
+    Ok(visual_keyword_name(spec_name, arity, index, arg))
+}
+
+/// `DATATABLE`'s type words (`DATATABLE ( "Id", INTEGER, ... )`) and `CONVERT`'s data type
+/// (`CONVERT ( "123", INTEGER )`) are documented enumerations the catalog types as `Text`/`Any`:
+/// only the documented words bind as keywords, so a typo stays an unknown name instead of
+/// reaching the evaluator as a string. A documented word still wins over a table or measure of
+/// the same name.
+fn data_type_keyword(spec_name: &str, index: usize, arg: &Expr) -> Option<String> {
+    match spec_name {
+        "DATATABLE" if index % 2 == 1 => clause_keyword(arg, DATA_TYPE_KEYWORDS),
+        "CONVERT" if index == 1 => clause_keyword(arg, DATA_TYPE_KEYWORDS),
+        _ => None,
+    }
+}
+
+/// The interval and calendar-flag slots are documented enumerations the catalog types as `Text`:
+/// `DATEADD` takes an interval plus optional extension and truncation flags, `DATESINPERIOD` an
+/// interval plus an end behaviour, `PARALLELPERIOD` an interval, and `DATEDIFF` an interval
+/// catalogued as `Any`. Extension and Truncation are separate enumerations, not one shared list:
+/// the extension says how a shorter selection grows into a longer period and the truncation how
+/// a longer one shrinks into a shorter period.
+fn interval_keyword(spec_name: &str, index: usize, arg: &Expr) -> Result<Option<String>, BindError> {
+    match spec_name {
+        "DATEADD" if index == 2 => Ok(clause_keyword(arg, &["DAY", "MONTH", "QUARTER", "YEAR"])),
+        "DATEADD" if index == 3 => Ok(clause_keyword(arg, &["EXTENDING", "PRECISE", "ENDALIGNED"])),
+        "DATEADD" if index == 4 => Ok(clause_keyword(arg, &["BLANKS", "ANCHORED"])),
+        "DATESINPERIOD" if index == 3 => Ok(clause_keyword(arg, &["DAY", "WEEK", "MONTH", "QUARTER", "YEAR"])),
+        "DATESINPERIOD" if index == 4 => Ok(clause_keyword(arg, &["PRECISE", "ENDALIGNED"])),
+        "PARALLELPERIOD" if index == 2 => Ok(clause_keyword(arg, &["MONTH", "QUARTER", "YEAR"])),
+        "DATEDIFF" if index == 2 => datediff_interval_keyword(arg),
+        _ => Ok(None),
+    }
+}
+
+/// The documented `ASC`/`DESC`, Ties, Blanks and Reset enumeration slots. `RANKX`'s Ties
+/// argument is documented as `Dense`/`Skip` but catalogued as a Scalar, and its Order argument
+/// as `ASC`/`DESC`; only the documented words bind as keywords, so a typo stays an unknown name
+/// instead of reaching the evaluator as a keyword.
+fn ordering_keyword(spec_name: &str, index: usize, arg: &Expr) -> Option<String> {
+    match spec_name {
+        "RANKX" if index == 4 => clause_keyword(arg, &["SKIP", "DENSE"]),
+        "RANKX" if index == 3 => clause_keyword(arg, &["ASC", "DESC"]),
+        // TOPN's `(expression, Order)` pairs: ASC/DESC sit at every odd index from 3.
+        "TOPN" if index >= 3 && index % 2 == 1 => clause_keyword(arg, &["ASC", "DESC"]),
+        // RANK's Ties and Blanks arguments are documented enumerations the catalog types as
+        // `Text`: `RANK ( DENSE, ... )`, `RANK ( ..., DEFAULT, ... )`.
+        "RANK" if index == 0 => clause_keyword(arg, &["DENSE", "SKIP"]),
+        "RANK" if index == 3 => clause_keyword(arg, &["DEFAULT", "FIRST", "LAST"]),
+        // ROWNUMBER's Blanks argument takes the same three ordering words.
+        "ROWNUMBER" if index == 2 => clause_keyword(arg, &["DEFAULT", "FIRST", "LAST"]),
+        "RANK.EQ" if index == 2 => clause_keyword(arg, &["ASC", "DESC"]),
+        // SAMPLE and TOPNSKIP repeat `(orderBy, Order)` pairs, so every order word sits at an
+        // even offset from the first one: 3, 5, 7, ... for SAMPLE and 4, 6, 8, ... for TOPNSKIP.
+        "TOPNSKIP" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
+        "SAMPLE" if index >= 3 && (index - 3) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
+        // CONCATENATEX takes `(orderBy, Order)` pairs from index 4 on, so every even offset from
+        // 4 is an order word.
+        "CONCATENATEX" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
+        // `ORDERBY ( x, DESC )` alternates an expression and its order word.
+        "ORDERBY" if index % 2 == 1 => clause_keyword(arg, &["ASC", "DESC"]),
+        _ => None,
+    }
+}
+
+/// The remaining documented enumeration slots: CROSSFILTER's direction, RANK/ROWNUMBER's Reset
+/// argument (`NONE`, `LOWESTPARENT` or `HIGHESTPARENT`, catalogued as `Any` so that a relation
+/// expression still binds there), window/relation clauses (`WINDOW(1, ABS, 1, ABS, ...)`,
+/// `INDEX(..., KEEP, PARTITIONBY(...))`, `LOOKUP`'s associated-columns `EXPLICIT`/`INFERRED`/
+/// `DEFAULT`), `PATHITEM`'s Type, `NAMEOF`'s Component and Escaped slots, and
+/// `TEXTCONTAINS`/`TEXTSIMILARITY`'s MatchMode.
+fn clause_keyword_argument(spec_name: &str, arity: usize, index: usize, arg: &Expr) -> Option<String> {
+    match spec_name {
+        "CROSSFILTER" if index == 2 => {
+            clause_keyword(arg, &["NONE", "ONE", "ONEWAY", "BOTH", "TWOWAY", "ONEWAY_LEFTFILTERSRIGHT", "ONEWAY_RIGHTFILTERSLEFT"])
+        }
+        "RANK" if index == 6 => clause_keyword(arg, &["NONE", "LOWESTPARENT", "HIGHESTPARENT"]),
+        "ROWNUMBER" if index == 5 => clause_keyword(arg, &["NONE", "LOWESTPARENT", "HIGHESTPARENT"]),
+        "INDEX" | "OFFSET" if index >= 2 => clause_keyword(arg, WINDOW_KEYWORDS),
+        // FromType/ToType are optional, so the blanks/reset slots move with the layout;
+        // `window_table` identifies each slot by its value.
+        "WINDOW" if index >= 1 => clause_keyword(arg, WINDOW_KEYWORDS),
+        "LOOKUP" | "LOOKUPWITHTOTALS" if index % 2 == 1 && index + 1 == arity => clause_keyword(arg, &["EXPLICIT", "INFERRED", "DEFAULT"]),
+        // PATHITEM's optional Type is documented as `TEXT`/`INTEGER` but catalogued as `Any` so
+        // that the numeric `0`/`1` spellings still bind.
+        "PATHITEM" | "PATHITEMREVERSE" if index == 2 => clause_keyword(arg, &["TEXT", "INTEGER"]),
+        // NAMEOF's optional Component and Escaped slots are documented enumerations catalogued
+        // as Text. Keep each slot's own words so the evaluator can use them while an undefined
+        // bare word still reports an unknown name.
+        "NAMEOF" if index == 1 => clause_keyword(arg, &["TABLE", "COLUMN", "MEASURE", "CALENDAR", "FULL", "SELF", "PARENT"]),
+        "NAMEOF" if index == 2 => clause_keyword(arg, &["ESCAPED", "UNESCAPED", "MINIMALLYESCAPED"]),
+        // TEXTCONTAINS/TEXTSIMILARITY catalog MatchMode as Text; the evaluator accepts these
+        // three bare words. The text argument at index 1 stays a value.
+        "TEXTCONTAINS" | "TEXTSIMILARITY" if index == 2 => clause_keyword(arg, &["TEXTMATCHING", "FUZZYMATCHING", "PHRASEMATCHING"]),
+        _ => None,
     }
 }
 
@@ -415,8 +446,10 @@ const WINDOW_KEYWORDS: &[&str] = &["ASC", "DESC", "ABS", "REL", "DEFAULT", "FIRS
 
 /// The data-type words `CONVERT` and `DATATABLE` accept. Matching is case-insensitive, a
 /// documented word still wins over a table name, and anything else falls through to normal
-/// name resolution so a typo reports an unknown name.
-const DATA_TYPE_KEYWORDS: &[&str] = &["BOOLEAN", "LOGICAL", "CURRENCY", "DECIMAL", "DATETIME", "DOUBLE", "INTEGER", "INT64", "STRING", "TEXT"];
+/// name resolution so a typo reports an unknown name. `FIXEDDECIMAL` is the fixed-point alias
+/// `CONVERT`'s evaluator maps to `Currency`.
+const DATA_TYPE_KEYWORDS: &[&str] =
+    &["BOOLEAN", "LOGICAL", "CURRENCY", "DECIMAL", "FIXEDDECIMAL", "DATETIME", "DOUBLE", "INTEGER", "INT64", "STRING", "TEXT"];
 
 /// The interval words `DATEDIFF` accepts. A bare word outside this list is an interval typo, not
 /// a model name.

@@ -229,7 +229,8 @@ const fn optional(name: &'static str, kind: ParamKind) -> Parameter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Overload {
     pub params: &'static [ParamKind],
-    /// When true, the last parameter kind repeats for every additional argument.
+    /// When true, parameters repeat for every additional argument: the last parameter kind
+    /// normally, or the whole prefix when [`Overload::pairs`] is also true.
     pub variadic: bool,
     /// When true with [`Overload::variadic`], the parameter prefix repeats in whole cycles
     /// instead of repeating only the last kind: `INFO.*` restriction pairs accept

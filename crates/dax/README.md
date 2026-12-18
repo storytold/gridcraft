@@ -374,8 +374,10 @@ so `COUNTROWS ( 1 )` and `COUNTROWS ( Sales[Amount] )` fail while
 enforced here). `Date`, `Text`, `Number`, `Boolean`, `Function`, `Reference`, `Json`, `Variant`,
 `Expression`, `Scalar`, `Logical` and `Any` are not statically decidable: DAX's implicit
 coercions need the model, so they are recorded for documentation and future type checking only.
-Variadic overloads repeat their last parameter kind for every additional argument; the third
-`Variant` argument of `MAXX`/`MINX` accepts any expression.
+Variadic overloads repeat their last parameter kind for every additional argument; pair-variadic
+overloads (`Overload::pairs`, used by `INFO.*` restrictions) repeat the whole parameter prefix so
+only complete `Text, Any` pairs validate. The third `Variant` argument of `MAXX`/`MINX` accepts any
+expression.
 
 ## Model, binder and evaluator
 
@@ -400,13 +402,24 @@ that belong to another table, even when the home table has no rows.
 
 The evaluator's core switch implements the scalar spine — literals, operators, `VAR`/`RETURN`,
 context transition, `CALCULATE`/`FILTER`/`ALL`/`VALUES`/`DISTINCT`/`SELECTEDVALUE`, the
-aggregations and their `*X` iterators, and the logical functions that need lazy arguments — over
-a columnar store (`storage`: typed columns, dictionary strings, null bitmaps, relationship
+aggregations and their `*X` iterators, the logical functions that need lazy arguments, and the
+built-in scalar helpers it carries directly (`ABS`, `DATE`, `LEN`, `PATHLENGTH`, ...) — over a
+columnar store (`storage`: typed columns, dictionary strings, null bitmaps, relationship
 indexes). `Evaluator::new` materializes the store once and uses it for filters, aggregates,
 `VALUES`/`DISTINCT`, `COUNTROWS` and `RELATED*` when `ModelStorage::is_faithful` holds; other
 models keep the row scan. The remaining catalogued functions arrive in family modules under
 `src/eval/`, one module per family, each registering itself through the evaluator's dispatch
 array; a family that is not linked reports the catalogued call as not implemented.
+
+Relationship propagation uses inner-join semantics, a known difference from the DAX engine: a
+fact row whose foreign key is BLANK or has no one-side row is an orphan. A related-field group
+shows those rows under its `(Blank)` label, but a filter on that label (or on the one-side BLANK
+member) selects no source rows, so the measure returns its empty-set value (BLANK for `SUM`) and
+visible pivot cells can sum to less than the grand total. The DAX engine instead adds a blank row
+to the one-side table and attributes unmatched fact rows to it. The rule is pinned by
+`a_blank_dimension_member_drops_orphan_fact_rows` (`tests/evaluator.rs`),
+`a_blank_foreign_key_and_an_orphan_key_group_as_blank_with_an_empty_cell`
+(`tests/eval_storage_differential.rs`), and the related-pivot suites.
 
 ## Extending in later PRs
 

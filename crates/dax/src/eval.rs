@@ -180,9 +180,9 @@ impl FilterContext {
         self.filters.clear();
     }
 
-    /// Sets a column filter. The keys keep their own variant so `column_value` can rebuild the
-    /// original scalar (`SELECTEDVALUE` must answer a date for a date filter); matching folds both
-    /// sides through [`folded_key`] instead.
+    /// Sets a column filter. The keys keep their own variant and spelling; `matches` compares the
+    /// represented values through [`folded_key`] (case-insensitive text, numeric value across
+    /// variants) instead of the stored representation.
     pub fn set(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
         self.filters.insert((table, column), values.into_iter().collect());
     }

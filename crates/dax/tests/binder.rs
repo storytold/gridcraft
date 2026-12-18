@@ -47,6 +47,17 @@ fn bind(model: &DataModel, formula: &str) -> BoundExpr {
     Binder::new(model).bind_expression(&expr).expect("formula binds")
 }
 
+fn var_call_argument(model: &DataModel, formula: &str, position: usize) -> BoundExpr {
+    let body = match bind(model, formula) {
+        BoundExpr::VarReturn { body, .. } => *body,
+        other => panic!("{formula}: expected a VAR block, got {other:?}"),
+    };
+    match body {
+        BoundExpr::Call { args, .. } => args.into_iter().nth(position).unwrap_or_else(|| panic!("{formula}: no argument at {position}")),
+        other => panic!("{formula}: expected a call, got {other:?}"),
+    }
+}
+
 #[test]
 fn binds_qualified_columns_tables_and_measures() {
     let model = sample_model();
@@ -255,10 +266,9 @@ fn documented_keyword_arguments_bind_instead_of_resolving_as_names() {
 #[test]
 fn an_interval_keyword_is_not_shadowed_by_a_variable() {
     let model = sample_model();
-    // A variable in scope must not turn a documented interval into a name. `DATEDIFF` catalogues
-    // its interval as `Any` while `DATEADD`, `DATESINPERIOD` and `PARALLELPERIOD` catalogue theirs
-    // as `Text`; the shadowing rule has to hold for both spellings, or a variable called `YEAR`
-    // silently replaces the interval and the call no longer shifts dates.
+    // A variable in scope must not turn a documented interval into a name. Every interval slot
+    // is matched by function and position, so a variable called `YEAR` must not replace the
+    // interval and stop the call from shifting dates.
     let calls: [(&str, usize, &[&str]); 4] = [
         ("DATEDIFF ( Sales[Amount], Sales[Amount], {interval} )", 2, &["DAY", "MONTH", "QUARTER", "YEAR"]),
         ("DATEADD ( Date[Date], 1, {interval} )", 2, &["DAY", "MONTH", "QUARTER", "YEAR"]),
@@ -297,15 +307,20 @@ fn an_interval_keyword_is_not_shadowed_by_a_variable() {
         let debug = format!("{:?}", bind(&model, &formula));
         assert!(debug.contains(&format!("Keyword(\"{interval}\")")), "{formula}: {debug}");
     }
-    // The other direction: a word that is not a documented enumeration stays a name, so the
-    // variable binds — `PARALLELPERIOD` has no `DAY` interval, and neither do the
-    // undocumented words in RANKX's Ties slot.
-    let bound = bind(&model, "VAR DAY = 1 RETURN PARALLELPERIOD ( Date[Date], 1, DAY )");
-    assert!(format!("{bound:?}").contains("Variable"), "{bound:?}");
-    let bound = bind(&model, "VAR Tertial = 1 RETURN DATEADD ( Date[Date], 1, Tertial )");
-    assert!(format!("{bound:?}").contains("Variable"), "{bound:?}");
-    let bound = bind(&model, "VAR DENSE = 1 RETURN RANKX ( Sales, Sales[Amount], 42, DENSE )");
-    assert!(format!("{bound:?}").contains("Variable"), "{bound:?}");
+    // The other direction: a word that is not a documented enumeration at that position stays a
+    // name, so the variable binds — `PARALLELPERIOD` has no `DAY` interval, `DATEADD` has no
+    // `Tertial`, and `DENSE` is a Ties word at index 4, not an Order word at index 3.
+    for (formula, variable, position) in [
+        ("VAR DAY = 1 RETURN PARALLELPERIOD ( Date[Date], 1, DAY )", "DAY", 2),
+        ("VAR Tertial = 1 RETURN DATEADD ( Date[Date], 1, Tertial )", "Tertial", 2),
+        ("VAR DENSE = 1 RETURN RANKX ( Sales, Sales[Amount], 42, DENSE )", "DENSE", 3),
+    ] {
+        let argument = var_call_argument(&model, formula, position);
+        assert!(
+            matches!(&argument, BoundExpr::Variable { name, .. } if name == variable),
+            "{formula}: expected the variable `{variable}`, got {argument:?}"
+        );
+    }
     // RANKX's Ties slot takes `SKIP`/`DENSE` only: the documented words bind as keywords at
     // index 4, and an undocumented word there is an unknown name, not a silent keyword.
     for ties in ["SKIP", "DENSE", "skip", "dense"] {
@@ -324,9 +339,8 @@ fn an_interval_keyword_is_not_shadowed_by_a_variable() {
 }
 #[test]
 fn an_interval_keyword_is_not_shadowed_by_a_table_or_measure_name() {
-    // A table or measure named like a documented interval must not capture the interval word.
-    // `DATEADD`, `DATESINPERIOD` and `PARALLELPERIOD` catalogue their intervals as `Text`, so
-    // the word reaches the name filter instead of the fixed-slot branch.
+    // A table or measure named like a documented interval must not capture the interval word:
+    // the function/position rule matches the keyword before name resolution.
     let mut table_model = sample_model();
     table_model.tables.push(ModelTable {
         name: "Year".into(),
@@ -452,7 +466,7 @@ fn a_datatable_type_word_is_never_a_table_name() {
     }
     // Every documented type word binds in both slots: the catalog types them as Text/Any, so
     // the keyword rule — not normal name resolution — must claim them.
-    for word in ["BOOLEAN", "LOGICAL", "CURRENCY", "DECIMAL", "DATETIME", "DOUBLE", "INTEGER", "INT64", "STRING", "TEXT"] {
+    for word in ["BOOLEAN", "LOGICAL", "CURRENCY", "DECIMAL", "FIXEDDECIMAL", "DATETIME", "DOUBLE", "INTEGER", "INT64", "STRING", "TEXT"] {
         match bind(&model, &format!("CONVERT ( 1, {word} )")) {
             BoundExpr::Call { args, .. } => assert!(matches!(&args[1], BoundExpr::Keyword(bound) if bound == word), "{word}: {:?}", args[1]),
             other => panic!("{word}: expected a call, got {other:?}"),

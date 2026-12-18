@@ -250,10 +250,11 @@ impl Scalar {
 
     /// Comparison with DAX's blank coercion for `=`/ordering and case-insensitive strings.
     ///
-    /// `None` means the types are not comparable: text against a number or a logical, and any
-    /// pair with NaN. Text is never coerced to a number here — arithmetic coerces numeric text
-    /// (`to_number`), comparison does not — so the caller decides what an incomparable pair means
-    /// (the evaluator maps it to FALSE for `=`/ordering and to an error where DAX raises one).
+    /// `None` means the types are not comparable: text against a number or a logical, a Boolean
+    /// against a numeric value, and any pair with NaN. Text is never coerced to a number here —
+    /// arithmetic coerces numeric text (`to_number`), comparison does not — so the caller decides
+    /// what an incomparable pair means (the evaluator maps it to FALSE for `=`/ordering and to an
+    /// error where DAX raises one).
     pub fn compare(&self, other: &Scalar) -> Option<Ordering> {
         match (self, other) {
             (Scalar::Blank, Scalar::Blank) => Some(Ordering::Equal),

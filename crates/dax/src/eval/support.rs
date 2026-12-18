@@ -113,9 +113,11 @@ pub(crate) fn args<'a>(name: &'a str, values: &'a [Scalar]) -> Args<'a> {
 /// Orders two scalars for sorting: deterministic, transitive and total over every variant.
 ///
 /// [`Scalar::compare`] follows DAX's `=`/`<` coercion rules and answers `None` for pairs DAX
-/// does not compare: text against a number, and anything against NaN. A sort cannot read `None`
-/// as equality, because text would then equal every number while the numbers still order among
-/// themselves — not a total order, which `sort_by` may panic on (Rust 1.81+).
+/// does not compare: text against a number or a logical, a Boolean against a number, and
+/// anything against NaN. A sort cannot read `None` as equality, because text would then equal
+/// every number while the numbers still order among themselves — not a total order, which
+/// `sort_by` may panic on (Rust 1.81+). The classes below rank values for sorting only;
+/// [`Scalar::compare`] still treats a mixed pair as incomparable.
 ///
 /// This ordering ranks whole classes instead, so mixed columns sort predictably:
 ///
