@@ -15,6 +15,16 @@ pub(super) fn insert_link(s: &mut Session, p: &Json) -> Result<Json> {
     let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
     // Excel's "Insert hyperlinks" permission, which applies to unlocked cells too.
     crate::cmd::refuse_unless_allowed(s, sheet, "Inserting hyperlinks", |p| p.insert_hyperlinks)?;
+    // The permission opens unlocked cells only; a locked one stays refused unless an Allow Edit
+    // Range opens it, as Clear Hyperlinks does.
+    let d = s.doc()?;
+    if let Some(sh) = d.wb.sheet(sheet)
+        && sh.is_protected()
+        && d.wb.styles.get(sh.style_id(at)).protection.locked
+        && let Some(m) = crate::cmd::locked_cell_error(sh, at, &d.unlocked_ranges)
+    {
+        return Err(EngineError::Other(m));
+    }
     if bool_param(p, "remove").unwrap_or(false) {
         return edit(s, |cx| {
             cx.sheet_mut(sheet)?.hyperlinks.remove(&at);

@@ -7021,11 +7021,20 @@ fn insert_link_obeys_the_insert_hyperlinks_permission() {
         assert!(err.contains("Inserting hyperlinks"), "{err}");
     }
     assert!(s.doc().unwrap().wb.active().unwrap().hyperlinks.is_empty());
-    // Ticking Insert hyperlinks allows it (on the unlocked cell; the locked cell's own guard stays).
+    // Ticking Insert hyperlinks allows it on the unlocked cell only.
     s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("insert.link", json!({"cell": "C1", "target": "#Sheet1!G1"})).unwrap();
     s.execute("review.protectSheet", json!({"insertHyperlinks": true})).unwrap();
     s.execute("insert.link", json!({"cell": "B1", "target": "#Sheet1!G1"})).unwrap();
-    assert_eq!(s.doc().unwrap().wb.active().unwrap().hyperlinks.len(), 1);
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().hyperlinks.len(), 2);
+    // A locked cell can neither gain a link (text unchanged) nor lose one.
+    for params in [link, json!({"cell": "C1", "remove": true})] {
+        let err = s.execute("insert.link", params).unwrap_err().to_string();
+        assert!(err.contains("protected sheet"), "{err}");
+    }
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.hyperlinks.len(), 2);
+    assert!(!sh.hyperlinks.contains_key(&CellRef::parse("A1").unwrap()));
 }
 
 #[test]
