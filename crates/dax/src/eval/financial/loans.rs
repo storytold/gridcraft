@@ -1508,6 +1508,7 @@ fn discounted_term_parts(value: f64, offset: f64, rate: f64, tiny: TinyTerms) ->
             return Some((0.0, 0));
         }
         if tiny == TinyTerms::Keep
+            && factor >= f64::MIN_POSITIVE
             && let Some(parts) = scaled_quotient_parts(value, factor)
         {
             return Some(parts);

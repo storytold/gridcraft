@@ -672,6 +672,16 @@ fn xnpv_keeps_tiny_terms_under_a_finite_discount_factor() {
 }
 
 #[test]
+fn xnpv_errors_when_subnormal_denominators_keep_distinct_log_magnitudes() {
+    // Rate -0.5 at 1074 years has the minimum-subnormal denominator 2^-1074; 182 days later
+    // the true denominator is 2^-1074.5, which also rounds to the same subnormal. The
+    // overflowing quotients must keep their distinct log-domain magnitudes instead of
+    // cancelling two equal scaled terms back to -1; the discounted sum is not finite.
+    let source = r#"XNPV(DATATABLE("Amount", DOUBLE, "Date", DATETIME, { { -1, 0.0 }, { 1, 392010.0 }, { -1, 392192.0 } }), [Amount], [Date], -0.5)"#;
+    assert_error(source);
+}
+
+#[test]
 fn xirr_accepts_a_root_at_the_first_representable_rate() {
     // -1 up front and 2^-53 exactly 365 days later: the exact root is -1 + 2^-53, the first
     // representable rate above -1. The fallback must validate that lower endpoint instead of

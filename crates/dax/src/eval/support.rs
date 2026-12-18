@@ -85,9 +85,13 @@ pub(crate) fn eval_table(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context
 /// when the table keeps its lineage.
 pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) -> RowFrame {
     let names: Vec<String> = table.columns.iter().map(|column| column.name.clone()).collect();
-    let model_columns: Vec<Option<usize>> = match table.lineage {
-        Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name)).collect(),
-        None => vec![None; names.len()],
+    let model_columns: Vec<Option<(usize, usize)>> = if table.column_lineage.len() == names.len() {
+        table.column_lineage.clone()
+    } else {
+        match table.lineage {
+            Some(lineage) => names.iter().map(|name| ev.model().column_index(lineage, name).map(|column| (lineage, column))).collect(),
+            None => vec![None; names.len()],
+        }
     };
     RowFrame { lineage: table.lineage, names, values: row.to_vec(), model_columns }
 }
@@ -96,12 +100,17 @@ pub(crate) fn frame_for(ev: &Evaluator<'_>, table: &TableValue, row: &[Scalar]) 
 pub(crate) fn model_row_frame(ev: &Evaluator<'_>, table: usize, values: Vec<Scalar>) -> RowFrame {
     let names: Vec<String> =
         ev.model().tables.get(table).map(|table| table.columns.iter().map(|column| column.name.clone()).collect()).unwrap_or_default();
-    let model_columns: Vec<Option<usize>> = (0..names.len()).map(Some).collect();
+    let model_columns: Vec<Option<(usize, usize)>> = (0..names.len()).map(|column| Some((table, column))).collect();
     RowFrame { lineage: Some(table), names, values, model_columns }
 }
 
 /// Builds a frame for a derived table row whose columns are given explicitly.
-pub(crate) fn derived_row_frame(lineage: Option<usize>, names: Vec<String>, values: Vec<Scalar>, model_columns: Vec<Option<usize>>) -> RowFrame {
+pub(crate) fn derived_row_frame(
+    lineage: Option<usize>,
+    names: Vec<String>,
+    values: Vec<Scalar>,
+    model_columns: Vec<Option<(usize, usize)>>,
+) -> RowFrame {
     RowFrame { lineage, names, values, model_columns }
 }
 

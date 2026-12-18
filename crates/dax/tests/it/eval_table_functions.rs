@@ -28,6 +28,14 @@ fn model() -> DataModel {
                 columns: vec![ModelColumn { name: "Z".into(), data_type: Some("Int64".into()) }],
                 rows: vec![vec![Scalar::Integer(10)]],
             },
+            ModelTable {
+                name: "Pairs".into(),
+                columns: vec![
+                    ModelColumn { name: "X".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(10)]],
+            },
         ],
         relationships: vec![],
         measures: vec![],
@@ -71,6 +79,17 @@ fn a_treatas_projection_does_not_shadow_outer_row_columns() {
     assert_eq!(qualified.to_number(), Some(30.0));
     let unqualified = eval_scalar(r#"SUMX(Products, SUMX(TREATAS({ "Red" }, Products[Color]), [Price]))"#).expect("unqualified lookup");
     assert_eq!(unqualified.to_number(), Some(30.0));
+}
+
+#[test]
+fn mixed_table_treatas_binds_qualified_columns_in_the_iterator_row() {
+    // Pairs has rows (X=1, Y=10) and (X=2, Y=10); projecting onto Pairs[X] and B[Z] (Z=10)
+    // keeps both rows. Inside the iterator the qualified column from the source table and the
+    // qualified column from the other target table must read the current row.
+    let source = eval_scalar(r#"SUMX(TREATAS(Pairs, Pairs[X], B[Z]), Pairs[X])"#).expect("qualified source column");
+    assert_eq!(source.to_number(), Some(3.0));
+    let target = eval_scalar(r#"SUMX(TREATAS(Pairs, Pairs[X], B[Z]), B[Z])"#).expect("qualified target column");
+    assert_eq!(target.to_number(), Some(20.0));
 }
 
 #[test]

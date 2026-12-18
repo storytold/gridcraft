@@ -498,11 +498,14 @@ pub struct TableValue {
     /// The model table this value came from, when known. It lets row-context evaluation avoid
     /// guessing from column names.
     pub lineage: Option<usize>,
+    /// Per-column `(table, column)` lineage for a projection whose columns come from more than
+    /// one table (a mixed-table `TREATAS`); empty means derive it from `lineage` by name.
+    pub(crate) column_lineage: Vec<Option<(usize, usize)>>,
 }
 
 impl TableValue {
     pub fn new(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>) -> Self {
-        TableValue { columns, rows, lineage: None }
+        TableValue { columns, rows, lineage: None, column_lineage: Vec::new() }
     }
 
     pub fn with_lineage(mut self, lineage: usize) -> Self {
@@ -516,9 +519,15 @@ impl TableValue {
         self
     }
 
+    /// Records the model column each output column was projected from.
+    pub(crate) fn with_column_lineage(mut self, column_lineage: Vec<Option<(usize, usize)>>) -> Self {
+        self.column_lineage = column_lineage;
+        self
+    }
+
     /// Builds a table from rows whose column names are given.
     pub fn from_rows(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>, lineage: Option<usize>) -> Self {
-        TableValue { columns, rows, lineage }
+        TableValue { columns, rows, lineage, column_lineage: Vec::new() }
     }
 
     pub fn column_index(&self, name: &str) -> Option<usize> {
@@ -538,7 +547,7 @@ impl TableValue {
                 rows.push(row.clone());
             }
         }
-        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage }
+        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage, column_lineage: self.column_lineage.clone() }
     }
 }
 

@@ -221,12 +221,19 @@ pub(crate) struct RowFrame {
     pub(crate) lineage: Option<usize>,
     pub(crate) names: Vec<String>,
     pub(crate) values: Vec<Scalar>,
-    pub(crate) model_columns: Vec<Option<usize>>,
+    /// The model `(table, column)` each value comes from; `None` for computed columns. A
+    /// mixed-table projection can map columns from several tables in one frame.
+    pub(crate) model_columns: Vec<Option<(usize, usize)>>,
 }
 
 impl RowFrame {
     fn get(&self, column: usize) -> Option<&Scalar> {
-        self.model_columns.iter().position(|candidate| *candidate == Some(column)).and_then(|index| self.values.get(index))
+        let lineage = self.lineage?;
+        self.get_column(lineage, column)
+    }
+
+    fn get_column(&self, table: usize, column: usize) -> Option<&Scalar> {
+        self.model_columns.iter().position(|candidate| *candidate == Some((table, column))).and_then(|index| self.values.get(index))
     }
 
     fn get_name(&self, name: &str) -> Option<Scalar> {
@@ -498,8 +505,10 @@ impl<'a> Evaluator<'a> {
             && let Some(table) = frame.lineage
             && self.model.tables.get(table).is_some()
         {
-            for (index, column) in frame.model_columns.iter().enumerate() {
-                if let (Some(column), Some(value)) = (column, frame.values.get(index)) {
+            for (index, mapped) in frame.model_columns.iter().enumerate() {
+                if let (Some((mapped_table, column)), Some(value)) = (mapped, frame.values.get(index))
+                    && *mapped_table == table
+                {
                     filters.set(table, *column, [ScalarKey::from(value)]);
                 }
             }
@@ -523,10 +532,11 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn column_value(&self, table: usize, column: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
-        // A same-table projection can carry the table's lineage without exposing every column
-        // (for example `TREATAS(..., Products[Color])` inside a Products row iterator); a frame
-        // that lacks the column must not shadow an outer row that carries it.
-        if let Some(value) = ctx.rows.iter().rev().filter(|frame| frame.lineage == Some(table)).find_map(|frame| frame.get(column)) {
+        // A projection can carry the table's lineage without exposing every column (for example
+        // `TREATAS(..., Products[Color])` inside a Products row iterator); a frame that lacks the
+        // column must not shadow an outer row that carries it. Mixed-table projections carry a
+        // per-column mapping instead of a single table lineage.
+        if let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_column(table, column)) {
             return Ok(value.clone());
         }
         if let Some(values) = ctx.filters.filters.get(&(table, column))
@@ -544,7 +554,7 @@ impl<'a> Evaluator<'a> {
             }
             if let Some(table) = frame.lineage
                 && let Some(column) = self.model.column_index(table, name)
-                && let Some(value) = frame.get(column)
+                && let Some(value) = frame.get_column(table, column)
             {
                 return Ok(value.clone());
             }
@@ -1404,7 +1414,8 @@ impl<'a> Evaluator<'a> {
                 TableColumn { name }
             })
             .collect();
-        let table = TableValue::new(columns, rows);
+        let column_lineage: Vec<Option<(usize, usize)>> = resolved.iter().map(|&(table, column)| Some((table, column))).collect();
+        let table = TableValue::new(columns, rows).with_column_lineage(column_lineage);
         if same_table {
             let (table_id, _) = resolved[0];
             Ok(table.with_lineage(table_id))
