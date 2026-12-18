@@ -477,6 +477,7 @@ fn commit_with_validation<R>(
     if let Some(t0) = t0 {
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
+    let touch_keys = d.touched.as_ref().map(|log| changed.iter().take(TOUCH_LOG_LIMIT.saturating_sub(log.len())).copied().collect::<Vec<_>>());
     let mut staged_calc = validate.as_ref().map(|_| d.calc.stage_edit());
     let calc = staged_calc.as_mut().unwrap_or(&mut d.calc);
     if structural || recalc_all {
@@ -519,10 +520,10 @@ fn commit_with_validation<R>(
     if let Some(t0) = t0 {
         eprintln!("commit: + rows {:?}", since(t0));
     }
-    if let Some(log) = d.touched.as_mut() {
-        for (si, c) in changed.iter().take(TOUCH_LOG_LIMIT.saturating_sub(log.len())) {
-            if let Some(sh) = wb.sheet(*si) {
-                log.push((sh.name.clone(), *c));
+    if let (Some(log), Some(touch_keys)) = (d.touched.as_mut(), touch_keys) {
+        for (si, c) in touch_keys {
+            if let Some(sh) = wb.sheet(si) {
+                log.push((sh.name.clone(), c));
             }
         }
     }
