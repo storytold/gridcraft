@@ -666,9 +666,10 @@ pub(crate) fn from_dml_chart(
                 .filter(|style| style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some());
             let color = match stored.and_then(|style| style.base_fill_color) {
                 Some(base) => (base != Color::Auto).then_some(base),
-                None => color,
+                // Only a native colour that was generated from the accent cycle is filtered;
+                // an explicit base restored from the extension keeps its colour.
+                None => color.filter(|color| Some(color) != automatic_accent.as_ref()),
             };
-            let color = color.filter(|color| Some(color) != automatic_accent.as_ref());
             let mut trendline_els = sel
                 .into_iter()
                 .flat_map(|e| e.kids("trendline").take(16))
@@ -1314,9 +1315,9 @@ fn read_data_label_options(
         };
         options.points.insert(index, merged);
     }
-    // Series-local `c:dLbl` entries belong to their series. Each entry inherits the chart-wide
-    // point entry where the series states only some properties, and stays on that series'
-    // format through rendering and save.
+    // Series-local `c:dLbl` entries belong to their series and stay on that series' format
+    // through rendering and save. Missing properties resolve against the chart-wide point entry
+    // when rendering, so an inherited group value never becomes a local override.
     let orders: Option<Vec<u32>> = xml_series
         .iter()
         .map(|s| s.child_val("order").and_then(|v| v.parse::<u32>().ok()))
@@ -1341,7 +1342,7 @@ fn read_data_label_options(
         let index = model_index(ordinal);
         let style = format.series.entry(index).or_default();
         for (point_index, native) in native_points {
-            let base = style.label_points.get(&point_index).cloned().or_else(|| options.points.get(&point_index).cloned());
+            let base = style.label_points.get(&point_index).cloned();
             let merged = match base {
                 Some(stored) => merge_point_label(&stored, native),
                 None => native.label,
@@ -1837,14 +1838,20 @@ pub(crate) fn reconcile_label_role(
     if let Some(options) = options.as_deref() {
         merge_text_props(&mut effective, options);
     }
-    if native.name.is_some() && effective.name != native.name {
-        role.name = native.name.clone();
+    // Only adopt a replacement that survives `sanitize_chart_format`; otherwise clearing the
+    // masking option would lose both the native and the stored value.
+    if let Some(name) = native.name.as_deref().filter(|name| name.len() <= 256)
+        && effective.name.as_deref() != Some(name)
+    {
+        role.name = Some(name.to_string());
         if let Some(options) = options.as_deref_mut() {
             options.name = None;
         }
     }
-    if native.size.is_some() && effective.size != native.size {
-        role.size = native.size;
+    if let Some(size) = native.size.filter(|size| (1.0..=144.0).contains(size))
+        && effective.size != Some(size)
+    {
+        role.size = Some(size);
         if let Some(options) = options.as_deref_mut() {
             options.size = None;
         }
@@ -1968,7 +1975,14 @@ fn merge_native_text(
     merge(format, "chart", root.child("txPr"), pictures);
     merge(format, "title", root.path(&["chart", "title"]), pictures);
     merge(format, "legend", root.path(&["chart", "legend"]), pictures);
-    merge(format, "data_labels", plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls")), pictures);
+    // Use the same visible group the label-options reader selects; an earlier hidden group's
+    // text must not replace the visible labels' style.
+    merge(
+        format,
+        "data_labels",
+        plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls").filter(|dl| d_lbls_shows(dl))),
+        pictures,
+    );
     // The category axis is the chart's x role wherever it is drawn (a bar chart puts it on the
     // left); a value axis is x only as a scatter chart's horizontal axis.
     let role_is_x = |a: &El| {

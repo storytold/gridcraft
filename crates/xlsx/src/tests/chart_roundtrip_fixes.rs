@@ -193,3 +193,28 @@ fn native_axis_scale_wins_and_extension_axis_options_remain_the_fallback() {
     assert_eq!(back.format.y_axis.major_unit, Some(2.0), "no native majorUnit leaves the stored one");
     assert_eq!(back.format.y_axis.number_format.as_deref(), Some("0.0"), "no native numFmt leaves the stored one");
 }
+
+#[test]
+fn a_restored_explicit_accent_base_is_not_filtered_as_a_generated_accent() {
+    let mut ch = titled_chart();
+    ch.series = (0..7)
+        .map(|i| Series { name: Some(format!("S{i}")), values: "{1,2,3}".into(), categories: Some("{1,2,3}".into()), ..Default::default() })
+        .collect();
+    // Style 2's seventh series accent would be the generated Theme(4, 0); this one is an explicit
+    // untinted accent1 recorded as the base behind a solid fill override.
+    ch.series[6].color = Some(Color::Theme(4, 0));
+    ch.format.series.insert(6, gridcraft_model::ChartSeriesFormat { fill_color: Some([0xFF, 0, 0, 255]), ..Default::default() });
+    let xml = crate::chart::write_chart(&Workbook::default(), 0, &ch, "Book1");
+    assert!(xml.contains("base_fill_color"), "the base marker is recorded: {xml}");
+    let back = read(&xml);
+    assert_eq!(back.series[6].color, Some(Color::Theme(4, 0)), "the restored explicit base colour survives");
+    assert_eq!(back.format.series[&6].fill_color, Some([0xFF, 0, 0, 255]), "the override stays active");
+
+    // An automatic accent with no stored base marker is still filtered.
+    let generated = read(&chart_xml(
+        &plain_title("Chart"),
+        r#"<c:ser><c:idx val="6"/><c:order val="6"/><c:spPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></c:spPr></c:ser>"#,
+        Some(r#"{"series":{"6":{"line_color":[0,0,255,255]}}}"#),
+    ));
+    assert_eq!(generated.series[0].color, None, "a generated accent without a base marker stays automatic");
+}

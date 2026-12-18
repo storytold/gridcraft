@@ -249,3 +249,76 @@ fn a_native_label_style_edit_replaces_the_stored_option_override() {
     assert_eq!(back.format.data_label_options.and_then(|options| options.text.size), Some(18.0));
     assert_eq!(back.format.text.get("data_labels").and_then(|role| role.size), Some(12.0), "the unchanged role keeps its slot");
 }
+
+#[test]
+fn series_local_label_inherits_the_group_position_instead_of_copying_it() {
+    let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:dLbl><c:idx val="1"/><c:showSerName val="1"/></c:dLbl></c:dLbls></c:ser><c:dLbls><c:dLbl><c:idx val="1"/><c:dLblPos val="outEnd"/></c:dLbl><c:showVal val="1"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let back = read(xml);
+    let group = back.format.data_label_options.as_ref().expect("label options").points[&1].clone();
+    assert_eq!(group.position.as_deref(), Some("outsideEnd"));
+    let local = &back.format.series[&0].label_points[&1];
+    assert_eq!(local.show_series_name, Some(true), "the series keeps its own flag");
+    assert_eq!(local.position, None, "the inherited group position stays out of the local record");
+
+    let saved = written(&back);
+    let root = crate::xml::parse(saved.as_bytes()).expect("chart XML");
+    let group = root.path(&["chart", "plotArea", "barChart"]).expect("barChart");
+    let series = group.kids("ser").next().expect("series");
+    assert!(series.path(&["dLbls", "dLbl", "dLblPos"]).is_none(), "the series does not pin the group position: {saved}");
+    assert_eq!(series.path(&["dLbls", "dLbl", "showSerName"]).and_then(|e| e.attr("val")), Some("1"), "{saved}");
+    let group_pos = group.path(&["dLbls", "dLbl", "dLblPos"]).and_then(|e| e.attr("val"));
+    assert_eq!(group_pos, Some("outEnd"), "the chart-group point keeps its position: {saved}");
+}
+
+#[test]
+fn out_of_range_native_label_text_does_not_clear_the_stored_option() {
+    let ext = r#"{"text":{"data_labels":{"size":12.0}},"data_label_options":{"text":{"size":18.0,"name":"Arial"}}}"#;
+    let long_name = "S".repeat(300);
+    let xml = native_data_labels(
+        &format!(
+            r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="15000"><a:latin typeface="{long_name}"/></a:defRPr></a:p></a:p></c:txPr><c:showVal val="1"/>"#
+        ),
+        ext,
+    );
+    let back = read(&xml);
+    assert_eq!(back.format.data_label_style().size, Some(18.0), "the supported stored size survives the oversized native size");
+    assert_eq!(back.format.data_label_options.as_ref().and_then(|options| options.text.size), Some(18.0));
+    assert_eq!(back.format.data_label_style().name.as_deref(), Some("Arial"), "the supported stored typeface survives the oversized native one");
+    assert_eq!(back.format.data_label_options.as_ref().and_then(|options| options.text.name.clone()), Some("Arial".into()));
+
+    // A supported native edit still overrides the stored option.
+    let supported = native_data_labels(
+        r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="2400"><a:latin typeface="Calibri"/></a:defRPr></a:p></a:p></c:txPr><c:showVal val="1"/>"#,
+        ext,
+    );
+    let back = read(&supported);
+    assert_eq!(back.format.data_label_style().size, Some(24.0));
+    assert_eq!(back.format.data_label_style().name.as_deref(), Some("Calibri"));
+    assert_eq!(back.format.data_label_options.and_then(|options| options.text.size), None, "the masking option is cleared");
+}
+
+#[test]
+fn label_text_reconciles_from_the_visible_chart_group() {
+    let tx = |size: &str| {
+        format!(
+            r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="{size}"/></a:pPr></a:p></c:txPr>"#
+        )
+    };
+    let chart = |ext: &str| {
+        format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:dLbls><c:delete val="1"/>{}</c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="1"/><c:order val="1"/></c:ser><c:dLbls><c:showVal val="1"/>{}</c:dLbls><c:axId val="1"/><c:axId val="2"/></c:lineChart></c:plotArea></c:chart>{ext}</c:chartSpace>"#,
+            tx("1200"),
+            tx("1800"),
+        )
+    };
+    let ext = format!(
+        r#"<c:extLst><c:ext uri="{EXT_URI}"><gc:format xmlns:gc="urn:gridcraft:chart-format:1">{{"text":{{"data_labels":{{"size":12.0}}}},"data_label_options":{{"text":{{"size":18.0}}}}}}</gc:format></c:ext></c:extLst>"#
+    );
+    let back = read(&chart(&ext));
+    assert_eq!(back.format.data_label_style().size, Some(18.0), "the visible group's 18 pt matches the effective style");
+    assert_eq!(back.format.data_label_options.as_ref().and_then(|options| options.text.size), Some(18.0), "the matching option is not cleared by the hidden group");
+    assert_eq!(back.format.text.get("data_labels").and_then(|role| role.size), Some(12.0), "the role keeps its own size");
+
+    let native_only = read(&chart(""));
+    assert_eq!(native_only.format.data_label_style().size, Some(18.0), "native text imports from the visible group");
+}
