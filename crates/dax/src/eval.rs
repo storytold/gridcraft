@@ -836,6 +836,21 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Evaluates `f` with `row` as the innermost row frame, always popping the frame even when
+    /// `f` fails so an `IFERROR` alternative in the caller never reads the abandoned row.
+    fn eval_in_row<T>(
+        &self,
+        table: &TableValue,
+        row: &[Scalar],
+        ctx: &mut Context,
+        f: impl FnOnce(&mut Context) -> Result<T, EvalError>,
+    ) -> Result<T, EvalError> {
+        ctx.rows.push(frame_for(self, table, row));
+        let result = f(ctx);
+        ctx.rows.pop();
+        result
+    }
+
     fn eval_in(&self, left: &BoundExpr, right: &BoundExpr, ctx: &mut Context) -> Result<Scalar, EvalError> {
         let left = match left {
             BoundExpr::Tuple(items) => items.iter().map(|item| self.eval(item, ctx)).collect::<Result<Vec<_>, _>>()?,
@@ -948,11 +963,11 @@ impl<'a> Evaluator<'a> {
                 let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
                 let mut rows = Vec::new();
                 for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
-                    let keep =
-                        self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
-                    ctx.rows.pop();
-                    if keep? {
+                    let keep = self.eval_in_row(&table, row, ctx, |ctx| {
+                        self.eval(predicate, ctx)
+                            .and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")))
+                    })?;
+                    if keep {
                         rows.push(row.clone());
                     }
                 }
@@ -1041,11 +1056,11 @@ impl<'a> Evaluator<'a> {
                 let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
                 let mut rows = Vec::new();
                 for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
-                    let keep =
-                        self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
-                    ctx.rows.pop();
-                    if keep? {
+                    let keep = self.eval_in_row(&table, row, ctx, |ctx| {
+                        self.eval(predicate, ctx)
+                            .and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")))
+                    })?;
+                    if keep {
                         rows.push(row.clone());
                     }
                 }
@@ -1228,12 +1243,13 @@ impl<'a> Evaluator<'a> {
                 }
                 let mut rows = Vec::new();
                 for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
-                    let mut out = if select { Vec::new() } else { row.clone() };
-                    for expr in &expressions {
-                        out.push(self.eval(expr, ctx)?);
-                    }
-                    ctx.rows.pop();
+                    let out = self.eval_in_row(&table, row, ctx, |ctx| {
+                        let mut out = if select { Vec::new() } else { row.clone() };
+                        for expr in &expressions {
+                            out.push(self.eval(expr, ctx)?);
+                        }
+                        Ok(out)
+                    })?;
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
@@ -1328,12 +1344,9 @@ impl<'a> Evaluator<'a> {
                 let descending: Vec<bool> = pairs.iter().map(|(_, desc)| *desc).collect();
                 let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
                 for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
-                    let mut keys = Vec::with_capacity(pairs.len());
-                    for (expr, _) in &pairs {
-                        keys.push(self.eval(expr, ctx)?);
-                    }
-                    ctx.rows.pop();
+                    let keys = self.eval_in_row(&table, row, ctx, |ctx| {
+                        pairs.iter().map(|(expr, _)| self.eval(expr, ctx)).collect::<Result<Vec<_>, EvalError>>()
+                    })?;
                     scored.push((keys, row.clone()));
                 }
                 scored.sort_by(|(left, _), (right, _)| compare_order_keys(left, right, &descending));
@@ -1547,10 +1560,7 @@ impl<'a> Evaluator<'a> {
         let expression = args.get(1).ok_or_else(|| EvalError::new("iterator needs an expression"))?;
         let mut values = Vec::with_capacity(table.rows.len());
         for row in &table.rows {
-            ctx.rows.push(frame_for(self, &table, row));
-            let value = self.eval(expression, ctx);
-            ctx.rows.pop();
-            values.push(value?);
+            values.push(self.eval_in_row(&table, row, ctx, |ctx| self.eval(expression, ctx))?);
         }
         aggregate_values(&name[..name.len() - 1], &values)
     }
@@ -1854,10 +1864,22 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("CALCULATE table filter has no source table"));
                 };
                 filters.remove_table(table_index);
+                let mapped = table.column_lineage.len() == table.columns.len();
                 for (position, column) in table.columns.iter().enumerate() {
                     // A table expression may expose a subset/reordering of the model columns
                     // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
-                    let Some(model_column) = self.model.column_index(table_index, &column.name) else { continue };
+                    // When an explicit mapping is present it is authoritative: a computed
+                    // ADDCOLUMNS column has no model column and must not become a filter just
+                    // because its name happens to match one.
+                    let model_column = if mapped {
+                        match table.column_lineage[position] {
+                            Some((mapped_table, mapped_column)) if mapped_table == table_index => Some(mapped_column),
+                            _ => None,
+                        }
+                    } else {
+                        self.model.column_index(table_index, &column.name)
+                    };
+                    let Some(model_column) = model_column else { continue };
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
                     filters.set(table_index, model_column, keys);
                 }

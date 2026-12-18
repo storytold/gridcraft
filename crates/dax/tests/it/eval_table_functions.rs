@@ -106,6 +106,17 @@ fn mixed_table_treatas_row_preserving_operations_keep_column_bindings() {
 }
 
 #[test]
+fn addcolumns_computed_alias_does_not_become_a_calculate_table_filter() {
+    // ADDCOLUMNS over TREATAS(..., Products[Color]) keeps Products lineage, projects Color,
+    // and appends a computed column whose name matches an existing model column (Price).
+    // Only the mapped Color column may filter Products; the computed Price alias must not
+    // acquire filter authority by name and drop the Red row.
+    let counted = eval_scalar(r#"CALCULATE(COUNTROWS(Products), ADDCOLUMNS(TREATAS({ "Red" }, Products[Color]), "Price", 999))"#)
+        .expect("evaluate CALCULATE over ADDCOLUMNS");
+    assert_eq!(counted, Scalar::Integer(1));
+}
+
+#[test]
 fn mixed_table_treatas_context_transition_filters_every_mapped_column() {
     // Each projected row carries Pairs[X] and B[Z]; CALCULATE/measure context transition must
     // turn those mapped columns into filters even though the frame has no single table lineage.
