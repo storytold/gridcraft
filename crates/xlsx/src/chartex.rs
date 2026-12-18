@@ -194,24 +194,33 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             format.vertical_gridlines = role_axis(false).is_some_and(|axis| axis.child("majorGridlines").is_some());
             // The same stroke read as the value axis, applied to the category axis: the writer
             // emits `vertical_gridline` into the category majorGridlines.
-            let grid_stroke = |axis: Option<&El>| -> Option<gridcraft_model::ChartStroke> {
-                axis.and_then(|axis| axis.child("majorGridlines")).map(|grid| {
-                    let sp = grid.child("spPr");
-                    let mut surface = crate::chart::read_surface(sp);
-                    if !sp.is_some_and(|sp| sp.path(&["ln", "solidFill", "srgbClr"]).is_some() || sp.path(&["ln", "noFill"]).is_some()) {
-                        surface.border = None;
-                    }
-                    if surface.border == Some([191, 191, 191, 255]) {
-                        surface.border = None;
-                    }
-                    if surface.border_width == Some(0.75) {
-                        surface.border_width = None;
-                    }
-                    gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width }
-                })
+            let grid_stroke = |axis: Option<&El>, stored: &gridcraft_model::ChartStroke| -> gridcraft_model::ChartStroke {
+                let Some(grid) = axis.and_then(|axis| axis.child("majorGridlines")) else {
+                    return stored.clone();
+                };
+                let sp = grid.child("spPr");
+                let mut surface = crate::chart::read_surface(sp);
+                let hidden = sp.is_some_and(|sp| sp.path(&["ln", "noFill"]).is_some());
+                if !sp.is_some_and(|sp| sp.path(&["ln", "solidFill", "srgbClr"]).is_some() || sp.path(&["ln", "noFill"]).is_some()) {
+                    surface.border = None;
+                }
+                if hidden && surface.border.is_none() {
+                    // `noFill` states only that the stroke is hidden: keep the stored colour so
+                    // showing the line again does not lose it.
+                    surface.border = stored.color;
+                }
+                if surface.border == Some([191, 191, 191, 255]) {
+                    surface.border = None;
+                }
+                if surface.border_width == Some(0.75) {
+                    surface.border_width = None;
+                }
+                gridcraft_model::ChartStroke { color: surface.border, width: surface.border_width }
             };
-            format.vertical_gridline = grid_stroke(role_axis(false)).unwrap_or_else(|| format.vertical_gridline.clone());
-            format.horizontal_gridline = grid_stroke(role_axis(true)).unwrap_or_else(|| format.horizontal_gridline.clone());
+            let vertical_stored = format.vertical_gridline.clone();
+            let horizontal_stored = format.horizontal_gridline.clone();
+            format.vertical_gridline = grid_stroke(role_axis(false), &vertical_stored);
+            format.horizontal_gridline = grid_stroke(role_axis(true), &horizontal_stored);
             let native_series: Vec<&El> = plot
                 .path(&["plotAreaRegion"])
                 .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine")).collect())
@@ -307,14 +316,15 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         let states_effects = crate::chart::part_states_effects(dl);
         crate::chart::reconcile_label_role(
             format.text.entry("data_labels".to_string()).or_default(),
-            Some(&options.text),
+            Some(&mut options.text),
             &native_text,
             states_effects,
         );
-        if states_effects && native_text.effects.is_default() {
-            options.text.effects = Default::default();
-        }
         format.data_label_options = (!options.is_default()).then_some(options);
+    }
+    // The base-colour marker is persistence-only; the restored series colour is in `series`.
+    for style in format.series.values_mut() {
+        style.base_fill_color = None;
     }
     crate::chart::sanitize_chart_format(&mut format);
     // The horizontal gridlines are the value axis's `majorGridlines`, exactly what the writer
@@ -477,10 +487,14 @@ fn accent(i: usize) -> String {
 fn stored_format(ch: &Chart) -> gridcraft_model::ChartFormat {
     let mut format = ch.format.clone();
     for (i, ser) in ch.series.iter().enumerate() {
-        if let Some(style) = format.series.get_mut(&i)
-            && (style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some())
-        {
-            style.base_fill_color = Some(ser.color.unwrap_or_default());
+        if let Some(style) = format.series.get_mut(&i) {
+            if style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some() {
+                style.base_fill_color = Some(ser.color.unwrap_or_default());
+            } else {
+                // A cleared override must not leave the stale marker behind: the next import
+                // would otherwise treat the base fill as an override.
+                style.base_fill_color = None;
+            }
         }
     }
     format
@@ -806,6 +820,83 @@ mod quartile_tests {
             assert_eq!(chart.series[0].quartiles, expected);
         }
     }
+    #[test]
+    fn a_hidden_chartex_gridline_keeps_its_stored_colour() {
+        let mut ch = Chart {
+            id: 1,
+            kind: ChartKind::Histogram,
+            anchor: Default::default(),
+            title: None,
+            series: vec![gridcraft_model::Series { values: "{1,2,3}".into(), ..Default::default() }],
+            legend: LegendPos::None,
+            data_labels: false,
+            data_table: None,
+            gridlines: true,
+            style: 2,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: gridcraft_model::ChartFormat {
+                vertical_gridlines: true,
+                vertical_gridline: gridcraft_model::ChartStroke { color: Some([0, 0, 255, 255]), width: Some(0.0) },
+                ..Default::default()
+            },
+        };
+        for _ in 0..2 {
+            let xml = write_chartex(&Workbook::default(), 0, &ch, &mut Vec::new());
+            assert!(xml.contains("<a:noFill/>"), "a zero-width gridline hides its stroke: {xml}");
+            ch = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+            assert_eq!(ch.format.vertical_gridline.color, Some([0, 0, 255, 255]), "the blue colour survives a hidden stroke");
+            assert_eq!(ch.format.vertical_gridline.width, Some(0.0));
+        }
+    }
+
+    /// A cleared override must not leave the stale base-colour marker behind: the next import
+    /// would otherwise treat the base fill as an override.
+    #[test]
+    fn clearing_a_chartex_fill_override_drops_the_base_marker() {
+        let mut ch = Chart {
+            id: 1,
+            kind: ChartKind::Treemap,
+            anchor: Default::default(),
+            title: None,
+            series: vec![gridcraft_model::Series { values: "{1,2}".into(), color: Some(gridcraft_model::Color::Rgb(0x0000FF)), ..Default::default() }],
+            legend: LegendPos::None,
+            data_labels: false,
+            data_table: None,
+            gridlines: false,
+            style: 2,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: gridcraft_model::ChartFormat {
+                series: [(
+                    0,
+                    gridcraft_model::ChartSeriesFormat { fill_color: Some([255, 0, 0, 255]), ..Default::default() },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+        };
+        let xml = write_chartex(&Workbook::default(), 0, &ch, &mut Vec::new());
+        assert!(xml.contains("base_fill_color"), "the base colour is recorded with the override: {xml}");
+        ch.format.series.get_mut(&0).unwrap().fill_color = None;
+        let xml = write_chartex(&Workbook::default(), 0, &ch, &mut Vec::new());
+        assert!(!xml.contains("base_fill_color"), "a cleared override leaves no stale marker: {xml}");
+        let round = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert_eq!(round.series[0].color, Some(gridcraft_model::Color::Rgb(0x0000FF)));
+        assert!(round.format.series.get(&0).and_then(|style| style.fill_color).is_none());
+    }
+
     /// An opaque override on an automatic series must not become the series' own colour: clearing
     /// the override has to restore the automatic fill, not write the old override natively again.
     #[test]

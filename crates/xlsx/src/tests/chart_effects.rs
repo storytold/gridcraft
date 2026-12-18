@@ -159,11 +159,31 @@ fn reflection_attributes_round_trip_in_drawing_units() {
     let xml = write(&ch);
     assert!(
         xml.contains(
-            r#"<a:reflection blurRad="19050" stA="80000" stPos="0" endA="0" endPos="38100" dist="25400" dir="5400000" sx="100000" sy="50000" rotWithShape="0"/>"#
+            r#"<a:reflection blurRad="19050" stA="80000" stPos="0" endA="0" endPos="3000" dist="25400" dir="5400000" sx="100000" sy="50000" rotWithShape="0"/>"#
         ),
         "{xml}"
     );
     assert_eq!(read(&native_only(&xml)).format.plot_area.effects, effects);
+}
+
+#[test]
+fn reflection_stop_positions_follow_drawingml_percentages() {
+    // The UI preset uses end_pos = 100 (%): DrawingML writes fixed percentages (1000ths of %),
+    // not EMU lengths, and an imported file's stPos/endPos read back as percentages.
+    let effects = ChartEffects {
+        reflection: Some(ChartReflection { start_pos: Some(0.0), end_pos: Some(100.0), ..Default::default() }),
+        ..Default::default()
+    };
+    let mut ch = chart();
+    ch.format.plot_area = ChartSurface { effects, ..Default::default() };
+    let xml = write(&ch);
+    assert!(xml.contains(r#"<a:reflection stPos="0" endPos="100000"/>"#), "{xml}");
+
+    let native = native_chart("", "", "", None)
+        .replace("<c:plotArea>", r#"<c:plotArea><c:spPr><a:effectLst><a:reflection stPos="10000" endPos="50000"/></a:effectLst></c:spPr>"#);
+    let reflection = read(&native).format.plot_area.effects.reflection.expect("reflection");
+    assert_eq!(reflection.start_pos, Some(10.0));
+    assert_eq!(reflection.end_pos, Some(50.0));
 }
 
 #[test]

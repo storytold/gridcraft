@@ -68,6 +68,15 @@ fn native_gradient(hexes: [&str; 2]) -> String {
 }
 
 #[test]
+fn an_oversized_gradient_stop_position_clamps_without_overflowing() {
+    let sp = r#"<c:spPr><a:gradFill><a:gsLst><a:gs pos="4294967295"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="50000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></c:spPr>"#;
+    let back = read(&native_chart(sp, "", None));
+    let gradient = back.format.chart_area.gradient.expect("gradient");
+    assert!(gradient.stops.iter().any(|stop| stop.pos == 1000), "an out-of-range position clamps to the end: {:?}", gradient.stops);
+    assert!(gradient.stops.iter().any(|stop| stop.pos == 500));
+}
+
+#[test]
 fn two_stop_gradient_round_trips_on_chart_and_plot_areas() {
     let mut ch = chart();
     let chart_gradient =

@@ -1,7 +1,7 @@
 //! Cartesian data-label placement regressions: stacked inside positions, imported `bottom`
 //! positions on line/scatter points, and left/right on horizontal bars.
 
-use gridcraft_model::{ChartDataLabels, ChartEffects, ChartGlow, ChartSeriesFormat, ChartSurface, ChartTextFormat};
+use gridcraft_model::{ChartBlur, ChartDataLabels, ChartEffects, ChartGlow, ChartSeriesFormat, ChartSoftEdge, ChartSurface, ChartTextFormat};
 
 use crate::render::TEXT;
 
@@ -305,6 +305,29 @@ fn an_automatic_glow_on_an_unfilled_legend_draws() {
     c.format.legend.effects = ChartEffects { glow: Some(ChartGlow { color: None, alpha: Some(50), radius: Some(6.0) }), ..Default::default() };
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
     assert!(prims.len() > plain_count, "the automatic glow emits outlines instead of vanishing");
+}
+
+#[test]
+fn a_blurred_unfilled_legend_keeps_its_soft_edge_transparent() {
+    let kind = ChartKind::ColumnClustered;
+    let d = data(kind, &[10.0]);
+    let mut c = chart(kind);
+    c.title = None;
+    c.format.legend.effects = ChartEffects {
+        blur: Some(ChartBlur { radius: 1.0 }),
+        soft_edge: Some(ChartSoftEdge { radius: 4.0 }),
+        ..Default::default()
+    };
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Image { .. })), "the legend blur rasterises");
+    let bands: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Polygon { fill, stroke: None, .. } if fill[3] > 0 => Some(*fill),
+            _ => None,
+        })
+        .collect();
+    assert!(bands.is_empty(), "an unfilled legend must not gain grey soft-edge bands: {bands:?}");
 }
 
 #[test]

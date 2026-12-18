@@ -351,6 +351,9 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     let word_art = prst == "rect"
         && (tx_box || (sp.child("noFill").is_some() && ln.is_none_or(|l| l.child("solidFill").is_none())))
         && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"));
+    // Recognized WordArt draws its text, not a rectangle preset; importing `prst="rect"` as a
+    // shape preset would turn it into a bordered rectangle on the canvas.
+    let preset = if word_art { None } else { preset };
     let kind = match prst {
         _ if word_art => ShapeKind::WordArt,
         _ if tx_box => ShapeKind::TextBox,

@@ -111,6 +111,7 @@ pub(crate) struct PointLabel<'a> {
 /// the point deletes its label or every shown part is empty, so nothing is drawn.
 pub(crate) fn point_label<'a>(
     chart: &'a Chart,
+    series_index: usize,
     index: usize,
     value: f64,
     series_number_format: &str,
@@ -119,27 +120,38 @@ pub(crate) fn point_label<'a>(
     percentage: Option<f64>,
 ) -> Option<PointLabel<'a>> {
     let options = chart.format.data_label_options.as_ref();
-    let point = options.and_then(|o| u16::try_from(index).ok().and_then(|i| o.points.get(&i)));
-    if point.is_some_and(|p| p.delete) {
+    let point_index = u16::try_from(index).ok();
+    let group = options.and_then(|o| point_index.and_then(|i| o.points.get(&i)));
+    let local = point_index.and_then(|i| chart.format.series.get(&series_index).and_then(|s| s.label_points.get(&i)));
+    // A series-scoped `c:dLbl` applies to its own series only: a delete entry on one series
+    // must not hide another series' label. Within the series it is more specific than the
+    // chart-wide point entry.
+    let deleted = match local {
+        Some(point) => point.delete,
+        None => group.is_some_and(|point| point.delete),
+    };
+    if deleted {
         return None;
     }
-    let (show_value, show_series_name, show_category_name, show_percentage, show_legend_key) = match (options, point) {
-        (Some(o), Some(p)) => (
-            p.show_value.unwrap_or(o.show_value),
-            p.show_series_name.unwrap_or(o.show_series_name),
-            p.show_category_name.unwrap_or(o.show_category_name),
-            p.show_percentage.unwrap_or(o.show_percentage),
-            p.show_legend_key.unwrap_or(o.show_legend_key),
-        ),
-        (Some(o), None) => (o.show_value, o.show_series_name, o.show_category_name, o.show_percentage, o.show_legend_key),
-        (None, _) => (true, false, false, false, false),
-    };
+    let show_value = local.and_then(|p| p.show_value).or_else(|| group.and_then(|p| p.show_value)).unwrap_or_else(|| options.is_none_or(|o| o.show_value));
+    let show_series_name =
+        local.and_then(|p| p.show_series_name).or_else(|| group.and_then(|p| p.show_series_name)).unwrap_or_else(|| options.is_some_and(|o| o.show_series_name));
+    let show_category_name = local
+        .and_then(|p| p.show_category_name)
+        .or_else(|| group.and_then(|p| p.show_category_name))
+        .unwrap_or_else(|| options.is_some_and(|o| o.show_category_name));
+    let show_percentage =
+        local.and_then(|p| p.show_percentage).or_else(|| group.and_then(|p| p.show_percentage)).unwrap_or_else(|| options.is_some_and(|o| o.show_percentage));
+    let show_legend_key =
+        local.and_then(|p| p.show_legend_key).or_else(|| group.and_then(|p| p.show_legend_key)).unwrap_or_else(|| options.is_some_and(|o| o.show_legend_key));
     // An explicit source link on the point overrides the chart-group format with the series'
     // own format; an explicit point format wins over both.
-    let number_format = if point.is_some_and(|p| p.number_format_linked) {
+    let local_states_format = local.is_some_and(|p| p.number_format.is_some() || p.number_format_linked);
+    let source = if local_states_format { local } else { group };
+    let number_format = if source.is_some_and(|p| p.number_format_linked) {
         None
     } else {
-        point.and_then(|p| p.number_format.as_deref()).or_else(|| options.and_then(|o| o.number_format.as_deref()))
+        source.and_then(|p| p.number_format.as_deref()).or_else(|| options.and_then(|o| o.number_format.as_deref()))
     };
     let fmt = Fmt::new(number_format.unwrap_or(series_number_format));
     let separator = options.and_then(|o| o.separator.as_deref()).unwrap_or(", ");
@@ -163,9 +175,18 @@ pub(crate) fn point_label<'a>(
     }
     Some(PointLabel {
         text,
-        position: point.and_then(|p| p.position.as_deref()).or_else(|| options.and_then(|o| o.position.as_deref())),
-        fill: point.map(|p| &p.fill).filter(|surface| !surface.is_default()),
-        text_format: point.map(|p| &p.text).filter(|text| **text != ChartTextFormat::default()),
+        position: local
+            .and_then(|p| p.position.as_deref())
+            .or_else(|| group.and_then(|p| p.position.as_deref()))
+            .or_else(|| options.and_then(|o| o.position.as_deref())),
+        fill: local
+            .map(|p| &p.fill)
+            .filter(|surface| !surface.is_default())
+            .or_else(|| group.map(|p| &p.fill).filter(|surface| !surface.is_default())),
+        text_format: local
+            .map(|p| &p.text)
+            .filter(|text| **text != ChartTextFormat::default())
+            .or_else(|| group.map(|p| &p.text).filter(|text| **text != ChartTextFormat::default())),
         legend_key: show_legend_key,
     })
 }

@@ -24,8 +24,9 @@ chart selection is released. The chart context menu offers element-relevant
 formatting and deletion actions and preserves Select Data and chart-kind controls.
 Legend and trendline-label groups can be positioned by dragging the group.
 
-This is not full Excel formatting parity: error bars, 3-D, effects, arbitrary
-per-point selection/styles and the complete data-label layout model are not implemented.
+This is not full Excel formatting parity: error bars, 3-D, arbitrary
+per-point selection/styles and the complete data-label layout model are not implemented;
+effect support and its limits are listed in `chart-parity.md`.
 Series hit testing uses rendered colors because primitives do not yet carry
 stable series/point IDs; coincident colors can make selection ambiguous, and
 line-only or filled series have more limited selection feedback.

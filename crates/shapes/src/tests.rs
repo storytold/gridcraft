@@ -128,11 +128,18 @@ fn invalid_dimensions_return_no_geometry_instead_of_panicking() {
         (f32::NAN, 100.0),
         (100.0, f32::INFINITY),
     ] {
+        let zero_side = (width == 0.0) != (height == 0.0);
         for &preset in &ShapePreset::ALL {
+            if zero_side && preset.category() == Category::Lines {
+                assert!(!geometry(preset, width, height).is_empty(), "{} at {width}x{height}", preset.xml_name());
+                continue;
+            }
             assert!(geometry(preset, width, height).is_empty(), "{} at {width}x{height}", preset.xml_name());
         }
     }
     assert!(!geometry(ShapePreset::Ellipse, 1.0, 1.0).is_empty(), "a positive box still draws");
+    assert!(!geometry(ShapePreset::Line, 0.0, 100.0).is_empty(), "a vertical line with zero width draws");
+    assert!(!geometry(ShapePreset::Line, 100.0, 0.0).is_empty(), "a horizontal line with zero height draws");
 }
 
 #[test]

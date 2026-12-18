@@ -26,10 +26,14 @@ fn polygon(points: Vec<[f32; 2]>) -> Vec<Path> {
 }
 
 pub(crate) fn geometry(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
-    // A preset needs a finite, positive box. Non-positive or non-finite dimensions are not
+    // A preset needs a finite, non-negative box. Negative or non-finite dimensions are not
     // drawable geometry — the presets' clamping (`clamp(0.0, w)`) would panic on a negative size —
-    // so they paint nothing instead.
-    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+    // so they paint nothing instead. Only lines are drawable with a zero side (a vertical or
+    // horizontal rule); every other category still needs a positive box.
+    if !(w.is_finite() && h.is_finite() && w >= 0.0 && h >= 0.0) {
+        return Vec::new();
+    }
+    if (w == 0.0 || h == 0.0) && !matches!(preset.category(), Category::Lines) {
         return Vec::new();
     }
     match preset.category() {

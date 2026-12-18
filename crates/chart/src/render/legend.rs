@@ -187,7 +187,10 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     } else {
         ctx.fill_rect(rect, surface.picture.as_ref(), surface.pattern.as_ref(), surface.gradient.as_ref(), surface.fill, stroke);
     }
-    ctx.out.extend(effects::overlay(&shape, backdrop, &surface.effects, &mut ctx.raster, fill_filter));
+    // The backdrop keeps the text-colour fallback so an automatic glow still draws, but the
+    // soft-edge bands paint the shape's own fill: without one they stay transparent instead of
+    // tinting an unfilled legend.
+    ctx.out.extend(effects::overlay(&shape, fill_color.unwrap_or([0, 0, 0, 0]), &surface.effects, &mut ctx.raster, fill_filter));
 }
 
 pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos: LegendPos, area: Bx, chart: &Chart, series_count: usize) -> Bx {

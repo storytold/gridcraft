@@ -102,6 +102,65 @@ fn a_native_title_colour_overrides_a_stale_extension_colour() {
 }
 
 #[test]
+fn a_native_typeface_is_read_from_a_latin_and_round_trips() {
+    let title = r#"<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"><a:latin typeface="Courier New"/></a:rPr><a:t>Styled</a:t></a:r></a:p></c:rich></c:tx></c:title>"#;
+    let back = read(&chart_xml(title, unstyled_series(), None));
+    assert_eq!(back.format.text.get("title").and_then(|title| title.name.as_deref()), Some("Courier New"));
+    let saved = crate::chart::write_chart(&Workbook::default(), 0, &back, "Book1");
+    assert!(saved.contains(r#"<a:latin typeface="Courier New"/>"#), "{saved}");
+    assert_eq!(read(&saved).format.text.get("title").and_then(|title| title.name.as_deref()), Some("Courier New"));
+}
+
+#[test]
+fn a_horizontal_bar_maps_its_bottom_value_scale_to_x_axis() {
+    let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:layout/><c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="maxMin"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:max val="50"/><c:min val="10"/><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+    let back = read(xml);
+    assert_eq!(back.kind, ChartKind::BarClustered);
+    assert_eq!(back.format.x_axis.minimum, Some(10.0), "the bottom value axis is the x axis");
+    assert_eq!(back.format.x_axis.maximum, Some(50.0));
+    assert!(back.format.y_axis.reversed, "category reversal lives on the left axis (y)");
+    assert!(!back.format.x_axis.reversed);
+
+    let saved = crate::chart::write_chart(&Workbook::default(), 0, &back, "Book1");
+    let root = crate::xml::parse(saved.as_bytes()).expect("chart XML");
+    let plot = root.path(&["chart", "plotArea"]).expect("plotArea");
+    let val = plot.kids("valAx").find(|a| a.child_val("axPos") == Some("b")).expect("bottom value axis");
+    assert_eq!(val.path(&["scaling", "min"]).and_then(|v| v.attr("val")), Some("10"), "{saved}");
+    assert_eq!(val.path(&["scaling", "max"]).and_then(|v| v.attr("val")), Some("50"), "{saved}");
+    let cat = plot.kids("catAx").find(|a| a.child_val("axPos") == Some("l")).expect("left category axis");
+    assert_eq!(cat.path(&["scaling", "orientation"]).and_then(|v| v.attr("val")), Some("maxMin"), "{saved}");
+    let round = read(&saved);
+    assert_eq!(round.format.x_axis.minimum, Some(10.0));
+    assert_eq!(round.format.x_axis.maximum, Some(50.0));
+    assert!(round.format.y_axis.reversed);
+}
+
+#[test]
+fn clearing_a_series_fill_override_restores_the_base_colour() {
+    let mut ch = titled_chart();
+    ch.series[0].color = Some(Color::Rgb(0x0000FF));
+    ch.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat { fill_color: Some([0xFF, 0, 0, 255]), ..Default::default() },
+    );
+    let xml = crate::chart::write_chart(&Workbook::default(), 0, &ch, "Book1");
+    let mut back = read(&xml);
+    assert_eq!(back.series[0].color, Some(Color::Rgb(0x0000FF)), "the base colour survives the override round trip");
+    assert_eq!(back.format.series[&0].fill_color, Some([0xFF, 0, 0, 255]));
+
+    // Clearing the override must reveal the original blue, not keep the red native fill.
+    back.format.series.get_mut(&0).unwrap().fill_color = None;
+    let cleared = read(&crate::chart::write_chart(&Workbook::default(), 0, &back, "Book1"));
+    assert_eq!(cleared.series[0].color, Some(Color::Rgb(0x0000FF)), "clearing the override restores blue");
+    assert!(cleared.format.series.get(&0).and_then(|style| style.fill_color).is_none());
+
+    // A native-only series colour with no stored override is the base colour itself.
+    let native = read(&chart_xml(&plain_title("Chart"), red_series(), None));
+    assert_eq!(native.series[0].color, Some(Color::Rgb(0xFF0000)));
+    assert!(native.format.series.get(&0).and_then(|style| style.fill_color).is_none());
+}
+
+#[test]
 fn a_native_series_fill_and_line_override_stale_or_empty_extension_entries() {
     let empty = read(&chart_xml(&plain_title("Chart"), red_series(), Some(r#"{"series":{}}"#)));
     assert_eq!(empty.series[0].color, Some(Color::Rgb(0xFF0000)), "the native series is red without an extension entry");

@@ -538,23 +538,35 @@ mod tests {
 
     #[test]
     fn tile_offsets_are_distances_in_points() {
+        // A 50-point tile (50% of the 100-point box) shifted by 10 points: the point offset
+        // places the unclipped tile's origin at 10, not at 10% of the tile (5).
         let picture = gridcraft_model::ChartPictureFill {
             data: std::sync::Arc::new(vec![1, 2, 3]),
             mime: "image/png".into(),
-            tile: Some(gridcraft_model::ChartTile { offset_x: Some(10.0), offset_y: Some(10.0), scale_x: Some(100.0), scale_y: Some(100.0), ..Default::default() }),
+            tile: Some(gridcraft_model::ChartTile { offset_x: Some(10.0), offset_y: Some(10.0), scale_x: Some(50.0), scale_y: Some(50.0), ..Default::default() }),
             ..Default::default()
         };
         let prims = picture_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &picture, None).expect("tiled prims");
-        let boxes: Vec<(f32, f32)> = prims
+        let boxes: Vec<(f32, f32, f32, f32)> = prims
             .iter()
             .filter_map(|p| match p {
-                Prim::Image { x, y, .. } => Some((*x, *y)),
+                Prim::Image { x, y, w, h, .. } => Some((*x, *y, *w, *h)),
                 _ => None,
             })
             .collect();
-        assert!(!boxes.is_empty());
-        assert!(boxes.iter().all(|(x, y)| *x >= 10.0 - 0.01 && *y >= 10.0 - 0.01), "a 100-point tile offset 10 points starts at 10: {boxes:?}");
-        assert!(boxes.iter().any(|(x, y)| (*x - 10.0).abs() < 0.01 && (*y - 10.0).abs() < 0.01), "{boxes:?}");
+        assert!(
+            boxes.iter().any(|(x, y, w, h)| (*x - 10.0).abs() < 0.01 && (*y - 10.0).abs() < 0.01 && (*w - 50.0).abs() < 0.01 && (*h - 50.0).abs() < 0.01),
+            "the tile grid starts 10 points in: {boxes:?}"
+        );
+        // The strip before the shifted grid holds the wrapped part of the picture.
+        let wrapped = prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Image { x, y, source: Some(source), .. } if *x < 0.01 && *y < 0.01 => Some(*source),
+                _ => None,
+            })
+            .expect("the wrapped corner tile");
+        assert!(wrapped[0] > 0.79 && wrapped[1] > 0.79, "the wrapped tile shows the far edge of the picture: {wrapped:?}");
     }
 
     #[test]

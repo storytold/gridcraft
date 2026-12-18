@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use gridcraft_core::{CellRef, Value};
 use gridcraft_model::{
-    Anchor, Chart, ChartDataLabels, ChartKind, ChartPointLabels, ChartSurface, Color, LegendPos, Series, SparklineKind, Style, Workbook,
+    Anchor, Chart, ChartDataLabels, ChartKind, ChartPointLabels, ChartSeriesFormat, ChartSurface, Color, LegendPos, Series, SparklineKind, Style,
+    Workbook,
 };
 
 use crate::render::MAX_MARKERS;
@@ -4092,6 +4093,37 @@ fn deleted_point_label_is_not_drawn() {
     c.format.data_label_options = Some(points([(1, ChartPointLabels { delete: true, ..Default::default() })]));
     let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
     assert_eq!(data_labels(&prims), ["10", "30"]);
+}
+
+#[test]
+fn series_local_deleted_point_label_does_not_hide_other_series() {
+    let data = ChartData {
+        categories: ["A", "B", "C"].map(String::from).to_vec(),
+        series: vec![
+            series("North", &[10.0, 20.0, 30.0], [20, 96, 130, 255], ChartKind::ColumnClustered),
+            series("South", &[40.0, 50.0, 60.0], [130, 96, 20, 255], ChartKind::ColumnClustered),
+        ],
+        ..Default::default()
+    };
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.series.insert(
+        1,
+        ChartSeriesFormat {
+            label_points: std::iter::once((0, ChartPointLabels { delete: true, ..Default::default() })).collect(),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["$10", "$20", "$30", "$50", "$60"], "series B's deletion hides only series B's point");
+
+    // A chart-wide point override still applies to every series.
+    let mut group = c.clone();
+    group.format.series.clear();
+    group.format.data_label_options = Some(points([(0, ChartPointLabels { delete: true, ..Default::default() })]));
+    let prims = render(&group, &data, 640.0, 400.0, &ApproxMeasure);
+    assert_eq!(data_labels(&prims), ["20", "30", "50", "60"], "the chart-wide deletion hides both series' point 0");
 }
 
 #[test]

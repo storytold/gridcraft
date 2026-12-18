@@ -135,12 +135,42 @@ fn point_position_number_format_fill_and_text_round_trip() {
 }
 
 #[test]
-fn series_point_labels_win_over_the_chart_group() {
+fn series_point_labels_stay_on_their_series_and_win_over_the_chart_group() {
     let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dLbls><c:dLbl><c:idx val="1"/><c:showVal val="0"/><c:dLblPos val="inEnd"/></c:dLbl></c:dLbls></c:ser><c:dLbls><c:dLbl><c:idx val="1"/><c:showVal val="1"/><c:dLblPos val="outEnd"/></c:dLbl><c:dLbl><c:idx val="2"/><c:showSerName val="1"/></c:dLbl><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showLegendKey val="0"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
-    let labels = read(xml).format.data_label_options.expect("data label options");
-    assert_eq!(labels.points[&1].show_value, Some(false), "the series block is more specific");
-    assert_eq!(labels.points[&1].position.as_deref(), Some("insideEnd"));
+    let back = read(xml);
+    let labels = back.format.data_label_options.expect("data label options");
+    assert_eq!(labels.points[&1].show_value, Some(true), "the chart-group point stays chart-wide");
+    assert_eq!(labels.points[&1].position.as_deref(), Some("outsideEnd"));
     assert_eq!(labels.points[&2].show_series_name, Some(true), "a group-only point still reads");
+    let local = &back.format.series[&0].label_points[&1];
+    assert_eq!(local.show_value, Some(false), "the series block is more specific for its series");
+    assert_eq!(local.position.as_deref(), Some("insideEnd"));
+}
+
+#[test]
+fn a_series_local_label_deletion_is_not_promoted_chart_wide() {
+    let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:ser><c:idx val="1"/><c:order val="1"/><c:dLbls><c:dLbl><c:idx val="0"/><c:delete val="1"/></c:dLbl></c:dLbls></c:ser><c:dLbls><c:showVal val="1"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let back = read(xml);
+    assert!(
+        back.format.data_label_options.as_ref().is_none_or(|options| !options.points.contains_key(&0)),
+        "the series deletion must not become a chart-wide point override"
+    );
+    assert!(back.format.series[&1].label_points[&0].delete, "the deletion stays with series B");
+    assert!(back.format.series.get(&0).is_none_or(|style| style.label_points.is_empty()), "series A keeps its label");
+
+    let saved = crate::chart::write_chart(&Workbook::new(), 0, &back, "Book1");
+    let root = crate::xml::parse(saved.as_bytes()).expect("chart XML");
+    let group = root.path(&["chart", "plotArea", "barChart"]).expect("barChart");
+    let group_points: Vec<_> = group.child("dLbls").and_then(|dl| dl.child("dLbl")).map_or(Vec::new(), |_| group.kids("dLbls").flat_map(|dl| dl.kids("dLbl")).collect());
+    assert!(group_points.is_empty(), "no chart-wide delete is written: {saved}");
+    let series: Vec<_> = group.kids("ser").collect();
+    let deleted = series[1].path(&["dLbls", "dLbl", "delete"]).and_then(|d| d.attr("val"));
+    assert_eq!(deleted, Some("1"), "series B keeps its native deletion: {saved}");
+    assert!(series[0].child("dLbls").is_none(), "series A gets no deletion: {saved}");
+
+    let back = read(&saved);
+    assert!(back.format.series[&1].label_points[&0].delete);
+    assert!(back.format.data_label_options.as_ref().is_none_or(|options| !options.points.contains_key(&0)));
 }
 
 const EXT_URI: &str = "{CE01AC23-6FC7-453A-BE98-475249444346}";
@@ -191,4 +221,31 @@ fn default_charts_write_no_point_labels() {
         assert!(!xml.contains("<c:dLbl>"), "no per-point entries by default: {xml}");
         assert_eq!(read(&xml).format.data_label_options, None);
     }
+}
+
+#[test]
+fn a_native_label_style_edit_replaces_the_stored_option_override() {
+    // Stored role: 12 pt regular. Stored option: 18 pt bold red. Native XML was edited to
+    // 24 pt non-bold blue: the native styling must win on render and on the next export.
+    let ext = r#"{"text":{"data_labels":{"size":12.0,"bold":false}},"data_label_options":{"text":{"size":18.0,"bold":true,"color":[255,0,0,255]}}}"#;
+    let xml = native_data_labels(
+        r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="2400" b="0"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:defRPr></a:p></a:p></c:txPr><c:showVal val="1"/>"#,
+        ext,
+    );
+    let back = read(&xml);
+    let style = back.format.data_label_style();
+    assert_eq!(style.size, Some(24.0), "the native size wins over the stale 18 pt option");
+    assert_eq!(style.bold, Some(false));
+    assert_eq!(style.color, Some([0, 0, 255, 255]));
+    assert_eq!(back.format.data_label_options.and_then(|options| options.text.size), None, "the masking option is cleared");
+
+    // A property the native XML did not change keeps its stored slot.
+    let unchanged = native_data_labels(
+        r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1800" b="1"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:defRPr></a:p></a:p></c:txPr><c:showVal val="1"/>"#,
+        ext,
+    );
+    let back = read(&unchanged);
+    assert_eq!(back.format.data_label_style().size, Some(18.0));
+    assert_eq!(back.format.data_label_options.and_then(|options| options.text.size), Some(18.0));
+    assert_eq!(back.format.text.get("data_labels").and_then(|role| role.size), Some(12.0), "the unchanged role keeps its slot");
 }
