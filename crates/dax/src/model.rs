@@ -203,6 +203,14 @@ pub struct DataModel {
     pub measures: Vec<Measure>,
 }
 
+/// Whether two scalar cells hold the same state, treating NaN cells of one variant as equal.
+fn scalar_state_eq(left: &Scalar, right: &Scalar) -> bool {
+    match (left, right) {
+        (Scalar::Decimal(a), Scalar::Decimal(b)) | (Scalar::DateTime(a), Scalar::DateTime(b)) => a == b || (a.is_nan() && b.is_nan()),
+        _ => left == right,
+    }
+}
+
 /// A metadata or formula error found while preparing a model for binding.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 #[error("{message}")]
@@ -217,6 +225,25 @@ impl ModelError {
 }
 
 impl DataModel {
+    /// Structural equality that treats two non-finite cells (`Decimal`/`DateTime` NaN) of the same
+    /// variant as equal. Derived `PartialEq` reports a NaN cell as different from itself; session
+    /// snapshot ownership compares state with this instead, so restoring a preview or rejecting an
+    /// edit leaves no snapshot that owns the shared model.
+    pub fn same_model_state(&self, other: &DataModel) -> bool {
+        self.relationships == other.relationships
+            && self.measures == other.measures
+            && self.tables.len() == other.tables.len()
+            && self.tables.iter().zip(&other.tables).all(|(a, b)| {
+                a.name == b.name
+                    && a.columns == b.columns
+                    && a.rows.len() == b.rows.len()
+                    && a.rows
+                        .iter()
+                        .zip(&b.rows)
+                        .all(|(left, right)| left.len() == right.len() && left.iter().zip(right).all(|(x, y)| scalar_state_eq(x, y)))
+            })
+    }
+
     /// Parses every measure formula and validates table/column/relationship names.
     ///
     /// Names are compared case-insensitively. Duplicate table names, duplicate column names
@@ -367,5 +394,23 @@ mod tests {
         assert_eq!(summarize_by_name("average"), Some("Average"));
         assert_eq!(summarize_by_name("Do Not Summarize"), Some("None"));
         assert_eq!(summarize_by_name("median"), None);
+    }
+
+    #[test]
+    fn same_model_state_treats_matching_nan_cells_as_equal() {
+        let json = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"},{"name":"When"}],
+            "rows":[[{"$decimal":"NaN"},{"$dateTime":"NaN"}]]}],"relationships":[],"measures":[]}"#;
+        let model: DataModel = serde_json::from_str(json).expect("NaN cells load");
+        let copy = model.clone();
+        assert_ne!(model, copy, "derived equality sees NaN cells as different");
+        assert!(model.same_model_state(&copy), "matching NaN cells are the same state");
+
+        let mut changed = copy;
+        changed.tables[0].rows[0][0] = Scalar::Decimal(1.0);
+        assert!(!model.same_model_state(&changed), "a different cell value is still a change");
+
+        let mut other_variant = model.clone();
+        other_variant.tables[0].rows[0][0] = Scalar::DateTime(f64::NAN);
+        assert!(!model.same_model_state(&other_variant), "NaN in another variant is not the same cell");
     }
 }

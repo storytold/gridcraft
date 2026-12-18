@@ -414,11 +414,12 @@ fn compare_numbers(left: &Number, right: &Number) -> Option<Ordering> {
 
 /// Compares two numeric scalars with DAX's formula coercion.
 ///
-/// An `Integer` against an integral `Decimal`/`DateTime` compares through `i128`, so a value above
-/// 2^53 is not rounded into its neighbour; every other pair coerces through `f64` as DAX's
-/// conversion table specifies (a `Currency` against a REAL compares as REAL, so `0.1000` matches
-/// the REAL literal `0.1`). `None` when a NaN is involved or a side is not numeric. This is the
-/// evaluator's formula comparison; the exact, transitive order sorting uses is
+/// `Integer` and `Currency` pairs compare at Currency's 1/10,000 unit through `i128`, so values
+/// above 2^53 are not rounded into their neighbour; an `Integer` against an integral
+/// `Decimal`/`DateTime` compares through `i128` too. Every other pair coerces through `f64` as
+/// DAX's conversion table specifies (a `Currency` against a REAL compares as REAL, so `0.1000`
+/// matches the REAL literal `0.1`). `None` when a NaN is involved or a side is not numeric. This is
+/// the evaluator's formula comparison; the exact, transitive order sorting uses is
 /// [`total_numeric_cmp`].
 fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
     fn exact(value: &Scalar) -> Option<i128> {
@@ -427,6 +428,16 @@ fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
             Scalar::Decimal(number) | Scalar::DateTime(number) if number.fract() == 0.0 && number.abs() < 9.2e18 => Some(*number as i128),
             _ => None,
         }
+    }
+    fn currency_scaled(value: &Scalar) -> Option<i128> {
+        match value {
+            Scalar::Integer(number) => Some(i128::from(*number) * 10_000),
+            Scalar::Currency(number) => Some(i128::from(*number)),
+            _ => None,
+        }
+    }
+    if let (Some(a), Some(b)) = (currency_scaled(left), currency_scaled(right)) {
+        return Some(a.cmp(&b));
     }
     let integer_involved = matches!(left, Scalar::Integer(_) | Scalar::Currency(_)) || matches!(right, Scalar::Integer(_) | Scalar::Currency(_));
     if integer_involved && let (Some(a), Some(b)) = (exact(left), exact(right)) {
@@ -815,6 +826,28 @@ mod tests {
         // Negative Currency against Decimal keeps the sign order.
         assert_eq!(Scalar::Currency(-10_000).compare(&Scalar::Decimal(0.5)), Some(Ordering::Less));
         assert_eq!(Scalar::Currency(-15_000).compare(&Scalar::Decimal(-2.0)), Some(Ordering::Greater));
+    }
+
+    #[test]
+    fn integer_and_currency_comparisons_keep_the_last_currency_digit() {
+        // 900719925475 major units against 900719925475.0001: through f64 both round to the same
+        // value, so the pair must compare at Currency's stored scale.
+        let integer = Scalar::Integer(900_719_925_475);
+        let currency = Scalar::Currency(9_007_199_254_750_001);
+        assert_eq!(integer.compare(&currency), Some(Ordering::Less));
+        assert_eq!(currency.compare(&integer), Some(Ordering::Greater));
+        assert_eq!(Scalar::Integer(1).compare(&Scalar::Currency(10_000)), Some(Ordering::Equal));
+        assert_eq!(Scalar::Integer(-1).compare(&Scalar::Currency(-10_000)), Some(Ordering::Equal));
+
+        // Two Currency values one hundredth apart past 2^53 stay distinct.
+        let lower = Scalar::Currency(9_007_199_254_750_000);
+        assert_eq!(lower.compare(&currency), Some(Ordering::Less));
+        assert_eq!(currency.compare(&lower), Some(Ordering::Greater));
+
+        // Currency against a REAL still follows DAX's REAL coercion; Integer against an integral
+        // Decimal keeps the exact path.
+        assert_eq!(Scalar::Currency(1_000).compare(&Scalar::Decimal(0.1)), Some(Ordering::Equal));
+        assert_eq!(Scalar::Integer(9_007_199_254_740_993).compare(&Scalar::Decimal(9_007_199_254_740_992.0)), Some(Ordering::Greater));
     }
 
     #[test]

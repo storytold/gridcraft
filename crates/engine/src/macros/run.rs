@@ -12,8 +12,9 @@
 //!    rule: ask, fail, overwrite, or shift the data down or right (and check again). The
 //!    footprint can miss a write (a dry run stops early at a file step or Solver, and RAND or NOW
 //!    can send the run another way than the dry run), so the run also checks each step as it goes.
-//! 4. **Run**: one undo step (`Session::grouped`); an error at any step rolls everything back and
-//!    names the step.
+//! 4. **Run**: one undo step (`Session::grouped`) for the workbook; an error at any step rolls
+//!    everything back (workbook and session Data Model) and names the step. Session Data Model
+//!    edits commit as the run proceeds and are not part of Undo: a successful run keeps them.
 //!
 //! The steps run on a small machine with an explicit frame stack, so the debugger can stop
 //! between any two steps and pick up again on a later frame.

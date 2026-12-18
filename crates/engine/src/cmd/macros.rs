@@ -1,6 +1,8 @@
-//! Macros: typed command lists that run as one undo step. See [`crate::macros`] for the model,
-//! tokens, runner, debugger, recorder and policy. Automate scripts (`automate.*`) are a separate,
-//! older feature with their own storage; these commands neither read nor change it. A recording
+//! Macros: typed command lists whose workbook changes run as one undo step. Session Data Model
+//! edits commit immediately and are not undone; an error rolls both back. See [`crate::macros`]
+//! for the model, tokens, runner, debugger, recorder and policy. Automate scripts (`automate.*`)
+//! are a separate, older feature with their own storage; these commands neither read nor change
+//! it. A recording
 //! keeps the steps a script run ran while it recorded, as the run reported them.
 
 use serde_json::{Value as Json, json};
@@ -28,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Run Macro",
             [],
             None,
-            "{name, inputs?: {Input: \"B2:D9\"} | \"B2:D9\", output?: \"F2\" (instead of the macro's output anchor), onConflict?: ask|fail|overwrite|shiftDown|shiftRight, overwrite?: bool, approve?: bool, timeLimit?: seconds} runs as one undo step; any error rolls it all back → {macro, ran, inputs, stopped?, shifted?}",
+            "{name, inputs?: {Input: \"B2:D9\"} | \"B2:D9\", output?: \"F2\" (instead of the macro's output anchor), onConflict?: ask|fail|overwrite|shiftDown|shiftRight, overwrite?: bool, approve?: bool, timeLimit?: seconds} runs its workbook changes as one undo step; an error rolls everything back (workbook and session Data Model); a successful run's Data Model edits commit and are not undone → {macro, ran, inputs, stopped?, shifted?}",
             has_doc,
             run
         ),
@@ -55,7 +57,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Step Into",
             [],
             None,
-            "{action: start|step|continue|runTo|stop|state, name, inputs?, output?, overwrite?, approve?, timeLimit?: seconds per action (start, as macro.run), step: path (runTo), keep?: bool (stop), breakpoints?: [\"3\", \"2.1\"] (steps of the macro), breakpointsOnly?: bool (the list replaces the steps' own breakpoints)} debugs a macro one step at a time; stop keeps the changes as one undo step or rolls them back. Runs on its own, never as a step of a script or macro. Until it finishes or stops, its workbook runs only macro.debug, queries, selection and sheet changes, Go To, Find, Copy, zoom, Switch Window, Close and Stop Action (other workbooks stay editable) → {state: paused|finished|stopped|failed, current: {step, kind, command?, params?, iteration?}, lastParams, executed, changed (at most 500), changedCells, atBreakpoint?, shifted?, wroteFiles?, message?, error?}",
+            "{action: start|step|continue|runTo|stop|state, name, inputs?, output?, overwrite?, approve?, timeLimit?: seconds per action (start, as macro.run), step: path (runTo), keep?: bool (stop), breakpoints?: [\"3\", \"2.1\"] (steps of the macro), breakpointsOnly?: bool (the list replaces the steps' own breakpoints)} debugs a macro one step at a time; stop keeps the workbook changes as one undo step or rolls everything back (workbook and session Data Model); session Data Model edits from a successful run commit and are not undone. Runs on its own, never as a step of a script or macro. Until it finishes or stops, its workbook runs only macro.debug, queries, selection and sheet changes, Go To, Find, Copy, zoom, Switch Window, Close and Stop Action (other workbooks stay editable) → {state: paused|finished|stopped|failed, current: {step, kind, command?, params?, iteration?}, lastParams, executed, changed (at most 500), changedCells, atBreakpoint?, shifted?, wroteFiles?, message?, error?}",
             has_doc,
             |s, p| crate::macros::debug::debug(s, p)
         ),

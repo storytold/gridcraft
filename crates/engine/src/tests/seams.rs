@@ -231,6 +231,25 @@ fn a_rejected_first_model_edit_does_not_hold_model_ownership() {
 }
 
 #[test]
+fn a_rejected_edit_on_a_nan_model_does_not_hold_model_ownership() {
+    let nan_model = r#"{
+        "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[{"$decimal":"NaN"}]]}],
+        "relationships": [],
+        "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+    }"#;
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": nan_model})).unwrap();
+    let token = s.group_begin("Mine").unwrap();
+    let error = s.execute("dataModel.deleteMeasure", json!({"name": "Total", "revision": 99})).expect_err("stale revision");
+    assert!(error.to_string().contains("changed since this measure was listed"), "{error}");
+    s.new_workbook();
+    s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.0"}))
+        .expect("a rejected edit on a NaN-containing model leaves no model ownership behind");
+    s.group_rollback(token).unwrap();
+    assert_eq!(s.execute("dataModel.status", json!({})).unwrap()["measures"][0]["format"], json!("0.0"));
+}
+
+#[test]
 fn ending_an_outer_group_ends_the_inner_ones() {
     let mut s = s();
     let outer = s.group_begin("Outer").unwrap();

@@ -2691,7 +2691,7 @@ mod tests {
         s.execute("dataModel.setColumnType", json!({"table": "Money", "column": "Amount", "data_type": "Currency"})).expect("currency");
         let view = s.execute("dataModel.view", json!({"table": "Money", "show_hidden": true})).expect("view");
         assert_eq!(view["rows"][0][0]["$currency"], json!(101_234), "10.1234 scales exactly: {view}");
-        assert_eq!(view["rows"][1][0]["$currency"], json!(900_719_925_474_0993_i64), "the low digit survives: {view}");
+        assert_eq!(view["rows"][1][0]["$currency"], json!(9_007_199_254_740_993_i64), "the low digit survives: {view}");
         assert_eq!(view["rows"][2][0]["$currency"], json!(9_223_372_036_854_775_807_i64), "the representable maximum loads: {view}");
         assert_eq!(view["rows"][3][0]["$currency"], json!(-101_235), "rounding stays half away from zero: {view}");
 
@@ -2913,6 +2913,47 @@ mod tests {
         assert!(
             s.execute("dataModel.setColumnType", json!({"table": "Dates", "column": "Date", "data_type": "DateTime"})).is_err(),
             "1900-02-29 is not a real date"
+        );
+    }
+
+    /// A model command recorded inside a group that later rolls back is an audit entry that
+    /// replay skips: the discarded addition no longer collides with a later unguarded addition.
+    #[test]
+    fn a_rolled_back_model_group_marks_its_journal_entries_discarded() {
+        let model = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10],[20]]}],"relationships":[],"measures":[{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]}"#;
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"json": model})).expect("load");
+        let token = s.group_begin("Draft").unwrap();
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1"})).expect("add inside the group");
+        s.group_rollback(token).unwrap();
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1"})).expect("the rolled-back add is gone, so the same add succeeds");
+
+        let records = s.journal_records();
+        let adds: Vec<_> = records.iter().filter(|record| record["command"] == "dataModel.addMeasure").collect();
+        assert_eq!(adds.len(), 2, "{records:?}");
+        assert_eq!(adds[0]["replayable"], json!(false), "the discarded edit must not advertise replay: {records:?}");
+        assert_eq!(adds[0]["requires"], json!(["rollback"]), "{records:?}");
+        assert_eq!(adds[1]["replayable"], json!(true), "the later unguarded add replays after the skipped entry: {records:?}");
+
+        // Replay the journal as a consumer would: supply the load input, skip discarded entries,
+        // and run the rest in order. The replay reaches the live model without a duplicate error.
+        let mut replay = Session::new();
+        replay.new_workbook();
+        for record in &records {
+            let requires: Vec<&str> =
+                record.get("requires").and_then(Json::as_array).map(|items| items.iter().filter_map(Json::as_str).collect()).unwrap_or_default();
+            if requires.contains(&"rollback") {
+                continue;
+            }
+            let id = record["command"].as_str().expect("command");
+            let params = if id == "dataModel.load" && requires.contains(&"json") { json!({"json": model}) } else { record["params"].clone() };
+            replay.execute(id, params).unwrap_or_else(|error| panic!("{id}: {error}"));
+        }
+        assert_eq!(
+            replay.execute("dataModel.status", json!({})).expect("replay status")["measures"],
+            s.execute("dataModel.status", json!({})).expect("live status")["measures"],
+            "the replayed model matches the live model"
         );
     }
 

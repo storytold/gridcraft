@@ -109,6 +109,9 @@ struct OpenGroup {
     /// runs in this group on the group's own workbook. A group that never does has no rollback
     /// authority over the session-wide model.
     dax: Option<DaxSnapshot>,
+    /// Journal position where the group's model-state commands started being recorded; a
+    /// rollback marks those entries as discarded.
+    dax_journal_start: Option<usize>,
     /// The redo stack when the group began (a rollback puts it back).
     redo: Vec<HistoryEntry>,
     /// Where the recording was when the group began (`None` when nothing was recording): a
@@ -128,6 +131,15 @@ struct DaxSnapshot {
 /// The message for a model-state command refused because a group on another workbook owns the
 /// shared Data Model.
 const MODEL_GROUP_BUSY: &str = "Another workbook has an open undo group that owns the Data Model; finish it first";
+
+/// Whether two optional models hold the same state, treating matching NaN cells as equal.
+fn same_model_snapshot(snapshot: &Option<gridcraft_dax::DataModel>, current: &Option<gridcraft_dax::DataModel>) -> bool {
+    match (snapshot, current) {
+        (Some(snapshot), Some(current)) => snapshot.same_model_state(current),
+        (None, None) => true,
+        _ => false,
+    }
+}
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
 /// workbook and selection it ended at, the undo length then, and whether it made a step. A
@@ -518,10 +530,12 @@ pub enum UiRequest {
 /// the measure takes (egui's: see `theme::cell_text_width` in the UI crate).
 pub type TextWidth = Arc<dyn Fn(&str, &model::Font, bool) -> f32 + Send + Sync>;
 
-/// The session's command journal: `(command, params)` entries paired with the external input
-/// names their redaction removed (an inline `dataModel.load`'s `json`/`model`, or `revision` for
-/// an edit whose revision precondition a rollback made unreachable on replay). The requirement
-/// travels with its entry, so the public read view cannot remove one without the other.
+/// The session's command journal: `(command, params)` entries paired with their replay
+/// requirements: the external input names their redaction removed (an inline `dataModel.load`'s
+/// `json`/`model`), `revision` for an edit whose revision precondition a rollback made
+/// unreachable on replay, or `rollback` for a model command the rollback discarded. The
+/// requirements travel with their symbols, so the public read view cannot remove one without the
+/// other.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Journal {
     entries: Vec<(String, Json)>,
@@ -553,6 +567,14 @@ impl Journal {
     fn truncate(&mut self, keep: usize) {
         self.entries.truncate(keep);
         self.requires.truncate(keep);
+    }
+    /// Adds a replay requirement to an existing entry without removing it from the audit log.
+    fn add_requirement(&mut self, index: usize, requirement: &str) {
+        if let Some(requires) = self.requires.get_mut(index)
+            && !requires.iter().any(|existing| existing == requirement)
+        {
+            requires.push(requirement.to_string());
+        }
     }
     /// Clears the journal and its audit metadata together.
     pub fn clear(&mut self) {
@@ -720,8 +742,13 @@ impl Session {
             // did not end with Keep, so the snapshot the outermost group took comes back instead
             // of leaving partial model edits behind in the session; a group that never ran a
             // model-state command owns nothing and leaves another workbook's model edits alone.
-            if let Some(snapshot) = self.groups.iter().filter(|g| g.doc == d.uid && g.dax.is_some()).min_by_key(|g| g.id).and_then(|g| g.dax.clone())
-            {
+            let restoring = self
+                .groups
+                .iter()
+                .filter(|g| g.doc == d.uid && g.dax.is_some())
+                .min_by_key(|g| g.id)
+                .and_then(|g| g.dax.clone().map(|snapshot| (snapshot, g.dax_journal_start)));
+            if let Some((snapshot, journal_start)) = restoring {
                 self.dax_model = snapshot.model;
                 self.dax_view = snapshot.view;
                 self.dax_metadata = snapshot.metadata;
@@ -732,6 +759,9 @@ impl Session {
                 if self.dax_revision != snapshot.revision {
                     self.dax_revision = self.dax_revision.wrapping_add(1);
                     self.journal_revisions_diverged = true;
+                }
+                if let Some(start) = journal_start {
+                    self.mark_rolled_back_model_journal(start);
                 }
             }
             self.groups.retain(|g| g.doc != d.uid);
@@ -808,9 +838,11 @@ impl Session {
     /// entry whose payload or precondition replay cannot reconstruct carries `requires`, the
     /// external input that must be supplied again to re-run it. An inline `dataModel.load` is an
     /// audit entry (`replayable: false`, `requires: ["json"]` or `["model"]`); a path load stays
-    /// replayable. A revision-guarded edit recorded after an observable model rollback is an audit
-    /// entry with `requires: ["revision"]`: the rollback bump is not a journal entry, so replaying
-    /// the earlier entries cannot reach the revision the edit was checked against.
+    /// replayable. A model-state command discarded by an undo-group rollback is an audit entry
+    /// with `requires: ["rollback"]` that replay must skip: its effect was undone live. A
+    /// revision-guarded edit recorded after an observable model rollback is an audit entry with
+    /// `requires: ["revision"]`: the rollback bump is not a journal entry, so replaying the
+    /// earlier entries cannot reach the revision the edit was checked against.
     pub fn journal_records(&self) -> Vec<Json> {
         self.journal
             .iter()
@@ -853,38 +885,7 @@ impl Session {
         if locked && !macros::debug::runs_while_locked(id, query) {
             return Err(EngineError::Disabled(id.to_string(), macros::debug::BUSY.into()));
         }
-        // The Data Model, its view state and metadata are session-wide. While a macro debugger
-        // is paused its undo group owns them: it snapshots them at the start and Stop without
-        // Keep / a failed step restores that snapshot, while the debugged workbook's own lock
-        // only stops commands there. Refusing other model-state commands (for example on another
-        // workbook) keeps that work from being silently discarded by the rollback; ordinary
-        // workbook edits stay available. A step's nested commands run with `stepping()` true.
-        if self.macro_debug.as_ref().is_some_and(|m| !m.stepping()) && macros::debug::touches_model(id) {
-            return Err(EngineError::Disabled(id.to_string(), macros::debug::MODEL_BUSY.into()));
-        }
-        // The Data Model, its view state and metadata are session-wide. A group takes a snapshot
-        // of them the first time a model-state command runs in it (on its own workbook), so
-        // rolling back a workbook group does not revert model edits another workbook made. While
-        // one workbook's group owns a snapshot, another workbook's model-state commands wait:
-        // its rollback would otherwise discard them.
-        if macros::debug::touches_model(id)
-            && let Some(uid) = self.active().map(|d| d.uid)
-        {
-            if self.groups.iter().any(|g| g.doc != uid && g.dax.is_some()) {
-                return Err(EngineError::Disabled(id.to_string(), MODEL_GROUP_BUSY.into()));
-            }
-            if self.groups.iter().any(|g| g.doc == uid && g.dax.is_none()) {
-                let snapshot = DaxSnapshot {
-                    model: self.dax_model.clone(),
-                    view: self.dax_view.clone(),
-                    metadata: self.dax_metadata.clone(),
-                    revision: self.dax_revision,
-                };
-                for g in self.groups.iter_mut().filter(|g| g.doc == uid && g.dax.is_none()) {
-                    g.dax = Some(snapshot.clone());
-                }
-            }
-        }
+        self.claim_model_group(id)?;
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
@@ -1151,6 +1152,7 @@ impl Session {
             wb: d.wb.clone(),
             selection: d.selection.clone(),
             dax: None,
+            dax_journal_start: None,
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
         };
@@ -1236,6 +1238,58 @@ impl Session {
         }
     }
 
+    /// Claims the session-wide Data Model for an undo group on the active workbook: refuses a
+    /// model-state command while a paused debugger locks the model or another workbook's group
+    /// owns a model snapshot, and gives the active workbook's open groups the snapshot their
+    /// rollback restores. A group that never touches the model owns no snapshot.
+    fn claim_model_group(&mut self, id: &str) -> Result<()> {
+        if !macros::debug::touches_model(id) {
+            return Ok(());
+        }
+        // While a macro debugger is paused its undo group owns the Data Model: it snapshots the
+        // model at the start and Stop without Keep / a failed step restores that snapshot, while
+        // the debugged workbook's own lock only stops commands there. Refusing other model-state
+        // commands (for example on another workbook) keeps that work from being silently
+        // discarded by the rollback; ordinary workbook edits stay available. A step's nested
+        // commands run with `stepping()` true.
+        if self.macro_debug.as_ref().is_some_and(|m| !m.stepping()) {
+            return Err(EngineError::Disabled(id.to_string(), macros::debug::MODEL_BUSY.into()));
+        }
+        // A group takes a snapshot of the Data Model the first time a model-state command runs
+        // in it (on its own workbook), so rolling back a workbook group does not revert model
+        // edits another workbook made. While one workbook's group owns a snapshot, another
+        // workbook's model-state commands wait: its rollback would otherwise discard them.
+        let Some(uid) = self.active().map(|d| d.uid) else { return Ok(()) };
+        if self.groups.iter().any(|g| g.doc != uid && g.dax.is_some()) {
+            return Err(EngineError::Disabled(id.to_string(), MODEL_GROUP_BUSY.into()));
+        }
+        if self.groups.iter().any(|g| g.doc == uid && g.dax.is_none()) {
+            let snapshot = DaxSnapshot {
+                model: self.dax_model.clone(),
+                view: self.dax_view.clone(),
+                metadata: self.dax_metadata.clone(),
+                revision: self.dax_revision,
+            };
+            let journal_start = self.journal.len();
+            for g in self.groups.iter_mut().filter(|g| g.doc == uid && g.dax.is_none()) {
+                g.dax = Some(snapshot.clone());
+                g.dax_journal_start = Some(journal_start);
+            }
+        }
+        Ok(())
+    }
+
+    /// Marks the model-state journal entries recorded since `start` as discarded by the rollback
+    /// that just happened, so replay skips commands whose effect is no longer live.
+    fn mark_rolled_back_model_journal(&mut self, start: usize) {
+        for index in start..self.journal.len() {
+            let model_command = self.journal.get(index).is_some_and(|(id, _)| macros::debug::touches_model(id));
+            if model_command {
+                self.journal.add_requirement(index, "rollback");
+            }
+        }
+    }
+
     /// Ends an undo group by putting back the workbook, selection, undo and redo history as they
     /// were when it began.
     pub fn group_rollback(&mut self, token: GroupToken) -> Result<()> {
@@ -1272,6 +1326,9 @@ impl Session {
                 // revision sequence any more: later revision-guarded edits become audit entries.
                 self.journal_revisions_diverged = true;
             }
+            if let Some(start) = g.dax_journal_start {
+                self.mark_rolled_back_model_journal(start);
+            }
         }
         Ok(())
     }
@@ -1284,12 +1341,13 @@ impl Session {
         let Self { groups, dax_model, dax_view, dax_metadata, dax_revision, .. } = self;
         for group in groups {
             if let Some(snapshot) = &group.dax
-                && snapshot.model == *dax_model
+                && snapshot.revision == *dax_revision
                 && snapshot.view == *dax_view
                 && snapshot.metadata == *dax_metadata
-                && snapshot.revision == *dax_revision
+                && same_model_snapshot(&snapshot.model, dax_model)
             {
                 group.dax = None;
+                group.dax_journal_start = None;
             }
         }
     }

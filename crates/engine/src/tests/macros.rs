@@ -2724,6 +2724,30 @@ fn check_macro_does_not_leave_a_model_snapshot_on_an_enclosing_group() {
 }
 
 #[test]
+fn a_check_macro_preview_on_a_nan_model_releases_its_enclosing_snapshot() {
+    let nan_model = r#"{
+        "tables": [{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[{"$decimal":"NaN"}]]}],
+        "relationships": [],
+        "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+    }"#;
+    let mut s = s();
+    s.execute("dataModel.load", json!({"json": nan_model})).unwrap();
+    put(
+        &mut s,
+        json!({"name": "Edit", "steps": [
+            {"command": "dataModel.updateMeasure", "params": {"name": "Total", "formula": "SUM(Sales[Amount]) + 1"}}
+        ]}),
+    );
+    let token = s.group_begin("Outer").unwrap();
+    let check = s.execute("macro.check", json!({"name": "Edit"})).unwrap();
+    assert!(check.get("footprint").is_some(), "{check}");
+    s.new_workbook();
+    s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "SUM(Sales[Amount]) + 2"}))
+        .expect("another workbook can edit a NaN-containing model after the preview");
+    s.group_rollback(token).unwrap();
+}
+
+#[test]
 fn a_check_macro_preview_does_not_mark_later_edits_unreplayable() {
     let mut s = s();
     s.execute("dataModel.load", json!({"json": MODEL_WITH_MEASURE})).unwrap();

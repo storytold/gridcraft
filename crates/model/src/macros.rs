@@ -1,5 +1,7 @@
-//! GridCraft macros: typed, declarative command lists that run as one undo step. They are not VBA:
-//! a VBA project in a file is carried through unchanged (`Workbook::vba_project`) and never run.
+//! GridCraft macros: typed, declarative command lists whose workbook changes run as one undo step.
+//! Session Data Model edits commit immediately and are not undone (an error rolls them back).
+//! They are not VBA: a VBA project in a file is carried through unchanged (`Workbook::vba_project`)
+//! and never run.
 
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +27,9 @@ pub const MAX_MACRO_PERMISSIONS: usize = 256;
 /// The most column types an input lists: one per column of a sheet.
 pub const MAX_MACRO_COLUMNS: usize = 16_384;
 
-/// A recorded or hand-made macro: a list of typed steps that runs as one undo step. Most steps run
-/// a GridCraft command; Repeat, If and Stop add bounded control flow. References in step
+/// A recorded or hand-made macro: a list of typed steps whose workbook changes run as one undo
+/// step (session Data Model edits commit immediately and are not undone). Most steps run a
+/// GridCraft command; Repeat, If and Stop add bounded control flow. References in step
 /// parameters can be tokens (`"Input.col(2)"`) that are resolved against the declared inputs when
 /// the macro runs, so a macro recorded on one block of data works on another.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
