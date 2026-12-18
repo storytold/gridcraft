@@ -726,6 +726,12 @@ fn reapplying_another_table_preserves_hosted_mirror_totals_exclusion() {
     assert!(sh.is_row_hidden(3), "reapplying another table preserves the hosted mirror's totals-row exclusion");
     assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
     assert!(!sh.tables[1].filter.is_empty());
+
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(3), "clearing another table preserves the hosted mirror's totals-row exclusion");
+    assert!(!sh.autofilter.as_ref().unwrap().criteria.is_empty());
+    assert!(sh.tables[1].filter.is_empty());
 }
 
 #[test]
@@ -790,6 +796,20 @@ fn reapplying_hosted_totals_uses_literal_top_n_statistics() {
         assert_eq!(sh.tables[0].filter.len(), 1, "the host's saved column criterion is retained");
         assert_eq!(sh.tables[1].filter.len(), 1, "the target table's saved column criterion is retained");
     }
+
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "B", "top": {"count": 1}})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(2));
+    assert!(sh.is_row_hidden(4));
+    s.execute("selection.set", json!({"cell": "D1"})).unwrap();
+    s.execute("data.clearFilter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(2), "clearing the competing table preserves the literal Top 1 threshold");
+    assert!(!sh.is_row_hidden(3), "the totals row remains the Top 1 match");
+    assert!(!sh.is_row_hidden(4), "the cleared table's own exclusion is gone");
+    assert_eq!(sh.tables[0].filter.len(), 1);
+    assert!(sh.tables[1].filter.is_empty());
 }
 
 #[test]
