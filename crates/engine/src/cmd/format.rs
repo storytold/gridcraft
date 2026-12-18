@@ -446,8 +446,39 @@ fn border_style(name: &str) -> BorderStyle {
     }
 }
 
+/// The presets `home.borders` applies; any other name is rejected. The catalog text of the
+/// command lists the same names.
+pub(crate) const BORDER_PRESETS: [&str; 18] = [
+    "bottom",
+    "top",
+    "left",
+    "right",
+    "none",
+    "all",
+    "outside",
+    "thickOutside",
+    "thickBottom",
+    "doubleBottom",
+    "topBottom",
+    "topThickBottom",
+    "topDoubleBottom",
+    "insideHorizontal",
+    "insideVertical",
+    "inside",
+    "diagonalDown",
+    "diagonalUp",
+];
+
+/// Applies a preset cell border layout across the target ranges, rejecting invalid or unknown presets.
 fn borders(s: &mut Session, p: &Json) -> Result<Json> {
-    let preset = str_param(p, "preset").unwrap_or("bottom").to_string();
+    // A missing or null preset means the default, like the other optional parameters.
+    let preset = match p.get("preset").filter(|v| !v.is_null()) {
+        None => "bottom".to_string(),
+        Some(v) => v.as_str().ok_or_else(|| bad("home.borders", "expected a string border preset"))?.to_string(),
+    };
+    if !BORDER_PRESETS.contains(&preset.as_str()) {
+        return Err(bad("home.borders", format!("unknown border preset `{preset}`")));
+    }
     let color = color_param(p.get("color")).unwrap_or(Color::Auto);
     let base = border_style(str_param(p, "style").unwrap_or("thin"));
     let sheet = target_sheet(s, p)?;
