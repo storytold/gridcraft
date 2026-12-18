@@ -376,12 +376,15 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 }
                 // A merge blocks a spill, and a removed one may unblock it: spills over the pasted
                 // area, and blocked ones that could reach it, are evaluated again (as Merge Cells does).
-                let mut again: Vec<(usize, CellRef)> = sh.spill_ranges.iter().filter(|(_, r)| r.intersects(&pasted)).map(|(a, _)| (dest_sheet, *a)).collect();
+                let mut again: Vec<(usize, CellRef)> =
+                    sh.spill_ranges.iter().filter(|(_, r)| r.intersects(&pasted)).map(|(a, _)| (dest_sheet, *a)).collect();
                 let reach = RangeRef::new(CellRef::new(0, 0), pasted.end);
                 again.extend(
                     sh.cells
                         .iter_range(reach)
-                        .filter(|(_, x)| (x.formula.is_some() || x.py.is_some()) && x.value == gridcraft_core::Value::Error(gridcraft_core::CellError::Spill))
+                        .filter(|(_, x)| {
+                            (x.formula.is_some() || x.py.is_some()) && x.value == gridcraft_core::Value::Error(gridcraft_core::CellError::Spill)
+                        })
                         .map(|(c, _)| (dest_sheet, c)),
                 );
                 cx.changed.extend(again);
