@@ -810,27 +810,44 @@ fn table_visibility_range(sh: &Sheet, index: usize, range: RangeRef) -> RangeRef
     RangeRef::new(range.start, CellRef::new(range.end.row.max(mirror.end.row), range.end.col))
 }
 
-/// Collects the target table's effective criteria, with its live sheet projection overriding saved columns.
+/// Replaces saved table criteria with the live sheet projection on the same absolute columns.
+fn overlay_hosted_filter(table: &gridcraft_model::Table, criteria: &mut Vec<(u32, FilterCriterion)>, af: &AutoFilter) {
+    for (offset, criterion) in &af.criteria {
+        let Some(column) = af.range.start.col.checked_add(*offset).and_then(|col| col.checked_sub(table.range.start.col)) else { continue };
+        if column < table.range.width() {
+            criteria.retain(|(saved_column, _)| *saved_column != column);
+            criteria.push((column, criterion.clone()));
+        }
+    }
+}
+
+/// Collects effective filters, with each live table projection overriding that table's saved columns.
 fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
     let Some(table) = sh.tables.get(index) else { return Vec::new() };
     let Some(range) = table_filter_range(table) else { return Vec::new() };
     let mut criteria = table.filter.clone();
-    let hosted = sh.autofilter.as_ref().filter(|af| table_hosts_filter(table, af.range));
-    if let Some(af) = hosted {
-        for (offset, criterion) in &af.criteria {
-            let Some(column) = af.range.start.col.checked_add(*offset).and_then(|col| col.checked_sub(table.range.start.col)) else { continue };
-            if column < table.range.width() {
-                criteria.retain(|(saved_column, _)| *saved_column != column);
-                criteria.push((column, criterion.clone()));
-            }
-        }
+    let hosted_table = sh.autofilter.as_ref().and_then(|af| sh.tables.iter().position(|other| table_hosts_filter(other, af.range)));
+    if hosted_table == Some(index)
+        && let Some(af) = sh.autofilter.as_ref()
+    {
+        overlay_hosted_filter(table, &mut criteria, af);
     }
     let mut filters = Vec::new();
-    if let Some(af) = sh.autofilter.as_ref().filter(|af| !table_hosts_filter(table, af.range) && !af.criteria.is_empty()) {
+    if let Some(af) = sh.autofilter.as_ref().filter(|af| hosted_table.is_none() && !af.criteria.is_empty()) {
         filters.push((af.range, af.criteria.clone()));
     }
     filters.extend(sh.tables.iter().enumerate().filter_map(|(other_index, other)| {
-        (other_index != index && !other.filter.is_empty()).then(|| table_filter_range(other).map(|range| (range, other.filter.clone()))).flatten()
+        if other_index == index {
+            return None;
+        }
+        let range = table_filter_range(other)?;
+        let mut criteria = other.filter.clone();
+        if hosted_table == Some(other_index)
+            && let Some(af) = sh.autofilter.as_ref()
+        {
+            overlay_hosted_filter(other, &mut criteria, af);
+        }
+        (!criteria.is_empty()).then_some((range, criteria))
     }));
     if !criteria.is_empty() {
         filters.push((range, criteria));
