@@ -471,13 +471,17 @@ fn consolidate_refuses_a_spill_that_grows_during_recalc_atomically() {
 
 #[test]
 fn consolidate_refuses_a_new_empty_spill_child_during_recalc_atomically() {
+    use gridcraft_core::CellError;
+
     let mut s = s();
-    s.execute("cell.set", json!({"cell": "C1", "input": "0"})).unwrap();
-    s.execute("cell.set", json!({"cell": "A1", "input": "=IF(C1=1,HSTACK(1,Z1),HSTACK(1))"})).unwrap();
-    s.execute("range.setValues", json!({"range": "D1", "values": [["text", 1]]})).unwrap();
-    assert_eq!(v(&s, "B1"), Value::Empty);
-    assert!(s.doc().unwrap().wb.active().unwrap().spill_anchor(CellRef::parse("B1").unwrap()).is_none());
-    s.execute("cell.set", json!({"cell": "H1", "input": "redo marker"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["a", "x", 1], ["b", "x", 2], ["a", "y", 3]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "M3", "input": "99"})).unwrap();
+    s.execute("cell.set", json!({"cell": "K1", "input": "=PIVOTBY(A1:A3,B1:B3,C1:C3,LAMBDA(x,SUM(x)))"})).unwrap();
+    assert_eq!(v(&s, "K1"), Value::Error(CellError::Spill));
+    assert_eq!(v(&s, "M3"), Value::Number(99.0));
+    assert!(s.doc().unwrap().wb.active().unwrap().spill_anchor(CellRef::parse("M3").unwrap()).is_none());
+    s.execute("range.setValues", json!({"range": "O1", "values": [["text", 1]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "J1", "input": "redo marker"})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
 
     let d = s.doc_mut().unwrap();
@@ -488,22 +492,23 @@ fn consolidate_refuses_a_new_empty_spill_child_during_recalc_atomically() {
     assert_eq!(before.2, 1);
     let events = (s.journal.len(), s.ui_requests.len());
 
-    let error = s.execute("data.consolidate", json!({"sources": ["D1:E1"], "destination": "B1", "function": "sum"})).unwrap_err();
-    assert!(error.to_string().contains("blank result into the spill from A1"), "{error}");
+    let error = s.execute("data.consolidate", json!({"sources": ["O1:P1"], "destination": "M3", "function": "sum"})).unwrap_err();
+    assert!(error.to_string().contains("blank result into the spill from K1"), "{error}");
     let d = s.doc().unwrap();
     assert!(std::sync::Arc::ptr_eq(&d.wb, &wb));
     assert_eq!((d.revision, d.undo.len(), d.redo.len(), d.calc.last_recalc_cells), before);
     assert!(d.touched.as_ref().unwrap().is_empty());
     assert!(d.edits.as_ref().unwrap().is_empty());
     assert_eq!((s.journal.len(), s.ui_requests.len()), events);
-    assert_eq!(v(&s, "C1"), Value::Number(0.0));
-    assert_eq!(v(&s, "B1"), Value::Empty);
-    assert!(d.wb.active().unwrap().spill_anchor(CellRef::parse("B1").unwrap()).is_none());
+    assert_eq!(v(&s, "K1"), Value::Error(CellError::Spill));
+    assert_eq!(v(&s, "M3"), Value::Number(99.0));
+    assert!(d.wb.active().unwrap().spill_anchor(CellRef::parse("M3").unwrap()).is_none());
 
     s.execute("edit.redo", json!({})).unwrap();
-    s.execute("cell.set", json!({"cell": "C1", "input": "1"})).unwrap();
-    assert_eq!(v(&s, "B1"), Value::Empty);
-    assert_eq!(s.doc().unwrap().wb.active().unwrap().spill_anchor(CellRef::parse("B1").unwrap()), Some(CellRef::parse("A1").unwrap()));
+    s.execute("cell.set", json!({"cell": "M3", "input": ""})).unwrap();
+    assert_eq!(v(&s, "K1"), Value::Empty);
+    assert_eq!(v(&s, "M3"), Value::Empty);
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().spill_anchor(CellRef::parse("M3").unwrap()), Some(CellRef::parse("K1").unwrap()));
 }
 
 #[test]
