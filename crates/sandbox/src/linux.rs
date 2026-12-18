@@ -31,11 +31,11 @@ const SYS_SETXATTRAT: libc::c_long = 463;
 const SYS_REMOVEXATTRAT: libc::c_long = 466;
 const SYS_OPEN_TREE_ATTR: libc::c_long = 467;
 const SYS_FILE_SETATTR: libc::c_long = 469;
-// `libc` names no kexec_file_load on riscv64 (0.2.190). It takes 294 from the kernel's generic
-// table there, as on aarch64, where `libc` names it.
-#[cfg(target_arch = "riscv64")]
+// `libc` names no kexec_file_load on riscv64, or on aarch64 with musl (0.2.190). Both take 294
+// from the kernel's generic table, the number `libc` gives aarch64 with glibc.
+#[cfg(any(target_arch = "riscv64", all(target_arch = "aarch64", target_env = "musl")))]
 const SYS_KEXEC_FILE_LOAD: libc::c_long = 294;
-#[cfg(not(target_arch = "riscv64"))]
+#[cfg(not(any(target_arch = "riscv64", all(target_arch = "aarch64", target_env = "musl"))))]
 const SYS_KEXEC_FILE_LOAD: libc::c_long = libc::SYS_kexec_file_load;
 
 pub fn support() -> Support {
@@ -504,9 +504,10 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         assert_eq!(SYS_FCHMODAT2, libc::SYS_fchmodat2);
         assert_eq!((SYS_SETXATTRAT, SYS_REMOVEXATTRAT, SYS_OPEN_TREE_ATTR, SYS_FILE_SETATTR), (463, 466, 467, 469));
-        // The generic table's number, which riscv64 writes here, is the one `libc` gives aarch64.
+        // The generic table's number, which riscv64 and aarch64 with musl write here, is the one
+        // `libc` gives aarch64 with glibc.
         #[cfg(target_arch = "aarch64")]
-        assert_eq!(libc::SYS_kexec_file_load, 294);
+        assert_eq!(SYS_KEXEC_FILE_LOAD, 294);
     }
 
     #[test]
