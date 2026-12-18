@@ -219,14 +219,13 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         {
             table.filter.retain(|(saved_col, _)| *saved_col != table_col);
         }
-        let hosted_full_data = cx.wb.sheet(sheet).and_then(|sh| {
+        let hosted = cx.wb.sheet(sheet).and_then(|sh| {
             let index = hosted_filter_table(sh)?;
             let af = sh.autofilter.as_ref()?;
-            let range = sh.tables.get(index).and_then(table_filter_range)?;
-            (af.range.end.row == range.end.row).then_some((index, range))
+            Some((af.range, collect_hosted_filter_by_specs(sh, index, af)))
         });
-        if let Some((index, range)) = hosted_full_data {
-            reapply_filter_range(&mut cx.wb, sheet, range, index);
+        if let Some((range, filters)) = hosted {
+            apply_filter_specs_to_range(&mut cx.wb, sheet, range, filters);
         } else {
             apply_filter(&mut cx.wb, sheet);
         }
@@ -776,13 +775,18 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
 
 /// Recomputes row visibility for one filter's data rows using every effective filter on the sheet.
 fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef, table_index: usize) {
+    let Some(filters) = wb.sheet(sheet).map(|sh| collect_table_filter_specs(sh, table_index)) else { return };
+    apply_filter_specs_to_range(wb, sheet, range, filters);
+}
+
+/// Applies each filter using its owner range, writing only the target range's data rows.
+fn apply_filter_specs_to_range(wb: &mut Workbook, sheet: usize, range: RangeRef, all_filters: Vec<(RangeRef, Vec<(u32, FilterCriterion)>)>) {
     let updates = if let Some(sh) = wb.sheet(sheet) {
         let first_row = range.start.row.saturating_add(1);
         let last_row = range.end.row.min(gridcraft_core::MAX_ROWS - 1);
         if first_row > last_row {
             return;
         }
-        let all_filters = collect_table_filter_specs(sh, table_index);
         let filters: Vec<_> =
             all_filters.into_iter().filter(|(filter_range, _)| filter_range.start.row < last_row && filter_range.end.row >= first_row).collect();
         let prepared: Vec<_> = filters.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
@@ -832,6 +836,16 @@ fn table_visibility_range(sh: &Sheet, index: usize, range: RangeRef) -> RangeRef
 
 /// Replaces saved table criteria with the live sheet projection on the same absolute columns.
 fn overlay_hosted_filter(table: &gridcraft_model::Table, criteria: &mut Vec<(u32, FilterCriterion)>, af: &AutoFilter) {
+    let (mut saved, live) = hosted_filter_parts(table, criteria, af);
+    saved.extend(live);
+    *criteria = saved;
+}
+
+fn hosted_filter_parts(
+    table: &gridcraft_model::Table,
+    criteria: &[(u32, FilterCriterion)],
+    af: &AutoFilter,
+) -> (Vec<(u32, FilterCriterion)>, Vec<(u32, FilterCriterion)>) {
     let mut live_criteria = Vec::new();
     let mut live_columns = HashSet::new();
     for (offset, criterion) in &af.criteria {
@@ -841,8 +855,30 @@ fn overlay_hosted_filter(table: &gridcraft_model::Table, criteria: &mut Vec<(u32
             live_criteria.push((column, criterion.clone()));
         }
     }
-    criteria.retain(|(saved_column, _)| !live_columns.contains(saved_column));
-    criteria.extend(live_criteria);
+    let saved_criteria = criteria.iter().filter(|(column, _)| !live_columns.contains(column)).cloned().collect();
+    (saved_criteria, live_criteria)
+}
+
+/// Builds hosted FilterBy filters with live criteria on their literal mirror and stored criteria on their owners.
+fn collect_hosted_filter_by_specs(sh: &Sheet, index: usize, af: &AutoFilter) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+    let Some(table) = sh.tables.get(index) else { return Vec::new() };
+    let Some(range) = table_filter_range(table) else { return Vec::new() };
+    let (saved, _) = hosted_filter_parts(table, &table.filter, af);
+    let mut filters = Vec::new();
+    if !af.criteria.is_empty() {
+        filters.push((af.range, af.criteria.clone()));
+    }
+    if !saved.is_empty() {
+        filters.push((range, saved));
+    }
+    filters.extend(sh.tables.iter().enumerate().filter_map(|(other_index, other)| {
+        if other_index == index {
+            return None;
+        }
+        let range = table_filter_range(other)?;
+        (!other.filter.is_empty()).then_some((range, other.filter.clone()))
+    }));
+    filters
 }
 
 /// Collects effective filters, with each live table projection overriding that table's saved columns.
