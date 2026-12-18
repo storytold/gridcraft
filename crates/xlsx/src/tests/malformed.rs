@@ -614,3 +614,33 @@ fn refused_array_anchors_keep_cached_values_in_range() {
     assert_eq!(s.value(CellRef::parse("B2").unwrap()), Value::Number(22.0));
     assert_eq!(rep.warnings.iter().filter(|w| w.contains("8192")).count(), 1, "{:?}", rep.warnings);
 }
+
+/// #4437 review: the warning counts exactly the cells left holding an uncalculated formula. A
+/// shared master over the argument limit leaves its followers uncalculated too, so they are
+/// counted; a long `PY("…",0)` formula becomes a Python cell, so it is not. A refused formula
+/// drops one leading `=`, as it did before.
+#[test]
+fn over_limit_warning_counts_shared_followers_but_not_python_cells() {
+    use gridcraft_core::{CellRef, Value};
+    let many = format!("SUM({})+D1", vec!["1"; 256].join(","));
+    let py = format!("_xlfn._xlws.PY(\"# {}\",0)", "x".repeat(gridcraft_formula::MAX_FORMULA_LEN));
+    let body = format!(
+        r#"<sheetData><row r="1"><c r="A1"><f t="shared" ref="A1:A2" si="0">{many}</f><v>1</v></c><c r="B1"><f>==SUM(</f><v>3</v></c><c r="C1"><f>{py}</f><v>4</v></c></row><row r="2"><c r="A2"><f t="shared" si="0"/><v>2</v></c></row></sheetData>"#
+    );
+    let (wb, rep) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
+    let s = wb.sheet(0).unwrap();
+    for (a, n) in [("A1", 1.0), ("A2", 2.0)] {
+        let at = CellRef::parse(a).unwrap();
+        let f = s.cell(at).and_then(|c| c.formula.as_ref()).unwrap_or_else(|| panic!("missing formula in {a}"));
+        assert!(f.expr.is_none(), "{a}");
+        assert_eq!(s.value(at), Value::Number(n), "{a}");
+    }
+    let args: Vec<_> = rep.warnings.iter().filter(|w| w.contains("255 arguments")).collect();
+    assert_eq!(args.len(), 1, "{:?}", rep.warnings);
+    assert!(args[0].contains("in A1 (and 1 more cell)"), "{}", args[0]);
+    let b1 = s.cell(CellRef::parse("B1").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone());
+    assert_eq!(b1.as_deref(), Some("SUM("));
+    let c1 = s.cell(CellRef::parse("C1").unwrap()).unwrap();
+    assert!(c1.py.is_some() && c1.formula.is_none());
+    assert!(!rep.warnings.iter().any(|w| w.contains("8192")), "{:?}", rep.warnings);
+}

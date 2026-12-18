@@ -32,6 +32,9 @@ struct Shared {
     expr: Option<Expr>,
     text: String,
     unwrapped: bool,
+    /// The Excel limit the master is over, when the parser refused it for one: the cells that
+    /// share it are kept as text too.
+    over_limit: Option<gridcraft_formula::OverLimit>,
     /// Approximate bytes one dependent cell costs (its printed text plus its expression tree);
     /// what exceeds [`SHARED_FORMULA_FREE_COST`] is charged against [`MAX_SHARED_FORMULA_BYTES`].
     cost: u64,
@@ -62,6 +65,9 @@ struct RowState {
     rows: u64,
     /// Formulas kept as text because the parser refused them for being over Excel's limits.
     over_limit: OverLimitFormulas,
+    /// The limit the cell being read is over, noted only once the cell keeps its formula (a
+    /// `PY("…",0)` formula becomes a Python cell instead).
+    cell_over_limit: Option<gridcraft_formula::OverLimit>,
 }
 
 /// Formulas kept as text because the parser refused them for being over Excel's limits: they keep
@@ -659,6 +665,7 @@ fn read_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &El, pos
     }
     let dynamic = c.attr("cm").is_some();
     st.shared_copy_refused = false;
+    st.cell_over_limit = None;
     let formula = c.child("f").and_then(|f| read_formula(cx, st, f, pos, dynamic));
     // A `PY(index,0|1)` formula is a Python cell whose code is a script of the Python part. The
     // older `PY("…",0|1)` form is read from the formula's own text: the formula parser would fold
@@ -678,6 +685,11 @@ fn read_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &El, pos
     };
     if py.is_some() {
         record_python_spill(st, sheet, pos);
+    }
+    if formula.is_some()
+        && let Some(limit) = st.cell_over_limit
+    {
+        st.over_limit.note(pos, limit);
     }
     // A formula without dynamic-array metadata is a legacy formula, unless entered as a
     // Ctrl+Shift+Enter array or unwrapped from Google Sheets' export (#2871).
@@ -716,15 +728,15 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
 }
 
 /// A formula from its text. Text the parser refuses for being over Excel's limits is kept as text
-/// — so a save never loses it — but it can never be calculated: note it for the open's warning.
-fn formula_from_text(st: &mut RowState, pos: CellRef, text: &str) -> Formula {
-    match gridcraft_formula::parse(text) {
+/// — so a save never loses it — but it can never be calculated: mark it for the open's warning.
+/// Like [`Formula::new`], one leading `=` is dropped.
+fn formula_from_text(st: &mut RowState, text: &str) -> Formula {
+    let body = text.strip_prefix('=').unwrap_or(text);
+    match gridcraft_formula::parse(body) {
         Ok(e) => Formula::from_expr(e),
         Err(err) => {
-            if let Some(limit) = err.over_limit() {
-                st.over_limit.note(pos, limit);
-            }
-            Formula { text: text.to_string(), expr: None, array: None, dynamic: false }
+            st.cell_over_limit = err.over_limit();
+            Formula { text: body.to_string(), expr: None, array: None, dynamic: false }
         }
     }
 }
@@ -744,8 +756,10 @@ fn read_formula_text(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, 
             if !text.is_empty() {
                 let expr = gridcraft_formula::parse(text).ok();
                 let cost = shared_cost(text, expr.as_ref());
-                st.shared.insert(si, Shared { anchor: pos, expr, text: text.to_string(), unwrapped: *unwrapped, cost });
-                Some(formula_from_text(st, pos, text))
+                let fm = formula_from_text(st, text);
+                let over_limit = st.cell_over_limit;
+                st.shared.insert(si, Shared { anchor: pos, expr, text: text.to_string(), unwrapped: *unwrapped, over_limit, cost });
+                Some(fm)
             } else {
                 let Some(sh) = st.shared.get(&si) else {
                     cx.warn("a shared formula refers to a missing master cell; kept the cached value");
@@ -776,7 +790,10 @@ fn read_formula_text(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, 
                         let dc = pos.col as i64 - sh.anchor.col as i64;
                         Formula::from_expr(gridcraft_formula::adjust::shift_relative(e.clone(), dr, dc))
                     }
-                    None => Formula::new(&sh.text),
+                    None => {
+                        st.cell_over_limit = sh.over_limit;
+                        Formula::new(&sh.text)
+                    }
                 })
             }
         }
@@ -784,7 +801,7 @@ fn read_formula_text(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, 
             if text.is_empty() {
                 return None;
             }
-            let mut fm = formula_from_text(st, pos, text);
+            let mut fm = formula_from_text(st, text);
             let range = f.attr("ref").and_then(RangeRef::parse).unwrap_or(RangeRef::cell(pos));
             if fm.expr.is_some() && !range.is_single() {
                 push_dynamic(st, range);
@@ -802,7 +819,7 @@ fn read_formula_text(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, 
             if text.is_empty() {
                 None
             } else {
-                Some(formula_from_text(st, pos, text))
+                Some(formula_from_text(st, text))
             }
         }
     }
