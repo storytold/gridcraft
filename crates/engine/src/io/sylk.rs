@@ -33,12 +33,14 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
         };
         let mut cell = Cell::value(value);
         if let Some(a1) = &c.formula {
-            let decoded = decode_sylk_escapes(a1, EscapeContext::Formula);
-            let f = Formula::new(decoded.as_ref());
-            if f.expr.is_some() {
-                cell.formula = Some(Arc::new(f));
-            } else {
-                skipped += 1;
+            // craft-csv's R1C1-to-A1 conversion ends a string literal at the `"` of `ESC N "`
+            // (the cent sign), so references after it can come through unconverted or wrong
+            // (#4321). Until that conversion is escape-aware, skip the formula and keep its
+            // saved value rather than open a formula that points at the wrong cells.
+            let f = (!a1.contains("\x1bN\"")).then(|| Formula::new(decode_sylk_escapes(a1, EscapeContext::Formula).as_ref()));
+            match f {
+                Some(f) if f.expr.is_some() => cell.formula = Some(Arc::new(f)),
+                _ => skipped += 1,
             }
         }
         if let Some(code) = &c.format {

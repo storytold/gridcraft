@@ -1172,7 +1172,9 @@ fn sylk_decodes_escape_n_accented_text() {
         C;Y28;X1;K1\r\n\
         E\r\n";
     let (wb, warnings) = open_bytes("sample.slk", slk).unwrap();
-    assert!(warnings.is_empty(), "{warnings:?}");
+    // A6, A7, A10-A12 and A21-A24 have `ESC N "` in a formula, which craft-csv's R1C1
+    // conversion can't read safely: those formulas are skipped and counted.
+    assert_eq!(warnings, ["sample.slk: 9 SYLK records GridCraft couldn't read were skipped"]);
     let sh = wb.sheet(0).unwrap();
     assert_eq!(sh.value(CellRef::parse("A1").unwrap()), gridcraft_core::Value::Text("Größe für Köln".into()));
     assert_eq!(sh.value(CellRef::parse("A2").unwrap()), gridcraft_core::Value::Text("Plain ASCII 123".into()));
@@ -1180,29 +1182,22 @@ fn sylk_decodes_escape_n_accented_text() {
     assert_eq!(sh.value(CellRef::parse("A4").unwrap()), gridcraft_core::Value::Text("Köln".into()));
     assert_eq!(sh.cell(CellRef::parse("A4").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"Köln\""));
     assert_eq!(sh.value(CellRef::parse("A5").unwrap()), gridcraft_core::Value::Text("tail\x1bN".into()));
-    // An incomplete escape before a formula's closing quote keeps the escape instead of eating
-    // the quote: the formula is read, not dropped.
+    // A formula with `ESC N "` is skipped, and the cell keeps its saved value.
+    let formula = |a: &str| sh.cell(CellRef::parse(a).unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.clone());
     assert_eq!(sh.value(CellRef::parse("A6").unwrap()), gridcraft_core::Value::Text("tail\x1bN".into()));
-    assert_eq!(
-        sh.cell(CellRef::parse("A6").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()),
-        Some("\"tail\x1bN\""),
-        "the quote closes the literal, so the escape has no payload"
-    );
-    // A cent sign escape has its own closing quote, so it still decodes in text and formulas.
     assert_eq!(sh.value(CellRef::parse("A7").unwrap()), gridcraft_core::Value::Text("¢".into()));
-    assert_eq!(sh.cell(CellRef::parse("A7").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"¢\""));
+    for a in ["A6", "A7", "A10", "A11", "A12", "A21", "A22", "A23", "A24"] {
+        assert_eq!(formula(a), None, "{a}");
+    }
+    for a in ["A10", "A11", "A12", "A21", "A22", "A23", "A24"] {
+        assert_eq!(sh.value(CellRef::parse(a).unwrap()), gridcraft_core::Value::Number(0.0), "{a}");
+    }
     let fmt = |a: &str| wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).num_fmt.0.to_string();
     // No literal is open, so the quote is the escape's payload: the format is `0¢`.
     assert_eq!(fmt("A8"), "0¢");
     // The quote closes the literal that `"tail` opened, so the escape has no payload and `0.00`
     // is still a number placeholder rather than more literal text.
     assert_eq!(fmt("A9"), "\"tail\x1bN\"0.00");
-    // A quote that is the escape's payload keeps a formula's literal open and balanced.
-    assert_eq!(sh.cell(CellRef::parse("A10").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"a¢b\""));
-    // Two cent signs in one literal both decode.
-    assert_eq!(sh.cell(CellRef::parse("A11").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"a¢b¢c\""));
-    // Two literals that each end in an incomplete escape stay two literals.
-    assert_eq!(sh.cell(CellRef::parse("A12").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("\"a\x1bN\"&\"b\x1bN\""));
     // A diacritic escape without a following base character is preserved; an explicit space
     // still produces its spacing accent.
     assert_eq!(sh.value(CellRef::parse("A13").unwrap()), gridcraft_core::Value::Text("tail\x1bNA".into()));
@@ -1217,18 +1212,11 @@ fn sylk_decodes_escape_n_accented_text() {
     assert_eq!(fmt("A18"), "0\\\\\"tail\x1bN\"0.00");
     assert_eq!(fmt("A19"), "\"a\\\" \"tail\x1bN\"0.00");
     assert_eq!(fmt("A20"), "[$\"]\"tail\x1bN\"0.00");
-    // Multiplication `*` before a string literal in a formula is not a number-format fill escape.
-    assert_eq!(sh.cell(CellRef::parse("A21").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("1*\"tail\x1bN\""));
     assert_sylk_sheet_and_bracket_cases(&wb, sh);
 }
 
 fn assert_sylk_sheet_and_bracket_cases(wb: &Workbook, sh: &Sheet) {
-    let formula = |a: &str| sh.cell(CellRef::parse(a).unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str());
     let fmt = |a: &str| wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).num_fmt.0.to_string();
-    // Quotes inside single-quoted sheet identifiers do not open string literals.
-    for (cell, expected) in [("A22", "'weird\"name'!$A$1&\"tail\x1bN\""), ("A23", "'it''s\"name'!$A$1&\"tail\x1bN\""), ("A24", "\"a'b¢d\"")] {
-        assert_eq!(formula(cell), Some(expected), "{cell}");
-    }
     // Retained unmapped escapes track `[` syntax while mapped escapes stay opaque.
     for (cell, expected) in
         [("A25", "\x1bN[\" ]¢0.00"), ("A26", "0\\\x1bN[\" ]¢0.00"), ("A27", "\x1bN[\"tail\x1bN\"0.00"), ("A28", "[⅜\"]\"tail\x1bN\"0.00")]
@@ -1259,7 +1247,8 @@ fn sylk_escape_n_matches_craft_csv_code_points_and_preserves_unknowns() {
         C;Y11;X1;K0;E\"a\x1bN\x1bN\"\"\r\n\
         E\r\n";
     let (wb, warnings) = open_bytes("parity.slk", slk).unwrap();
-    assert!(warnings.is_empty(), "{warnings:?}");
+    // A11's formula has `ESC N "`, so it is skipped.
+    assert_eq!(warnings, ["parity.slk: 1 SYLK records GridCraft couldn't read were skipped"]);
     let sh = wb.sheet(0).unwrap();
     let code_points = |s: &str| s.chars().map(u32::from).collect::<Vec<_>>();
     let text_of = |a: &str| match sh.value(CellRef::parse(a).unwrap()) {
@@ -1289,7 +1278,28 @@ fn sylk_escape_n_matches_craft_csv_code_points_and_preserves_unknowns() {
     assert_eq!(code_points(&fmt_of("A1")), code_points("0\x1bN$"));
     assert_eq!(code_points(&fmt_of("A5")), code_points("0\u{03A9}"));
     assert_eq!(code_points(&fmt_of("A9")), code_points("\"\x1bN\u{00F6}\"0.00"));
-    assert_eq!(code_points(formula_of("A11")), code_points("\"a\x1bN¢\""));
+    assert!(sh.cell(CellRef::parse("A11").unwrap()).and_then(|c| c.formula.as_ref()).is_none());
+}
+
+#[test]
+fn sylk_skips_formula_with_cent_escape_before_reference() {
+    // craft-csv's R1C1 conversion stops reading the literal at the `"` of `ESC N "`, so the
+    // reference after it would arrive unconverted. The formula is skipped and counted, and the
+    // saved value stays.
+    let slk = b"ID;PWXL;N;E\r\n\
+        C;Y1;X1;K5\r\n\
+        C;Y1;X2;K7;E\"a\x1bN\"b\"&SUM(RC[-1],1)\r\n\
+        C;Y2;X2;K5;ER[-1]C[-1]\r\n\
+        E\r\n";
+    let (wb, warnings) = open_bytes("cent.slk", slk).unwrap();
+    assert_eq!(warnings, ["cent.slk: 1 SYLK records GridCraft couldn't read were skipped"]);
+    let sh = wb.sheet(0).unwrap();
+    let b1 = sh.cell(CellRef::parse("B1").unwrap()).unwrap();
+    assert!(b1.formula.is_none(), "{:?}", b1.formula.as_ref().map(|f| &f.text));
+    assert_eq!(sh.value(CellRef::parse("B1").unwrap()), gridcraft_core::Value::Number(7.0));
+    // A formula without the escape still converts.
+    let b2 = sh.cell(CellRef::parse("B2").unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str());
+    assert_eq!(b2, Some("A1"));
 }
 
 /// A FIFO with no writer would block an open forever: it is refused before it is opened.
