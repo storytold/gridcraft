@@ -376,7 +376,9 @@ recorded. A workbook can hold a script and a macro with the same name.
 A script step stays inside the workbook: file commands, any `path` parameter, links, window
 switches and From Picture (`data.fromPicture`, which sends the picture to the vision model) are
 refused before any step runs. A macro or button a script runs cannot reach From Picture either:
-the command is refused when the nested step dispatches.
+the command is refused when the nested step dispatches. A script can't approve a macro or button
+for the person either: an `approve` parameter in its steps is ignored, so a step that needs
+approval asks and fails as unapproved.
 
 A VBA project in an `.xlsm` or `.xltm` file is preserved on save and never run. GridCraft macros
 are stored apart from it.

@@ -2542,7 +2542,8 @@ fn a_macro_picture_step_asks_and_its_check_never_calls_the_vision_model() {
 }
 
 /// A stored script cannot reach picture recognition through a macro or a form button, even when
-/// its steps supply `approve: true`; the same macro and button run directly still recognize.
+/// its steps supply `approve: true`; the approval isn't recorded for the person, and the same
+/// macro and button run directly still ask and then recognize.
 #[test]
 fn stored_scripts_cannot_reach_picture_recognition_through_a_macro_or_a_button() {
     let mut s = s();
@@ -2552,16 +2553,20 @@ fn stored_scripts_cannot_reach_picture_recognition_through_a_macro_or_a_button()
     let picture = json!({"base64": png, "mime": "image/png"});
     put(&mut s, json!({"name": "ReadPicture", "steps": [{"command": "data.fromPicture", "params": picture.clone()}]}));
     let button = s.execute("insert.button", json!({"command": "data.fromPicture", "params": picture})).unwrap()["control"].as_u64().unwrap();
-    // A stored script that runs the macro and approves it itself.
+    // A stored script that runs the macro and approves it itself: the approval is not the
+    // person's, so the script's call fails and no grant is left behind.
     s.execute(
         "automate.newScript",
         json!({"name": "ByMacro", "commands": [{"command": "macro.run", "params": {"name": "ReadPicture", "approve": true}}]}),
     )
     .unwrap();
     let err = s.execute("automate.runScript", json!({"name": "ByMacro"})).unwrap_err().to_string();
-    assert!(err.contains("data.fromPicture") && err.contains("vision model"), "{err}");
+    assert!(err.contains("vision model"), "{err}");
     assert_eq!(vision.calls(), 0, "a script's macro run never recognizes");
-    // A stored script that presses the button and approves it itself.
+    let err = s.execute("macro.run", json!({"name": "ReadPicture"})).unwrap_err().to_string();
+    assert!(err.contains("vision model"), "a later run without person approval still asks: {err}");
+    assert_eq!(vision.calls(), 0);
+    // A stored script that presses the button and approves it itself: same refusal, no grant.
     s.execute(
         "automate.newScript",
         json!({"name": "ByButton", "commands": [{"command": "control.press", "params": {"id": button, "approve": true}}]}),
@@ -2570,9 +2575,21 @@ fn stored_scripts_cannot_reach_picture_recognition_through_a_macro_or_a_button()
     let err = s.execute("automate.runScript", json!({"name": "ByButton"})).unwrap_err().to_string();
     assert!(err.contains("data.fromPicture") && err.contains("vision model"), "{err}");
     assert_eq!(vision.calls(), 0, "a script's button press never recognizes");
-    // The same macro and button run directly by the person, with their approval, recognize once each.
+    let err = s.execute("control.press", json!({"id": button})).unwrap_err().to_string();
+    assert!(err.contains("data.fromPicture") && err.contains("vision model"), "a later press without person approval still asks: {err}");
+    assert_eq!(vision.calls(), 0);
+    // The person approves the macro directly: it recognizes once, and a stored script still
+    // can't run that approved macro to reach the model again.
     s.execute("macro.run", json!({"name": "ReadPicture", "approve": true})).unwrap();
     assert_eq!(vision.calls(), 1, "an approved direct macro recognizes once");
+    let err = s.execute("automate.runScript", json!({"name": "ByMacro"})).unwrap_err().to_string();
+    assert!(err.contains("data.fromPicture") && err.contains("vision model"), "{err}");
+    assert_eq!(vision.calls(), 1, "a stored script's macro run is refused at dispatch even when the macro is approved");
+    // The person presses the button directly: it recognizes once, and the stored script's press
+    // is refused at dispatch even though the button is approved for the session.
     s.execute("control.press", json!({"id": button, "approve": true})).unwrap();
     assert_eq!(vision.calls(), 2, "the button recognizes once when pressed directly");
+    let err = s.execute("automate.runScript", json!({"name": "ByButton"})).unwrap_err().to_string();
+    assert!(err.contains("data.fromPicture") && err.contains("vision model"), "{err}");
+    assert_eq!(vision.calls(), 2, "a stored script's button press is refused at dispatch even when the button is approved");
 }

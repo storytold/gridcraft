@@ -753,7 +753,15 @@ impl Session {
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
-        let params = if params.is_null() { Json::Object(Default::default()) } else { params };
+        let mut params = if params.is_null() { Json::Object(Default::default()) } else { params };
+        // A stored script can't approve a macro or button for the person: drop an `approve` flag
+        // it supplies, so the step still asks and fails as unapproved instead of recording a
+        // grant that outlives the script.
+        if crate::cmd::extra::in_stored_script()
+            && let Some(o) = params.as_object_mut()
+        {
+            o.remove("approve");
+        }
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
         // Whether a group was open on the document before the command, and how long its history was.
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
