@@ -125,9 +125,10 @@ instead of clearing cells, and Escape clears the selection.
 
 `ui.inspect.taskPane` reports the active window's last task-pane layout as `{id, width}`.
 The id is `comments`, `watch`, `selection` or `formatChart`. The width is the outer width in
-egui points. Before a layout runs, or after a layout records no task pane, the value is `null`.
-Backstage records no task pane even if a pane is still configured. A pane or Backstage change
-can leave the previous result visible to `ui.inspect` until the next layout pass.
+egui points. The value is `null` before a layout runs, when the loaded layout belongs to a
+different window, or after a layout records no task pane. Backstage records no task pane
+even if a pane is still configured. A pane or Backstage change within the active window can
+leave its previous result visible to `ui.inspect` until the next layout pass.
 The PivotTable Fields pane is separate.
 
 ### Windows

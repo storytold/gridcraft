@@ -142,6 +142,13 @@ fn direct(app: &mut SheetApp, id: &str, p: &Json, via_app: bool) -> Result<Json,
 pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
     let r = ctx.content_rect();
     let v = app.view();
+    let active_window = app.session.active_window();
+    let task_pane = app
+        .grid
+        .task_pane_layout
+        .as_ref()
+        .filter(|_| active_window.is_some() && app.ui_window() == active_window)
+        .map(|(id, width)| json!({"id": id, "width": width}));
     json!({
         "tabStripRatio": crate::tabs::tab_strip_ratio(app),
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
@@ -150,7 +157,7 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
         "scroll": [v.scroll.x, v.scroll.y],
         "editor": app.editor.as_ref().map(|e| editor_json(app, e)),
         "dialog": app.dialog.as_ref().map(|d| json!({"name": d.name, "title": d.title, "values": d.values, "tab": d.tab})),
-        "taskPane": app.grid.task_pane_layout.as_ref().map(|(id, width)| json!({"id": id, "width": width})),
+        "taskPane": task_pane,
         "backstage": app.backstage.as_ref().map(|b| b.page.id()),
         "message": app.message.as_ref().map(|(t, m)| json!({"title": t, "text": m})),
         "selectedObject": app.selected_object,
@@ -160,7 +167,7 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
         "documents": app.session.documents().iter().map(|d| json!({"title": d.display_title(), "dirty": d.is_dirty()})).collect::<Vec<_>>(),
         "activeDocument": app.session.active_index(),
         "windows": app.session.window_list(),
-        "activeWindow": app.session.active_window(),
+        "activeWindow": active_window,
         "perf": {"frameMs": app.perf.frame_ms, "gridMs": app.perf.grid_ms, "fps": app.perf.fps},
     })
 }
