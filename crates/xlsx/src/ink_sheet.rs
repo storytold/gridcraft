@@ -303,8 +303,10 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                         .filter(|bytes| !bytes.is_empty() && bytes.len() % 2 == 0)
                         .map(|bytes| {
                             bytes
-                                .chunks_exact(2)
-                                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]).min(gridcraft_model::MAX_INK_PRESSURE_VALUE))
+                                .as_chunks::<2>()
+                                .0
+                                .iter()
+                                .map(|pair| u16::from_le_bytes(*pair).min(gridcraft_model::MAX_INK_PRESSURE_VALUE))
                                 .collect::<Vec<u16>>()
                         });
                     match samples {
