@@ -694,6 +694,33 @@ mod tests {
     }
 
     #[test]
+    fn a_conditional_format_gradient_stop_list_is_bounded() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let stops: Vec<serde_json::Value> = (0..=1024).map(|i| json!({"position": i as f64 / 1024.0, "color": {"Rgb": 0x010000 + i}})).collect();
+        let err = s
+            .execute(
+                "home.conditionalFormat",
+                json!({"range": "A1:A3", "rule": {"type": "expression", "formula": "A1>2",
+                    "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 90.0}}, "stops": stops}}}}}),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("at most 1024 stops"), "{err}");
+        // A list at the bound is accepted; the stored rule keeps it normalised.
+        let stops: Vec<serde_json::Value> = (0..1024).map(|i| json!({"position": i as f64 / 1023.0, "color": {"Rgb": 0x010000 + i}})).collect();
+        s.execute(
+            "home.conditionalFormat",
+            json!({"range": "A1:A3", "rule": {"type": "expression", "formula": "A1>2",
+                "style": {"fill": {"gradient": {"kind": {"Linear": {"degree": 90.0}}, "stops": stops}}}}}),
+        )
+        .unwrap();
+        let list = s.execute("home.manageRules", json!({})).unwrap();
+        let rule: CfRule = serde_json::from_value(list["rules"][0]["rule"].clone()).unwrap();
+        assert_eq!(rule.style().and_then(|st| st.fill.gradient.as_ref()).map(|g| g.stops.len()), Some(1024));
+    }
+
+    #[test]
     fn manage_rules_names_itself_in_a_stop_count_error() {
         let mut s = Session::new();
         s.new_workbook();

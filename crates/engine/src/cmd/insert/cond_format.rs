@@ -144,6 +144,12 @@ fn check_cf_rule(cmd: &str, rule: &CfRule) -> Result<()> {
     Ok(())
 }
 
+/// Most gradient stops a conditional-format rule may carry when submitted as JSON. Imported
+/// files keep every stop (the model has no cap), but a rule's differential style is written
+/// with two XML elements per stop into the styles or worksheet part; refusing an oversized
+/// submitted list here gives a clear error instead of a workbook that cannot be saved.
+const MAX_CF_GRADIENT_STOPS: usize = 1024;
+
 fn cf_style(rule: &Json, cmd: &str) -> Result<Style> {
     let g = |k: &str| rule.get(k).and_then(Json::as_str).map(str::to_string);
     match rule.get("style") {
@@ -154,6 +160,14 @@ fn cf_style(rule: &Json, cmd: &str) -> Result<Style> {
             // A gradient's stops may be submitted in any order; rendering samples them in
             // position order, so normalise the differential style when the rule is parsed.
             style.fill.normalize();
+            if let Some(gradient) = style.fill.gradient.as_ref()
+                && gradient.stops.len() > MAX_CF_GRADIENT_STOPS
+            {
+                return Err(bad(
+                    cmd,
+                    format!("a conditional-format gradient may have at most {MAX_CF_GRADIENT_STOPS} stops (got {})", gradient.stops.len()),
+                ));
+            }
             Ok(style)
         }
         _ => Ok(preset_style(g("preset").as_deref().unwrap_or("lightRedFillDarkRedText"))),
