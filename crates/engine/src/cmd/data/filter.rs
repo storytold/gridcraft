@@ -794,11 +794,17 @@ fn reapply_filter_range(wb: &mut Workbook, sheet: usize, range: RangeRef, table_
 enum FilterTarget {
     Table { index: usize, range: RangeRef },
     Sheet,
+    OverlappingSheet { table_index: usize, range: RangeRef },
     InactiveTable,
 }
 
 fn table_hosts_filter(table: &gridcraft_model::Table, range: RangeRef) -> bool {
     table.header_row && table.range.start.row == range.start.row && range.start.col >= table.range.start.col && range.end.col <= table.range.end.col
+}
+
+fn hosted_filter_table(sh: &Sheet) -> Option<usize> {
+    let af = sh.autofilter.as_ref()?;
+    sh.tables.iter().position(|table| table_filter_range(table).is_some() && table_hosts_filter(table, af.range))
 }
 
 fn table_visibility_range(sh: &Sheet, index: usize, range: RangeRef) -> RangeRef {
@@ -826,10 +832,7 @@ fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u
     let Some(table) = sh.tables.get(index) else { return Vec::new() };
     let Some(range) = table_filter_range(table) else { return Vec::new() };
     let mut criteria = table.filter.clone();
-    let hosted_table = sh
-        .autofilter
-        .as_ref()
-        .and_then(|af| sh.tables.iter().position(|other| table_filter_range(other).is_some() && table_hosts_filter(other, af.range)));
+    let hosted_table = hosted_filter_table(sh);
     if hosted_table == Some(index)
         && let Some(af) = sh.autofilter.as_ref()
     {
@@ -860,10 +863,7 @@ fn collect_table_filter_specs(sh: &Sheet, index: usize) -> Vec<(RangeRef, Vec<(u
 
 /// Resolves the selected table before the sheet filter and distinguishes an inactive table scope.
 fn selected_filter(sh: &Sheet, active: CellRef) -> Option<FilterTarget> {
-    let hosted_table = sh
-        .autofilter
-        .as_ref()
-        .and_then(|af| sh.tables.iter().position(|table| table_filter_range(table).is_some() && table_hosts_filter(table, af.range)));
+    let hosted_table = hosted_filter_table(sh);
     if let Some((index, table)) = sh.tables.iter().enumerate().find(|(_, t)| t.range.contains(active) && (t.filter_button || !t.filter.is_empty()))
         && let Some(range) = table_filter_range(table)
     {
@@ -871,13 +871,19 @@ fn selected_filter(sh: &Sheet, active: CellRef) -> Option<FilterTarget> {
         if !table.filter.is_empty() || mirrored {
             return Some(FilterTarget::Table { index, range });
         }
-        let overlaps_unhosted_sheet_filter = sh.autofilter.as_ref().is_some_and(|af| af.range.contains(active) && hosted_table.is_none());
-        return Some(if overlaps_unhosted_sheet_filter { FilterTarget::Sheet } else { FilterTarget::InactiveTable });
+        let overlaps_unhosted_sheet_filter =
+            sh.autofilter.as_ref().filter(|af| !af.criteria.is_empty() && af.range.contains(active) && hosted_table.is_none());
+        return Some(if let Some(af) = overlaps_unhosted_sheet_filter {
+            FilterTarget::OverlappingSheet { table_index: index, range: af.range }
+        } else {
+            FilterTarget::InactiveTable
+        });
     }
     let mirror = sh.autofilter.as_ref()?;
     // Outside a table the command still addresses the live sheet filter. Follow its host, when
     // present, so Clear updates the entire span that the table's Reapply may have filtered.
-    if let Some((index, table)) = sh.tables.iter().enumerate().find(|(index, _)| hosted_table == Some(*index))
+    if let Some(index) = hosted_table
+        && let Some(table) = sh.tables.get(index)
         && let Some(range) = table_filter_range(table)
     {
         return Some(if mirror.criteria.is_empty() && table.filter.is_empty() {
@@ -917,6 +923,12 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
                 }
                 apply_filter(&mut cx.wb, sheet);
             }
+            FilterTarget::OverlappingSheet { table_index, range } => {
+                if let Some(af) = cx.sheet_mut(sheet)?.autofilter.as_mut() {
+                    af.criteria.clear();
+                }
+                reapply_filter_range(&mut cx.wb, sheet, range, table_index);
+            }
             FilterTarget::InactiveTable => return Ok(Json::Null),
         }
         cx.structural = true;
@@ -936,6 +948,7 @@ pub(super) fn reapply(s: &mut Session, _: &Json) -> Result<Json> {
                 reapply_filter_range(&mut cx.wb, sheet, visibility_range, index);
             }
             Some(FilterTarget::Sheet) => apply_filter(&mut cx.wb, sheet),
+            Some(FilterTarget::OverlappingSheet { table_index, range }) => reapply_filter_range(&mut cx.wb, sheet, range, table_index),
             Some(FilterTarget::InactiveTable) | None => return Ok(Json::Null),
         }
         cx.structural = true;

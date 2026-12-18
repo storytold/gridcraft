@@ -379,15 +379,17 @@ fn inactive_table_does_not_mask_an_overlapping_unhosted_sheet_filter() {
     s.new_workbook();
     s.execute(
         "range.setValues",
-        json!({"range": "A1", "values": [["Group", "Table value", "Other"], ["Keep", "x", 1], ["Drop", "y", 2], ["Keep", "z", 3]]}),
+        json!({"range": "A1", "values": [["Group", "Table value", "Other", "Kind", "Flag"], ["Keep", "x", 1, "match", "yes"], ["Drop", "y", 2, "match", "yes"], ["Keep", "z", 3, "other", "no"]]}),
     )
     .unwrap();
     s.execute("insert.table", json!({"range": "B1:C4", "header": true})).unwrap();
+    s.execute("insert.table", json!({"range": "D1:E4", "header": true})).unwrap();
     {
         let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.tables[1].filter = vec![(0, FilterCriterion::Values { values: vec!["match".into()], blanks: false, identities: vec![] })];
         sh.autofilter = Some(AutoFilter {
             range: RangeRef::parse("A1:B4").unwrap(),
-            criteria: vec![(0, FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: vec![] })],
+            criteria: vec![(1, FilterCriterion::Values { values: vec!["x".into(), "z".into()], blanks: false, identities: vec![] })],
         });
     }
     s.execute("selection.set", json!({"cell": "B2"})).unwrap();
@@ -396,13 +398,20 @@ fn inactive_table_does_not_mask_an_overlapping_unhosted_sheet_filter() {
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(!sh.is_row_hidden(1));
     assert!(sh.is_row_hidden(2), "Reapply uses the unhosted sheet filter whose range contains the active cell");
+    assert!(sh.is_row_hidden(3), "Reapply also keeps the independent same-row table filter effective");
 
     s.execute("data.clearFilter", json!({})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(sh.autofilter.as_ref().unwrap().criteria.is_empty());
     assert!(sh.tables[0].filter.is_empty());
     assert!(!sh.is_row_hidden(2), "Clear targets only the overlapping sheet filter");
+    assert!(sh.is_row_hidden(3), "Clear preserves the other table's exclusion on the same row band");
+    Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().rows.entry(1).or_default().hidden = true;
     s.execute("data.clearFilter", json!({})).unwrap();
+    assert!(
+        s.doc().unwrap().wb.active().unwrap().is_row_hidden(1),
+        "repeated Clear does not reveal a manually hidden row after the sheet criteria are empty"
+    );
     assert!(s.doc().unwrap().wb.active().unwrap().tables[0].filter_button, "repeated Clear does not disable the inactive table");
 
     let mut outside = Session::new();
