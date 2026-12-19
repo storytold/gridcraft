@@ -68,6 +68,7 @@ const EXCLUDED: &[(&str, &str)] = &[
         "view.furigana",
         "a display-only application option: it never edits the document, and keeping it out of the random draw keeps the seeds' sequences stable",
     ),
+    ("app.region", "runtime formula interpretation changes values outside undo and is not saved in XLSX; covered by regional date tests"),
 ];
 
 // ---------------------------------------------------------------- deterministic randomness

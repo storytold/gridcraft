@@ -1,6 +1,6 @@
 use super::draw::{Block, Look, rgb_of};
 use super::{
-    Baseline, CellRef, Color, Font, HAlign, MAX_COLS, Page, Point, RangeRef, ReadingOrder, Sheet, Style, StyleTable, TextDirection, Underline,
+    Baseline, CellRef, Color, Font, HAlign, MAX_COLS, Page, Point, RangeRef, ReadingOrder, Rgb, Sheet, Style, StyleTable, TextDirection, Underline,
     VAlign, Value, Workbook,
 };
 use crate::display::PhoneticIndex;
@@ -302,7 +302,7 @@ fn text_for_print(
     {
         let digit = gridcraft_pdf::text_width(font, size, "0").max(0.1);
         let max_chars = (avail / digit).floor().max(1.0) as usize;
-        return gridcraft_numfmt::format_general_fit(*n, max_chars.min(11)).unwrap_or_else(|| "#".repeat(max_chars.min(255)));
+        return gridcraft_numfmt::format_general_fit_in(*n, max_chars.min(11), b.wb.region).unwrap_or_else(|| "#".repeat(max_chars.min(255)));
     }
     // The look's code, which a conditional format can override (#1163), formatted once by the caller.
     with_fill_space(formatted.text, formatted.fill)
