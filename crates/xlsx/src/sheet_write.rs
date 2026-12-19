@@ -202,12 +202,11 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     part.features.legacy_drawing = legacy_rid;
 
     if !tables.is_empty() {
-        let mut used_names: HashSet<String> = HashSet::new();
         for (t, cols) in &tables {
             out.tables += 1;
             out.table_id += 1;
             let n = out.tables;
-            let name = table_name(&t.name, &mut used_names, out.table_id);
+            let name = table_name(&t.name, &mut out.table_names, out.table_id);
             let filter = table_filter(sheet, t);
             let xml = table_xml(t, cols, &name, out.table_id, &filter, out);
             out.part(&format!("xl/tables/table{n}.xml"), Some(CT_TABLE), xml.into_bytes());

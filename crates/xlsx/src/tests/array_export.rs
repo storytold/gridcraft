@@ -694,3 +694,46 @@ fn spilled_text_is_written_as_a_cached_string_not_a_shared_string() {
         assert_eq!(c.child("v").unwrap().text, text, "{address}");
     }
 }
+
+#[test]
+fn table_names_are_unique_across_sheets() {
+    fn table(id: u32, name: &str) -> Table {
+        Table {
+            id,
+            name: name.into(),
+            range: range("A1:A2"),
+            header_row: true,
+            totals_row: false,
+            columns: vec![TableColumn {
+                name: "Col".into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+            }],
+            style: "TableStyleLight1".into(),
+            banded_rows: true,
+            banded_cols: false,
+            first_col: false,
+            last_col: false,
+            filter_button: true,
+            filter: vec![],
+            table_type: None,
+            connection_id: None,
+            query_table: None,
+        }
+    }
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().tables.push(table(1, "A b"));
+    let mut second = Sheet::new("Second");
+    second.tables.push(table(2, "A_b"));
+    wb.sheets.push(Arc::new(second));
+    let bytes = write_xlsx(&wb).unwrap();
+    let mut pkg = Package::open(&bytes).unwrap();
+    let first = pkg.read_xml("xl/tables/table1.xml").unwrap().unwrap();
+    let second = pkg.read_xml("xl/tables/table2.xml").unwrap().unwrap();
+    assert_eq!(first.attr("displayName"), Some("A_b"));
+    assert_eq!(second.attr("displayName"), Some("A_b2"));
+}
