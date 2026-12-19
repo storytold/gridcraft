@@ -43,7 +43,26 @@ pub fn parse_macro(v: &Json) -> Result<Macro, String> {
     let mut m: Macro = serde_json::from_value(v).map_err(|e| format!("This isn't a valid macro: {e}"))?;
     m.name = m.name.trim().to_string();
     check(&m)?;
+    // A macro edited to use bounded refresh (replaceRange) is stamped with
+    // the current format, so an older engine refuses it instead of reading
+    // the refresh as a plain import. Unchanged older macros keep their v.
+    if m.v < gridcraft_model::MACRO_VERSION && uses_replace_range(&m.steps) {
+        m.v = gridcraft_model::MACRO_VERSION;
+    }
     Ok(m)
+}
+
+/// Whether any step, however deeply nested, calls `data.getData` with a
+/// `replaceRange`.
+fn uses_replace_range(steps: &[gridcraft_model::Step]) -> bool {
+    steps.iter().any(|step| match &step.kind {
+        gridcraft_model::StepKind::Command { id, params } => {
+            id == "data.getData" && params.get("replaceRange").and_then(Json::as_str).is_some_and(|t| !t.trim().is_empty())
+        }
+        gridcraft_model::StepKind::Repeat { body, .. } => uses_replace_range(body),
+        gridcraft_model::StepKind::If { then, otherwise, .. } => uses_replace_range(then) || uses_replace_range(otherwise),
+        _ => false,
+    })
 }
 
 /// Every check a macro must pass before it is kept in a workbook: the model's limits

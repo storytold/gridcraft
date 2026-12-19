@@ -223,10 +223,13 @@ fn source_selection(wb: &Workbook, p: &Json) -> Result<Source> {
 
 fn check_saved_values(wb: &Workbook, source: &Source, warnings: &mut Vec<String>) -> Result<()> {
     let sh = wb.sheet(source.sheet).ok_or(EngineError::NoDocument)?;
-    let mut has_data = false;
+    // Spill children hold no stored cell at all, so scan the spill map too.
+    let mut has_data = sh.spill.keys().any(|c| source.range.contains(*c));
     let mut missing = 0;
-    for (_, cell) in sh.cells.iter_range(source.range) {
-        has_data |= !cell.value.is_empty();
+    for (pos, cell) in sh.cells.iter_range(source.range) {
+        // The displayed value: a spill child holds its result in `Sheet.spill`,
+        // not in its (empty) stored cell.
+        has_data |= !sh.value(pos).is_empty();
         if (cell.formula.is_some() || cell.py.is_some()) && cell.value.is_empty() {
             missing += 1;
         }
@@ -320,12 +323,18 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let bytes = crate::io::read_file(path)?;
     // File > Open can recover text or an HTML table named .xls. An unattended
-    // refresh must never replace a report with a download error page.
+    // refresh must never replace a report with a download error page. Plain
+    // imports keep the former behavior: a delimited file under a workbook
+    // suffix goes to the text reader instead of being refused.
+    let selected = replace.is_some() || navigate || ["sourceSheet", "sourceTable", "sourceRange"].iter().any(|key| !p[*key].is_null());
     if workbook
         && kind != Some(FileKind::Sylk)
         && matches!(gridcraft_xlsx::sniff(&bytes), gridcraft_xlsx::Format::Csv | gridcraft_xlsx::Format::Unknown)
     {
-        return Err(bad("data.getData", "Expected a workbook. Use File > Open to inspect a text or HTML report."));
+        if selected {
+            return Err(bad("data.getData", "Expected a workbook. Use File > Open to inspect a text or HTML report."));
+        }
+        return from_csv(s, p);
     }
     let (wb, mut warnings) = crate::io::open_bytes_values_only(path, &bytes)?;
     if navigate {
@@ -425,7 +434,8 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     let name = new_sheet(s, p)?;
     let sheet = s.doc()?.wb.active_sheet();
     write_parsed(s, sheet, CellRef::new(0, 0), &wb, 0, src)?;
-    Ok(warn_partial(as_table(s, name, src.height(), src.width())))
+    let result = as_table(s, name, src.height(), src.width());
+    Ok(warn_partial(s, result))
 }
 
 /// The `delimiter` parameter as the byte the CSV reader splits at: one character other than a
@@ -519,7 +529,8 @@ fn write_json_rows(s: &mut Session, p: &Json, at: Option<(usize, CellRef)>, rows
     }
     let name = new_sheet(s, p)?;
     s.execute("range.setValues", json!({"range": "A1", "values": rows}))?;
-    Ok(warn_partial(as_table(s, name, h, w)))
+    let result = as_table(s, name, h, w);
+    Ok(warn_partial(s, result))
 }
 
 /// Writes the CSV reader's cells in `src` to `sheet` from `at`, as a paste replaces cells: each
@@ -576,9 +587,11 @@ fn new_sheet(s: &mut Session, p: &Json) -> Result<Json> {
 /// When table creation fails (a generated name already taken, say) the data is still imported:
 /// the caller reports it as a warning and the result says no table was made, instead of
 /// returning ordinary success for a partial import.
-/// Attaches an `as_table` warning to its result, for callers with no warnings channel of their own.
-fn warn_partial((mut result, warning): (Json, Option<String>)) -> Json {
+/// Attaches an `as_table` warning to its result and queues it as a message,
+/// for callers with no warnings channel of their own.
+fn warn_partial(s: &mut Session, (mut result, warning): (Json, Option<String>)) -> Json {
     if let Some(warning) = warning {
+        s.ui_requests.push(crate::UiRequest::Message(warning.clone()));
         result["warnings"] = json!([warning]);
     }
     result
@@ -748,6 +761,59 @@ mod tests {
         assert_eq!(sh.value(at("B3")), Value::Empty);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn overwrite_consent_reasks_when_the_workbook_changed_since_the_question() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xlsx");
+        let mut report = s();
+        report.execute("range.setValues", json!({"range": "A1", "values": [[3], [7]]})).unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&report.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        dest.execute("home.insertSheet", json!({"name": "Inventory"})).unwrap();
+        // Data already sits in the reserved block, so the run asks first.
+        dest.execute("range.setValues", json!({"range": "Inventory!B2", "values": [[1], [2]]})).unwrap();
+        dest.execute(
+            "macro.save",
+            json!({"macro":{
+                "name": "RefreshStock",
+                "permissions": ["data.getData"],
+                "steps": [{"command": "data.getData", "params": {"path": path, "sourceSheet": "Sheet1", "replaceRange": "Inventory!B2:B3"}}]
+            }}),
+        )
+        .unwrap();
+        let ask = dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true})).unwrap_err();
+        assert!(ask.to_string().contains("confirm:"), "{ask}");
+        // The workbook changes while the question is open: Overwrite re-asks
+        // instead of clearing the new data sight unseen.
+        dest.execute("cell.set", json!({"cell": "Inventory!B2", "input": "99"})).unwrap();
+        let again = dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite"})).unwrap_err();
+        assert!(again.to_string().contains("changed"), "{again}");
+        assert_eq!(
+            dest.doc()
+                .unwrap()
+                .wb
+                .sheet_index("Inventory")
+                .and_then(|i| dest.doc().unwrap().wb.sheet(i))
+                .unwrap()
+                .value(CellRef::parse("B2").unwrap()),
+            Value::Number(99.0)
+        );
+        // Consent given for the current state runs the refresh.
+        dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite"})).unwrap();
+        assert_eq!(
+            dest.doc()
+                .unwrap()
+                .wb
+                .sheet_index("Inventory")
+                .and_then(|i| dest.doc().unwrap().wb.sheet(i))
+                .unwrap()
+                .value(CellRef::parse("B2").unwrap()),
+            Value::Number(3.0)
+        );
+    }
+
     #[test]
     fn pasted_text_keeps_its_place_formats_and_sheet() {
         use gridcraft_core::{CellRef, Value};
@@ -853,6 +919,36 @@ mod tests {
         // Small imports still work.
         let out = s.execute("data.getData", json!({"text": r#"[{"a": 1}, {"b": 2}]"#})).unwrap();
         assert_eq!((out["rows"].as_u64(), out["cols"].as_u64()), (Some(3), Some(2)), "{out}");
+    }
+
+    #[test]
+    fn a_range_of_only_spill_children_has_saved_values() {
+        use super::check_saved_values;
+        use gridcraft_core::{CellRef, RangeRef, Value};
+        use gridcraft_model::Workbook;
+        let mut wb = Workbook::new();
+        wb.sheet_mut(0).unwrap().spill.insert(CellRef::new(1, 0), Value::Number(2.0));
+        let mut warnings = Vec::new();
+        // Selecting only the spill child must not report "no saved values".
+        check_saved_values(
+            &wb,
+            &super::Source { sheet: 0, range: RangeRef::new(CellRef::new(1, 0), CellRef::new(1, 0)), table_header: false },
+            &mut warnings,
+        )
+        .unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_delimited_file_under_a_workbook_suffix_still_imports_as_text() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xls");
+        std::fs::write(&path, "Qty,Price\n3,4\n").unwrap();
+        let mut dest = s();
+        dest.execute("data.getData", json!({"path": path})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(4.0));
     }
 
     #[test]

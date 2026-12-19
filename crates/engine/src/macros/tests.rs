@@ -812,3 +812,12 @@ fn the_storage_rules_hold_together_through_both_formats() {
     let bytes = crate::io::save_bytes(&wb, "book.xlsx").unwrap();
     assert_eq!(names_of(&gridcraft_xlsx::read_xlsx(&bytes).unwrap().0), ["_gc_macro_0_0", "_gc_macro_1_0", "_gc_macro_2_0"]);
 }
+
+#[test]
+fn a_v1_macro_gaining_replace_range_is_stamped_with_the_current_format() {
+    let step = |params: serde_json::Value| json!({"name": "Refresh", "v": 1, "steps": [{"type": "command", "id": "data.getData", "params": params}]});
+    // Unchanged v1 macros keep their format.
+    assert_eq!(parse_macro(&step(json!({"path": "report.xlsx"}))).unwrap().v, 1);
+    // A bounded refresh is stamped current, so older engines refuse it.
+    assert_eq!(parse_macro(&step(json!({"path": "report.xlsx", "replaceRange": "Inventory!B2:C3"}))).unwrap().v, MACRO_VERSION);
+}

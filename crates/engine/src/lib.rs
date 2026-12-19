@@ -609,6 +609,10 @@ pub struct Session {
     /// Macros the person allowed to run in this session: (document uid, the macro's content as
     /// canonical JSON, from [`macros::fingerprint`]).
     pub macro_approvals: std::collections::HashSet<(u64, String)>,
+    /// A macro overwrite question awaiting an answer: (document uid, macro name,
+    /// the workbook as it was when the question was asked). An Overwrite retry
+    /// runs only while the workbook still matches; any change re-asks.
+    pub macro_confirm: Option<(u64, String, std::sync::Arc<gridcraft_model::Workbook>)>,
     /// The macro being debugged, between debugger actions.
     pub macro_debug: Option<macros::debug::Debugger>,
     /// How many times `view.defaultZoom` was given a percent. Like the preference it counts, a

@@ -885,6 +885,11 @@ impl Machine {
                     // A value such as RAND or NOW differed from the check's, and the run went another way.
                     None => format!("It would write over data ({what}); the check before the run didn't see this write."),
                 };
+                if g.ask {
+                    // Fingerprint the run-start state this consent covers,
+                    // so an Overwrite retry after a change re-asks.
+                    s.macro_confirm = Some((self.doc, self.name.clone(), g.start.clone()));
+                }
                 return Err(StepError { confirm: g.ask, ..fail(msg) });
             }
         }
@@ -1445,6 +1450,24 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
     let mut machine = Machine::new(&b.prepared, false);
     machine.time_limit_ms = b.time_limit_ms;
     if rule == OnConflict::Overwrite {
+        // Consent was given for the workbook as it was when asked. If it
+        // changed meanwhile, ask again instead of overwriting blind.
+        if let Some((doc, name, asked)) = &s.macro_confirm
+            && *doc == b.prepared.doc
+            && *name == m.name
+            && s.docs.iter().find(|d| d.uid == *doc).is_some_and(|d| d.wb.as_ref() != asked.as_ref())
+        {
+            // Re-ask against the current workbook, so the next consent
+            // covers what the person now sees.
+            if let Some(d) = s.docs.iter().find(|d| d.uid == *doc) {
+                s.macro_confirm = Some((*doc, m.name.clone(), d.wb.clone()));
+            }
+            return Err(EngineError::Confirm(format!(
+                "The workbook changed while you were asked about macro '{}'. Check again and run it again with onConflict overwrite, shiftDown, shiftRight or fail",
+                m.name
+            )));
+        }
+        s.macro_confirm = None;
         return Ok((machine, false));
     }
     // The dry runs and the run share one budget (steps, parameters) as they share one clock.
@@ -1467,6 +1490,11 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
                         text("reason")
                     )
                 });
+                // Fingerprint the workbook this consent covers, so an
+                // Overwrite retry after a change re-asks instead of running.
+                if let Some(d) = s.docs.iter().find(|d| d.uid == b.prepared.doc) {
+                    s.macro_confirm = Some((b.prepared.doc, m.name.clone(), d.wb.clone()));
+                }
                 return Err(EngineError::Confirm(format!(
                     "Macro '{}' would write over cells that hold data ({what}).{unseen} Overwrite them, or run again with onConflict shiftDown, shiftRight or fail",
                     m.name
