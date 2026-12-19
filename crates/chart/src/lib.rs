@@ -152,6 +152,10 @@ pub struct ChartData {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SeriesData {
     pub name: String,
+    /// Whether `name` is the synthesized `"Series{N}"` fallback because the series had no explicit
+    /// name (or its name reference evaluated empty). Shown in legends, not as an automatic title.
+    #[serde(default)]
+    pub default_name: bool,
     pub values: Vec<Option<f64>>,
     /// Numeric X values (scatter, bubble).
     pub x: Option<Vec<Option<f64>>>,
@@ -183,6 +187,7 @@ impl Default for SeriesData {
     fn default() -> Self {
         SeriesData {
             name: String::new(),
+            default_name: false,
             values: vec![],
             x: None,
             sizes: None,

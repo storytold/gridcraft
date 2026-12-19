@@ -38,7 +38,9 @@ pub(super) fn on(fill: Rgba) -> Rgba {
 pub(super) fn chart_title(chart: &Chart, data: &ChartData) -> Option<String> {
     match &chart.title {
         Some(t) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
-        None if data.series.len() == 1 => data.series.first().map(|s| s.name.clone()).filter(|t| !t.is_empty()),
+        None if data.series.len() == 1 => {
+            data.series.first().filter(|s| !s.default_name).map(|s| s.name.trim().to_string()).filter(|t| !t.is_empty())
+        }
         None => None,
     }
 }
