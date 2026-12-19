@@ -51,7 +51,7 @@ pub use editor::validation_arrow;
 use editor::{editor_slack, editor_width, list_picker_height};
 pub use geo::Geo;
 pub use interact::{follow_link, freeze_handles, point_move};
-pub(crate) use quadrant::{QuadrantPaint, paint_quadrant};
+pub(crate) use quadrant::{LabelHit, QuadrantPaint, paint_quadrant};
 pub use selection::selection_fill;
 pub(crate) use selection::{SelectionPaintInput, paint_selection};
 pub(crate) use show::horizontal_scrollbar;
@@ -356,6 +356,7 @@ pub struct GridState {
     pub marching_phase: f32,
     /// The selection outline on its way to a new selection.
     pub glide: crate::selection_glide::SelectionGlide,
+    /// The last grid cell click and its egui input time in seconds.
     pub last_click: Option<(CellRef, f64)>,
     pub hover_cell: Option<CellRef>,
     pub last_autosave: f64,
@@ -410,6 +411,8 @@ pub struct GridState {
     pub hscroll: Option<Rect>,
     /// The handle between the sheet tabs and the horizontal scrollbar (hit-testing for tests).
     pub tab_split: Option<Rect>,
+    /// The live layout inputs shared by pointer dragging and Control.
+    pub(crate) tab_strip_layout: Option<crate::tabs::TabStripLayout>,
     /// The share of the tab bar each workbook's tabs (and New sheet) take after the handle was
     /// dragged, by document uid. A workbook without one gives its tabs up to 60%.
     pub tab_shares: std::collections::HashMap<u64, f32>,

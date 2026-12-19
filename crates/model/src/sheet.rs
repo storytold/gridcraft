@@ -488,6 +488,11 @@ impl Sheet {
         if let Some(cell) = self.cells.get(c) {
             return cell.style;
         }
+        self.inherited_style_id(c)
+    }
+
+    /// The style of this address from its row or column, without a cell override.
+    pub fn inherited_style_id(&self, c: CellRef) -> StyleId {
         if let Some(s) = self.rows.get(&c.row).and_then(|r| r.style) {
             return s;
         }

@@ -236,6 +236,49 @@ pub(super) fn select_data(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// Changes one scatter series without rebuilding the chart's data block.
+pub(super) fn set_scatter_series_x(s: &mut Session, p: &Json) -> Result<Json> {
+    use crate::chart_data::{MAX_CELLS, block};
+    use gridcraft_model::ChartKind::{Scatter, ScatterLines};
+
+    const CMD: &str = "chart.setScatterSeriesX";
+    if let Some(chart_id) = p.get("chart")
+        && chart_id.as_u64().and_then(|id| u32::try_from(id).ok()).is_none()
+    {
+        return Err(bad(CMD, "invalid chart id"));
+    }
+    let index = p.get("series").and_then(Json::as_u64).and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(CMD, "invalid series index"))?;
+    let text = str_param(p, "xRange").ok_or_else(|| bad(CMD, "missing xRange"))?;
+    let (sheet, chart_index) = find_chart(s, p)?;
+    let doc = s.doc()?;
+    let chart = doc.wb.sheet(sheet).and_then(|sh| sh.charts.get(chart_index)).ok_or_else(|| bad(CMD, "no such chart"))?;
+    let series = chart.series.get(index).ok_or_else(|| bad(CMD, "no such series"))?;
+    if chart.pivot.is_some() || !matches!(chart.kind, Scatter | ScatterLines) || !matches!(chart.series_kind(index), Scatter | ScatterLines) {
+        return Err(bad(CMD, "the series must belong to a scatter chart linked to worksheet cells"));
+    }
+
+    let is_line = |r: RangeRef| r.width() == 1 || r.height() == 1;
+    let (_, y) =
+        block(&doc.wb, sheet, &series.values).filter(|(_, r)| is_line(*r)).ok_or_else(|| bad(CMD, "the Y values must be a local row or column"))?;
+    let (x_sheet, x) = block(&doc.wb, sheet, text).filter(|(_, r)| is_line(*r)).ok_or_else(|| bad(CMD, "xRange must be a local row or column"))?;
+    if x.count() > MAX_CELLS || x.count() != y.count() {
+        return Err(bad(CMD, "xRange must have one cell per Y value and at most 1,000,000 cells"));
+    }
+    if series.categories.as_deref().and_then(|old| block(&doc.wb, sheet, old)) == Some((x_sheet, x)) {
+        return Ok(json!({"chart": chart.id}));
+    }
+
+    let name = &doc.wb.sheet(x_sheet).ok_or(EngineError::NoDocument)?.name;
+    let absolute = |c: CellRef| format!("${}${}", gridcraft_core::col_to_letters(c.col), c.row + 1);
+    let reference = format!("{}!{}:{}", gridcraft_formula::quote_sheet(name), absolute(x.start), absolute(x.end));
+    with_chart(s, p, move |c| {
+        c.series.get_mut(index).ok_or_else(|| bad(CMD, "no such series"))?.categories = Some(reference);
+        // The original rectangular source no longer describes all the chart inputs.
+        c.source = None;
+        Ok(())
+    })
+}
+
 /// Points the chart's series at another block of cells on their sheet, keeping each series'
 /// formatting, as dragging a corner of the selected chart's values outline does (#4389).
 pub(super) fn set_values_range(s: &mut Session, p: &Json) -> Result<Json> {
