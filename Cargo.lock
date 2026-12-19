@@ -3364,6 +3364,7 @@ dependencies = [
  "sys-locale",
  "toml",
  "unicode-bidi",
+ "unicode-normalization",
  "web-sys",
  "web-time",
  "zbus",
