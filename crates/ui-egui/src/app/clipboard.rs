@@ -4,6 +4,9 @@ impl SheetApp {
     /// Copy or cut the selected cells to the system clipboard. Engine-only commands keep
     /// their existing internal clipboard behavior and do not write to the host clipboard.
     pub fn copy_to_clipboard(&mut self, ctx: &egui::Context, command: &str) {
+        if command == "edit.copyPicture" {
+            return self.copy_picture();
+        }
         let markdown = command == "edit.copyMarkdown";
         // Only ask the engine for HTML when the host can publish it and the command needs it.
         let result = match self.run_command(command, json!({"html": !markdown && self.services.copy_html.is_some()})) {
@@ -28,6 +31,32 @@ impl SheetApp {
             }
         }
         ctx.copy_text(text.to_string());
+    }
+
+    /// Copy as Picture: the selection drawn as it looks, put on the system clipboard as an image
+    /// so chat apps and documents paste a picture of the cells, as Excel's picture copy does.
+    fn copy_picture(&mut self) {
+        if self.services.copy_image.is_none() {
+            return self.alert("GridCraft can't put a picture on the clipboard here.".into());
+        }
+        let result = match self.run_command("edit.copyPicture", json!({})) {
+            Ok(result) => result,
+            Err(e) => return self.alert(e),
+        };
+        let Some(svg) = result.get("svg").and_then(Json::as_str) else { return };
+        let picture = super::picture::svg_to_image(svg).and_then(|image| encode_png(&image).map(|png| (image, png)));
+        let (image, png) = match picture {
+            Ok(picture) => picture,
+            Err(e) => return self.alert(e),
+        };
+        let Some(copy_image) = &mut self.services.copy_image else { return };
+        if let Err(e) = copy_image(&image, &png) {
+            return self.alert(format!("The picture couldn't be copied: {e}"));
+        }
+        // The clipboard now holds the picture, so Paste no longer pastes an earlier copy's text.
+        self.clipboard_text_at_copy = None;
+        self.cut_text = None;
+        self.toast = Some(("Copied as Picture".into(), crate::now_ms()));
     }
 
     /// Paste text that came from the system clipboard (Cmd/Ctrl+V, or the ribbon and menu Paste),

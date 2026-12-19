@@ -240,6 +240,21 @@ pub(super) fn copy(s: &mut Session, p: &Json) -> Result<Json> {
     copy_impl(s, p, false)
 }
 
+pub(super) fn copy_picture(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = target_sheet(s, p)?;
+    let ranges = target_ranges(s, p)?;
+    let [range] = ranges.as_slice() else {
+        return Err(EngineError::Other("Select one range to copy as a picture.".into()));
+    };
+    let wb = &s.doc()?.wb;
+    let Some(sh) = wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
+    let range = trim_clipboard_range(sh, *range);
+    let Some((svg, width, height)) = crate::clip_svg::range_svg(wb, sheet, range) else {
+        return Err(EngineError::Other("The selection is too large or has no visible cells to copy as a picture.".into()));
+    };
+    Ok(json!({"range": range.a1(), "svg": svg, "width": width, "height": height}))
+}
+
 pub(super) fn copy_markdown(s: &mut Session, p: &Json) -> Result<Json> {
     const MAX_BYTES: usize = 4 * 1024 * 1024;
     let too_large = || EngineError::Other("The selection is too large to copy as Markdown.".into());
