@@ -74,6 +74,8 @@ pub(super) fn params(d: &Dialog) -> Json {
     let destination = text(d, "destination");
     if destination == "connection" {
         p["connectionOnly"] = json!(true);
+    } else if destination == "pivot" {
+        p["pivotTable"] = json!(true);
     } else if destination == "existing" || !text(d, "at").trim().is_empty() {
         p["at"] = json!(text(d, "at").trim());
     } else if !text(d, "replaceRange").trim().is_empty() {
@@ -235,6 +237,7 @@ fn destination(ui: &mut Ui, d: &mut Dialog, lang: Language) {
         lang.tr("Load to"),
         &[
             ("new", lang.tr("New worksheet")),
+            ("pivot", lang.tr("PivotTable")),
             ("existing", lang.tr("Existing cell")),
             ("replace", lang.tr("Replace range")),
             ("connection", lang.tr("Connection only")),

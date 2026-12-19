@@ -290,6 +290,27 @@ fn replace_values(s: &mut Session, target: &str, read: &Workbook, source: &Sourc
     Ok(result)
 }
 
+/// Field choice for a PivotTable built from an imported range: the first
+/// column in Rows, numeric columns in Values (falling back to a count of
+/// the first column when nothing is numeric).
+fn pivot_fields(wb: &Workbook, source: &Source) -> Json {
+    let Some(sh) = wb.sheet(source.sheet) else { return json!({"rows": [], "values": []}) };
+    let columns: Vec<(String, u32)> = (source.range.start.col..=source.range.end.col)
+        .filter_map(|c| {
+            let header = sh.value(CellRef::new(source.range.start.row, c)).display();
+            (!header.trim().is_empty()).then_some((header, c))
+        })
+        .collect();
+    let first = columns.first().map(|(h, _)| h.clone()).unwrap_or_default();
+    let numeric: Vec<&str> = columns
+        .iter()
+        .filter(|(_, c)| (source.range.start.row + 1..=source.range.end.row).any(|r| sh.value(CellRef::new(r, *c)).is_number()))
+        .map(|(h, _)| h.as_str())
+        .collect();
+    let values: Vec<&str> = if numeric.is_empty() { vec![first.as_str()] } else { numeric };
+    json!({"rows": [first], "values": values})
+}
+
 /// File-based Get Data copies values only, never executing a source workbook's formulas or macros.
 pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
     let saved = connections::resolve(&s.doc()?.wb, p)?;
@@ -395,7 +416,20 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         result["warnings"] = json!(warnings);
         return Ok(result);
     } else if query {
-        connections::load(s, p, &wb, &source)?
+        // A PivotTable destination loads the data first, then pivots the
+        // loaded range. The field choice is inferred from the transformed
+        // source: first column in Rows, numeric columns in Values.
+        let pivot = (p["pivotTable"] == true).then(|| pivot_fields(&wb, &source));
+        let mut loaded = connections::load(s, p, &wb, &source)?;
+        if let Some(fields) = pivot {
+            let sheet = loaded["sheet"].as_str().unwrap_or_default().to_owned();
+            let range = loaded["range"].as_str().unwrap_or_default().to_owned();
+            let mut params = fields;
+            params["source"] = json!(format!("'{sheet}'!{range}"));
+            params["destination"] = json!("new");
+            loaded["pivot"] = s.execute("insert.pivotTable", params)?;
+        }
+        loaded
     } else if let Some(target) = replace {
         replace_values(s, target, &wb, &source)?
     } else if let Some((sheet, cell)) = paste_target(s, p)? {
@@ -884,6 +918,32 @@ mod tests {
         let listed = dest.execute("data.queries", json!({})).unwrap();
         let names: Vec<_> = listed["queries"].as_array().unwrap().iter().filter_map(|q| q["name"].as_str()).collect();
         assert_eq!(names, ["Base", "Second"], "{listed}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pivot_destination_loads_the_query_and_pivots_the_loaded_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.xlsx");
+        let mut src = s();
+        src.execute(
+            "range.setValues",
+            json!({"range": "A1", "values": [["Region", "Qty", "Price"], ["East", 3, 3], ["East", 2, 5], ["West", 4, 8]]}),
+        )
+        .unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        let loaded = dest.execute("data.getData", json!({"path": path, "queryName": "Sales", "sourceRange": "A1:C4", "pivotTable": true})).unwrap();
+        assert_eq!(loaded["sheet"], json!("Sales"));
+        assert_eq!(loaded["pivot"]["source"], json!("'Sales'!A1:C4"));
+        assert_eq!(dest.doc().unwrap().wb.sheets.len(), 3, "data sheet plus pivot sheet");
+        let pivot_sheet = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(pivot_sheet.pivots.len(), 1);
+        assert_eq!(pivot_sheet.pivots[0].rows.len(), 1, "first column in Rows");
+        assert_eq!(pivot_sheet.pivots[0].values.len(), 2, "numeric columns in Values");
+        // Refreshing the query reloads its data without inserting another pivot.
+        dest.execute("data.getData", json!({"path": path, "refreshQuery": "Sales"})).unwrap();
+        assert_eq!(dest.doc().unwrap().wb.sheets.len(), 3);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
