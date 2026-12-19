@@ -46,6 +46,7 @@ impl SheetApp {
                 return;
             }
             let mut ed = editor::EditState::python(d.uid, d.wb.active_sheet(), at, py.code.clone()).on_sheet(&d.wb);
+            ed.numbers = self.session.regional_number_entry().then_some(d.wb.region);
             ed.py_cell = true;
             ed.window = self.session.active_window();
             self.editor = Some(ed);
@@ -73,7 +74,8 @@ impl SheetApp {
         let mut ed = editor::EditState::new(d.uid, d.wb.active_sheet(), at, text, replace, from_formula_bar).on_sheet(&d.wb);
         ed.window = self.session.active_window();
         ed.locale = locale;
-        ed.numbers = self.session.regional_number_entry().then(|| self.session.region());
+        // The marks the editor text was shown in: the workbook's, so seeding and reading agree.
+        ed.numbers = self.session.regional_number_entry().then_some(d.wb.region);
         // A list validation with an in-cell dropdown is searched as the user types; its list
         // replaces column AutoComplete.
         let list = sh
@@ -187,7 +189,8 @@ impl SheetApp {
         let text = match self
             .session
             .active()
-            .map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell, if listed { None } else { ed.numbers }))
+            .filter(|_| !listed)
+            .map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell, ed.numbers))
         {
             Some(Ok(text)) => text,
             Some(Err(error)) => {
@@ -349,6 +352,7 @@ impl SheetApp {
         let code = py.map(|py| py.code.clone()).unwrap_or_default();
         // The draft belongs to this window, as `begin_edit`'s do: switching windows commits it here.
         let mut ed = editor::EditState::python(d.uid, d.wb.active_sheet(), at, code).on_sheet(&d.wb);
+        ed.numbers = self.session.regional_number_entry().then_some(d.wb.region);
         ed.py_cell = py.is_some();
         ed.window = self.session.active_window();
         self.editor = Some(ed);
@@ -715,6 +719,50 @@ mod regional_number_tests {
         let ed = app.editor.as_mut().unwrap();
         assert_eq!(ed.list_choice(), Some("1.5"));
         ed.list_accept = true;
+        assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+        assert_eq!(a1(&app), Value::Number(1.5));
+    }
+
+    #[test]
+    fn an_accepted_list_entry_is_not_converted_by_the_formula_language() {
+        // Spanish formula syntax reads `1,5` as a number; the list's text entry must stay as is.
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("range.setValues", json!({"range": "H1", "values": [["1,5"], ["2,5"]]})).unwrap();
+        app.run("data.validation", json!({"range": "A1", "type": "list", "formula1": "=$H$1:$H$2", "dropdown": true, "errorStyle": "stop"})).unwrap();
+        app.run("selection.set", json!({"cell": "A1"})).unwrap();
+        app.ui.language = crate::i18n::Language::Es;
+        app.begin_edit(Some("1".into()), false);
+        let ed = app.editor.as_mut().unwrap();
+        assert_eq!(ed.list_choice(), Some("1,5"));
+        ed.list_accept = true;
+        assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+        assert_eq!(a1(&app), Value::text("1,5"));
+    }
+
+    #[test]
+    fn an_edit_reads_back_in_the_marks_its_text_was_shown_in() {
+        // A failed script can restore a workbook's old region while the session keeps the new one.
+        let mut app = custom_app();
+        app.run("cell.set", json!({"cell": "A1", "input": "1.5"})).unwrap();
+        std::sync::Arc::make_mut(&mut app.session.doc_mut().unwrap().wb).region = &EN_US;
+        app.begin_edit(None, false);
+        let ed = app.editor.as_mut().unwrap();
+        assert_eq!(ed.text, "1.5", "seeded in the workbook's marks");
+        ed.text = "2.5".into();
+        assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+        assert_eq!(a1(&app), Value::Number(2.5));
+    }
+
+    #[test]
+    fn a_draft_started_in_python_mode_keeps_the_regional_marks() {
+        let mut app = custom_app();
+        app.begin_python_edit();
+        app.toggle_python_mode();
+        let ed = app.editor.as_mut().unwrap();
+        assert!(!ed.python);
+        ed.text = "1,5".into();
         assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
         assert_eq!(a1(&app), Value::Number(1.5));
     }
