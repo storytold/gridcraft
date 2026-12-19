@@ -142,6 +142,17 @@ fn direct(app: &mut SheetApp, id: &str, p: &Json, via_app: bool) -> Result<Json,
 pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
     let r = ctx.content_rect();
     let v = app.view();
+    let trace = app
+        .session
+        .active()
+        .and_then(|d| {
+            let sheet = d.wb.active_sheet();
+            app.grid.trace.as_ref().map(|t| {
+                let (eligible, errors) = t.counts_on(d.uid, d.revision, sheet);
+                json!({"activeSheetEligibleArrowCount": eligible, "activeSheetErrorArrowCount": errors})
+            })
+        })
+        .unwrap_or_else(|| json!({"activeSheetEligibleArrowCount": 0, "activeSheetErrorArrowCount": 0}));
     json!({
         "tabStripRatio": crate::tabs::tab_strip_ratio(app),
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
@@ -161,6 +172,7 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
         "windows": app.session.window_list(),
         "activeWindow": app.session.active_window(),
         "perf": {"frameMs": app.perf.frame_ms, "gridMs": app.perf.grid_ms, "fps": app.perf.fps},
+        "trace": trace,
     })
 }
 
