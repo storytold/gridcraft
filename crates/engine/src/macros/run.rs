@@ -861,10 +861,10 @@ impl Machine {
                 m @ UiRequest::Message(_) => s.ui_requests.push(m),
             }
         }
-        if let Ok(v) = &r {
-            if let Some(warnings) = v.get("warnings").and_then(Json::as_array) {
-                self.warnings.extend(warnings.iter().filter_map(Json::as_str).map(str::to_owned));
-            }
+        if let Ok(v) = &r
+            && let Some(warnings) = v.get("warnings").and_then(Json::as_array)
+        {
+            self.warnings.extend(warnings.iter().filter_map(Json::as_str).map(str::to_owned));
         }
         r.map_err(|e| fail(e.to_string()))?;
         if writes {
