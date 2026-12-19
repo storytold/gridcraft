@@ -2,7 +2,7 @@
 //! which files keep as `cx:chartSpace` "chartex" parts (`xl/charts/chartExN.xml`) rather than
 //! DrawingML chart parts.
 
-use std::fmt::Write as _;
+use std::{collections::HashMap, fmt::Write as _};
 
 use gridcraft_core::RangeRef;
 use gridcraft_formula::{Expr, SheetSel};
@@ -23,6 +23,7 @@ pub fn is_chartex(k: ChartKind) -> bool {
     use craft_drawingml::chart::ChartType;
     match k {
         ChartKind::Histogram => ChartType::Histogram.is_chartex(),
+        ChartKind::Pareto => ChartType::Pareto.is_chartex(),
         ChartKind::BoxWhisker => ChartType::BoxWhisker.is_chartex(),
         ChartKind::Waterfall => ChartType::Waterfall.is_chartex(),
         ChartKind::Funnel => ChartType::Funnel.is_chartex(),
@@ -53,18 +54,19 @@ fn chartex_text(tx: &El) -> Option<String> {
         if let Some(f) = d.child("f") {
             return Some(crate::chart::chart_ref_from_file(&f.text));
         }
-        return d.child("v").map(|v| v.text.clone());
+        return d.child("v").map(|v| crate::chart::literal_name_from_file(v.text.clone()));
     }
     let rich = tx.child("rich")?;
     let paras: Vec<String> = rich.kids("p").map(|p| p.kids("r").filter_map(|r| r.child("t")).map(|t| t.text.as_str()).collect()).collect();
     let s = paras.join("\n");
-    if s.is_empty() { None } else { Some(s) }
+    if s.is_empty() { None } else { Some(crate::chart::literal_name_from_file(s)) }
 }
 
 pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&El>) -> Option<Chart> {
     use craft_drawingml::chart::ChartType;
     let kind = match dc.kind {
-        ChartType::Histogram | ChartType::Pareto => ChartKind::Histogram,
+        ChartType::Histogram => ChartKind::Histogram,
+        ChartType::Pareto => ChartKind::Pareto,
         ChartType::BoxWhisker => ChartKind::BoxWhisker,
         ChartType::Waterfall => ChartKind::Waterfall,
         ChartType::Funnel => ChartKind::Funnel,
@@ -73,35 +75,31 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         _ => return None,
     };
     let default_quartiles = if dc.inclusive_quartiles { QuartileMethod::Inclusive } else { QuartileMethod::Exclusive };
-    let data: Vec<(String, Option<String>, Option<String>)> = root
-        .and_then(|r| r.child("chartData"))
-        .map(|cd| {
-            cd.kids("data")
-                .map(|d| {
-                    let id = d.attr("id").unwrap_or("").to_string();
-                    let cat =
-                        d.kids("strDim").chain(d.kids("numDim")).find(|x| matches!(x.attr("type"), Some("cat" | "x"))).and_then(chartex_formula);
-                    let val = d.kids("numDim").find(|x| matches!(x.attr("type"), Some("val" | "size" | "y"))).and_then(chartex_formula);
-                    (id, cat, val)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut data = HashMap::new();
+    if let Some(chart_data) = root.and_then(|r| r.child("chartData")) {
+        for d in chart_data.kids("data") {
+            // Match the previous first-definition lookup even if an input repeats an ID.
+            data.entry(d.attr("id").unwrap_or("")).or_insert_with(|| {
+                let cat = d.kids("strDim").chain(d.kids("numDim")).find(|x| matches!(x.attr("type"), Some("cat" | "x"))).and_then(chartex_formula);
+                let val = d.kids("numDim").find(|x| matches!(x.attr("type"), Some("val" | "size" | "y"))).and_then(chartex_formula);
+                (cat, val)
+            });
+        }
+    }
+    // Match craft-drawingml's boolean rule: only true literals hide a series. An explicit
+    // hidden="0" is visible and must stay paired with its parsed series by index.
+    let hidden_true = |e: &El| matches!(e.attr("hidden").map(str::trim), Some("1" | "true" | "on" | "t"));
     let series_els: Vec<&El> = root
         .and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
-        .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine")).collect())
+        .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine") && !hidden_true(s)).collect())
         .unwrap_or_default();
-    let series = dc
+    let mut series: Vec<Series> = dc
         .series
         .into_iter()
         .enumerate()
         .map(|(idx, s)| {
             let sel = series_els.get(idx).copied();
-            let (cat, val) = sel
-                .and_then(|el| el.child_val("dataId"))
-                .and_then(|id| data.iter().find(|(i, _, _)| i == id))
-                .map(|(_, c, v)| (c.clone(), v.clone()))
-                .unwrap_or_default();
+            let (cat, val) = sel.and_then(|el| el.child_val("dataId")).and_then(|id| data.get(id)).cloned().unwrap_or_default();
             let color = s
                 .fill
                 .as_ref()
@@ -120,13 +118,40 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 .and_then(|el| el.child("tx"))
                 .and_then(chartex_text)
                 .or_else(|| s.refs.name.as_deref().map(crate::chart::chart_ref_from_file))
-                .or_else(|| (!s.name.is_empty()).then_some(s.name));
+                .or_else(|| (!s.name.is_empty()).then(|| crate::chart::literal_name_from_file(s.name)));
             let categories = cat.or_else(|| s.refs.categories.as_deref().map(|f| crate::fmla::from_file(&crate::chart::chart_ref_from_file(f))));
             let values =
                 val.or_else(|| s.refs.values.as_deref().map(|f| crate::fmla::from_file(&crate::chart::chart_ref_from_file(f)))).unwrap_or_default();
             Series { quartiles, name, categories, values, color, ..Default::default() }
         })
         .collect();
+    // Excel hides every Pareto column after the first, and craft's chartex parser drops
+    // hidden series. Keep them so the extra value columns survive an xlsx round trip.
+    if kind == ChartKind::Pareto
+        && let Some(region) = root.and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
+    {
+        for sel in region.kids("series").filter(|s| hidden_true(s) && s.attr("layoutId") != Some("paretoLine")) {
+            let (cat, val) = sel.child_val("dataId").and_then(|id| data.get(id)).cloned().unwrap_or_default();
+            let idx = series.len();
+            let quartiles = sel
+                .path(&["layoutPr", "statistics"])
+                .and_then(|st| st.attr("quartileMethod"))
+                .map(|m| if m == "inclusive" { QuartileMethod::Inclusive } else { QuartileMethod::Exclusive })
+                .unwrap_or(default_quartiles);
+            let color = sel
+                .path(&["spPr", "solidFill"])
+                .and_then(crate::drawing::dml_color)
+                .filter(|c| *c != gridcraft_model::Color::Theme(4 + (idx % 6) as u8, 0));
+            series.push(Series {
+                quartiles,
+                name: sel.child("tx").and_then(chartex_text),
+                categories: cat,
+                values: val.unwrap_or_default(),
+                color,
+                ..Default::default()
+            });
+        }
+    }
     let legend = match dc.legend.as_deref() {
         None => LegendPos::None,
         Some("b") => LegendPos::Bottom,
@@ -318,8 +343,15 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         ChartKind::Sunburst => "sunburst",
         _ => "clusteredColumn",
     };
+    let pareto = ch.kind == ChartKind::Pareto;
+    // Excel stores one clusteredColumn series per value column and a paretoLine for each,
+    // hiding every column after the first. Opening a Pareto made from two value columns in
+    // Excel 365 and saving it keeps that shape (observed 2026-10-18); the hidden series are
+    // part of Excel's own file, so they stay here too.
     for (i, ser) in ch.series.iter().enumerate() {
-        let _ = write!(s, "<cx:series layoutId=\"{layout}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{i:04X}}}\">", ch.id);
+        // Excel shows the first Pareto series and hides the rest.
+        let hidden = if pareto && i > 0 { " hidden=\"1\"" } else { "" };
+        let _ = write!(s, "<cx:series layoutId=\"{layout}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{i:04X}}}\"{hidden}>", ch.id);
         if let Some(n) = &ser.name {
             s.push_str(&tx_xml(n, wb, si, names));
         }
@@ -360,13 +392,32 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
                 );
             }
             ChartKind::Treemap => s.push_str("<cx:layoutPr><cx:parentLabelLayout val=\"overlapping\"/></cx:layoutPr>"),
+            ChartKind::Pareto => {
+                if ser.categories.is_some() {
+                    s.push_str("<cx:layoutPr><cx:aggregation/></cx:layoutPr>");
+                } else {
+                    s.push_str("<cx:layoutPr><cx:binning intervalClosed=\"r\"/></cx:layoutPr>");
+                }
+            }
             _ => {}
         }
+        if pareto {
+            s.push_str("<cx:axisId val=\"1\"/>");
+        }
         s.push_str("</cx:series>");
+        if pareto {
+            let _ = write!(
+                s,
+                "<cx:series layoutId=\"paretoLine\" ownerIdx=\"{}\" uniqueId=\"{{00000000-0000-0000-0000-{:08X}{:04X}}}\"><cx:axisId val=\"2\"/></cx:series>",
+                i * 2,
+                ch.id,
+                0x8000 + i
+            );
+        }
     }
     s.push_str("</cx:plotAreaRegion>");
     let gap = match ch.kind {
-        ChartKind::Histogram => Some("0"),
+        ChartKind::Histogram | ChartKind::Pareto => Some("0"),
         ChartKind::BoxWhisker => Some("1"),
         ChartKind::Waterfall => Some("0.5"),
         ChartKind::Funnel => Some("0.06"),
@@ -392,6 +443,9 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
                 }
             );
         }
+    }
+    if pareto {
+        s.push_str("<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/></cx:axis>");
     }
     s.push_str("</cx:plotArea>");
     let pos = match ch.legend {
