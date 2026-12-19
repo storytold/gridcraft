@@ -3,7 +3,7 @@
 //! - [`resolve`] pulls series names, categories and values out of a workbook,
 //! - [`render`] lays a chart out into a list of drawing primitives ([`Prim`]) that any UI
 //!   toolkit (or the built-in [`rasterize`]) can paint,
-//! - [`render_sparkline`] draws in-cell sparklines,
+//! - [`render_sparkline`] draws in-cell sparklines and [`render_sparkline_vector`] keeps individual bars for vector export,
 //! - [`rasterize`] turns primitives into RGBA pixels for PNG export and tests.
 //!
 //! The look (palette, greys, spacing) is GridCraft's own design.
@@ -25,9 +25,12 @@ use serde::{Deserialize, Serialize};
 
 pub use axis::{Scale, format_number, nice_scale};
 pub use raster::rasterize;
-pub use render::{Swatch, legend_entries, render, supports_trendline};
-pub use resolve::{default_palette, resolve, series_color, series_plot_kind};
-pub use sparkline::render_sparkline;
+pub use render::{ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_with_labels, supports_trendline};
+pub use resolve::{
+    default_palette, formula_is_volatile, formula_is_volatile_with, has_volatile_name, has_volatile_series, has_volatile_series_with, resolve,
+    series_color,
+};
+pub use sparkline::{render_sparkline, render_sparkline_vector};
 
 /// Straight (non-premultiplied) RGBA colour.
 pub type Rgba = [u8; 4];
@@ -106,6 +109,18 @@ pub enum Prim {
 /// Measures text width (the UI passes real font metrics; tests use a fixed-width approximation).
 pub trait Measure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32;
+
+    /// Screen renderers can combine marks within one pixel. Vector output keeps each
+    /// mark in source order so that zooming in reveals the original geometry.
+    fn merge_subpixel_marks(&self) -> bool {
+        true
+    }
+
+    /// Physical pixels per chart unit, as the output is painted (zoom times screen scale). Marks
+    /// are merged only when they are closer than one of these pixels.
+    fn pixels_per_unit(&self) -> f32 {
+        1.0
+    }
 }
 
 /// Fixed-width approximation: `0.55 × size` per character (bold 10% wider).
@@ -143,7 +158,9 @@ pub struct SeriesData {
     /// Bubble sizes.
     pub sizes: Option<Vec<Option<f64>>>,
     pub color: Rgba,
-    /// Per-series kind (combo charts).
+    /// The kind this series is drawn as. `resolve` sets it from `Chart::series_kind`. `render`
+    /// reads it for every series of a vertical cartesian or scatter chart, so a hand-built
+    /// `ChartData` sets it too (`SeriesData::default()` gives `ColumnClustered`).
     pub kind: ChartKind,
     /// Plotted against the secondary (right) value axis.
     pub secondary: bool,
