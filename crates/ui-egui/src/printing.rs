@@ -2,16 +2,39 @@
 //! localized feedback. The panel's own words come from the framework host.
 pub use craft_print::ui::{Destination, Discover, Duplex, Feedback, Printer, Settings, State, Submit};
 
-/// Draws the shared print controls and the feedback of the last discovery or job.
+/// Opens a printer's own settings dialog on a worker: the printer's name in, the outcome out
+/// (`Ok(true)` settings changed, `Ok(false)` canceled).
+pub type Properties = Box<dyn Fn(&str) -> std::sync::mpsc::Receiver<Result<bool, String>>>;
+
+/// Draws the shared print controls and the feedback of the last discovery or job. Returns true
+/// when the Properties… button was pressed; the button shows only when `properties` is true.
 ///
-/// `State::run` also polls the workers, on top of [`crate::SheetApp::poll_printing`] in `logic`.
-/// That poll is idempotent (it only drains worker messages into the same state), and the
-/// logic-side poll is what lets a hidden window and a logic-only frame see completion, so it stays.
-pub fn show(state: &mut State, ui: &mut egui::Ui, discover: &Discover, translate: impl Fn(&str) -> String) {
-    ui.push_id("gridcraft_print_settings", |ui| state.run(ui, discover));
+/// This is `State::run` with the panel's driver controls turned on: it polls the workers, on top
+/// of [`crate::SheetApp::poll_printing`] in `logic`. That poll is idempotent (it only drains
+/// worker messages into the same state), and the logic-side poll is what lets a hidden window
+/// and a logic-only frame see completion, so it stays.
+pub fn show(state: &mut State, ui: &mut egui::Ui, discover: &Discover, translate: impl Fn(&str) -> String, properties: bool) -> bool {
+    use craft_print::ui::{DriverControls, PrintPanel};
+    use craft_ui::contract::Bind;
+    // `State::run` starts discovery on the first pass; no list and no feedback yet is that pass.
+    if state.printers.is_empty() && state.message.is_none() && !state.discovering() {
+        state.refresh(discover);
+    }
+    state.poll(ui.ctx());
+    let (discovering, busy) = (state.discovering(), state.busy());
+    let driver = if properties { DriverControls::Properties } else { DriverControls::None };
+    let output = ui
+        .push_id("gridcraft_print_settings", |ui| {
+            PrintPanel::new(Bind::bound(&mut state.settings), &state.printers).discovering(discovering).busy(busy).driver(driver).show(ui)
+        })
+        .inner;
+    if output.refresh {
+        state.refresh(discover);
+    }
     if let Some(message) = &state.message {
         ui.label(feedback(message, crate::i18n::current(ui.ctx()), translate));
     }
+    output.settings_clicked
 }
 
 /// The printer queue the settings name; empty for none.
