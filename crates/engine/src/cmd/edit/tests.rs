@@ -1284,3 +1284,33 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+#[test]
+fn picture_copy_draws_the_shown_cells_at_their_size() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:B3", "values": [["Site", "Line (km)"], ["<Ninama>", 3.18], ["Muli", 1.8]]})).unwrap();
+    let history = s.execute("history.list", json!({})).unwrap();
+    let before = s.execute("edit.copyPicture", json!({"range": "A1:B3"})).unwrap();
+    let svg = before["svg"].as_str().unwrap();
+    assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>"));
+    assert!(svg.contains("&lt;Ninama&gt;") && svg.contains("3.18"), "{svg}");
+    assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
+
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 200})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "3:3"})).unwrap();
+    let after = s.execute("edit.copyPicture", json!({"range": "A1:B3"})).unwrap();
+    assert!(after["width"].as_f64() > before["width"].as_f64());
+    assert!(after["height"].as_f64() < before["height"].as_f64());
+    assert!(!after["svg"].as_str().unwrap().contains("Muli"));
+}
+
+#[test]
+fn picture_copy_requires_one_bounded_range() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let err = s.execute("edit.copyPicture", json!({"range": "A1,C3"})).unwrap_err();
+    assert!(err.to_string().contains("Select one range"));
+    let err = s.execute("edit.copyPicture", json!({"range": "A1:Z1000"})).unwrap_err();
+    assert!(err.to_string().contains("too large"));
+}

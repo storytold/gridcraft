@@ -195,6 +195,7 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
     let picture_ctx = ctx.clone();
     Services {
         copy_html: Some(Box::new(copy_html)),
+        copy_image: Some(Box::new(|_, png| copy_png(png))),
         open_async: Some(Box::new(move || {
             let inbox = open_inbox.clone();
             let ctx = ctx.clone();
@@ -245,6 +246,31 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
         inbox: Some(inbox),
         ..Default::default()
     }
+}
+
+/// Copy as Picture in the browser: one PNG clipboard item. Start inside the copy gesture, as
+/// [`copy_html`] does.
+fn copy_png(png: &[u8]) -> Result<(), String> {
+    let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
+    let window = web_sys::window().ok_or("no window")?;
+    let clipboard = window.navigator().clipboard();
+    if clipboard.is_undefined() || clipboard.is_null() || !js_sys::Reflect::get(&clipboard, &"write".into()).map_err(js)?.is_function() {
+        return Err("this browser can't put pictures on the clipboard".into());
+    }
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type("image/png");
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(png));
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(js)?;
+    let data = js_sys::Object::new();
+    js_sys::Reflect::set(&data, &"image/png".into(), &blob).map_err(js)?;
+    let item = web_sys::ClipboardItem::new_with_record_from_str_to_blob_promise(&data).map_err(js)?;
+    let promise = clipboard.write(&js_sys::Array::of1(&item));
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = wasm_bindgen_futures::JsFuture::from(promise).await {
+            log::error!("Picture clipboard write failed: {e:?}");
+        }
+    });
+    Ok(())
 }
 
 /// Start inside the copy gesture; deferring `write` can lose browser user activation.
