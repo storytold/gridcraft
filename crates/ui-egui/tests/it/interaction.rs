@@ -878,6 +878,35 @@ fn format_cells_explicit_choice_matching_active_cell_applies_without_clobbering_
     assert_eq!(b1.align.rotation, 255, "B1 vertical rotation kept");
 }
 
+/// A programmatic `ui.dialog.set` write to Format Cells' `style` field is still submitted when OK is pressed.
+#[test]
+fn format_cells_dialog_set_style_is_submitted_on_ok() {
+    let mut h = harness(blank());
+    {
+        let app = h.state_mut();
+        app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+        app.open_dialog("formatCells", json!({}));
+    }
+    h.run_steps(2);
+    let mut style = h.state().dialog.as_ref().unwrap().values["style"].clone();
+    style["num_fmt"] = json!("0.00");
+    let ctx = h.ctx.clone();
+    let gridcraft_ui_egui::control::Outcome::Done(reply) =
+        gridcraft_ui_egui::control::handle(h.state_mut(), &ctx, "ui.dialog.set", &json!({"field": "style", "value": style}))
+    else {
+        panic!("expected ui.dialog.set response");
+    };
+    assert_eq!(reply["ok"], json!(true), "{reply}");
+    h.run_steps(2);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+
+    let wb = &h.state().session.active().unwrap().wb;
+    let a1 = wb.styles.get(wb.active().unwrap().style_id(CellRef::parse("A1").unwrap()));
+    assert_eq!(a1.num_fmt.as_str(), "0.00", "ui.dialog.set style edit applied on OK");
+}
+
 #[test]
 fn name_manager_new_and_edit_open_the_name_dialog_and_come_back() {
     // #238: New… in the Name Manager did nothing (the manager put itself back over the dialog it

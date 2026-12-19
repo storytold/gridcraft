@@ -185,6 +185,9 @@ impl Dialog {
         if self.name == "fromClipboard" && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
             self.values.insert("separator".into(), json!("other"));
         }
+        if self.name == "formatCells" && key == "style" {
+            self.format_cells_patch = value.as_object().cloned().unwrap_or_default();
+        }
         self.values.insert(key.into(), value);
     }
 
