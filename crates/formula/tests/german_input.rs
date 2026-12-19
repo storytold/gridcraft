@@ -10,9 +10,13 @@ fn parses_and_prints_german_formulas() {
     assert_eq!(canonical("=SUMME(A1:A10;1,5)"), "SUM(A1:A10,1.5)");
     assert_eq!(canonical("=WENN(SVERWEIS(A1;B:C;2;FALSCH)>1,5;WAHR;FALSCH)"), "IF(VLOOKUP(A1,B:C,2,FALSE)>1.5,TRUE,FALSE)");
     assert_eq!(canonical("=WENNFEHLER(XVERWEIS(A1;B:B;C:C);0)"), "IFERROR(XLOOKUP(A1,B:B,C:C),0)");
+    assert_eq!(canonical("=WENN(WAHR();MATRIXZUTEXT(A1:B2);FALSCH())"), "IF(TRUE(),ARRAYTOTEXT(A1:B2),FALSE())");
+    assert_eq!(canonical("=MDURATION(A1;A2;0,05;0,04;2)"), "MDURATION(A1,A2,0.05,0.04,2)");
 
     let expr = parse("IF(VLOOKUP(A1,B:C,2,FALSE)>1.5,TRUE,FALSE)").unwrap();
     assert_eq!(print_input(&expr, FormulaLocale::De, |_| false).unwrap(), "WENN(SVERWEIS(A1;B:C;2;FALSCH)>1,5;WAHR;FALSCH)");
+    let expr2 = parse("IF(TRUE(),ARRAYTOTEXT(A1:B2),FALSE())").unwrap();
+    assert_eq!(print_input(&expr2, FormulaLocale::De, |_| false).unwrap(), "WENN(WAHR();MATRIXZUTEXT(A1:B2);FALSCH())");
 }
 
 #[test]
