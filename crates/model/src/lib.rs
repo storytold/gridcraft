@@ -24,7 +24,7 @@ pub use custom_properties::CustomProperties;
 pub use features::*;
 pub use macros::*;
 pub use password::PasswordHash;
-pub use preserved::{Preserved, PreservedChart, PreservedPart, PreservedRel, PreservedSheet, PreservedXml};
+pub use preserved::{DroppedPart, Preserved, PreservedChart, PreservedPart, PreservedRel, PreservedSheet, PreservedXml};
 pub use python::{PyCode, PyOutput};
 pub use sheet::{DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetUid, SheetViewMode, SheetViewZooms, Visibility, points_to_chars};
 pub use store::CellStore;
@@ -33,8 +33,9 @@ pub use style::{
     Underline, VAlign, VertAlign,
 };
 pub use workbook::{
-    CalcMode, CalcSettings, DefinedName, DocProps, EQUATION_BUDGET_MESSAGE, IndirectReferenceSyntax, MAX_EQUATION_LAYOUT_BYTES, PhoneticProps,
-    PhoneticRun, PhoneticString, RefHost, ScriptDefault, ShowObjects, TextDefaults, Workbook, WorkbookView, WriteReservation,
+    CalcMode, CalcSettings, DefinedName, DefinedNames, DocProps, EQUATION_BUDGET_MESSAGE, IndirectReferenceSyntax, MAX_EQUATION_LAYOUT_BYTES,
+    NamesMut, PhoneticProps, PhoneticRun, PhoneticString, RefHost, ScriptDefault, ShowObjects, TextDefaults, Workbook, WorkbookView,
+    WriteReservation,
 };
 
 /// Font used for new workbooks. Only a name: renderers substitute an available open font
