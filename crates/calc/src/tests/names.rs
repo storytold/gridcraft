@@ -3132,3 +3132,20 @@ fn a_names_body_snaps_by_its_root_through_the_stored_parse_on_every_cell_and_she
     moved[9] = ("Data!D3", n(1.0));
     check_step(&t, "B3 moved away from A3", &moved);
 }
+
+#[test]
+fn spill_requeues_for_direct_reads_in_let_and_alongside_names() {
+    for (formula, anchor, child) in [
+        ("=LET(row_vals,C4:D4,row_vals+0)", 2.0, 2.0),
+        ("=LET(row_vals,scale_row,row_vals+0)", 0.0, 2.0),
+        ("=LET(offset_val,1,scale_row+offset_val)", 1.0, 3.0),
+        ("=LET(scale_row,7,SEQUENCE(1,2)+scale_row)", 8.0, 9.0),
+        ("=scale_row+C4:D4", 8.0, 4.0),
+    ] {
+        let mut t = T::new();
+        define(&mut t, "scale_row", None, "Sheet1!$C$4:$D$4");
+        t.set("D4", "2");
+        t.set("B4", formula);
+        check_step(&t, formula, &[("B4", Value::number(anchor)), ("C4", Value::number(child))]);
+    }
+}

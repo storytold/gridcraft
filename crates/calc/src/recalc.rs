@@ -924,20 +924,34 @@ impl Calc {
                     changed_range = Some(changed_range.map_or(range, |previous| previous.union(&range)));
                 }
             }
-            if let Some(range) = changed_range {
-                // The anchor itself is listed when it reads its own spill area (`=I20:K27` in J24
-                // spills over J24:L31 and reads J24:K27): laying the array out, or taking it away,
-                // changed values it read while they weren't there yet, so it is evaluated again
-                // until it spills as before (`spills_as_before` above) or the rounds run out. A
-                // full recalculation, which starts with no spills, settles the same way (#3401).
-                let mut dependents = Vec::new();
-                self.graph.dependents_of_range(key.0, range, &mut dependents);
-                spill_changes.extend(dependents);
-            }
             if let Some(previous) = old
                 && !sheet.spill_ranges.get(&key.1).is_some_and(|current| current.contains(previous.start) && current.contains(previous.end))
             {
                 freed.push((key.0, previous));
+            }
+            if let Some(range) = changed_range {
+                let mut dependents = Vec::new();
+                self.graph.dependents_of_range(key.0, range, &mut dependents);
+                // The graph expands names. Only a reference written in the formula itself
+                // should make the anchor settle against its own output (#3401).
+                if dependents.contains(key) {
+                    let direct = wb
+                        .sheet(key.0)
+                        .and_then(|s| s.cells.get(key.1))
+                        .and_then(|cell| cell.formula.as_deref())
+                        .and_then(|f| {
+                            f.with_expr(|e| {
+                                crate::eval::references_in_order(wb, key.0, e)
+                                    .iter()
+                                    .any(|a| a.sheet == key.0 && a.range.intersection(&range).is_some())
+                            })
+                        })
+                        .unwrap_or(false);
+                    if !direct {
+                        dependents.retain(|k| k != key);
+                    }
+                }
+                spill_changes.extend(dependents);
             }
         }
         for (sheet_index, range) in freed {
