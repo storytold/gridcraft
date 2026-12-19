@@ -80,7 +80,17 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     if !parsed(code).is_date() {
         return number();
     }
-    let reads_back = |s: &str| matches!(gridcraft_core::parse::parse_input(s, wb.date_system).value, Value::Number(m) if (m - n).abs() < 1e-9);
+    // Read the candidate back as the editor commits it: regional number marks first, so a date
+    // shown as `1.000` isn't taken back as a grouped 1000.
+    let reads_back = |s: &str| {
+        use gridcraft_core::parse::canonical_number_input;
+        let entry = match canonical_number_input(s, wb.region) {
+            Some(canonical) => canonical,
+            None if !s.contains('$') && canonical_number_input(s, &gridcraft_core::region::EN_US).is_some() => return false,
+            None => s.to_string(),
+        };
+        matches!(gridcraft_core::parse::parse_input(&entry, wb.date_system).value, Value::Number(m) if (m - n).abs() < 1e-9)
+    };
     let shown = format(&cell.value, code, wb).text;
     if reads_back(&shown) {
         return shown;

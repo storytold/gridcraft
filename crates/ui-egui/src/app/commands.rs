@@ -29,12 +29,7 @@ impl SheetApp {
         let switches_window = id.starts_with("window.")
             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
-        let switches_region = id == "app.region"
-            && params
-                .get("region")
-                .and_then(Json::as_str)
-                .is_some_and(|tag| tag.eq_ignore_ascii_case("auto") || gridcraft_engine::find_region(tag).is_ok());
-        if id.starts_with("file.") || switches_window || switches_region {
+        if id.starts_with("file.") || switches_window {
             self.settle_drafts()?;
         }
         if matches!(id, "file.save" | "file.saveAs" | "file.saveBytes") {

@@ -9,7 +9,7 @@ pub(crate) fn canonical(
     wb: &Workbook,
     sheet: usize,
     cell: gridcraft_engine::core::CellRef,
-    regional_numbers: bool,
+    numbers: Option<&gridcraft_engine::core::Region>,
 ) -> Result<String, ParseError> {
     // The editor hid the `_xludf.` prefixes of this cell's formula; confirming it unchanged keeps
     // the user-defined calls instead of binding them to the built-ins of the same name.
@@ -22,9 +22,11 @@ pub(crate) fn canonical(
     if wb.sheet(sheet).is_some_and(|sh| wb.styles.get(sh.style_id(cell)).num_fmt.as_str() == "@") {
         return Ok(text.to_string());
     }
-    if regional_numbers && !text.starts_with(['=', '\'']) {
+    if let Some(region) = numbers
+        && !text.starts_with(['=', '\''])
+    {
         use gridcraft_engine::core::{parse::canonical_number_input, region::EN_US};
-        if let Some(number) = canonical_number_input(text, wb.region) {
+        if let Some(number) = canonical_number_input(text, region) {
             return Ok(number);
         }
         // Do not feed a failed regional number to the en-US parser, which can accept the same
@@ -40,13 +42,13 @@ pub(crate) fn canonical(
     // Decimal-comma number entry follows the same preference, without rewriting text or dates.
     let normalized = body.trim().replace(locale.decimal_separator(), ".");
     let number = normalized.strip_suffix('%').unwrap_or(&normalized);
-    let is_number = !regional_numbers && number.parse::<f64>().is_ok_and(f64::is_finite);
+    let is_number = numbers.is_none() && number.parse::<f64>().is_ok_and(f64::is_finite);
     // Same formula detection as the engine's `input_to_cell` (no trimming: " =1" is text): a `+`
     // or `-` entry is a formula when it reads as one and text when it doesn't, and a signed number
     // in this locale (`-1,5`) is a number. The apostrophe keeps the engine from reading such text
     // again in English syntax.
     if !body.starts_with('=') && !is_number && gridcraft_engine::core::parse::starts_formula(body) {
-        return Ok(canonical(&format!("={body}"), locale, wb, sheet, cell, regional_numbers).unwrap_or_else(|_| format!("'{body}")));
+        return Ok(canonical(&format!("={body}"), locale, wb, sheet, cell, numbers).unwrap_or_else(|_| format!("'{body}")));
     }
     if body.starts_with('=') {
         let known = |name: &str| wb.name(name, sheet).is_some() || wb.table(name).is_some();
@@ -221,7 +223,7 @@ mod tests {
         let formula = "=SUMA(1,2,3)";
         let workbook = Workbook::new();
         let cell = CellRef::parse("A1").unwrap();
-        let error = canonical(formula, FormulaLocale::Es, &workbook, 0, cell, false).unwrap_err();
+        let error = canonical(formula, FormulaLocale::Es, &workbook, 0, cell, None).unwrap_err();
         let spanish = entry_error(formula, &error, FormulaLocale::Es, Language::Es);
         assert!(spanish.starts_with("Hay un problema con esta fórmula:"), "{spanish}");
         assert!(spanish.contains("“=SUMA(1,2,3)”"), "{spanish}");
@@ -230,12 +232,12 @@ mod tests {
         assert!(!spanish.contains("Number("), "{spanish}");
 
         let spaced = "=SUMA(1,2,3 )";
-        let spaced_error = canonical(spaced, FormulaLocale::Es, &workbook, 0, cell, false).unwrap_err();
+        let spaced_error = canonical(spaced, FormulaLocale::Es, &workbook, 0, cell, None).unwrap_err();
         let spaced_message = entry_error(spaced, &spaced_error, FormulaLocale::Es, Language::Es);
         assert!(spaced_message.contains("“;” entre los argumentos de función"), "{spaced_message}");
         assert!(spaced_message.contains("carácter 10"), "whitespace before `)` does not move the hint: {spaced_message}");
 
-        let polish_error = canonical(formula, FormulaLocale::Pl, &workbook, 0, cell, false).unwrap_err();
+        let polish_error = canonical(formula, FormulaLocale::Pl, &workbook, 0, cell, None).unwrap_err();
         let polish = entry_error(formula, &polish_error, FormulaLocale::Pl, Language::Pl);
         assert!(polish.starts_with("Wystąpił problem z tą formułą:"), "{polish}");
         assert!(polish.contains("“=SUMA(1,2,3)”"), "{polish}");
@@ -265,7 +267,7 @@ mod tests {
         let workbook = Workbook::new();
         let cell = CellRef::parse("A1").unwrap();
         let decimal = "=SUMA(1.5)";
-        let error = canonical(decimal, FormulaLocale::Es, &workbook, 0, cell, false).unwrap_err();
+        let error = canonical(decimal, FormulaLocale::Es, &workbook, 0, cell, None).unwrap_err();
         let message = entry_error(decimal, &error, FormulaLocale::Es, Language::Es);
         assert!(message.contains("“=SUMA(1.5)”"), "{message}");
         assert!(!message.contains("entre los argumentos"), "{message}");
@@ -317,7 +319,7 @@ mod tests {
         // number -1.5 rather than becoming a formula.
         let wb = Workbook::new();
         let at = CellRef::parse("A1").unwrap();
-        let entry = |text: &str| canonical(text, FormulaLocale::Es, &wb, 0, at, false).ok();
+        let entry = |text: &str| canonical(text, FormulaLocale::Es, &wb, 0, at, None).ok();
         assert_eq!(entry("+5+4").as_deref(), Some("=+5+4"));
         assert_eq!(entry("-5+4").as_deref(), Some("=-5+4"));
         assert_eq!(entry("-SUMA(1;2)").as_deref(), Some("=-SUM(1,2)"));

@@ -85,10 +85,10 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   and undo history. Native launch overrides do not overwrite saved preferences; explicit
   `app.region` choices persist. Group rollback keeps the active region, save point and history,
   including nested groups and saves performed inside them. MDY, DMY, YMD and regional month/AM-PM names are covered. The
-  default is en-US, independent of UI language; the preference is not stored in XLSX.
-  This bridge does not enable regional cell display, localized formula names/separators,
-  or regional programmatic input. Those remain separate work in the regional stack;
-  API input and generic numeric text coercion retain their canonical en-US contracts.
+  default is `auto`: the desktop follows the system's regional format, and a session without a
+  host region uses en-US. It is independent of UI language and not stored in XLSX. Formula
+  names and separators and programmatic input do not follow the region; API input and generic
+  numeric text coercion retain their canonical en-US contracts.
 - **en-US formats; formulas en-US outside the formula bar.** Function names, `,` argument
   separator, `.` decimal separator, en-US number and date formats (`crates/numfmt` says "en-US
   only"). Users ask for localized function names and `;` separators (#45). German with localized

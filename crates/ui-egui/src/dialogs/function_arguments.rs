@@ -169,7 +169,7 @@ pub(crate) fn preview(app: &mut SheetApp, ctx: &egui::Context, text: &str) -> Op
     let doc = app.session.active()?;
     let sheet = doc.wb.active_sheet();
     // Function arguments have formula syntax, not the standalone cell's numeric format.
-    let formula = crate::formula_locale::canonical(text, locale, &doc.wb, sheet, cell, false).ok()?;
+    let formula = crate::formula_locale::canonical(text, locale, &doc.wb, sheet, cell, None).ok()?;
     let wb = std::sync::Arc::as_ptr(&doc.wb) as usize;
     let id = egui::Id::unique("gridcraft.functionArguments.cache");
     let mut cache: Cache = ctx.data_mut(|m| m.get_temp(id)).unwrap_or_default();

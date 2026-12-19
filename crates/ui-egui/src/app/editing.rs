@@ -73,6 +73,7 @@ impl SheetApp {
         let mut ed = editor::EditState::new(d.uid, d.wb.active_sheet(), at, text, replace, from_formula_bar).on_sheet(&d.wb);
         ed.window = self.session.active_window();
         ed.locale = locale;
+        ed.numbers = self.session.regional_number_entry().then(|| self.session.region());
         // A list validation with an in-cell dropdown is searched as the user types; its list
         // replaces column AutoComplete.
         let list = sh
@@ -160,6 +161,8 @@ impl SheetApp {
         }
         // Only an explicit acceptance takes the list's entry; a failed commit asks again.
         let accepted = std::mem::take(&mut ed.list_accept);
+        // A list entry is spelled canonically by the list, not typed in the edit's number marks.
+        let listed = accepted && ed.list_choice().is_some();
         let text = match (ed.list_choice().filter(|_| accepted), &ed.completion) {
             // The searched validation list's highlighted entry, as the list spells it.
             (Some(choice), _) => choice.to_string(),
@@ -184,7 +187,7 @@ impl SheetApp {
         let text = match self
             .session
             .active()
-            .map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell, self.session.regional_number_entry()))
+            .map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell, if listed { None } else { ed.numbers }))
         {
             Some(Ok(text)) => text,
             Some(Err(error)) => {
@@ -672,5 +675,47 @@ mod regional_number_tests {
         let sh = d.wb.active().unwrap();
         assert_eq!(sh.value(at), Value::text("1.234"));
         assert_eq!(sh.value(CellRef::new(0, 1)), Value::Number(12.5));
+    }
+
+    fn custom_app() -> SheetApp {
+        let mut session = gridcraft_engine::Session::new();
+        session.set_system_region(&CUSTOM);
+        session.new_workbook();
+        SheetApp::new(session, Default::default())
+    }
+
+    fn a1(app: &SheetApp) -> Value {
+        app.session.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 0))
+    }
+
+    #[test]
+    fn a_region_change_neither_commits_nor_reinterprets_an_open_edit() {
+        // From the desktop command layer: the draft stays open, the user still decides.
+        let mut app = custom_app();
+        app.begin_edit(Some("1,5".into()), false);
+        app.run("app.region", json!({"region": "en-US"})).unwrap();
+        assert!(app.editor.is_some(), "changing the region does not enter the draft");
+        assert!(app.commit_edit(0, 0, false, false));
+        assert_eq!(a1(&app), Value::Number(1.5), "typed with a decimal comma, read with one");
+        // From a script, which reaches the engine directly.
+        let mut app = custom_app();
+        app.begin_edit(Some("2,5".into()), false);
+        app.session.execute("app.region", json!({"region": "en-US"})).unwrap();
+        assert!(app.commit_edit(0, 0, false, false));
+        assert_eq!(a1(&app), Value::Number(2.5));
+    }
+
+    #[test]
+    fn an_accepted_list_entry_keeps_its_canonical_number() {
+        let mut app = custom_app();
+        app.run("range.setValues", json!({"range": "H1", "values": [[1.5], [2]]})).unwrap();
+        app.run("data.validation", json!({"range": "A1", "type": "list", "formula1": "=$H$1:$H$2", "dropdown": true, "errorStyle": "stop"})).unwrap();
+        app.run("selection.set", json!({"cell": "A1"})).unwrap();
+        app.begin_edit(Some("1".into()), false);
+        let ed = app.editor.as_mut().unwrap();
+        assert_eq!(ed.list_choice(), Some("1.5"));
+        ed.list_accept = true;
+        assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+        assert_eq!(a1(&app), Value::Number(1.5));
     }
 }

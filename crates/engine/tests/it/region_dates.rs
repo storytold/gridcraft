@@ -490,3 +490,18 @@ fn regional_script_with_content_edits_keeps_undo_and_save_point() {
         assert_eq!(value(&s, "A1"), Value::Number(46024.0));
     }
 }
+
+#[test]
+/// F2 text for a date cell reads back to the same date through the regional entry path.
+fn a_date_shown_like_a_grouped_number_is_edited_as_an_iso_date() {
+    let mut s = Session::new();
+    s.set_region("de-DE").unwrap();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": 1})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "d\".000\""})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    let at = CellRef::parse("A1").unwrap();
+    assert_eq!(gridcraft_engine::display::cell_text(&d.wb, sh, at), "1.000");
+    assert_eq!(gridcraft_engine::display::edit_text(&d.wb, sh, at), "1900-01-01", "1.000 would read back as 1000 in de-DE");
+}

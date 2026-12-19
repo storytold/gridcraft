@@ -184,8 +184,10 @@ a workbook save inside the group established a different save point. It does not
 `data.refreshAll` separately to rebuild reports from the recalculated source formulas.
 
 This bridge uses the shared Region/parser from #1524 and `region-typed-input`. It does
-not enable regional display or change programmatic `cell.set`/`range.setValues` input,
-which remains canonical en-US. The default region is en-US, independent of UI language.
+not change programmatic `cell.set`/`range.setValues` input, which remains canonical en-US.
+The default is `auto`: the desktop follows the system's regional format, and a session
+without a host region (headless, or the browser without one) uses en-US. The region is
+independent of UI language.
 
 ### Native printing
 
