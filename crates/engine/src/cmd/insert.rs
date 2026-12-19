@@ -6,7 +6,7 @@ use gridcraft_formula::adjust::{Axis, Edit};
 use gridcraft_model::{
     Anchor, BorderLine, BorderStyle, Borders, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, ChartKind, Color, Comment, CondFormat, Fill,
     Formula, Hyperlink, Image, LegendPos, ObjKind, ObjRef, Series, Shape, ShapeKind, Sheet, Sparkline, SparklineKind, Style, Table, TableColumn,
-    TotalsFn, Underline, Workbook,
+    TotalsFn, Workbook,
 };
 use serde_json::{Value as Json, json};
 
@@ -18,7 +18,7 @@ use super::{
 use crate::selection::current_region;
 mod chart;
 mod cond_format;
-mod links;
+pub(super) mod links;
 mod objects;
 mod table;
 
@@ -201,7 +201,7 @@ pub fn specs() -> Vec<CommandSpec> {
         )),
         cmd!("review.replyComment", "Reply", [], None, "{cell?, text, author?}", has_doc, reply_comment),
         cmd!("review.resolveComment", "Resolve Thread", [], None, "{cell?, resolved?: true}", has_doc, resolve_comment),
-        cmd!("review.deleteComment", "Delete Comment", ["Review", "Comments"], None, "{cell?}", has_doc, delete_comment),
+        cmd!("review.deleteComment", "Delete Comment", ["Review", "Comments"], None, "{cell?, range?, primaryOnly?: false}", has_doc, delete_comment),
         cmd!("review.showNote", "Show/Hide Note", ["Review", "Notes"], None, "{cell?}", has_doc, show_note),
         cmd!(
             "insert.symbol",
