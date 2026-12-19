@@ -580,6 +580,7 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     if let Some(sh) = s.doc()?.wb.sheet(sheet) {
         check_table_shift(sh, &e)?;
+        check_legacy_array_shift(sh, &e)?;
         // Refuse to push data off the sheet: cells in the last `width`/`height` positions would be dropped.
         let doomed = if shift == "right" {
             RangeRef::new(CellRef::new(r.start.row, r.start.col.max(MAX_COLS.saturating_sub(r.width()))), CellRef::new(r.end.row, MAX_COLS - 1))
@@ -620,6 +621,7 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     if let Some(sh) = s.doc()?.wb.sheet(sheet) {
         check_table_shift(sh, &e)?;
+        check_legacy_array_shift(sh, &e)?;
     }
     let left = shift == "left";
     let out = edit(s, |cx| {
@@ -1064,6 +1066,56 @@ pub(crate) fn check_table_shift(sh: &Sheet, e: &Edit) -> Result<()> {
         };
         if !ok {
             return Err(EngineError::Other("This operation isn't allowed: it would shift cells in a table on your worksheet.".into()));
+        }
+    }
+    Ok(())
+}
+
+/// Cell shifts may move a fixed legacy-array formula only as one intact range. Keep this check
+/// sparse: the authoritative ranges are carried by the array formula cells, not by calculated
+/// values (which can be absent in manual-calculation workbooks).
+fn check_legacy_array_shift(sh: &Sheet, e: &Edit) -> Result<()> {
+    let (axis, r, deleting) = match *e {
+        Edit::InsertCells { axis, range } => (axis, range, false),
+        Edit::DeleteCells { axis, range } => (axis, range, true),
+        _ => return Ok(()),
+    };
+    let affected = match (axis, deleting) {
+        (Axis::Rows, false) => Some(RangeRef::new(CellRef::new(r.start.row, r.start.col), CellRef::new(MAX_ROWS - 1, r.end.col))),
+        (Axis::Cols, false) => Some(RangeRef::new(CellRef::new(r.start.row, r.start.col), CellRef::new(r.end.row, MAX_COLS - 1))),
+        (Axis::Rows, true) if r.end.row < MAX_ROWS - 1 => {
+            Some(RangeRef::new(CellRef::new(r.end.row + 1, r.start.col), CellRef::new(MAX_ROWS - 1, r.end.col)))
+        }
+        (Axis::Cols, true) if r.end.col < MAX_COLS - 1 => {
+            Some(RangeRef::new(CellRef::new(r.start.row, r.end.col + 1), CellRef::new(r.end.row, MAX_COLS - 1)))
+        }
+        _ => None,
+    };
+    let refused = || EngineError::Other("This operation isn't allowed: it would shift only part of a legacy array formula.".into());
+    for (anchor, cell) in sh.cells.iter() {
+        let Some(array) = cell.formula.as_ref().and_then(|f| f.array) else { continue };
+        // Imported or restored metadata can violate Formula's normal top-left-anchor contract.
+        // Do not let a structural edit move that malformed range as if its coordinates were sound.
+        let complete_delete = deleting && r.contains(anchor) && r.contains_range(&array);
+        if array.start != anchor
+            && !complete_delete
+            && (affected.is_some_and(|area| area.contains(anchor) || area.intersects(&array))
+                || (deleting && (r.contains(anchor) || r.intersects(&array))))
+        {
+            return Err(refused());
+        }
+        if let Some(affected) = affected.filter(|affected| affected.intersects(&array)) {
+            let extends_off_sheet = !deleting
+                && match axis {
+                    Axis::Rows => array.end.row.saturating_add(r.height()) >= MAX_ROWS,
+                    Axis::Cols => array.end.col.saturating_add(r.width()) >= MAX_COLS,
+                };
+            if !affected.contains_range(&array) || extends_off_sheet {
+                return Err(refused());
+            }
+        }
+        if deleting && r.intersects(&array) && !r.contains_range(&array) {
+            return Err(refused());
         }
     }
     Ok(())
