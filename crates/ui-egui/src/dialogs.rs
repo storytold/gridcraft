@@ -159,6 +159,9 @@ impl Dialog {
     /// stores, a typed percentage selects Custom, and Fit selection makes OK run
     /// `view.zoomToSelection` (its view size was captured when the dialog opened).
     pub(crate) fn set_value(&mut self, key: &str, value: Json) {
+        if matches!(self.name.as_str(), "workbookSource" | "parquetSource") && matches!(key, "path" | "choices") {
+            return;
+        }
         if self.name == "zoom" {
             match key {
                 "preset" => match value.as_str() {
@@ -385,6 +388,37 @@ impl Dialog {
         );
         dialog.page_setup_target = app.sheet_key();
         dialog
+    }
+
+    pub(crate) fn parquet_source(path: String) -> Self {
+        Dialog::form(
+            "parquetSource",
+            "Import Parquet",
+            "data.getData",
+            vec![
+                Field::Note("Leave blank to load all columns. Enter exact field names in the order you want.".into()),
+                Field::Text { key: "fields", label: "Columns (comma-separated)" },
+            ],
+            json!({"path":path}),
+        )
+    }
+
+    /// This form can only be created after a native file selection.
+    pub(crate) fn workbook_source(path: String, choices: Vec<Json>) -> Self {
+        use Field::{Choice, Note, Text};
+        Dialog::form(
+            "workbookSource",
+            "Import Workbook Data",
+            "data.getData",
+            vec![
+                Note("Import saved values only. Leave the destination blank for a new worksheet.".into()),
+                Choice { key: "choice", label: "Sheet or table", options: vec![] },
+                Text { key: "sourceRange", label: "Optional sheet range (A1:D20)" },
+                Text { key: "at", label: "Destination cell (Sheet1!A1)" },
+                Text { key: "replaceRange", label: "Or replace and clear leftovers in (Sheet1!A1:D100)" },
+            ],
+            json!({"path":path,"choices":choices,"choice":0}),
+        )
     }
 
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
@@ -766,10 +800,28 @@ impl Dialog {
                     Check { key: "comma", label: "Text to Columns|Comma" },
                     Check { key: "space", label: "Space" },
                     Text { key: "other", label: "Other:" },
+                    Text { key: "dateOrderText", label: "Column date orders (General, DMY, MDY, YMD)" },
                     Check { key: "treatConsecutive", label: "Treat consecutive delimiters as one" },
                     Text { key: "destination", label: "Destination:" },
                 ],
                 json!({"tab": true, "comma": true, "destination": active}),
+            ),
+            "modelReport" => Dialog::form(
+                name,
+                "Pivot Report with Measures",
+                "pivot.modelReport",
+                vec![
+                    Note("Creates a snapshot on a new sheet. Separate multiple definitions with semicolons.".into()),
+                    Text { key: "source", label: "Source range (blank for current region)" },
+                    Text { key: "table", label: "Table name in formulas" },
+                    Text { key: "rows", label: "Row fields (comma-separated)" },
+                    Text { key: "columns", label: "Column fields (comma-separated)" },
+                    Text { key: "calculatedColumns", label: "Calculated columns (Revenue = Data[Price] * Data[Qty])" },
+                    Text { key: "measures", label: "Measures (Total = SUM(Data[Revenue]))" },
+                    Text { key: "lookupSpec", label: "Optional lookup (Sheet2!A1:B9, Places, ID, Region)" },
+                    Check { key: "grandTotals", label: "Show grand totals" },
+                ],
+                json!({"table":"Data","grandTotals":true}),
             ),
             "fromClipboard" => from_clipboard_form(app, p("at").as_str())?,
             "removeDuplicates" => Dialog::form(

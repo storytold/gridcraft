@@ -477,6 +477,36 @@ impl SheetApp {
         self.session.active().and_then(|d| d.wb.active().map(|s| s.is_protected())).unwrap_or(false)
     }
 
+    fn import_file(&mut self, path: String) {
+        use gridcraft_engine::io::FileKind;
+        if FileKind::from_path(&path) == Some(FileKind::Parquet) {
+            return self.replace_dialog(|_| Some(dialogs::Dialog::parquet_source(path)));
+        }
+        if !matches!(FileKind::from_path(&path), Some(FileKind::Xlsx | FileKind::Xls | FileKind::Xlsb | FileKind::Ods | FileKind::Sylk)) {
+            return self.run_or_alert("data.getData", json!({"path":path}));
+        }
+        let sources = match self.run("data.getData", json!({"path":path,"navigator":true})) {
+            Ok(v) => v,
+            Err(e) => return self.alert(e),
+        };
+        let mut choices = Vec::new();
+        for sheet in sources["sheets"].as_array().into_iter().flatten() {
+            let Some(name) = sheet["name"].as_str() else { continue };
+            if let Some(range) = sheet["range"].as_str() {
+                choices.push(json!({"label":format!("{name}  ·  {range}"), "sourceSheet":name}));
+            }
+            for table in sheet["tables"].as_array().into_iter().flatten() {
+                if let Some(t) = table["name"].as_str() {
+                    choices.push(json!({"label":format!("{name}  ›  {t}"),"sourceSheet":name,"sourceTable":t}));
+                }
+            }
+        }
+        if choices.is_empty() {
+            return self.alert("This workbook has no data to import.".into());
+        }
+        self.replace_dialog(|_| Some(dialogs::Dialog::workbook_source(path, choices)));
+    }
+
     pub fn open_dialog(&mut self, name: &str, params: Json) {
         if let Err(e) = self.commit_text_box_edit() {
             self.message = Some(("Text Box".into(), clean_error(&e)));
@@ -511,13 +541,22 @@ impl SheetApp {
             return;
         }
         match name {
+            "syncedLibrary" => {
+                if let Some(path) = self.services.pick_synced_file.as_ref().and_then(|pick| pick()) {
+                    self.import_file(path);
+                }
+            }
             "open" => {
                 if let Some(start) = &self.services.open_async {
                     start();
                 } else if let Some(pick) = &self.services.pick_open
                     && let Some(path) = pick()
                 {
-                    self.open_path(&path);
+                    if params.get("getData").and_then(Json::as_bool) == Some(true) {
+                        self.import_file(path);
+                    } else {
+                        self.open_path(&path);
+                    }
                 }
             }
             "saveAs" => {

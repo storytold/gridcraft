@@ -41,6 +41,52 @@ fn go_to_special_params(d: &Dialog) -> Json {
 pub(crate) fn build_params(d: &Dialog) -> Json {
     let mut v = Json::Object(d.values.clone());
     match d.name.as_str() {
+        "parquetSource" => {
+            let mut out = json!({"path":v["path"]});
+            if let Some(fields) = v["fields"].as_str().filter(|s| !s.trim().is_empty()) {
+                out["sourceColumns"] = json!(fields.split(',').map(str::trim).collect::<Vec<_>>());
+            }
+            return out;
+        }
+        "workbookSource" => {
+            let choice = &v["choices"][v["choice"].as_u64().unwrap_or_default() as usize];
+            let mut out = json!({"path":v["path"],"sourceSheet":choice["sourceSheet"],"sourceTable":choice["sourceTable"]});
+            for key in ["sourceRange", "at", "replaceRange"] {
+                if let Some(value) = v[key].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    out[key] = json!(value);
+                }
+            }
+            return out;
+        }
+        "modelReport" => {
+            if let Some(spec) = v.get("lookupSpec").and_then(Json::as_str).filter(|s| !s.trim().is_empty()) {
+                let mut fields = spec.splitn(4, ',').map(str::trim);
+                v["lookup"] = json!({"source":fields.next(),"table":fields.next(),"key":fields.next(),"foreignKey":fields.next()});
+            }
+            if v["source"].as_str().is_none_or(|s| s.trim().is_empty())
+                && let Some(map) = v.as_object_mut()
+            {
+                map.remove("source");
+            }
+            for key in ["rows", "columns"] {
+                v[key] = json!(v[key].as_str().unwrap_or_default().split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>());
+            }
+            for key in ["calculatedColumns", "measures"] {
+                v[key] = Json::Array(
+                    v[key]
+                        .as_str()
+                        .unwrap_or_default()
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|def| {
+                            let (name, formula) = def.split_once('=').unwrap_or((def, ""));
+                            json!({"name":name.trim(),"formula":formula.trim()})
+                        })
+                        .collect(),
+                );
+            }
+        }
         "insertLink" => {
             if d.original_link_text.as_deref().is_some_and(|text| d.values.get("text").and_then(Json::as_str) == Some(text))
                 && let Some(m) = v.as_object_mut()
@@ -89,6 +135,9 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
             v = json!({ "text": d.values.get("text"), "delimiter": delimiter, "at": d.values.get("at") });
         }
         "textToColumns" => {
+            if let Some(orders) = v["dateOrderText"].as_str().filter(|s| !s.trim().is_empty()) {
+                v["dateOrders"] = json!(orders.split(',').map(str::trim).collect::<Vec<_>>());
+            }
             let mut delims = Vec::new();
             for (k, c) in [("tab", "\t"), ("semicolon", ";"), ("comma", ","), ("space", " ")] {
                 if d.values.get(k).and_then(Json::as_bool) == Some(true) {
@@ -785,7 +834,25 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     ui.vertical(|ui| {
                         let field_label = ui.label(egui::RichText::new(lang.tr(label)).strong());
                         let cur = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
-                        if d.name == "dataValidation" {
+                        if d.name == "workbookSource" {
+                            let index = d.values.get(key).and_then(Json::as_u64).unwrap_or(0) as usize;
+                            let mut selection = index;
+                            let choices = d.values.get("choices").and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default();
+                            let response = egui::ComboBox::from_id_salt(("workbookSource", key))
+                                .selected_text(choices.get(index).and_then(|c| c["label"].as_str()).unwrap_or_default())
+                                .width(320.0)
+                                .show_ui(ui, |ui| {
+                                    for (i, choice) in choices.iter().enumerate() {
+                                        ui.selectable_value(&mut selection, i, choice["label"].as_str().unwrap_or_default());
+                                    }
+                                })
+                                .response
+                                .labelled_by(field_label.id);
+                            take_first_focus(d, &response);
+                            if selection != index {
+                                d.set_value(key, json!(selection));
+                            }
+                        } else if d.name == "dataValidation" {
                             let selected = options.iter().find(|(val, _)| *val == cur).map(|(_, text)| lang.tr(text)).unwrap_or("");
                             egui::ComboBox::from_id_salt(("dataValidation", key))
                                 .selected_text(selected)

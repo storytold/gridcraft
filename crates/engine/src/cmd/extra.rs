@@ -225,9 +225,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Get Data",
             ["Data", "Get & Transform Data"],
             None,
-            "{path | text} (CSV/TSV/JSON array of objects) → new sheet table",
+            "{path | text, navigator?, sourceSheet?, sourceRange? | sourceTable?, at? | replaceRange? | sheet?, sourceColumns?: Parquet names} → saved workbook values, CSV/TSV, JSON records, JSON Lines, XML or desktop Parquet",
             has_doc,
-            from_csv
+            data::get_data
         ),
         cmd!(
             "data.fromTableRange",

@@ -2,8 +2,8 @@ use super::controls::{act, control_keytip, keytip, menu_items, popup_command, se
 use super::{Icon, SheetApp, Ui, big_button, big_split_button, json, keytip_table, small_button};
 
 pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
-    // The button opens a text or CSV file; its menu can also import the text on the clipboard.
-    let (gd, gd_menu) = big_split_button(ui, Icon::Folder, "Get Data\n(Text/CSV)", "Import a text or CSV file");
+    // The button opens a spreadsheet or data file; its menu can also import the text on the clipboard.
+    let (gd, gd_menu) = big_split_button(ui, Icon::Folder, "Get Data\nFrom File", "Import a spreadsheet or data file");
     // Alt, A, P, N opens the menu with its item letters, G for a file and C for the clipboard,
     // which the button's own badge would repeat.
     let keyed = keytip_table::opens_menu(app.keytips.prefix().unwrap_or_default(), "data.getData");
@@ -11,10 +11,16 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         control_keytip(app, ui, &gd_menu, "data.getData");
     }
     if gd.clicked() {
-        app.open_dialog("open", json!({}));
+        app.run_or_alert("data.getData", json!({}));
     }
     egui::Popup::menu(&gd_menu).open_memory(popup_command(keyed, gd_menu.clicked())).show(|ui| {
-        menu_items(app, ui, &[("From Text/CSV…", "data.getData", json!({})), ("From Clipboard…", "dialog:fromClipboard", json!({}))]);
+        let mut items = vec![("From File…", "data.getData", json!({}))];
+        if app.services.pick_synced_file.is_some() {
+            items.push(("From Synced Library…", "dialog:syncedLibrary", json!({})));
+        }
+        items.push(("From Clipboard…", "dialog:fromClipboard", json!({})));
+        items.push(("Pivot Report with Measures…", "dialog:modelReport", json!({})));
+        menu_items(app, ui, &items);
     });
     sep(ui);
     ui.vertical(|ui| {

@@ -8,7 +8,10 @@ use gridcraft_model::{CalcSettings, LineIndex, Sheet, Workbook};
 use crate::{EngineError, Result};
 
 mod json_table;
+#[cfg(not(target_arch = "wasm32"))]
+mod parquet;
 mod sylk;
+mod xml_table;
 
 /// Native workbooks have a required sheets field. Keep malformed workbooks on
 /// the native reader's error path, and never save table imports over their source.
@@ -51,6 +54,8 @@ pub enum FileKind {
     Tsv,
     Json,
     JsonLines,
+    XmlTable,
+    Parquet,
     Html,
     /// SYLK symbolic link text (import only).
     Sylk,
@@ -69,6 +74,8 @@ impl FileKind {
             ext if craft_gridcraft_format::is_extension(ext) => FileKind::Json,
             "html" | "htm" => FileKind::Html,
             "jsonl" | "ndjson" => FileKind::JsonLines,
+            "xml" => FileKind::XmlTable,
+            "parquet" | "parq" => FileKind::Parquet,
             "slk" => FileKind::Sylk,
             _ => return None,
         })
@@ -378,6 +385,15 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             })?;
         return Ok((wb, report.warnings));
     }
+    if kind == Some(FileKind::Parquet) {
+        #[cfg(not(target_arch = "wasm32"))]
+        return parquet::read(bytes);
+        #[cfg(target_arch = "wasm32")]
+        return Err(EngineError::Other("Open Parquet files in the desktop app.".into()));
+    }
+    if kind == Some(FileKind::XmlTable) {
+        return xml_table::read(bytes);
+    }
     if json_data(kind, bytes) {
         return json_table::read(bytes, kind == Some(FileKind::JsonLines));
     }
@@ -639,6 +655,11 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
         // A workbook read from CSV keeps the separator it was read with (a `;` file stays `;`).
         FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, Some(wb.csv_delimiter.unwrap_or(b',')))).transpose().map(Option::unwrap_or_default),
         FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
+        #[cfg(not(target_arch = "wasm32"))]
+        FileKind::Parquet => parquet::write(wb),
+        #[cfg(target_arch = "wasm32")]
+        FileKind::Parquet => Err(EngineError::Other("Export Parquet files in the desktop app.".into())),
+        FileKind::XmlTable => Err(EngineError::Other("XML tables are supported for import only. Save as .xlsx.".into())),
         FileKind::JsonLines => Err(EngineError::Other("JSON Lines is supported for import only. Save as .xlsx.".into())),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),

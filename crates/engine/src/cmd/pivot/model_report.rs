@@ -1,0 +1,376 @@
+//! A model report with an optional many-to-one lookup. Materialize the result as ordinary cells, so it
+//! survives a workbook round trip without suggesting a live connection.
+use gridcraft_core::{MAX_COLS, MAX_ROWS, MAX_TEXT_CHARS, Value};
+use gridcraft_dax::pivot_table::{PivotLayout, PivotTable};
+use gridcraft_dax::{
+    BinaryOp, Binder, BoundExpr, Call, DataModel, Evaluator, Expr, ExprKind, Literal, Measure, ModelColumn, ModelTable, Name, NameRef, Scalar, Span,
+    column_ref, parse_expression, table_ref,
+};
+use serde::Deserialize;
+
+use super::{CellRef, EngineError, Json, Result, Session, create, edit, json, other, pv};
+
+#[derive(Deserialize)]
+struct Definition {
+    name: String,
+    formula: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Lookup {
+    table: String,
+    source: String,
+    key: String,
+    foreign_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Report {
+    lookup: Option<Lookup>,
+    table: Option<String>,
+    #[serde(default)]
+    calculated_columns: Vec<Definition>,
+    measures: Vec<Definition>,
+    #[serde(default)]
+    rows: Vec<String>,
+    #[serde(default)]
+    columns: Vec<String>,
+    grand_totals: Option<bool>,
+}
+
+fn problem(e: impl std::fmt::Display) -> EngineError {
+    other(format!("Model report: {e}"))
+}
+
+// The full language includes arbitrary table generators and nested scans. Keep
+// row expressions scalar and allow only one level of iteration in measures.
+fn check(expr: &Expr, measure: bool, model: &DataModel, refs: &mut Vec<usize>) -> Result<()> {
+    match &expr.kind {
+        ExprKind::Literal(_) => Ok(()),
+        ExprKind::Name(_) => {
+            if let BoundExpr::Measure(index) = Binder::new(model).bind_expression(expr).map_err(problem)? {
+                // Bound the work of evaluating dependent measures, including indirect scans.
+                if !measure || refs.len() >= 16 {
+                    return Err(problem("Use at most 16 measure references per formula, outside aggregates."));
+                }
+                refs.push(index);
+            }
+            Ok(())
+        }
+        ExprKind::Binary { op: BinaryOp::Concat, .. } => Err(problem("Text concatenation is not supported in model reports.")),
+        ExprKind::Unary { expr, .. } => check(expr, measure, model, refs),
+        ExprKind::Binary { left, right, .. } => {
+            check(left, measure, model, refs)?;
+            check(right, measure, model, refs)
+        }
+        ExprKind::Call(call) => {
+            let scalar = match call.name.text.to_ascii_uppercase().as_str() {
+                "FILTER" => {
+                    if let Some(table) = call.args.first() {
+                        if !matches!(&table.kind, ExprKind::Name(_) | ExprKind::Call(_)) {
+                            return Err(problem("FILTER needs a table."));
+                        }
+                        check(table, false, model, refs)?;
+                    }
+                    return call.args.iter().skip(1).try_for_each(|arg| check(arg, false, model, refs));
+                }
+                "CALCULATE" if measure => true,
+                "ALL" | "REMOVEFILTERS" | "RELATED" | "IF" | "DIVIDE" | "ABS" | "ROUND" | "BLANK" | "ISBLANK" | "COALESCE" => true,
+                "SUM" | "MIN" | "MAX" | "AVERAGE" | "COUNT" | "COUNTA" | "COUNTROWS" | "DISTINCTCOUNT" | "SUMX" | "AVERAGEX" if measure => false,
+                _ => return Err(problem(format!("{} is not supported in this expression.", call.name.text))),
+            };
+            call.args.iter().try_for_each(|arg| check(arg, measure && scalar, model, refs))
+        }
+        _ => Err(problem("Only scalar expressions and simple aggregate measures are supported.")),
+    }
+}
+
+// There are no external slicers in these snapshots. In a CALCULATE modifier
+// ALLSELECTED therefore clears the report grouping on the named columns, or
+// every table for its argument-free form.
+fn selection_modifiers(expr: &mut Expr, tables: &[ModelTable]) -> Result<()> {
+    match &mut expr.kind {
+        ExprKind::Unary { expr, .. } => selection_modifiers(expr, tables)?,
+        ExprKind::Binary { left, right, .. } => {
+            selection_modifiers(left, tables)?;
+            selection_modifiers(right, tables)?;
+        }
+        ExprKind::Call(call) => {
+            let mut clear_all = false;
+            for (i, arg) in call.args.iter_mut().enumerate() {
+                if i > 0
+                    && call.name.text.eq_ignore_ascii_case("CALCULATE")
+                    && let ExprKind::Call(modifier) = &mut arg.kind
+                    && modifier.name.text.eq_ignore_ascii_case("ALLSELECTED")
+                {
+                    modifier.name = Name::bare("ALL");
+                    if modifier.args.is_empty() {
+                        let first = tables.first().ok_or_else(|| problem("Missing source."))?;
+                        modifier.args.push(table_expr(&first.name));
+                        clear_all = true;
+                    }
+                }
+                selection_modifiers(arg, tables)?;
+            }
+            if clear_all {
+                for table in tables.iter().skip(1) {
+                    call.args.push(Expr::new(ExprKind::Call(Call { name: Name::bare("ALL"), args: vec![table_expr(&table.name)] }), Span::empty()));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn table_expr(name: &str) -> Expr {
+    Expr::new(ExprKind::Name(NameRef::unqualified(Name::quoted(name))), Span::empty())
+}
+
+fn check_dependencies(edges: &[Vec<usize>], index: usize, depth: usize, budget: &mut usize) -> Result<()> {
+    if depth > 8 || *budget == 0 {
+        return Err(problem("Measure references are cyclic or too complex."));
+    }
+    *budget -= 1;
+    for &next in edges.get(index).ok_or_else(|| problem("Missing measure."))? {
+        check_dependencies(edges, next, depth + 1, budget)?;
+    }
+    Ok(())
+}
+
+fn calculated_column(model: &mut DataModel, def: Definition) -> Result<()> {
+    let table = model.tables.first().ok_or_else(|| problem("Missing source."))?;
+    if model.column_index(0, &def.name).is_some() {
+        return Err(problem(format!("Duplicate column '{}'.", def.name)));
+    }
+    let expr = parse_expression(&def.formula).map_err(problem)?;
+    check(&expr, false, model, &mut Vec::new())?;
+    // Construct the call from the parsed expression, never by splicing user
+    // input into a formula. Each column can reference earlier columns.
+    let span = Span::empty();
+    let source = table_expr(&table.name);
+    let args = vec![source, Expr::literal(Literal::String(def.name.clone()), span), expr];
+    let call = Expr::new(ExprKind::Call(Call { name: Name::bare("ADDCOLUMNS"), args }), span);
+    let bound = Binder::new(model).bind_expression(&call).map_err(problem)?;
+    let result = Evaluator::new(model).map_err(problem)?.evaluate_table(&bound).map_err(problem)?;
+    let table = model.tables.first_mut().ok_or_else(|| problem("Missing source."))?;
+    table.columns.push(ModelColumn { name: def.name, data_type: None });
+    table.rows = result.rows;
+    Ok(())
+}
+
+fn scalar(v: Value) -> Result<Scalar> {
+    Ok(match v {
+        Value::Empty => Scalar::Blank,
+        Value::Number(n) => Scalar::Decimal(n),
+        Value::Bool(b) => Scalar::Boolean(b),
+        Value::Text(t) => Scalar::String(t.to_string()),
+        _ => return Err(problem("Resolve source errors and arrays before creating a report.")),
+    })
+}
+
+fn cell(v: Scalar) -> Result<Value> {
+    Ok(match v {
+        Scalar::Blank => Value::Empty,
+        Scalar::Boolean(b) => Value::Bool(b),
+        Scalar::Decimal(n) | Scalar::DateTime(n) => Value::number(n),
+        Scalar::Integer(n) => Value::number(n as f64),
+        Scalar::Currency(n) => Value::number(n as f64 / 10000.0),
+        Scalar::String(t) if t.chars().count() <= MAX_TEXT_CHARS => Value::text(t),
+        Scalar::String(_) => return Err(problem("A result is too long for a cell.")),
+    })
+}
+
+fn read_table(wb: &super::Workbook, source: &str, name: String) -> Result<ModelTable> {
+    let src = pv::read_source(wb, source, wb.active_sheet()).map_err(other)?;
+    let columns = src.headers.into_iter().map(|name| ModelColumn { name, data_type: None }).collect();
+    let rows = src.rows.into_iter().map(|row| row.into_iter().map(scalar).collect()).collect::<Result<Vec<_>>>()?;
+    Ok(ModelTable { name, columns, rows })
+}
+
+pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
+    let report = Report::deserialize(p).map_err(problem)?;
+    let source = create::source_param(s, p)?;
+    let wb = &s.doc()?.wb;
+    if wb.protected_structure {
+        return Err(other("The workbook is protected and cannot be changed."));
+    }
+    let (_, range) = pv::resolve_source(wb, &source, wb.active_sheet()).map_err(other)?;
+    if range.count() > 250_000 || u64::from(range.height()) * (u64::from(range.width()) + report.calculated_columns.len() as u64) > 500_000 {
+        return Err(problem("Use at most 250,000 source cells and 500,000 cells including calculated columns."));
+    }
+    if report.measures.is_empty() || report.measures.len() > 64 || report.calculated_columns.len() > 8 || report.rows.len() + report.columns.len() > 8
+    {
+        return Err(problem("Choose 1–64 measures, up to 8 calculated columns and up to 8 grouping fields."));
+    }
+    let name = report.table.unwrap_or_else(|| "Data".into());
+    if name.trim().is_empty()
+        || name.len() > 255
+        || report.measures.iter().chain(&report.calculated_columns).any(|d| d.name.trim().is_empty() || d.name.len() > 255 || d.formula.len() > 1024)
+    {
+        return Err(problem("Supply names of 1–255 bytes and formulas of at most 1024 bytes."));
+    }
+    let table = read_table(wb, &source, name.clone())?;
+    let mut model = DataModel { tables: vec![table], ..Default::default() };
+    if let Some(lookup) = report.lookup {
+        let (_, range) = pv::resolve_source(wb, &lookup.source, wb.active_sheet()).map_err(other)?;
+        if range.count() > 250_000 || lookup.table.trim().is_empty() || lookup.table.len() > 255 {
+            return Err(problem("Use a named lookup table with at most 250,000 cells."));
+        }
+        model.tables.push(read_table(wb, &lookup.source, lookup.table.clone())?);
+        model.relationships.push(gridcraft_dax::Relationship {
+            from_table: name.clone(),
+            from_column: lookup.foreign_key,
+            to_table: lookup.table,
+            to_column: lookup.key,
+            inactive: false,
+            bidirectional: false,
+        });
+        model.parse_formulas().map_err(problem)?;
+        let integrity = gridcraft_dax::validate_model(&model);
+        if integrity.relationships.iter().any(|r| r.duplicate_to_keys > 0 || r.blank_to_keys > 0 || r.orphan_keys > 0 || r.blank_from_keys > 0) {
+            return Err(problem("Lookup keys must be unique and nonblank. Every source key must match a lookup row."));
+        }
+    }
+    let scan_limit = 100_000.min(50_000_000 / model.tables.iter().map(|t| t.rows.len()).sum::<usize>().max(1));
+    for def in report.calculated_columns {
+        calculated_column(&mut model, def)?;
+    }
+    for def in report.measures {
+        model.measures.push(Measure { name: def.name, formula: def.formula, table: Some(name.clone()), format: None, expr: None });
+    }
+    model.parse_formulas().map_err(problem)?;
+    for measure in &mut model.measures {
+        selection_modifiers(measure.expr.as_mut().ok_or_else(|| problem("Missing measure expression."))?, &model.tables)?;
+    }
+    let mut edges = Vec::new();
+    for measure in &model.measures {
+        let mut refs = Vec::new();
+        check(measure.expr.as_ref().ok_or_else(|| problem("Missing measure expression."))?, true, &model, &mut refs)?;
+        edges.push(refs);
+    }
+    for index in 0..edges.len() {
+        check_dependencies(&edges, index, 0, &mut 128)?;
+    }
+    let fields = |fields: Vec<String>| {
+        fields
+            .into_iter()
+            .map(|f| {
+                if f.contains('[') && f.ends_with(']') && model.column_index(0, &f).is_none() {
+                    f
+                } else {
+                    format!("{}{}", table_ref(&name), column_ref(&f))
+                }
+            })
+            .collect()
+    };
+    let first = model.measures.first().ok_or_else(|| problem("A measure is required."))?;
+    let result = PivotTable::new("Report", &first.name)
+        .with_values(model.measures.iter().map(|m| m.name.clone()).collect())
+        .with_row_fields(fields(report.rows))
+        .with_column_fields(fields(report.columns))
+        .with_layout(PivotLayout::Tabular)
+        .with_grand_totals(report.grand_totals.unwrap_or(true))
+        .with_max_cells(scan_limit)
+        .render(&model)
+        .map_err(problem)?;
+    let height = result.rows.len() + 1;
+    let width = result.columns.len();
+    if width == 0 || width > MAX_COLS as usize || height > MAX_ROWS as usize {
+        return Err(problem("The report does not fit on a sheet."));
+    }
+    let headers = result.columns.into_iter().map(|col| Scalar::String(col.name)).collect();
+    let (at, response) = edit(s, |cx| {
+        let at = create::insert_sheet_before_active(cx);
+        let sheet = cx.wb.sheet_mut(at).ok_or(EngineError::NoDocument)?;
+        for (r, row) in std::iter::once(headers).chain(result.rows).enumerate() {
+            for (c, value) in row.into_iter().enumerate() {
+                sheet.set_value(CellRef::new(r as u32, c as u32), cell(value)?);
+            }
+        }
+        let response = json!({"sheet":sheet.name,"source":source,"rows":height,"columns":width,"snapshot":true});
+        cx.wb.set_active_sheet(at);
+        *cx.sel = crate::Selection::default();
+        cx.structural = true;
+        Ok((at, response))
+    })?;
+    let doc = s.doc_mut()?;
+    doc.sheet_selections.insert(at.min(doc.sheet_selections.len()), crate::Selection::default());
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sales() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range":"A1","values":[["Region","Price","Qty"],["East",2,3],["East",5,2],["West",7,1]]})).unwrap();
+        s
+    }
+
+    #[test]
+    fn row_products_are_aggregated_in_group_and_total_contexts() {
+        let mut s = sales();
+        let result = s
+            .execute(
+                "pivot.modelReport",
+                json!({"source":"A1:C4","rows":["Region"],
+            "calculatedColumns":[{"name":"Revenue","formula":"Data[Price]*Data[Qty]"}],
+            "measures":[{"name":"Total","formula":"SUM(Data[Revenue])"},{"name":"Mean","formula":"AVERAGE(Data[Revenue])"}]}),
+            )
+            .unwrap();
+        assert_eq!(result["snapshot"], true);
+        let sheet = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(16.0));
+        assert_eq!(sheet.value(CellRef::new(3, 1)), Value::Number(23.0));
+        assert_eq!(sheet.value(CellRef::new(3, 2)), Value::Number(23.0 / 3.0));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.sheets.len(), 1);
+    }
+
+    #[test]
+    fn dependent_measures_and_columns_see_previous_results() {
+        let mut s = sales();
+        s.execute("pivot.modelReport", json!({
+            "source":"A1:C4","table":"Order lines",
+            "calculatedColumns":[{"name":"Revenue","formula":"'Order lines'[Price]*'Order lines'[Qty]"},{"name":"Tax","formula":"[Revenue]*0.25"}],
+            "measures":[{"name":"Tax total","formula":"SUM('Order lines'[Tax])"},{"name":"Gross","formula":"[Tax total]+SUM('Order lines'[Revenue])"}]
+        })).unwrap();
+        let sheet = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(28.75));
+    }
+
+    #[test]
+    fn lookup_groups_and_selection_totals_use_the_same_relationship() {
+        let mut s = sales();
+        s.execute("range.setValues", json!({"range":"E1","values":[["ID","Area"],["East","A"],["West","B"]]})).unwrap();
+        s.execute(
+            "pivot.modelReport",
+            json!({"source":"A1:C4","lookup":{"source":"E1:F3","table":"Places","foreignKey":"Region","key":"ID"},
+            "rows":["Places[Area]"],"measures":[
+                {"name":"Revenue","formula":"SUMX(Data,Data[Price]*Data[Qty])"},
+                {"name":"Share","formula":"DIVIDE([Revenue],CALCULATE([Revenue],ALLSELECTED()))"},
+                {"name":"Large","formula":"COUNTROWS(FILTER(Data,Data[Qty]>1))"}
+            ]}),
+        )
+        .unwrap();
+        let sheet = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sheet.value(CellRef::new(1, 0)), Value::text("A"));
+        assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(16.0));
+        assert_eq!(sheet.value(CellRef::new(1, 2)), Value::Number(16.0 / 23.0));
+        assert_eq!(sheet.value(CellRef::new(1, 3)), Value::Number(2.0));
+    }
+
+    #[test]
+    fn report_errors_leave_source_untouched() {
+        let mut s = sales();
+        for formula in ["SUM(Data[Missing])", "SUMX(Data, SUMX(Data, 1))"] {
+            assert!(s.execute("pivot.modelReport", json!({"source":"A1:C4","measures":[{"name":"Bad","formula":formula}]})).is_err());
+            assert_eq!(s.doc().unwrap().wb.sheets.len(), 1);
+        }
+    }
+}

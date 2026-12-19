@@ -14,6 +14,7 @@ gridcraft-numfmt = { workspace = true }
 gridcraft-formula = { workspace = true }
 gridcraft-functions = { workspace = true }
 gridcraft-model = { workspace = true }
+gridcraft-dax = { workspace = true }
 gridcraft-calc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -22,6 +23,7 @@ thiserror = { workspace = true }
 log = { workspace = true }
 gridcraft-xlsx = { workspace = true }
 craft-csv = { workspace = true }
+craft-xml = { workspace = true }
 craft-gridcraft-format = { workspace = true }
 gridcraft-chart = { workspace = true }
 gridcraft-pdf = { workspace = true }
@@ -32,6 +34,7 @@ url = "2.5"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cap-std = "4.0.3"
+gridcraft-parquet = { path = "../parquet" }
 getrandom = "0.4"
 
 [dev-dependencies]

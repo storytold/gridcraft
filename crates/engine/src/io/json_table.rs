@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, MAX_TEXT_CHARS, Value};
 use gridcraft_model::{Sheet, Workbook};
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor, value::SeqAccessDeserializer};
 use serde_json::Value as Json;
 
 use crate::{EngineError, Result};
@@ -38,25 +39,36 @@ pub(super) fn read(bytes: &[u8], lines: bool) -> Result<(Workbook, Vec<String>)>
             }
             parse(line).and_then(|row| table.push(row)).map_err(|e| EngineError::Other(format!("JSON line {}: {e}", index + 1)))?;
         }
+    } else if bytes.trim_ascii_start().starts_with(b"[") {
+        for row in parse::<Vec<Row>>(bytes)? {
+            table.push(row)?;
+        }
     } else {
-        let mut root = parse(bytes)?;
-        if root.get("sheets").is_some() {
+        let Row::Record(fields) = parse(bytes)? else {
+            return Err(EngineError::Other("Expected a JSON object or array of rows.".into()));
+        };
+        if fields.iter().any(|(key, _)| key == "sheets") {
             return Err(EngineError::Other("The JSON workbook could not be read.".into()));
         }
         // Only unwrap a collection when every sibling is metadata. Never fetch a continuation URL.
-        if root.get("value").is_some_and(Json::is_array) && root.as_object().is_some_and(|m| m.keys().all(|k| k == "value" || k.starts_with('@'))) {
-            if root.get("@odata.nextLink").or_else(|| root.get("@nextLink")).is_some() {
+        if fields.iter().any(|(key, value)| key == "value" && value.is_array())
+            && fields.iter().all(|(key, _)| key == "value" || key.starts_with('@'))
+        {
+            if fields.iter().any(|(key, _)| matches!(key.as_str(), "@odata.nextLink" | "@nextLink")) {
                 warnings.push("Only the records in this file were imported. The response links to another page.".into());
             }
-            root = root["value"].take();
-        }
-        match root {
-            Json::Array(rows) => {
-                for row in rows {
-                    table.push(row)?;
-                }
+            // Nested values normally become single cells. Decode the collection from the original
+            // bytes so its rows retain source order too, releasing the first parse before doing so.
+            drop(fields);
+            #[derive(serde::Deserialize)]
+            struct Collection {
+                value: Vec<Row>,
             }
-            row => table.push(row)?,
+            for row in parse::<Collection>(bytes)?.value {
+                table.push(row)?;
+            }
+        } else {
+            table.push(Row::Record(fields))?;
         }
     }
     if table.width == 0 {
@@ -68,7 +80,40 @@ pub(super) fn read(bytes: &[u8], lines: bool) -> Result<(Workbook, Vec<String>)>
     Ok((wb, warnings))
 }
 
-fn parse(bytes: &[u8]) -> Result<Json> {
+// Read only the row's immediate fields in source order. Using a serde_json::Value here
+// would sort the keys before the table can assign first-seen column numbers.
+enum Row {
+    Record(Vec<(String, Json)>),
+    Array(Vec<Json>),
+}
+
+impl<'de> Deserialize<'de> for Row {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct RowVisitor;
+        impl<'de> Visitor<'de> for RowVisitor {
+            type Value = Row;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON record or an array of fields")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Row, M::Error> {
+                let mut fields = Vec::new();
+                while let Some(field) = map.next_entry()? {
+                    fields.push(field);
+                }
+                Ok(Row::Record(fields))
+            }
+
+            fn visit_seq<S: SeqAccess<'de>>(self, seq: S) -> std::result::Result<Row, S::Error> {
+                Vec::deserialize(SeqAccessDeserializer::new(seq)).map(Row::Array)
+            }
+        }
+        deserializer.deserialize_any(RowVisitor)
+    }
+}
+
+fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     if bytes.len() > MAX_DOCUMENT_BYTES {
         return Err(EngineError::Other("A JSON document or individual JSON line exceeds 8 MiB.".into()));
     }
@@ -86,37 +131,40 @@ struct Table<'a> {
 }
 
 impl Table<'_> {
-    fn push(&mut self, row: Json) -> Result<()> {
-        let record = row.is_object();
+    fn push(&mut self, row: Row) -> Result<()> {
+        let record = matches!(row, Row::Record(_));
         if self.records.is_none() {
             self.height = u32::from(record);
             self.records = Some(record);
         }
-        if self.records != Some(record) || !(record || row.is_array()) {
+        if self.records != Some(record) {
             return Err(EngineError::Other("JSON rows must all be objects or all be arrays.".into()));
         }
         let index = self.height;
         self.height += 1;
         self.check_size()?;
-        if let Json::Object(fields) = row {
-            for (key, value) in fields {
-                let col = if let Some(&col) = self.columns.get(&key) {
-                    col
-                } else {
-                    let col = self.width;
-                    self.width += 1;
-                    self.check_size()?;
-                    self.sheet.set_value(CellRef::new(0, col), text(&key)?);
-                    self.columns.insert(key, col);
-                    col
-                };
-                self.put(index, col, value)?;
+        match row {
+            Row::Record(fields) => {
+                for (key, value) in fields {
+                    let col = if let Some(&col) = self.columns.get(&key) {
+                        col
+                    } else {
+                        let col = self.width;
+                        self.width += 1;
+                        self.check_size()?;
+                        self.sheet.set_value(CellRef::new(0, col), text(&key)?);
+                        self.columns.insert(key, col);
+                        col
+                    };
+                    self.put(index, col, value)?;
+                }
             }
-        } else if let Json::Array(fields) = row {
-            self.width = self.width.max(fields.len() as u32);
-            self.check_size()?;
-            for (col, value) in fields.into_iter().enumerate() {
-                self.put(index, col as u32, value)?;
+            Row::Array(fields) => {
+                self.width = self.width.max(fields.len() as u32);
+                self.check_size()?;
+                for (col, value) in fields.into_iter().enumerate() {
+                    self.put(index, col as u32, value)?;
+                }
             }
         }
         Ok(())
@@ -131,7 +179,11 @@ impl Table<'_> {
 
     fn put(&mut self, row: u32, col: u32, json: Json) -> Result<()> {
         let value = match json {
-            Json::Null => return Ok(()),
+            Json::Null => {
+                // Keep the previous decoder's last-value-wins behavior for repeated field names.
+                self.sheet.remove_cell(CellRef::new(row, col));
+                return Ok(());
+            }
             Json::Bool(b) => Value::Bool(b),
             Json::String(s) => text(&s)?,
             Json::Number(n) => {
@@ -163,6 +215,30 @@ fn text(s: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn columns_follow_source_order_across_record_containers() {
+        for (input, lines) in [
+            (r#"[{"z":1,"b":2},{"b":3,"a":4}]"#, false),
+            (r#"{"value":[{"z":1,"b":2},{"b":3,"a":4}]}"#, false),
+            ("{\"z\":1,\"b\":2}\n{\"b\":3,\"a\":4}", true),
+        ] {
+            let (book, _) = read(input.as_bytes(), lines).unwrap();
+            let sheet = book.sheet(0).unwrap();
+            let at = |r, c| sheet.value(CellRef::new(r, c));
+            assert_eq!([at(0, 0), at(0, 1), at(0, 2)], ["z", "b", "a"].map(Value::text));
+            assert_eq!([at(2, 0), at(2, 1), at(2, 2)], [Value::Empty, Value::Number(3.0), Value::Number(4.0)]);
+        }
+    }
+
+    #[test]
+    fn single_record_preserves_order_and_a_repeated_field_can_end_in_null() {
+        let (book, _) = read(br#"{"z":1,"a":2,"z":null}"#, false).unwrap();
+        let sheet = book.sheet(0).unwrap();
+        assert_eq!(sheet.value(CellRef::new(0, 0)), Value::text("z"));
+        assert_eq!(sheet.value(CellRef::new(1, 0)), Value::Empty);
+        assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(2.0));
+    }
 
     #[test]
     fn lines_add_columns_without_shifting_values_or_evaluating_text() {

@@ -24,6 +24,7 @@ mod charts;
 mod create;
 mod fields;
 mod layout;
+mod model_report;
 mod params;
 
 use charts::{insert_pivot_chart, recommended};
@@ -33,6 +34,15 @@ use layout::{change_source, collapse, delete, filter, grand_totals, group, layou
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(
+            "pivot.modelReport",
+            "Model Report",
+            [],
+            None,
+            "{source?: range or table, table?: model name (Data), lookup?: {source, table, foreignKey, key}, calculatedColumns?: [{name, formula}], measures: [{name, formula}], rows?: [field], columns?: [field], grandTotals?: bool} → static report on a new sheet. Supports row arithmetic and aggregate measures.",
+            has_doc,
+            model_report::run
+        ),
         cmd!(
             "insert.pivotTable",
             "PivotTable",
