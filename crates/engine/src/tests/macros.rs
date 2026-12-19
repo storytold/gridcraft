@@ -2514,3 +2514,28 @@ fn a_step_that_deletes_a_form_control_after_a_partial_footprint_is_caught() {
     s.execute("macro.run", json!({"name": "Drop", "inputs": "A1", "overwrite": true})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().controls.is_empty());
 }
+
+#[test]
+fn workbook_refresh_requires_approval_and_clears_stale_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("report.xlsx");
+    let mut report = s();
+    set(&mut report, "A1", "Item");
+    set(&mut report, "A2", "Apples");
+    std::fs::write(&path, crate::io::save_bytes(&report.doc().unwrap().wb, "report.xlsx").unwrap()).unwrap();
+
+    let mut inventory = s();
+    set(&mut inventory, "B4", "Stale");
+    set(&mut inventory, "C4", "Keep");
+    let step = json!({"command":"data.getData","params":{"path":path,"sourceSheet":"Sheet1","replaceRange":"Sheet1!B2:B4"}});
+    put(&mut inventory, json!({"name":"Refresh","steps":[step],"permissions":["data.getData"]}));
+    assert!(matches!(inventory.execute("macro.run", json!({"name":"Refresh"})), Err(EngineError::Approve(_))));
+    assert!(v(&inventory, "B2").is_empty());
+    assert!(matches!(inventory.execute("macro.run", json!({"name":"Refresh","approve":true})), Err(EngineError::Confirm(_))));
+    assert_eq!(v(&inventory, "B4"), gridcraft_core::Value::text("Stale"));
+    assert!(v(&inventory, "B2").is_empty());
+    inventory.execute("macro.run", json!({"name":"Refresh","overwrite":true})).unwrap();
+    assert_eq!(v(&inventory, "B3"), gridcraft_core::Value::text("Apples"));
+    assert!(v(&inventory, "B4").is_empty());
+    assert_eq!(v(&inventory, "C4"), gridcraft_core::Value::text("Keep"));
+}

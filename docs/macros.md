@@ -64,6 +64,51 @@ This page describes the engine, its commands and the macro interface in the wind
   itself (`timeLimit` to change the time; the web build has no clock, so there only the step and
   parameter limits apply). The debugger gives each of its actions the time limit on its own.
 
+## Refresh an inventory sheet from a local workbook
+
+On desktop, `data.getData` can import saved values from a workbook such as an
+`.xls` or `.xlsx` report. This macro reads the used cells of the sheet named
+`Report` each time it runs. Create an `Inventory` sheet first and reserve
+`B2:E500` for the import, including any headers in the source.
+
+```json
+{
+  "name": "RefreshStock",
+  "permissions": ["data.getData"],
+  "steps": [
+    {
+      "command": "data.getData",
+      "params": {
+        "path": "C:\\Reports\\stock.xls",
+        "sourceSheet": "Report",
+        "replaceRange": "Inventory!B2:E500"
+      }
+    }
+  ]
+}
+```
+
+Change the path and sheet names to match your files. Review the file access request and
+confirm overwriting existing data when prompted. **Every cell inside the reserved rectangle
+can be replaced or cleared**, including formulas. Shorter or narrower reports clear old
+values left over within that rectangle. The import preserves destination formatting.
+A report that does not fit fails before writing. The target must be on a visible,
+unprotected sheet and must avoid merged cells, spills, table headers and totals.
+
+To discover sheet names, used ranges and named tables, call `data.getData` with
+`{"path":"C:\\Reports\\stock.xls","navigator":true}`. This returns `sheets`
+and `warnings` without importing. Omit `sourceSheet` for a single-sheet report,
+or select a named table with `sourceTable`. To import a rectangle on a sheet,
+supply `sourceRange` such as `"A2:D20"` instead of `sourceTable`.
+
+For a one-time copy, use `at` such as `"Inventory!B2"` instead of `replaceRange`
+to leave surrounding values intact. With neither, the command adds a sheet
+and accepts an optional new `sheet` name. Source formulas and macros do not run.
+Formula results come from the file and may be stale. Missing cached results
+import as blanks with a warning. An entirely empty selection or a different workbook
+date system stops the import. Both source and replacement areas are limited to
+10,000,000 cells each.
+
 ## Tokens
 
 References in step parameters can be tokens, worked out when the step runs:
