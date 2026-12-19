@@ -477,8 +477,9 @@ pub(crate) fn yearfrac_core(sys: DateSystem, s: i64, e: i64, basis: i64) -> R<f6
                 days / year_len
             } else {
                 let years = (d2.year - d1.year + 1) as f64;
-                let span = ymd_serial(sys, d2.year as i64 + 1, 1, 1).unwrap_or(e + 1) - ymd_serial(sys, d1.year as i64, 1, 1).unwrap_or(s);
-                days / (span as f64 / years)
+                // Real calendar-year lengths: 1900-system serials would count the fictitious 29 February 1900 (#4098).
+                let span: f64 = (d1.year..=d2.year).map(|y| if is_leap(y) { 366.0 } else { 365.0 }).sum();
+                days / (span / years)
             }
         }
         2 => days / 360.0,
@@ -496,7 +497,16 @@ fn yearfrac(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let sys = c.date_system();
     let s = day_arg(a, 0, sys)?;
     let e = day_arg(a, 1, sys)?;
-    let basis = if has(a, 2) { to_int(num(a, 2)?)? } else { 0 };
+    let basis = if has(a, 2) {
+        let raw = num(a, 2)?;
+        // Excel rejects any negative basis before truncation: -0.9 would truncate to 0 and slip through.
+        if raw < 0.0 {
+            return Err(CellError::Num);
+        }
+        to_int(raw)?
+    } else {
+        0
+    };
     num_val(yearfrac_core(sys, s, e, basis)?)
 }
 
@@ -839,6 +849,21 @@ mod tests {
     }
 
     #[test]
+    fn yearfrac_basis1_final_supported_year_counts_whole_year() {
+        // Issue #4100: January 1 of year 10000 has no serial; 9997..=9999 each have 365 days.
+        close(ev("YEARFRAC", vec![n(d(9997.0, 3.0, 1.0)), n(d(9999.0, 3.0, 1.0)), n(1.0)]), 2.0);
+        close(ev("YEARFRAC", vec![n(d(9997.0, 3.0, 1.0)), n(d(9999.0, 12.0, 31.0)), n(1.0)]), 1035.0 / 365.0);
+        close(ev("YEARFRAC", vec![n(d(9996.0, 3.0, 1.0)), n(d(9999.0, 3.0, 1.0)), n(1.0)]), 1095.0 / (1461.0 / 4.0));
+    }
+
+    #[test]
+    fn yearfrac_actual_average_year_ignores_fictitious_1900_leap_day() {
+        // #4098: 1900 and 1901 each have 365 days, so the average year is 365 and 366 elapsed days give 366/365 (Excel 16).
+        close(ev("YEARFRAC", vec![n(d(1900.0, 3.0, 1.0)), n(d(1901.0, 3.0, 2.0)), n(1.0)]), 1.002_739_726_027_397_4);
+        close(ev("YEARFRAC", vec![n(d(1900.0, 3.0, 1.0)), n(d(1901.0, 3.0, 2.0)), n(3.0)]), 1.002_739_726_027_397_4);
+    }
+
+    #[test]
     fn yearfrac_basis0_feb_end_to_31() {
         // Excel 16: a February-end start keeps its original day for the end-31 test, so 31 days.
         close(ev("YEARFRAC", vec![n(d(2021.0, 2.0, 28.0)), n(d(2021.0, 3.0, 31.0)), n(0.0)]), 0.086_111_111_111_111_11);
@@ -848,6 +873,19 @@ mod tests {
         close(ev("YEARFRAC", vec![n(d(2021.0, 1.0, 30.0)), n(d(2021.0, 3.0, 31.0)), n(0.0)]), 1.0 / 6.0);
         close(ev("YEARFRAC", vec![n(d(2020.0, 2.0, 29.0)), n(d(2021.0, 2.0, 28.0)), n(0.0)]), 1.0);
         close(ev("YEARFRAC", vec![n(d(2021.0, 2.0, 28.0)), n(d(2021.0, 2.0, 28.0)), n(0.0)]), 0.0);
+    }
+
+    #[test]
+    fn yearfrac_rejects_negative_fractional_basis() {
+        // Excel rejects any negative basis: -0.9 must not truncate to 0.
+        let (s, e) = (n(d(2024.0, 1.0, 15.0)), n(d(2025.0, 6.0, 30.0)));
+        is_err(ev("YEARFRAC", vec![s.clone(), e.clone(), n(-0.9)]), CellError::Num);
+        // A positive fraction still truncates to basis 0.
+        let whole = match ev("YEARFRAC", vec![s.clone(), e.clone(), n(0.0)]) {
+            Value::Number(x) => x,
+            v => panic!("YEARFRAC basis 0 gave {v:?}"),
+        };
+        close_tol(ev("YEARFRAC", vec![s, e, n(0.9)]), whole, 1e-12);
     }
 
     #[test]

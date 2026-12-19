@@ -293,23 +293,22 @@ impl NumberFormat {
     }
 
     /// Formats a number. The flag is true when the value cannot be shown (date out of range).
-    fn format_number(&self, n: f64, sys: DateSystem) -> (Formatted, bool) {
-        let general = |n: f64| Formatted {
-            text: format_general_fit(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()),
-            color: None,
-            fill: None,
-            numeric: true,
-        };
+    /// With `full`, General is not narrowed to the cell width but written by [`general_full`].
+    fn format_number(&self, n: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
+        let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { format_general_fit(n, width) };
+        let general =
+            |n: f64| Formatted { text: general_text(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()), color: None, fill: None, numeric: true };
         if self.is_general() {
             return (general(n), false);
         }
         let Some((sec, drop_sign)) = self.select(n) else { return (general(n), false) };
         let minus = n < 0.0 && !drop_sign;
         let out: Option<Out> = match sec.kind {
-            SecKind::Text => Some(render::render_text(sec, &format_general_fit(n, GENERAL_WIDTH).unwrap_or_default())),
+            SecKind::Text => Some(render::render_text(sec, &general_text(n, GENERAL_WIDTH).unwrap_or_default())),
             SecKind::General => {
                 let width = if minus { GENERAL_WIDTH - 1 } else { GENERAL_WIDTH };
-                Some(render::render_general(sec, n.abs(), width))
+                let text = general_text(n.abs(), width).unwrap_or_else(|| "#".repeat(width.clamp(1, 11)));
+                Some(render::render_general(sec, &text))
             }
             SecKind::Date => {
                 if minus {
@@ -405,36 +404,119 @@ impl NumberFormat {
 
 /// Formats a cell value for display.
 pub fn format_value(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted {
+    format_value_with(v, fmt, sys, false)
+}
+
+/// Formats a cell value as Save As CSV/Text writes it: like [`format_value`], except that a number
+/// shown as General (a General or Text section, with or without colour and literals) is not
+/// narrowed to the cell width but written by `general_full`: `124412140710`, not `1.24412E+11`.
+/// Excel writes the cell display here; GridCraft keeps the digits.
+pub fn format_value_full(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted {
+    format_value_with(v, fmt, sys, true)
+}
+
+/// General for Save As CSV/Text: the text `&` gives (15 significant digits), but never with an
+/// exponent, because reopening the file would give the cell a scientific format that rounds it
+/// on the next save. Where `&` writes an exponent, a number of 1 or more is written as the
+/// shortest digits that read back as the same value (every integer f64 holds below 1e16 exactly,
+/// so 16-digit card numbers survive), and a smaller one as its 15 significant digits in full.
+fn general_full(n: f64) -> String {
+    let text = gridcraft_core::number_to_text(n);
+    if !text.contains('E') {
+        text
+    } else if n.abs() >= 1.0 {
+        format!("{n}")
+    } else {
+        let mag: i32 = format!("{n:.14e}").split_once('e').and_then(|(_, e)| e.parse().ok()).unwrap_or(0);
+        gridcraft_core::value::trim_decimal(&format!("{:.*}", (14 - mag).max(0) as usize, n))
+    }
+}
+
+fn format_value_with(v: &Value, fmt: &NumberFormat, sys: DateSystem, full: bool) -> Formatted {
     match v {
         Value::Empty => Formatted::default(),
         Value::Number(n) if !n.is_finite() => Formatted { text: CellError::Num.as_str().into(), ..Formatted::default() },
-        Value::Number(n) => fmt.format_number(*n, sys).0,
+        Value::Number(n) => fmt.format_number(*n, sys, full).0,
         Value::Text(t) => fmt.format_text(t),
         Value::Bool(b) => Formatted { text: if *b { "TRUE" } else { "FALSE" }.into(), ..Formatted::default() },
         Value::Error(e) => Formatted { text: e.as_str().into(), ..Formatted::default() },
         Value::Array(a) => match a.data.first() {
             Some(Value::Array(_)) | None => Formatted::default(),
-            Some(first) => format_value(first, fmt, sys),
+            Some(first) => format_value_with(first, fmt, sys, full),
         },
     }
 }
 
-/// A small per-thread cache of parsed format codes for callers that format many values with the
-/// same code (`TEXT` over a range, chart labels). A parsed format depends on the code text only
-/// (the date system and values are applied when formatting), so the code is the whole key.
+/// A per-thread cache of parsed format codes, used by every caller that formats many values (cell
+/// display, `TEXT` over a range, chart labels). Its budget accounts for retained format storage.
+/// A parsed format depends on the code text only (the date system and values are applied when
+/// formatting), so the code is the whole key.
 mod parse_cache {
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::mem::size_of;
 
-    use super::NumberFormat;
+    use super::{MAX_FORMAT_CODE_CHARS, NumberFormat, Section, Tok};
 
-    /// Most codes kept per thread. A full cache is emptied, so memory stays bounded.
-    pub(super) const CAPACITY: usize = 64;
-    /// Longer codes are parsed every time and never stored.
-    pub(super) const MAX_CODE_LEN: usize = 256;
+    /// Budget for one generation's live entries. The map can retain spare buckets and callers may
+    /// keep format clones after eviction, so this is not a bound on total allocator use.
+    const GENERATION_BYTES: usize = 1 << 20;
+    /// Allowance for the map entry, the shared format header and allocation overhead.
+    const ENTRY_BYTES: usize = 384;
+    /// Longer codes are parsed every time and never stored. Every code within the character limit
+    /// fits (a character is at most 4 bytes); a longer one parses as General at once.
+    pub(super) const MAX_CODE_LEN: usize = 4 * MAX_FORMAT_CODE_CHARS;
+
+    /// Two generations: new codes go into `recent`; when the next code would take it past
+    /// `GENERATION_BYTES` it becomes `older` and the previous `older` is dropped. A code found
+    /// in `older` moves back to `recent`, so codes still in use survive.
+    #[derive(Default)]
+    struct Cache {
+        recent: HashMap<String, NumberFormat>,
+        /// Estimated bytes held by `recent`.
+        recent_bytes: usize,
+        older: HashMap<String, NumberFormat>,
+    }
+
+    impl Cache {
+        fn get(&mut self, code: &str) -> NumberFormat {
+            if let Some(f) = self.recent.get(code) {
+                return f.clone();
+            }
+            let (code, f) = self.older.remove_entry(code).unwrap_or_else(|| (code.to_string(), NumberFormat::parse(code)));
+            self.insert(code, f.clone());
+            f
+        }
+
+        fn insert(&mut self, code: String, f: NumberFormat) {
+            let parsed = &f.inner;
+            let token_bytes = parsed
+                .sections
+                .iter()
+                .map(|section| {
+                    let text_bytes = section
+                        .toks
+                        .iter()
+                        .map(|tok| match tok {
+                            Tok::Lit(text) | Tok::FixedDenom(text) => text.capacity(),
+                            _ => 0,
+                        })
+                        .sum::<usize>();
+                    section.toks.capacity() * size_of::<Tok>() + text_bytes
+                })
+                .sum::<usize>();
+            let bytes = ENTRY_BYTES + code.capacity() + parsed.code.capacity() + parsed.sections.capacity() * size_of::<Section>() + token_bytes;
+            if self.recent_bytes + bytes > GENERATION_BYTES && !self.recent.is_empty() {
+                self.older = std::mem::take(&mut self.recent);
+                self.recent_bytes = 0;
+            }
+            self.recent_bytes += bytes;
+            self.recent.insert(code, f);
+        }
+    }
 
     thread_local! {
-        static CACHE: RefCell<HashMap<String, NumberFormat>> = RefCell::new(HashMap::new());
+        static CACHE: RefCell<Cache> = RefCell::default();
     }
 
     pub(super) fn get(code: &str) -> NumberFormat {
@@ -442,21 +524,7 @@ mod parse_cache {
             return NumberFormat::parse(code);
         }
         // Not usable (thread shutting down, re-entered): parse without the cache.
-        let cached = CACHE
-            .try_with(|c| {
-                let mut c = c.try_borrow_mut().ok()?;
-                if let Some(f) = c.get(code) {
-                    return Some(f.clone());
-                }
-                let f = NumberFormat::parse(code);
-                if c.len() >= CAPACITY {
-                    c.clear();
-                }
-                c.insert(code.to_string(), f.clone());
-                Some(f)
-            })
-            .ok()
-            .flatten();
+        let cached = CACHE.try_with(|c| Some(c.try_borrow_mut().ok()?.get(code))).ok().flatten();
         cached.unwrap_or_else(|| NumberFormat::parse(code))
     }
 
@@ -479,7 +547,7 @@ mod parse_cache {
     /// Empties this thread's cache (tests only).
     #[cfg(test)]
     pub(super) fn clear() {
-        let _ = CACHE.try_with(|c| c.borrow_mut().clear());
+        let _ = CACHE.try_with(|c| *c.borrow_mut() = Cache::default());
     }
 }
 
@@ -525,7 +593,7 @@ pub fn text_function(v: &Value, code: &str, sys: DateSystem) -> Result<String, C
     if !n.is_finite() {
         return Err(CellError::Num);
     }
-    let (f, overflow) = fmt.format_number(n, sys);
+    let (f, overflow) = fmt.format_number(n, sys, false);
     if overflow { Err(CellError::Value) } else { Ok(f.text) }
 }
 
