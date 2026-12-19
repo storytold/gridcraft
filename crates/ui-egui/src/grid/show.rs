@@ -6,7 +6,7 @@ use super::interact::{interact, paint_freeze_handles};
 use super::menus::{context_menu, error_check_tag, fill_menu, fill_options_tag, filter_menu, header_menu, object_menu};
 use super::quadrant::{LabelHit, QuadrantPaint, mirror_painted, paint_quadrant};
 use super::selection::{SelectionPaintInput, paint_selection};
-use super::tables::{TableHeading, paint_filter_button, table_headings};
+use super::tables::{paint_filter_button, table_headings};
 use super::{
     Align2, Arc, CfCache, Color32, DISPLAY_SCALE, Drag, MAX_COLS, MAX_ROWS, Painter, PaneQuad, RangeRef, Rect, Sense, Sheet, SheetApp, Stroke,
     StrokeKind, Tokens, WHEEL_ZOOM_IDLE, WheelZoom, Workbook, col_to_letters, heading_font_size, json, pos2, theme, vec2, wheel_zoom_step,
@@ -233,8 +233,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     }
     // Headers.
     if sh.show_headings {
-        let headings = table_headings(&geo, sh, sel.active);
-        paint_headers(&painter, &geo, sh, &sel, &t, &quads, &headings);
+        paint_headers(&painter, &geo, sh, &sel, &t, &quads, resp.id);
         paint_freeze_handles(&painter, &geo, sh, &app.grid.drag, &t);
     }
     crate::outline::paint(&painter, &geo, sh, &t);
@@ -608,6 +607,10 @@ pub(crate) fn horizontal_scrollbar(app: &mut SheetApp, ui: &mut egui::Ui, track:
     }
 }
 
+fn accesskit_bounds(rect: Rect) -> egui::accesskit::Rect {
+    egui::accesskit::Rect { x0: rect.min.x.into(), y0: rect.min.y.into(), x1: rect.max.x.into(), y1: rect.max.y.into() }
+}
+
 pub(crate) fn paint_headers(
     p: &Painter,
     geo: &Geo,
@@ -615,8 +618,44 @@ pub(crate) fn paint_headers(
     sel: &gridcraft_engine::Selection,
     t: &Tokens,
     quads: &[PaneQuad],
-    headings: &[TableHeading],
+    grid_id: egui::Id,
 ) {
+    use egui::accesskit::Role;
+
+    let headings = table_headings(geo, sh, sel.active);
+    let grid_bounds = geo.rect.intersect(p.clip_rect());
+    let accessible = p
+        .ctx()
+        .accesskit_node_builder(grid_id, |node| {
+            node.set_role(Role::Grid);
+            node.set_label(sh.name.as_str());
+            node.set_bounds(accesskit_bounds(grid_bounds));
+            node.set_row_count(MAX_ROWS as usize);
+            node.set_column_count(MAX_COLS as usize);
+            node.set_multiselectable();
+        })
+        .is_some();
+    // Headers are painted, not widgets. Keep a single node per sheet and index across panes
+    // without adding hit targets that would intercept selection or resize gestures.
+    let expose_header = |role: Role, index: u32, visible: Rect, label: &str, selected: bool| {
+        if !accessible || !visible.is_positive() {
+            return;
+        }
+        let id = grid_id.with((sh.uid.get(), role, index));
+        p.ctx().register_accesskit_parent(id, grid_id);
+        p.ctx().accesskit_node_builder(id, |node| {
+            node.set_role(role);
+            node.set_label(label);
+            node.set_bounds(accesskit_bounds(geo.mirror_rect(visible)));
+            node.set_selected(selected);
+            node.set_read_only();
+            if role == Role::RowHeader {
+                node.set_row_index(index as usize);
+            } else {
+                node.set_column_index(index as usize);
+            }
+        });
+    };
     let font = theme::ui_font(heading_font_size(geo.z));
     // The headers' own area: inside the outline bands.
     let r = Rect::from_min_max(pos2(geo.head_left(), geo.head_top()), geo.rect.max);
@@ -647,8 +686,10 @@ pub(crate) fn paint_headers(
                 }
                 let x = geo.x(sh, c);
                 let cr = Rect::from_min_size(pos2(x, top.top()), vec2(w, top.height()));
-                if col_sel(c) {
-                    pc.rect_filled(cr, 0.0, if full_col(c) { t.header_all_bg } else { t.header_sel_bg });
+                let highlighted = col_sel(c);
+                let selected = highlighted && full_col(c);
+                if highlighted {
+                    pc.rect_filled(cr, 0.0, if selected { t.header_all_bg } else { t.header_sel_bg });
                     pc.line_segment([pos2(cr.left(), cr.bottom() - 1.0), pos2(cr.right(), cr.bottom() - 1.0)], Stroke::new(2.0, t.accent));
                 }
                 pc.line_segment([pos2(cr.right() - 0.5, cr.top() + 3.0), pos2(cr.right() - 0.5, cr.bottom())], Stroke::new(1.0, t.header_line));
@@ -658,9 +699,11 @@ pub(crate) fn paint_headers(
                         pc.line_segment([pos2(x + dx, cr.top() + 3.0), pos2(x + dx, cr.bottom())], hidden_mark);
                     }
                 }
-                let color = if col_sel(c) { t.header_sel_text } else { t.header_text };
+                let color = if highlighted { t.header_sel_text } else { t.header_text };
+                let visible = cr.intersect(pc.clip_rect());
                 match headings.iter().find(|h| h.col == c) {
                     Some(h) => {
+                        expose_header(Role::ColumnHeader, c, visible, &h.name, selected);
                         // The name is cut off at the button, as a cell's text is at its neighbour.
                         let end = h.button.map_or(cr.right(), |b| b.left()) - 2.0;
                         let room = Rect::from_min_max(cr.min, pos2(end.max(cr.left()), cr.bottom())).intersect(pc.clip_rect());
@@ -670,8 +713,11 @@ pub(crate) fn paint_headers(
                             paint_filter_button(&pc, b, h.filtered);
                         }
                     }
+                    // Cut at the column's edges, so a narrow column's letters don't run over its neighbours'.
                     None => {
-                        pc.text(cr.center(), Align2::CENTER_CENTER, col_to_letters(c), font.clone(), color);
+                        let label = col_to_letters(c);
+                        expose_header(Role::ColumnHeader, c, visible, &label, selected);
+                        pc.with_clip_rect(visible).text(cr.center(), Align2::CENTER_CENTER, label, font.clone(), color);
                     }
                 }
             }
@@ -688,8 +734,10 @@ pub(crate) fn paint_headers(
                 }
                 let y = geo.y(sh, rr);
                 let cr = Rect::from_min_size(pos2(left.left(), y), vec2(left.width(), h));
-                if row_sel(rr) {
-                    pr.rect_filled(cr, 0.0, if full_row(rr) { t.header_all_bg } else { t.header_sel_bg });
+                let highlighted = row_sel(rr);
+                let selected = highlighted && full_row(rr);
+                if highlighted {
+                    pr.rect_filled(cr, 0.0, if selected { t.header_all_bg } else { t.header_sel_bg });
                     pr.line_segment([pos2(cr.right() - 1.0, cr.top()), pos2(cr.right() - 1.0, cr.bottom())], Stroke::new(2.0, t.accent));
                 }
                 pr.line_segment([pos2(cr.left() + 3.0, cr.bottom() - 0.5), pos2(cr.right(), cr.bottom() - 0.5)], Stroke::new(1.0, t.header_line));
@@ -699,8 +747,12 @@ pub(crate) fn paint_headers(
                         pr.line_segment([pos2(cr.left() + 3.0, y + dy), pos2(cr.right(), y + dy)], hidden_mark);
                     }
                 }
-                let color = if row_sel(rr) { t.header_sel_text } else { t.header_text };
-                pr.text(cr.center(), Align2::CENTER_CENTER, (rr as u64 + 1).to_string(), font.clone(), color);
+                let color = if highlighted { t.header_sel_text } else { t.header_text };
+                let label = (rr as u64 + 1).to_string();
+                let visible = cr.intersect(pr.clip_rect());
+                expose_header(Role::RowHeader, rr, visible, &label, selected);
+                // Cut at the row's edges, as the column letters are.
+                pr.with_clip_rect(visible).text(cr.center(), Align2::CENTER_CENTER, label, font.clone(), color);
             }
         }
     }
