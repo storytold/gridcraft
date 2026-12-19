@@ -37,18 +37,14 @@ fn fixture() -> (Harness, Ids) {
     .unwrap();
     let button = id(s.execute("insert.button", json!({"at": "E12", "text": "Mark it", "macro": "Mark"})).unwrap());
     s.execute("selection.set", json!({"cell": "A20"})).unwrap();
-    let mut h = egui_kittest::Harness::builder()
-        .with_context_setup(gridcraft_ui_egui::framework::install_headless)
-        .with_size(vec2(1400.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .with_os(egui::os::OperatingSystem::Mac)
-        .build_ui_state(
+    let mut h =
+        crate::common::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).with_os(egui::os::OperatingSystem::Mac).build_ui_state(
             |ui, app: &mut SheetApp| {
                 let ctx = ui.ctx().clone();
                 app.logic(&ctx);
                 app.ui(ui);
             },
-            SheetApp::new(s, Default::default()),
+            crate::common::prepare(SheetApp::new(s, Default::default())),
         );
     h.run_steps(4);
     (h, Ids { slider, spin, button })
@@ -589,14 +585,10 @@ fn on_a_right_to_left_sheet_a_control_works_where_it_is_drawn() {
 fn insert_tab() -> Harness {
     let mut s = Session::new();
     s.new_workbook();
-    let mut app = SheetApp::new(s, Default::default());
+    let mut app = crate::common::prepare(SheetApp::new(s, Default::default()));
     app.ui.ribbon_tab = "Insert".into();
-    let mut h = egui_kittest::Harness::builder()
-        .with_context_setup(gridcraft_ui_egui::framework::install_headless)
-        .with_size(vec2(1400.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .with_os(egui::os::OperatingSystem::Mac)
-        .build_ui_state(
+    let mut h =
+        crate::common::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).with_os(egui::os::OperatingSystem::Mac).build_ui_state(
             |ui, app: &mut SheetApp| {
                 let ctx = ui.ctx().clone();
                 app.logic(&ctx);

@@ -12,18 +12,13 @@ use serde_json::{Value as Json, json};
 type Harness = egui_kittest::Harness<'static, SheetApp>;
 
 fn harness(s: Session) -> Harness {
-    let mut h = egui_kittest::Harness::builder()
-        .with_context_setup(gridcraft_ui_egui::framework::install_headless)
-        .with_os(OperatingSystem::Mac)
-        .with_size(vec2(1400.0, 900.0))
-        .with_step_dt(1.0 / 60.0)
-        .build_ui_state(
-            |ui, app: &mut SheetApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            SheetApp::new(s, Default::default()),
-        );
+    let mut h = crate::common::builder().with_os(OperatingSystem::Mac).with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::prepare(SheetApp::new(s, Default::default())),
+    );
     h.run_steps(4);
     h
 }
