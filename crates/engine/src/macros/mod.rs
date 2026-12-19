@@ -42,6 +42,13 @@ impl crate::Session {
         self.macro_confirmations.get(&(doc, name.trim().to_ascii_lowercase())).cloned()
     }
 
+    /// Whether the stored question for this macro is still the one a
+    /// prompt displays: a newer question replaces the entry, so an older
+    /// prompt's answer must not run against it.
+    pub fn overwrite_question_matches(&self, doc: u64, name: &str, question: &OverwriteQuestion) -> bool {
+        self.overwrite_question(doc, name).is_some_and(|current| Arc::ptr_eq(&current.0, &question.0))
+    }
+
     /// Dismissing an older window must not cancel a newer prompt, even
     /// for the same macro. The handle also follows a rename.
     pub fn dismiss_overwrite_question(&mut self, question: &OverwriteQuestion) {

@@ -475,7 +475,10 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
     let executed = d.executed();
     let machine = d.machine.take();
     let stopped = machine.as_ref().and_then(|m| m.stopped.clone());
-    let wrote = machine.map(|m| m.wrote_files).unwrap_or_default();
+    let (wrote, warnings) = match machine {
+        Some(m) => (m.wrote_files, m.warnings),
+        None => (Vec::new(), Vec::new()),
+    };
     let rollback = error.is_some() || matches!(stopped, Some((_, true)));
     let ended = match d.token.take() {
         Some(token) if rollback => s.group_rollback(token).is_ok(),
@@ -510,6 +513,9 @@ fn finish(s: &mut Session, error: Option<StepError>) -> Result<Json> {
         out["changedCells"] = json!(cells);
     }
     add_notes(&mut out, &d, &wrote);
+    if !warnings.is_empty() {
+        out["warnings"] = json!(warnings);
+    }
     Ok(out)
 }
 
@@ -573,6 +579,9 @@ fn state(s: &mut Session) -> Result<Json> {
         "changedCells": cells,
     });
     add_notes(&mut out, d, &machine.wrote_files);
+    if !machine.warnings.is_empty() {
+        out["warnings"] = json!(machine.warnings);
+    }
     Ok(out)
 }
 

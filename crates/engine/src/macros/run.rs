@@ -1415,6 +1415,10 @@ pub struct Begun {
     pub rule: OnConflict,
     pub time_limit_ms: f64,
     pub inputs: Json,
+    /// The caller answers a question this engine stored, rather than
+    /// requesting an overwrite afresh: only then may a pending entry be
+    /// consumed.
+    pub confirm_reply: bool,
 }
 
 /// The checks before a run, on the active workbook: the macro exists, the policy allows it, the
@@ -1434,7 +1438,7 @@ pub fn begin(s: &mut Session, name: &str, p: &Json) -> Result<Begun> {
     let rule = conflict_rule(p, &m)?;
     let time_limit_ms = time_limit(p);
     let inputs = prepared.inputs_json(&s.doc()?.wb);
-    Ok(Begun { mac: m, prepared, rule, time_limit_ms, inputs })
+    Ok(Begun { mac: m, prepared, rule, time_limit_ms, inputs, confirm_reply: p.get("confirmReply").and_then(Json::as_bool).unwrap_or(false) })
 }
 
 /// The footprint check and the output rule, inside the run's undo group: an error when the macro
@@ -1450,7 +1454,7 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
     let mut machine = Machine::new(&b.prepared, false);
     machine.time_limit_ms = b.time_limit_ms;
     let key = (b.prepared.doc, m.name.to_ascii_lowercase());
-    if rule == OnConflict::Overwrite {
+    if rule == OnConflict::Overwrite && b.confirm_reply {
         if let Some(asked) = s.macro_confirmations.remove(&key) {
             let Some(current) = s.docs.iter().find(|d| d.uid == b.prepared.doc).map(|d| d.wb.clone()) else {
                 return Err(EngineError::NoDocument);
@@ -1614,7 +1618,7 @@ pub fn check_params(p: &Json, m: &Macro) -> Result<()> {
     if given("onConflict").is_some_and(|v| !v.is_string()) {
         return refuse("`onConflict` must be ask, fail, overwrite, shiftDown or shiftRight.".into());
     }
-    for k in ["overwrite", "approve"] {
+    for k in ["overwrite", "approve", "confirmReply"] {
         if given(k).is_some_and(|v| !v.is_boolean()) {
             return refuse(format!("`{k}` must be true or false."));
         }
