@@ -196,8 +196,7 @@ impl Diffs {
 /// Exit 0 when every file opens,
 /// every checked formula matches and every round trip is clean; 1 otherwise; 2 on a usage error.
 pub(crate) fn run(a: &CheckArgs, io: &mut Io) -> Result<i32, CliError> {
-    let mut opts = Options::default();
-    opts.region = a.region.unwrap_or_else(gridcraft_engine::core::region::default_region);
+    let mut opts = Options { region: a.region.unwrap_or_else(gridcraft_engine::core::region::default_region), ..Options::default() };
     if let Some(t) = a.tolerance {
         opts.tolerance = t;
     }

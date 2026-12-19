@@ -815,7 +815,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod region_tests {
-    use super::region_args;
+    use super::desktop_args;
 
     /// Build owned startup arguments for synthetic parser tests.
     fn args(values: &[&str]) -> Vec<String> {
