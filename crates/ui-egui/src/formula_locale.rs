@@ -54,7 +54,19 @@ pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale,
     }
 
     let body = text.strip_prefix('=').unwrap_or(text);
-    let pos = error.pos.min(body.len());
+    let localized_diagnostic = matches!(locale, FormulaLocale::Es | FormulaLocale::Pl);
+    let reason = localized_diagnostic.then(|| safe_reason(error)).flatten();
+    if let Some(reason) = reason.filter(|reason| reason.has_no_reliable_span()) {
+        let reason = reason.text(language);
+        return language.tr_fill("Formula “{formula}” was rejected: {reason}.", &[("formula", text), ("reason", &reason)]);
+    }
+
+    // `ParseError.pos` is a byte offset in the body, but the parser currently uses zero both for
+    // some formula-wide guards and for its end-of-input fallback. Known reasons without a
+    // reliable span above do not get a character location; a known EOF error points after the
+    // final character. Other zero offsets can be genuine first-character errors and must remain
+    // at character 2 after `=`.
+    let pos = if reason == Some(SafeReason::UnexpectedEnd) { body.len() } else { error.pos.min(body.len()) };
     let separator_position = unexpected_function_argument_start(body, pos, error, locale);
     let display_pos = separator_position.unwrap_or(pos);
     let prefix_chars = body.get(..display_pos).map_or(0, |prefix| prefix.chars().count());
@@ -71,7 +83,62 @@ pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale,
         "There's a problem with this formula: “{formula}”. Check the formula near character {position}."
     };
     let separator = locale.list_separator().to_string();
-    language.tr_fill(template, &[("formula", text), ("position", &position), ("separator", &separator)])
+    let mut message = language.tr_fill(template, &[("formula", text), ("position", &position), ("separator", &separator)]);
+    if reason == Some(SafeReason::UnexpectedEnd) {
+        let reason = SafeReason::UnexpectedEnd.text(language);
+        message.push(' ');
+        message.push_str(&language.tr_fill("Reason: {reason}.", &[("reason", &reason)]));
+    }
+    message
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SafeReason {
+    FormulaTooLong,
+    FormulaTooManyTokens,
+    FormulaTooDeep,
+    TooManyArguments,
+    ArrayRowsDiffer,
+    CannotRoundTrip,
+    UnexpectedEnd,
+}
+
+impl SafeReason {
+    fn has_no_reliable_span(self) -> bool {
+        !matches!(self, Self::UnexpectedEnd)
+    }
+
+    /// Safe English reason text. New keys use the normal English-keyed translation path and
+    /// intentionally fall back to English until the shared translation owner adds a translation.
+    fn text(self, language: Language) -> String {
+        let limit = formula::MAX_FORMULA_LEN.to_string();
+        match self {
+            Self::FormulaTooLong => language.tr_fill("The formula exceeds the {limit}-character limit", &[("limit", &limit)]),
+            Self::FormulaTooManyTokens => language.tr("The formula is too complex to parse").to_string(),
+            Self::FormulaTooDeep => language.tr("The formula is nested too deeply").to_string(),
+            Self::TooManyArguments => language.tr("The formula has too many arguments").to_string(),
+            Self::ArrayRowsDiffer => language.tr("Array rows must have the same length").to_string(),
+            Self::CannotRoundTrip => language.tr("The formula cannot be represented without changing its meaning").to_string(),
+            Self::UnexpectedEnd => language.tr("The formula ends before the expression is complete").to_string(),
+        }
+    }
+}
+
+/// Only exact, static parser reasons are safe to show. Other parser messages can contain
+/// token/debug representations or user-entered text and keep the generic diagnostic.
+fn safe_reason(error: &ParseError) -> Option<SafeReason> {
+    let char_limit = format!("formula is longer than {} characters", formula::MAX_FORMULA_LEN);
+    let token_limit = format!("formula has more than {} tokens", formula::MAX_FORMULA_LEN);
+    match error.msg.as_str() {
+        message if message == char_limit.as_str() => Some(SafeReason::FormulaTooLong),
+        message if message == token_limit.as_str() => Some(SafeReason::FormulaTooManyTokens),
+        "formula is nested too deeply" => Some(SafeReason::FormulaTooDeep),
+        "too many arguments" => Some(SafeReason::TooManyArguments),
+        "array rows must have the same length" => Some(SafeReason::ArrayRowsDiffer),
+        "tokens with no formula text that reads back the same" => Some(SafeReason::CannotRoundTrip),
+        "unexpected end of formula" => Some(SafeReason::UnexpectedEnd),
+        _ => None,
+    }
 }
 
 /// Finds the comma-led number token consumed before the parser reports an argument error. Return
@@ -255,6 +322,89 @@ mod tests {
         assert!(message.contains("“=SUMA(1.5)”"), "{message}");
         assert!(!message.contains("entre los argumentos"), "{message}");
         assert_eq!(entry_error("=SUM(1,2)", &error, FormulaLocale::En, Language::En), error.to_string());
+    }
+
+    #[test]
+    fn localized_formula_guard_reasons_are_safe_and_omit_unreliable_spans() {
+        let workbook = Workbook::new();
+        let cell = CellRef::parse("A1").unwrap();
+        let too_long = format!("={}", "1".repeat(formula::MAX_FORMULA_LEN + 1));
+        let too_deep = format!("=1{}", "%".repeat(257));
+        let too_many_arguments = format!("=SUMA({})", vec!["1"; 256].join(";"));
+        let mismatched_array_rows = "={1;2\\3}";
+
+        for (locale, language) in [(FormulaLocale::Es, Language::Es), (FormulaLocale::Pl, Language::Pl)] {
+            let too_long_error = canonical(&too_long, locale, &workbook, 0, cell).unwrap_err();
+            assert_eq!(too_long_error.pos, 0);
+            let message = entry_error(&too_long, &too_long_error, locale, language);
+            assert!(message.starts_with("Formula “"), "untranslated English fallback: {message}");
+            assert!(message.contains(&format!("{}-character limit", formula::MAX_FORMULA_LEN)), "{message}");
+            assert!(!message.contains("character 2"), "{message}");
+            assert!(!message.contains("charakter 2"), "{message}");
+            assert!(!message.contains("znaku 2"), "{message}");
+
+            let too_deep_error = canonical(&too_deep, locale, &workbook, 0, cell).unwrap_err();
+            assert_eq!(too_deep_error.msg, "formula is nested too deeply");
+            let message = entry_error(&too_deep, &too_deep_error, locale, language);
+            assert!(message.starts_with("Formula “"), "untranslated English fallback: {message}");
+            assert!(message.contains("The formula is nested too deeply."), "{message}");
+            assert!(!message.contains("character 2"), "{message}");
+
+            let too_many_error = formula::parse_input(&too_many_arguments, locale, |_| false).unwrap_err();
+            assert_eq!(too_many_error.msg, "too many arguments");
+            let message = entry_error(&too_many_arguments, &too_many_error, locale, language);
+            assert!(message.contains("The formula has too many arguments."), "{message}");
+            assert!(!message.contains("character 2"), "{message}");
+
+            let array_error = formula::parse_input(mismatched_array_rows, locale, |_| false).unwrap_err();
+            assert_eq!(array_error.msg, "array rows must have the same length");
+            let message = entry_error(mismatched_array_rows, &array_error, locale, language);
+            assert!(message.contains("Array rows must have the same length."), "{message}");
+            assert!(!message.contains("character 2"), "{message}");
+        }
+    }
+
+    #[test]
+    fn localized_first_character_and_end_of_input_positions_are_distinct() {
+        let workbook = Workbook::new();
+        let cell = CellRef::parse("A1").unwrap();
+        for (locale, language, position_word) in [(FormulaLocale::Es, Language::Es, "carácter"), (FormulaLocale::Pl, Language::Pl, "znaku")] {
+            // The unknown character occurs at byte zero or after a two-byte letter.
+            for (text, byte, character) in [("=~", 0, 2), ("=é~", 2, 3)] {
+                let error = canonical(text, locale, &workbook, 0, cell).unwrap_err();
+                assert_eq!(error.msg, "unexpected character `~`");
+                assert_eq!(error.pos, byte, "{text}");
+                let message = entry_error(text, &error, locale, language);
+                assert!(message.contains(&format!("{position_word} {character}")), "{message}");
+                assert!(!message.contains("unexpected character"), "{message}");
+            }
+
+            // EOF also reports byte zero, but points after the last typed character.
+            for text in ["=1+", "=é+"] {
+                let error = canonical(text, locale, &workbook, 0, cell).unwrap_err();
+                assert_eq!(error.msg, "unexpected end of formula");
+                assert_eq!(error.pos, 0, "{text}");
+                let message = entry_error(text, &error, locale, language);
+                assert!(message.contains(&format!("{position_word} 4")), "{message}");
+                assert!(message.ends_with("Reason: The formula ends before the expression is complete."), "English fallback label/reason: {message}");
+                assert!(!message.contains("unexpected end of formula"), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn localized_formula_errors_keep_unicode_character_positions_and_hide_token_details() {
+        let error = ParseError { msg: "unexpected Word(\"private\")".into(), pos: 2 };
+        let text = "=é+";
+        let spanish = entry_error(text, &error, FormulaLocale::Es, Language::Es);
+        assert!(spanish.contains("carácter 3"), "{spanish}");
+        assert!(!spanish.contains("Word("), "{spanish}");
+        assert!(!spanish.contains("private"), "{spanish}");
+
+        let polish = entry_error(text, &error, FormulaLocale::Pl, Language::Pl);
+        assert!(polish.contains("znaku 3"), "{polish}");
+        assert!(!polish.contains("Word("), "{polish}");
+        assert!(!polish.contains("private"), "{polish}");
     }
 
     #[test]
