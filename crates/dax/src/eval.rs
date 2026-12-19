@@ -432,22 +432,34 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn evaluate_with(&self, expr: &BoundExpr, filters: FilterContext) -> Result<Scalar, EvalError> {
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0, eval_depth: 0 };
         self.eval(expr, &mut ctx)
     }
 
     pub fn evaluate_table(&self, expr: &BoundExpr) -> Result<TableValue, EvalError> {
-        let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx =
+            Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0, eval_depth: 0 };
         self.eval_table(expr, &mut ctx)
     }
 
     pub fn evaluate_measure(&self, name: &str, filters: FilterContext) -> Result<Scalar, EvalError> {
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
-        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0, eval_depth: 0 };
         self.eval_measure(index, &mut ctx)
     }
 
     pub(crate) fn eval(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<Scalar, EvalError> {
+        ctx.enter()?;
+        let (rows, vars) = (ctx.rows.len(), ctx.vars.len());
+        let result = self.eval_node(expr, ctx);
+        // An error can leave row frames or variables behind; `IFERROR` evaluates its fallback in this same context.
+        ctx.rows.truncate(rows);
+        ctx.vars.truncate(vars);
+        ctx.eval_depth -= 1;
+        result
+    }
+
+    fn eval_node(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<Scalar, EvalError> {
         match expr {
             BoundExpr::Literal(literal) => Ok(literal_value(literal)),
             BoundExpr::Column { table, column } => self.column_value(*table, *column, ctx),
@@ -509,9 +521,19 @@ impl<'a> Evaluator<'a> {
 
     pub(crate) fn eval_measure(&self, index: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
         let expr = self.measures.get(index).ok_or_else(|| EvalError::new(format!("measure index {index} is out of range")))?;
+        if ctx.measure_depth >= MAX_MEASURE_DEPTH {
+            return Err(EvalError::new(format!("measure references are nested too deeply (limit {MAX_MEASURE_DEPTH})")));
+        }
         let filters = self.transitioned_filters(ctx);
         // A measure keeps the grouping scope it is called from.
-        let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone() };
+        let mut inner = Context {
+            filters,
+            rows: Vec::new(),
+            vars: Vec::new(),
+            grouping_scope: ctx.grouping_scope.clone(),
+            measure_depth: ctx.measure_depth + 1,
+            eval_depth: ctx.eval_depth,
+        };
         self.eval(expr, &mut inner)
     }
 
@@ -836,6 +858,13 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn eval_table(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<TableValue, EvalError> {
+        ctx.enter()?;
+        let result = self.eval_table_node(expr, ctx);
+        ctx.eval_depth -= 1;
+        result
+    }
+
+    fn eval_table_node(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<TableValue, EvalError> {
         match expr {
             BoundExpr::Table(table) => Ok(self.table(*table, &ctx.filters)),
             BoundExpr::Call { spec, args } => self.call_table(spec.name, args, ctx),
@@ -945,7 +974,14 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+                let mut inner = Context {
+                    filters,
+                    rows: Vec::new(),
+                    vars: ctx.vars.clone(),
+                    grouping_scope: ctx.grouping_scope.clone(),
+                    measure_depth: ctx.measure_depth,
+                    eval_depth: ctx.eval_depth,
+                };
                 return self.eval(&args[0], &mut inner);
             }
             "CALCULATETABLE" => return Err(EvalError::new("CALCULATETABLE returns a table and cannot be used as a scalar")),
@@ -1073,7 +1109,14 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
-                let mut inner = Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() };
+                let mut inner = Context {
+                    filters,
+                    rows: Vec::new(),
+                    vars: ctx.vars.clone(),
+                    grouping_scope: ctx.grouping_scope.clone(),
+                    measure_depth: ctx.measure_depth,
+                    eval_depth: ctx.eval_depth,
+                };
                 self.eval_table(&args[0], &mut inner)
             }
             "RELATEDTABLE" => {
@@ -1916,7 +1959,32 @@ pub(crate) struct Context {
     /// and measure calls carry it along, and a fresh entry point starts with `None`. `ISINSCOPE`
     /// and the time-intelligence totals read it.
     pub(crate) grouping_scope: Option<Vec<(usize, usize)>>,
+    /// How many measure calls deep this context is; `eval_measure` stops at [`MAX_MEASURE_DEPTH`].
+    pub(crate) measure_depth: usize,
+    /// How many `eval` and `eval_table` calls are active on the native stack, across nested contexts;
+    /// [`Context::enter`] stops at [`MAX_EVAL_DEPTH`].
+    pub(crate) eval_depth: usize,
 }
+
+impl Context {
+    /// Counts one more active evaluation call, or fails at the limit. The caller lowers `eval_depth` when it is done.
+    fn enter(&mut self) -> Result<(), EvalError> {
+        if self.eval_depth >= MAX_EVAL_DEPTH {
+            return Err(EvalError::new(format!("expression is evaluated too deeply (limit {MAX_EVAL_DEPTH})")));
+        }
+        self.eval_depth += 1;
+        Ok(())
+    }
+}
+
+/// The longest chain of measures that call each other. Each link costs native stack frames, and a
+/// chain comes from the model JSON, so an unbounded one would overflow the stack.
+const MAX_MEASURE_DEPTH: usize = 64;
+
+/// The most `eval` and `eval_table` calls active at once, counted through measure references and
+/// nested contexts. The parser bounds one formula at 256 levels, but a chain of measures multiplies
+/// that bound; this limit leaves room for any single formula and keeps the native stack small.
+const MAX_EVAL_DEPTH: usize = 512;
 
 fn literal_value(literal: &Literal) -> Scalar {
     match literal {

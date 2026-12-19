@@ -705,6 +705,62 @@ fn a_blank_dimension_member_drops_orphan_fact_rows() {
 }
 
 #[test]
+fn long_measure_chain_returns_an_error_instead_of_overflowing() {
+    let mut model = model();
+    for i in 0..10_000 {
+        let formula = if i == 0 { "1".to_string() } else { format!("[Chain {}] + 1", i - 1) };
+        model.measures.push(Measure { name: format!("Chain {i}"), formula, table: Some("Sales".into()), format: None, expr: None });
+    }
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("chain has no cycle");
+    let error = evaluator.evaluate_measure("Chain 9999", FilterContext::default()).expect_err("too deep");
+    assert!(error.message.contains("nested"), "{error:?}");
+    // A short chain still evaluates.
+    assert!(evaluator.evaluate_measure("Chain 10", FilterContext::default()).is_ok());
+}
+
+#[test]
+fn long_formulas_in_a_measure_chain_return_an_error() {
+    // Each measure is far below the measure limit, but the formulas together nest past the evaluation depth limit.
+    let mut model = model();
+    for i in 0..40 {
+        let formula = if i == 0 { "1".to_string() } else { format!("[Wide {}]{}", i - 1, " + 1".repeat(60)) };
+        model.measures.push(Measure { name: format!("Wide {i}"), formula, table: Some("Sales".into()), format: None, expr: None });
+    }
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("chain has no cycle");
+    let error = evaluator.evaluate_measure("Wide 39", FilterContext::default()).expect_err("too deep");
+    assert!(error.message.contains("too deeply"), "{error:?}");
+    assert!(evaluator.evaluate_measure("Wide 5", FilterContext::default()).is_ok());
+}
+
+#[test]
+fn nested_tables_in_a_measure_chain_return_an_error() {
+    // Table functions recurse too, so they count toward the same evaluation depth limit.
+    let mut model = model();
+    for i in 0..40 {
+        let formula =
+            if i == 0 { "1".to_string() } else { format!("COUNTROWS({}ROW(\"X\", [Table {}]){})", "DISTINCT(".repeat(40), i - 1, ")".repeat(40)) };
+        model.measures.push(Measure { name: format!("Table {i}"), formula, table: Some("Sales".into()), format: None, expr: None });
+    }
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("chain has no cycle");
+    let error = evaluator.evaluate_measure("Table 39", FilterContext::default()).expect_err("too deep");
+    assert!(error.message.contains("too deeply"), "{error:?}");
+    assert_eq!(evaluator.evaluate_measure("Table 5", FilterContext::default()).expect("short chain"), Scalar::Integer(1));
+}
+
+#[test]
+fn iferror_fallback_does_not_see_state_of_the_failed_value() {
+    let variables = "IFERROR(VAR savedValue = 1 VAR failedValue = ERROR(\"boom\") RETURN failedValue, VAR fallbackValue = 42 RETURN fallbackValue)";
+    assert_eq!(eval(variables), Scalar::Integer(42));
+    let added = "IFERROR(COUNTROWS(ADDCOLUMNS(Sales, \"X\", ERROR(\"boom\"))), CALCULATE(SUM(Sales[Amount])))";
+    assert_eq!(eval(added), Scalar::Decimal(60.0));
+    let top = "IFERROR(COUNTROWS(TOPN(1, Sales, ERROR(\"boom\"))), CALCULATE(SUM(Sales[Amount])))";
+    assert_eq!(eval(top), Scalar::Decimal(60.0));
+}
+
+#[test]
 fn min_and_max_answer_the_text_extremum_of_a_text_column() {
     let mut model = DataModel {
         tables: vec![ModelTable {
