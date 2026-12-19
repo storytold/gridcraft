@@ -28,11 +28,17 @@ fn refresh_all(app: &mut SheetApp) {
         return;
     };
     let mut ok = 0usize;
+    let mut remote = 0usize;
     let mut failed: Vec<String> = Vec::new();
     for query in queries.as_array().into_iter().flatten() {
-        let (Some(name), Some(path)) = (query.get("name").and_then(Json::as_str), query.get("path").and_then(Json::as_str)) else {
+        let Some(name) = query.get("name").and_then(Json::as_str) else { continue };
+        if query["remote"].is_object() && query.get("path").and_then(Json::as_str).is_none() {
+            // A remote refresh needs fresh bytes from the desktop host;
+            // the engine refuses it until then, so don't count it failed.
+            remote += 1;
             continue;
-        };
+        }
+        let Some(path) = query.get("path").and_then(Json::as_str) else { continue };
         match app.run("data.getData", json!({"path": path, "refreshQuery": name})) {
             Ok(_) => ok += 1,
             Err(e) => failed.push(format!("{name}: {e}")),
@@ -42,6 +48,9 @@ fn refresh_all(app: &mut SheetApp) {
     // ignored by the pivot handler, which only reads `replace`.
     let pivots = app.run("data.refreshAll", json!({"queries": true}));
     let mut summary = format!("Refreshed {ok} quer{}", if ok == 1 { "y" } else { "ies" });
+    if remote > 0 {
+        summary.push_str(&format!(" ({} remote quer{} need the desktop host)", remote, if remote == 1 { "y" } else { "ies" }));
+    }
     if let Ok(r) = &pivots {
         if let Some(n) = r.get("refreshed").and_then(Json::as_u64) {
             summary.push_str(&format!(" and {n} pivot report{}", if n == 1 { "" } else { "s" }));
@@ -64,6 +73,18 @@ fn refresh_all(app: &mut SheetApp) {
 
 fn refresh_one(app: &mut SheetApp, name: &str, path: &str) {
     match app.run("data.getData", json!({"path": path, "refreshQuery": name})) {
+        Ok(_) => app.message = Some(("Refresh".into(), format!("Refreshed {name}."))),
+        Err(e) => app.alert(e),
+    }
+    app.query_pane.queries = None;
+}
+
+/// A remote refresh needs fresh bytes from the desktop host. Until the
+/// host supplies them, the engine refuses with a message naming what is
+/// missing; surface that instead of pretending the refresh ran.
+fn refresh_remote(app: &mut SheetApp, query: &Json) {
+    let Some(name) = query.get("name").and_then(Json::as_str).map(str::to_owned) else { return };
+    match app.run("data.getData", json!({"remote": query["remote"], "format": query["format"], "refreshQuery": name})) {
         Ok(_) => app.message = Some(("Refresh".into(), format!("Refreshed {name}."))),
         Err(e) => app.alert(e),
     }
@@ -93,10 +114,17 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     }
     for query in queries {
         let Some(name) = query.get("name").and_then(Json::as_str).map(str::to_owned) else { continue };
-        let Some(path) = query.get("path").and_then(Json::as_str).map(str::to_owned) else { continue };
+        let path = query.get("path").and_then(Json::as_str).map(str::to_owned);
         ui.separator();
         ui.strong(&name);
-        ui.small(&path);
+        if let Some(path) = &path {
+            ui.small(path);
+        } else if let Some(remote) = query.get("remote") {
+            let label = remote.get("label").and_then(Json::as_str).unwrap_or_default();
+            let where_ = remote.get("site").and_then(Json::as_str).unwrap_or_default();
+            let item = remote.get("item").and_then(Json::as_str).unwrap_or_default();
+            ui.small(if label.is_empty() { format!("{where_} · {item} (remote)") } else { format!("{label} · {where_} (remote)") });
+        }
         if query.get("connectionOnly").and_then(Json::as_bool) == Some(true) {
             ui.small(lang.tr("Connection only — no worksheet destination."));
         } else if let (Some(sheet), Some(range)) = (query.get("sheet").and_then(Json::as_str), query.get("range").and_then(Json::as_str)) {
@@ -110,7 +138,10 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         }
         ui.horizontal(|ui| {
             if ui.button(lang.tr("Refresh")).clicked() {
-                refresh_one(app, &name, &path);
+                match &path {
+                    Some(path) => refresh_one(app, &name, path),
+                    None => refresh_remote(app, query),
+                }
             }
             if ui.button(lang.tr("Transform Data")).clicked() {
                 app.edit_data_query(query);
