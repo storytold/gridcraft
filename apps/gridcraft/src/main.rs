@@ -296,6 +296,17 @@ fn services() -> Services {
             image::RgbaImage::from_raw(u32::try_from(image.width).ok()?, u32::try_from(image.height).ok()?, image.bytes.into_owned())
         })),
         pick_open: Some(Box::new(|| spreadsheet_dialog().pick_file().and_then(|p| p.into_os_string().into_string().ok()))),
+        pick_source: Some(Box::new(|kind| {
+            let dialog = match kind {
+                "workbook" => rfd::FileDialog::new().add_filter("Workbooks", &["xlsx","xls","xlsm","xlsb","ods"]),
+                "csv" => rfd::FileDialog::new().add_filter("Text and CSV", &["csv","txt","tsv","tab"]),
+                "json" => rfd::FileDialog::new().add_filter("JSON", &["json","jsonl","ndjson"]),
+                "xml" => rfd::FileDialog::new().add_filter("XML", &["xml"]),
+                "parquet" => rfd::FileDialog::new().add_filter("Parquet", &["parquet","parq"]),
+                _ => spreadsheet_dialog(),
+            };
+            dialog.pick_file()?.into_os_string().into_string().ok()
+        })),
         pick_synced_file: Some(Box::new(pick_synced_file)),
         pick_picture: Some(Box::new(|| {
             rfd::FileDialog::new()

@@ -225,7 +225,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Get Data",
             ["Data", "Get & Transform Data"],
             None,
-            "{path | text, navigator?, sourceSheet?, sourceRange? | sourceTable?, at? | replaceRange? | sheet?, sourceColumns?: Parquet names} → saved workbook values, CSV/TSV, JSON records, JSON Lines, XML or desktop Parquet",
+            "{path | text, navigator?, preview?, queryName?, refreshQuery?: name with matching path, connectionOnly?, steps?, sourceSheet?, sourceRange? | sourceTable?, at? | replaceRange? | sheet?, sourceColumns?: Parquet names} → saved workbook values, CSV/TSV, JSON records, JSON Lines, XML or desktop Parquet",
             has_doc,
             data::get_data
         ),
@@ -237,6 +237,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "{range?} → copies the table/range to a new sheet as a table",
             has_doc,
             from_table_range
+        ),
+        cmd!(query "data.queries", "Workbook Queries", ["Data", "Queries & Connections"], None, "{} → saved local queries and destination ranges", has_doc, data::connections::list),
+        cmd!(
+            "data.removeQuery",
+            "Remove Query",
+            ["Data", "Queries & Connections"],
+            None,
+            "{name} → forget the connection and keep its data",
+            has_doc,
+            data::connections::remove
         ),
         cmd!(query "data.queriesConnections", "Queries & Connections", ["Data", "Queries & Connections"], None, "{} → imported tables", has_doc, queries),
         // Automate

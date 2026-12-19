@@ -1,3 +1,5 @@
+pub(super) mod connections;
+mod transform;
 use super::{CellRef, EngineError, Json, RangeRef, Result, Session, TableColumn, TotalsFn, Value, bad, edit, json, ok, str_param, target_range};
 use gridcraft_model::{Cell, Workbook};
 
@@ -290,6 +292,20 @@ fn replace_values(s: &mut Session, target: &str, read: &Workbook, source: &Sourc
 
 /// File-based Get Data copies values only, never executing a source workbook's formulas or macros.
 pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
+    let saved = connections::resolve(&s.doc()?.wb, p)?;
+    let p = saved.as_ref().unwrap_or(p);
+    let query = !p["queryName"].is_null();
+    let preview = p["preview"] == true;
+    let advanced = preview || query || !p["steps"].is_null();
+    if advanced && (str_param(p, "path").is_none() || !p["text"].is_null()) {
+        return Err(bad("data.getData", "Choose a file to preview, transform or connect."));
+    }
+    if !query && p["connectionOnly"] == true {
+        return Err(bad("queryName", "A connection needs a query name."));
+    }
+    if !p["preview"].is_null() && !p["preview"].is_boolean() {
+        return Err(bad("preview", "Expected a boolean."));
+    }
     use crate::io::FileKind;
     let path = str_param(p, "path");
     let kind = path.and_then(FileKind::from_path);
@@ -325,7 +341,7 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({"getData":true})));
         return ok();
     };
-    if matches!(kind, None | Some(FileKind::Csv | FileKind::Tsv)) {
+    if !advanced && matches!(kind, None | Some(FileKind::Csv | FileKind::Tsv)) {
         return from_csv(s, p);
     }
     let bytes = crate::io::read_file(path)?;
@@ -369,7 +385,18 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
     if workbook {
         check_saved_values(&wb, &source, &mut warnings)?;
     }
-    let mut result = if let Some(target) = replace {
+    let (wb, source) = transform::apply(wb, source, p, &s.doc()?.wb)?;
+    let src = source.range;
+    if src.count() > MAX_IMPORT_CELLS {
+        return Err(too_many_cells());
+    }
+    let mut result = if preview {
+        let mut result = transform::preview(&wb, &source)?;
+        result["warnings"] = json!(warnings);
+        return Ok(result);
+    } else if query {
+        connections::load(s, p, &wb, &source)?
+    } else if let Some(target) = replace {
         replace_values(s, target, &wb, &source)?
     } else if let Some((sheet, cell)) = paste_target(s, p)? {
         let dest = s.doc()?.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;

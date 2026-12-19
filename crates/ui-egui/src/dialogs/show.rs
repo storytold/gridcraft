@@ -41,23 +41,7 @@ fn go_to_special_params(d: &Dialog) -> Json {
 pub(crate) fn build_params(d: &Dialog) -> Json {
     let mut v = Json::Object(d.values.clone());
     match d.name.as_str() {
-        "parquetSource" => {
-            let mut out = json!({"path":v["path"]});
-            if let Some(fields) = v["fields"].as_str().filter(|s| !s.trim().is_empty()) {
-                out["sourceColumns"] = json!(fields.split(',').map(str::trim).collect::<Vec<_>>());
-            }
-            return out;
-        }
-        "workbookSource" => {
-            let choice = &v["choices"][v["choice"].as_u64().unwrap_or_default() as usize];
-            let mut out = json!({"path":v["path"],"sourceSheet":choice["sourceSheet"],"sourceTable":choice["sourceTable"]});
-            for key in ["sourceRange", "at", "replaceRange"] {
-                if let Some(value) = v[key].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    out[key] = json!(value);
-                }
-            }
-            return out;
-        }
+        "workbookSource" => return super::navigator::params(d),
         "modelReport" => {
             if let Some(spec) = v.get("lookupSpec").and_then(Json::as_str).filter(|s| !s.trim().is_empty()) {
                 let mut fields = spec.splitn(4, ',').map(str::trim);
@@ -253,6 +237,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let mut win_open = true;
     let mut confirm = false;
     let width = match d.name.as_str() {
+        "workbookSource" => (ctx.content_rect().width()-48.0).clamp(300.0,870.0),
         "formatCells" => 560.0,
         "about" => 820.0,
         "insertFunction" | "functionArguments" | "commandSearch" | "nameManager" | "manageRules" | "newFormattingRule" | "journal" | "agents"
@@ -291,6 +276,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
             }
             ui.set_min_width(width - 20.0);
             match d.name.as_str() {
+                "workbookSource" => super::navigator::show(app,ui,&mut d,&mut confirm,&mut open),
                 "formatCells" => format_cells(app, ui, &mut d, &mut confirm),
                 "dataValidation" => data_validation_form(app, ui, &mut d, &mut confirm, &mut open),
                 "advancedFilter" => advanced_filter_form(app, ui, &mut d, &mut confirm, &mut open),
@@ -834,25 +820,7 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     ui.vertical(|ui| {
                         let field_label = ui.label(egui::RichText::new(lang.tr(label)).strong());
                         let cur = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
-                        if d.name == "workbookSource" {
-                            let index = d.values.get(key).and_then(Json::as_u64).unwrap_or(0) as usize;
-                            let mut selection = index;
-                            let choices = d.values.get("choices").and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default();
-                            let response = egui::ComboBox::from_id_salt(("workbookSource", key))
-                                .selected_text(choices.get(index).and_then(|c| c["label"].as_str()).unwrap_or_default())
-                                .width(320.0)
-                                .show_ui(ui, |ui| {
-                                    for (i, choice) in choices.iter().enumerate() {
-                                        ui.selectable_value(&mut selection, i, choice["label"].as_str().unwrap_or_default());
-                                    }
-                                })
-                                .response
-                                .labelled_by(field_label.id);
-                            take_first_focus(d, &response);
-                            if selection != index {
-                                d.set_value(key, json!(selection));
-                            }
-                        } else if d.name == "dataValidation" {
+                        if d.name == "dataValidation" {
                             let selected = options.iter().find(|(val, _)| *val == cur).map(|(_, text)| lang.tr(text)).unwrap_or("");
                             egui::ComboBox::from_id_salt(("dataValidation", key))
                                 .selected_text(selected)

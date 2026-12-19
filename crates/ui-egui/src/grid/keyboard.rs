@@ -153,6 +153,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                         app.open_dialog("macros", json!({}));
                     }
                     Key::F8 if !cmd => toggle_selection_mode(app, shift),
+                    Key::F5 if cmd && m.alt && !shift => app.run_or_alert("data.refreshAll", json!({})),
                     Key::F9 => app.run_or_alert("formulas.calculateNow", json!({})),
                     Key::F4 if !cmd => {}
                     // Ctrl+Shift+letter (⌘⇧letter) runs the macro with that shortcut, unless GridCraft uses it.
