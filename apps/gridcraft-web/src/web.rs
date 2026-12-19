@@ -76,6 +76,11 @@ pub fn start() {
                             _ => {}
                         }
                     }
+                    // `?embedded`: a page that frames the editor leaves out the link to the community, which
+                    // would lead its users out of the page (as PdfCraft and DeckCraft do).
+                    if query_flag("embedded") {
+                        app.hide_about_community_link();
+                    }
                     // Follow the browser's language, except a CJK one. CJK coverage comes from
                     // optional craft-fonts input, not a guaranteed web font set, so a CJK browser
                     // cannot be assumed to render localized labels without tofu. Users can still
@@ -123,6 +128,11 @@ fn query() -> String {
 
 fn query_param(key: &str) -> Option<String> {
     web_sys::UrlSearchParams::new_with_str(&query()).ok()?.get(key)
+}
+
+/// A URL flag ([`crate::hostmode::flag_on`]); `get` gives its first value, and `""` for a bare key.
+fn query_flag(key: &str) -> bool {
+    crate::hostmode::flag_on(query_param(key).as_deref())
 }
 
 struct WebShell {

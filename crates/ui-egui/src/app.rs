@@ -32,6 +32,7 @@ impl SheetApp {
             session,
             ui: UiState::default(),
             chrome: Chrome::default(),
+            hide_about_community_link: false,
             views: HashMap::new(),
             editor: None,
             text_box_editor: None,
@@ -111,6 +112,12 @@ impl SheetApp {
             framework_dialogs: Default::default(),
             framework_host: crate::framework::host(),
         }
+    }
+
+    /// Leaves the community link out of About, for a page that embeds GridCraft (`?embedded` on
+    /// the web): the link would lead its users out of the page.
+    pub fn hide_about_community_link(&mut self) {
+        self.hide_about_community_link = true;
     }
 
     /// One-time context setup: start cataloging the machine's fonts, then install the fonts and
