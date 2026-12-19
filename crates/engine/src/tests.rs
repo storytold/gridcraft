@@ -3760,6 +3760,12 @@ fn autosum_of_a_single_cell_reaches_past_empty_cells_to_the_numbers() {
     s.execute("selection.set", json!({"cell": "J12"})).unwrap();
     s.execute("formulas.autoSum", json!({})).unwrap();
     assert_eq!(formula_at(&s, "J12"), None);
+    // Spilled values count, as numbers and as text that stops the guess, also below the last
+    // stored cell.
+    s.execute("cell.set", json!({"cell": "L20", "input": "={1;\"stop\";3}"})).unwrap();
+    s.execute("selection.set", json!({"cell": "L24"})).unwrap();
+    s.execute("formulas.autoSum", json!({})).unwrap();
+    assert_eq!(formula_at(&s, "L24").as_deref(), Some("SUM(L22:L23)"));
 }
 
 #[test]

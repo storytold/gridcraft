@@ -200,7 +200,8 @@ fn guessed_range(sh: &gridcraft_model::sheet::Sheet, at: CellRef) -> Option<Rang
     }
     // No numbers next to the cell: empty cells above it, else to its left, lead to the numbers
     // beyond them, and the range takes in the empty cells too.
-    let used = sh.cells.used_range()?;
+    // The sheet's used range takes in spilled values, which `sh.value` reads but `cells` lacks.
+    let used = sh.used_range()?;
     past_empty(sh, at.row, (used.start.row, used.end.row), |r| CellRef::new(r, at.col))
         .or_else(|| past_empty(sh, at.col, (used.start.col, used.end.col), |c| CellRef::new(at.row, c)))
 }
