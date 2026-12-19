@@ -12,7 +12,8 @@ GridCraft serves its control channel with the framework's control server
 (`craft_automation::server`), the same one every Craft app uses. It runs in two ways:
 
 - `--control PORT` (or `GRIDCRAFT_CONTROL_PORT`) starts it for the whole run, on `127.0.0.1:PORT`.
-- While the ArtCraft Launcher's AI agents switch names GridCraft, the window starts and stops it
+- While agents may use the window (File › Options › Agents › Let AI agents use this window; with
+  the suite's `AI-MCP` flag, the ArtCraft Launcher's AI agents switch), the window starts and stops it
   by itself and publishes the port in `agent-connection.json` in the settings folder
   ([`mcp.md`](mcp.md#agents-in-the-open-window)). `--control` takes precedence for the run.
 

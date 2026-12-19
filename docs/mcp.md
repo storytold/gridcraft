@@ -8,17 +8,24 @@ Where tool calls go:
 
 | Mode | Command | What it drives |
 |---|---|---|
-| Live (default) | `gridcraft-cli mcp` | The open GridCraft window while AI agents may use it (below), otherwise a session without a window. |
-| Headless | `gridcraft-cli mcp --headless [--in book.xlsx \| --sample budget]` | An in-process engine session, no window. `--in` and `--sample` always run headless. |
-| Remote (deprecated) | `gridcraft-cli mcp --connect 7979` | A running app started with `gridcraft --control 7979`, reached with the same challenge handshake (see [`control-protocol.md`](control-protocol.md)). Prints a deprecation line on stderr; it will be removed in a later release. |
+| Live (default) | `gridcraft-cli mcp --automation-read-root DIR --automation-write-root DIR` | The open GridCraft window while AI agents may use it (below) and its agent folders lie inside the two folders, otherwise a session without a window inside them. |
+| Headless | `gridcraft-cli mcp --headless [--in book.xlsx \| --sample budget] --automation-read-root DIR --automation-write-root DIR` | An in-process engine session, no window, inside the two folders. `--in` and `--sample` always run headless. |
+| Remote (deprecated) | `gridcraft-cli mcp --connect 7979` | A running app started with `gridcraft --control 7979`, reached with the same challenge handshake (see [`control-protocol.md`](control-protocol.md)), inside the folders that app keeps agents to. Prints a deprecation line on stderr; it will be removed in a later release. |
+
+Plain `gridcraft-cli mcp` refuses to start without both `--automation-read-root` and
+`--automation-write-root`, whatever the window's agent settings are, and says which flags it needs.
+`--connect` takes neither: before the first tool call it asks the app which folders it keeps agents
+to (`agent.folders`), and refuses to start when the app keeps them to none or doesn't say (an app
+too old to confine agents, or one with Allow Agent Control off).
 
 ## Agents in the open window
 
-One switch serves every Craft app: **ArtCraft Launcher › Settings › AI agents › Let AI agents use
-Craft apps** (with the suite's `AI-MCP` flag on). The launcher adds one `ArtCraft` entry to the MCP
-clients it knows; GridCraft itself writes no client configuration.
+Turn on **File › Options › Agents › Let AI agents use this window** in GridCraft (off by default;
+agent settings saved before this checkbox existed leave it off).
+With the suite's `AI-MCP` flag on, the ArtCraft Launcher's switch (Settings › AI agents) decides
+instead, and that checkbox isn't shown. GridCraft itself writes no MCP client configuration.
 
-While the switch names GridCraft, the open window serves its control channel on loopback and
+While agents may use GridCraft, the open window serves its control channel on loopback and
 publishes `agent-connection.json` in its settings folder (`%APPDATA%\GridCraft`,
 `~/Library/Application Support/GridCraft`, `~/.config/gridcraft`): the port, the process id and the
 token file (`agent-control.token`, readable by its owner only). Plain `gridcraft-cli mcp` reads that file
@@ -27,11 +34,12 @@ start, quit or move to another port while the client stays connected. The client
 window first (`auth.challenge`): the window proves it holds the token before the client sends its
 own proof, and the token never crosses the wire. When the switch turns off, the window stops
 listening and removes the file at once, without a restart; a file a crashed run left is removed
-at the next start.
+at the next start. **Allow Agent Control** (on by default) off stops the link and refuses the requests of every
+control server, `--control` included.
 
-**File › Options › Agents** shows where the link stands, the control port (0 picks a free one),
-the folders agents may open from and save to, and what `gridcraft-cli mcp` does while GridCraft is
-closed: start it and wait (the default), use a session without a window with the agent folders, or
+**File › Options › Agents** shows where the link stands and the control port (0 picks a free
+one); with the `AI-MCP` flag also the folders agents may open from and save to, and what
+`gridcraft-cli mcp` does while GridCraft is closed: start it and wait (the default), use a session without a window with the agent folders, or
 report that GridCraft isn't running. `--when-closed launch|headless|error` overrides that choice for
 one MCP session. A session that went headless stays headless, so workbooks don't move under the
 agent. The settings are kept in `agents.json` in the settings folder; agents can't change them
@@ -45,8 +53,8 @@ frames; until it has all been applied, those frames run with the agent folders t
 an edit on the Agents page sent by an agent can't save outside them or widen them. What the person
 does in the window is otherwise not confined. With agents let in but no usable folder (the default
 agent folder can't be made), nothing may be opened or saved. The `agent_folders` tool tells the
-agent which folders those are, as the window really opened them. With the switch off, `gridcraft-cli mcp` serves a session
-without a window with only the folders given to the command (see below), as it always did.
+agent which folders those are, as the window really opened them. While agents may not use the window, `gridcraft-cli mcp`
+serves a session without a window with only the folders given to the command (see below).
 
 `--control PORT` runs the same server for the whole run (scripts, tests), confined the same way (to
 the agent folders, or to `--automation-read-root` / `--automation-write-root` on the desktop app);
@@ -54,22 +62,61 @@ the Agents page then says the launch options manage the connection.
 
 ## MCP clients
 
-With the ArtCraft Launcher, turn on its AI agents switch: it registers the suite once. Without it,
-add `gridcraft-cli mcp` as a stdio server in the client's MCP settings:
+An MCP client starts `gridcraft-cli mcp` itself and talks to it on stdin/stdout: register that
+command as a stdio server in the client's MCP settings. Give `command` as an absolute path, since a
+client often starts it without your shell's `PATH`.
+
+Get `gridcraft-cli` one of two ways:
+
+- From a checkout, at the repository's root: `cargo install --path apps/gridcraft-cli --locked`.
+  It lands in Cargo's bin folder (`~/.cargo/bin/gridcraft-cli`, on Windows
+  `%USERPROFILE%\.cargo\bin\gridcraft-cli.exe`).
+- From a release build: the `gridcraft-cli` it installs, by its absolute path.
+
+**A session without a window.** The client starts
+`gridcraft-cli mcp --headless --automation-read-root DIR --automation-write-root DIR`, with two
+folders that already exist, given as absolute paths: the agent may open files from the read folder
+and save only into the write folder (one folder for both is fine; see
+[folder access](#restrict-file-access-to-a-folder)). Without both it refuses to start. An `--in FILE`
+must lie inside the read folder.
 
 ```json
 {
   "mcpServers": {
     "gridcraft": {
-      "command": "gridcraft-cli",
-      "args": ["mcp"]
+      "command": "/home/me/.cargo/bin/gridcraft-cli",
+      "args": ["mcp", "--headless", "--automation-read-root", "/home/me/books", "--automation-write-root", "/home/me/books/out"]
     }
   }
 }
 ```
 
-Use `["mcp", "--headless", "--in", "/path/book.xlsx"]` to start a session without a window with a
-file open.
+Add `"--in", "/home/me/books/budget.xlsx"` to the arguments to start with a workbook open.
+
+**The open window.** Turn on File › Options › Agents › Let AI agents use this window in GridCraft
+(with the suite's `AI-MCP` flag on, the ArtCraft Launcher's AI agents switch instead), then register `gridcraft-cli mcp --automation-read-root DIR --automation-write-root DIR` (no `--headless`)
+by its absolute path. It refuses to start without both folders. The window keeps agents to its own
+agent folders (File › Options › Agents), so the command uses it only while those lie inside the
+command's folders; otherwise it serves a session without a window inside the command's folders and
+keeps it. The client starts it, and it finds the open window through `agent-connection.json` on every tool call
+([agents in the open window](#agents-in-the-open-window)). While agents may not use the window it
+serves a session without a window instead.
+
+```json
+{
+  "mcpServers": {
+    "gridcraft": {
+      "command": "/home/me/.cargo/bin/gridcraft-cli",
+      "args": ["mcp", "--automation-read-root", "/home/me/books", "--automation-write-root", "/home/me/books/out"]
+    }
+  }
+}
+```
+
+A window started with `gridcraft --control 7979` is still reached with `["mcp", "--connect", "7979"]`
+for now (deprecated, see the table above). It needs no folders of its own: the app confines every
+request to the folders given at its launch, or to its agent folders, and `--connect` refuses to start
+when the app on that port keeps agents to none.
 
 ## Tools
 
@@ -137,18 +184,17 @@ example, keep inputs readable and allow outputs only in a nested directory:
 gridcraft-cli mcp --headless --automation-read-root /path/to/project --automation-write-root /path/to/project/_artcraft
 ```
 
-These folders apply to sessions without a window. Without `--headless`, while agents may use an
-open GridCraft window, calls go to that window, which uses the folders of its Agents page instead.
+These folders apply to every plain `mcp` session. Without `--headless`, while agents may use an
+open GridCraft window, calls go to that window only while its agent folders lie inside these
+folders; otherwise the session works without a window, inside them.
 
 Both folders must already exist. Give the same folder to both options if read and
 write access should have the same boundary; sibling folders also work. The CLI
 uses the separate root flags from DeckCraft and VectorCraft, without a `--root`
 alias. Relative paths keep their working-directory-based meaning.
 
-Each access root grants its direction of file access and an omitted one denies it, as in
-every Craft app: with no root options, a session without a window opens and saves nothing (the
-`--in FILE` the command names is still opened, before that applies). The startup message and MCP
-initialization say which policy is active.
+Plain `mcp` refuses to start unless both roots are given (AGENTS.md rule 18). The startup
+message and MCP initialization say which policy is active.
 Relative paths are relative to the server's working directory, and still have to
 resolve inside the corresponding root. Roots must exist and be directories.
 Duplicate root flags and empty roots are errors. Both `--automation-read-root DIR`
@@ -164,9 +210,10 @@ components rejects traversal outside the root and similarly named sibling
 folders. Canonical components are compared exactly; Unicode case folding never
 widens a root. Dangling links are refused.
 
-Root flags cannot be combined with `--connect`: a `--control` app applies its own folders
-(given to the desktop app), so the CLI refuses that configuration rather than advertising a
-restriction it cannot apply. This is a file policy for the
+Root flags cannot be combined with `--connect`: the app on that port applies its own folders
+(given to the desktop app at launch, or its agent folders), so the CLI refuses that configuration
+rather than advertising a restriction it cannot apply, and refuses to start when that app keeps
+agents to no folders. This is a file policy for the
 headless MCP server, not an OS sandbox. Native roots capture open directory handles
 from the operator-selected paths before resolving their canonical names. A root
 name swapped during initialization cannot replace the captured directory authority.

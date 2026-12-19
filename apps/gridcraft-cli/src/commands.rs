@@ -392,9 +392,9 @@ fn functions(a: &FunctionsArgs, io: &mut Io) -> Result<(), CliError> {
 }
 
 /// The stderr line for `mcp --connect`: the flag works for one more release.
-const CONNECT_DEPRECATED: &str = "gridcraft-cli: --connect is deprecated and will be removed in a later release; plain `gridcraft-cli mcp` finds the open GridCraft window while AI agents are on in ArtCraft Launcher › Settings › AI agents";
+const CONNECT_DEPRECATED: &str = "gridcraft-cli: --connect is deprecated and will be removed in a later release; plain `gridcraft-cli mcp` finds the open GridCraft window while File › Options › Agents › Let AI agents use this window is on (with the suite's AI-MCP flag, ArtCraft Launcher › Settings › AI agents)";
 
-/// The session a headless `mcp` serves: `--in` (read through the roots when they are given), `--sample`, or a blank one.
+/// The session a headless `mcp` serves: `--in` (read through the roots), `--sample`, or a blank one.
 fn mcp_session(io: &mut Io, a: &McpArgs) -> Result<Session, CliError> {
     match (&a.input, &a.sample) {
         (Some(p), _) => open(io, p),
@@ -403,13 +403,15 @@ fn mcp_session(io: &mut Io, a: &McpArgs) -> Result<Session, CliError> {
     }
 }
 
-/// `mcp`: the open GridCraft window while the person lets agents use it, found through its connection file on every
-/// tool call, otherwise a headless session (`gridcraft_mcp::agents`). `--headless` (or `--in`/`--sample`, which name a
-/// headless workbook) always runs headless. `--connect PORT|HOST:PORT` drives an app started with `gridcraft --control
-/// PORT` (deprecated). JSON-RPC on stdin/stdout; logs on stderr.
+/// `mcp`: parsing refuses it without both automation roots (AGENTS.md rule 18). With them, the open GridCraft window
+/// while the person lets agents use it and its agent folders lie inside the roots, found through its connection file on
+/// every tool call, otherwise a headless session inside the roots (`gridcraft_mcp::agents`). `--headless` (or
+/// `--in`/`--sample`, which name a headless workbook) always runs headless. `--connect PORT|HOST:PORT` (deprecated)
+/// drives the app on that port inside the agent folders it keeps agents to, and needs no roots; it refuses to start
+/// when that app keeps them to none (`gridcraft_mcp::agents::connect_window`). JSON-RPC on stdin/stdout; logs on stderr.
 fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
     use gridcraft_engine::file_access::{AutomationRoots, confine_process};
-    use gridcraft_mcp::agents::{APP_EXE, LiveBackend, LiveConfig, control_window, settings_dir};
+    use gridcraft_mcp::agents::{APP_EXE, LiveBackend, LiveConfig, connect_window, settings_dir};
     use gridcraft_mcp::{Backend, Headless, Server};
     // The roots are checked before anything is opened or connected to.
     let roots = AutomationRoots::new(a.read_root.as_deref(), a.write_root.as_deref()).map_err(CliError::engine)?;
@@ -417,13 +419,14 @@ fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
     let backend: Box<dyn Backend> = match (&a.connect, settings_dir()) {
         (Some(c), _) => {
             errln!(io, "{CONNECT_DEPRECATED}");
-            Box::new(control_window(c).map_err(CliError::engine)?)
+            Box::new(connect_window(c).map_err(CliError::engine)?)
         }
         (None, Some(dir)) if !headless_only => {
             let mut cfg = LiveConfig::new(dir);
             cfg.when_closed = a.when_closed;
             cfg.read_root = a.read_root.clone();
             cfg.write_root = a.write_root.clone();
+            cfg.roots = roots;
             cfg.launch = std::env::current_exe().ok().and_then(|cli| craft_control::agents::launcher(&cli, APP_EXE));
             Box::new(LiveBackend::new(cfg))
         }
@@ -433,24 +436,12 @@ fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
             ));
         }
         (None, _) => {
-            // As in every Craft app: each automation root grants that direction of file access and an omitted one
-            // denies it, so with neither the session opens and saves nothing. With roots, they apply before --in, and to
-            // worker threads as well as calls arriving over MCP; without them, the --in file is opened before that.
-            let (session, roots) = match roots {
-                Some(roots) => {
-                    if !confine_process(roots.clone()) {
-                        return Err(CliError::engine("automation roots were already configured for this process"));
-                    }
-                    (mcp_session(io, a)?, roots)
-                }
-                None => {
-                    let session = mcp_session(io, a)?;
-                    let none = AutomationRoots::none();
-                    confine_process(none.clone());
-                    (session, none)
-                }
-            };
-            Box::new(Headless::with_session(session).with_automation_roots(Some(roots)))
+            // Both roots are in force before --in, and in worker threads as well as calls arriving over MCP.
+            let roots = roots.ok_or_else(|| CliError::engine("`mcp` needs both --automation-read-root and --automation-write-root"))?;
+            if !confine_process(roots.clone()) {
+                return Err(CliError::engine("automation roots were already configured for this process"));
+            }
+            Box::new(Headless::with_session(mcp_session(io, a)?).with_automation_roots(Some(roots)))
         }
     };
     errln!(io, "gridcraft-cli: MCP server on stdio ({})", backend.describe());

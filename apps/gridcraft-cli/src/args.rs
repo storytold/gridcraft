@@ -56,7 +56,8 @@ pub(crate) enum Command {
     /// List the formula functions
     #[command(after_help = EXIT_STATUS)]
     Functions(FunctionsArgs),
-    /// Serve MCP on stdio: the open GridCraft window while agents may use it, otherwise a headless session
+    /// Serve MCP on stdio inside both automation roots: the open GridCraft window while agents may use it and its agent
+    /// folders lie inside the roots, otherwise a headless session inside them
     #[command(after_help = EXIT_STATUS)]
     Mcp(McpArgs),
     /// Send one control-channel request to the running app
@@ -250,7 +251,8 @@ pub(crate) struct FunctionsArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct McpArgs {
-    /// Drive the app started with `gridcraft --control PORT` (deprecated: plain `mcp` finds the open window itself)
+    /// Drive the app on PORT inside the agent folders it keeps agents to; takes no roots, and refuses to start when that
+    /// app keeps agents to none (deprecated: plain `mcp` finds the open window itself)
     #[arg(long, value_name = "PORT", conflicts_with_all = ["input", "sample", "headless", "when_closed", "read_root", "write_root"])]
     pub(crate) connect: Option<String>,
     /// Serve a headless session even while the open GridCraft window is available
@@ -265,10 +267,10 @@ pub(crate) struct McpArgs {
     /// Serve a sample workbook (a headless session)
     #[arg(long, value_name = "NAME")]
     pub(crate) sample: Option<String>,
-    /// The folder agents may read files from; without it, no file is read
+    /// The folder agents may read files from; plain `mcp` refuses to start without it
     #[arg(long = "automation-read-root", value_name = "DIR", value_parser = root_path)]
     pub(crate) read_root: Option<PathBuf>,
-    /// The folder agents may save files to; without it, nothing is saved
+    /// The folder agents may save files to; plain `mcp` refuses to start without it
     #[arg(long = "automation-write-root", value_name = "DIR", value_parser = root_path)]
     pub(crate) write_root: Option<PathBuf>,
 }
@@ -324,6 +326,9 @@ pub(crate) enum UsageError {
     EmptyRoot,
 }
 
+/// Why plain `mcp` refused to start, and what to give it (AGENTS.md rule 18).
+const NEEDS_ROOTS: &str = "`mcp` needs folders to keep to: give both --automation-read-root DIR and --automation-write-root DIR (docs/mcp.md)";
+
 /// The clap definition of the whole command line (completions and man pages are generated from it).
 pub fn command() -> clap::Command {
     Cli::command()
@@ -341,6 +346,14 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
         && args.iter().any(|arg| arg == "--")
     {
         return Err(Cli::command().error(clap::error::ErrorKind::InvalidValue, "sandbox-check: a program is required after `--`"));
+    }
+    // Rule 18: plain `mcp` keeps to the roots it is given, whatever the window's agent settings are; `--connect` keeps to
+    // the agent folders of the app on that port instead.
+    if let Command::Mcp(m) = &cli.command
+        && m.connect.is_none()
+        && (m.read_root.is_none() || m.write_root.is_none())
+    {
+        return Err(Cli::command().error(clap::error::ErrorKind::MissingRequiredArgument, NEEDS_ROOTS));
     }
     // `eval` takes a formula that starts with one dash (`-1+3`), so clap accepts a mistyped option as the formula too;
     // typed before any `--`, a formula that starts with `--` is that mistyped option, and is refused by name.
@@ -383,9 +396,10 @@ mod tests {
     #[test]
     fn mcp_root_arguments_are_independent() {
         let root = |m: Option<McpArgs>| m.map(|m| (m.read_root, m.write_root));
-        assert_eq!(root(mcp(&[])), Some((None, None)));
-        assert_eq!(root(mcp(&["--automation-read-root", "/selected"])), Some((Some("/selected".into()), None)));
-        assert_eq!(root(mcp(&["--automation-write-root=/selected/out"])), Some((None, Some("/selected/out".into()))));
+        assert_eq!(
+            root(mcp(&["--headless", "--automation-write-root=/out", "--automation-read-root=/in"])),
+            Some((Some("/in".into()), Some("/out".into())))
+        );
         assert_eq!(
             root(mcp(&["--automation-read-root=/selected", "--automation-write-root", "/selected/out"])),
             Some((Some("/selected".into()), Some("/selected/out".into())))
@@ -394,6 +408,26 @@ mod tests {
             root(mcp(&["--automation-read-root", "/selected", "--automation-write-root", "/selected"])),
             Some((Some("/selected".into()), Some("/selected".into())))
         );
+    }
+
+    /// Rule 18: plain `mcp` refuses to start without both roots, headless or not, and says which flags it needs;
+    /// `--connect` keeps to the app's agent folders and needs none.
+    #[test]
+    fn plain_mcp_refuses_to_start_without_both_roots() {
+        for flags in [
+            vec![],
+            vec!["--automation-read-root", "/selected"],
+            vec!["--automation-write-root=/selected/out"],
+            vec!["--headless"],
+            vec!["--sample", "sales", "--automation-read-root", "/selected"],
+            vec!["--when-closed", "launch", "--automation-write-root", "/selected/out"],
+        ] {
+            let args: Vec<OsString> = std::iter::once("mcp").chain(flags.iter().copied()).map(OsString::from).collect();
+            // Started: no error, so the message below can't name the flags.
+            let e = parse(&args).err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(e.contains("--automation-read-root") && e.contains("--automation-write-root"), "{flags:?}: {e}");
+        }
+        assert!(mcp(&["--connect", "7979"]).is_some());
     }
 
     /// Invalid policy options are usage errors, so nothing is installed or opened.
