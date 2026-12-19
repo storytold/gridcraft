@@ -1,83 +1,6 @@
 use super::*;
 
 #[test]
-fn change_case_edits_selected_text_constants_once_and_preserves_other_cell_state() {
-    let mut s = Session::new();
-    s.new_workbook();
-    s.execute(
-        "range.setValues",
-        json!({"range": "A1", "parse": false, "values": [["hELLO world. mIXED Case! Keep NASA."], ["Not selected"], ["selected hidden"], ["=\"formula text\""], [null], ["\u{0130}STANBUL"], ["picture"], ["See example.com or v2.0beta. next NASA."]]}),
-    )
-    .unwrap();
-    s.execute("cell.set", json!({"cell": "B1", "input": "42"})).unwrap();
-    {
-        let d = s.doc_mut().unwrap();
-        let wb = std::sync::Arc::make_mut(&mut d.wb);
-        let date_style = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |style| style.num_fmt = gridcraft_model::NumFmt::new("yyyy-mm-dd"));
-        let sh = wb.sheet_mut(0).unwrap();
-        sh.cells.set(gridcraft_core::CellRef::new(0, 2), gridcraft_model::Cell::styled(gridcraft_core::Value::Number(46_000.0), date_style));
-        let bold = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |style| style.font.bold = true);
-        wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), bold);
-    }
-    s.execute("home.hideRows", json!({"rows": "3:3"})).unwrap();
-    s.execute("range.setValues", json!({"range": "D9", "values": [["Status"], ["filter hidden"], ["unselected hidden"], ["keep"]]})).unwrap();
-    s.execute("data.filter", json!({"range": "D9:D12"})).unwrap();
-    s.execute("data.filterBy", json!({"column": "D", "values": ["keep"]})).unwrap();
-    assert!(s.doc().unwrap().wb.sheet(0).unwrap().rows.get(&2).is_some_and(|row| row.hidden), "Excel row 3 is manually hidden");
-    assert!(s.doc().unwrap().wb.sheet(0).unwrap().rows.get(&9).is_some_and(|row| row.hidden), "Excel row 10 is hidden by the applied filter");
-    assert!(s.doc().unwrap().wb.sheet(0).unwrap().rows.get(&10).is_some_and(|row| row.hidden), "Excel row 11 is hidden by the applied filter");
-    let picture = std::sync::Arc::new(gridcraft_model::CellPicture { data: vec![1, 2, 3], mime: "image/png".into(), alt: "kept".into() });
-    {
-        let d = s.doc_mut().unwrap();
-        let sh = std::sync::Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
-        sh.set_picture(gridcraft_core::CellRef::new(6, 0), picture.clone());
-    }
-    s.execute("cell.set", json!({"cell": "A4", "input": "=\"formula text\""})).unwrap();
-    s.execute("selection.set", json!({"range": "A1:C1,A3:A8,D10,A1"})).unwrap();
-    let before_style = s.doc().unwrap().wb.sheet(0).unwrap().style_id(gridcraft_core::CellRef::new(0, 0));
-    assert!(s.doc().unwrap().wb.styles.get(before_style).font.bold, "the preservation control is a genuinely bold cell");
-    let before_formula = s.execute("cell.get", json!({"cell": "A4"})).unwrap();
-    let result = s.execute("edit.changeCase", json!({"mode": "sentence"})).unwrap();
-    assert_eq!(result["changed"], 4);
-    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "HELLO world. MIXED Case! Keep NASA.");
-    assert_eq!(s.execute("cell.get", json!({"cell": "A2"})).unwrap()["value"], "Not selected");
-    assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "Selected hidden");
-    assert_eq!(s.execute("cell.get", json!({"cell": "A6"})).unwrap()["value"], "İSTANBUL");
-    assert_eq!(s.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"], 42.0);
-    assert_eq!(s.execute("cell.get", json!({"cell": "C1"})).unwrap()["value"], 46_000.0);
-    assert_eq!(s.execute("cell.get", json!({"cell": "A4"})).unwrap(), before_formula);
-    assert_eq!(s.execute("cell.get", json!({"cell": "A8"})).unwrap()["value"], "See example.com or v2.0beta. Next NASA.");
-    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "Filter hidden");
-    assert_eq!(s.execute("cell.get", json!({"cell": "D11"})).unwrap()["value"], "unselected hidden");
-    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().style_id(gridcraft_core::CellRef::new(0, 0)), before_style);
-    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cell_pictures.get(&gridcraft_core::CellRef::new(6, 0)), Some(&picture));
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "hELLO world. mIXED Case! Keep NASA.");
-    assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "selected hidden");
-    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "filter hidden");
-    s.execute("edit.redo", json!({})).unwrap();
-    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "HELLO world. MIXED Case! Keep NASA.");
-    assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "Selected hidden");
-    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "Filter hidden");
-    s.execute("edit.changeCase", json!({"mode": "lower", "range": "D10"})).unwrap();
-    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "filter hidden");
-}
-
-#[test]
-fn change_case_uses_exact_formula_casing_helpers_and_noops_without_history() {
-    let mut s = Session::new();
-    s.new_workbook();
-    s.execute("cell.set", json!({"cell": "A1", "input": "Straße"})).unwrap();
-    s.execute("selection.set", json!({"range": "A1"})).unwrap();
-    assert_eq!(s.execute("edit.changeCase", json!({"mode": "upper"})).unwrap()["changed"], 1);
-    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "STRAßE");
-    let history = s.execute("history.list", json!({})).unwrap();
-    assert_eq!(s.execute("edit.changeCase", json!({"mode": "upper"})).unwrap()["changed"], 0);
-    assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
-    assert_ne!(history, json!([]));
-}
-
-#[test]
 fn markdown_copy_preserves_table_shape_and_workbook_history() {
     let mut s = Session::new();
     s.new_workbook();
@@ -405,6 +328,83 @@ fn set_values_parse_false_clears_an_empty_string() {
     let sh = d.wb.sheet(0).unwrap();
     assert!(d.wb.styles.get(sh.style_id(CellRef::parse("A1").unwrap())).font.bold, "clearing with \"\" keeps the formatting");
     assert_eq!(s.execute("formulas.evaluate", json!({"formula": "=COUNTA(A1:B1)"})).unwrap(), json!(0.0));
+}
+
+#[test]
+fn change_case_edits_selected_text_constants_once_and_preserves_other_cell_state() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "parse": false, "values": [["hELLO world. mIXED Case! Keep NASA."], ["Not selected"], ["selected hidden"], ["=\"formula text\""], [null], ["\u{0130}STANBUL"], ["picture"], ["See example.com or v2.0beta. next NASA."]]}),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "42"})).unwrap();
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let date_style = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |style| style.num_fmt = gridcraft_model::NumFmt::new("yyyy-mm-dd"));
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.cells.set(gridcraft_core::CellRef::new(0, 2), gridcraft_model::Cell::styled(gridcraft_core::Value::Number(46_000.0), date_style));
+        let bold = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |style| style.font.bold = true);
+        wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), bold);
+    }
+    s.execute("home.hideRows", json!({"rows": "3:3"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D9", "values": [["Status"], ["filter hidden"], ["unselected hidden"], ["keep"]]})).unwrap();
+    s.execute("data.filter", json!({"range": "D9:D12"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "D", "values": ["keep"]})).unwrap();
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().rows.get(&2).is_some_and(|row| row.hidden), "Excel row 3 is manually hidden");
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().rows.get(&9).is_some_and(|row| row.hidden), "Excel row 10 is hidden by the applied filter");
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().rows.get(&10).is_some_and(|row| row.hidden), "Excel row 11 is hidden by the applied filter");
+    let picture = std::sync::Arc::new(gridcraft_model::CellPicture { data: vec![1, 2, 3], mime: "image/png".into(), alt: "kept".into() });
+    {
+        let d = s.doc_mut().unwrap();
+        let sh = std::sync::Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
+        sh.set_picture(gridcraft_core::CellRef::new(6, 0), picture.clone());
+    }
+    s.execute("cell.set", json!({"cell": "A4", "input": "=\"formula text\""})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:C1,A3:A8,D10,A1"})).unwrap();
+    let before_style = s.doc().unwrap().wb.sheet(0).unwrap().style_id(gridcraft_core::CellRef::new(0, 0));
+    assert!(s.doc().unwrap().wb.styles.get(before_style).font.bold, "the preservation control is a genuinely bold cell");
+    let before_formula = s.execute("cell.get", json!({"cell": "A4"})).unwrap();
+    let result = s.execute("edit.changeCase", json!({"mode": "sentence"})).unwrap();
+    assert_eq!(result["changed"], 4);
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "HELLO world. MIXED Case! Keep NASA.");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A2"})).unwrap()["value"], "Not selected");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "Selected hidden");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A6"})).unwrap()["value"], "İSTANBUL");
+    assert_eq!(s.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"], 42.0);
+    assert_eq!(s.execute("cell.get", json!({"cell": "C1"})).unwrap()["value"], 46_000.0);
+    assert_eq!(s.execute("cell.get", json!({"cell": "A4"})).unwrap(), before_formula);
+    assert_eq!(s.execute("cell.get", json!({"cell": "A8"})).unwrap()["value"], "See example.com or v2.0beta. Next NASA.");
+    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "Filter hidden");
+    assert_eq!(s.execute("cell.get", json!({"cell": "D11"})).unwrap()["value"], "unselected hidden");
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().style_id(gridcraft_core::CellRef::new(0, 0)), before_style);
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cell_pictures.get(&gridcraft_core::CellRef::new(6, 0)), Some(&picture));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "hELLO world. mIXED Case! Keep NASA.");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "selected hidden");
+    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "filter hidden");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "HELLO world. MIXED Case! Keep NASA.");
+    assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"], "Selected hidden");
+    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "Filter hidden");
+    s.execute("edit.changeCase", json!({"mode": "lower", "range": "D10"})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "D10"})).unwrap()["value"], "filter hidden");
+}
+
+#[test]
+fn change_case_uses_exact_formula_casing_helpers_and_noops_without_history() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Straße"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    assert_eq!(s.execute("edit.changeCase", json!({"mode": "upper"})).unwrap()["changed"], 1);
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["value"], "STRAßE");
+    let history = s.execute("history.list", json!({})).unwrap();
+    assert_eq!(s.execute("edit.changeCase", json!({"mode": "upper"})).unwrap()["changed"], 0);
+    assert_eq!(s.execute("history.list", json!({})).unwrap(), history);
+    assert_ne!(history, json!([]));
 }
 
 /// The text `parse: false` stores is still text after the workbook is saved and reopened, and the
