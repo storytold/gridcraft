@@ -62,6 +62,9 @@ pub const MATH_ITALIC: &str = "math-italic";
 
 pub const MATH_BOLD: &str = "math-bold";
 
+const MEIRYO_UI_REGULAR: &str = "sys-meiryo-ui-regular";
+const MEIRYO_UI_BOLD: &str = "sys-meiryo-ui-bold";
+
 pub fn ui_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(UI.into()))
 }
@@ -493,6 +496,53 @@ pub fn font_definitions_with(language: crate::i18n::Language, used: &[String]) -
     font_definitions_impl(language, installed.collect(), true)
 }
 
+/// The installed Meiryo UI face that matches one interface role. Require the exact typographic
+/// family and face weight: the older Meiryo family and synthetic bold must not stand in for it.
+#[cfg(any(windows, test))]
+fn japanese_ui_face(faces: &[crate::fonts::Face], bold: bool) -> Option<crate::fonts::Face> {
+    let weight = if bold { 700.0 } else { 400.0 };
+    faces
+        .iter()
+        .filter(|face| face.family.eq_ignore_ascii_case("Meiryo UI") && !face.italic && face.weight == weight)
+        .min_by(|a, b| a.path.cmp(&b.path).then(a.index.cmp(&b.index)))
+        .cloned()
+}
+
+/// Inserts the Japanese-only face immediately after the system UI face, leaving all later
+/// bundled and script fallbacks in their existing order.
+#[cfg(any(windows, test))]
+fn insert_japanese_ui_fallback(chain: &mut Vec<String>, key: &str) {
+    let at = usize::from(!chain.is_empty());
+    chain.insert(at, key.to_owned());
+}
+
+/// Installed workbook faces keep the prior proportional fallback even when Japanese interface
+/// text gets its own Meiryo UI fallback.
+fn workbook_proportional_chain(ui: &[String]) -> Vec<String> {
+    ui.iter().filter(|key| key.as_str() != MEIRYO_UI_REGULAR && key.as_str() != MEIRYO_UI_BOLD).cloned().collect()
+}
+
+#[cfg(any(windows, test))]
+fn japanese_ui_font_data(bytes: Vec<u8>, index: u32, bold: bool) -> (&'static str, FontData) {
+    let mut data = FontData::from_blob(Arc::new(bytes), index);
+    data.tweak.set_baseline_fallback(true);
+    (if bold { MEIRYO_UI_BOLD } else { MEIRYO_UI_REGULAR }, data)
+}
+
+/// Loads one verified Japanese UI face from the installed-font catalog. A missing, unreadable,
+/// or malformed candidate leaves the existing system and script fallbacks intact.
+#[cfg(all(windows, not(target_arch = "wasm32")))]
+fn load_japanese_ui_face(fonts: &mut FontDefinitions, bold: bool) -> Option<String> {
+    let face = japanese_ui_face(&crate::fonts::faces_of("Meiryo UI"), bold)?;
+    let bytes = crate::fonts::read_font(&face.path)?;
+    if !font_parses(&bytes, face.index) {
+        return None;
+    }
+    let (key, data) = japanese_ui_font_data(bytes, face.index, bold);
+    fonts.font_data.insert(key.into(), Arc::new(data));
+    Some(key.into())
+}
+
 /// Builds the role font chains, script fallbacks, installed workbook fonts and optional craft-font faces, drops unparseable data and records which families were bound.
 pub(super) fn font_definitions_impl(
     language: crate::i18n::Language,
@@ -515,6 +565,18 @@ pub(super) fn font_definitions_impl(
     let hack = fonts.font_data.contains_key(HACK).then_some(HACK);
     for role in [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO, MATH, MATH_ITALIC, MATH_BOLD] {
         let chain = build_role_chain(&mut fonts, role, &base_prop, &base_mono, &fallback, hack, system);
+        #[cfg(all(windows, not(target_arch = "wasm32")))]
+        let chain = {
+            let mut chain = chain;
+            if system && language == crate::i18n::Language::Ja && matches!(role, UI | UI_BOLD) {
+                if let Some(key) = load_japanese_ui_face(&mut fonts, role == UI_BOLD) {
+                    // Keep the platform's primary UI face first; Meiryo UI only takes glyphs that
+                    // face lacks, ahead of bundled and script-specific fallbacks.
+                    insert_japanese_ui_fallback(&mut chain, &key);
+                }
+            }
+            chain
+        };
         fonts.families.insert(FontFamily::Name(role.into()), chain);
         bound.push(role.to_string());
     }
@@ -522,20 +584,19 @@ pub(super) fn font_definitions_impl(
     // script faces: whatever a cell can draw, the formula bar can draw too, even where no script
     // fallback face was found (#349: macOS UI font without Hebrew, cells in Arial with it).
     bind_cell_fallback(&mut fonts, &fallback);
-    // Default proportional text in widgets uses the UI font.
-    if let Some(ui) = fonts.families.get(&FontFamily::Name(UI.into())).cloned() {
-        fonts.families.insert(FontFamily::Proportional, ui);
-    }
-    // The framework's signature family follows the proportional one; a family left out draws
-    // missing-glyph boxes. Its semibold role falls back to the proportional family when the
-    // definitions have no semibold family.
-    let proportional = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    fonts.families.insert(craft_ui::fonts::FontRef::signature().family(), proportional);
+    // Workbook fonts inherit this chain, so keep the exact pre-existing UI fallback for them.
+    // Japanese Meiryo UI is applied to interface text after installed workbook faces are bound.
+    let ui = fonts.families.get(&FontFamily::Name(UI.into())).cloned().unwrap_or_default();
+    fonts.families.insert(FontFamily::Proportional, workbook_proportional_chain(&ui));
     // Installed workbook fonts, so a cell's chosen font actually renders in it. They are bound
     // after the proportional chain has the script faces, which their chains end with.
     for (family, faces) in installed {
         bound.extend(crate::fonts::bind_faces(&mut fonts, &family, &faces));
     }
+    // Default proportional text and the framework signature follow the Japanese UI chain, while
+    // workbook face chains above retain their original fallback.
+    fonts.families.insert(FontFamily::Proportional, ui.clone());
+    fonts.families.insert(craft_ui::fonts::FontRef::signature().family(), ui);
     // The optional craft-fonts faces go at the very end of every family: a system or bundled face
     // that has the script keeps its glyph shapes, while the permitted OFL faces cover scripts and
     // symbols the host image lacks (Japanese, Korean, Thai, Arabic, Georgian and the UI symbols).
@@ -638,6 +699,47 @@ fn append_craft_faces(fonts: &mut FontDefinitions) {
 #[cfg(test)]
 mod font_binding_tests {
     use super::*;
+
+    #[test]
+    fn japanese_ui_prefers_only_the_exact_non_italic_face_and_matching_weight() {
+        let face = |family: &str, names: &[&str], path: &str, index: u32, weight: f32, italic: bool| crate::fonts::Face {
+            family: family.into(),
+            names: names.iter().map(|name| (*name).into()).collect(),
+            path: path.into(),
+            index,
+            weight,
+            italic,
+        };
+        let faces = [
+            face("Meiryo", &["Meiryo", "Meiryo UI"], "meiryo.ttc", 0, 400.0, false),
+            face("Meiryo UI", &["Meiryo UI"], "meiryo.ttc", 1, 400.0, false),
+            face("Meiryo UI", &["Meiryo UI"], "meiryob.ttc", 0, 700.0, false),
+            face("Meiryo UI", &["Meiryo UI"], "meiryo-italic.ttc", 0, 400.0, true),
+        ];
+        assert_eq!(japanese_ui_face(&faces, false).map(|face| (face.path, face.index)), Some(("meiryo.ttc".into(), 1)));
+        assert_eq!(japanese_ui_face(&faces, true).map(|face| (face.path, face.index)), Some(("meiryob.ttc".into(), 0)));
+        assert!(japanese_ui_face(&faces[..1], false).is_none(), "the Meiryo family alias is not Meiryo UI");
+        assert!(japanese_ui_face(&faces[..2], true).is_none(), "a regular face is not a bold face");
+    }
+
+    #[test]
+    fn japanese_ui_fallback_follows_the_primary_and_stays_out_of_workbook_chains() {
+        let mut chain = vec!["sys-ui".into(), "bundled-proportional".into(), "sys-cjk-han-ja".into()];
+        insert_japanese_ui_fallback(&mut chain, MEIRYO_UI_REGULAR);
+        assert_eq!(chain, ["sys-ui", MEIRYO_UI_REGULAR, "bundled-proportional", "sys-cjk-han-ja"]);
+        assert_eq!(workbook_proportional_chain(&chain), ["sys-ui", "bundled-proportional", "sys-cjk-han-ja"]);
+        assert!(japanese_ui_face(&[], false).is_none(), "missing installed face keeps the existing fallback");
+    }
+
+    #[test]
+    fn japanese_ui_regular_and_bold_faces_share_the_cjk_baseline() {
+        use egui::epaint::text::FallbackAlign;
+        for (bold, key) in [(false, MEIRYO_UI_REGULAR), (true, MEIRYO_UI_BOLD)] {
+            let (selected, data) = japanese_ui_font_data(vec![0], 0, bold);
+            assert_eq!(selected, key);
+            assert_eq!(data.tweak.fallback_align, FallbackAlign::Baseline, "{key} uses a Japanese baseline");
+        }
+    }
 
     /// Synthetic bytes make this metadata check independent of the host's installed fonts.
     #[test]
