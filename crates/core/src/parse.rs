@@ -107,9 +107,15 @@ pub fn canonical_typed_input(input: &str, sys: DateSystem, region: &Region) -> O
     }
     if let Value::Number(n) = regional.value {
         let candidates = spellings(n, sys);
-        // The same value and automatic format; otherwise at least the same value.
+        // The same value and automatic format. Otherwise the same value: a date or time keeps a
+        // date or time spelling, and anything else (a currency the canonical reader doesn't know,
+        // `3 €`) the plain number, never a date that happens to share its serial.
         let same = |c: &&String| parse_input(c, sys) == regional;
-        let value = |c: &&String| matches!(parse_input(c, sys).value, Value::Number(m) if m == n);
+        let is_date_time = |f: Option<&str>| f.is_some_and(|f| DATE_TIME_FORMATS.contains(&f));
+        let value = |c: &&String| {
+            let p = parse_input(c, sys);
+            matches!(p.value, Value::Number(m) if m == n) && is_date_time(p.format) == is_date_time(regional.format)
+        };
         if let Some(c) = candidates.iter().find(same).or_else(|| candidates.iter().find(value)) {
             return Some(c.clone());
         }
@@ -120,6 +126,10 @@ pub fn canonical_typed_input(input: &str, sys: DateSystem, region: &Region) -> O
     let digits_only = !input.chars().any(char::is_alphabetic);
     (canonical_number_input(input, &EN_US).is_some() || (digits_only && matches!(us.value, Value::Number(_)))).then(|| format!("'{input}"))
 }
+
+/// The automatic formats a typed date or time gets.
+const DATE_TIME_FORMATS: [&str; 11] =
+    ["m/d/yyyy", "m/d/yyyy h:mm", "yyyy-mm-dd", "d-mmm-yy", "d-mmm", "mmm-yy", "h:mm", "h:mm:ss", "h:mm AM/PM", "h:mm:ss AM/PM", "[h]:mm:ss"];
 
 /// Canonical en-US spellings of a serial for [`canonical_typed_input`]: its date and time forms
 /// as [`parse_input`] infers them, then the plain number.
@@ -236,6 +246,10 @@ fn parenthesized(t: &str) -> Option<String> {
 fn groups_ok(groups: &[&str], grouping: Grouping) -> bool {
     let (Some(first), Some(last)) = (groups.first(), groups.last()) else { return false };
     if first.is_empty() || first.len() > 3 {
+        return false;
+    }
+    // `1.5e3` in a region that groups with `.` is not 1 and 5e3: every group is digits.
+    if !groups.iter().all(|g| g.bytes().all(|b| b.is_ascii_digit())) {
         return false;
     }
     let thousands = groups.iter().skip(1).all(|g| g.len() == 3);
@@ -844,6 +858,13 @@ mod tests {
         assert_eq!(c("Total", "de-DE"), None);
         // A dollar amount where the currency isn't `$` is never read the en-US way.
         assert_eq!(c("$1.234", "es-ES").as_deref(), Some("'$1.234"));
+        // A currency the canonical reader doesn't know keeps its value as a plain number, not a date.
+        assert_eq!(c("3 €", "de-DE").as_deref(), Some("3"));
+        assert_eq!(c("0,50 €", "de-DE").as_deref(), Some("0.5"));
+        assert_eq!(c("£5", "en-GB").as_deref(), Some("5"));
+        // `.` groups in de-DE, so `1.5e3` isn't 1 and 5e3; `1,5e3` is the German spelling of 1500.
+        assert_eq!(c("1.5e3", "de-DE").as_deref(), Some("'1.5e3"));
+        assert_eq!(c("1,5e3", "de-DE").map(|t| parse_input(&t, DateSystem::D1900).value), Some(Value::Number(1500.0)));
         let inputs = [
             "01/02/2024",
             "1/2/24",
@@ -871,7 +892,13 @@ mod tests {
                 match canonical_typed_input(s, DateSystem::D1900, r) {
                     // Forced text: the cell keeps what was typed rather than a guessed number.
                     Some(t) if t.starts_with('\'') => {}
-                    Some(t) => assert_eq!(parse_input(&t, DateSystem::D1900).value, regional.value, "{s:?} in {} → {t:?}", r.tag),
+                    Some(t) => {
+                        let canonical = parse_input(&t, DateSystem::D1900);
+                        assert_eq!(canonical.value, regional.value, "{s:?} in {} → {t:?}", r.tag);
+                        // Never a date or time unless the region read one.
+                        let dt = |f: Option<&str>| f.is_some_and(|f| DATE_TIME_FORMATS.contains(&f));
+                        assert!(!dt(canonical.format) || dt(regional.format), "{s:?} in {} → {t:?}", r.tag);
+                    }
                     // Unchanged: both readers agree, or the region reads text that the canonical reader
                     // reads unambiguously by its words (`4-Mar-2026`).
                     None => assert!(
