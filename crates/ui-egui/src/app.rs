@@ -42,6 +42,8 @@ impl SheetApp {
             notice: None,
             services,
             printing: Default::default(),
+            #[cfg(target_os = "macos")]
+            print_busy_at_frame_start: false,
             print_feedback_seen: None,
             synthetic: Default::default(),
             ctrl_wheel: false,
@@ -98,6 +100,10 @@ impl SheetApp {
             macros: macro_ui::MacroUi::default(),
             started: now_ms(),
             allow_close: false,
+            #[cfg(target_os = "macos")]
+            empty_close_pending: false,
+            #[cfg(target_os = "macos")]
+            ignore_root_close: false,
             window_controls: false,
             viewport_commands: Vec::new(),
             bring_forward: false,
@@ -130,6 +136,12 @@ impl SheetApp {
 
     /// Per-frame logic (control channel, screenshots). Call before `ui`.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        if ctx.current_pass_index() == 0 {
+            self.print_busy_at_frame_start = self.printing.busy();
+            // A minimized window may have skipped the UI pass for the previous event.
+            self.ignore_root_close = false;
+        }
         self.ensure_text_width(ctx);
         // A keytip control request lives one frame: the ribbon consumes it during `ui`, and
         // anything that never reached a control (collapsed ribbon, tab switch) is dropped. One

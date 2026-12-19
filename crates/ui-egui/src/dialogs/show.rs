@@ -399,6 +399,10 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                 }
                 "saveChanges" => {
+                    #[cfg(target_os = "macos")]
+                    if app.last_document_waits_for_print() {
+                        ui.label(app.ui.language.tr("Wait for print submission to finish, then choose Save or Don't Save again."));
+                    }
                     ui.label(format!("Do you want to save the changes you made to {}?", d.values.get("title").and_then(Json::as_str).unwrap_or("this workbook")));
                     let quitting = d.values.get("quit").and_then(Json::as_bool) == Some(true);
                     ui.horizontal(|ui| {
@@ -414,6 +418,10 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "saveLoss" => {
                     let lang = app.ui.language;
                     let pending = d.pending_save();
+                    #[cfg(target_os = "macos")]
+                    if pending.as_ref().is_some_and(|p| p.after.close) && app.last_document_waits_for_print() {
+                        ui.label(lang.tr("Wait for print submission to finish, then confirm the save again."));
+                    }
                     for loss in pending.iter().flat_map(|p| p.losses.messages()) {
                         ui.add(egui::Label::new(loss).wrap());
                     }

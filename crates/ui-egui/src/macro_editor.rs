@@ -1145,15 +1145,25 @@ fn prompts(app: &mut SheetApp, ctx: &egui::Context, ed: &mut Editor, open: &mut 
         egui::Modal::new(Id::unique("gridcraft.macro_editor.close")).show(ctx, |ui| {
             ui.set_width(360.0);
             ui.label(egui::RichText::new(format!("Save changes to macro “{}”?", ed.draft.name)).strong());
+            #[cfg(target_os = "macos")]
+            let waiting = !ed.quit && ed.then_close.as_ref().is_some_and(|c| app.close_waits_for_print(&c.id, &c.params));
+            #[cfg(not(target_os = "macos"))]
+            let waiting = false;
+            if waiting {
+                ui.label(app.ui.language.tr("Wait for print submission to finish, then confirm the save again."));
+            }
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
                     answer = Some(None);
                 }
+                if waiting {
+                    ui.disable();
+                }
                 if ui.button("Don't Save").clicked() {
                     answer = Some(Some(false));
                 }
-                if ui.button("Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if ui.button("Save").clicked() || (!waiting && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                     answer = Some(Some(true));
                 }
             });
