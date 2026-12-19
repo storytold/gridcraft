@@ -498,6 +498,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
     });
     sep(ui);
     // Editing
+    // Home's parent is already horizontal, so these two verticals form the Editing columns.
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             let (s, sa) = split_button(ui, Icon::Sum, None, "AutoSum");
@@ -545,6 +546,21 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                     ("Clear Contents", "edit.clearContents", json!({})),
                     ("Clear Comments and Notes", "edit.clearComments", json!({})),
                     ("Clear Hyperlinks", "edit.clearHyperlinks", json!({})),
+                ],
+            );
+        });
+    });
+    ui.vertical(|ui| {
+        let case = small_button(ui, Icon::FontColor, "Change Case", "Change Case", true);
+        egui::Popup::menu(&case).show(|ui| {
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("lowercase", "edit.changeCase", json!({"mode": "lower"})),
+                    ("UPPERCASE", "edit.changeCase", json!({"mode": "upper"})),
+                    ("Title Case", "edit.changeCase", json!({"mode": "title"})),
+                    ("Sentence case", "edit.changeCase", json!({"mode": "sentence"})),
                 ],
             );
         });
