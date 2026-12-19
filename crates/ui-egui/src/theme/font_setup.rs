@@ -62,6 +62,8 @@ pub const MATH_ITALIC: &str = "math-italic";
 
 pub const MATH_BOLD: &str = "math-bold";
 
+const ROLES: [&str; 11] = [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO, MATH, MATH_ITALIC, MATH_BOLD];
+
 pub fn ui_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(UI.into()))
 }
@@ -513,11 +515,12 @@ pub(super) fn font_definitions_impl(
         Vec::new()
     };
     let hack = fonts.font_data.contains_key(HACK).then_some(HACK);
-    for role in [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO, MATH, MATH_ITALIC, MATH_BOLD] {
+    for role in ROLES {
         let chain = build_role_chain(&mut fonts, role, &base_prop, &base_mono, &fallback, hack, system);
         fonts.families.insert(FontFamily::Name(role.into()), chain);
         bound.push(role.to_string());
     }
+    warn_missing_roles(&fonts, system);
     // Interface text (formula bar, name box, dialogs) falls back to the cell font before the
     // script faces: whatever a cell can draw, the formula bar can draw too, even where no script
     // fallback face was found (#349: macOS UI font without Hebrew, cells in Arial with it).
@@ -547,6 +550,38 @@ pub(super) fn font_definitions_impl(
     bound.retain(|f| fonts.families.get(&FontFamily::Name(f.as_str().into())).is_some_and(|c| !c.is_empty()));
     crate::fonts::set_bound(bound);
     fonts
+}
+
+/// Built-in roles that found no system face and have not been logged yet. Returns nothing when
+/// `system` is false (the pinned font set does not probe system fonts).
+#[cfg(not(target_arch = "wasm32"))]
+fn unreported_missing_roles(fonts: &FontDefinitions, system: bool, reported: &mut std::collections::BTreeSet<&'static str>) -> Vec<&'static str> {
+    if !system {
+        return Vec::new();
+    }
+    ROLES.into_iter().filter(|role| !fonts.font_data.contains_key(&format!("sys-{role}")) && reported.insert(*role)).collect()
+}
+
+/// Logs once per process for each built-in role that found no system face and fell back to a
+/// bundled or regular face. Skipped on web builds (no system fonts) and for the pinned set.
+fn warn_missing_roles(fonts: &FontDefinitions, system: bool) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static REPORTED: std::sync::Mutex<std::collections::BTreeSet<&'static str>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        let missing = {
+            let mut reported = REPORTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            unreported_missing_roles(fonts, system, &mut reported)
+        };
+        for role in missing {
+            log::warn!("no system font found for built-in role {role:?}; using fallback face");
+            if log::log_enabled!(log::Level::Debug) {
+                let tried: Vec<String> = candidates(role).into_iter().map(|(path, _)| path).collect();
+                log::debug!("tried candidates for role {role:?}: {}", tried.join(", "));
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (fonts, system);
 }
 
 /// Builds one role family's chain: the loaded system face (or its role fallback), egui's bundled
@@ -653,6 +688,24 @@ mod font_binding_tests {
             let font = CraftFont { family: "Synthetic", style: "Regular", scripts, bytes: epaint_default_fonts::UBUNTU_LIGHT };
             assert_eq!(font.font_data().tweak.fallback_align, FallbackAlign::Center, "symbols and non-CJK keep their alignment");
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_missing_role_is_reported_once_and_never_for_the_pinned_set() {
+        let mut fonts = FontDefinitions::default();
+        fonts.font_data.insert(format!("sys-{CELL}"), Arc::new(FontData::from_static(epaint_default_fonts::UBUNTU_LIGHT)));
+
+        let mut reported = std::collections::BTreeSet::new();
+        assert!(unreported_missing_roles(&fonts, false, &mut reported).is_empty(), "pinned set must not report missing system roles");
+        assert!(reported.is_empty(), "pinned set must not mark roles as reported");
+
+        let first = unreported_missing_roles(&fonts, true, &mut reported);
+        let expected: Vec<&str> = ROLES.into_iter().filter(|&r| r != CELL).collect();
+        assert_eq!(first, expected, "every role without a loaded system face is reported once");
+
+        let second = unreported_missing_roles(&fonts, true, &mut reported);
+        assert!(second.is_empty(), "a second rebuild must not repeat the same missing-role warnings");
     }
 
     /// The families [`font_definitions`] always binds, whatever is installed.
