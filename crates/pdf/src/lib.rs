@@ -7,6 +7,8 @@
 //!   WinAnsiEncoding (CJK and other scripts) are set in a predefined, non-embedded Adobe-GB1 CID
 //!   font with the `UniGB-UTF16-H` CMap instead of being replaced by `?`. Symbol uses its own
 //!   built-in encoding ([`symbol_code`]), for Greek letters and mathematical operators.
+//! - Characters neither of those can show (the Turkish lira sign) are drawn in code as a Type3
+//!   font per face ([`drawn`]).
 //! - Arabic is shaped and set in embedded Type3 subsets, with exact shaped advances.
 //! - Vector drawing: rectangles, lines (solid or dashed), polygons, circles (Bézier), clipping.
 //! - RGBA images as RGB image XObjects with a soft mask for alpha (run-length encoded). The
@@ -19,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 mod arabic;
+mod drawn;
 mod metrics;
 mod symbol;
 
@@ -333,6 +336,8 @@ pub fn win_ansi(c: char) -> u8 {
 fn font_objects(slot: usize) -> u32 {
     if slot == CID_FONT {
         3
+    } else if slot >= DRAWN_FONT {
+        drawn::OBJECTS
     } else if slot >= EXT_FONT {
         2
     } else {
@@ -393,8 +398,10 @@ fn font_descriptor(face: Font) -> String {
 const CID_FONT: usize = Font::ALL.len();
 /// Index of the first Latin Extended-A face (one per [`Font::ALL`] face, after the CID font).
 const EXT_FONT: usize = CID_FONT + 1;
+/// Index of the first drawn font (one per [`Font::ALL`] face, after the Latin Extended-A faces).
+const DRAWN_FONT: usize = EXT_FONT + Font::ALL.len();
 /// Number of font resources a page can use.
-const FONT_SLOTS: usize = EXT_FONT + Font::ALL.len();
+const FONT_SLOTS: usize = DRAWN_FONT + Font::ALL.len();
 /// Base font of the CID font used for characters WinAnsiEncoding lacks.
 const CID_BASE_FONT: &str = "STSong-Light";
 /// Default glyph width of the CID font (full-width), in 1/1000 em.
@@ -402,7 +409,7 @@ const CID_WIDTH: u16 = 1000;
 
 /// True when `c` has no WinAnsiEncoding byte and is drawn with the CID font.
 fn needs_cid(c: char) -> bool {
-    !c.is_control() && c != '?' && win_ansi(c) == b'?' && ext_code(c).is_none()
+    !c.is_control() && c != '?' && win_ansi(c) == b'?' && ext_code(c).is_none() && drawn::code(c).is_none()
 }
 
 /// The byte of `c` in the Latin Extended-A encoding (U+0100..=U+017F at 0x80..=0xFF), for
@@ -419,11 +426,14 @@ enum Run {
     Ansi,
     Ext,
     Cid,
+    Drawn,
 }
 
 fn run_kind(c: char) -> Run {
     if ext_code(c).is_some() {
         Run::Ext
+    } else if drawn::code(c).is_some() {
+        Run::Drawn
     } else if needs_cid(c) {
         Run::Cid
     } else {
@@ -982,7 +992,8 @@ impl Page {
             }
         };
         let ext = self.arabic.uses_ext.get(font.index()).copied().unwrap_or(false).then_some(EXT_FONT + font.index());
-        for slot in [Some(font.index()), self.arabic.uses_cid.then_some(CID_FONT), ext].into_iter().flatten() {
+        let drawn = self.arabic.uses_drawn.get(font.index()).copied().unwrap_or(false).then_some(DRAWN_FONT + font.index());
+        for slot in [Some(font.index()), self.arabic.uses_cid.then_some(CID_FONT), ext, drawn].into_iter().flatten() {
             if let Some(f) = self.fonts.get_mut(slot) {
                 *f = true;
             }
@@ -1019,6 +1030,7 @@ impl Page {
             let (slot, string) = match kind {
                 Run::Cid => (CID_FONT, pdf_utf16_string(run)),
                 Run::Ext => (EXT_FONT + fi, pdf_ext_string(run)),
+                Run::Drawn => (DRAWN_FONT + fi, drawn::pdf_string(run)),
                 Run::Ansi => (fi, pdf_string_in(run, symbol)),
             };
             if let Some(f) = self.fonts.get_mut(slot) {
@@ -1321,6 +1333,10 @@ impl PdfDoc {
                             "<< /Type /FontDescriptor /FontName /{CID_BASE_FONT} /Flags 6 /FontBBox [-25 -254 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>"
                         ),
                     )?;
+                    continue;
+                }
+                if let Some(face) = i.checked_sub(DRAWN_FONT).and_then(|f| Font::ALL.get(f)) {
+                    drawn::write_font(&mut out, *id, *face)?;
                     continue;
                 }
                 if let Some(face) = i.checked_sub(EXT_FONT).and_then(|f| Font::ALL.get(f)) {
