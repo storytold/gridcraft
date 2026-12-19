@@ -173,10 +173,17 @@ impl Session {
         self.enter_window(id, false);
     }
 
+    /// Changes when a different window is activated, including a switch away and back.
+    /// Rendering a window or reaffirming the most recently active one leaves it unchanged.
+    pub fn window_activation_stamp(&self) -> u64 {
+        self.activation
+    }
+
     fn enter_window(&mut self, id: u64, recent: bool) {
         let Some(wi) = self.windows.iter().position(|w| w.id == id) else { return };
         let Some(w) = self.windows.get(wi) else { return };
         let doc = w.doc_uid;
+        let record_activation = recent && (self.activation == 0 || w.last_active != self.activation);
         if w.view.is_some()
             && let Some(di) = self.document_index(doc)
         {
@@ -193,7 +200,7 @@ impl Session {
                 }
             }
         }
-        if recent {
+        if record_activation {
             self.activation = self.activation.saturating_add(1);
             let stamp = self.activation;
             if let Some(w) = self.windows.get_mut(wi) {
