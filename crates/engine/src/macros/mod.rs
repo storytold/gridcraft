@@ -9,6 +9,7 @@
 //! steps a script run ran while it recorded, as the run reported them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Weak};
 
 use gridcraft_model::{DefinedName, Macro, Step, StepKind, Workbook};
 use serde_json::{Value as Json, json};
@@ -20,6 +21,33 @@ pub mod policy;
 pub mod recorder;
 pub mod resolve;
 pub mod run;
+
+/// Each prompt has its own identity. A weak snapshot avoids retaining old
+/// workbooks after edits. If the snapshot is gone, the retry must ask again.
+#[derive(Clone, Debug)]
+pub struct OverwriteQuestion(Arc<Weak<Workbook>>);
+
+impl OverwriteQuestion {
+    pub(super) fn new(wb: &Arc<Workbook>) -> Self {
+        Self(Arc::new(Arc::downgrade(wb)))
+    }
+
+    pub(super) fn matches(&self, wb: &Workbook) -> bool {
+        self.0.upgrade().is_some_and(|asked| asked.as_ref() == wb)
+    }
+}
+
+impl crate::Session {
+    pub fn overwrite_question(&self, doc: u64, name: &str) -> Option<OverwriteQuestion> {
+        self.macro_confirmations.get(&(doc, name.trim().to_ascii_lowercase())).cloned()
+    }
+
+    /// Dismissing an older window must not cancel a newer prompt, even
+    /// for the same macro. The handle also follows a rename.
+    pub fn dismiss_overwrite_question(&mut self, question: &OverwriteQuestion) {
+        self.macro_confirmations.retain(|_, pending| !Arc::ptr_eq(&question.0, &pending.0));
+    }
+}
 
 /// The hidden-data key prefix of a stored macro (`macro_<n>`).
 const MACRO_KEY: &str = "macro_";
@@ -57,7 +85,9 @@ pub fn parse_macro(v: &Json) -> Result<Macro, String> {
 fn uses_replace_range(steps: &[gridcraft_model::Step]) -> bool {
     steps.iter().any(|step| match &step.kind {
         gridcraft_model::StepKind::Command { id, params } => {
-            id == "data.getData" && params.get("replaceRange").and_then(Json::as_str).is_some_and(|t| !t.trim().is_empty())
+            // Wrappers such as $ref and $text resolve only at run time.
+            // Older engines must refuse any supplied non-null replacement.
+            id == "data.getData" && !params["replaceRange"].is_null()
         }
         gridcraft_model::StepKind::Repeat { body, .. } => uses_replace_range(body),
         gridcraft_model::StepKind::If { then, otherwise, .. } => uses_replace_range(then) || uses_replace_range(otherwise),

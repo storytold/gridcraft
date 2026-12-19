@@ -819,5 +819,7 @@ fn a_v1_macro_gaining_replace_range_is_stamped_with_the_current_format() {
     // Unchanged v1 macros keep their format.
     assert_eq!(parse_macro(&step(json!({"path": "report.xlsx"}))).unwrap().v, 1);
     // A bounded refresh is stamped current, so older engines refuse it.
-    assert_eq!(parse_macro(&step(json!({"path": "report.xlsx", "replaceRange": "Inventory!B2:C3"}))).unwrap().v, MACRO_VERSION);
+    for target in [json!("Inventory!B2:C3"), json!({"$text":"Inventory!B2:C3"}), json!({"$ref":"Input"})] {
+        assert_eq!(parse_macro(&step(json!({"path":"report.xlsx","replaceRange":target}))).unwrap().v, MACRO_VERSION, "{target}");
+    }
 }

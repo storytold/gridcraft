@@ -2539,3 +2539,46 @@ fn workbook_refresh_requires_approval_and_clears_stale_values() {
     assert!(v(&inventory, "B4").is_empty());
     assert_eq!(v(&inventory, "C4"), gridcraft_core::Value::text("Keep"));
 }
+
+#[test]
+fn pending_overwrite_follows_renames_and_survives_other_macros() {
+    for renamed in ["Fill", "FILL", "Fill Block"] {
+        let mut session = s();
+        for name in ["Fill", "Other"] {
+            put(&mut session, json!({"name":name,"steps":[{"command":"cell.set","params":{"cell":"B1","input":"new"}}]}));
+        }
+        set(&mut session, "B1", "old");
+        assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+        if renamed == "Fill" {
+            assert!(matches!(session.execute("macro.run", json!({"name":"Other"})), Err(EngineError::Confirm(_))));
+            session.execute("macro.run", json!({"name":"Other","onConflict":"overwrite"})).unwrap();
+        } else {
+            session.execute("macro.rename", json!({"name":"fill","to":renamed})).unwrap();
+        }
+        set(&mut session, "B1", "edited");
+        let retry = json!({"name":renamed,"onConflict":"overwrite"});
+        assert!(matches!(session.execute("macro.run", retry.clone()), Err(EngineError::Confirm(_))), "{renamed}");
+        assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("edited"));
+        session.execute("macro.run", retry).unwrap();
+        assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("new"));
+    }
+}
+
+#[test]
+fn an_overwrite_answer_only_applies_to_its_workbook() {
+    let mut session = s();
+    for index in 0..2 {
+        if index == 1 {
+            session.new_workbook();
+        }
+        put(&mut session, json!({"name":"Fill","steps":[{"command":"cell.set","params":{"cell":"B1","input":"new"}}]}));
+        set(&mut session, "B1", "old");
+        assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
+    }
+    let retry = json!({"name":"fill","overwrite":true});
+    session.execute("macro.run", retry.clone()).unwrap();
+    session.set_active(0);
+    set(&mut session, "B1", "edited");
+    assert!(matches!(session.execute("macro.run", retry), Err(EngineError::Confirm(_))));
+    assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("edited"));
+}

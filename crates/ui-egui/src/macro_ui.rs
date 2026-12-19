@@ -57,6 +57,7 @@ pub struct Question {
     pub command: String,
     pub params: Json,
     pub choices: Vec<(String, Json)>,
+    overwrite: Option<gridcraft_engine::macros::OverwriteQuestion>,
 }
 
 /// The macros of the active workbook: (name, description, shortcut).
@@ -157,7 +158,12 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
         return false;
     };
     let doc = app.session.active().map_or(0, |d| d.uid);
-    app.macros.question = Some(Question { doc, title: title.into(), text, command: id.into(), params: params.clone(), choices });
+    let overwrite = if matches!(id, "macro.run" | "macro.debug") && choices.iter().any(|(_, p)| p["onConflict"] == "overwrite") {
+        params["name"].as_str().and_then(|name| app.session.overwrite_question(doc, name))
+    } else {
+        None
+    };
+    app.macros.question = Some(Question { doc, title: title.into(), text, command: id.into(), params: params.clone(), choices, overwrite });
     true
 }
 
@@ -230,6 +236,12 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
             }
         });
     });
+    if let Some(choice) = &answer
+        && let Some(question) = &q.overwrite
+        && (app.session.active().is_none_or(|d| d.uid != q.doc) || choice.as_ref().is_none_or(|p| p["onConflict"] != "overwrite"))
+    {
+        app.session.dismiss_overwrite_question(question);
+    }
     match answer {
         // Another workbook became active meanwhile (an agent): the answer would run there.
         Some(Some(_)) if app.session.active().is_none_or(|d| d.uid != q.doc) => {
@@ -491,6 +503,7 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
                     command: command.into(),
                     params: json!({"name": e.name}),
                     choices: vec![("Delete".into(), json!({}))],
+                    overwrite: None,
                 });
             }
             if ui.add_enabled(is_macro, egui::Button::new("Options…").min_size(w)).clicked()
