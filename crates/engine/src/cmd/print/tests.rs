@@ -1251,7 +1251,10 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
         alt: String::new(),
     });
     // `set_picture` gives C1 the cell value `draw_block` needs to reach the picture at all.
-    sh.set_picture(CellRef::new(0, 2), std::sync::Arc::new(CellPicture { data: png, mime: "image/png".into(), alt: String::new() }));
+    sh.set_picture(
+        CellRef::new(0, 2),
+        std::sync::Arc::new(CellPicture { data: png, mime: "image/png".into(), alt: String::new(), sizing: Default::default() }),
+    );
     let d = s.doc().unwrap();
     let lays = layouts(&d.wb, &PrintOptions::from_params(&json!({}), "file.exportPdf").unwrap());
 
@@ -1301,7 +1304,10 @@ fn draft_print_omits_graphics_but_keeps_text_and_page_setup() {
         mime: "image/png".into(),
         alt: String::new(),
     });
-    sh.set_picture(CellRef::new(8, 2), std::sync::Arc::new(CellPicture { data: png, mime: "image/png".into(), alt: String::new() }));
+    sh.set_picture(
+        CellRef::new(8, 2),
+        std::sync::Arc::new(CellPicture { data: png, mime: "image/png".into(), alt: String::new(), sizing: Default::default() }),
+    );
     for draft in [false, true, false] {
         s.execute("pageLayout.pageSetup", json!({"draft": draft})).unwrap();
         let (pdf, pages) = pdf_of(&mut s, json!({}));
