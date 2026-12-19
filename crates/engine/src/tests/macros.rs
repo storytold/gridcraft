@@ -2556,7 +2556,7 @@ fn pending_overwrite_follows_renames_and_survives_other_macros() {
             session.execute("macro.rename", json!({"name":"fill","to":renamed})).unwrap();
         }
         set(&mut session, "B1", "edited");
-        let retry = json!({"name":renamed,"onConflict":"overwrite"});
+        let retry = json!({"name":renamed,"onConflict":"overwrite","confirmReply":true});
         assert!(matches!(session.execute("macro.run", retry.clone()), Err(EngineError::Confirm(_))), "{renamed}");
         assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("edited"));
         session.execute("macro.run", retry).unwrap();
@@ -2575,7 +2575,7 @@ fn an_overwrite_answer_only_applies_to_its_workbook() {
         set(&mut session, "B1", "old");
         assert!(matches!(session.execute("macro.run", json!({"name":"Fill"})), Err(EngineError::Confirm(_))));
     }
-    let retry = json!({"name":"fill","overwrite":true});
+    let retry = json!({"name":"fill","overwrite":true,"confirmReply":true});
     session.execute("macro.run", retry.clone()).unwrap();
     session.set_active(0);
     set(&mut session, "B1", "edited");

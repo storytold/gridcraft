@@ -1454,8 +1454,12 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
     let mut machine = Machine::new(&b.prepared, false);
     machine.time_limit_ms = b.time_limit_ms;
     let key = (b.prepared.doc, m.name.to_ascii_lowercase());
-    if rule == OnConflict::Overwrite && b.confirm_reply {
-        if let Some(asked) = s.macro_confirmations.remove(&key) {
+    if rule == OnConflict::Overwrite {
+        // Only a reply to a stored question may consume it. A fresh
+        // overwrite request runs as before, pending entries untouched.
+        if b.confirm_reply
+            && let Some(asked) = s.macro_confirmations.remove(&key)
+        {
             let Some(current) = s.docs.iter().find(|d| d.uid == b.prepared.doc).map(|d| d.wb.clone()) else {
                 return Err(EngineError::NoDocument);
             };
