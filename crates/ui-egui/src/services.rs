@@ -41,6 +41,8 @@ pub struct Services {
     /// saved once its own download is reported here, not before the browser has written it.
     /// Leave it `None` when `download` never reports (the embedding host).
     pub delivered: Option<Delivered>,
+    /// Hosted web: deliver a workbook from an explicit Save As. Otherwise use `download`.
+    pub host_save_as: Option<Download>,
     /// Web: start an asynchronous file pick; the bytes arrive later in `inbox`.
     pub open_async: Option<Box<dyn Fn()>>,
     /// Files delivered asynchronously (name, bytes), opened on the next frame.
