@@ -645,13 +645,13 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Validate by merging into the active style once.
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
-    let merged = merge_json(base, &patch);
+    let merged = merge_style_patch(base, &patch);
     let _: Style = serde_json::from_value(merged).map_err(|e| bad("home.formatCells", e.to_string()))?;
     // The warning is for an edit that turns an effect on, not one that leaves it as it was.
     let turned_on = std::cell::Cell::new(false);
     apply_style(s, p, |st| {
         if let Ok(cur) = serde_json::to_value(&*st)
-            && let Ok(new) = serde_json::from_value::<Style>(merge_json(cur, &patch))
+            && let Ok(new) = serde_json::from_value::<Style>(merge_style_patch(cur, &patch))
         {
             let (old, now) = (&st.font, &new.font);
             if (now.outline && !old.outline) || (now.shadow && !old.shadow) || (now.condense && !old.condense) || (now.extend && !old.extend) {
@@ -696,6 +696,31 @@ fn snake_case_keys(v: &Json) -> Json {
         ),
         other => other.clone(),
     }
+}
+
+/// Deep-merges a partial `Style` JSON patch into `base`, replacing externally-tagged `Color`
+/// enum objects (`font.color`, `fill.fg`, `fill.bg`, and `borders.*.color`) instead of merging
+/// keys from different variants (such as `Theme` and `Rgb`).
+fn merge_style_patch(mut base: Json, patch: &Json) -> Json {
+    for (parent, key) in [("font", "color"), ("fill", "fg"), ("fill", "bg")] {
+        if patch.get(parent).and_then(|p| p.get(key)).is_some()
+            && let Some(obj) = base.get_mut(parent).and_then(Json::as_object_mut)
+        {
+            obj.remove(key);
+        }
+    }
+    if let Some(patch_borders) = patch.get("borders").and_then(Json::as_object)
+        && let Some(base_borders) = base.get_mut("borders").and_then(Json::as_object_mut)
+    {
+        for side in ["left", "right", "top", "bottom", "diag_down", "diag_up"] {
+            if patch_borders.get(side).and_then(|s| s.get("color")).is_some()
+                && let Some(base_side) = base_borders.get_mut(side).and_then(Json::as_object_mut)
+            {
+                base_side.remove("color");
+            }
+        }
+    }
+    merge_json(base, patch)
 }
 
 /// Deep-merges `patch` into `base` (objects merge, everything else replaces).
@@ -1281,6 +1306,95 @@ mod tests {
         let sheet = reopened.sheet(0).unwrap();
         let font = &reopened.styles.get(sheet.style_id(CellRef::new(0, 1))).font;
         assert_eq!((font.shadow, font.condense, font.extend), (false, false, false), "B1 after XLSX reopen");
+    }
+
+    /// #5664: patching a `Color` field replaces the existing enum variant instead of merging
+    /// `Theme` and `Rgb` keys into one invalid JSON object, for both the active cell and other
+    /// cells in a multi-cell selection.
+    #[test]
+    fn format_cells_replaces_color_variants_across_font_fill_and_borders() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1:B1", "values": [["a", "b"]]})).unwrap();
+
+        // Give A1 and B1 theme font, fill and border colors; keep A1 Auto on one check later.
+        let theme = json!({"Theme": [4, 0]});
+        let rgb_red = json!({"Rgb": 0xFF0000});
+        let rgb_yellow = json!({"Rgb": 0xFFFF00});
+        let rgb_blue = json!({"Rgb": 0x0070C0});
+
+        s.execute(
+            "home.formatCells",
+            json!({
+                "range": "A1:B1",
+                "style": {
+                    "font": {"color": theme},
+                    "fill": {"pattern": "Solid", "fg": theme, "bg": theme},
+                    "borders": {"top": {"style": "Thin", "color": theme}, "diag_down": {"style": "Thin", "color": theme}},
+                }
+            }),
+        )
+        .unwrap();
+
+        // Patching sibling fields (bold, border style) leaves existing Theme colors intact.
+        s.execute("home.formatCells", json!({"range": "A1:B1", "style": {"font": {"bold": true}, "borders": {"top": {"style": "Thick"}}}})).unwrap();
+        let a1 = s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"].clone();
+        assert_eq!(a1["font"]["color"], theme);
+        assert_eq!(a1["borders"]["top"]["color"], theme);
+        assert_eq!(a1["borders"]["top"]["style"], "Thick");
+
+        // Replacing Theme with Rgb on the active cell succeeds for font, fill fg/bg and border colors.
+        s.execute(
+            "home.formatCells",
+            json!({
+                "range": "A1",
+                "style": {
+                    "font": {"color": rgb_red},
+                    "fill": {"pattern": "Solid", "fg": rgb_yellow, "bg": rgb_blue},
+                    "borders": {"top": {"color": rgb_red}, "diag_down": {"color": rgb_blue}},
+                }
+            }),
+        )
+        .unwrap();
+        let a1 = s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"].clone();
+        assert_eq!(a1["font"]["color"], rgb_red);
+        assert_eq!(a1["fill"]["fg"], rgb_yellow);
+        assert_eq!(a1["fill"]["bg"], rgb_blue);
+        assert_eq!(a1["borders"]["top"]["color"], rgb_red);
+        assert_eq!(a1["borders"]["top"]["style"], "Thick", "untouched border style kept");
+        assert_eq!(a1["borders"]["diag_down"]["color"], rgb_blue);
+
+        // Multi-cell selection where active cell A1 has Rgb and B1 still has Theme:
+        // applying Rgb updates B1 instead of silently skipping it.
+        s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({
+                "style": {
+                    "font": {"color": rgb_blue},
+                    "fill": {"pattern": "Solid", "fg": rgb_yellow, "bg": "Auto"},
+                    "borders": {"top": {"color": rgb_blue}},
+                }
+            }),
+        )
+        .unwrap();
+        let b1 = s.execute("cell.get", json!({"cell": "B1"})).unwrap()["style"].clone();
+        assert_eq!(b1["font"]["color"], rgb_blue, "B1 theme font color replaced by Rgb");
+        assert_eq!(b1["fill"]["fg"], rgb_yellow, "B1 theme fill fg replaced by Rgb");
+        assert_eq!(b1["fill"]["bg"], "Auto", "B1 theme fill bg replaced by Auto");
+        assert_eq!(b1["borders"]["top"]["color"], rgb_blue, "B1 theme border color replaced by Rgb");
+
+        // Replacing Rgb back with Theme also succeeds.
+        let theme_tinted = json!({"Theme": [5, -250]});
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A1:B1", "style": {"font": {"color": theme_tinted}, "fill": {"fg": theme_tinted}, "borders": {"top": {"color": theme_tinted}}}}),
+        )
+        .unwrap();
+        let a1 = s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"].clone();
+        assert_eq!(a1["font"]["color"], theme_tinted);
+        assert_eq!(a1["fill"]["fg"], theme_tinted);
+        assert_eq!(a1["borders"]["top"]["color"], theme_tinted);
     }
 
     #[test]
