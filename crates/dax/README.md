@@ -262,8 +262,9 @@ and `dt` literal engine support) instead of hiding them behind one total order.
 
 ## Limits, errors and printing
 
-Expressions are capped at 8192 bytes, queries at 1 MiB, expression nesting at 256 levels, and
-measures calling measures at 64 levels, total evaluation nesting at 1024 levels; each limit produces an error, never a stack overflow. The printer and `Expr::walk` use explicit stacks, and
+Expressions are capped at 8192 bytes, queries at 1 MiB, expression nesting at 256 levels,
+measures calling measures at 64 levels, and evaluation nesting across all measure bodies at 512
+levels; each limit produces an error, never a stack overflow. The printer and `Expr::walk` use explicit stacks, and
 the parser's binary loop is iterative, so a left-associated chain does not recurse — but the chain
 still grows the tree one level per operator, and the depth check applies to it: a flat
 `1 + 1 + ... + 1` with more than about 256 terms is rejected as too deeply nested (asserted for a
