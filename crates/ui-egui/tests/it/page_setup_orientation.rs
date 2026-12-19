@@ -1,0 +1,170 @@
+//! The shared Page Setup dialog edits the orientation used by print preview and the saved sheet.
+
+use crate::common::Harness;
+use egui::Key;
+use egui::accesskit::{Role, Toggled};
+use egui_kittest::kittest::{NodeT, Queryable as _};
+use gridcraft_engine::io::base64_decode;
+use gridcraft_engine::model::{Orientation, PrintSettings};
+use gridcraft_ui_egui::control::{Outcome, handle};
+use serde_json::json;
+
+fn print_settings(h: &Harness) -> &PrintSettings {
+    &h.state().session.active().unwrap().wb.active().unwrap().print
+}
+
+#[test]
+fn page_setup_orientation_updates_backstage_preview_pdf_and_xlsx() {
+    let mut h = crate::support::blank_harness(4);
+    let app = h.state_mut();
+    app.run("cell.set", json!({"cell": "A1", "input": "Print me"})).unwrap();
+    app.run("home.columnWidth", json!({"cols": "A:D", "width": 205})).unwrap();
+    // This print area fits one Letter page in landscape and takes two in portrait.
+    app.run("pageLayout.pageSetup", json!({"paper": "Letter", "printArea": "A1:D1", "left": 1.25, "right": 0.75, "pageOrder": "overThenDown"}))
+        .unwrap();
+    app.run("ui.backstage", json!({"page": "print"})).unwrap();
+    h.run_steps(3);
+    let before = print_settings(&h).clone();
+    assert!(h.query_by_label("Page 1 of 2").is_some());
+    h.get_by_role_and_label(Role::Link, "Page Setup…").click();
+    h.run_steps(3);
+    let portrait = h.get_by_role_and_label(Role::RadioButton, "Portrait");
+    assert_eq!(portrait.accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Landscape").accesskit_node().toggled(), Some(Toggled::False));
+    // The form focuses its first margin on open. Tab through the form to reach Orientation.
+    for _ in 0..12 {
+        if h.get_by_role_and_label(Role::RadioButton, "Portrait").is_focused() {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+    }
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Portrait").is_focused(), "Tab did not reach the Portrait option");
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Landscape").is_focused());
+    h.key_press(Key::Space);
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Landscape").accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(print_settings(&h), &before, "the radio edits the dialog until OK");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert!(h.query_by_label("Page 1 of 1").is_some(), "the open Backstage preview must refresh");
+    let landscape = PrintSettings { orientation: Orientation::Landscape, ..before.clone() };
+    assert_eq!(print_settings(&h), &landscape, "margins and page order are kept");
+
+    let app = h.state_mut();
+    let preview = app.run("file.printPreview", json!({})).unwrap();
+    let page = &preview["pageList"][0];
+    let (width, height) = (page["width"].as_f64().unwrap(), page["height"].as_f64().unwrap());
+    assert!(width > height);
+    let printed = app.run("file.print", json!({})).unwrap();
+    let pdf = base64_decode(printed["base64"].as_str().unwrap()).unwrap();
+    let media_box = format!("/MediaBox [0 0 {width} {height}]");
+    assert!(pdf.windows(media_box.len()).any(|bytes| bytes == media_box.as_bytes()), "the PDF matches the landscape preview");
+    let saved = app.run("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(print_settings(&h), &before, "one Undo restores the previous orientation");
+
+    h.state_mut().run("file.open", json!({"name": "orientation.xlsx", "base64": saved["base64"]})).unwrap();
+    assert_eq!(print_settings(&h).orientation, Orientation::Landscape, "orientation survives XLSX save and reopen");
+}
+
+#[test]
+fn page_setup_orientation_keeps_saved_value_on_unchanged_ok_and_cancel() {
+    let mut h = crate::support::blank_harness(4);
+    let app = h.state_mut();
+    app.run("home.insertSheet", json!({"before": 1})).unwrap();
+    app.run("pageLayout.orientation", json!({"orientation": "landscape"})).unwrap();
+    app.run("ui.ribbonTab", json!({"tab": "Page Layout"})).unwrap();
+    let before = print_settings(&h).clone();
+    h.run_steps(3);
+
+    h.get_by_label("Print Titles").click();
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Landscape").accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_role_and_label(Role::Button, "   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert_eq!(print_settings(&h), &before, "OK keeps the sheet's saved orientation");
+
+    for cancel_by_escape in [false, true] {
+        h.get_by_label("Print Titles").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::RadioButton, "Portrait").click();
+        h.run_steps(2);
+        assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Portrait").accesskit_node().toggled(), Some(Toggled::True));
+        if cancel_by_escape {
+            h.key_press(Key::Escape);
+        } else {
+            h.get_by_role_and_label(Role::Button, " Cancel ").click();
+        }
+        h.run_steps(3);
+        assert!(h.state().dialog.is_none());
+        assert_eq!(print_settings(&h), &before);
+    }
+    let workbook = &h.state().session.active().unwrap().wb;
+    assert_eq!(workbook.sheet(0).unwrap().print.orientation, Orientation::Portrait);
+}
+
+#[test]
+fn page_setup_orientation_rejects_ok_after_sheet_change() {
+    for delete_origin in [false, true] {
+        let mut h = crate::support::blank_harness(4);
+        let app = h.state_mut();
+        app.run("home.insertSheet", json!({"before": 1})).unwrap();
+        app.run("pageLayout.pageSetup", json!({"orientation": "landscape", "left": 1.25})).unwrap();
+        app.run("sheet.activate", json!({"sheet": 0})).unwrap();
+        app.open_dialog("pageSetup", json!({}));
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::RadioButton, "Portrait").accesskit_node().toggled(), Some(Toggled::True));
+
+        let app = h.state_mut();
+        app.run("sheet.activate", json!({"sheet": 1})).unwrap();
+        if delete_origin {
+            // The other worksheet now occupies the original tab index.
+            app.run("home.deleteSheet", json!({"sheet": 0})).unwrap();
+            assert_eq!(app.session.active().unwrap().wb.active_sheet(), 0);
+        }
+        h.run_steps(2);
+        let prints = |h: &Harness| h.state().session.active().unwrap().wb.sheets.iter().map(|s| s.print.clone()).collect::<Vec<_>>();
+        let before = prints(&h);
+        let undo = h.state().session.active().unwrap().undo.len();
+        assert_eq!(print_settings(&h).orientation, Orientation::Landscape);
+        h.get_by_label_contains("OK").click();
+        h.run_steps(3);
+
+        assert!(h.state().dialog.is_some(), "stale Page Setup stays open for cancel or retry");
+        assert!(h.state().message.as_ref().is_some_and(|(_, text)| text.contains("Return to the original worksheet")));
+        assert_eq!(prints(&h), before, "no worksheet is changed");
+        assert_eq!(h.state().session.active().unwrap().undo.len(), undo, "no undo step is added");
+    }
+}
+
+#[test]
+fn page_setup_orientation_rejects_control_confirmation_after_workbook_change() {
+    let mut h = crate::support::blank_harness(4);
+    let app = h.state_mut();
+    app.run("pageLayout.pageSetup", json!({"orientation": "landscape", "left": 1.25})).unwrap();
+    let origin = app.session.active_index();
+    app.open_dialog("pageSetup", json!({}));
+    // Let the session switch before the per-window UI can park the old dialog.
+    let other = app.session.new_workbook();
+    assert_ne!(origin, other);
+    assert_eq!(app.session.active_index(), other);
+    let before = |app: &gridcraft_ui_egui::SheetApp| {
+        app.session.documents().iter().map(|doc| (doc.wb.active().unwrap().print.clone(), doc.undo.len())).collect::<Vec<_>>()
+    };
+    let saved = before(app);
+    assert_eq!(saved[origin].0.orientation, Orientation::Landscape);
+    assert_eq!(saved[other].0.orientation, Orientation::Portrait);
+
+    let Outcome::Done(reply) = handle(app, &egui::Context::default(), "ui.dialog.confirm", &json!({})) else {
+        panic!("Page Setup confirmation answers immediately");
+    };
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].as_str().is_some_and(|text| text.contains("Return to the original worksheet")), "{reply}");
+    assert!(app.dialog.is_some());
+    assert_eq!(before(app), saved, "neither workbook changes or gains an undo step");
+}

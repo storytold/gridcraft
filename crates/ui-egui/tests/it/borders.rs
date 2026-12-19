@@ -9,11 +9,15 @@ use gridcraft_ui_egui::SheetApp;
 use serde_json::json;
 
 fn harness() -> egui_kittest::Harness<'static, SheetApp> {
+    harness_at_scale(1.0)
+}
+
+fn harness_at_scale(pixels_per_point: f32) -> egui_kittest::Harness<'static, SheetApp> {
     let mut session = Session::new();
     session.new_workbook();
     session.run("range.setValues", json!({"range": "A1", "values": [[1, 2], [3, 4]]})).unwrap();
     session.run("selection.set", json!({"range": "A1:B2"})).unwrap();
-    let mut h = crate::common::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
+    let mut h = crate::common::builder().with_size(vec2(1200.0, 800.0)).with_pixels_per_point(pixels_per_point).build_ui_state(
         |ui, app: &mut SheetApp| {
             app.logic(&ui.ctx().clone());
             app.ui(ui);
@@ -28,6 +32,65 @@ fn borders(h: &egui_kittest::Harness<'static, SheetApp>, cell: &str) -> Borders 
     let doc = h.state().session.active().unwrap();
     let sheet = doc.wb.active().unwrap();
     doc.wb.styles.get(sheet.style_id(CellRef::parse(cell).unwrap())).borders
+}
+
+#[test]
+fn worksheet_double_edges_keep_a_tight_gap_without_changing_thin_or_diagonal_strokes() {
+    for (pixels_per_point, sheet_zoom, distance_px) in [(1.0, 100, 2.0), (1.0, 75, 2.0), (1.25, 75, 3.0), (0.75, 100, 2.0), (2.0, 100, 4.0)] {
+        let mut h = harness_at_scale(pixels_per_point);
+        for (range, preset, style, color) in [
+            ("A1", "bottom", "double", "#C81E1E"),
+            ("B2", "left", "double", "#C81E1E"),
+            ("C3", "bottom", "thin", "#15632A"),
+            ("D4", "diagonalDown", "double", "#523AAB"),
+        ] {
+            h.state_mut().run("home.borders", json!({"range": range, "preset": preset, "style": style, "color": color})).unwrap();
+        }
+        h.state_mut().run("view.zoom", json!({"percent": sheet_zoom})).unwrap();
+        h.state_mut().run("selection.set", json!({"range": "H10"})).unwrap();
+        h.run_steps(6);
+        assert_eq!(h.output().pixels_per_point, pixels_per_point);
+        assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().zoom, sheet_zoom);
+
+        let segments = |color| {
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::LineSegment { points, stroke } if stroke.color == color => Some((*points, stroke.width)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let mut horizontal = Vec::new();
+        let mut vertical = Vec::new();
+        for ([a, b], width) in segments(Color32::from_rgb(0xC8, 0x1E, 0x1E)) {
+            assert_eq!(width, 1.0);
+            if a.y == b.y {
+                horizontal.push(a.y);
+            } else {
+                assert_eq!(a.x, b.x);
+                vertical.push(a.x);
+            }
+        }
+        for edges in [horizontal, vertical] {
+            assert_eq!(edges.len(), 2);
+            let actual_px = (edges[0] - edges[1]).abs() * pixels_per_point;
+            assert!((actual_px - distance_px).abs() < 0.001, "center distance {actual_px} at {pixels_per_point} px/pt and {sheet_zoom}% zoom");
+        }
+
+        let thin = segments(Color32::from_rgb(0x15, 0x63, 0x2A));
+        assert_eq!(thin.len(), 1);
+        assert_eq!(thin[0].1, 1.0);
+
+        let diagonal = segments(Color32::from_rgb(0x52, 0x3A, 0xAB));
+        assert_eq!(diagonal.len(), 2);
+        assert!(diagonal.iter().all(|([a, b], width)| a.x != b.x && a.y != b.y && *width == 1.0));
+        let (first, second) = (diagonal[0].0[0], diagonal[1].0[0]);
+        assert!(((first.x - second.x).abs() - 3.0).abs() < 0.001);
+        assert_eq!(first.y, second.y);
+    }
 }
 
 #[test]

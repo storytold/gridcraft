@@ -26,13 +26,22 @@ pub struct PrintSettings {
     pub fit_to: Option<(u16, u16)>,
     pub gridlines: bool,
     pub headings: bool,
+    /// Print worksheet cells without graphics or gridlines (XLSX `pageSetup draft`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
     pub center_h: bool,
     pub center_v: bool,
+    /// XLSX `pageSetup errors`. Absent uses Displayed without adding metadata on save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_print_mode: Option<ErrorPrintMode>,
     /// The header and footer of odd pages, and of every page unless the variants below apply.
     pub header: String,
     pub footer: String,
     pub row_breaks: Vec<u32>,
     pub col_breaks: Vec<u32>,
+    /// The sheet's XLSX `pageSetup blackAndWhite` flag. Preserve an explicit off value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub black_and_white: Option<bool>,
     /// Different First Page: the sheet's first printed page uses `first_header`/`first_footer`.
     #[serde(default)]
     pub different_first: bool,
@@ -68,6 +77,38 @@ pub struct PrintSettings {
     /// Imported XLSX `pageSetup cellComments` for legacy notes. An absent setting stays absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_print_mode: Option<NotePrintMode>,
+}
+
+/// SpreadsheetML cell-error display for print (ISO/IEC 29500-1, ST_PrintError).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorPrintMode {
+    Displayed,
+    Blank,
+    Dash,
+    #[serde(rename = "NA", alias = "na")]
+    Na,
+}
+
+impl ErrorPrintMode {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Displayed => "displayed",
+            Self::Blank => "blank",
+            Self::Dash => "dash",
+            Self::Na => "NA",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "displayed" => Some(Self::Displayed),
+            "blank" => Some(Self::Blank),
+            "dash" => Some(Self::Dash),
+            "NA" => Some(Self::Na),
+            _ => None,
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -215,12 +256,15 @@ impl Default for PrintSettings {
             fit_to: None,
             gridlines: false,
             headings: false,
+            draft: false,
             center_h: false,
             center_v: false,
+            error_print_mode: None,
             header: String::new(),
             footer: String::new(),
             row_breaks: vec![],
             col_breaks: vec![],
+            black_and_white: None,
             different_first: false,
             different_odd_even: false,
             first_header: String::new(),

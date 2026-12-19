@@ -380,6 +380,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "최대화",
         "Restore Down" => "이전 크기로 복원",
         "Close" => "닫기",
+        "Exit" => "나가기",
         "Options" => "옵션",
         "Account" => "계정",
         "Product Information" => "제품 정보",
