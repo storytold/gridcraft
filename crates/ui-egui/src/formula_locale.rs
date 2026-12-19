@@ -368,27 +368,27 @@ mod tests {
     fn localized_first_character_and_end_of_input_positions_are_distinct() {
         let workbook = Workbook::new();
         let cell = CellRef::parse("A1").unwrap();
-        for (locale, language, first_character, end_of_input) in
-            [(FormulaLocale::Es, Language::Es, "carácter 2", "carácter 4"), (FormulaLocale::Pl, Language::Pl, "znaku 2", "znaku 4")]
-        {
-            let first = "=)";
-            let first_error = canonical(first, locale, &workbook, 0, cell).unwrap_err();
-            assert_eq!(first_error.pos, 0);
-            let first_message = entry_error(first, &first_error, locale, language);
-            assert!(first_message.contains(first_character), "{first_message}");
-            assert!(!first_message.contains("Tok::"), "{first_message}");
+        for (locale, language, position_word) in [(FormulaLocale::Es, Language::Es, "carácter"), (FormulaLocale::Pl, Language::Pl, "znaku")] {
+            // The unknown character occurs at byte zero or after a two-byte letter.
+            for (text, byte, character) in [("=~", 0, 2), ("=é~", 2, 3)] {
+                let error = canonical(text, locale, &workbook, 0, cell).unwrap_err();
+                assert_eq!(error.msg, "unexpected character `~`");
+                assert_eq!(error.pos, byte, "{text}");
+                let message = entry_error(text, &error, locale, language);
+                assert!(message.contains(&format!("{position_word} {character}")), "{message}");
+                assert!(!message.contains("unexpected character"), "{message}");
+            }
 
-            let incomplete = "=1+";
-            let incomplete_error = canonical(incomplete, locale, &workbook, 0, cell).unwrap_err();
-            assert_eq!(incomplete_error.msg, "unexpected end of formula");
-            assert_eq!(incomplete_error.pos, 0);
-            let incomplete_message = entry_error(incomplete, &incomplete_error, locale, language);
-            assert!(incomplete_message.contains(end_of_input), "{incomplete_message}");
-            assert!(
-                incomplete_message.ends_with("Reason: The formula ends before the expression is complete."),
-                "English fallback label/reason: {incomplete_message}"
-            );
-            assert!(!incomplete_message.contains("unexpected end of formula"), "{incomplete_message}");
+            // EOF also reports byte zero, but points after the last typed character.
+            for text in ["=1+", "=é+"] {
+                let error = canonical(text, locale, &workbook, 0, cell).unwrap_err();
+                assert_eq!(error.msg, "unexpected end of formula");
+                assert_eq!(error.pos, 0, "{text}");
+                let message = entry_error(text, &error, locale, language);
+                assert!(message.contains(&format!("{position_word} 4")), "{message}");
+                assert!(message.ends_with("Reason: The formula ends before the expression is complete."), "English fallback label/reason: {message}");
+                assert!(!message.contains("unexpected end of formula"), "{message}");
+            }
         }
     }
 
