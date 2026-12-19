@@ -112,22 +112,24 @@ fn a_launch_whose_check_fails_runs_nothing() {
     // On macOS that is the second stage started without `sandbox-exec`; on Linux the launcher never
     // uses that flag, and the same refusal must hold.
     let canary = scratch("canary");
-    let echo = if Path::new("/bin/echo").exists() { "/bin/echo" } else { "/usr/bin/echo" };
+    let cli_exe = env!("CARGO_BIN_EXE_gridcraft-cli");
+    let (program, program_args): (&str, &[&str]) = if cfg!(windows) {
+        (cli_exe, &["eval", "=\"the program ran\""])
+    } else {
+        let echo = if Path::new("/bin/echo").exists() { "/bin/echo" } else { "/usr/bin/echo" };
+        (echo, &["the program ran"])
+    };
     let probe = canary.join("allowed.txt").to_string_lossy().into_owned();
     // A dynamically linked `echo` needs the system's shared libraries and its loader.
     // The second stage takes the process the first looked at: here, the parent of what `cli` starts.
-    let mut launch = vec![
-        "--sandbox-confined".to_string(),
-        std::process::id().to_string(),
-        "--exec".into(),
-        echo.into(),
-        "--exec".into(),
-        env!("CARGO_BIN_EXE_gridcraft-cli").into(),
-    ];
+    let mut launch =
+        vec!["--sandbox-confined".to_string(), std::process::id().to_string(), "--exec".into(), program.into(), "--exec".into(), cli_exe.into()];
+    #[cfg(unix)]
     for lib in ["/lib", "/lib64", "/usr/lib", "/usr/lib64"].into_iter().filter(|d| Path::new(d).exists()) {
         launch.extend(["--exec".to_string(), lib.into()]);
     }
-    launch.extend(["--probe".to_string(), probe.clone(), "--".into(), echo.into(), "the program ran".into()]);
+    launch.extend(["--probe".to_string(), probe.clone(), "--".into(), program.into()]);
+    launch.extend(program_args.iter().map(|arg| (*arg).to_owned()));
     let o = cli(&launch.iter().map(String::as_str).collect::<Vec<_>>());
     let out = text(&o);
     assert_eq!(o.status.code(), Some(97), "{out}");
@@ -144,7 +146,7 @@ fn a_launch_whose_check_fails_runs_nothing() {
         launch.splice(0..2, ["--sandbox-launch".to_string()]);
         // The launcher may be under a folder in the list, on either system.
         let mut by_folder = launch.clone();
-        by_folder[4] = Path::new(env!("CARGO_BIN_EXE_gridcraft-cli")).parent().unwrap().to_string_lossy().into_owned();
+        by_folder[4] = Path::new(cli_exe).parent().unwrap().to_string_lossy().into_owned();
         let o = cli(&by_folder.iter().map(String::as_str).collect::<Vec<_>>());
         assert!(o.status.success(), "{}", text(&o));
         assert!(text(&o).contains("the program ran"), "{}", text(&o));
@@ -154,7 +156,9 @@ fn a_launch_whose_check_fails_runs_nothing() {
     }
     // A canary inside an allowed path is refused before anything runs, everywhere.
     let dir = canary.to_string_lossy().into_owned();
-    let o = cli(&["--sandbox-launch", "--read", &dir, "--exec", echo, "--probe", &probe, "--", echo, "the program ran"]);
+    let mut blocked = vec!["--sandbox-launch", "--read", &dir, "--exec", program, "--probe", &probe, "--", program];
+    blocked.extend_from_slice(program_args);
+    let o = cli(&blocked);
     assert_eq!(o.status.code(), Some(97), "{}", text(&o));
     assert!(!text(&o).contains("the program ran"));
     std::fs::remove_dir_all(canary).unwrap();
