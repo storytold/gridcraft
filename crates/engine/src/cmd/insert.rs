@@ -310,6 +310,34 @@ mod tests {
     }
 
     #[test]
+    fn insert_chart_of_single_unnamed_series_has_no_title() {
+        // #5642: inserting a chart from a single unnamed data series must not title it "Series1".
+        for (range, values) in [("A1:A3", json!([[10], [20], [30]])), ("A1:B3", json!([["Q1", 10], ["Q2", 20], ["Q3", 30]]))] {
+            let mut s = Session::new();
+            s.new_workbook();
+            s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+            s.execute("insert.chart", json!({"range": range, "type": "column"})).unwrap();
+            let d = s.doc().unwrap();
+            let chart = d.wb.active().unwrap().charts.last().unwrap();
+            assert_eq!(chart.title, None, "{range}: expected no explicit chart title");
+            let data = gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart);
+            let prims = gridcraft_chart::render(chart, &data, 480.0, 288.0, &gridcraft_chart::ApproxMeasure);
+            let has_title = prims.iter().any(|p| {
+                matches!(
+                    p,
+                    gridcraft_chart::Prim::Text {
+                        text,
+                        align: gridcraft_chart::HAlign::Center,
+                        valign: gridcraft_chart::VAlign::Top,
+                        ..
+                    } if text == "Series1"
+                )
+            });
+            assert!(!has_title, "{range}: unnamed single series must not get chart title Series1");
+        }
+    }
+
+    #[test]
     fn chart_data_table_commands_undo_and_follow_live_values() {
         let mut s = Session::new();
         s.new_workbook();
