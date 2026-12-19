@@ -184,7 +184,7 @@ impl SheetApp {
         let text = match self.session.active().map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell)) {
             Some(Ok(text)) => text,
             Some(Err(error)) => {
-                self.message = Some(("GridCraft".into(), error.to_string()));
+                self.message = Some(("GridCraft".into(), formula_locale::entry_error(&text, &error, ed.locale, self.ui.language)));
                 self.editor = Some(ed);
                 self.session.mode = gridcraft_engine::Mode::Edit;
                 return false;
@@ -535,6 +535,44 @@ mod protected_cell_tests {
         assert!(protected_message(&app).is_some_and(|m| m.contains("protected sheet")));
         assert_eq!(value(&app, "C2"), Value::text("keep"));
         assert!(app.run("file.saveBytes", json!({"format": "xlsx"})).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod localized_formula_entry_tests {
+    use super::*;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use gridcraft_engine::Session;
+
+    #[test]
+    fn formula_parse_message_is_accessible_and_keeps_the_original_draft() {
+        let mut session = Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = crate::i18n::Language::Es;
+        let formula = "=SUMA(1,2,3)";
+
+        app.begin_edit(Some(formula.into()), false);
+        assert!(!app.commit_edit(0, 0, false, false));
+        assert_eq!(app.editor.as_ref().map(|ed| ed.text.as_str()), Some(formula));
+        let message = app.message.as_ref().map(|(_, text)| text.clone()).expect("failed entry shows a message");
+        assert!(message.starts_with("Hay un problema con esta fórmula:"), "{message}");
+        assert!(message.contains("“=SUMA(1,2,3)”"), "{message}");
+        assert!(message.contains("“;” entre los argumentos de función"), "{message}");
+
+        // The existing message modal exposes its displayed text as an accessible label, while
+        // the editor remains open so keyboard and assistive-technology users can correct it.
+        let harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(500.0, 300.0))
+            .with_context_setup(|ctx| {
+                let _guard = crate::fonts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                ctx.set_fonts(crate::theme::pinned_font_definitions());
+                crate::theme::apply(ctx, false);
+            })
+            .build_ui_state(|ui, app: &mut SheetApp| crate::widgets::message_box(app, ui.ctx()), app);
+        harness.check_accessibility();
+        let _ = harness.get_by_label(&message).accesskit_node().locate();
+        assert_eq!(harness.state().editor.as_ref().map(|ed| ed.text.as_str()), Some(formula));
     }
 }
 
