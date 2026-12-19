@@ -47,21 +47,26 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
-    let (name, bytes) = if let Some(b) = str_param(p, "base64") {
-        (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?)
+    let (name, bytes, source) = if let Some(b) = str_param(p, "base64") {
+        (
+            str_param(p, "name").unwrap_or("Book.xlsx").to_string(),
+            crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?,
+            None,
+        )
     } else if let Some(path) = str_param(p, "path") {
         // Already open? Switch to it.
         if let Some(i) = s.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
             s.set_active(i);
             return Ok(json!({"index": i, "alreadyOpen": true}));
         }
-        (path.to_string(), crate::io::read_file(path)?)
+        (path.to_string(), crate::io::read_file(path)?, Some(path))
     } else {
         s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({})));
         return ok();
     };
     let encrypted = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Encrypted;
-    let (mut wb, warnings) = crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?;
+    let (mut wb, warnings) =
+        crate::io::open_bytes_from_source(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false), source)?;
     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
     let mut read_only = false;
     if let Some(hash) = wb.write_reservation.as_ref().and_then(|r| r.password.as_ref()) {
