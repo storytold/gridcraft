@@ -401,13 +401,19 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         (crate::io::read_file(&path)?, path.to_owned())
     };
     // File > Open can recover text or an HTML table named .xls. An unattended
-    // refresh must never replace a report with a download error page.
+    // refresh must never replace a report with a download error page. Plain
+    // imports keep the former behavior: a delimited file under a workbook
+    // suffix goes to the text reader instead of being refused.
+    let selected = replace.is_some() || navigate || ["sourceSheet", "sourceTable", "sourceRange"].iter().any(|key| !p[*key].is_null());
     if supplied.is_none()
         && workbook
         && kind != Some(FileKind::Sylk)
         && matches!(gridcraft_xlsx::sniff(&bytes), gridcraft_xlsx::Format::Csv | gridcraft_xlsx::Format::Unknown)
     {
-        return Err(bad("data.getData", "Expected a workbook. Use File > Open to inspect a text or HTML report."));
+        if selected {
+            return Err(bad("data.getData", "Expected a workbook. Use File > Open to inspect a text or HTML report."));
+        }
+        return from_csv(s, p);
     }
     if kind == Some(FileKind::Json) && !crate::io::json_data(kind, &bytes) {
         return Err(EngineError::Other("Use File > Open for a GridCraft workbook.".into()));
@@ -494,7 +500,11 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         if workbook && !source.table_header {
             json!({"sheet":name, "rows":src.height(), "cols":src.width()})
         } else {
-            as_table(s, name, src.height(), src.width())
+            let (result, warning) = as_table(s, name, src.height(), src.width());
+            if let Some(warning) = warning {
+                warnings.push(warning);
+            }
+            result
         }
     };
     if !warnings.is_empty() {
@@ -556,7 +566,8 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     let name = new_sheet(s, p)?;
     let sheet = s.doc()?.wb.active_sheet();
     write_parsed(s, sheet, CellRef::new(0, 0), &wb, 0, src)?;
-    Ok(as_table(s, name, src.height(), src.width()))
+    let result = as_table(s, name, src.height(), src.width());
+    Ok(warn_partial(s, result))
 }
 
 /// The `delimiter` parameter as the byte the CSV reader splits at: one character other than a
@@ -650,7 +661,8 @@ fn write_json_rows(s: &mut Session, p: &Json, at: Option<(usize, CellRef)>, rows
     }
     let name = new_sheet(s, p)?;
     s.execute("range.setValues", json!({"range": "A1", "values": rows}))?;
-    Ok(as_table(s, name, h, w))
+    let result = as_table(s, name, h, w);
+    Ok(warn_partial(s, result))
 }
 
 /// Writes the CSV reader's cells in `src` to `sheet` from `at`, as a paste replaces cells: each
@@ -702,11 +714,31 @@ fn new_sheet(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// The imported block at A1 of the new sheet as a table with a header row, its columns fitted.
-fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> Json {
+/// When table creation fails (a generated name already taken, say) the data is still imported:
+/// the caller reports it as a warning and the result says no table was made, instead of
+/// returning ordinary success for a partial import.
+fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> (Json, Option<String>) {
     let range = RangeRef::new(CellRef::new(0, 0), CellRef::new(rows.saturating_sub(1), cols.saturating_sub(1)));
-    let _ = s.execute("insert.table", json!({"range": range.a1(), "header": true}));
+    let warning = match s.execute("insert.table", json!({"range": range.a1(), "header": true})) {
+        Ok(_) => None,
+        Err(e) => Some(format!("The data was imported, but the table could not be created: {e}")),
+    };
     let _ = s.execute("home.autofitColumnWidth", json!({"cols": RangeRef::cols(0, cols.saturating_sub(1)).a1()}));
-    json!({"sheet": name, "rows": rows, "cols": cols})
+    let mut result = json!({"sheet": name, "rows": rows, "cols": cols});
+    if warning.is_some() {
+        result["table"] = json!(false);
+    }
+    (result, warning)
+}
+
+/// Attaches an `as_table` warning to its result and queues it as a message,
+/// for callers with no warnings channel of their own.
+fn warn_partial(s: &mut Session, (mut result, warning): (Json, Option<String>)) -> Json {
+    if let Some(warning) = warning {
+        s.ui_requests.push(crate::UiRequest::Message(warning.clone()));
+        result["warnings"] = json!([warning]);
+    }
+    result
 }
 
 pub(super) fn from_table_range(s: &mut Session, p: &Json) -> Result<Json> {
@@ -1165,5 +1197,47 @@ mod tests {
         let mut dest = s();
         let out = dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:A2"})).unwrap();
         assert!(out["warnings"].as_array().into_iter().flatten().any(|w| w.as_str().is_some_and(|t| t.contains("Python"))), "{out}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_delimited_file_under_a_workbook_suffix_still_imports_as_text() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xls");
+        std::fs::write(&path, "Qty,Price\n3,4\n").unwrap();
+        let mut dest = s();
+        dest.execute("data.getData", json!({"path": path})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(4.0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_table_name_taken_by_a_defined_name_reports_a_partial_import() {
+        use gridcraft_core::{CellRef, Value};
+        use gridcraft_model::DefinedName;
+        let mut src = s();
+        src.execute("home.insertSheet", json!({"name": "Report"})).unwrap();
+        src.execute("range.setValues", json!({"range": "A1", "values": [["Qty"], [42]]})).unwrap();
+        src.execute("insert.table", json!({"range": "A1:A2", "name": "Items", "header": true})).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xlsx");
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        // "Table1" is the name a new table would get; a defined name holds it.
+        std::sync::Arc::make_mut(&mut dest.doc_mut().unwrap().wb).names_mut().push(DefinedName {
+            name: "Table1".into(),
+            scope: None,
+            formula: "$A$1".into(),
+            comment: String::new(),
+            hidden: false,
+        });
+        let out = dest.execute("data.getData", json!({"path": path, "sourceTable": "Items", "sheet": "Inventory"})).unwrap();
+        assert_eq!(out["table"], json!(false));
+        assert!(out["warnings"].as_array().is_some_and(|w| !w.is_empty()), "{out}");
+        let sh = dest.doc().unwrap().wb.sheet_index("Inventory").and_then(|i| dest.doc().unwrap().wb.sheet(i)).unwrap();
+        assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::Number(42.0));
+        assert!(sh.tables.is_empty());
     }
 }
