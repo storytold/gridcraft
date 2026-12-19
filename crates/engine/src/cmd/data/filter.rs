@@ -980,6 +980,28 @@ pub fn filter_values(wb: &Workbook, sheet: usize, col: u32) -> Vec<(String, bool
     filter_choices(wb, sheet, col).into_iter().map(|c| (c.label, c.checked)).collect()
 }
 
+/// Whether a dropdown choice label matches the AutoFilter search box query.
+///
+/// Queries without `*` or `?` match as a case-insensitive substring (as before).
+/// Queries containing `*` or `?` use Excel wildcard matching (`*` any sequence,
+/// `?` single char, `~` escape) as a substring pattern (`*query*`), matching
+/// Excel's AutoFilter search box.
+pub fn filter_search_matches(label: &str, query: &str) -> bool {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return true;
+    }
+    let hay = label.to_lowercase();
+    if needle.contains(['*', '?']) {
+        // Avoid a dangling trailing `~` escaping the implicit closing `*`.
+        let trailing_tildes = needle.chars().rev().take_while(|&c| c == '~').count();
+        let trimmed = if trailing_tildes % 2 == 1 { &needle[..needle.len() - 1] } else { needle.as_str() };
+        crate::cmd::edit::wildcard(&hay, &format!("*{trimmed}*"))
+    } else {
+        hay.contains(&needle)
+    }
+}
+
 #[cfg(test)]
 mod unicode_filter_tests {
     use super::*;
@@ -1244,5 +1266,33 @@ mod unicode_filter_tests {
         assert_eq!(format_calls(|| drop(filter_choices(&wb, 0, 0))), non_blank, "with a criterion on the column");
         assert_eq!(filter_choices(&wb, 0, 0), expected(false));
         assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying the criterion");
+    }
+
+    #[test]
+    fn filter_search_matches_plain_and_wildcards() {
+        // Empty or whitespace-only matches everything.
+        assert!(filter_search_matches("1.1.1.1", ""));
+        assert!(filter_search_matches("1.1.1.1", "   "));
+
+        // Without wildcards: case-insensitive substring.
+        assert!(filter_search_matches("Banana", "an"));
+        assert!(filter_search_matches("Banana", "BAN"));
+        assert!(!filter_search_matches("Apple", "an"));
+
+        // `*` and `?` wildcards (case-insensitive, implicit `*query*` like Excel's search box).
+        assert!(filter_search_matches("1.1.2.1", "*.*.2.*"));
+        assert!(filter_search_matches("192.168.2.55", "*.*.2.*"));
+        assert!(!filter_search_matches("1.1.1.1", "*.*.2.*"));
+        assert!(!filter_search_matches("1.2.1.2", "*.*.2.*"));
+        assert!(filter_search_matches("web-prod-014", "prod-01?"));
+        assert!(!filter_search_matches("web-prod-024", "prod-01?"));
+        assert!(filter_search_matches("Alpha-Beta", "a*b*"));
+
+        // `~` escapes literal wildcards; a dangling trailing `~` does not escape the closing `*`.
+        assert!(filter_search_matches("hello * world", "~*"));
+        assert!(!filter_search_matches("hello world", "~*"));
+        assert!(filter_search_matches("a*b", "a~*b"));
+        assert!(!filter_search_matches("axb", "a~*b"));
+        assert!(filter_search_matches("xa", "*a~"));
     }
 }
