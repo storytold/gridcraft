@@ -318,7 +318,7 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
     let query = !p["queryName"].is_null();
     let preview = p["preview"] == true;
     let advanced = preview || query || !p["steps"].is_null();
-    if advanced && (str_param(p, "path").is_none() || !p["text"].is_null()) {
+    if (advanced && str_param(p, "path").is_none() && str_param(p, "bytes").is_none()) || (advanced && !p["text"].is_null()) {
         return Err(bad("data.getData", "Choose a file to preview, transform or connect."));
     }
     let destinations = ["connectionOnly", "pivotTable", "dataModel"];
@@ -333,8 +333,29 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad("preview", "Expected a boolean."));
     }
     use crate::io::FileKind;
+    let supplied = str_param(p, "bytes");
     let path = str_param(p, "path");
-    let kind = path.and_then(FileKind::from_path);
+    // Host-supplied bytes (a downloaded remote file): the format is stated
+    // explicitly, since there is no filename to infer it from.
+    let (kind, format_ext) = if supplied.is_some() {
+        let format = str_param(p, "format").ok_or_else(|| bad("data.getData", "Supplied file bytes need a format."))?;
+        let kind = match format.to_ascii_lowercase().as_str() {
+            "xlsx" => FileKind::Xlsx,
+            "xls" => FileKind::Xls,
+            "xlsb" => FileKind::Xlsb,
+            "ods" => FileKind::Ods,
+            "csv" => FileKind::Csv,
+            "tsv" => FileKind::Tsv,
+            "json" => FileKind::Json,
+            "jsonl" => FileKind::JsonLines,
+            "xml" => FileKind::XmlTable,
+            "parquet" => FileKind::Parquet,
+            _ => return Err(bad("data.getData", "Use a format of xlsx, xls, xlsb, ods, csv, tsv, json, jsonl, xml or parquet.")),
+        };
+        (Some(kind), format.to_ascii_lowercase())
+    } else {
+        (path.and_then(FileKind::from_path), String::new())
+    };
     if !p["sourceColumns"].is_null() && (kind != Some(FileKind::Parquet) || !p["text"].is_null()) {
         return Err(bad("sourceColumns", "Choose a Parquet file to select columns."));
     }
@@ -363,17 +384,23 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
     if !p["text"].is_null() {
         return from_csv(s, p);
     }
-    let Some(path) = path else {
-        s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({"getData":true})));
-        return ok();
+    let (bytes, read_name) = if let Some(b64) = supplied {
+        let bytes = crate::io::base64_decode(b64).ok_or_else(|| bad("data.getData", "The supplied file bytes are not base64."))?;
+        (bytes, format!("import.{format_ext}"))
+    } else {
+        let Some(path) = path else {
+            s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({"getData":true})));
+            return ok();
+        };
+        if !advanced && matches!(kind, None | Some(FileKind::Csv | FileKind::Tsv)) {
+            return from_csv(s, p);
+        }
+        (crate::io::read_file(&path)?, path.to_owned())
     };
-    if !advanced && matches!(kind, None | Some(FileKind::Csv | FileKind::Tsv)) {
-        return from_csv(s, p);
-    }
-    let bytes = crate::io::read_file(path)?;
     // File > Open can recover text or an HTML table named .xls. An unattended
     // refresh must never replace a report with a download error page.
-    if workbook
+    if supplied.is_none()
+        && workbook
         && kind != Some(FileKind::Sylk)
         && matches!(gridcraft_xlsx::sniff(&bytes), gridcraft_xlsx::Format::Csv | gridcraft_xlsx::Format::Unknown)
     {
@@ -383,7 +410,7 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(EngineError::Other("Use File > Open for a GridCraft workbook.".into()));
     }
     let (wb, mut warnings) = if p["sourceColumns"].is_null() {
-        crate::io::open_bytes(path, &bytes)?
+        crate::io::open_bytes_values_only(&read_name, &bytes)?
     } else {
         #[cfg(target_arch = "wasm32")]
         return Err(bad("sourceColumns", "Use the desktop app for Parquet."));
@@ -994,6 +1021,42 @@ mod tests {
         let tables = dest.execute("data.modelList", json!({})).unwrap()["tables"].clone();
         assert_eq!(tables.as_array().map(Vec::len), Some(1));
         assert_eq!(tables[0]["source"], json!("'Sales'!A1:B4"));
+    }
+
+    #[test]
+    fn supplied_bytes_import_without_a_path() {
+        use gridcraft_core::{CellRef, Value};
+        let mut dest = s();
+        let bytes = crate::io::base64_encode(b"Region,Qty\nEast,3\n");
+        dest.execute("data.getData", json!({"bytes": bytes, "format": "csv"})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(3.0));
+        // Bytes without a stated format are refused, not guessed.
+        assert!(dest.execute("data.getData", json!({"bytes": bytes})).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_remote_query_saves_its_reference_and_refreshes_from_fresh_bytes() {
+        use gridcraft_core::{CellRef, Value};
+        let make = |qty: i64| {
+            let mut src = s();
+            src.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Qty"], ["East", qty]]})).unwrap();
+            crate::io::base64_encode(&gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap())
+        };
+        let remote = json!({"site": "contoso.sharepoint.com", "drive": "b!abc", "item": "01ITEM", "label": "sales.xlsx"});
+        let mut dest = s();
+        dest.execute("data.getData", json!({"bytes": make(3), "format": "xlsx", "remote": remote, "queryName": "Sales", "sourceRange": "A1:B2"}))
+            .unwrap();
+        let listed = dest.execute("data.queries", json!({})).unwrap();
+        assert_eq!(listed["queries"][0]["remote"]["item"], json!("01ITEM"));
+        assert!(listed["queries"][0].get("path").is_none_or(serde_json::Value::is_null));
+        // A different item is refused; fresh bytes for the same item refresh.
+        let other = json!({"site": "contoso.sharepoint.com", "drive": "b!abc", "item": "02OTHER"});
+        assert!(dest.execute("data.getData", json!({"bytes": make(9), "format": "xlsx", "remote": other, "refreshQuery": "Sales"})).is_err());
+        dest.execute("data.getData", json!({"bytes": make(9), "format": "xlsx", "remote": remote, "refreshQuery": "Sales"})).unwrap();
+        let sheet = dest.doc().unwrap().wb.sheet_index("Sales").and_then(|i| dest.doc().unwrap().wb.sheet(i)).unwrap();
+        assert_eq!(sheet.value(CellRef::parse("B2").unwrap()), Value::Number(9.0));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

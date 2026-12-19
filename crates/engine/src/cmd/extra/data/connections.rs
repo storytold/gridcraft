@@ -17,10 +17,34 @@ fn problem(text: &str) -> EngineError {
 pub(in crate::cmd) fn definitions(wb: &Workbook) -> Result<Vec<Json>> {
     let Some(text) = stash::get(wb, KEY) else { return Ok(Vec::new()) };
     let saved: Vec<Json> = serde_json::from_str(&text).map_err(|_| problem("Cannot read this workbook's queries."))?;
-    if saved.len() > 256 || saved.iter().any(|q| str_param(q, "name").is_none() || str_param(q, "path").is_none()) {
+    if saved.len() > 256
+        || saved.iter().any(|q| {
+            str_param(q, "name").is_none()
+                || !((str_param(q, "path").is_some() && q["remote"].is_null()) || (q["remote"].is_object() && str_param(q, "path").is_none()))
+        })
+    {
         return Err(problem("Invalid saved query definitions."));
     }
     Ok(saved)
+}
+
+/// A remote source reference (a SharePoint item, say): stable identifiers
+/// only, never a download URL or credential. The host supplies fresh file
+/// bytes on every load; the workbook stores where they came from.
+fn remote_ref(p: &Json) -> Result<Option<Json>> {
+    let Some(remote) = p.get("remote") else { return Ok(None) };
+    let Some(remote) = remote.as_object() else { return Err(problem("The remote source must be an object.")) };
+    let clean = |key: &str| {
+        remote.get(key).and_then(Json::as_str).map(str::trim).filter(|v| !v.is_empty() && v.len() <= 255 && !v.chars().any(char::is_control))
+    };
+    let (Some(site), Some(drive), Some(item)) = (clean("site"), clean("drive"), clean("item")) else {
+        return Err(problem("A remote source needs non-empty site, drive and item identifiers."));
+    };
+    let mut out = json!({"site": site, "drive": drive, "item": item});
+    if let Some(label) = clean("label") {
+        out["label"] = json!(label);
+    }
+    Ok(Some(out))
 }
 
 fn store(wb: &mut Workbook, queries: &[Json]) -> Result<()> {
@@ -88,10 +112,25 @@ pub(super) fn resolve(wb: &Workbook, p: &Json) -> Result<Option<Json>> {
     let name = str_param(p, "refreshQuery").ok_or_else(|| problem("Enter a saved query name."))?;
     let saved = definitions(wb)?;
     let q = &saved[find(&saved, name).ok_or_else(|| problem("Query not found."))?];
-    if str_param(p, "path").is_none() || p["path"] != q["path"] {
-        return Err(problem("Confirm the saved source path to refresh this query."));
-    }
-    let mut params = json!({"path":p["path"],"queryName":name,"refreshQuery":name,"preview":p["preview"]});
+    let mut params = if q["remote"].is_object() {
+        // A remote refresh is confirmed by matching identifiers; the host
+        // supplies the file bytes afresh, so nothing stale can be reused.
+        let remote = remote_ref(p)?.ok_or_else(|| problem("Confirm the saved remote source to refresh this query."))?;
+        for key in ["site", "drive", "item"] {
+            if remote[key] != q["remote"][key] {
+                return Err(problem("Confirm the saved remote source to refresh this query."));
+            }
+        }
+        if str_param(p, "bytes").is_none() {
+            return Err(problem("A remote refresh needs fresh file bytes from the host."));
+        }
+        json!({"remote":q["remote"],"bytes":p["bytes"],"format":q["format"],"queryName":name,"refreshQuery":name,"preview":p["preview"]})
+    } else {
+        if str_param(p, "path").is_none() || p["path"] != q["path"] {
+            return Err(problem("Confirm the saved source path to refresh this query."));
+        }
+        json!({"path":p["path"],"queryName":name,"refreshQuery":name,"preview":p["preview"]})
+    };
     for key in OPTIONS {
         params[*key] = q[*key].clone();
     }
@@ -136,9 +175,16 @@ pub(super) fn load(s: &mut Session, p: &Json, read: &Workbook, src: &Source) -> 
         .map(str::trim)
         .filter(|n| !n.is_empty() && n.len() <= 255 && !n.chars().any(char::is_control))
         .ok_or_else(|| problem("Choose a nonempty query name up to 255 bytes."))?;
-    let path = str_param(p, "path")
-        .filter(|path| std::path::Path::new(path).is_absolute())
-        .ok_or_else(|| problem("Choose an absolute file path for a saved query."))?;
+    let remote = remote_ref(p)?;
+    let path = if remote.is_some() {
+        None
+    } else {
+        Some(
+            str_param(p, "path")
+                .filter(|path| std::path::Path::new(path).is_absolute())
+                .ok_or_else(|| problem("Choose an absolute file path or a remote source for a saved query."))?,
+        )
+    };
     if !p["replaceRange"].is_null() {
         return Err(problem("Choose a new sheet or a blank destination cell for the saved query."));
     }
@@ -151,7 +197,17 @@ pub(super) fn load(s: &mut Session, p: &Json, read: &Workbook, src: &Source) -> 
     if prior.is_none() && saved.len() >= 256 {
         return Err(problem("This workbook already has 256 queries."));
     }
-    let mut q = json!({"name":name,"path":path,"connectionOnly":false,"sheet":null,"range":null,"rows":src.range.height(),"cols":src.range.width(),"steps":[]});
+    let mut q = json!({"name":name,"connectionOnly":false,"sheet":null,"range":null,"rows":src.range.height(),"cols":src.range.width(),"steps":[]});
+    match (path, remote) {
+        (Some(path), None) => {
+            q["path"] = json!(path);
+        }
+        (None, Some(remote)) => {
+            q["remote"] = remote;
+            q["format"] = json!(str_param(p, "format").unwrap_or_default());
+        }
+        _ => return Err(problem("A saved query needs exactly one source: a path or a remote reference.")),
+    }
     for key in OPTIONS {
         if !p[*key].is_null() {
             q[*key] = p[*key].clone();
