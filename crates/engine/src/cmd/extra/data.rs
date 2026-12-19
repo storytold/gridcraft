@@ -327,13 +327,19 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
     // imports keep the former behavior: a delimited file under a workbook
     // suffix goes to the text reader instead of being refused.
     let selected = replace.is_some() || navigate || ["sourceSheet", "sourceTable", "sourceRange"].iter().any(|key| !p[*key].is_null());
-    if workbook
-        && kind != Some(FileKind::Sylk)
-        && matches!(gridcraft_xlsx::sniff(&bytes), gridcraft_xlsx::Format::Csv | gridcraft_xlsx::Format::Unknown)
-    {
-        if selected {
+    let sniffed = gridcraft_xlsx::sniff(&bytes);
+    // `sniff` reports SYLK as `Csv` (it is text), so a genuine SYLK file is told apart
+    // from HTML or delimited text under a `.slk` name by the `ID` record its reader
+    // requires. The shared opener tries HTML before SYLK, so this check must gate
+    // `selected` calls before `open_bytes_values_only` ever sees the bytes.
+    let is_sylk = kind == Some(FileKind::Sylk) && bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes).starts_with(b"ID");
+    if selected {
+        if !matches!(sniffed, gridcraft_xlsx::Format::Xlsx | gridcraft_xlsx::Format::Xls | gridcraft_xlsx::Format::Xlsb | gridcraft_xlsx::Format::Ods)
+            && !is_sylk
+        {
             return Err(bad("data.getData", "Expected a workbook. Use File > Open to inspect a text or HTML report."));
         }
+    } else if workbook && kind != Some(FileKind::Sylk) && matches!(sniffed, gridcraft_xlsx::Format::Csv | gridcraft_xlsx::Format::Unknown) {
         return from_csv(s, p);
     }
     let (wb, mut warnings) = crate::io::open_bytes_values_only(path, &bytes)?;
@@ -956,6 +962,42 @@ mod tests {
         dest.execute("data.getData", json!({"path": path})).unwrap();
         let sh = dest.doc().unwrap().wb.active().unwrap();
         assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(4.0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn html_under_a_sylk_suffix_is_refused_for_replacement_but_opens_plainly() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.slk");
+        std::fs::write(&path, "<html><table><tr><td>Qty</td><td>Price</td></tr><tr><td>3</td><td>4</td></tr></table></html>").unwrap();
+        let mut dest = s();
+        dest.execute("home.insertSheet", json!({"name": "Stock List"})).unwrap();
+        dest.execute("range.setValues", json!({"range": "B2", "values": [[1, 2], [5, 6]]})).unwrap();
+        let before = dest.doc().unwrap().wb.clone();
+        let err = dest
+            .execute("data.getData", json!({"path": path, "replaceRange": "'Stock List'!B2:C3"}))
+            .expect_err("HTML is not a workbook to replace into");
+        assert!(err.to_string().contains("Expected a workbook"), "{err}");
+        assert_eq!(dest.doc().unwrap().wb, before, "the reserved block is untouched");
+        // The same file imported plainly still takes the existing HTML fallback.
+        dest.execute("data.getData", json!({"path": path})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(4.0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_genuine_sylk_file_still_imports_with_a_source_selection() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.slk");
+        std::fs::write(&path, "ID;PTEST;N;E\r\nC;Y1;X1;K3\r\nC;X2;K4\r\nE\r\n").unwrap();
+        let mut dest = s();
+        dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:B1"})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("A1").unwrap()), Value::Number(3.0));
+        assert_eq!(sh.value(CellRef::parse("B1").unwrap()), Value::Number(4.0));
     }
 
     #[test]
