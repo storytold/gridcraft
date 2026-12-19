@@ -294,7 +294,7 @@ pub(super) fn platform() -> String {
 fn regional_format(app: &mut SheetApp, ui: &mut Ui, lang: Language) {
     use gridcraft_engine::core::region;
     let label = ui.label(lang.tr("Regional format"));
-    let current = app.session.prefs.region.clone();
+    let current = app.session.region_choice().to_owned();
     let system = lang.tr("System");
     let selected = region::find(&current).map_or_else(|| system.to_owned(), |r| format!("{} ({})", r.name, r.tag));
     egui::ComboBox::from_id_salt("backstage_region")

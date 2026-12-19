@@ -702,6 +702,11 @@ impl Session {
             .unwrap_or_else(gridcraft_core::region::default_region)
     }
 
+    /// The active choice for the regional-format picker, including a one-launch override.
+    pub fn region_choice(&self) -> &str {
+        self.region_override.map_or(self.prefs.region.as_str(), |region| region.tag)
+    }
+
     /// Supplies a host formatting default without persisting it in preferences or workbook files.
     pub fn set_system_region(&mut self, region: &'static gridcraft_core::Region) {
         self.system_region = Some(region);

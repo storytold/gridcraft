@@ -1650,7 +1650,7 @@ fn regional_format_setting_can_override_and_restore_system() {
     change(&mut h, "System");
     assert_eq!(h.state().session.prefs.region, "auto");
     assert_eq!(h.state().session.region().decimal, ',');
-    assert_eq!(h.state().ui.language, gridcraft_ui_egui::i18n::Language::En);
+    assert_eq!(h.state().ui.language, Language::En);
 }
 
 #[test]
