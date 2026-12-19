@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn file_menu_csv_and_web_page_exports_use_the_commands_of_the_in_app_menu() {
-        let tree = tree();
+        let tree = super::tree();
         let (_, file) = tree.iter().find(|(title, _)| *title == "File").expect("File menu");
         for (label, command) in [("Export as CSV…", "file.exportCsv"), ("Save as Web Page…", "file.exportHtml")] {
             let item = file.iter().find(|e| e.0 == label).expect("export entry in the File menu");
