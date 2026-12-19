@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_formula::adjust::Edit;
-use gridcraft_model::{Cell, CompareOp, InputKind, Macro, OnConflict, RepeatOf, Sheet, Step, StepKind, Workbook};
+use gridcraft_model::{Cell, CompareOp, InputKind, MAX_MACRO_REF, Macro, OnConflict, RepeatOf, Sheet, Step, StepKind, Workbook};
 use serde::Serialize;
 use serde_json::{Value as Json, json};
 
@@ -335,7 +335,7 @@ fn check_input(wb: &Workbook, input: &gridcraft_model::NamedInput, place: Place)
                 gridcraft_model::ColType::Number => v.is_number(),
                 gridcraft_model::ColType::Text => v.is_text(),
                 gridcraft_model::ColType::Bool => matches!(v, Value::Bool(_)),
-                gridcraft_model::ColType::Date => v.is_number() && crate::display::number_format(&date()).is_date(),
+                gridcraft_model::ColType::Date => v.is_number() && crate::display::parsed(&date()).is_date(),
             };
             if !ok {
                 wrong.push((c, holds(&v, ty)));
@@ -539,7 +539,8 @@ impl Guard {
             }
             objects += deleted(&ss.charts, &ps.charts, &sa.charts, |o| o.id)
                 + deleted(&ss.images, &ps.images, &sa.images, |o| o.id)
-                + deleted(&ss.shapes, &ps.shapes, &sa.shapes, |o| o.id);
+                + deleted(&ss.shapes, &ps.shapes, &sa.shapes, |o| o.id)
+                + deleted(&ss.controls, &ps.controls, &sa.controls, |o| o.id);
         }
         if objects > 0 {
             parts.push(format!("{objects} object{}", if objects == 1 { "" } else { "s" }));
@@ -1052,6 +1053,8 @@ struct Saved {
     go_to_recent: Vec<String>,
     clipboard: Option<crate::Clipboard>,
     prefs: crate::Prefs,
+    /// `Session::default_zoom_writes`, which goes with the preferences.
+    default_zoom_writes: u64,
     mode: crate::Mode,
     /// The journal's length: the dry run journals nothing (`Session::journal_paused`), so nothing
     /// of the person's is evicted, and the length puts back exactly what was there.
@@ -1082,6 +1085,7 @@ impl Saved {
             go_to_recent: d.map(|d| d.go_to_recent.clone()).unwrap_or_default(),
             clipboard: s.clipboard.clone(),
             prefs: s.prefs.clone(),
+            default_zoom_writes: s.default_zoom_writes,
             mode: s.mode,
             journal: s.journal.len(),
             recording: s.recording,
@@ -1115,6 +1119,7 @@ impl Saved {
         s.active = self.active.min(s.docs.len().saturating_sub(1));
         s.clipboard = self.clipboard;
         s.prefs = self.prefs;
+        s.default_zoom_writes = self.default_zoom_writes;
         s.mode = self.mode;
         s.truncate_journal(self.journal);
         s.recording = self.recording;
@@ -1145,13 +1150,15 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     }
     let mut m = Machine::new(p, true);
     (m.clock, m.time_limit_ms, m.executed, m.param_bytes) = (run.clock, run.time_limit_ms, run.executed, run.param_bytes);
-    let outcome = m.run_to_end(s);
+    // A panic in the runner itself is raised again after the state is put back.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.run_to_end(s)));
     let (after, touched) = match s.docs.iter_mut().find(|d| d.uid == p.doc) {
         Some(d) => (d.wb.clone(), d.touched.take().unwrap_or_default()),
         None => (before.clone(), Vec::new()),
     };
     let rolled = s.group_rollback(token);
     saved.restore(s, p.doc);
+    let outcome = outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     rolled?;
     let (after, touched) = if matches!(m.stopped, Some((_, true))) { (before.clone(), Vec::new()) } else { (after, touched) };
     let mut fp = diff(&before, &after, &p.inputs, &touched);
@@ -1237,26 +1244,39 @@ pub(crate) fn pair_sheets(before: &Workbook, after: &Workbook) -> (Vec<(usize, O
     (pairs, spare.collect())
 }
 
-/// Only a formula's cached value changed (a recalculation, not a write).
+/// Only a formula's (or a Python cell's) cached value changed (a recalculation, not a write): a
+/// Python cell whose spill a step blocked shows #SPILL! with its code untouched.
 fn recalculated_only(b: Option<&Cell>, a: Option<&Cell>) -> bool {
     match (b, a) {
         (Some(b), Some(a)) => match (&b.formula, &a.formula) {
             (Some(x), Some(y)) => x.text == y.text && x.array == y.array && b.style == a.style,
+            (None, None) => match (&b.py, &a.py) {
+                (Some(x), Some(y)) => x.code == y.code && x.object == y.object && b.style == a.style,
+                _ => false,
+            },
             _ => false,
         },
         _ => false,
     }
 }
 
+/// Python code is content, as a formula is, whatever the cell shows.
 fn has_content(c: &Cell) -> bool {
-    c.formula.is_some() || !(c.value.is_empty() || c.value.as_text() == Some(""))
+    c.formula.is_some() || c.py.is_some() || !(c.value.is_empty() || c.value.as_text() == Some(""))
 }
 
+/// Whether a write changed what the person entered: the formula, the Python code and its return
+/// type, or the value. A Python cell replaced by its own cached value, or by other code that
+/// shows the same `#BLOCKED!`, has changed.
 fn content_differs(b: Option<&Cell>, a: Option<&Cell>) -> bool {
     match (b, a) {
         (Some(b), Some(a)) => match (&b.formula, &a.formula) {
             (Some(x), Some(y)) => x.text != y.text,
-            (None, None) => b.value != a.value,
+            (None, None) => match (&b.py, &a.py) {
+                (Some(x), Some(y)) => x.code != y.code || x.object != y.object,
+                (None, None) => b.value != a.value,
+                _ => true,
+            },
             _ => true,
         },
         (Some(b), None) => has_content(b),
@@ -1267,12 +1287,26 @@ fn content_differs(b: Option<&Cell>, a: Option<&Cell>) -> bool {
 /// Objects added, changed and removed between two versions of a sheet.
 fn objects(b: &Sheet, a: &Sheet) -> (usize, usize, usize) {
     fn count<T: PartialEq>(b: &[T], a: &[T], id: impl Fn(&T) -> u32) -> (usize, usize, usize) {
-        let added = a.iter().filter(|x| !b.iter().any(|y| id(y) == id(x))).count();
-        let removed = b.iter().filter(|x| !a.iter().any(|y| id(y) == id(x))).count();
-        let changed = b.iter().filter(|x| a.iter().any(|y| id(y) == id(x) && y != *x)).count();
+        // Objects grouped by id, so each lookup is a map probe instead of a scan of the list.
+        fn group<'a, T>(v: &'a [T], id: &impl Fn(&T) -> u32) -> std::collections::HashMap<u32, Vec<&'a T>> {
+            let mut m: std::collections::HashMap<u32, Vec<&T>> = std::collections::HashMap::new();
+            for x in v {
+                m.entry(id(x)).or_default().push(x);
+            }
+            m
+        }
+        let (gb, ga) = (group(b, &id), group(a, &id));
+        let added = a.iter().filter(|x| !gb.contains_key(&id(x))).count();
+        let removed = b.iter().filter(|x| !ga.contains_key(&id(x))).count();
+        let changed = b.iter().filter(|x| ga.get(&id(x)).is_some_and(|ys| ys.iter().any(|y| *y != *x))).count();
         (added, changed, removed)
     }
-    let parts = [count(&b.charts, &a.charts, |o| o.id), count(&b.images, &a.images, |o| o.id), count(&b.shapes, &a.shapes, |o| o.id)];
+    let parts = [
+        count(&b.charts, &a.charts, |o| o.id),
+        count(&b.images, &a.images, |o| o.id),
+        count(&b.shapes, &a.shapes, |o| o.id),
+        count(&b.controls, &a.controls, |o| o.id),
+    ];
     parts.iter().fold((0, 0, 0), |t, p| (t.0 + p.0, t.1 + p.1, t.2 + p.2))
 }
 
@@ -1380,6 +1414,7 @@ pub fn begin(s: &mut Session, name: &str, p: &Json) -> Result<Begun> {
     check_params(p, &m)?;
     let asks = gate(&m, trust)?;
     approve(s, &m, doc, &asks, p.get("approve").and_then(Json::as_bool).unwrap_or(false))?;
+    let m = with_output(m, p);
     let prepared = prepare(s, &m, p.get("inputs"))?;
     let rule = conflict_rule(p, &m)?;
     let time_limit_ms = time_limit(p);
@@ -1455,34 +1490,66 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
 
 /// Runs macro `name` on the active workbook: `{inputs?, onConflict?, overwrite?, approve?,
 /// timeLimit?}` (see `macro.run`).
+///
+/// Failed runs restore the default zoom for future workbooks: workbook undo groups
+/// do not cover application preferences.
 pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
     let b = begin(s, name, p)?;
     let label = format!("Run Macro: {}", b.mac.name);
-    s.grouped(&label, |s| {
-        let (mut machine, shifted) = make_way(s, &b)?;
-        let name = &b.mac.name;
-        // `ran` counts the run's own steps; the budget also holds the dry runs'.
-        let before_run = machine.executed;
-        machine.run_to_end(s).map_err(|e| e.into_engine(name))?;
-        match machine.stopped {
-            Some((msg, true)) => Err(EngineError::Other(format!("Macro '{name}' stopped: {msg} {}", rolled_back(&machine.wrote_files)))),
-            stopped => {
-                let mut out = json!({"macro": name, "ran": machine.executed.saturating_sub(before_run), "inputs": b.inputs});
-                if let Some((msg, _)) = stopped {
-                    out["stopped"] = json!(msg);
+    // Undo groups restore the workbook, but not application preferences.
+    let (default_zoom, zoom_writes) = (s.prefs.default_zoom, s.default_zoom_writes);
+    // `grouped` rolls its group back on a panic and raises it again: the preference goes back too.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        s.grouped(&label, |s| {
+            let (mut machine, shifted) = make_way(s, &b)?;
+            let name = &b.mac.name;
+            // `ran` counts the run's own steps; the budget also holds the dry runs'.
+            let before_run = machine.executed;
+            machine.run_to_end(s).map_err(|e| e.into_engine(name))?;
+            match machine.stopped {
+                Some((msg, true)) => Err(EngineError::Other(format!("Macro '{name}' stopped: {msg} {}", rolled_back(&machine.wrote_files)))),
+                stopped => {
+                    let mut out = json!({"macro": name, "ran": machine.executed.saturating_sub(before_run), "inputs": b.inputs});
+                    if let Some((msg, _)) = stopped {
+                        out["stopped"] = json!(msg);
+                    }
+                    if shifted {
+                        out["shifted"] = json!(b.rule.name());
+                    }
+                    Ok(out)
                 }
-                if shifted {
-                    out["shifted"] = json!(b.rule.name());
-                }
-                Ok(out)
             }
+        })
+    }));
+    match result {
+        Ok(result) => {
+            if result.is_err() {
+                (s.prefs.default_zoom, s.default_zoom_writes) = (default_zoom, zoom_writes);
+            }
+            result
         }
-    })
+        Err(panic) => {
+            (s.prefs.default_zoom, s.default_zoom_writes) = (default_zoom, zoom_writes);
+            std::panic::resume_unwind(panic)
+        }
+    }
+}
+
+/// `m` with the run's `output` (a form button that sends the output elsewhere) in place of its own
+/// output anchor, after the policy and the approval, which go by the macro as it is stored. The
+/// anchor is resolved and checked by [`prepare`] like the macro's own, and the footprint, the
+/// conflict rule and the per-step guard all work on the cells it names.
+fn with_output(mut m: Macro, p: &Json) -> Macro {
+    if let Some(o) = p.get("output").and_then(Json::as_str).map(str::trim).filter(|o| !o.is_empty()) {
+        m.output.anchor = Some(o.to_string());
+    }
+    m
 }
 
 /// Refuses run parameters that would otherwise be ignored: an input the macro doesn't have, an
-/// input given as something other than reference text, and `onConflict`, `overwrite`, `approve`
-/// or `timeLimit` of the wrong kind (`null` counts as not given).
+/// input given as something other than reference text, `onConflict`, `overwrite`, `approve` or
+/// `timeLimit` of the wrong kind, and an `output` that isn't reference text of at most
+/// `MAX_MACRO_REF` characters (`null` counts as not given).
 pub fn check_params(p: &Json, m: &Macro) -> Result<()> {
     let refuse = |msg: String| Err(EngineError::Other(format!("Macro '{}': {msg}", m.name)));
     let names = || m.inputs.iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(", ");
@@ -1513,6 +1580,12 @@ pub fn check_params(p: &Json, m: &Macro) -> Result<()> {
     for k in ["overwrite", "approve"] {
         if given(k).is_some_and(|v| !v.is_boolean()) {
             return refuse(format!("`{k}` must be true or false."));
+        }
+    }
+    if let Some(o) = given("output") {
+        let ok = o.as_str().map(str::trim).is_some_and(|t| !t.is_empty() && t.chars().count() <= MAX_MACRO_REF && !t.chars().any(char::is_control));
+        if !ok {
+            return refuse(format!("`output` must be reference text of at most {MAX_MACRO_REF} characters, such as \"F2\" or \"Sheet2!F2\"."));
         }
     }
     if given("timeLimit").is_some_and(|v| !v.as_f64().is_some_and(|t| t > 0.0)) {
@@ -1547,9 +1620,10 @@ fn shifted_conflicts(s: &mut Session, fp: &Footprint, p: &Prepared, budget: &Mac
     let saved = Saved::take(s, p.doc);
     let mut spent = budget.clone();
     (spent.executed, spent.param_bytes) = (fp.executed, fp.param_bytes);
-    let again = make_room(s, fp, p, down).and_then(|()| footprint(s, p, &spent));
+    let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_room(s, fp, p, down).and_then(|()| footprint(s, p, &spent))));
     let rolled = s.group_rollback(token);
     saved.restore(s, p.doc);
+    let again = again.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     rolled?;
     Ok(match again {
         Err(e) => Some(e.to_string()),
@@ -1591,7 +1665,7 @@ pub fn check(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
         // Nothing from an unapproved macro runs, not even in a dry run.
         out["needsApproval"] = json!(asks);
     }
-    let prepared = match prepare(s, &m, p.get("inputs")) {
+    let prepared = match prepare(s, &with_output(m, p), p.get("inputs")) {
         Ok(pr) => pr,
         Err(e) => return refused(out, e.to_string()),
     };
