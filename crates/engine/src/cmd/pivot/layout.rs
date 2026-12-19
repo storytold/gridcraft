@@ -250,12 +250,19 @@ pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
         Ok(json!({"refreshed": n, "errors": errors}))
     })?;
     // Linked model reports are re-rendered from their stored definitions.
-    if let Ok(reports) = super::model_report::refresh_linked(s) {
-        if let Some(n) = result.get_mut("refreshed") {
-            *n = json!(n.as_u64().unwrap_or(0) + reports.get("refreshed").and_then(Json::as_u64).unwrap_or(0));
+    match super::model_report::refresh_linked(s) {
+        Err(error) => {
+            if let Some(errors) = result["errors"].as_array_mut() {
+                errors.push(json!({"error":error.to_string()}));
+            }
         }
-        if let Some(errors) = result.get_mut("errors").and_then(Json::as_array_mut) {
-            errors.extend(reports.get("errors").and_then(Json::as_array).cloned().unwrap_or_default());
+        Ok(reports) => {
+            if let Some(n) = result.get_mut("refreshed") {
+                *n = json!(n.as_u64().unwrap_or(0) + reports.get("refreshed").and_then(Json::as_u64).unwrap_or(0));
+            }
+            if let Some(errors) = result.get_mut("errors").and_then(Json::as_array_mut) {
+                errors.extend(reports.get("errors").and_then(Json::as_array).cloned().unwrap_or_default());
+            }
         }
     }
     Ok(result)
