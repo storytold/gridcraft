@@ -1171,10 +1171,10 @@ fn a_cancelled_web_save_does_not_stand_in_for_the_written_one() {
     delivered.finish(ids.lock().unwrap()[1]);
     h.run_steps(2);
     assert!(!h.state().session.active().unwrap().is_dirty());
-    // A late report from the cancelled one changes nothing.
+    // If the older write does close last, the file holds the older content: the later edit is unsaved.
     delivered.finish(ids.lock().unwrap()[0]);
     h.run_steps(2);
-    assert!(!h.state().session.active().unwrap().is_dirty());
+    assert!(h.state().session.active().unwrap().is_dirty());
 }
 
 #[test]

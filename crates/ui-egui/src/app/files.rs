@@ -101,8 +101,7 @@ impl SheetApp {
         for id in delivered {
             if let Some(i) = self.pending_saves.iter().position(|(n, ..)| *n == id) {
                 let (_, uid, wb) = self.pending_saves.remove(i);
-                // Earlier saves of this document that never reported (cancelled) are out of date now.
-                self.pending_saves.retain(|(n, u, _)| *u != uid || *n > id);
+                // Saves still pending stay: a write that closes after a newer one leaves the older content in the file.
                 self.session.mark_saved(uid, wb);
             }
         }
