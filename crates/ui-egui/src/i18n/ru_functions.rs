@@ -598,7 +598,7 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Square of the correlation coefficient.", "Квадрат коэффициента корреляции."),
     ("Square root of a complex number.", "Квадратный корень из комплексного числа."),
     ("Square root of the number times pi.", "Квадратный корень из произведения числа на пи."),
-    ("Stacks arrays on top of each other.", "Накладывает массивы друг на друга."),
+    ("Stacks arrays on top of each other.", "Объединяет массивы по вертикали."),
     ("Standard error of predicted y values in a regression.", "Стандартная ошибка прогнозируемых значений y в регрессии."),
     ("Standard normal cumulative probability.", "Накопленная вероятность стандартного нормального распределения."),
     ("Standard normal density or cumulative probability.", "Плотность или накопленная вероятность стандартного нормального распределения."),
