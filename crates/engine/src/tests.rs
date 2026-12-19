@@ -2445,7 +2445,7 @@ fn custom_sort_dialog_opens_on_the_expanded_block() {
 }
 
 /// A gap in the data, or something further down that stretches the used range, does not make the
-/// sort fall back to one column: the region around the selection's first cell is sorted as a block.
+/// sort fall back to one column: the first wider region along the selection is sorted as a block.
 #[test]
 fn sorting_a_column_expands_even_when_the_region_does_not_hold_the_whole_selection() {
     let rows = json!([["Name", "Score"], ["b", 3], ["c", 1], ["a", 2]]);
@@ -2489,6 +2489,24 @@ fn sorting_a_column_that_starts_blank_expands_from_the_first_filled_cell() {
         for (cell, want) in [("B4", 3.0), ("B5", 2.0), ("B6", 1.0)] {
             assert_eq!(v(&s, cell), Value::Number(want), "unrelated {unrelated} {cell}");
         }
+    }
+}
+
+/// A lone cell above the data (a note in the selected column) does not stop the expansion: the block
+/// below it is sorted with its rows together, and the note stays where it was.
+#[test]
+fn sorting_a_column_with_a_note_above_the_data_expands_to_the_data() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A3", "values": [["Name", "Score"], ["b", 3], ["c", 1], ["a", 2]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "note"})).unwrap();
+    s.execute("cell.set", json!({"cell": "Z1", "input": "unrelated"})).unwrap();
+    s.execute("selection.set", json!({"range": "B1:B10"})).unwrap();
+    s.execute("data.sortDescending", json!({})).unwrap();
+    for (cell, want) in [("B1", "note"), ("A3", "Name"), ("B3", "Score"), ("A4", "b"), ("A5", "a"), ("A6", "c")] {
+        assert_eq!(v(&s, cell), Value::from(want), "{cell}");
+    }
+    for (cell, want) in [("B4", 3.0), ("B5", 2.0), ("B6", 1.0)] {
+        assert_eq!(v(&s, cell), Value::Number(want), "{cell}");
     }
 }
 

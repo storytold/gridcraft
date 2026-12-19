@@ -41,12 +41,22 @@ fn expand_sort_range(s: &Session, p: &Json, sheet: usize, r: RangeRef) -> Result
     if sh.table_at(d.selection.active).is_some() {
         return Ok(r);
     }
-    // Blank cells at the start of the selection (a whole column over data that starts lower) are no
-    // anchor: grow the region from the first cell of the selection that holds something.
-    let anchor =
-        (r.start.row..=r.end.row).map(|row| CellRef::new(row, r.start.col)).find(|c| sh.cell(*c).is_some_and(Cell::has_content)).unwrap_or(r.start);
-    let region = current_region(sh, anchor);
-    Ok(if region.width() > 1 && region.intersects(&r) && !sh.tables.iter().any(|t| t.range.intersects(&region)) { region } else { r })
+    // Blank cells and lone cells (a note above the data) at the start of the selection are no anchor:
+    // take the first region along the selected column that is wider than it.
+    let mut row = r.start.row;
+    while row <= r.end.row {
+        let at = CellRef::new(row, r.start.col);
+        if !sh.cell(at).is_some_and(Cell::has_content) {
+            row += 1;
+            continue;
+        }
+        let region = current_region(sh, at);
+        if region.width() > 1 {
+            return Ok(if sh.tables.iter().any(|t| t.range.intersects(&region)) { r } else { region });
+        }
+        row = region.end.row + 1;
+    }
+    Ok(r)
 }
 
 /// The worksheet (index), range and header guess the Custom Sort dialog works on: the sheet named by
