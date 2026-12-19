@@ -84,10 +84,13 @@ pub(super) fn row_height(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 pub(super) fn col_width(s: &mut Session, p: &Json) -> Result<Json> {
+    let digit = s.doc()?.wb.styles.digit_width();
+    // 255 characters of the Normal font's digits, the widest column.
+    let widest = gridcraft_model::max_col_width(digit);
     let w = match (f64_param(p, "width"), f64_param(p, "chars")) {
         (Some(w), _) => {
-            if !(0.0..=1800.0).contains(&w) {
-                return Err(EngineError::Other("Column width must be between 0 and 1800 pixels.".into()));
+            if !(0.0..=widest).contains(&w) {
+                return Err(EngineError::Other(format!("Column width must be between 0 and {widest} pixels.")));
             }
             w
         }
@@ -95,7 +98,7 @@ pub(super) fn col_width(s: &mut Session, p: &Json) -> Result<Json> {
             if !(0.0..=255.0).contains(&c) {
                 return Err(EngineError::Other("Column width must be between 0 and 255 characters.".into()));
             }
-            chars_to_points(c)
+            chars_to_points(c, digit)
         }
         _ => return Err(bad("home.columnWidth", "missing `width` (pixels) or `chars`")),
     };
@@ -114,14 +117,15 @@ pub(super) fn col_width(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
-/// Excel column width in characters (of the default font's digit width, 7 px) → pixels.
-pub fn chars_to_points(c: f64) -> f64 {
+/// Excel column width in characters of `digit`-pixel digits (the Normal font's maximum digit
+/// width) → pixels.
+pub fn chars_to_points(c: f64, digit: f64) -> f64 {
     if c <= 0.0 {
         0.0
     } else if c < 1.0 {
-        (c * 12.0).round()
+        (c * (digit + 5.0)).round()
     } else {
-        (c * 7.0 + 5.0).round()
+        (c * digit + 5.0).round()
     }
 }
 
@@ -258,7 +262,8 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
         }
-        let widths: Vec<(u32, f32)> = maxes.into_iter().filter(|&(_, m)| m > 0.0).map(|(c, m)| (c, m.clamp(8.0, 1785.0))).collect();
+        let widest = gridcraft_model::max_col_width(cx.wb.styles.digit_width()) as f32;
+        let widths: Vec<(u32, f32)> = maxes.into_iter().filter(|&(_, m)| m > 0.0).map(|(c, m)| (c, m.clamp(8.0, widest))).collect();
         let sh = cx.sheet_mut(si)?;
         for (c, w) in widths {
             let e = sh.cols.entry(c).or_default();
@@ -293,9 +298,10 @@ pub(super) fn autofit_rows(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn default_width(s: &mut Session, p: &Json) -> Result<Json> {
     let w = f64_param(p, "width").ok_or_else(|| bad("home.defaultWidth", "missing `width`"))?;
     let si = target_sheet(s, p)?;
+    let widest = gridcraft_model::max_col_width(s.doc()?.wb.styles.digit_width());
     edit(s, |cx| {
         let sheet = cx.sheet_mut(si)?;
-        sheet.default_col_width = w.clamp(0.0, 1800.0) as f32;
+        sheet.default_col_width = w.clamp(0.0, widest) as f32;
         sheet.xlsx_default_col_width = None;
         Ok(Json::Null)
     })

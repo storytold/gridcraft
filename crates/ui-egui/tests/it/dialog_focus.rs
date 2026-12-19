@@ -42,7 +42,7 @@ fn column_width_opens_with_the_width_ready_to_type() {
     let chars = {
         let d = h.state().session.active().unwrap();
         let sheet = d.wb.active().unwrap();
-        gridcraft_engine::cmd::format::points_to_chars(sheet.col_width(CellRef::parse("C3").unwrap().col) as f64)
+        gridcraft_engine::cmd::format::points_to_chars(sheet.col_width(CellRef::parse("C3").unwrap().col) as f64, d.wb.styles.digit_width())
     };
     assert!((chars - 12.0).abs() < 0.2, "column C is 12 characters wide, got {chars}");
 }

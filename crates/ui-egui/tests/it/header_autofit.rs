@@ -311,7 +311,7 @@ fn press_escape(h: &mut egui_kittest::Harness<'_, SheetApp>) {
 
 #[test]
 fn a_rejected_final_preview_releases_with_the_size_last_shown() {
-    // The engine refuses rows over 546 px and columns over 1800 px; the release must apply the last
+    // The engine refuses rows over 546 px and columns over 1790 px; the release must apply the last
     // accepted preview to the whole selection, not retry the refused size.
     for rows in [false, true] {
         let mut h = harness(if rows { "1:3" } else { "A:C" });

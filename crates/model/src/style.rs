@@ -545,6 +545,10 @@ impl StyleTable {
     pub fn get(&self, id: StyleId) -> &Style {
         self.styles.get(id.0 as usize).or_else(|| self.styles.first()).unwrap_or(&DEFAULT_STYLE)
     }
+    /// Maximum digit width (pixels) of the Normal font: the unit of column widths in characters.
+    pub fn digit_width(&self) -> f64 {
+        crate::max_digit_width(self.get(StyleId::DEFAULT).font.size)
+    }
     pub fn intern(&mut self, s: Style) -> StyleId {
         if self.index.is_empty() && !self.styles.is_empty() {
             self.rebuild_index();

@@ -28,6 +28,9 @@ pub struct StylesIn {
     pub palette: Vec<u32>,
     /// Named cell styles (`cellStyles` with their `cellStyleXfs`).
     pub named: Vec<(String, Style)>,
+    /// The font of the built-in Normal style, whose digits column widths count in: it can differ
+    /// from the font of cell format 0.
+    pub normal_font: Option<Font>,
     /// Custom number formats (`numFmts`) by id.
     pub num_fmts: HashMap<u32, String>,
 }
@@ -382,8 +385,13 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
         .map(|x| x.kids("xf").map(|xf| read_xf(xf, &fonts, &fills, &borders, &shared_fmts, &[])).collect())
         .unwrap_or_default();
     let mut named = Vec::new();
+    let mut normal_font = None;
     if let Some(cs) = root.child("cellStyles") {
         for c in cs.kids("cellStyle") {
+            let is_normal = c.attr_u32("builtinId").map_or(c.attr("name") == Some("Normal"), |id| id == 0);
+            if is_normal && normal_font.is_none() {
+                normal_font = c.attr_u32("xfId").and_then(|i| style_xfs.get(i as usize)).map(|s| s.font.clone());
+            }
             if let (Some(name), Some(s)) = (c.attr("name"), c.attr_u32("xfId").and_then(|i| style_xfs.get(i as usize)))
                 && name != "Normal"
             {
@@ -395,7 +403,7 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
     let mut inline_fmts = HashMap::new();
     let dxfs: Vec<_> =
         root.child("dxfs").map(|d| d.kids("dxf").map(|x| read_dxf(x, &palette, &shared_fmts, &mut inline_fmts)).collect()).unwrap_or_default();
-    StylesIn { xfs, dxfs, palette, named, num_fmts: fmts }
+    StylesIn { xfs, dxfs, palette, named, normal_font, num_fmts: fmts }
 }
 
 /// One differential format (`dxf`): the style it sets over a cell's own.

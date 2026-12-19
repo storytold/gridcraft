@@ -304,6 +304,10 @@ fn apply_craft_sheet_part(
     for r in rels {
         rel_by_id.entry(r.id.as_str()).or_insert(r);
     }
+    let digit = cx.digit_width;
+    // Without a width of its own, a sheet's default column is 8 characters of the Normal font
+    // (`baseColWidth`'s default).
+    sheet.default_col_width = gridcraft_model::base_col_width(8.0, digit);
     if let Some(fmt) = &sp.features.format {
         if let Some(h) = fmt.default_row_height {
             let px = pt_to_px(h);
@@ -312,16 +316,15 @@ fn apply_craft_sheet_part(
             }
         }
         if let Some(w) = fmt.default_col_width {
-            let px = col_width_to_px(w);
+            let px = col_width_to_px(w, digit);
             if px > 0.0 {
                 sheet.default_col_width = px;
-                if (0.0..65_536.0).contains(&w) && (px == gridcraft_model::DEFAULT_COL_WIDTH || px_to_col_width(px) != w) {
+                if (0.0..65_536.0).contains(&w) && (px == gridcraft_model::base_col_width(8.0, digit) || px_to_col_width(px, digit) != w) {
                     sheet.xlsx_default_col_width = Some(w);
                 }
             }
         } else if let Some(b) = fmt.base_col_width {
-            let px = ((f64::from(b.min(255)) * 7.0 + 5.0) / 8.0).ceil() * 8.0;
-            sheet.default_col_width = px as f32;
+            sheet.default_col_width = gridcraft_model::base_col_width(f64::from(b.min(255)), digit);
         }
     }
     let cols_blocks = sp.root.children.iter().filter(|n| matches!(n, craft_xml::Node::El(e) if e.name == "cols")).count();
@@ -468,14 +471,14 @@ fn apply_col_entry(cx: &Ctx<'_>, c: RawCol, remaining: &mut u64, sheet: &mut She
     }
     let mut info = LineInfo::default();
     if let Some(w) = c.width {
-        let px = col_width_to_px(w);
+        let px = col_width_to_px(w, cx.digit_width);
         // Excel writes customWidth for every width it stores, and bestFit as well for one that
         // AutoFit or a number format sized: only customWidth without bestFit was set by hand.
         info.custom = c.custom_width && !c.best_fit;
         if c.custom_width || px != sheet.default_col_width {
             info.size = Some(px);
             // Canonical widths need no extra metadata: the existing conversion already retains them.
-            if (0.0..=255.0).contains(&w) && px_to_col_width(px) != w {
+            if (0.0..=255.0).contains(&w) && px_to_col_width(px, cx.digit_width) != w {
                 info.xlsx_width = Some(w);
             }
         }
@@ -1352,6 +1355,7 @@ mod tests {
             shape_outline_theme: None,
             date_system: DateSystem::D1900,
             styles: Default::default(),
+            digit_width: gridcraft_model::DEFAULT_DIGIT_WIDTH,
             persons: Default::default(),
             next_id: 1,
             num_fmts: Default::default(),
