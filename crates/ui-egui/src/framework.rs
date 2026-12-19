@@ -18,8 +18,9 @@ use craft_ui::fonts::{I18nScripts, SystemFonts, UiFonts};
 use craft_ui::runtime::commands::{CommandInput, CommandSet as _, QuitCommand};
 use craft_ui::runtime::env::{RootEnv, Scale};
 use craft_ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
-use craft_ui::runtime::frame::{FrameInput, FrameOutput};
+use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
 use craft_ui::runtime::keys::{Intent, with_window_intents};
+use craft_ui::runtime::open::{self, OpenRequest};
 use craft_ui::shell::embed;
 use craft_window::system::WindowSystem;
 
@@ -88,10 +89,43 @@ fn command_overrides() -> Arc<Overrides> {
 }
 
 impl SheetApp {
-    /// The framework's part of `App::raw_input_hook`, once per frame before the first pass: takes what the runtime
-    /// gathered since the last frame and gives the coming passes the root values (theme mode, interface scale).
+    /// The framework's part of `App::raw_input_hook`, once per frame before the first pass: runs the requests the
+    /// passes made (links and files), takes what the runtime gathered since the last frame and gives the coming
+    /// passes the root values (theme mode, interface scale). It is `embed::before_input` with GridCraft's link
+    /// route in `run_request`.
     pub fn before_input(&mut self, ctx: &egui::Context) {
-        embed::before_input(ctx, |output| self.frame_input(output));
+        let mut output = frame::take_output(ctx);
+        let from_synthetic = std::mem::take(&mut self.links_from_synthetic);
+        for request in std::mem::take(&mut output.opened) {
+            if let Err(error) = self.run_request(ctx, &request, from_synthetic) {
+                output.open_failures.push((request, error));
+            }
+        }
+        frame::set_input(ctx, self.frame_input(output));
+    }
+
+    /// Runs one request the passes made. A link goes to the host's `open_url`, and only from input the user gave:
+    /// a control-channel step cannot open one, and a link must be `http`, `https` or `mailto`. Without a host
+    /// `open_url`, and for files, the framework's runner opens the request.
+    fn run_request(&self, ctx: &egui::Context, request: &OpenRequest, from_synthetic: bool) -> Result<(), String> {
+        match request {
+            OpenRequest::Url { url, .. } => {
+                if from_synthetic {
+                    return Err(format!("control-channel input cannot open {url:?}"));
+                }
+                if !matches!(gridcraft_engine::links::classify(url.as_str()), gridcraft_engine::links::LinkKind::External(_)) {
+                    return Err(format!("Only http, https and mailto links open, not {url:?}"));
+                }
+                match &self.services.open_url {
+                    Some(open_url) => {
+                        open_url(url.as_str());
+                        Ok(())
+                    }
+                    None => open::run(ctx, request),
+                }
+            }
+            _ => open::run(ctx, request),
+        }
     }
 
     /// The root values of this frame. GridCraft registers no commands with the runtime (it unbinds the framework's
@@ -114,6 +148,8 @@ impl SheetApp {
 
     /// The framework dialogs open on [`SheetApp::framework_dialogs`], once per frame after GridCraft's own UI.
     pub(crate) fn run_framework_dialogs(&mut self, ui: &mut egui::Ui) {
+        // A link a pass with control-channel input queues must not open: `before_input` reads this flag.
+        self.links_from_synthetic |= self.synthetic_pending;
         self.framework_dialogs.run(ui);
     }
 }
@@ -149,4 +185,67 @@ fn window_cancel(ctx: &egui::Context, take: bool) -> bool {
         take && pending
     });
     pending
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use craft_ui::dialog::StartupStage;
+    use craft_update::{release::Release, stack_dialogs::UpdatePromptDialog};
+    use egui_kittest::kittest::Queryable as _;
+
+    use super::*;
+
+    /// The app's frame boundary: `before_input` runs the requests the passes made, as `raw_input_hook` does.
+    fn next_frame(harness: &mut egui_kittest::Harness<'_, SheetApp>) {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().before_input(&ctx);
+    }
+
+    #[test]
+    fn startup_release_notes_open_through_the_host() {
+        const RELEASE_URL: &str = "https://github.com/storytold/gridcraft/releases/tag/v0.20.0";
+
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&opened);
+        let services = crate::Services { open_url: Some(Box::new(move |url| sink.borrow_mut().push(url.to_owned()))), ..Default::default() };
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), services);
+        let release = Release { tag: "v0.20.0".into(), html_url: RELEASE_URL.into(), ..Default::default() };
+        app.framework_dialogs.enqueue(StartupStage::Update, UpdatePromptDialog::new(release, "0.19.1", false));
+        let ctx = egui::Context::default();
+        install_headless(&ctx);
+        app.before_input(&ctx);
+        let mut harness = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).with_context(ctx).build_ui_state(
+            |ui, app: &mut SheetApp| {
+                // An earlier widget may also have emitted this URL. It is not the prompt's request.
+                ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASE_URL));
+                app.run_framework_dialogs(ui);
+            },
+            app,
+        );
+        harness.run_steps(4);
+        assert!(opened.borrow().is_empty());
+
+        harness.state_mut().synthetic_pending = true;
+        harness.get_by_label("What's New").click();
+        harness.run();
+        next_frame(&mut harness);
+        assert!(opened.borrow().is_empty(), "control-channel input cannot open a browser");
+
+        harness.state_mut().synthetic_pending = false;
+        harness.get_by_label("What's New").click();
+        harness.run();
+        next_frame(&mut harness);
+        assert_eq!(opened.borrow().as_slice(), [RELEASE_URL]);
+        assert!(harness.state().framework_dialogs.is_open::<UpdatePromptDialog>());
+
+        let remaining = harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .filter(|command| matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == RELEASE_URL));
+        assert_eq!(remaining.count(), 1, "the command from the earlier widget is still pending");
+    }
 }

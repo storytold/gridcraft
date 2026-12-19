@@ -1,3 +1,5 @@
+use gridcraft_model::Hyperlink;
+
 use super::cell::input_to_cell;
 use super::paste_special::paste_special;
 use super::{
@@ -6,6 +8,15 @@ use super::{
 };
 
 // ---------------------------------------------------------------- clipboard
+
+fn trim_clipboard_range(sh: &gridcraft_model::Sheet, range: RangeRef) -> RangeRef {
+    if range.is_full_cols() || range.is_full_rows() {
+        let used = sh.used_range().unwrap_or(RangeRef::cell(range.start));
+        range.intersection(&used.union(&RangeRef::cell(range.start))).unwrap_or(range)
+    } else {
+        range
+    }
+}
 
 fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let multiple = || EngineError::Other("This action won't work on multiple selections.".into());
@@ -18,20 +29,12 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let mut selected = ranges.first().copied().unwrap_or_default();
     let d = s.doc()?;
     let Some(sh) = d.wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
-    let trim = |range: RangeRef| {
-        if range.is_full_cols() || range.is_full_rows() {
-            let used = sh.used_range().unwrap_or(RangeRef::cell(range.start));
-            range.intersection(&used.union(&RangeRef::cell(range.start))).unwrap_or(range)
-        } else {
-            range
-        }
-    };
     let (wb, range, areas) = if ranges.len() > 1 {
-        let areas: Vec<RangeRef> = ranges.iter().map(|r| trim(*r)).collect();
+        let areas: Vec<RangeRef> = ranges.iter().map(|r| trim_clipboard_range(sh, *r)).collect();
         let (wb, block) = slide_together(&d.wb, sheet, &areas).ok_or_else(multiple)?;
         (std::sync::Arc::new(wb), block, areas)
     } else {
-        let range = trim(ranges.first().copied().unwrap_or_default());
+        let range = trim_clipboard_range(sh, ranges.first().copied().unwrap_or_default());
         // A copied range with rows a filter hides takes only the rows showing: they are copied
         // like a multi-area selection stacked top to bottom (formulas as values), as in Excel.
         // A cut still takes every row.
@@ -237,6 +240,70 @@ pub(super) fn copy(s: &mut Session, p: &Json) -> Result<Json> {
     copy_impl(s, p, false)
 }
 
+pub(super) fn copy_markdown(s: &mut Session, p: &Json) -> Result<Json> {
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    let too_large = || EngineError::Other("The selection is too large to copy as Markdown.".into());
+    let sheet = target_sheet(s, p)?;
+    let ranges = target_ranges(s, p)?;
+    let [range] = ranges.as_slice() else {
+        return Err(EngineError::Other("Select one range to copy as Markdown.".into()));
+    };
+    let wb = &s.doc()?.wb;
+    let Some(sh) = wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
+    let range = trim_clipboard_range(sh, *range);
+    if crate::display::clipboard_range(range) != range {
+        return Err(too_large());
+    }
+
+    let mut text = String::new();
+    let mut rows = (range.start.row..=range.end.row).filter(|&row| !sh.is_row_hidden(row));
+    let Some(header) = rows.next() else {
+        return Err(EngineError::Other("The selection has no visible rows to copy.".into()));
+    };
+    for row in std::iter::once(header).chain(rows) {
+        text.push('|');
+        for col in range.start.col..=range.end.col {
+            text.push(' ');
+            let cell = crate::display::cell_text(wb, sh, CellRef::new(row, col));
+            write_markdown_cell(&mut text, &cell);
+            text.push_str(" |");
+            if text.len() > MAX_BYTES {
+                return Err(too_large());
+            }
+        }
+        text.push('\n');
+        if row == header {
+            text.push('|');
+            for _ in range.start.col..=range.end.col {
+                text.push_str(" --- |");
+            }
+            text.push('\n');
+        }
+    }
+    if text.len() > MAX_BYTES {
+        return Err(too_large());
+    }
+    Ok(json!({"range": range.a1(), "text": text}))
+}
+
+fn write_markdown_cell(out: &mut String, text: &str) {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if matches!(c, '\r' | '\n') {
+            if c == '\r' {
+                let _ = chars.next_if_eq(&'\n');
+            }
+            out.push_str("<br>");
+        } else {
+            // Cell text is literal, including characters Markdown would turn into inline markup.
+            if matches!(c, '\\' | '|' | '*' | '_' | '`' | '~' | '[' | ']' | '<' | '>' | '&') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+}
+
 pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
     copy_impl(s, p, true)
 }
@@ -308,6 +375,47 @@ pub(super) fn range_move(s: &mut Session, p: &Json) -> Result<Json> {
     moved
 }
 
+/// Apply a pasted link, or drop a stale automatic link while keeping explicit links.
+pub(super) fn update_pasted_hyperlink(
+    cx: &mut crate::cmd::Ctx<'_>,
+    sheet: usize,
+    at: CellRef,
+    incoming: Option<Hyperlink>,
+    cell: Option<&mut Cell>,
+    inherits_style: bool,
+) -> Result<()> {
+    let sh = cx.wb.sheet(sheet).ok_or_else(|| EngineError::Other("no such sheet".into()))?;
+    let existing = sh.hyperlinks.get(&at);
+    if let Some(link) = incoming {
+        if existing != Some(&link) {
+            cx.require_cell_editable(sheet, at)?;
+            cx.sheet_mut(sheet)?.hyperlinks.insert(at, link);
+        }
+    } else if existing.is_some_and(|link| {
+        link.auto_pasted
+            && !cell.as_ref().is_some_and(|next| {
+                next.formula.is_none() && next.py.is_none() && matches!(&next.value, Value::Text(label) if label.as_ref() == link.target.as_str())
+            })
+    }) {
+        cx.require_cell_editable(sheet, at)?;
+        if inherits_style && let Some(next) = cell {
+            let inherited = sh.inherited_style_id(at);
+            next.style = crate::links::remove_hyperlink_style(&mut cx.wb, next.style, inherited);
+        }
+        cx.sheet_mut(sheet)?.hyperlinks.remove(&at);
+    }
+    Ok(())
+}
+
+fn apply_pasted_link_style(cx: &mut crate::cmd::Ctx<'_>, sheet: usize, at: CellRef, cell: &mut Cell) -> Result<()> {
+    let style = crate::links::hyperlink_style(&mut cx.wb, cell.style);
+    if style != cell.style {
+        cx.require_cell_editable(sheet, at)?;
+    }
+    cell.style = style;
+    Ok(())
+}
+
 fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "at", sheet)?.unwrap_or(s.doc()?.selection.current().start);
@@ -323,9 +431,24 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
             for (ci, v) in row.iter().enumerate() {
                 let Some(c) = at.offset(ri as i64, ci as i64) else { continue };
                 let mut cell = input_to_cell(v, sheet, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
+                let existing = cx.wb.sheet(sheet).and_then(|sh| sh.hyperlinks.get(&c));
+                let was_auto_pasted = existing.is_some_and(|link| link.auto_pasted);
+                let may_auto_link = existing.is_none() || was_auto_pasted;
+                let mut hyperlink = None;
                 if let Some(cl) = cell.as_mut() {
                     numeric_from_html(cl, v, html.get(ri).and_then(|r| r.get(ci)), &mut cx.wb);
+                    if may_auto_link
+                        && h == 1
+                        && w == 1
+                        && text.trim_end_matches(['\r', '\n']) == v.as_str()
+                        && matches!(&cl.value, Value::Text(value) if value.as_ref() == v.as_str())
+                        && crate::links::is_pasted_web_address(v)
+                    {
+                        apply_pasted_link_style(cx, sheet, c, cl)?;
+                        hyperlink = Some(Hyperlink { target: v.clone(), tooltip: None, external: true, auto_pasted: true });
+                    }
                 }
+                update_pasted_hyperlink(cx, sheet, c, hyperlink, cell.as_mut(), true)?;
                 let sh = cx.sheet_mut(sheet)?;
                 match cell {
                     Some(cell) => sh.set_cell(c, cell),

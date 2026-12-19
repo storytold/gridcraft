@@ -1,6 +1,6 @@
 use super::draw::cell_look;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
-use super::text::{PAD_PX, empty_for_overflow, font_for};
+use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
 use super::{
     Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
     Visibility, Workbook, bad, bool_param, split_sheet, str_param,
@@ -114,12 +114,15 @@ fn split_areas(r: &str) -> Vec<&str> {
 }
 
 /// The range a sheet prints: its print area, else the used range grown to cover drawing
-/// objects. `None` when there is nothing to print.
+/// objects that print. `None` when there is nothing to print.
 pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     if let Some(a) = sh.print.print_area {
         return Some(trim_full(sh, a));
     }
     let mut r = sh.used_range();
+    if sh.print.draft {
+        return r;
+    }
     let mut grow = |a: &Anchor| {
         let x = sh.col_left(a.cell.col) + a.dx as f64;
         let y = sh.row_top(a.cell.row) + a.dy as f64;
@@ -169,7 +172,11 @@ fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> Range
         {
             continue;
         }
-        let text = crate::display::value_text_as(wb, &v, st.num_fmt.as_str()).replace(['\n', '\r'], " ");
+        let text = cell_print_text_override(wb, sh, c, &v).unwrap_or_else(|| crate::display::value_text_as(wb, &v, st.num_fmt.as_str()));
+        if text.is_empty() {
+            continue;
+        }
+        let text = text.replace(['\n', '\r'], " ");
         let tw = gridcraft_pdf::text_width(font_for(st), st.font.size.clamp(1.0, 409.0), &text) / PX_TO_PT;
         let mut need = tw + 2.0 * PAD_PX + f32::from(a.indent) * 9.0 - sh.col_width(c.col);
         let general_centered = a.h == HAlign::General && matches!(v, Value::Bool(_) | Value::Error(_));
@@ -353,7 +360,7 @@ pub(crate) fn page_sequence(rows: usize, cols: usize, order: PageOrder, cap: usi
 }
 
 /// Inclusive-start/end index spans of the pages along one axis.
-pub(crate) type Bands = Vec<(u32, u32)>;
+pub type Bands = Vec<(u32, u32)>;
 
 /// Splits a layout's area into row and column bands that fit its pages (at most `cap` of each),
 /// honouring manual breaks (when `lay.manual_breaks`), print headings and repeated titles. The
@@ -384,6 +391,24 @@ pub(crate) fn split_bands(sh: &Sheet, lay: &SheetLayout, cap: usize) -> (Bands, 
     let rows = bands(area.start.row, area.end.row, |r| sh.row_height(r), |start| (ah - lay.heading_h - title_h(start)).max(1.0), &rb, cap);
     let cols = bands(area.start.col, area.end.col, |c| sh.col_width(c), |start| (aw - lay.heading_w - title_w(start)).max(1.0), &cb, cap);
     (rows, cols)
+}
+
+/// Page bands for the grid's editing overlay, extending only the last printed bands to their
+/// actual printable capacity. The original layout, print area, scale and page sequence stay intact.
+pub fn page_break_bands(sh: &Sheet, lay: &SheetLayout) -> (Bands, Bands) {
+    let (Some(row), Some(col)) = (lay.row_bands.last(), lay.col_bands.last()) else { return (Vec::new(), Vec::new()) };
+    let mut tail = lay.clone();
+    tail.area = RangeRef::new(CellRef::new(row.0, col.0), CellRef::new(MAX_ROWS - 1, MAX_COLS - 1));
+    let (rows, cols) = split_bands(sh, &tail, 1);
+    let mut out_rows = lay.row_bands.clone();
+    let mut out_cols = lay.col_bands.clone();
+    if let (Some(last), Some(extended)) = (out_rows.last_mut(), rows.first()) {
+        *last = *extended;
+    }
+    if let (Some(last), Some(extended)) = (out_cols.last_mut(), cols.first()) {
+        *last = *extended;
+    }
+    (out_rows, out_cols)
 }
 
 /// Lays out every sheet a print command covers.
