@@ -34,6 +34,12 @@ pub fn parse_name(src: &str) -> Result<Expr, ParseError> {
     parse_top(src, crate::FormulaLocale::En, true)
 }
 
+/// Parses an A1 formula from a decoded SYLK record, allowing semicolons between arguments.
+/// Array row separators and the canonical decimal and column separators keep their usual meaning.
+pub fn parse_sylk_formula(src: &str) -> Result<Expr, ParseError> {
+    parse_formula(src, crate::FormulaLocale::En, FormulaKind::Sylk)
+}
+
 /// Most closing parentheses [`parse_closing_parens`] adds.
 const MAX_CLOSED_PARENS: usize = 8;
 
@@ -115,7 +121,7 @@ pub fn parse_tokens(toks: Vec<Token>) -> Result<Expr, ParseError> {
         return Err(ParseError { msg: "name directly before `(`".into(), pos: w.first().map_or(0, |t| t.start) });
     }
     let toks = significant_spaces(toks);
-    let mut p = Parser { toks, i: 0, depth: 0, locale: crate::FormulaLocale::En };
+    let mut p = Parser { toks, i: 0, depth: 0, locale: crate::FormulaLocale::En, sylk_arguments: false };
     let e = p.expr(0, false)?;
     let e = finish(&mut p, e)?;
     prints_back(e)
@@ -185,14 +191,19 @@ pub(crate) fn parse_syntax(src: &str, locale: crate::FormulaLocale) -> Result<Ex
 }
 
 fn parse_top(src: &str, locale: crate::FormulaLocale, allow_union: bool) -> Result<Expr, ParseError> {
+    let kind = if allow_union { FormulaKind::Name } else { FormulaKind::Cell };
+    parse_formula(src, locale, kind)
+}
+
+fn parse_formula(src: &str, locale: crate::FormulaLocale, kind: FormulaKind) -> Result<Expr, ParseError> {
     let body = src.strip_prefix('=').unwrap_or(src);
     if body.len() > MAX_FORMULA_LEN && body.chars().count() > MAX_FORMULA_LEN {
         return Err(ParseError { msg: format!("formula is longer than {MAX_FORMULA_LEN} characters"), pos: 0 });
     }
     let toks = tokenize_locale(body, locale).map_err(|e| ParseError { msg: e.msg, pos: e.pos })?;
     let toks = significant_spaces(toks);
-    let mut p = Parser { toks, i: 0, depth: 0, locale };
-    let e = p.expr(0, allow_union)?;
+    let mut p = Parser { toks, i: 0, depth: 0, locale, sylk_arguments: kind == FormulaKind::Sylk };
+    let e = p.expr(0, kind == FormulaKind::Name)?;
     finish(&mut p, e)
 }
 
@@ -258,7 +269,15 @@ fn significant_spaces(toks: Vec<Token>) -> Vec<Token> {
     out
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormulaKind {
+    Cell,
+    Name,
+    Sylk,
+}
+
 struct Parser {
+    sylk_arguments: bool,
     toks: Vec<Token>,
     i: usize,
     depth: usize,
@@ -415,14 +434,17 @@ impl Parser {
             self.next();
             return Ok(args);
         }
+        let sylk_arguments = self.sylk_arguments;
+        let separator = |tok: &Tok| *tok == Tok::Comma || (sylk_arguments && *tok == Tok::Semicolon);
         loop {
             let a = match self.peek() {
-                Tok::Comma | Tok::RParen => Expr::Missing,
+                Tok::RParen => Expr::Missing,
+                tok if separator(tok) => Expr::Missing,
                 _ => self.expr(0, false)?,
             };
             args.push(a);
             match self.next() {
-                Tok::Comma => continue,
+                tok if separator(&tok) => continue,
                 Tok::RParen => break,
                 t => return Err(self.err(format!("expected `,` or `)`, found {}", describe(&t)))),
             }
