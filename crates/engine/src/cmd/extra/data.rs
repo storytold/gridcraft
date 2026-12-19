@@ -429,6 +429,16 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
             params["destination"] = json!("new");
             loaded["pivot"] = s.execute("insert.pivotTable", params)?;
         }
+        if p["dataModel"] == true {
+            // Register the loaded range as a model table under the query's
+            // name, so reports can build from it by name. A failed
+            // registration warns instead of undoing the import.
+            let sheet = loaded["sheet"].as_str().unwrap_or_default().to_owned();
+            let range = loaded["range"].as_str().unwrap_or_default().to_owned();
+            if let Err(e) = s.execute("data.modelAdd", json!({"name": p["queryName"], "source": format!("'{sheet}'!{range}")})) {
+                warnings.push(format!("The data was imported, but the model table could not be registered: {e}"));
+            }
+        }
         loaded
     } else if let Some(target) = replace {
         replace_values(s, target, &wb, &source)?
@@ -944,6 +954,26 @@ mod tests {
         // Refreshing the query reloads its data without inserting another pivot.
         dest.execute("data.getData", json!({"path": path, "refreshQuery": "Sales"})).unwrap();
         assert_eq!(dest.doc().unwrap().wb.sheets.len(), 3);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn data_model_destination_registers_the_loaded_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.xlsx");
+        let mut src = s();
+        src.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Qty"], ["East", 3], ["West", 4]]})).unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        let loaded = dest.execute("data.getData", json!({"path": path, "queryName": "Sales", "sourceRange": "A1:B3", "dataModel": true})).unwrap();
+        assert_eq!(loaded["sheet"], json!("Sales"));
+        let tables = dest.execute("data.modelList", json!({})).unwrap()["tables"].clone();
+        assert_eq!(tables.as_array().map(Vec::len), Some(1));
+        assert_eq!(tables[0]["name"], json!("Sales"));
+        assert_eq!(tables[0]["source"], json!("'Sales'!A1:B3"));
+        // Refreshing the query reloads its sheet without duplicating the model table.
+        dest.execute("data.getData", json!({"path": path, "refreshQuery": "Sales"})).unwrap();
+        assert_eq!(dest.execute("data.modelList", json!({})).unwrap()["tables"].as_array().map(Vec::len), Some(1));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

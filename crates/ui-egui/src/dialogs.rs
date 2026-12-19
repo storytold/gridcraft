@@ -783,6 +783,7 @@ impl Dialog {
                 vec![
                     Note("The report can be updated with Refresh All. Separate multiple definitions with semicolons.".into()),
                     Text { key: "source", label: "Source range (blank for current region)" },
+                    Text { key: "model", label: "Model table instead (blank for a source range)" },
                     Text { key: "table", label: "Table name in formulas" },
                     Text { key: "rows", label: "Row fields (comma-separated)" },
                     Text { key: "columns", label: "Column fields (comma-separated)" },

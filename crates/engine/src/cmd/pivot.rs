@@ -43,6 +43,25 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             model_report::run
         ),
+        cmd!(query "data.modelList", "Data Model Tables", ["Data", "Data Model"], None, "{} → registered model tables {name, source}", has_doc, model_report::model_list),
+        cmd!(
+            "data.modelAdd",
+            "Add Model Table",
+            ["Data", "Data Model"],
+            None,
+            "{name, source: range or table} → registered model table",
+            has_doc,
+            model_report::model_add
+        ),
+        cmd!(
+            "data.modelRemove",
+            "Remove Model Table",
+            ["Data", "Data Model"],
+            None,
+            "{name} → forget the model table",
+            has_doc,
+            model_report::model_remove
+        ),
         cmd!(
             "insert.pivotTable",
             "PivotTable",

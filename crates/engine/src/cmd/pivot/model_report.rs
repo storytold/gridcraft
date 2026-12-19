@@ -42,6 +42,8 @@ struct Report {
     grand_totals: Option<bool>,
     #[serde(default)]
     linked: bool,
+    /// Build from a registered model table instead of `source`.
+    model: Option<String>,
 }
 
 fn problem(e: impl std::fmt::Display) -> EngineError {
@@ -204,7 +206,7 @@ fn render(s: &Session, report: &Report, source: &str) -> Result<(Vec<Scalar>, Ve
     {
         return Err(problem("Choose 1–64 measures, up to 8 calculated columns and up to 8 grouping fields."));
     }
-    let name = report.table.clone().unwrap_or_else(|| "Data".into());
+    let name = report.table.clone().or_else(|| report.model.clone()).unwrap_or_else(|| "Data".into());
     if name.trim().is_empty()
         || name.len() > 255
         || report.measures.iter().chain(&report.calculated_columns).any(|d| d.name.trim().is_empty() || d.name.len() > 255 || d.formula.len() > 1024)
@@ -303,9 +305,85 @@ fn store(wb: &mut super::Workbook, definitions: &[Json]) -> Result<()> {
     stash::set_json(wb, KEY, &json!(definitions))
 }
 
+const MODEL_KEY: &str = "file_data_model";
+
+fn model_definitions(wb: &super::Workbook) -> Result<Vec<Json>> {
+    let Some(text) = stash::get(wb, MODEL_KEY) else { return Ok(Vec::new()) };
+    let saved: Vec<Json> = serde_json::from_str(&text).map_err(|_| problem("Cannot read this workbook's model tables."))?;
+    if saved.len() > 64 || saved.iter().any(|d| d["name"].as_str().is_none() || d["source"].as_str().is_none()) {
+        return Err(problem("Invalid model table definitions."));
+    }
+    Ok(saved)
+}
+
+fn store_model_definitions(wb: &mut super::Workbook, definitions: &[Json]) -> Result<()> {
+    if definitions.is_empty() {
+        stash::remove(wb, MODEL_KEY);
+        return Ok(());
+    }
+    stash::set_json(wb, MODEL_KEY, &json!(definitions))
+}
+
+/// The model tables registered in this workbook: named ranges a model report
+/// can build from instead of typing a source range.
+pub(super) fn model_list(s: &mut Session, _: &Json) -> Result<Json> {
+    Ok(json!({"tables":model_definitions(&s.doc()?.wb)?}))
+}
+
+pub(super) fn model_add(s: &mut Session, p: &Json) -> Result<Json> {
+    let name = crate::cmd::str_param(p, "name")
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && n.len() <= 255 && !n.chars().any(char::is_control))
+        .ok_or_else(|| problem("Enter a model table name up to 255 bytes."))?;
+    let source = create::source_param(s, p)?;
+    let wb = &s.doc()?.wb;
+    let (sheet, range) = pv::resolve_source(wb, &source, wb.active_sheet()).map_err(other)?;
+    let sh = wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    if range.height() < 1 || !sh.value(CellRef::new(range.start.row, range.start.col)).is_text() {
+        return Err(problem("A model table needs a header row."));
+    }
+    crate::cmd::commit(s.doc_mut()?, |cx| {
+        let mut saved = model_definitions(&cx.wb)?;
+        if saved.iter().any(|d| d["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))) {
+            return Err(problem(format!("A model table named '{name}' already exists.")));
+        }
+        if saved.len() >= 64 {
+            return Err(problem("This workbook already has 64 model tables."));
+        }
+        let definition = json!({"name": name, "source": source});
+        saved.push(definition.clone());
+        store_model_definitions(&mut cx.wb, &saved)?;
+        Ok(definition)
+    })
+}
+
+pub(super) fn model_remove(s: &mut Session, p: &Json) -> Result<Json> {
+    let name = crate::cmd::str_param(p, "name").ok_or_else(|| problem("Enter a model table name."))?;
+    crate::cmd::commit(s.doc_mut()?, |cx| {
+        let mut saved = model_definitions(&cx.wb)?;
+        let Some(i) = saved.iter().position(|d| d["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))) else {
+            return Err(problem(format!("No model table named '{name}'.")));
+        };
+        saved.remove(i);
+        store_model_definitions(&mut cx.wb, &saved)?;
+        Ok(json!({"removed": name}))
+    })
+}
+
 pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let report = Report::deserialize(p).map_err(problem)?;
-    let source = create::source_param(s, p)?;
+    let source = if let Some(model) = &report.model {
+        if crate::cmd::str_param(p, "source").is_some_and(|t| !t.trim().is_empty()) {
+            return Err(problem("Use a model table or a source range, not both."));
+        }
+        model_definitions(&s.doc()?.wb)?
+            .into_iter()
+            .find(|d| d["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(model)))
+            .and_then(|d| d["source"].as_str().map(str::to_owned))
+            .ok_or_else(|| problem(format!("No model table named '{model}'.")))?
+    } else {
+        create::source_param(s, p)?
+    };
     if s.doc()?.wb.protected_structure {
         return Err(other("The workbook is protected and cannot be changed."));
     }
@@ -482,6 +560,45 @@ mod tests {
             assert!(s.execute("pivot.modelReport", json!({"source":"A1:C4","measures":[{"name":"Bad","formula":formula}]})).is_err());
             assert_eq!(s.doc().unwrap().wb.sheets.len(), 1);
         }
+    }
+
+    #[test]
+    fn model_tables_register_list_and_remove() {
+        let mut s = sales();
+        assert_eq!(s.execute("data.modelList", json!({})).unwrap()["tables"], json!([]));
+        let added = s.execute("data.modelAdd", json!({"name": "Sales", "source": "A1:C4"})).unwrap();
+        assert_eq!(added["name"], json!("Sales"));
+        assert_eq!(s.execute("data.modelList", json!({})).unwrap()["tables"].as_array().map(Vec::len), Some(1));
+        // Duplicates and unresolvable sources are refused.
+        assert!(s.execute("data.modelAdd", json!({"name": "sales", "source": "A1:C4"})).is_err());
+        assert!(s.execute("data.modelAdd", json!({"name": "Other", "source": "NoSuchSheet!A1"})).is_err());
+        s.execute("data.modelRemove", json!({"name": "SALES"})).unwrap();
+        assert_eq!(s.execute("data.modelList", json!({})).unwrap()["tables"], json!([]));
+        assert!(s.execute("data.modelRemove", json!({"name": "Sales"})).is_err());
+    }
+
+    #[test]
+    fn a_report_can_build_from_a_registered_model_table() {
+        let mut s = sales();
+        s.execute("data.modelAdd", json!({"name": "Sales", "source": "A1:C4"})).unwrap();
+        let result = s
+            .execute(
+                "pivot.modelReport",
+                json!({
+            "model": "Sales", "rows": ["Region"],
+            "calculatedColumns": [{"name": "Revenue", "formula": "Sales[Price] * Sales[Qty]"}],
+            "measures": [{"name": "Total", "formula": "SUM(Sales[Revenue])"}]}),
+            )
+            .unwrap();
+        assert_eq!(result["snapshot"], true);
+        let sheet = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(16.0));
+        // Model and source range together, or an unknown model, are refused.
+        assert!(
+            s.execute("pivot.modelReport", json!({"model": "Sales", "source": "A1:C4", "measures": [{"name": "T", "formula": "SUM(Sales[Price])"}]}))
+                .is_err()
+        );
+        assert!(s.execute("pivot.modelReport", json!({"model": "Missing", "measures": [{"name": "T", "formula": "SUM(Data[Price])"}]})).is_err());
     }
 
     #[test]
