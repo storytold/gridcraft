@@ -22,6 +22,7 @@ const ENV_SENSITIVE: &[&str] = &["review.spelling"];
 const UI_DIALOG_COMMANDS: &[(&str, &str)] = &[
     ("insert.recommendedCharts", "recommendedCharts"),
     ("insert.picture", "insertPicture"),
+    ("pageLayout.background", "insertPicture"),
     ("home.formatCells", "formatCells"),
     ("home.conditionalFormat", "newFormattingRule"),
     ("data.validation", "dataValidation"),
