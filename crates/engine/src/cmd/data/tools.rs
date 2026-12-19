@@ -1,3 +1,5 @@
+use gridcraft_core::{DateSystem, Value, date, region::DateOrder};
+
 use super::{
     Cell, CellRef, EngineError, Json, RangeRef, Result, Session, bad, bool_param, cell_param_on, col_param, data_target, edit, guess_header, json,
     ok, str_param, target_range, target_sheet,
@@ -112,9 +114,50 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"removed": removed, "remaining": remaining}))
 }
 
+/// Explicit column dates are strict. An impossible or incomplete date is
+/// literal text, never reinterpreted by the ambient locale or as a formula.
+fn ordered_date(text: &str, order: DateOrder, system: DateSystem) -> Option<(f64, &'static str)> {
+    let text = text.trim();
+    let sep = text.chars().find(|c| matches!(c, '/' | '-' | '.'))?;
+    let mut parts = text.split(sep);
+    let (a, b, c) = (parts.next()?, parts.next()?, parts.next()?);
+    let (year, month, day, format) = match order {
+        DateOrder::Dmy => (c, b, a, "dd/mm/yyyy"),
+        DateOrder::Mdy => (c, a, b, "mm/dd/yyyy"),
+        DateOrder::Ymd => (a, b, c, "yyyy-mm-dd"),
+    };
+    if parts.next().is_some()
+        || year.len() != 4
+        || month.len() > 2
+        || day.len() > 2
+        || ![year, month, day].iter().all(|p| p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let (year, month, day) = (year.parse::<i32>().ok()?, month.parse::<u32>().ok()?, day.parse::<u32>().ok()?);
+    if year < 1900 || !date::is_valid_gregorian_date(year, month, day) {
+        return None;
+    }
+    date::serial_from_ymd(system, year.into(), month.into(), day.into()).map(|serial| (serial, format))
+}
+
 pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
     let r = target_range(s, p)?;
     let sheet = target_sheet(s, p)?;
+    let orders = match p.get("dateOrders") {
+        None => vec![],
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|item| match item.as_str().map(str::to_ascii_uppercase).as_deref() {
+                Some("DMY") => Ok(Some(DateOrder::Dmy)),
+                Some("MDY") => Ok(Some(DateOrder::Mdy)),
+                Some("YMD") => Ok(Some(DateOrder::Ymd)),
+                Some("GENERAL") => Ok(None),
+                _ => Err(bad("data.textToColumns", "dateOrders entries must be General, DMY, MDY or YMD")),
+            })
+            .collect::<Result<Vec<_>>>()?,
+        _ => return Err(bad("data.textToColumns", "dateOrders must be an array")),
+    };
     let mut delims: Vec<char> = p
         .get("delimiters")
         .and_then(Json::as_array)
@@ -153,15 +196,30 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         for (c, t) in out {
-            let cell = match crate::cmd::edit::input_to_cell(&t, sheet, c, &mut cx.wb) {
-                Ok(cell) => cell,
-                // `=PY(…)` doesn't make a Python cell (that takes python.set): the piece is kept
-                // as text rather than lost.
-                Err(_) if gridcraft_model::python::is_py_formula(&t) => {
-                    let style = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
-                    Some(Cell { value: gridcraft_core::Value::text(t.as_str()), formula: None, style, py: None })
+            let cell = if let Some(&Some(order)) = orders.get((c.col - dest.col) as usize) {
+                let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
+                if t.is_empty() {
+                    None
+                } else {
+                    let value = if let Some((serial, code)) = ordered_date(&t, order, cx.wb.date_system) {
+                        style = cx.wb.styles.derive(style, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
+                        Value::number(serial)
+                    } else {
+                        Value::text(t)
+                    };
+                    Some(Cell { value, formula: None, style, py: None })
                 }
-                Err(_) => None,
+            } else {
+                match crate::cmd::edit::input_to_cell(&t, sheet, c, &mut cx.wb) {
+                    Ok(cell) => cell,
+                    // `=PY(…)` doesn't make a Python cell (that takes python.set): the piece is kept
+                    // as text rather than lost.
+                    Err(_) if gridcraft_model::python::is_py_formula(&t) => {
+                        let style = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
+                        Some(Cell { value: gridcraft_core::Value::text(t.as_str()), formula: None, style, py: None })
+                    }
+                    Err(_) => None,
+                }
             };
             let shm = cx.sheet_mut(sheet)?;
             match cell {
@@ -211,4 +269,28 @@ pub(super) fn split_delimited(text: &str, delims: &[char], consecutive: bool, qu
     }
     out.push(cur);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_to_columns_date_orders_start_at_the_destination() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range":"A1","values":[["42|03/04/2024|03/04/2024|2024-04-03"],["6|31/02/2024|=2+2|2024.02.29"]]}))
+            .unwrap();
+        s.execute("data.textToColumns", json!({"range":"A1:A2","destination":"C1","delimiters":["|"],"dateOrders":["General","DMY","MDY","YMD"]}))
+            .unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        let at = |addr| sh.value(CellRef::parse(addr).unwrap());
+        assert_eq!(at("C1"), Value::Number(42.0));
+        assert_eq!(at("D1"), Value::Number(date::serial_from_ymd(DateSystem::D1900, 2024, 4, 3).unwrap()));
+        assert_eq!(at("D1"), at("F1"));
+        assert_eq!(at("E1"), Value::Number(date::serial_from_ymd(DateSystem::D1900, 2024, 3, 4).unwrap()));
+        assert_eq!(at("D2"), Value::text("31/02/2024"));
+        assert_eq!(at("E2"), Value::text("=2+2"));
+        assert_eq!(at("F2"), Value::Number(date::serial_from_ymd(DateSystem::D1900, 2024, 2, 29).unwrap()));
+    }
 }
