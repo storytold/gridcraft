@@ -70,8 +70,9 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
 - **Desktop number settings.** With no region override, the grid and typed numeric cells use
   the formatting locale, independent of the interface. Windows and macOS use the system's
   decimal and grouping marks; Linux follows the numeric locale (`LC_ALL`, `LC_NUMERIC`, `LANG`)
-  and locale data. The OS settings are read once per launch. Explicit `--region TAG` or a saved
-  `app.region` tag takes precedence; `app.region {"region":"auto"}` returns to the OS default.
+  and locale data. The OS settings are read once per launch. In File › Options › General,
+  **Regional format** defaults to **System**; choosing a named region overrides the OS without
+  changing the interface language. A `--region TAG` flag overrides the choice for one launch.
   A number formatted with the other convention is not silently reinterpreted. Formula names
   and argument punctuation, text coercion, clipboard/CSV formats, XLSX and machine input remain
   on their existing paths. Browser sessions without a host formatting region and headless

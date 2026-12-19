@@ -1622,6 +1622,37 @@ fn accounting_currency_option_validates_and_persists() {
     assert!(text.contains("€ 1,234.50"), "{text:?}");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn regional_format_setting_can_override_and_restore_system() {
+    use egui::accesskit::Role;
+    use gridcraft_engine::core::{Region, region::EN_US};
+    static SYSTEM: Region = Region { decimal: ',', group: '.', ..EN_US };
+    let mut s = blank();
+    s.set_system_region(&SYSTEM);
+    let mut h = harness(s);
+    h.state_mut().run("file.options", json!({})).unwrap();
+    h.run_steps(3);
+    let change = |h: &mut egui_kittest::Harness<'_, SheetApp>, choice: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Regional format").click();
+        h.run_steps(3);
+        h.get_by_label(choice).click();
+        h.run_steps(3);
+    };
+    change(&mut h, &format!("{} (en-US)", EN_US.name));
+    assert_eq!(h.state().session.prefs.region, "en-US");
+    assert_eq!(h.state().session.region().decimal, '.');
+    let mut restarted = Session::new();
+    let saved = serde_json::to_value(&h.state().session.prefs).unwrap();
+    restarted.prefs = serde_json::from_value(saved).unwrap();
+    restarted.set_system_region(&SYSTEM);
+    assert_eq!(restarted.region().decimal, '.');
+    change(&mut h, "System");
+    assert_eq!(h.state().session.prefs.region, "auto");
+    assert_eq!(h.state().session.region().decimal, ',');
+    assert_eq!(h.state().ui.language, gridcraft_ui_egui::i18n::Language::En);
+}
+
 #[test]
 fn column_autocomplete_can_be_turned_off() {
     assert!(gridcraft_ui_egui::UiState::default().autocomplete);
