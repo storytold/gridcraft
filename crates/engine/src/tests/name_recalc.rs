@@ -539,10 +539,12 @@ fn undo_and_redo_around_a_name_reader_whose_array_covers_the_names_cells_put_bac
         named.execute(command, params.clone()).unwrap();
         direct.execute(command, params).unwrap();
     };
-    let agree = |named: &Session, direct: &Session, step: &str| {
-        for at in ["B4", "C4", "D4"] {
-            assert_eq!(v(named, at), v(direct, at), "{step}: {at}, the name form against the plain-reference form");
+    let check_edit = |named: &Session, direct: &Session, step: &str, previous: f64, current: f64| {
+        assert_eq!(v(named, "B4"), Value::Number(previous), "{step}: named B4");
+        for at in ["C4", "D4"] {
+            assert_eq!(v(named, at), Value::Number(current), "{step}: named {at}");
         }
+        check_step(direct, step, &["B4", "C4", "D4"].map(|at| (at, Value::Number(current))));
     };
     both(&mut named, &mut direct, "formulas.defineName", json!({"name": "scale_row", "refersTo": "=Sheet1!$C$4:$D$4"}));
     both(&mut named, &mut direct, "cell.set", json!({"cell": "D4", "input": "2"}));
@@ -552,23 +554,25 @@ fn undo_and_redo_around_a_name_reader_whose_array_covers_the_names_cells_put_bac
     let single = [("A1", Value::Empty), ("B4", Value::Number(5.0)), ("C4", Value::Empty), ("D4", Value::Number(2.0))];
     // The array laid out over an empty C4: B4 is 0 and C4 holds D4.
     let laid = [("A1", Value::Number(1.0)), ("B4", Value::Number(0.0)), ("C4", Value::Number(2.0)), ("D4", Value::Number(2.0))];
+    let settled = [("A1", Value::Number(1.0)), ("B4", Value::Number(2.0)), ("C4", Value::Number(2.0)), ("D4", Value::Number(2.0))];
     check_step(&named, "before A1 is set", &single);
+    check_step(&direct, "before A1 is set", &single);
     both(&mut named, &mut direct, "cell.set", json!({"cell": "A1", "input": "1"}));
     check_step(&named, "A1 = 1, with the array laid out", &laid);
+    check_step(&direct, "A1 = 1, with the array laid out", &settled);
     both(&mut named, &mut direct, "edit.undo", json!({}));
     check_step(&named, "the undo, back to a single value", &single);
+    check_step(&direct, "the undo, back to a single value", &single);
     both(&mut named, &mut direct, "edit.redo", json!({}));
     check_step(&named, "the redo, with the array back over C4", &laid);
-    // Edits to D4, which it reads: Excel keeps 0 and 2 (it never recalculates the formula). The
-    // name form shows what the plain-reference form shows; the follow-up for reads of a formula's
-    // own array (#4470) fixes both.
-    for input in ["1", "7"] {
+    check_step(&direct, "the redo, with the array back over C4", &settled);
+    for (input, previous, current) in [("1", 2., 1.), ("7", 1., 7.)] {
         both(&mut named, &mut direct, "cell.set", json!({"cell": "D4", "input": input}));
-        agree(&named, &direct, &format!("the redo and D4 = {input}"));
+        check_edit(&named, &direct, &format!("the redo and D4 = {input}"), previous, current);
     }
     both(&mut named, &mut direct, "edit.undo", json!({}));
     assert_eq!(v(&named, "D4"), Value::Number(1.0), "undoing D4 = 7");
-    agree(&named, &direct, "undoing D4 = 7, D4 = 1 again");
+    check_edit(&named, &direct, "undoing D4 = 7, D4 = 1 again", 2., 1.);
 }
 
 #[test]
