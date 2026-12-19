@@ -46,7 +46,7 @@ fn workbook_with_named_pictures() -> Vec<u8> {
         let mut f = z.by_index(i).unwrap();
         let mut d = vec![];
         f.read_to_end(&mut d).unwrap();
-        parts.push((f.name().to_string(), d));
+        parts.push((f.name().unwrap().to_string(), d));
     }
     for n in 1..=3u8 {
         parts.push((format!("xl/media/image{n}.png"), [b"\x89PNG\r\n\x1a\nfake".as_slice(), &[n]].concat()));
@@ -98,7 +98,7 @@ fn workbook_with_a_picture_named_picture_2() -> Vec<u8> {
         let mut f = z.by_index(i).unwrap();
         let mut d = vec![];
         f.read_to_end(&mut d).unwrap();
-        parts.push((f.name().to_string(), d));
+        parts.push((f.name().unwrap().to_string(), d));
     }
     for n in 1..=2u8 {
         parts.push((format!("xl/media/image{n}.png"), [b"\x89PNG\r\n\x1a\nfake".as_slice(), &[n]].concat()));

@@ -1933,6 +1933,7 @@ fn html_export_spans_a_merge_over_the_rows_the_table_keeps() {
         data: vec![1].into(),
         mime: "image/png".into(),
         alt: String::new(),
+        name: String::new(),
     });
     let mut fixed = table_slots(&to_html(&wb, 0).unwrap());
     assert_eq!(fixed.split_off(3), after(2), "{fixed:?}");
