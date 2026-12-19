@@ -129,7 +129,9 @@ mod tests {
         // as `{}`, reaches Office as the sheet shows it. A RaTeX release that stopped dropping the
         // trailing row would show up here as a third row.
         assert_eq!(om("\\begin{matrix} a \\\\ b \\\\ \\end{matrix}").matches("<m:mr>").count(), 2);
-        assert_eq!(om("\\begin{cases} x \\\\ \\\\ y \\end{cases}").matches("<m:mr>").count(), 3);
+        let cases = om("\\begin{cases} x \\\\ \\\\ y \\end{cases}");
+        let rows = cases.split_once("<m:eqArr>").unwrap().1.split_once("</m:eqArr>").unwrap().0;
+        assert_eq!(rows.matches("<m:e>").count() + rows.matches("<m:e/>").count(), 3);
         assert_eq!(om("\\begin{matrix} a \\\\ {} \\\\ b \\end{matrix}").matches("<m:mr>").count(), 3);
         assert_eq!(om("\\begin{matrix} \\\\ \\end{matrix}").matches("<m:mr>").count(), 1, "one blank row is still a row");
     }

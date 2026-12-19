@@ -117,6 +117,11 @@ fn equations_write_office_math_with_a_text_fallback_and_read_back() {
     assert!((s[0].anchor.width - 200.0).abs() < 1.0);
 }
 
+// Adjacent symbols of the same style can share one DrawingML run.
+fn preserved_runs(xml: &str) -> impl Iterator<Item = &str> {
+    xml.split(r#"<m:t xml:space="preserve">"#).skip(1).map(|s| s.split_once("</m:t>").unwrap().0)
+}
+
 #[test]
 fn native_office_math_export_keeps_nonbreaking_space_runs() {
     let cases = [
@@ -131,10 +136,11 @@ fn native_office_math_export_keeps_nonbreaking_space_runs() {
         // Inspect the native math, independently of the stored source marker and text fallback.
         let (_, math) = d.split_once("<m:oMath>").expect("the shape remains structured Office Math");
         let (math, _) = math.split_once("</m:oMath>").unwrap();
-        let run = format!(r#"<m:t xml:space="preserve">{gap}</m:t>"#);
-        assert!(math.contains(&run), "{source}: {math}");
+        let text: String = preserved_runs(math).collect();
+        assert_eq!(text.matches(gap).count(), 1, "{source}: {math}");
         let other_gap = if gap == ' ' { '\u{a0}' } else { ' ' };
-        assert!(!math.contains(&format!(r#"<m:t xml:space="preserve">{other_gap}</m:t>"#)), "{source}: {math}");
+        assert!(!text.contains(other_gap), "{source}: {math}");
+        let run = format!(r#"<m:t xml:space="preserve">{gap}</m:t>"#);
         if trailing {
             assert!(math.ends_with(&format!("{run}</m:r>")), "{source}: {math}");
         }
@@ -195,11 +201,14 @@ fn office_math_with_nonbreaking_spaces_stays_editable() {
         let baseline = unzip(&write_xlsx(&wb).unwrap());
         let name = baseline.keys().find(|key| key.starts_with("xl/drawings/drawing")).unwrap().clone();
         let document = drawing(&baseline).replace("descr=\"gridcraft:latex:", "descr=\"external:");
-        let run = format!("<m:t>{operator}</m:t>");
-        assert_eq!(document.matches(&run).count(), 1, "{src}");
+        let mut runs = preserved_runs(&document).filter(|s| s.contains(operator));
+        let content = runs.next().unwrap();
+        assert!(runs.next().is_none(), "{src}");
+        let run = format!(r#"<m:t xml:space="preserve">{content}</m:t>"#);
         for gap in [' ', '\u{a0}'] {
             let mut parts = baseline.clone();
-            let spaced = format!("<m:t xml:space=\"preserve\">{gap}{operator}{gap}</m:t>");
+            let spaced = content.replacen(operator, &format!("{gap}{operator}{gap}"), 1);
+            let spaced = format!(r#"<m:t xml:space="preserve">{spaced}</m:t>"#);
             parts.insert(name.clone(), document.replacen(&run, &spaced, 1).into_bytes());
             let (imported, _) = read_xlsx(&rezip(&parts)).unwrap();
             let objects = shapes(&imported);
@@ -213,7 +222,7 @@ fn office_math_with_nonbreaking_spaces_stays_editable() {
             for structure in structures {
                 assert!(drawing.contains(structure), "{src} lost {structure}");
             }
-            assert!(drawing.contains(&format!("<m:t>{operator}</m:t>")), "{src} lost {operator}");
+            assert!(preserved_runs(&drawing).any(|s| s.contains(operator)), "{src} lost {operator}");
             let (reopened, _) = read_xlsx(&bytes).unwrap();
             let reopened = shapes(&reopened);
             assert_eq!(reopened[0].kind, ShapeKind::Equation);
