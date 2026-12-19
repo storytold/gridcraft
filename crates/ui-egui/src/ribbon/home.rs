@@ -479,73 +479,71 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
     });
     sep(ui);
     // Editing
-    // Keep AutoSum, Fill, and Clear in their original column; the second column keeps Change Case visible.
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                let (s, sa) = split_button(ui, Icon::Sum, None, "AutoSum");
-                control_keytip(app, ui, &sa, "formulas.autoSum");
-                if s {
-                    act(app, "formulas.autoSum", json!({}));
-                }
-                egui::Popup::menu(&sa).show(|ui| crate::function_library::auto_sum_menu(app, ui));
-            });
-            let fill = small_button(ui, Icon::FillDown, "", "Fill", true);
-            for sequence in keytip_table::group_extension(
-                app.keytips.prefix().unwrap_or_default(),
-                &["edit.fillDown", "edit.fillRight", "edit.fillUp", "edit.fillLeft", "dialog:series", "edit.flashFill"],
-            ) {
-                keytip(app, ui, sequence, fill.rect.center_bottom());
+    // Home's parent is already horizontal, so these two verticals form the Editing columns.
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            let (s, sa) = split_button(ui, Icon::Sum, None, "AutoSum");
+            control_keytip(app, ui, &sa, "formulas.autoSum");
+            if s {
+                act(app, "formulas.autoSum", json!({}));
             }
-            egui::Popup::menu(&fill).show(|ui| {
-                menu_items(
-                    app,
-                    ui,
-                    &[
-                        ("Down", "edit.fillDown", json!({})),
-                        ("Right", "edit.fillRight", json!({})),
-                        ("Up", "edit.fillUp", json!({})),
-                        ("Left", "edit.fillLeft", json!({})),
-                        ("Series…", "dialog:series", json!({})),
-                        ("Flash Fill", "edit.flashFill", json!({})),
-                    ],
-                );
-            });
-            let clear = small_button(ui, Icon::Eraser, "", "Clear", true);
-            for sequence in keytip_table::group_extension(
-                app.keytips.prefix().unwrap_or_default(),
-                &["edit.clearAll", "edit.clearFormats", "edit.clearContents", "edit.clearComments", "edit.clearHyperlinks"],
-            ) {
-                keytip(app, ui, sequence, clear.rect.center_bottom());
-            }
-            egui::Popup::menu(&clear).show(|ui| {
-                menu_items(
-                    app,
-                    ui,
-                    &[
-                        ("Clear All", "edit.clearAll", json!({})),
-                        ("Clear Formats", "edit.clearFormats", json!({})),
-                        ("Clear Contents", "edit.clearContents", json!({})),
-                        ("Clear Comments and Notes", "edit.clearComments", json!({})),
-                        ("Clear Hyperlinks", "edit.clearHyperlinks", json!({})),
-                    ],
-                );
-            });
+            egui::Popup::menu(&sa).show(|ui| crate::function_library::auto_sum_menu(app, ui));
         });
-        ui.vertical(|ui| {
-            let case = small_button(ui, Icon::FontColor, "Change Case", "Change Case", true);
-            egui::Popup::menu(&case).show(|ui| {
-                menu_items(
-                    app,
-                    ui,
-                    &[
-                        ("lowercase", "edit.changeCase", json!({"mode": "lower"})),
-                        ("UPPERCASE", "edit.changeCase", json!({"mode": "upper"})),
-                        ("Title Case", "edit.changeCase", json!({"mode": "title"})),
-                        ("Sentence case", "edit.changeCase", json!({"mode": "sentence"})),
-                    ],
-                );
-            });
+        let fill = small_button(ui, Icon::FillDown, "", "Fill", true);
+        for sequence in keytip_table::group_extension(
+            app.keytips.prefix().unwrap_or_default(),
+            &["edit.fillDown", "edit.fillRight", "edit.fillUp", "edit.fillLeft", "dialog:series", "edit.flashFill"],
+        ) {
+            keytip(app, ui, sequence, fill.rect.center_bottom());
+        }
+        egui::Popup::menu(&fill).show(|ui| {
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("Down", "edit.fillDown", json!({})),
+                    ("Right", "edit.fillRight", json!({})),
+                    ("Up", "edit.fillUp", json!({})),
+                    ("Left", "edit.fillLeft", json!({})),
+                    ("Series…", "dialog:series", json!({})),
+                    ("Flash Fill", "edit.flashFill", json!({})),
+                ],
+            );
+        });
+        let clear = small_button(ui, Icon::Eraser, "", "Clear", true);
+        for sequence in keytip_table::group_extension(
+            app.keytips.prefix().unwrap_or_default(),
+            &["edit.clearAll", "edit.clearFormats", "edit.clearContents", "edit.clearComments", "edit.clearHyperlinks"],
+        ) {
+            keytip(app, ui, sequence, clear.rect.center_bottom());
+        }
+        egui::Popup::menu(&clear).show(|ui| {
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("Clear All", "edit.clearAll", json!({})),
+                    ("Clear Formats", "edit.clearFormats", json!({})),
+                    ("Clear Contents", "edit.clearContents", json!({})),
+                    ("Clear Comments and Notes", "edit.clearComments", json!({})),
+                    ("Clear Hyperlinks", "edit.clearHyperlinks", json!({})),
+                ],
+            );
+        });
+    });
+    ui.vertical(|ui| {
+        let case = small_button(ui, Icon::FontColor, "Change Case", "Change Case", true);
+        egui::Popup::menu(&case).show(|ui| {
+            menu_items(
+                app,
+                ui,
+                &[
+                    ("lowercase", "edit.changeCase", json!({"mode": "lower"})),
+                    ("UPPERCASE", "edit.changeCase", json!({"mode": "upper"})),
+                    ("Title Case", "edit.changeCase", json!({"mode": "title"})),
+                    ("Sentence case", "edit.changeCase", json!({"mode": "sentence"})),
+                ],
+            );
         });
     });
     let sf = big_button(ui, Icon::SortFilter, "Sort &\nFilter", "Sort & Filter", true);

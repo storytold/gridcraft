@@ -187,10 +187,10 @@ fn sentence_closer(ch: char) -> bool {
 }
 
 /// Changes text casing with the same single-character rules used by LOWER, UPPER, and PROPER.
-/// Sentence case preserves existing letters and capitalizes the first letter and letters after
-/// sentence terminators. ASCII punctuation starts a new sentence only at whitespace or end of
-/// text, allowing trailing closing quotes and brackets. CJK terminators also start one immediately.
-/// This deterministic rule preserves intra-token periods, acronyms, and other existing casing.
+/// Sentence case preserves existing casing and capitalizes the first letter of each sentence
+/// unless the sentence starts with a number. ASCII punctuation starts a new sentence only at
+/// whitespace or end of text, allowing trailing closing quotes and brackets. CJK terminators
+/// also start one immediately. The rule preserves intra-token periods and acronyms.
 pub fn change_case(s: &str, case: TextCase) -> String {
     match case {
         TextCase::Lower => s.chars().map(lower_char).collect(),
@@ -224,6 +224,8 @@ pub fn change_case(s: &str, case: TextCase) -> String {
                         && chars[i + 1..].iter().copied().find(|next| !sentence_closer(*next)).is_none_or(char::is_whitespace);
                     if cjk_terminator || ascii_terminator {
                         capitalize = true;
+                    } else if ch.is_numeric() {
+                        capitalize = false;
                     }
                 }
             }
@@ -260,6 +262,10 @@ mod change_case_tests {
         assert_eq!(change_case("istanbul", TextCase::Sentence), "Istanbul");
         assert_eq!(change_case("İSTANBUL", TextCase::Title), "Istanbul");
         assert_eq!(change_case("", TextCase::Sentence), "");
+        assert_eq!(change_case("2nd place", TextCase::Sentence), "2nd place");
+        assert_eq!(change_case("2025 was a year", TextCase::Sentence), "2025 was a year");
+        assert_eq!(change_case("first. 3.14 is pi. next NASA", TextCase::Sentence), "First. 3.14 is pi. Next NASA");
+        assert_eq!(change_case("  “٢nd place.” then", TextCase::Sentence), "  “٢nd place.” Then");
     }
 }
 
