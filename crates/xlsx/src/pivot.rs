@@ -15,6 +15,13 @@
 //! it showing the distinct counts already on the sheet. A Refresh in Excel recomputes the field as
 //! Count.
 //!
+//! Filter selections: selected items missing from the current source are retained in the cache
+//! field's `<sharedItems>` so standard `<pageField item>` / `<item h="1">` filters preserve them
+//! in both GridCraft and Excel. When an explicit selection cannot be represented faithfully by
+//! standard OOXML alone (every item visible, an empty selection, or a grouped or capped field
+//! whose selection includes a missing item), it is recorded in a GridCraft `pivotField` extension
+//! ([`EXT_GC_FIELD`]) that is read back only when standard OOXML carries no filter on that field.
+//!
 //! Reading: the cache's source and field names plus the table's areas, functions, show-values-as,
 //! layout flags, grand totals and style become a model [`PivotTable`]. Anything we don't model
 //! (OLAP sources, calculated fields, numeric grouping…) becomes a warning.
@@ -41,7 +48,7 @@ use gridcraft_model::{
 use crate::IoError;
 use crate::read::Ctx;
 use crate::write::{NS_MAIN, NS_REL, Out, Rels, XML_DECL, abs_range};
-use crate::xml::{El, esc_attr};
+use crate::xml::{El, decode_xstring, encode_xstring, esc_attr};
 
 mod read;
 mod write;
@@ -91,6 +98,10 @@ const NS_X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/m
 /// GridCraft's `dataField` extension: `<gc:summary func="distinctCount"/>` marks a value field
 /// written as `subtotal="count"` as a Distinct Count (see the module documentation).
 const EXT_GC_DATA_FIELD: &str = "{80B1AD42-0C9F-45FF-B109-D57FB0F4F0B4}";
+/// GridCraft's `pivotField` extension: `<gc:filter><gc:item v="..."/></gc:filter>` keeps an
+/// explicit filter selection when standard OOXML leaves no `<pageField item>` and no hidden
+/// `<item h="1">` (see the module documentation).
+const EXT_GC_FIELD: &str = "{5F2E6D18-9A4B-4C73-B81E-3D0A7F64C295}";
 const NS_GC: &str = "https://github.com/storytold/gridcraft/ns/pivot/2026";
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
