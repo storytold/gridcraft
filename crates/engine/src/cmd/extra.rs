@@ -22,13 +22,13 @@ mod window;
 
 pub(crate) use cells::is_checkbox_cell;
 use cells::{background, checkbox, draw_border, new_cell_style, recently_used, theme_colors, theme_fonts, toggle_checkbox, use_in_formula};
-use chart::{add_element, change_colors, format_series, move_chart, quick_layout, select_data};
+use chart::{add_element, change_colors, format_series, move_chart, quick_layout, select_data, set_scatter_series_x, set_values_range};
 use data::{from_csv, from_table_range, queries, table_resize};
 use objects::{align, arrange, rotate, selection_pane, shape_fill, shape_outline};
 pub(crate) use scripts::has_scripts;
 use scripts::{all_scripts, delete_script, new_script, record, run_script, stop_action, trust_scripts};
 use window::{arrange_all, custom_views, hide_window, new_window, ruler, set_view, split, switch_windows, unhide_window, watch_window};
-pub(crate) use window::{keep_view_modes, keep_watch_list, window_param};
+pub(crate) use window::{keep_page_breaks, keep_view_modes, keep_watch_list, window_param};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -60,6 +60,25 @@ pub fn specs() -> Vec<CommandSpec> {
             "{chart?, range?: \"Sheet1!A1:D7\", byRows?: bool, categories?: \"Sheet1!A2:A7\" (Horizontal (Category) Axis Labels for every series; \"\" clears), removeSeries?: [index…]}",
             has_doc,
             select_data
+        ),
+        cmd!(
+            "chart.setScatterSeriesX",
+            "Set Scatter Series X Range",
+            [],
+            None,
+            "{chart?, series: zero-based index, xRange: local A1 row or column with one cell per Y value}",
+            has_doc,
+            set_scatter_series_x
+        ),
+        // Dragging a corner of a selected chart's values outline on the sheet (#4389).
+        cmd!(
+            "chart.setValuesRange",
+            "Resize Chart Data",
+            [],
+            None,
+            "{chart?, range: \"B2:C9\" (the block every series' values come from, one column or row per series, on the data's sheet; names and category labels that line up follow it, series keep their formatting)}",
+            has_doc,
+            set_values_range
         ),
         cmd!("chart.changeType", "Change Chart Type…", ["Chart Design", "Type"], None, "{chart?, type, subtype?}", has_doc, |s, p| s
             .execute("chart.set", p.clone())),
@@ -97,7 +116,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Bring Forward",
             ["Page Layout", "Arrange"],
             None,
-            "{kind: chart|image|shape|slicer|equation, id, toFront?: bool}",
+            "{kind: chart|image|shape|slicer|equation|control, id, toFront?: bool}",
             has_doc,
             |s, p| arrange(s, p, true)
         ),
@@ -106,7 +125,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Send Backward",
             ["Page Layout", "Arrange"],
             None,
-            "{kind: chart|image|shape|slicer|equation, id, toBack?: bool}",
+            "{kind: chart|image|shape|slicer|equation|control, id, toBack?: bool}",
             has_doc,
             |s, p| arrange(s, p, false)
         ),
@@ -116,7 +135,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Align",
             ["Page Layout", "Arrange"],
             None,
-            "{kind: chart|image|shape|slicer|equation, ids: [..], align: left|center|right|top|middle|bottom}",
+            "{kind: chart|image|shape|slicer|equation|control, ids: [..], align: left|center|right|top|middle|bottom}",
             has_doc,
             align
         ),
@@ -197,7 +216,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "From Text/CSV",
             ["Data", "Get & Transform Data"],
             None,
-            "{path | text, delimiter?: \",\", sheet?: new sheet name} → imports into a new sheet as a table",
+            "{path | text, delimiter?: one character (comma, semicolon or tab picked by the text without it; a JSON array of objects is read as records only without it), sheet?: new sheet name, at?: cell, `Sheet!`-qualified or on the active sheet} → imports into a new sheet as a table, or with `at` pastes the columns there (no table), keeping the number formats the reader gives dates, percents and currency",
             has_doc,
             from_csv
         ),
@@ -232,15 +251,20 @@ pub fn specs() -> Vec<CommandSpec> {
             new_script
         ),
         cmd!(query "automate.allScripts", "All Scripts", ["Automate", "Scripting Tools"], None, "{} → saved scripts", has_doc, all_scripts),
-        cmd!(
-            "automate.runScript",
-            "Run Script",
-            [],
-            None,
-            "{name, trusted?: bool (runs a script from an untrusted workbook this once)} — refuses scripts in a workbook opened from a file until it is trusted, and steps that reach outside the workbook (file.*, link.*, any `path` param)",
-            has_doc,
-            run_script
-        ),
+        // The journal stores its exact steps as one replayable command, preserving the script's
+        // single undo boundary even if the stored script is later deleted.
+        CommandSpec {
+            id: "automate.runScript",
+            label: "Run Script",
+            menu: &[],
+            shortcut: None,
+            shortcut_mac: None,
+            params: "{name?, commands?: [{command, params}] (journal replay), trusted?: bool (runs a script from an untrusted workbook this once)} — refuses scripts in a workbook opened from a file until it is trusted, and steps that reach outside the workbook (file.*, link.*, any `path` param)",
+            enabled: has_doc,
+            run: run_script,
+            journal: false,
+            undoable: true,
+        },
         cmd!(
             noundo "automate.trustScripts",
             "Trust Scripts",
@@ -354,8 +378,9 @@ fn stash_map(wb: &Workbook, key: &str) -> Json {
 fn stash_set(wb: &mut Workbook, key: &str, v: &Json) {
     let text = v.to_string();
     let formula = format!("\"{}\"", text.replace('"', "\"\""));
-    wb.names.retain(|n| n.name != key);
-    wb.names.push(DefinedName { name: key.into(), scope: None, formula, comment: String::new(), hidden: true });
+    let mut names = wb.names_mut();
+    names.retain(|n| n.name != key);
+    names.push(DefinedName { name: key.into(), scope: None, formula, comment: String::new(), hidden: true });
 }
 
 /// Number format that marks checkbox cells (TRUE/FALSE values drawn as boxes).
