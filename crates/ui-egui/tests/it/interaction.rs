@@ -19,6 +19,47 @@ fn blank() -> Session {
     s
 }
 
+/// The Borders icon follows successful commands but never failed formatting.
+#[test]
+fn border_icon_tracks_only_successful_commands() {
+    let mut h = harness(blank());
+    let app = h.state_mut();
+
+    assert_eq!(app.grid.last_border, "bottom");
+
+    // Menu-style dispatch must remember the selected preset.
+    app.run_or_alert("home.borders", json!({"preset": "thickOutside"}));
+    assert_eq!(app.grid.last_border, "thickOutside");
+
+    // Direct and keyboard-style command dispatch use the same success path.
+    app.run("home.borders", json!({"preset": "doubleBottom"})).unwrap();
+    assert_eq!(app.grid.last_border, "doubleBottom");
+
+    // A protected worksheet rejects formatting; neither dispatch route may
+    // replace the last successful preset.
+    app.run("review.protectSheet", json!({})).unwrap();
+
+    assert!(app.run("home.borders", json!({"preset": "all"})).is_err());
+    assert_eq!(app.grid.last_border, "doubleBottom");
+
+    app.run_or_alert("home.borders", json!({"preset": "none"}));
+    assert_eq!(app.grid.last_border, "doubleBottom");
+
+    // The engine defaults an omitted preset to Bottom Border.
+    app.run("review.unprotectSheet", json!({})).unwrap();
+    app.run("home.borders", json!({})).unwrap();
+    assert_eq!(app.grid.last_border, "bottom");
+
+    // Unknown or non-string preset parameters are rejected under `home.borders` without mutating `last_border`.
+    app.run("home.borders", json!({"preset": "thickOutside"})).unwrap();
+    assert_eq!(app.grid.last_border, "thickOutside");
+    let err = app.run("home.borders", json!({"preset": "outsidee"})).unwrap_err();
+    assert!(err.contains("home.borders"), "{err}");
+    assert_eq!(app.grid.last_border, "thickOutside");
+    assert!(app.run("home.borders", json!({"preset": 42})).is_err());
+    assert_eq!(app.grid.last_border, "thickOutside");
+}
+
 #[test]
 fn the_formulas_ribbon_keeps_watch_window_inside_the_ribbon() {
     // Regression test for #360 (#342): Watch Window was a fourth small button in a column of
@@ -540,6 +581,29 @@ fn insert_column_or_bar_menu_inserts_a_hundred_percent_stacked_bar() {
 }
 
 #[test]
+fn insert_line_or_area_menu_inserts_hundred_percent_stacked_lines() {
+    // Insert › Line or Area (keytip N, N1) lists both 100% stacked line types.
+    let mut s = blank();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:C3"})).unwrap();
+    let mut h = harness(s);
+    for label in ["100% Stacked Line", "100% Stacked Line with Markers"] {
+        key(&mut h, Key::F10, Modifiers::NONE);
+        for (k, t) in [(Key::N, "n"), (Key::N, "n"), (Key::Num1, "1")] {
+            h.input_mut().events.push(Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+            h.input_mut().events.push(Event::Text(t.into()));
+            h.input_mut().events.push(Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, label).click();
+        h.run_steps(2);
+    }
+    let kinds: Vec<_> = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [gridcraft_engine::model::ChartKind::LineStacked100, gridcraft_engine::model::ChartKind::LineStacked100Markers]);
+}
+
+#[test]
 /// Every main ribbon tab and dark mode render with accessibility checks.
 fn renders_every_ribbon_tab_without_panicking() {
     let mut s = Session::new();
@@ -663,6 +727,51 @@ fn format_cells_draws_its_labels_in_the_interface_language() {
 }
 
 #[test]
+fn format_cells_still_highlights_accounting_after_the_default_currency_changes() {
+    let mut h = harness(blank());
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().run("home.accounting", json!({"range": "A1"})).unwrap();
+    h.state_mut().run("options.defaultAccounting", json!({"currency": "EUR"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+    // The ribbon's Number Format box also reads "Accounting"; the dialog's category is the toggle.
+    let highlighted = h.get_all_by_label("Accounting").any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+    assert!(highlighted, "a dollar Accounting cell is still Accounting");
+}
+
+#[test]
+fn format_cells_preserves_each_selected_cells_hidden_font_effects_through_xlsx() {
+    let mut session = blank();
+    session.execute("range.setValues", json!({"range": "A1:B1", "values": [[1, 3]]})).unwrap();
+    for (cell, font) in [("A1", json!({"shadow": true, "extend": true})), ("B1", json!({"condense": true}))] {
+        session.execute("home.formatCells", json!({"range": cell, "style": {"font": font}})).unwrap();
+    }
+    let original = gridcraft_xlsx::write_xlsx(&session.active().unwrap().wb).unwrap();
+    let mut h = harness(blank());
+    h.state_mut().run("file.open", json!({"name": "font-effects.xlsx", "base64": gridcraft_engine::io::base64_encode(&original)})).unwrap();
+    h.state_mut().run("selection.set", json!({"range": "A1:B1"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+    h.get_by_label("0.00").click();
+    h.run_steps(2);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+
+    let book = &h.state().session.active().unwrap().wb;
+    let updated = gridcraft_xlsx::write_xlsx(book).unwrap();
+    let (reopened, _) = gridcraft_xlsx::read_xlsx(&updated).unwrap();
+    for book in [book.as_ref(), &reopened] {
+        let sheet = book.active().unwrap();
+        for (col, expected) in [(0, (true, false, true)), (1, (false, true, false))] {
+            let style = book.styles.get(sheet.style_id(CellRef::new(0, col)));
+            assert_eq!(style.num_fmt.as_str(), "0.00");
+            assert_eq!((style.font.shadow, style.font.condense, style.font.extend), expected, "column {col}");
+        }
+    }
+}
+
+#[test]
 fn name_manager_new_and_edit_open_the_name_dialog_and_come_back() {
     // #238: New… in the Name Manager did nothing (the manager put itself back over the dialog it
     // had just opened).
@@ -752,6 +861,24 @@ fn all_charts_inserts_a_hundred_percent_stacked_area() {
     assert!(h.state().dialog.is_none());
     let kinds: Vec<_> = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().map(|c| c.kind).collect();
     assert_eq!(kinds, [gridcraft_engine::model::ChartKind::AreaStacked100]);
+}
+
+#[test]
+fn all_charts_inserts_a_hundred_percent_stacked_line_with_markers() {
+    let mut s = blank();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:C3"})).unwrap();
+    let mut h = harness(s);
+    h.state_mut().open_dialog("recommendedCharts", json!({"tab": "All Charts"}));
+    h.run_steps(4);
+    assert!(h.query_by_label("100% Stacked Line").is_some(), "the list has 100% Stacked Line");
+    h.get_by_label("100% Stacked Line with Markers").click();
+    h.run_steps(2);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none());
+    let kinds: Vec<_> = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [gridcraft_engine::model::ChartKind::LineStacked100Markers]);
 }
 
 #[test]
@@ -1464,6 +1591,38 @@ fn column_autocomplete_folds_case_beyond_ascii() {
 }
 
 #[test]
+fn accounting_currency_option_validates_and_persists() {
+    use egui::accesskit::Role;
+    let mut h = harness(blank());
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().run("file.options", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "USD");
+
+    // Default currency box: EUR.
+    h.get_by_role_and_label(Role::ComboBox, "Default currency").click();
+    h.run_steps(3);
+    h.get_by_label("EUR (€)").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "EUR");
+    assert_eq!(h.state().session.prefs.accounting_symbol_position, "auto", "picking a currency leaves the position alone");
+
+    // Currency position box: before the number.
+    h.get_by_role_and_label(Role::ComboBox, "Currency position").click();
+    h.run_steps(3);
+    h.get_by_label("Before number").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.accounting_symbol_position, "before");
+    assert_eq!(h.state().session.prefs.default_accounting_currency, "EUR", "picking a position leaves the currency alone");
+
+    // The Accounting command now applies the chosen currency and position.
+    h.state_mut().run("home.accounting", json!({"range": "A1"})).unwrap();
+    let doc = h.state().session.active().unwrap();
+    let text = gridcraft_engine::display::cell_text(&doc.wb, doc.wb.active().unwrap(), CellRef::parse("A1").unwrap());
+    assert!(text.contains("€ 1,234.50"), "{text:?}");
+}
+
+#[test]
 fn column_autocomplete_can_be_turned_off() {
     assert!(gridcraft_ui_egui::UiState::default().autocomplete);
     let old: gridcraft_ui_egui::UiState = serde_json::from_str(r#"{"dark": true}"#).unwrap();
@@ -1538,6 +1697,51 @@ fn opening_a_macro_workbook_shows_a_notice() {
     h.state_mut().run("ui.notice.dismiss", json!({})).unwrap();
     h.run_steps(2);
     assert!(h.state().notice.is_none());
+}
+
+#[test]
+fn mixed_open_warning_wraps_the_advisory_and_leaves_the_macro_action_clickable() {
+    let size = egui::vec2(640.0, 700.0);
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(size), crate::common::app(blank()), 4);
+    let advisory = "Some Google Sheets formulas could not be restored and may keep returning saved fallback values when inputs change. Affected cells (4 total): 'Quarterly forecast'!A1, 'Quarterly forecast'!B1, 'Quarterly forecast'!C1, 'Quarterly forecast'!D1.";
+    h.state_mut().show_open_warnings(&json!({"warnings": [advisory, "macros (VBA project) were kept but not executed"]}));
+    h.run_steps(3);
+
+    let mut painted = Vec::new();
+    for shape in &h.output().shapes {
+        text_shapes(&shape.shape, shape.clip_rect, &mut painted);
+    }
+    let (message, message_clip) = painted.iter().find(|(t, _)| t.galley.text().contains(advisory)).expect("complete advisory painted");
+    let message_bounds = message.visual_bounding_rect();
+    let (button, button_clip) = painted.iter().find(|(t, _)| t.galley.text() == "What this means").expect("macro button painted");
+    let button_bounds = button.visual_bounding_rect();
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    assert!(message.galley.text().contains("keeps them when you save as .xlsm"));
+    assert!(message_clip.intersect(viewport).expand(1.0).contains_rect(message_bounds), "notice is clipped: {message_bounds:?}");
+    assert!(button_clip.intersect(viewport).contains_rect(button_bounds), "action is clipped: {button_bounds:?}");
+    assert!(message_bounds.right() <= button_bounds.left(), "notice overlaps action: {message_bounds:?} and {button_bounds:?}");
+
+    click(&mut h, button_bounds.center());
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("macros"));
+}
+
+#[test]
+fn a_short_notice_takes_much_less_height_than_a_long_wrapped_one() {
+    let size = egui::vec2(700.0, 900.0);
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(size), crate::common::app(blank()), 4);
+    let grid_top = |h: &crate::common::Harness| h.state().grid.rect.expect("grid drawn").top();
+    let none = grid_top(&h);
+    let notice = |text: String| gridcraft_ui_egui::Notice { text, kind: gridcraft_ui_egui::NoticeKind::Info, action: None };
+
+    h.state_mut().notice = Some(notice("The workbook has macros.".into()));
+    h.run_steps(3);
+    let short = grid_top(&h) - none;
+    h.state_mut().notice = Some(notice("A long notice that wraps over several lines. ".repeat(20)));
+    h.run_steps(3);
+    let long = grid_top(&h) - none;
+
+    assert!(short > 0.0, "the notice takes room: {short}");
+    assert!(short * 2.0 < long, "a one-line notice ({short}px) is much shorter than a wrapped one ({long}px)");
 }
 
 #[test]
@@ -1661,6 +1865,39 @@ fn general_numbers_fit_by_the_cells_own_font() {
     assert!(texts.iter().any(|t| t == "100"), "100 drawn in full: {texts:?}");
     // A number that really doesn't fit still shows #### (once: only B1).
     assert_eq!(texts.iter().filter(|t| t.starts_with('#')).count(), 1, "{texts:?}");
+}
+
+/// #1077: after Increase Decimal and the other ribbon number formats the column widens enough for
+/// the real font, so the number is drawn instead of ####, at the default size and a large bold one.
+#[test]
+fn ribbon_number_formats_widen_the_column_enough_to_draw_the_number() {
+    let mut s = blank();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1.23456789, 1234567.891, 98765.4321], [0.5, 1, 2]]})).unwrap();
+    s.execute("home.fontSize", json!({"range": "C1", "size": 20})).unwrap();
+    s.execute("home.bold", json!({"range": "C1", "on": true})).unwrap();
+    for _ in 0..4 {
+        s.execute("home.increaseDecimal", json!({"range": "A1"})).unwrap();
+    }
+    s.execute("home.comma", json!({"range": "B1"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "C1", "format": "Currency"})).unwrap();
+    s.execute("selection.set", json!({"cell": "E5"})).unwrap();
+    let want: Vec<String> =
+        ["A1", "B1", "C1"].iter().map(|a| s.execute("cell.get", json!({"cell": a})).unwrap()["text"].as_str().unwrap().trim().to_string()).collect();
+    assert_eq!(want, ["1.234567890000", "1,234,567.89", "$98,765.43"]);
+    let h = harness(s);
+    let texts: Vec<String> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    for t in &want {
+        assert!(texts.iter().any(|x| x.trim() == t), "{t} drawn in full: {texts:?}");
+    }
+    assert!(!texts.iter().any(|t| t.starts_with('#')), "no ####: {texts:?}");
 }
 
 fn text_shapes(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::epaint::TextShape, egui::Rect)>) {
