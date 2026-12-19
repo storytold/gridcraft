@@ -192,8 +192,10 @@ fn coalesce(cells: &[CellRef]) -> Vec<RangeRef> {
 
 // ---------------------------------------------------------------- history
 
+/// Restore prior content and selection while keeping the active formula region and save-point identity.
 fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
+    let region = s.region();
     let d = s.doc_mut()?;
     let mut label = String::new();
     let now = d.wb.clone();
@@ -212,6 +214,7 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
+    d.apply_region(region);
     d.calc.rebuild(&d.wb);
     if let Some(rewrite) = list_kept {
         super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
@@ -220,8 +223,10 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"undone": label}))
 }
 
+/// Reapply undone content while retaining the current formula region and original history labels.
 fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
+    let region = s.region();
     let d = s.doc_mut()?;
     let mut label = String::new();
     let now = d.wb.clone();
@@ -238,6 +243,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
+    d.apply_region(region);
     d.calc.rebuild(&d.wb);
     if let Some(rewrite) = list_kept {
         super::name_readers::recalc_after_rewrite(&mut d.calc, std::sync::Arc::make_mut(&mut d.wb), rewrite);
