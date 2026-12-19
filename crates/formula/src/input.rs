@@ -9,6 +9,7 @@ use gridcraft_core::CellError;
 pub enum FormulaLocale {
     #[default]
     En,
+    De,
     Es,
     Pl,
 }
@@ -32,6 +33,7 @@ const SPANISH: &[(&str, &str)] = &[
     ("FALSE", "FALSO"),
 ];
 
+mod de;
 mod pl;
 
 impl FormulaLocale {
@@ -39,16 +41,25 @@ impl FormulaLocale {
     pub fn aliases(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::En => &[],
+            Self::De => de::FUNCTIONS,
             Self::Es => SPANISH,
             Self::Pl => pl::FUNCTIONS,
         }
     }
     /// Localized error values, shown and accepted (Spanish keeps the English spellings).
     fn error_names(self) -> &'static [(CellError, &'static str)] {
-        if self == Self::Pl { pl::ERRORS } else { &[] }
+        match self {
+            Self::De => de::ERRORS,
+            Self::Pl => pl::ERRORS,
+            _ => &[],
+        }
     }
     fn table_items(self) -> &'static [(&'static str, &'static str)] {
-        if self == Self::Pl { pl::TABLE_ITEMS } else { &[] }
+        match self {
+            Self::De => de::TABLE_ITEMS,
+            Self::Pl => pl::TABLE_ITEMS,
+            _ => &[],
+        }
     }
     pub fn error_name(self, error: CellError) -> &'static str {
         self.error_names().iter().find(|(e, _)| *e == error).map(|(_, local)| *local).unwrap_or(error.as_str())
@@ -56,7 +67,11 @@ impl FormulaLocale {
     /// The error literal `src` starts with in this locale and its length in chars. English
     /// spellings stay accepted, as English function names do.
     pub fn error_prefix(self, src: &str) -> Option<(CellError, usize)> {
-        let aliases = if self == Self::Pl { pl::ERROR_ALIASES } else { &[] };
+        let aliases = match self {
+            Self::De => de::ERROR_ALIASES,
+            Self::Pl => pl::ERROR_ALIASES,
+            _ => &[],
+        };
         let localized = aliases.iter().chain(self.error_names()).map(|(e, t)| (*e, *t));
         localized.chain(CellError::ALL.iter().map(|e| (*e, e.as_str()))).find_map(|(e, t)| {
             let len = t.chars().count();
@@ -138,6 +153,7 @@ impl FormulaLocale {
     fn boolean_names(self) -> (&'static str, &'static str) {
         match self {
             Self::En => ("TRUE", "FALSE"),
+            Self::De => ("WAHR", "FALSCH"),
             Self::Es => ("VERDADERO", "FALSO"),
             Self::Pl => ("PRAWDA", "FAŁSZ"),
         }

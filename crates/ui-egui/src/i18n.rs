@@ -188,6 +188,7 @@ impl Language {
 
     pub fn formula_locale(self) -> gridcraft_engine::formula::FormulaLocale {
         match self {
+            Self::De => gridcraft_engine::formula::FormulaLocale::De,
             Self::Es => gridcraft_engine::formula::FormulaLocale::Es,
             Self::Pl => gridcraft_engine::formula::FormulaLocale::Pl,
             _ => gridcraft_engine::formula::FormulaLocale::En,
