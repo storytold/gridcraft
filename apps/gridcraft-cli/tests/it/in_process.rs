@@ -102,6 +102,37 @@ fn run_keeps_cmd_and_script_in_the_order_given() {
 }
 
 #[test]
+fn chart_inspection_previews_saved_series_through_the_cli() {
+    let dir = Dir::new("chart-inspection");
+    let book = dir.file("chart.xlsx");
+    let (code, _, err) = run(&[
+        "run",
+        "--cmd",
+        r#"range.setValues={"range":"A1:B3","values":[["Month","Sales"],["Jan",10],["Feb",20]]}"#,
+        "--cmd",
+        r#"insert.chart={"range":"A1:B3","type":"line"}"#,
+        "--out",
+        &book,
+    ]);
+    assert_eq!(code, 0, "{err}");
+
+    let (code, out, err) = run(&["run", "--in", &book, "--cmd", "chart.inspect"]);
+    assert_eq!(code, 0, "{err}");
+    let summary: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let chart = &summary["result"]["charts"][0];
+    assert!(chart["series"][0].get("preview").is_none());
+    let id = chart["id"].as_u64().unwrap();
+    let preview = format!(r#"chart.inspect={{"id":{id},"preview":true}}"#);
+    let (code, out, err) = run(&["run", "--in", &book, "--cmd", &preview]);
+    assert_eq!(code, 0, "{err}");
+    let reply: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(reply["command"], "chart.inspect");
+    let preview = &reply["result"]["charts"][0]["series"][0]["preview"];
+    assert_eq!(preview["values"]["values"], serde_json::json!([10.0, 20.0]));
+    assert_eq!(preview["categories"]["values"], serde_json::json!(["Jan", "Feb"]));
+}
+
+#[test]
 fn check_reports_and_exits_with_the_verdict() {
     let dir = Dir::new("check");
     let book = dir.file("b.xlsx");
