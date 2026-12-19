@@ -6,6 +6,7 @@ mod chart_book_names;
 mod chart_bool_default;
 mod chart_combo_kinds;
 mod chart_data_table;
+mod chart_empty_cells;
 mod chart_line_percent_stacked;
 mod chart_read_tests;
 mod chart_ref_offsets;
