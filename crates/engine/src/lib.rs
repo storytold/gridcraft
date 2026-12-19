@@ -856,7 +856,8 @@ impl Session {
                 rec.attach_ran(ran);
             }
         }
-        if journals && self.journal_paused == 0 {
+        let dialog_only_noop = result.as_ref().is_ok_and(Json::is_null) && opened_dialog && !changed;
+        if journals && self.journal_paused == 0 && !dialog_only_noop {
             self.push_journal(id, cmd::journal_params(params));
         }
     }
@@ -1288,6 +1289,7 @@ impl Session {
     /// queued a file dialog because it got no file (`file.open`, `file.saveAs`, `file.save` on a workbook with no
     /// file yet, `data.getData`) is an error instead of a silent success.
     pub fn execute_headless(&mut self, id: &str, params: Json) -> Result<Json> {
+        let requests_before = self.ui_requests.len();
         let r = self.execute(id, params);
         let requests = self.take_ui_requests();
         let asked_for_file = requests.iter().any(|q| matches!(q, UiRequest::Dialog(name, _) if name == "open" || name == "saveAs"));
@@ -1301,6 +1303,23 @@ impl Session {
             };
             let msg = format!("missing {what}: programmatic calls never open dialogs");
             return Err(EngineError::BadParams { cmd: id.to_string(), msg });
+        }
+        // A non-file menu invocation can also return null after queuing the dialog
+        // that would collect its required inputs. Only inspect requests created by
+        // this call. Dialogs that intentionally return structured state (for
+        // example Solver and Data Analysis) remain available to headless callers.
+        if r.as_ref().is_ok_and(Json::is_null)
+            && let Some(dialog) = requests.get(requests_before..).and_then(|new| {
+                new.iter().find_map(|request| match request {
+                    UiRequest::Dialog(name, _) => Some(name.as_str()),
+                    _ => None,
+                })
+            })
+        {
+            return Err(EngineError::BadParams {
+                cmd: id.to_string(),
+                msg: format!("missing required inputs for the {dialog} dialog: programmatic calls never open dialogs"),
+            });
         }
         r
     }
