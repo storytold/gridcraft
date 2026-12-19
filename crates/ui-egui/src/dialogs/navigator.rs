@@ -71,22 +71,28 @@ pub(super) fn params(d: &Dialog) -> Json {
         return json!({"path":text(d,"path"),"refreshQuery":name,"steps":steps(d)});
     }
     let mut p = source(d);
-    let destination = text(d, "destination");
-    if destination == "connection" {
-        p["connectionOnly"] = json!(true);
-    } else if destination == "pivot" {
-        p["pivotTable"] = json!(true);
-    } else if destination == "model" {
-        p["dataModel"] = json!(true);
-    } else if destination == "existing" || !text(d, "at").trim().is_empty() {
-        p["at"] = json!(text(d, "at").trim());
-    } else if !text(d, "replaceRange").trim().is_empty() {
-        p["replaceRange"] = json!(text(d, "replaceRange").trim());
+    // Fields retain their values when switching destinations. Only the
+    // visible destination can authorize writing to an existing worksheet.
+    match text(d, "destination") {
+        "connection" => p["connectionOnly"] = json!(true),
+        "pivot" => p["pivotTable"] = json!(true),
+        "model" => p["dataModel"] = json!(true),
+        "existing" => p["at"] = json!(text(d, "at").trim()),
+        "replace" => p["replaceRange"] = json!(text(d, "replaceRange").trim()),
+        _ => {}
     }
-    if destination == "connection" || (destination != "replace" && d.values.get("linked") == Some(&Json::Bool(true)) && p["replaceRange"].is_null()) {
+    if saves_query(d) {
         p["queryName"] = json!(text(d, "queryName").trim());
     }
     p
+}
+
+fn saves_query(d: &Dialog) -> bool {
+    match text(d, "destination") {
+        "connection" | "pivot" | "model" => true,
+        "replace" => false,
+        _ => d.values.get("linked") == Some(&Json::Bool(true)),
+    }
 }
 
 fn input(ui: &mut Ui, d: &mut Dialog, key: &str, label: &str, width: f32) {
@@ -228,31 +234,34 @@ fn destination(ui: &mut Ui, d: &mut Dialog, lang: Language) {
     let editing = d.values.get("refreshQuery").is_some_and(Json::is_string);
     if editing {
         ui.label(format!("{} {}", lang.tr("Editing saved query:"), text(d, "refreshQuery")));
-        ui.small(lang.tr("The source file is fixed. OK saves the transformation steps; refresh the query from Queries & Connections to reload it."));
+        ui.small(lang.tr("OK applies the transformation steps and refreshes this query from the same source file."));
         return;
     }
-    input(ui, d, "queryName", lang.tr("Query name"), 200.0);
-    select(
-        ui,
-        d,
-        "destination",
-        lang.tr("Load to"),
-        &[
-            ("new", lang.tr("New worksheet")),
-            ("pivot", lang.tr("PivotTable")),
-            ("model", lang.tr("Data Model")),
-            ("existing", lang.tr("Existing cell")),
-            ("replace", lang.tr("Replace range")),
-            ("connection", lang.tr("Connection only")),
-        ],
-    );
+    let mut destinations = vec![
+        ("new", lang.tr("New worksheet")),
+        ("pivot", lang.tr("PivotTable")),
+        ("model", lang.tr("Data Model")),
+        ("existing", lang.tr("Existing cell")),
+        ("connection", lang.tr("Connection only")),
+    ];
+    if d.values.get("choices").and_then(Json::as_array).is_some_and(|choices| !choices.is_empty()) {
+        destinations.push(("replace", lang.tr("Replace range")));
+    }
+    select(ui, d, "destination", lang.tr("Load to"), &destinations);
     match text(d, "destination") {
         "existing" => input(ui, d, "at", lang.tr("Destination cell"), 180.0),
         "replace" => input(ui, d, "replaceRange", lang.tr("Replace and clear"), 180.0),
         _ => {}
     }
-    if text(d, "destination") != "connection" && text(d, "destination") != "replace" {
-        checkbox(ui, d, "linked", lang.tr("Save query for refresh"));
+    match text(d, "destination") {
+        "new" | "existing" => checkbox(ui, d, "linked", lang.tr("Save query for refresh")),
+        "pivot" | "model" => {
+            ui.small(lang.tr("This destination saves a query for refresh."));
+        }
+        _ => {}
+    }
+    if saves_query(d) {
+        input(ui, d, "queryName", lang.tr("Query name"), 200.0);
     }
 }
 
@@ -409,4 +418,41 @@ pub(super) fn show(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, confirm: &mu
         transformations(ui, d, lang);
     });
     super::show::ok_cancel(ui, confirm, open);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_destinations_never_writes_to_a_hidden_target() {
+        let mut d = Dialog::data_source("input.xlsx".into(), vec![json!({"sourceSheet":"Sales"})], "Sales".into(), false);
+        d.set_value("destination", json!("existing"));
+        d.set_value("at", json!("B2"));
+        assert_eq!(params(&d)["at"], "B2");
+        d.set_value("destination", json!("replace"));
+        d.set_value("replaceRange", json!("Stock!A1:B8"));
+        let replace = params(&d);
+        assert_eq!(replace["replaceRange"], "Stock!A1:B8");
+        assert!(replace["at"].is_null() && replace["queryName"].is_null());
+        d.set_value("destination", json!("new"));
+        for linked in [true, false] {
+            d.set_value("linked", json!(linked));
+            let new = params(&d);
+            assert!(new["at"].is_null() && new["replaceRange"].is_null());
+            assert_eq!(new["queryName"].is_string(), linked);
+        }
+    }
+
+    #[test]
+    fn destinations_requiring_a_query_survive_an_earlier_unlinked_choice() {
+        let mut d = Dialog::data_source("input.csv".into(), vec![], "Sales".into(), false);
+        d.set_value("linked", json!(false));
+        for (destination, flag) in [("pivot", "pivotTable"), ("model", "dataModel"), ("connection", "connectionOnly")] {
+            d.set_value("destination", json!(destination));
+            let p = params(&d);
+            assert_eq!(p[flag], true);
+            assert_eq!(p["queryName"], "Sales");
+        }
+    }
 }
