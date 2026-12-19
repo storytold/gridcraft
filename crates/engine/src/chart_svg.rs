@@ -20,6 +20,11 @@ impl gridcraft_chart::Measure for HelveticaMeasure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
         gridcraft_pdf::text_width(if bold { gridcraft_pdf::Font::HelveticaBold } else { gridcraft_pdf::Font::Helvetica }, size, text)
     }
+
+    /// The SVG is vector output like the PDF: every mark stays its own element, so zooming the page shows the source geometry.
+    fn merge_subpixel_marks(&self) -> bool {
+        false
+    }
 }
 
 /// `chart` of sheet `sheet` as an `<svg>` element placed by `style`, `None` for a degenerate size,
@@ -216,6 +221,22 @@ mod tests {
             assert!(svg.contains(part), "{part} in {svg}");
         }
         assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>") && svg.contains("style=\"left:1px\""), "{svg}");
+    }
+
+    #[test]
+    fn a_waterfall_with_subpixel_bars_keeps_one_rect_per_bar() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        let rows: Vec<serde_json::Value> = std::iter::once(serde_json::json!(["Step", "Change"]))
+            .chain((0..1000).map(|i| serde_json::json!([format!("c{i}"), if i % 2 == 0 { 5 } else { -3 }])))
+            .collect();
+        s.execute("range.setValues", serde_json::json!({"range": "A1", "values": rows})).unwrap();
+        s.execute("insert.chart", serde_json::json!({"type": "waterfall", "range": "A1:B1001"})).unwrap();
+        let doc = s.doc().unwrap();
+        let mut chart = doc.wb.active().unwrap().charts[0].clone();
+        chart.anchor.width = 200.0;
+        let svg = chart_svg(&doc.wb, 0, &chart, "", usize::MAX).unwrap().unwrap();
+        assert!(svg.matches("<rect ").count() >= 1000, "{}", svg.matches("<rect ").count());
     }
 
     #[test]
