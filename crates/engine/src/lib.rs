@@ -462,6 +462,15 @@ pub struct Prefs {
     pub user_name: String,
     pub default_font: String,
     pub default_font_size: f32,
+    /// Zoom percentage for sheets in a newly created blank workbook.
+    /// This application preference is not applied to workbooks opened from files.
+    pub default_zoom: u16,
+    /// ISO currency code used by Home > Accounting when no symbol is given.
+    #[serde(deserialize_with = "lenient_accounting_currency")]
+    pub default_accounting_currency: String,
+    /// "auto", "before" or "after" the number.
+    #[serde(deserialize_with = "lenient_accounting_position")]
+    pub accounting_symbol_position: String,
     pub sheets_in_new_workbook: usize,
     pub r1c1: bool,
     /// Words added with Add to Dictionary.
@@ -474,6 +483,22 @@ pub struct Prefs {
     /// (at most [`recent::MAX`]; see [`recent`]). An application list, as in Excel.
     #[serde(deserialize_with = "recent::lenient")]
     pub recent_functions: Vec<String>,
+}
+
+/// Reads a saved string leniently: one of `allowed`, else `default` (a value of another type
+/// included), so a hand-edited or damaged `prefs.json` loses this setting, never the other
+/// preferences.
+fn lenient_choice<'de, D: serde::Deserializer<'de>>(d: D, allowed: &[&str], default: &str) -> std::result::Result<String, D::Error> {
+    let raw = <Json as serde::Deserialize>::deserialize(d)?;
+    Ok(raw.as_str().filter(|v| allowed.contains(v)).unwrap_or(default).to_string())
+}
+
+fn lenient_accounting_currency<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    lenient_choice(d, &["USD", "EUR", "GBP", "CHF"], "USD")
+}
+
+fn lenient_accounting_position<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
+    lenient_choice(d, &["auto", "before", "after"], "auto")
 }
 
 /// The selection statistics shown on the status bar, set with `view.statusBar`. Excel turns on
@@ -503,6 +528,9 @@ impl Default for Prefs {
             user_name: "GridCraft User".into(),
             default_font: gridcraft_model::DEFAULT_FONT.into(),
             default_font_size: gridcraft_model::DEFAULT_FONT_SIZE,
+            default_zoom: 100,
+            default_accounting_currency: "USD".into(),
+            accounting_symbol_position: "auto".into(),
             sheets_in_new_workbook: 1,
             r1c1: false,
             user_dictionary: vec![],
@@ -583,6 +611,10 @@ pub struct Session {
     pub macro_approvals: std::collections::HashSet<(u64, String)>,
     /// The macro being debugged, between debugger actions.
     pub macro_debug: Option<macros::debug::Debugger>,
+    /// How many times `view.defaultZoom` was given a percent. Like the preference it counts, a
+    /// macro run or dry run that is rolled back puts it back, so a debugger can tell whether a
+    /// kept top-level command chose the zoom, at any depth, even to the value it already had.
+    pub(crate) default_zoom_writes: u64,
     /// Where the macro recorder started (beside `recorder`, its buffer).
     pub macro_recording: Option<macros::recorder::RecordingStart>,
     /// Draw tab tool: "" (select), "pen" or "eraser"; pen colour and width.
@@ -675,8 +707,10 @@ impl Session {
             let d = self.docs.remove(i);
             self.groups.retain(|g| g.doc != d.uid);
             // A macro being debugged in this workbook ends with it; its group just went.
-            if self.macro_debug.as_ref().is_some_and(|m| m.doc == d.uid) {
-                self.macro_debug = None;
+            if self.macro_debug.as_ref().is_some_and(|m| m.doc == d.uid)
+                && let Some(dbg) = self.macro_debug.take()
+            {
+                self.prefs.default_zoom = dbg.rollback_default_zoom();
             }
             self.windows.retain(|w| w.doc_uid != d.uid);
             if self.active_window.is_some_and(|w| self.window(w).is_none()) {
@@ -694,6 +728,18 @@ impl Session {
         for _ in 1..self.prefs.sheets_in_new_workbook.clamp(1, 255) {
             let name = wb.next_sheet_name();
             wb.sheets.push(Arc::new(gridcraft_model::Sheet::new(name)));
+        }
+        // Apply the preference only when creating a blank workbook.
+        // Opening an existing workbook must preserve its saved sheet zooms.
+        // While a debug run is paused, its own zoom change is not the person's choice: it goes
+        // back if the run is discarded, and a workbook made now must not keep it.
+        let zoom = match self.macro_debug.as_ref().filter(|d| !d.stepping()) {
+            Some(d) => d.rollback_default_zoom(),
+            None => self.prefs.default_zoom,
+        }
+        .clamp(10, 400);
+        for sheet in &mut wb.sheets {
+            Arc::make_mut(sheet).zoom = zoom;
         }
         self.add_document(DocState::new(wb, None, format!("Book{n}"), Trust::Local))
     }
@@ -820,6 +866,10 @@ impl Session {
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let (spec, query) = self.prepare_command(id)?;
+        // Independent preference commands during a paused debug run must survive
+        // a later macro rollback. Steps execute with the debugger's machine out.
+        let external_zoom = (self.depth == 0 && id != "macro.debug" && self.macro_debug.as_ref().is_some_and(|d| !d.stepping()))
+            .then_some((self.prefs.default_zoom, self.default_zoom_writes));
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
@@ -1006,6 +1056,9 @@ impl Session {
             self.group_step = None;
         } else if let Some(uid) = doc_uid {
             self.bound_tail(uid);
+        }
+        if let Some((before_zoom, before_writes)) = external_zoom {
+            macros::debug::note_external_zoom(self, (before_zoom, before_writes));
         }
         result
     }

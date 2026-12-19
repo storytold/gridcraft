@@ -330,7 +330,7 @@ returns, what its arguments mean and which edge case it handles, in the project'
 | `COUNTROWS` | 0–1 | no | — | BLANK | yes\* | \*The zero-argument form is rejected by Excel's embedded engine; pass a table there. |
 | `COUNTX` | 2 | yes | — | BLANK | yes | Row context; booleans are not counted. |
 | `DISTINCTCOUNT` | 1 | no | — | BLANK | yes | BLANK is one distinct value; totals are non-additive. |
-| `DISTINCTCOUNTNOBLANK` | 1 | no | `DISTINCTCOUNT` | unspecified | no | Excludes BLANK; rejected by Excel's embedded engine. |
+| `DISTINCTCOUNTNOBLANK` | 1 | no | — | unspecified | yes\* | \*Supported from Excel Microsoft 365 engine 16.0.9.17; older embedded engines reject the name. Excludes BLANK, so it is not sugar for `DISTINCTCOUNT` (which counts it). |
 | `MAX` | 1–2 | no | `MAXX`\* | unspecified | yes | \*Only the one-argument column overload is sugar. Two scalars treat BLANK as significant per dax.guide, as 0 per Microsoft Learn. |
 | `MAXA` | 1 | no | — | unspecified | yes | TRUE/FALSE become 1/0; empty result conflicts across sources. |
 | `MAXX` | 2–3 | yes | — | unspecified | yes | Optional third `Variant` compares mixed types per `ORDER BY DESC`. |
@@ -374,8 +374,10 @@ so `COUNTROWS ( 1 )` and `COUNTROWS ( Sales[Amount] )` fail while
 enforced here). `Date`, `Text`, `Number`, `Boolean`, `Function`, `Reference`, `Json`, `Variant`,
 `Expression`, `Scalar`, `Logical` and `Any` are not statically decidable: DAX's implicit
 coercions need the model, so they are recorded for documentation and future type checking only.
-Variadic overloads repeat their last parameter kind for every additional argument; the third
-`Variant` argument of `MAXX`/`MINX` accepts any expression.
+Variadic overloads repeat their last parameter kind for every additional argument; pair-variadic
+overloads (`Overload::pairs`, used by `INFO.*` restrictions) repeat the whole parameter prefix so
+only complete `Text, Any` pairs validate. The third `Variant` argument of `MAXX`/`MINX` accepts any
+expression.
 
 ## Model, binder and evaluator
 
@@ -390,21 +392,34 @@ Variadic overloads repeat their last parameter kind for every additional argumen
 }
 ```
 
-`DataModel::parse_formulas` parses each measure and validates table/column/relationship names.
+`DataModel::parse_formulas` parses each measure and validates table, column, measure home-table and
+relationship names.
 `Binder::bind_expression` resolves `Table[Column]`, measures, variables and function calls;
 `Binder::bind_measure` and `Binder::dependency_graph` expose direct measure dependencies and reject
 cycles. `Evaluator::new` pre-binds the measures and evaluates scalar or table expressions with a
-`FilterContext`; `pivot::pivot` groups a measure by row fields.
+`FilterContext`; `pivot::pivot` groups a measure by row fields on its home table and rejects fields
+that belong to another table, even when the home table has no rows.
 
 The evaluator's core switch implements the scalar spine — literals, operators, `VAR`/`RETURN`,
 context transition, `CALCULATE`/`FILTER`/`ALL`/`VALUES`/`DISTINCT`/`SELECTEDVALUE`, the
-aggregations and their `*X` iterators, and the logical functions that need lazy arguments — over
-a columnar store (`storage`: typed columns, dictionary strings, null bitmaps, relationship
+aggregations and their `*X` iterators, the logical functions that need lazy arguments, and the
+built-in scalar helpers it carries directly (`ABS`, `DATE`, `LEN`, `PATHLENGTH`, ...) — over a
+columnar store (`storage`: typed columns, dictionary strings, null bitmaps, relationship
 indexes). `Evaluator::new` materializes the store once and uses it for filters, aggregates,
 `VALUES`/`DISTINCT`, `COUNTROWS` and `RELATED*` when `ModelStorage::is_faithful` holds; other
 models keep the row scan. The remaining catalogued functions arrive in family modules under
 `src/eval/`, one module per family, each registering itself through the evaluator's dispatch
 array; a family that is not linked reports the catalogued call as not implemented.
+
+Relationship propagation uses inner-join semantics, a known difference from the DAX engine: a
+fact row whose foreign key is BLANK or has no one-side row is an orphan. A related-field group
+shows those rows under its `(Blank)` label, but a filter on that label (or on the one-side BLANK
+member) selects no source rows, so the measure returns its empty-set value (BLANK for `SUM`) and
+visible pivot cells can sum to less than the grand total. The DAX engine instead adds a blank row
+to the one-side table and attributes unmatched fact rows to it. The rule is pinned by
+`a_blank_dimension_member_drops_orphan_fact_rows` (`tests/evaluator.rs`),
+`a_blank_foreign_key_and_an_orphan_key_group_as_blank_with_an_empty_cell`
+(`tests/eval_storage_differential.rs`), and the related-pivot suites.
 
 ## Extending in later PRs
 

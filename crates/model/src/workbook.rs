@@ -512,8 +512,14 @@ pub struct Workbook {
     /// them fills them.
     #[serde(default, skip_serializing_if = "TextDefaults::is_empty")]
     pub text_defaults: TextDefaults,
-    /// Unmodelled file content kept for saving (package root and workbook level). Not in JSON.
-    #[serde(skip)]
+    /// Unmodelled file content kept for saving (package root and workbook level). Native JSON
+    /// retains only chart-sheet roots and their graph; unrelated opaque content stays XLSX-only.
+    #[serde(
+        default,
+        rename = "chart_sheets",
+        with = "crate::preserved::chart_sheets",
+        skip_serializing_if = "crate::preserved::chart_sheets::is_empty"
+    )]
     pub preserved: Option<Arc<crate::preserved::Preserved>>,
     /// The workbook's data model (`xl/model/item.data`) when the reader could not keep it: above
     /// the per-part limit, or out of the keep budget (bytes or part slots) that parts kept before
