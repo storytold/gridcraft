@@ -1,50 +1,213 @@
-//! Arabic shaping and subset Type3 fonts. Outlines use the same variation coordinates as the
-//! shaper; ActualText preserves the logical source independently of visual glyph order.
-use std::{borrow::Cow, collections::BTreeMap, fmt::Write as _, sync::OnceLock};
+//! Shaping and subset Type3 fonts for the scripts the standard fonts cannot draw: Arabic,
+//! Devanagari and Gujarati. Outlines use the same variation coordinates as the shaper;
+//! ActualText preserves the logical source independently of visual glyph order.
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    fmt::Write as _,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock, PoisonError},
+};
 
 use harfrust::{Direction, ShaperData, ShaperInstance, UnicodeBuffer};
 use skrifa::{
     FontRef, MetadataProvider,
     instance::Size,
     outline::{DrawSettings, OutlinePen},
+    raw::TableProvider,
 };
 use unicode_bidi::BidiInfo;
 
 use crate::{CID_FONT, EXT_FONT, Error, FONT_COUNT, Font, Run, TextDirection, n, pdf_ext_string, pdf_string, pdf_utf16_string, run_kind};
 
-include!(concat!(env!("OUT_DIR"), "/arabic_fonts.rs"));
+include!(concat!(env!("OUT_DIR"), "/shaped_fonts.rs"));
 
 const MAX_TEXT_BYTES: usize = 128 * 1024;
 const MAX_OUTLINE_BYTES: usize = 256 * 1024;
 const MAX_SUBSET_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SUBSET_GLYPHS: usize = 16_384;
+const MAX_FONT_FILE_BYTES: usize = 64 << 20;
 const SYNTHETIC_BOLD_STROKE: f32 = 30.0;
 
-/// How `text` set in `font` is drawn. Symbol keeps its own one-run encoding, and Arabic without
-/// an installed or bundled face falls back to the standard fonts.
+/// A script drawn from its own shaped, embedded face instead of the standard fonts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Script {
+    Arabic,
+    Devanagari,
+    Gujarati,
+}
+
+/// The weight a system font file holds: a static face, or a variable one with every weight.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Weight {
+    Regular,
+    Bold,
+    Variable,
+}
+
+/// A font file probed in each system font folder, with the face index inside a collection.
+struct SystemFile {
+    name: &'static str,
+    index: u32,
+    weight: Weight,
+}
+
+const fn file(name: &'static str, index: u32, weight: Weight) -> SystemFile {
+    SystemFile { name, index, weight }
+}
+
+const ARABIC_FILES: &[SystemFile] = &[
+    file("NotoSansArabic.ttf", 0, Weight::Variable),
+    file("NotoSansArabic[wght].ttf", 0, Weight::Variable),
+    file("NotoSansArabic-Regular.ttf", 0, Weight::Regular),
+    file("NotoSansArabic-Bold.ttf", 0, Weight::Bold),
+];
+
+/// Windows' Nirmala UI collection holds Regular at index 0 and Bold at index 1; older Windows
+/// ships it as two files. macOS keeps Kohinoor in the system font folder.
+const DEVANAGARI_FILES: &[SystemFile] = &[
+    file("Nirmala.ttc", 0, Weight::Regular),
+    file("Nirmala.ttc", 1, Weight::Bold),
+    file("Nirmala.ttf", 0, Weight::Regular),
+    file("NirmalaB.ttf", 0, Weight::Bold),
+    file("mangal.ttf", 0, Weight::Regular),
+    file("mangalb.ttf", 0, Weight::Bold),
+    file("NotoSansDevanagari[wdth,wght].ttf", 0, Weight::Variable),
+    file("NotoSansDevanagari[wght].ttf", 0, Weight::Variable),
+    file("NotoSansDevanagari-Regular.ttf", 0, Weight::Regular),
+    file("NotoSansDevanagari-Bold.ttf", 0, Weight::Bold),
+    file("lohit-devanagari/Lohit-Devanagari.ttf", 0, Weight::Regular),
+    file("Kohinoor.ttc", 0, Weight::Regular),
+];
+
+const GUJARATI_FILES: &[SystemFile] = &[
+    file("Nirmala.ttc", 0, Weight::Regular),
+    file("Nirmala.ttc", 1, Weight::Bold),
+    file("Nirmala.ttf", 0, Weight::Regular),
+    file("NirmalaB.ttf", 0, Weight::Bold),
+    file("shruti.ttf", 0, Weight::Regular),
+    file("shrutib.ttf", 0, Weight::Bold),
+    file("NotoSansGujarati[wdth,wght].ttf", 0, Weight::Variable),
+    file("NotoSansGujarati[wght].ttf", 0, Weight::Variable),
+    file("NotoSansGujarati-Regular.ttf", 0, Weight::Regular),
+    file("NotoSansGujarati-Bold.ttf", 0, Weight::Bold),
+    file("lohit-gujarati/Lohit-Gujarati.ttf", 0, Weight::Regular),
+    file("KohinoorGujarati.ttc", 3, Weight::Regular),
+];
+
+impl Script {
+    const ALL: [Self; 3] = [Self::Arabic, Self::Devanagari, Self::Gujarati];
+
+    /// The script of `ch`, when it is one of these. The dandas (U+0964, U+0965) are shared by the
+    /// Indian scripts, so they belong to none and stay in the face of the text around them.
+    pub(crate) fn of(ch: char) -> Option<Self> {
+        match ch as u32 {
+            0x0600..=0x06ff
+            | 0x0750..=0x077f
+            | 0x0870..=0x089f
+            | 0x08a0..=0x08ff
+            | 0xfb50..=0xfdff
+            | 0xfe70..=0xfefc
+            | 0x10e60..=0x10e7f
+            | 0x1ee00..=0x1eeff => Some(Self::Arabic),
+            0x0964 | 0x0965 => None,
+            0x0900..=0x097f | 0xa8e0..=0xa8ff | 0x1cd0..=0x1cff => Some(Self::Devanagari),
+            0x0a80..=0x0aff => Some(Self::Gujarati),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Arabic => "Arabic",
+            Self::Devanagari => "Devanagari",
+            Self::Gujarati => "Gujarati",
+        }
+    }
+
+    /// Letters, signs and digits a face must draw to be used for the script.
+    fn sample(self) -> &'static str {
+        match self {
+            Self::Arabic => "العربية١٢٣",
+            Self::Devanagari => "हिन्दीक्षेत्र१२३",
+            Self::Gujarati => "ગુજરાતીક્ષેત્ર૧૨૩",
+        }
+    }
+
+    fn tag(self) -> harfrust::Script {
+        match self {
+            Self::Arabic => harfrust::script::ARABIC,
+            Self::Devanagari => harfrust::script::DEVANAGARI,
+            Self::Gujarati => harfrust::script::GUJARATI,
+        }
+    }
+
+    /// Faces from the optional craft-fonts bundle, preferred over installed ones.
+    pub(crate) fn bundled(self) -> &'static [(&'static str, &'static [u8])] {
+        match self {
+            Self::Arabic => ARABIC_FONTS,
+            Self::Devanagari => DEVANAGARI_FONTS,
+            Self::Gujarati => GUJARATI_FONTS,
+        }
+    }
+
+    fn files(self) -> &'static [SystemFile] {
+        match self {
+            Self::Arabic => ARABIC_FILES,
+            Self::Devanagari => DEVANAGARI_FILES,
+            Self::Gujarati => GUJARATI_FILES,
+        }
+    }
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// Whether `scripts` (a [`Self::bit`] mask) has this script.
+    pub(crate) fn in_mask(self, scripts: u8) -> bool {
+        scripts & self.bit() != 0
+    }
+}
+
+/// How `text` set in `font` is drawn, and which of its scripts have no installed or bundled face
+/// (a [`Script::bit`] mask). Symbol keeps its own one-run encoding; text whose scripts all lack a
+/// face falls back to the standard fonts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Shaping {
-    Plain,
-    Shaped,
-    NoFont,
+pub(crate) struct Shaping {
+    pub shaped: bool,
+    pub missing: u8,
 }
 
 pub(crate) fn shaping(font: Font, text: &str) -> Shaping {
-    if font == Font::Symbol || !needed(text) {
-        return Shaping::Plain;
+    let mut shaping = Shaping { shaped: false, missing: 0 };
+    if font == Font::Symbol {
+        return shaping;
     }
-    match face(bold(font)) {
-        Ok(None) => Shaping::NoFont,
-        Ok(Some(_)) | Err(_) => Shaping::Shaped,
+    for script in scripts(text) {
+        match face(script, bold(font)) {
+            Ok(None) => shaping.missing |= script.bit(),
+            Ok(Some(_)) | Err(_) => shaping.shaped = true,
+        }
     }
+    shaping
 }
 
 pub(crate) fn shaped(font: Font, text: &str) -> bool {
-    shaping(font, text) == Shaping::Shaped
+    shaping(font, text).shaped
 }
 
-pub(crate) fn needed(text: &str) -> bool {
-    text.chars().any(|ch| matches!(ch as u32, 0x0600..=0x06ff | 0x0750..=0x077f | 0x0870..=0x089f | 0x08a0..=0x08ff | 0xfb50..=0xfdff | 0xfe70..=0xfefc | 0x10e60..=0x10e7f | 0x1ee00..=0x1eeff))
+/// The scripts in `text` that need a shaped face.
+fn scripts(text: &str) -> impl Iterator<Item = Script> + '_ {
+    let mut seen = 0_u8;
+    for ch in text.chars() {
+        if let Some(script) = Script::of(ch) {
+            seen |= script.bit();
+            if seen == Script::ALL.iter().fold(0, |all, s| all | s.bit()) {
+                break;
+            }
+        }
+    }
+    Script::ALL.into_iter().filter(move |script| script.in_mask(seen))
 }
 
 fn bold(font: Font) -> bool {
@@ -68,43 +231,49 @@ fn italic(font: Font) -> bool {
 
 struct Face {
     bytes: Cow<'static, [u8]>,
+    index: u32,
     data: ShaperData,
     instance: ShaperInstance,
     synthetic_bold: bool,
 }
 
 impl Face {
-    fn new(bytes: Cow<'static, [u8]>, bold: bool) -> Result<Self, Error> {
-        let font = FontRef::from_index(&bytes, 0).map_err(|e| Error(format!("Invalid Arabic PDF font: {e}")))?;
-        if !"العربية١٢٣".chars().all(|ch| font.charmap().map(ch).is_some()) {
-            return Err(Error("The PDF font lacks Arabic glyphs".into()));
+    fn new(bytes: Cow<'static, [u8]>, index: u32, script: Script, bold: bool) -> Result<Self, Error> {
+        let font = FontRef::from_index(&bytes, index).map_err(|e| Error(format!("Invalid {} PDF font: {e}", script.name())))?;
+        if !script.sample().chars().all(|ch| font.charmap().map(ch).is_some()) {
+            return Err(Error(format!("The PDF font lacks {} glyphs", script.name())));
         }
         let data = ShaperData::new(&font);
         let instance = ShaperInstance::from_variations(&font, [("wght", if bold { 700.0 } else { 400.0 })]);
-        Ok(Self { bytes, data, instance, synthetic_bold: false })
+        Ok(Self { bytes, index, data, instance, synthetic_bold: false })
     }
 
     fn font(&self) -> Result<FontRef<'_>, Error> {
-        FontRef::from_index(&self.bytes, 0).map_err(|e| Error(format!("Invalid Arabic PDF font: {e}")))
+        FontRef::from_index(&self.bytes, self.index).map_err(|e| Error(format!("Invalid shaped PDF font: {e}")))
     }
 }
 
 #[cfg(test)]
 pub(crate) fn bold_face_is_synthetic() -> bool {
-    face(true).is_ok_and(|face| face.is_some_and(|face| face.synthetic_bold))
+    face(Script::Arabic, true).ok().flatten().is_some_and(|face| face.synthetic_bold)
 }
 
-/// The Arabic face for a weight, or `None` when none is bundled or installed. The search runs
-/// once per weight, so measuring text never rescans the font directories.
-fn face(is_bold: bool) -> Result<Option<&'static Face>, Error> {
-    static REGULAR: OnceLock<Result<Option<Face>, Error>> = OnceLock::new();
-    static BOLD: OnceLock<Result<Option<Face>, Error>> = OnceLock::new();
-    let cache = if is_bold { &BOLD } else { &REGULAR };
-    cache.get_or_init(|| find_face(ARABIC_FONTS, &system_font_dirs(), is_bold)).as_ref().map(Option::as_ref).map_err(Error::clone)
+/// The face for a script and weight, or `None` when none is bundled or installed. The search
+/// runs once per script and weight, so measuring text never rescans the font directories.
+fn face(script: Script, is_bold: bool) -> Result<Option<&'static Face>, Error> {
+    static FACES: [OnceLock<Result<Option<Face>, Error>>; 6] = [const { OnceLock::new() }; 6];
+    let cache = &FACES[script as usize * 2 + usize::from(is_bold)];
+    cache.get_or_init(|| find_face(script, script.bundled(), &system_font_dirs(), is_bold)).as_ref().map(Option::as_ref).map_err(Error::clone)
 }
 
-fn loaded_face(font: Font) -> Result<&'static Face, Error> {
-    face(bold(font))?.ok_or_else(|| Error("Arabic PDF export needs Noto Sans Arabic".into()))
+/// The glyph the face for `script` maps `ch` to, before shaping.
+#[cfg(test)]
+pub(crate) fn glyph_id(script: Script, font: Font, ch: char) -> Option<u32> {
+    loaded_face(script, font).ok()?.font().ok()?.charmap().map(ch).map(|glyph| glyph.to_u32())
+}
+
+fn loaded_face(script: Script, font: Font) -> Result<&'static Face, Error> {
+    face(script, bold(font))?.ok_or_else(|| Error(format!("{} PDF export needs a {} font", script.name(), script.name())))
 }
 
 fn bundled_match(fonts: &[(&str, &'static [u8])], is_bold: bool) -> Option<&'static [u8]> {
@@ -115,10 +284,12 @@ fn bundled_match(fonts: &[(&str, &'static [u8])], is_bold: bool) -> Option<&'sta
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn system_font_dirs() -> Vec<std::path::PathBuf> {
-    use std::path::PathBuf;
+fn system_font_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = [
+        "/usr/share/fonts",
+        "/usr/share/fonts/truetype",
         "/usr/share/fonts/noto",
+        "/usr/share/fonts/google-noto",
         "/usr/share/fonts/google-noto-vf",
         "/usr/share/fonts/truetype/noto",
         "/usr/share/fonts/TTF",
@@ -126,6 +297,7 @@ fn system_font_dirs() -> Vec<std::path::PathBuf> {
         "/usr/local/share/fonts/noto",
         "/usr/local/share/fonts/TTF",
         "/Library/Fonts",
+        "/System/Library/Fonts",
     ]
     .into_iter()
     .map(Into::into)
@@ -144,41 +316,82 @@ fn system_font_dirs() -> Vec<std::path::PathBuf> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn system_font_dirs() -> Vec<std::path::PathBuf> {
+fn system_font_dirs() -> Vec<PathBuf> {
     Vec::new()
 }
 
-fn find_face(bundled: &[(&str, &'static [u8])], dirs: &[std::path::PathBuf], is_bold: bool) -> Result<Option<Face>, Error> {
-    use std::io::Read as _;
+fn find_face(script: Script, bundled: &[(&str, &'static [u8])], dirs: &[PathBuf], is_bold: bool) -> Result<Option<Face>, Error> {
     if let Some(bytes) = bundled_match(bundled, is_bold) {
-        return Face::new(Cow::Borrowed(bytes), is_bold).map(Some);
+        return Face::new(Cow::Borrowed(bytes), 0, script, is_bold).map(Some);
     }
-    let filename = if is_bold { "NotoSansArabic-Bold.ttf" } else { "NotoSansArabic-Regular.ttf" };
-    for dir in dirs {
-        for name in ["NotoSansArabic.ttf", "NotoSansArabic[wght].ttf", filename] {
-            let path = dir.join(name);
-            let file = match std::fs::File::open(&path) {
-                Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(Error(format!("Cannot read Arabic PDF font {}: {e}", path.display()))),
-            };
-            let mut bytes = Vec::new();
-            file.take((64 << 20) + 1).read_to_end(&mut bytes).map_err(|e| Error(format!("Cannot read Arabic PDF font: {e}")))?;
-            if bytes.len() > 64 << 20 {
-                return Err(Error("Arabic PDF font exceeds 64 MiB".into()));
-            }
-            if is_bold && name != filename && !has_weight_axis(&bytes) {
-                continue;
-            }
-            return Face::new(Cow::Owned(bytes), is_bold).map(Some);
-        }
+    if let Some(face) = system_face(script, dirs, is_bold)? {
+        return Ok(Some(face));
     }
     if let Some((name, bytes)) = bundled_fallback(bundled, is_bold) {
-        let mut face = Face::new(Cow::Borrowed(bytes), is_bold)?;
+        let mut face = Face::new(Cow::Borrowed(bytes), 0, script, is_bold)?;
         face.synthetic_bold = needs_synthetic_bold(name, bytes, is_bold);
         return Ok(Some(face));
     }
+    // Bold text in a script with only a regular face installed is that face, emboldened.
+    if is_bold && let Some(mut face) = system_face(script, dirs, false)? {
+        face.synthetic_bold = true;
+        return Ok(Some(face));
+    }
     Ok(None)
+}
+
+/// The first installed face of the weight that draws the script and may be embedded.
+fn system_face(script: Script, dirs: &[PathBuf], is_bold: bool) -> Result<Option<Face>, Error> {
+    for dir in dirs {
+        for file in script.files() {
+            let wanted = if is_bold { Weight::Bold } else { Weight::Regular };
+            if file.weight != wanted && file.weight != Weight::Variable {
+                continue;
+            }
+            let Some(bytes) = read_font_file(&dir.join(file.name))? else { continue };
+            if is_bold && file.weight == Weight::Variable && !has_weight_axis(bytes) {
+                continue;
+            }
+            if !embedding_allowed(bytes, file.index) {
+                continue;
+            }
+            // A file that does not draw the script (an older collection, say) is passed over.
+            if let Ok(face) = Face::new(Cow::Borrowed(bytes), file.index, script, is_bold) {
+                return Ok(Some(face));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Reads an installed font file once per process: Devanagari and Gujarati, regular and bold,
+/// can all come from one collection, which is then held once.
+fn read_font_file(path: &Path) -> Result<Option<&'static [u8]>, Error> {
+    use std::io::Read as _;
+    static FILES: Mutex<Vec<(PathBuf, &'static [u8])>> = Mutex::new(Vec::new());
+    let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&(_, bytes)) = files.iter().find(|(read, _)| read == path) {
+        return Ok(Some(bytes));
+    }
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error(format!("Cannot read PDF font {}: {e}", path.display()))),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_FONT_FILE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| Error(format!("Cannot read PDF font: {e}")))?;
+    if bytes.len() > MAX_FONT_FILE_BYTES {
+        return Err(Error(format!("PDF font {} exceeds 64 MiB", path.display())));
+    }
+    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+    files.push((path.to_path_buf(), bytes));
+    Ok(Some(bytes))
+}
+
+/// False for a face whose licence (OS/2 `fsType`) forbids embedding it in a document.
+fn embedding_allowed(bytes: &[u8], index: u32) -> bool {
+    const RESTRICTED: u16 = 0x0002;
+    FontRef::from_index(bytes, index).is_ok_and(|font| font.os2().map_or(true, |os2| os2.fs_type() & 0x000f != RESTRICTED))
 }
 
 /// The bundled face to use when no face matches the requested weight: regular text never borrows a bold face.
@@ -198,6 +411,7 @@ fn has_weight_axis(bytes: &[u8]) -> bool {
 #[derive(Debug)]
 pub(crate) enum Item {
     Glyph {
+        script: Script,
         id: u32,
         x: f32,
         y: f32,
@@ -223,20 +437,58 @@ pub(crate) struct Layout {
     pub width: f32,
 }
 
+/// The face that draws `ch`, given the face of the span it follows (`None` for the standard
+/// fonts). Letters of a shaped script use that script's face; the dandas and the joiners and
+/// direction marks stay in the face of the span they follow, so a cluster is never split. In a
+/// line with Arabic, everything else the Arabic face draws is drawn from it. Line breaks never
+/// are, so the fallback path draws them as spaces even when a face maps them.
+fn face_for(ch: char, current: Option<Script>, maps: impl Fn(Script, char) -> bool) -> Option<Script> {
+    if is_line_break(ch) {
+        return None;
+    }
+    if let Some(script) = Script::of(ch).filter(|&script| maps(script, ch)) {
+        return Some(script);
+    }
+    if let Some(script) = current
+        && is_control(ch)
+    {
+        return Some(script);
+    }
+    // A danda belongs to no one script: it joins the Indian-script text it follows, or else any
+    // Indian-script face in the line that draws it.
+    if matches!(ch, '\u{0964}' | '\u{0965}') {
+        let indic = [current, Some(Script::Devanagari), Some(Script::Gujarati)];
+        if let Some(script) = indic.into_iter().flatten().find(|&script| script != Script::Arabic && maps(script, ch)) {
+            return Some(script);
+        }
+    }
+    if maps(Script::Arabic, ch) || is_control(ch) && maps(Script::Arabic, 'ا') {
+        return Some(Script::Arabic);
+    }
+    None
+}
+
 /// Positions are in 1/1000 em, matching the Type3 font matrix.
 pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result<Layout, Error> {
     if text.len() > MAX_TEXT_BYTES {
-        return Err(Error("Arabic PDF text exceeds the 128 KiB per-line limit".into()));
+        return Err(Error("Shaped PDF text exceeds the 128 KiB per-line limit".into()));
     }
     let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
-    let face = loaded_face(font)?;
-    let raw = face.font()?;
-    let shaper = face.data.shaper(&raw).instance(Some(&face.instance)).build();
-    let units = shaper.units_per_em();
-    if units <= 0 {
-        return Err(Error("Arabic PDF font has invalid units per em".into()));
+    // The faces of the scripts in the text; at least one must exist.
+    let mut faces: [Option<(&'static Face, FontRef<'static>)>; 3] = [None, None, None];
+    let mut first_error = None;
+    for script in scripts(text) {
+        match loaded_face(script, font).and_then(|face| Ok((face, face.font()?))) {
+            Ok(loaded) => faces[script as usize] = Some(loaded),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
     }
-    let scale = 1000.0 / units as f32;
+    if faces.iter().all(Option::is_none) {
+        return Err(first_error.unwrap_or_else(|| Error("This text needs no shaped PDF font".into())));
+    }
+    let maps = |script: Script, ch: char| faces[script as usize].as_ref().is_some_and(|(_, raw)| raw.charmap().map(ch).is_some());
     let single_line: String = text.chars().map(|ch| if is_paragraph_break(ch) { ' ' } else { ch }).collect();
     let text = single_line.as_str();
     let bidi = BidiInfo::new(text, direction.level());
@@ -248,22 +500,22 @@ pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result
             let run_text = text.get(run.clone()).ok_or_else(|| Error("Invalid PDF text boundary".into()))?;
             let mut spans = Vec::new();
             let mut start = 0;
-            let mut embedded = None;
+            let mut current: Option<Option<Script>> = None;
             for (i, ch) in run_text.char_indices() {
-                let supported = embeddable(raw.charmap().map(ch).is_some(), ch);
-                if embedded.is_some_and(|v| v != supported) {
-                    spans.push((start..i, embedded.unwrap_or(false)));
+                let chosen = face_for(ch, current.flatten(), maps);
+                if current.is_some_and(|face| face != chosen) {
+                    spans.push((start..i, current.flatten()));
                     start = i;
                 }
-                embedded = Some(supported);
+                current = Some(chosen);
             }
-            spans.push((start..run_text.len(), embedded.unwrap_or(false)));
+            spans.push((start..run_text.len(), current.flatten()));
             if rtl {
                 spans.reverse();
             }
-            for (span, embedded) in spans {
+            for (span, script) in spans {
                 let part = run_text.get(span.clone()).ok_or_else(|| Error("Invalid PDF text boundary".into()))?;
-                if !embedded {
+                let Some((script, (face, raw))) = script.and_then(|script| Some((script, faces[script as usize].as_ref()?))) else {
                     let part = part.chars().map(|ch| if is_line_break(ch) { ' ' } else { ch });
                     let part: Vec<char> = if rtl { part.rev().map(mirror_ansi).collect() } else { part.collect() };
                     for run in part.chunk_by(|a, b| run_kind(*a) == run_kind(*b)) {
@@ -276,15 +528,21 @@ pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result
                         });
                     }
                     continue;
+                };
+                let shaper = face.data.shaper(raw).instance(Some(&face.instance)).build();
+                let units = shaper.units_per_em();
+                if units <= 0 {
+                    return Err(Error(format!("{} PDF font has invalid units per em", script.name())));
                 }
+                let scale = 1000.0 / units as f32;
                 let mut buffer = UnicodeBuffer::new();
                 buffer.push_str(part);
                 buffer.set_pre_context(run_text.get(..span.start).unwrap_or_default());
                 buffer.set_post_context(run_text.get(span.end..).unwrap_or_default());
                 buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
                 buffer.set_flags(harfrust::BufferFlags::REMOVE_DEFAULT_IGNORABLES);
-                if needed(part) {
-                    buffer.set_script(harfrust::script::ARABIC);
+                if part.chars().any(|ch| Script::of(ch) == Some(script)) {
+                    buffer.set_script(script.tag());
                 }
                 buffer.guess_segment_properties();
                 let shaped = shaper.shape(buffer, harfrust::ShapeOptions::new());
@@ -295,7 +553,7 @@ pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result
                 let mut previous_cluster = None;
                 for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
                     if info.glyph_id == 0 {
-                        return Err(Error("The Arabic PDF font produced a missing glyph".into()));
+                        return Err(Error(format!("The {} PDF font produced a missing glyph", script.name())));
                     }
                     let cluster = info.cluster as usize;
                     let source = if previous_cluster == Some(cluster) {
@@ -307,6 +565,7 @@ pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result
                     };
                     previous_cluster = Some(cluster);
                     layout.items.push(Item::Glyph {
+                        script,
                         id: info.glyph_id,
                         x: layout.width + pos.x_offset as f32 * scale,
                         y: pos.y_offset as f32 * scale,
@@ -322,23 +581,23 @@ pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result
 
 pub(crate) fn vertical_extents(font: Font, text: &str, direction: TextDirection) -> Result<(f32, f32), Error> {
     let layout = layout(font, text, direction)?;
-    let face = loaded_face(font)?;
-    let raw = face.font()?;
-    let metrics = raw.glyph_metrics(Size::new(1000.0), skrifa::instance::LocationRef::new(face.instance.coords()));
     let (mut ascent, mut descent) = (0.0_f32, 0.0_f32);
     for item in layout.items {
         match item {
-            Item::Glyph { id, y, .. } => {
-                let (bottom, top) = if let Some(bounds) = metrics.bounds(id.into()) {
+            Item::Glyph { script, id, y, .. } => {
+                let face = loaded_face(script, font)?;
+                let raw = face.font()?;
+                let location = skrifa::instance::LocationRef::new(face.instance.coords());
+                let (bottom, top) = if let Some(bounds) = raw.glyph_metrics(Size::new(1000.0), location).bounds(id.into()) {
                     (bounds.y_min, bounds.y_max)
                 } else {
-                    let glyph = raw.outline_glyphs().get(id.into()).ok_or_else(|| Error("Missing Arabic PDF glyph outline".into()))?;
+                    let glyph = raw.outline_glyphs().get(id.into()).ok_or_else(|| Error(format!("Missing {} PDF glyph outline", script.name())))?;
                     let mut pen = Pen::default();
                     glyph
-                        .draw(DrawSettings::unhinted(Size::new(1000.0), skrifa::instance::LocationRef::new(face.instance.coords())), &mut pen)
-                        .map_err(|e| Error(format!("Cannot measure Arabic PDF glyph: {e}")))?;
+                        .draw(DrawSettings::unhinted(Size::new(1000.0), location), &mut pen)
+                        .map_err(|e| Error(format!("Cannot measure {} PDF glyph: {e}", script.name())))?;
                     if pen.full {
-                        return Err(Error("Arabic PDF glyph exceeds the outline size limit".into()));
+                        return Err(Error(format!("{} PDF glyph exceeds the outline size limit", script.name())));
                     }
                     (pen.bounds[1], pen.bounds[3])
                 };
@@ -403,12 +662,6 @@ fn mirror_ansi(ch: char) -> char {
     }
 }
 
-/// Whether a character is drawn from the embedded Arabic face. Line breaks never are, so the
-/// fallback path draws them as spaces even when the face maps them.
-fn embeddable(mapped: bool, ch: char) -> bool {
-    (mapped || is_control(ch)) && !is_line_break(ch)
-}
-
 fn is_line_break(ch: char) -> bool {
     matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
@@ -425,7 +678,7 @@ fn is_control(ch: char) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Subset {
-    keys: BTreeMap<(u32, bool, bool, String), usize>,
+    keys: BTreeMap<(Script, u32, bool, bool, String), usize>,
     glyphs: Vec<Glyph>,
     bytes: usize,
     /// Some text on the page set a run in the CJK CID font, so the page must declare it.
@@ -452,24 +705,28 @@ fn glyph_procedure(glyph: &Glyph) -> String {
 }
 
 impl Subset {
-    fn insert(&mut self, font: Font, id: u32, source: String) -> Result<usize, Error> {
-        let key = (id, bold(font), italic(font), source.clone());
+    fn insert(&mut self, font: Font, script: Script, id: u32, source: String) -> Result<usize, Error> {
+        let key = (script, id, bold(font), italic(font), source.clone());
         if let Some(index) = self.keys.get(&key) {
             return Ok(*index);
         }
         if self.glyphs.len() >= MAX_SUBSET_GLYPHS {
-            return Err(Error("PDF page has too many distinct Arabic glyphs".into()));
+            return Err(Error("PDF page has too many distinct shaped glyphs".into()));
         }
-        let face = loaded_face(font)?;
+        let face = loaded_face(script, font)?;
         let raw = face.font()?;
         let location = skrifa::instance::LocationRef::new(face.instance.coords());
-        let glyph = raw.outline_glyphs().get(id.into()).ok_or_else(|| Error("Missing Arabic PDF glyph outline".into()))?;
-        let width =
-            raw.glyph_metrics(Size::new(1000.0), location).advance_width(id.into()).ok_or_else(|| Error("Missing Arabic PDF glyph width".into()))?;
+        let glyph = raw.outline_glyphs().get(id.into()).ok_or_else(|| Error(format!("Missing {} PDF glyph outline", script.name())))?;
+        let width = raw
+            .glyph_metrics(Size::new(1000.0), location)
+            .advance_width(id.into())
+            .ok_or_else(|| Error(format!("Missing {} PDF glyph width", script.name())))?;
         let mut pen = Pen { shear: if italic(font) { 0.212_556_56 } else { 0.0 }, ..Default::default() };
-        glyph.draw(DrawSettings::unhinted(Size::new(1000.0), location), &mut pen).map_err(|e| Error(format!("Cannot draw Arabic PDF glyph: {e}")))?;
+        glyph
+            .draw(DrawSettings::unhinted(Size::new(1000.0), location), &mut pen)
+            .map_err(|e| Error(format!("Cannot draw {} PDF glyph: {e}", script.name())))?;
         if pen.full || self.bytes.saturating_add(pen.path.len()).saturating_add(source.len().saturating_mul(2)) > MAX_SUBSET_BYTES {
-            return Err(Error("Arabic PDF outlines exceed the page size limit".into()));
+            return Err(Error("Shaped PDF outlines exceed the page size limit".into()));
         }
         let index = self.glyphs.len();
         self.bytes += pen.path.len() + source.len() * 2;
@@ -486,8 +743,8 @@ impl Subset {
         let mut out = format!("/Span << /ActualText {} >> BDC\nBT\n", unicode_string(text, true));
         for item in layout.items {
             match item {
-                Item::Glyph { id, x, y, source } => {
-                    let index = self.insert(font, id, source)?;
+                Item::Glyph { script, id, x, y, source } => {
+                    let index = self.insert(font, script, id, source)?;
                     let _ = writeln!(
                         out,
                         "/A{} {} Tf 1 0 0 1 {} {} Tm <{:02X}> Tj",
@@ -552,7 +809,7 @@ impl Subset {
                     mappings.push(format!("<{code:02X}> {}\n", unicode_string(&glyph.source, false)));
                 }
             }
-            let mut cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /GridCraftArabicUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n".to_string();
+            let mut cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /GridCraftShapedUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n".to_string();
             for group in mappings.chunks(100) {
                 let _ = writeln!(cmap, "{} beginbfchar", group.len());
                 for mapping in group {
@@ -564,7 +821,7 @@ impl Subset {
             out.stream(cmap_id, "", cmap.as_bytes())?;
             out.object(id,
                 &format!(
-                    "<< /Type /Font /Subtype /Type3 /Name /GridCraftArabic /FontBBox [{} {} {} {}] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << {procs}>> /Encoding << /Type /Encoding /Differences [1 {names}] >> /FirstChar 1 /LastChar {} /Widths [{widths}] /Resources << >> /ToUnicode {cmap_id} 0 R >>",
+                    "<< /Type /Font /Subtype /Type3 /Name /GridCraftShaped /FontBBox [{} {} {} {}] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << {procs}>> /Encoding << /Type /Encoding /Differences [1 {names}] >> /FirstChar 1 /LastChar {} /Widths [{widths}] /Resources << >> /ToUnicode {cmap_id} 0 R >>",
                     n(bounds[0]),
                     n(bounds[1]),
                     n(bounds[2]),
@@ -670,19 +927,38 @@ mod tests {
 
     #[test]
     fn line_breaks_never_use_the_embedded_face() {
+        use super::{Script, face_for};
+        let everything = |_: Script, _: char| true;
+        // An Arabic face that draws Arabic letters only.
+        let arabic = |script: Script, ch: char| script == Script::Arabic && super::Script::of(ch) == Some(Script::Arabic);
         for ch in ['\n', '\r', '\u{2028}', '\u{2029}'] {
-            assert!(!super::embeddable(true, ch), "{ch:?}");
+            assert_eq!(face_for(ch, Some(Script::Arabic), everything), None, "{ch:?}");
         }
-        assert!(super::embeddable(true, 'م'));
-        assert!(super::embeddable(false, '\u{200f}'));
-        assert!(!super::embeddable(false, 'A'));
+        assert_eq!(face_for('م', None, arabic), Some(Script::Arabic));
+        assert_eq!(face_for('\u{200f}', None, arabic), Some(Script::Arabic), "a direction mark joins the Arabic face");
+        assert_eq!(face_for('A', None, arabic), None);
+    }
+
+    #[test]
+    fn joiners_and_dandas_stay_with_the_indian_script_text_they_follow() {
+        use super::{Script, face_for};
+        // Faces that draw their own script's letters and the dandas, and nothing else.
+        let indic = |script: Script, ch: char| script != Script::Arabic && (Script::of(ch) == Some(script) || matches!(ch, '।' | '॥'));
+        assert_eq!(face_for('\u{200d}', Some(Script::Gujarati), indic), Some(Script::Gujarati), "ZWJ inside a Gujarati conjunct");
+        assert_eq!(face_for('\u{200c}', Some(Script::Devanagari), indic), Some(Script::Devanagari));
+        assert_eq!(face_for('।', Some(Script::Gujarati), indic), Some(Script::Gujarati), "Gujarati borrows the Devanagari danda");
+        assert_eq!(face_for('।', None, indic), Some(Script::Devanagari), "a danda after a space still draws");
+        assert_eq!(face_for(' ', Some(Script::Gujarati), indic), None, "spaces and Latin stay in the standard font");
+        assert_eq!(face_for('1', Some(Script::Devanagari), indic), None);
     }
 
     #[test]
     fn no_bundled_or_installed_face_is_not_an_error() {
-        for bold in [false, true] {
-            assert!(matches!(super::find_face(&[], &[], bold), Ok(None)));
-            assert!(matches!(super::find_face(&[], &[std::env::temp_dir().join("gridcraft-no-fonts-here")], bold), Ok(None)));
+        for script in super::Script::ALL {
+            for bold in [false, true] {
+                assert!(matches!(super::find_face(script, &[], &[], bold), Ok(None)));
+                assert!(matches!(super::find_face(script, &[], &[std::env::temp_dir().join("gridcraft-no-fonts-here")], bold), Ok(None)));
+            }
         }
     }
 
