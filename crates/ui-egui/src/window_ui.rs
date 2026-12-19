@@ -53,6 +53,18 @@ impl WindowUi {
 }
 
 impl SheetApp {
+    /// Clears path-derived recent metadata from every window while the shared history is cleared.
+    pub(crate) fn clear_recent_backstage_metadata(&mut self) {
+        if let Some(backstage) = self.backstage.as_mut() {
+            backstage.clear_recent_metadata();
+        }
+        for window in self.parked.values_mut() {
+            if let Some(backstage) = window.backstage.as_mut() {
+                backstage.clear_recent_metadata();
+            }
+        }
+    }
+
     /// Exchanges the per-window fields with `w`. Destructured in full, so a field added to
     /// [`WindowUi`] can't be left out of the swap.
     fn swap_window_ui(&mut self, w: &mut WindowUi) {

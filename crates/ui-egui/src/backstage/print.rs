@@ -158,8 +158,9 @@ fn paint_page(p: &egui::Painter, rect: Rect, paper_w: f32, page: &Json, wb: &gri
                 break;
             }
             let cell = gridcraft_engine::core::CellRef::new(row, col);
-            let text = gridcraft_engine::display::cell_text(wb, sh, cell);
             let value = sh.value(cell);
+            let text = gridcraft_engine::cmd::print::cell_print_text_override(wb, sh, cell, &value)
+                .unwrap_or_else(|| gridcraft_engine::display::cell_text(wb, sh, cell));
             let checkbox = match &value {
                 gridcraft_engine::core::Value::Bool(on) => Some(*on),
                 gridcraft_engine::core::Value::Empty => Some(false),

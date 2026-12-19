@@ -378,6 +378,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "最大化",
         "Restore Down" => "向下还原",
         "Close" => "关闭",
+        "Exit" => "退出",
         "Options" => "选项",
         "Account" => "账户",
         "Product Information" => "产品信息",

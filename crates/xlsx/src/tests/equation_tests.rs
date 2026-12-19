@@ -118,9 +118,39 @@ fn equations_write_office_math_with_a_text_fallback_and_read_back() {
 }
 
 #[test]
+fn native_office_math_export_keeps_nonbreaking_space_runs() {
+    let cases = [
+        (r"x_i~+y^2", '\u{a0}', false, &["<m:sSub>", "<m:sSup>"][..]),
+        (r"\frac{x}{y}~", '\u{a0}', true, &["<m:f>"][..]),
+        (r"\frac{x}{y}\nobreakspace", '\u{a0}', true, &["<m:f>"][..]),
+        (r"\text{if }x", ' ', false, &[][..]),
+    ];
+    for (source, gap, trailing, structures) in cases {
+        let wb = book(vec![equation(1, "B2", source, Color::Rgb(0x1F4E79))]);
+        let d = drawing(&unzip(&write_xlsx(&wb).unwrap()));
+        // Inspect the native math, independently of the stored source marker and text fallback.
+        let (_, math) = d.split_once("<m:oMath>").expect("the shape remains structured Office Math");
+        let (math, _) = math.split_once("</m:oMath>").unwrap();
+        let run = format!(r#"<m:t xml:space="preserve">{gap}</m:t>"#);
+        assert!(math.contains(&run), "{source}: {math}");
+        let other_gap = if gap == ' ' { '\u{a0}' } else { ' ' };
+        assert!(!math.contains(&format!(r#"<m:t xml:space="preserve">{other_gap}</m:t>"#)), "{source}: {math}");
+        if trailing {
+            assert!(math.ends_with(&format!("{run}</m:r>")), "{source}: {math}");
+        }
+        for structure in structures {
+            assert!(math.contains(structure), "{source} lost {structure}: {math}");
+        }
+        assert!(math.contains(r#"<a:solidFill><a:srgbClr val="1F4E79"/></a:solidFill>"#), "{source}: {math}");
+    }
+}
+
+#[test]
 fn office_math_without_a_source_is_converted_to_latex() {
     let quad = "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}";
-    let wb = book(vec![equation(1, "B2", quad, Color::Auto), equation(2, "B8", "\\sum_{k=0}^{n} \\binom{n}{k} \\le \\infty", Color::Auto)]);
+    let sum = "\\sum_{k=0}^{n} \\binom{n}{k} \\le \\infty";
+    let trailing_nbsp = r"\frac{x}{y}~";
+    let wb = book(vec![equation(1, "B2", quad, Color::Auto), equation(2, "B8", sum, Color::Auto), equation(3, "B14", trailing_nbsp, Color::Auto)]);
     let mut parts = unzip(&write_xlsx(&wb).unwrap());
     // Strip GridCraft's source, as a file saved by another application would be.
     let name = parts.keys().find(|k| k.starts_with("xl/drawings/drawing")).unwrap().clone();
@@ -133,8 +163,9 @@ fn office_math_without_a_source_is_converted_to_latex() {
     parts.insert(name, d.into_bytes());
     let (back, _) = read_xlsx(&rezip(&parts)).unwrap();
     let s = shapes(&back);
-    assert_eq!(s.len(), 2);
-    for (x, src) in s.iter().zip([quad, "\\sum_{k=0}^{n} \\binom{n}{k} \\le \\infty"]) {
+    assert_eq!(s.len(), 3);
+    assert_eq!(s[2].text, trailing_nbsp, "the markerless fraction retains its final nonbreaking space");
+    for (x, src) in s.iter().zip([quad, sum, trailing_nbsp]) {
         assert_eq!(x.kind, ShapeKind::Equation, "{}", x.text);
         // The conversion lays out to the same glyphs as the original.
         let glyphs = |t: &str| -> String {
@@ -146,6 +177,49 @@ fn office_math_without_a_source_is_converted_to_latex() {
                 .collect()
         };
         assert_eq!(glyphs(&x.text), glyphs(src), "{} from {src}", x.text);
+    }
+}
+
+#[test]
+fn office_math_with_nonbreaking_spaces_stays_editable() {
+    let cases = [
+        ("x_i+y^2", "+", &["<m:sSub>", "<m:sSup>"][..]),
+        ("x<y", "&lt;", &[][..]),
+        (r"x\&y", "&amp;", &[][..]),
+        (r"\frac{x}{y}", "x", &["<m:f>"][..]),
+    ];
+    for (src, operator, structures) in cases {
+        let mut text_box = equation(2, "G2", "literal\u{a0}caret^2", Color::Auto);
+        text_box.kind = ShapeKind::TextBox;
+        let wb = book(vec![equation(1, "B2", src, Color::Auto), text_box]);
+        let baseline = unzip(&write_xlsx(&wb).unwrap());
+        let name = baseline.keys().find(|key| key.starts_with("xl/drawings/drawing")).unwrap().clone();
+        let document = drawing(&baseline).replace("descr=\"gridcraft:latex:", "descr=\"external:");
+        let run = format!("<m:t>{operator}</m:t>");
+        assert_eq!(document.matches(&run).count(), 1, "{src}");
+        for gap in [' ', '\u{a0}'] {
+            let mut parts = baseline.clone();
+            let spaced = format!("<m:t xml:space=\"preserve\">{gap}{operator}{gap}</m:t>");
+            parts.insert(name.clone(), document.replacen(&run, &spaced, 1).into_bytes());
+            let (imported, _) = read_xlsx(&rezip(&parts)).unwrap();
+            let objects = shapes(&imported);
+            assert_eq!(objects.len(), 2);
+            assert_eq!(objects[0].kind, ShapeKind::Equation, "{src}: {:?}", objects[0].text);
+            assert_eq!(objects[0].text.contains('~'), gap == '\u{a0}');
+            assert_eq!((objects[1].kind, objects[1].text.as_str()), (ShapeKind::TextBox, "literal\u{a0}caret^2"));
+            let bytes = write_xlsx(&imported).unwrap();
+            let drawing = drawing(&unzip(&bytes));
+            assert_eq!(drawing.matches("<m:oMath>").count(), 1, "{src}");
+            for structure in structures {
+                assert!(drawing.contains(structure), "{src} lost {structure}");
+            }
+            assert!(drawing.contains(&format!("<m:t>{operator}</m:t>")), "{src} lost {operator}");
+            let (reopened, _) = read_xlsx(&bytes).unwrap();
+            let reopened = shapes(&reopened);
+            assert_eq!(reopened[0].kind, ShapeKind::Equation);
+            assert_eq!(reopened[0].text, objects[0].text);
+            assert_eq!((reopened[1].kind, reopened[1].text.as_str()), (ShapeKind::TextBox, "literal\u{a0}caret^2"));
+        }
     }
 }
 

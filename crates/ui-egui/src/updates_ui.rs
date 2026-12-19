@@ -97,13 +97,6 @@ pub(crate) fn show(app: &mut SheetApp, ctx: &egui::Context) {
     }
 }
 
-/// The result dialog links to the release list on failure and rate limiting. An available
-/// release instead opens the shared UpdatePromptDialog.
-pub(crate) fn result_releases_link(app: &SheetApp) -> Option<String> {
-    (app.framework_dialogs.is_open::<UpdateCheckDialog>() && matches!(app.updates_rt.updater.status(), Status::Failed(_) | Status::RateLimited))
-        .then(|| crate::UPDATE_APP.releases_url())
-}
-
 fn open_url(app: &SheetApp, url: &str) {
     if let Some(open) = &app.services.open_url {
         open(url);
@@ -135,6 +128,12 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The app's frame boundary: `before_input` runs the requests the passes made, as `raw_input_hook` does.
+    fn next_frame(harness: &mut egui_kittest::Harness<'_, SheetApp>) {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().before_input(&ctx);
     }
 
     #[test]
@@ -188,15 +187,18 @@ mod tests {
             harness.state_mut().synthetic_pending = true;
             harness.get_by_label(label).click();
             harness.run();
+            next_frame(&mut harness);
             assert!(opened.borrow().is_empty(), "synthetic input cannot open links: {status:?}");
 
             harness.state_mut().synthetic_pending = false;
             harness.get_by_label(label).click();
             harness.run();
+            next_frame(&mut harness);
             assert_eq!(opened.borrow().as_slice(), [expected_url], "{status:?}");
 
-            assert_eq!(pending_urls(harness.output()), [expected_url, OTHER_URL], "only the dialog link should be consumed");
+            assert_eq!(pending_urls(harness.output()), [expected_url, OTHER_URL], "the platform's own URL commands are left in place");
             harness.run();
+            next_frame(&mut harness);
             assert_eq!(opened.borrow().as_slice(), [expected_url], "the dialog link must not replay");
 
             if available {
@@ -228,10 +230,13 @@ mod tests {
             harness.step();
             assert!(!harness.state().framework_dialogs.is_open::<UpdateCheckDialog>(), "OK closes the result in this pass");
             assert!(harness.state().framework_dialogs.is_open::<UpdatePromptDialog>(), "the queued prompt opens in the same pass");
+            // The link click queued its request in that pass; it runs at the next frame boundary, as in the app.
+            next_frame(&mut harness);
             let expected_calls = if click_link { vec![expected_url] } else { Vec::new() };
             assert_eq!(opened.borrow().as_slice(), expected_calls, "closing forwards only the actual link click: {status:?}");
             assert_eq!(pending_urls(harness.output()), [expected_url, OTHER_URL], "earlier URL commands stay pending even when the dialog closes");
             harness.run();
+            next_frame(&mut harness);
             assert_eq!(opened.borrow().as_slice(), expected_calls, "close must not replay any link: {status:?}");
         }
     }

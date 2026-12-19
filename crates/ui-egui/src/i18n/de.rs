@@ -300,6 +300,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Maximieren",
         "Restore Down" => "Nach unten wiederherstellen",
         "Close" => "Schließen",
+        "Exit" => "Beenden",
         "Options" => "Optionen",
         "Account" => "Konto",
         "Product Information" => "Produktinformationen",
