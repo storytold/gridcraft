@@ -62,6 +62,9 @@ pub const WRONG_PASSWORD: &str = "The password is incorrect.";
 /// The first open warning of a workbook decrypted with its password.
 pub const DECRYPTED_NOTICE: &str = "This workbook was password-protected. GridCraft saves it without the password.";
 
+/// How the open warning about Google Sheets formulas that kept their saved values begins.
+pub use gridcraft_xlsx::GOOGLE_SHEETS_ADVISORY_PREFIX;
+
 /// Parses a file's bytes into a workbook. `name` picks the format by extension when the bytes
 /// don't say. An encrypted workbook needs [`open_bytes_with_password`].
 pub fn open_bytes(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
@@ -357,6 +360,10 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
         Some(FileKind::Json) => {
             let mut wb: Workbook = craft_gridcraft_format::read(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
             wb.styles.rebuild_index();
+            let chart_sheets_unreadable = wb.preserved.as_ref().is_some_and(|p| p.chart_sheets_unreadable);
+            if chart_sheets_unreadable {
+                wb.preserved = None;
+            }
             if wb.sheets.is_empty() {
                 // The file's macros are read after this (`macros::load`), so they come along, and
                 // so do its text defaults: a save would otherwise lose them.
@@ -370,6 +377,11 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             // cells themselves, dropping what is outside the sheet grid (#1008).
             let dropped: usize = wb.sheets.iter_mut().map(|sh| std::sync::Arc::make_mut(sh).cells.rebuild()).sum();
             let mut warnings = Vec::new();
+            if chart_sheets_unreadable {
+                warnings.push(format!(
+                    "{name}: its chart sheets are damaged or from a newer version of GridCraft and were left out. Saving over this file removes them."
+                ));
+            }
             if dropped > 0 {
                 warnings.push(format!("{name}: {dropped} cells outside the 1,048,576 × 16,384 grid were dropped"));
             }
@@ -399,7 +411,13 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
                 sh.csv_min_columns = report.fields;
             }
             rename_first_sheet(&mut wb, name);
-            Ok((wb, report.warnings))
+            let mut warnings = report.warnings;
+            // Text under an Excel package name is a truncated, unsynced or misnamed file far more
+            // often than a CSV; it still opens as text, but says so (#3975).
+            if kind == Some(FileKind::Xlsx) {
+                warnings.insert(0, format!("'{name}' isn't a valid .xlsx package (it is not a ZIP file), so it was read as plain text."));
+            }
+            Ok((wb, warnings))
         }
     }
 }
@@ -951,6 +969,13 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
                 let _ = write!(out, "<col style=\"width:{}px\">", sh.col_width(col));
             }
             out.push_str("</colgroup>");
+        } else if cols_before.last().copied() != Some(r.width()) {
+            // Keep every logical column so hidden cells retain their values and merges keep their spans.
+            out.push_str("<colgroup>");
+            for col in r.start.col..=r.end.col {
+                out.push_str(if sh.is_col_hidden(col) { "<col style=\"visibility:collapse;width:0\">" } else { "<col>" });
+            }
+            out.push_str("</colgroup>");
         }
         for row in r.start.row..=r.end.row {
             if sh.is_row_hidden(row) {
@@ -972,14 +997,12 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
                 let css = html_cell_css(wb, sh, c, dir);
                 let span = merge
                     .map(|m| {
-                        if fixed {
-                            // Spans count the table's visible lines: the merge is clipped to the table.
-                            let rows = visible(&rows_before, r.start.row, m.start.row, m.end.row.min(r.end.row));
-                            let cols = visible(&cols_before, r.start.col, m.start.col, m.end.col.min(r.end.col));
-                            format!(" rowspan=\"{rows}\" colspan=\"{cols}\"")
-                        } else {
-                            format!(" rowspan=\"{}\" colspan=\"{}\"", m.height(), m.width())
-                        }
+                        // Spans count the table's visible lines: the merge is clipped to the table,
+                        // and a hidden row takes no line. The ordinary table keeps hidden columns,
+                        // so its colspan is the merge's width.
+                        let rows = visible(&rows_before, r.start.row, m.start.row, m.end.row.min(r.end.row));
+                        let cols = if fixed { visible(&cols_before, r.start.col, m.start.col, m.end.col.min(r.end.col)) } else { m.width() };
+                        format!(" rowspan=\"{rows}\" colspan=\"{cols}\"")
                     })
                     .unwrap_or_default();
                 // The text is escaped only as far as the page still has room for it.
