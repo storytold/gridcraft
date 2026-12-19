@@ -54,12 +54,13 @@ fn string_literals(f: &str) -> String {
 }
 
 fn store_scenarios(wb: &mut Workbook, list: &[Scenario]) {
-    wb.names.retain(|n| !(n.scope.is_none() && n.name.eq_ignore_ascii_case(SCENARIO_NAME)));
+    let mut names = wb.names_mut();
+    names.retain(|n| !(n.scope.is_none() && n.name.eq_ignore_ascii_case(SCENARIO_NAME)));
     if list.is_empty() {
         return;
     }
     let text = serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
-    wb.names.push(DefinedName {
+    names.push(DefinedName {
         name: SCENARIO_NAME.into(),
         scope: None,
         // Excel caps string literals at 255 characters: store `"…"&"…"` chunks.
@@ -73,6 +74,15 @@ fn store_scenarios(wb: &mut Workbook, list: &[Scenario]) {
         comment: "GridCraft Scenario Manager data".into(),
         hidden: true,
     });
+}
+
+/// A protected sheet keeps its scenarios as they are: replacing or deleting one is refused,
+/// as Excel does with "Edit scenarios" off (GridCraft scenarios are all "Prevent changes").
+fn check_scenario_unprotected(wb: &Workbook, sc: &Scenario) -> Result<()> {
+    if wb.sheet_index(&sc.sheet).and_then(|i| wb.sheet(i)).is_some_and(|sh| sh.is_protected()) {
+        return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
+    }
+    Ok(())
 }
 
 fn scenario_json(sc: &Scenario) -> Json {
@@ -115,6 +125,9 @@ pub(super) fn scenario_add(s: &mut Session, p: &Json) -> Result<Json> {
     let mut list = load_scenarios(&d.wb);
     match list.iter().position(|x| x.name.eq_ignore_ascii_case(&name) && x.sheet.eq_ignore_ascii_case(&sc.sheet)) {
         Some(i) if replace => {
+            if let Some(old) = list.get(i) {
+                check_scenario_unprotected(&d.wb, old)?;
+            }
             if let Some(slot) = list.get_mut(i) {
                 *slot = sc.clone();
             }
@@ -153,6 +166,13 @@ pub(super) fn scenario_show(s: &mut Session, p: &Json) -> Result<Json> {
     let sc = list.get(i).cloned().ok_or_else(|| bad(CMD, "no such scenario"))?;
     let si = d.wb.sheet_index(&sc.sheet).ok_or_else(|| bad(CMD, format!("the scenario's sheet `{}` no longer exists", sc.sheet)))?;
     let (_, cells) = cell_list(&d.wb, &sc.changing, CMD, MAX_SCENARIO_CELLS)?;
+    // A changing cell merged after capture (anchor or covered) is refused, as Excel does, so no
+    // value is hidden beneath a merge. Checked before any write: the workbook stays unchanged.
+    if let Some(sh) = d.wb.sheet(si)
+        && cells.iter().any(|c| sh.merge_at(*c).is_some())
+    {
+        return Err(EngineError::Other("Cannot show this scenario: a changing cell is in a merged range.".into()));
+    }
     edit(s, |cx| {
         for (c, v) in cells.iter().zip(sc.values.iter()) {
             // Stored numbers are values, not typed text: entering them through the parser would
@@ -181,6 +201,9 @@ pub(super) fn scenario_show(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn scenario_delete(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let (mut list, i) = find_scenario(&d.wb, p, "data.scenarioDelete")?;
+    if let Some(sc) = list.get(i) {
+        check_scenario_unprotected(&d.wb, sc)?;
+    }
     let removed = list.remove(i);
     edit(s, |cx| {
         store_scenarios(&mut cx.wb, &list);

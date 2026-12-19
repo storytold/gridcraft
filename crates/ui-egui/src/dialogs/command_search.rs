@@ -89,6 +89,10 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
     if *confirm && let Some((id, ..)) = cmds.get(d.list_index) {
         let id = id.clone();
         app.dialog = None;
-        app.run_or_alert(&id, json!({}));
+        if id == "edit.copyMarkdown" {
+            app.copy_to_clipboard(ui.ctx(), &id);
+        } else {
+            app.run_or_alert(&id, json!({}));
+        }
     }
 }
