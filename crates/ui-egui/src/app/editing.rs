@@ -181,7 +181,11 @@ impl SheetApp {
             self.message = Some(("GridCraft".into(), m));
             return true;
         }
-        let text = match self.session.active().map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell)) {
+        let text = match self
+            .session
+            .active()
+            .map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell, self.session.regional_number_entry()))
+        {
             Some(Ok(text)) => text,
             Some(Err(error)) => {
                 self.message = Some(("GridCraft".into(), formula_locale::entry_error(&text, &error, ed.locale, self.ui.language)));
@@ -631,5 +635,42 @@ mod merged_cell_enter_tests {
         // Row 4 is hidden: Enter lands on C5, the run's column, not B5.
         app.move_after_enter(1, 0);
         assert_eq!(sel(&app), "C5");
+    }
+}
+
+#[cfg(test)]
+mod regional_number_tests {
+    use super::*;
+    use gridcraft_engine::core::{CellRef, Region, Value, region::EN_US};
+
+    static CUSTOM: Region = Region { decimal: ',', group: '\u{202f}', ..EN_US };
+
+    #[test]
+    fn custom_system_marks_round_trip_between_cell_and_editor() {
+        let mut session = gridcraft_engine::Session::new();
+        session.set_system_region(&CUSTOM);
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.begin_edit(Some("1\u{202f}234,50".into()), false);
+        assert!(app.commit_edit(0, 0, false, false));
+        let at = CellRef::new(0, 0);
+        {
+            let d = app.session.doc().unwrap();
+            let sh = d.wb.active().unwrap();
+            assert_eq!(sh.value(at), Value::Number(1234.5));
+            assert_eq!(gridcraft_engine::display::cell_text(&d.wb, sh, at), "1\u{202f}234,50");
+        }
+        app.begin_edit(None, true);
+        assert_eq!(app.editor.as_ref().map(|ed| ed.text.as_str()), Some("1234,5"));
+        assert!(app.commit_edit(0, 0, false, false));
+        // Automation is deliberately still canonical. A user who types the wrong mark does not
+        // get a plausible but different number by falling through to that parser.
+        app.run("cell.set", json!({"cell": "B1", "input": "12.5"})).unwrap();
+        app.begin_edit(Some("1.234".into()), false);
+        assert!(app.commit_edit(0, 0, false, false));
+        let d = app.session.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        assert_eq!(sh.value(at), Value::text("1.234"));
+        assert_eq!(sh.value(CellRef::new(0, 1)), Value::Number(12.5));
     }
 }

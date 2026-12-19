@@ -500,8 +500,8 @@ pub struct Prefs {
     pub user_dictionary: Vec<String>,
     /// View › Show › Formula Bar (an application option in Excel, not saved in the file).
     pub formula_bar: bool,
-    /// The region used by DATEVALUE and TIMEVALUE, independent of interface language.
-    /// An unknown preference tag reads as en-US; this runtime option is not saved in XLSX.
+    /// The formatting and date-text region, independent of interface language. `auto` uses the
+    /// host default, or en-US in headless mode. This runtime option is not saved in XLSX.
     pub region: String,
     /// The statistics the status bar shows for a selection (right-click the status bar).
     pub status_bar: StatusBarStats,
@@ -562,7 +562,7 @@ impl Default for Prefs {
             r1c1: false,
             user_dictionary: vec![],
             formula_bar: true,
-            region: gridcraft_core::region::default_region().tag.into(),
+            region: "auto".into(),
             status_bar: StatusBarStats::default(),
             recent_functions: recent::defaults(),
         }
@@ -605,6 +605,8 @@ pub struct Session {
     pub prefs: Prefs,
     /// Per-launch selection; serialized preferences retain the user's deliberate choice.
     region_override: Option<&'static gridcraft_core::Region>,
+    /// A native host's effective settings. Headless sessions leave this unset.
+    system_region: Option<&'static gridcraft_core::Region>,
     /// Running commands' content snapshots, rebound when only their runtime region changes.
     /// One entry per active execute call; released as that call returns, including on panic.
     region_frames: Vec<Option<(u64, Arc<Workbook>)>>,
@@ -692,20 +694,33 @@ impl Session {
     pub fn new() -> Session {
         Session::default()
     }
-    /// Effective formula region: a launch override, the saved preference, then en-US.
+    /// Effective region: a launch override, an explicit preference, then system or canonical defaults.
     pub fn region(&self) -> &'static gridcraft_core::Region {
         self.region_override
-            .unwrap_or_else(|| gridcraft_core::region::find(&self.prefs.region).unwrap_or_else(gridcraft_core::region::default_region))
+            .or_else(|| gridcraft_core::region::find(&self.prefs.region))
+            .or(self.system_region)
+            .unwrap_or_else(gridcraft_core::region::default_region)
+    }
+
+    /// Supplies a host formatting default without persisting it in preferences or workbook files.
+    pub fn set_system_region(&mut self, region: &'static gridcraft_core::Region) {
+        self.system_region = Some(region);
+        self.apply_region();
+    }
+
+    /// Whether an interactive editor uses the region's numeric marks, not the formula dialect.
+    pub fn regional_number_entry(&self) -> bool {
+        self.system_region.is_some() || self.region_override.is_some() || self.prefs.region != "auto"
     }
     /// Sets the region (a tag such as `pt-BR`) and recalculates every open document.
     /// This leaves source formulas, workbook dirty state and PivotTable reports unchanged;
     /// refresh PivotTables separately after changing their calculated source dates.
     pub fn set_region(&mut self, tag: &str) -> Result<&'static gridcraft_core::Region> {
-        let region = find_region(tag)?;
+        let setting = if tag.eq_ignore_ascii_case("auto") { "auto" } else { find_region(tag)?.tag };
         self.region_override = None;
-        self.prefs.region = region.tag.into();
+        self.prefs.region = setting.into();
         self.apply_region();
-        Ok(region)
+        Ok(self.region())
     }
     /// Selects a per-launch region without changing serialized preferences.
     /// A later deliberate [`Session::set_region`] choice replaces this override and is persisted.

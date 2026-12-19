@@ -3,9 +3,9 @@
 //! Usage: `gridcraft [--control <port> [--control-token <token>] [--automation-read-root <dir>]
 //! [--automation-write-root <dir>]] [--sample <name>] [--region <tag>] [files…]`
 //!
-//! `--region <tag>` (or `--region=<tag>`) overrides the saved region for DATEVALUE and
-//! TIMEVALUE for this launch before the first workbook recalculation. The default is en-US; this choice
-//! is independent of interface language and does not change canonical command input.
+//! `--region <tag>` (or `--region=<tag>`) overrides the saved format region for this launch
+//! before the first workbook recalculation. Native windows normally use the system region.
+//! This choice is independent of interface language and does not change canonical command input.
 //!
 //! `--control <port>` (or `GRIDCRAFT_CONTROL_PORT`) serves the framework's loopback control server
 //! for the whole run (`craft_automation::server`, the one agents reach through the ArtCraft
@@ -213,8 +213,10 @@ fn load_prefs(app: &mut SheetApp) {
         && let Ok(p) = serde_json::from_slice::<gridcraft_engine::Prefs>(&b)
     {
         app.session.prefs = p;
-        // Preference files may predate regions or contain an unsupported tag.
-        app.session.prefs.region = app.session.region().tag.into();
+        // Older files have no region and inherit `auto`. Keep it as a mode, not the current OS tag.
+        if app.session.prefs.region != "auto" && gridcraft_engine::find_region(&app.session.prefs.region).is_err() {
+            app.session.prefs.region = "auto".into();
+        }
     }
 }
 
@@ -461,6 +463,31 @@ impl std::fmt::Debug for DesktopArgs {
     }
 }
 
+/// The app uses the host's numeric conventions, not the translated interface language.
+fn grid_region(settings: &craft_i18n::Region) -> gridcraft_engine::core::Region {
+    let base = gridcraft_engine::core::region::lookup(&settings.numbers);
+    // Linux and the BSDs supply a numeric locale instead of per-symbol overrides. Use the same
+    // CLDR data as the other Craft apps even where the sheet's date/currency table lacks that tag.
+    let defaults = craft_i18n::Region::from_tag(&settings.numbers);
+    let format = craft_i18n::Format::new(&defaults, craft_i18n::Digits::Latin);
+    let decimal_text = format.number_ungrouped(1.5, 1);
+    let group_text = format.number(1_234_567.5, 1);
+    let decimal = settings.decimal.or_else(|| decimal_text.strip_prefix('1')?.strip_suffix('5')?.chars().next()).unwrap_or(base.decimal);
+    // Read marks off the formatted digits: the shared convenience `separators` omits whitespace,
+    // including the nonbreaking space that is a real grouping separator in France.
+    let group = settings.grouping.unwrap_or_else(|| {
+        group_text
+            .split_once(decimal_text.chars().find(|c| !c.is_ascii_digit()).unwrap_or(base.decimal))
+            .and_then(|(whole, _)| whole.chars().find(|c| !c.is_ascii_digit()))
+    });
+    base.with_number_symbols(decimal, group)
+}
+
+fn system_grid_region() -> &'static gridcraft_engine::core::Region {
+    static REGION: std::sync::OnceLock<gridcraft_engine::core::Region> = std::sync::OnceLock::new();
+    REGION.get_or_init(|| grid_region(&craft_i18n::Region::system()))
+}
+
 fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Option<String>) -> DesktopArgs {
     let mut parsed = DesktopArgs { control_port, control_token, ..DesktopArgs::default() };
     let mut i = 0;
@@ -633,6 +660,9 @@ fn main() -> eframe::Result<()> {
     // Load the saved region and then the explicit override before a sample, blank workbook
     // or command-line file can perform its first recalculation.
     load_prefs(&mut app);
+    if prefs_enabled() {
+        app.session.set_system_region(system_grid_region());
+    }
     if let Some(region) = parsed.region {
         app.session.set_region_override(region);
     }
@@ -793,6 +823,21 @@ mod region_tests {
     }
 
     #[test]
+    fn system_region_preserves_a_custom_separator_pair_and_disabled_grouping() {
+        use gridcraft_engine::core::{Value, date::DateSystem, parse::parse_input_in, region::Grouping};
+        let mut os = craft_i18n::Region::from_tag("en-US");
+        os.decimal = Some(',');
+        os.grouping = Some(Some('\u{202f}'));
+        let region = grid_region(&os);
+        assert_eq!((region.tag, region.decimal, region.group), ("en-US", ',', '\u{202f}'));
+        assert_eq!(parse_input_in("1\u{202f}234,50", DateSystem::D1900, &region).value, Value::Number(1234.5));
+        os.grouping = Some(Some(','));
+        let region = grid_region(&os);
+        assert_eq!(region.grouping, Grouping::None);
+        assert_eq!(parse_input_in("1,234", DateSystem::D1900, &region).value, Value::Number(1.234));
+    }
+
+    #[test]
     fn region_override_preserves_other_startup_arguments() {
         let parsed = desktop_args(
             &args(&["--control", "7979", "--control-token", "fixture", "--region", "it-IT", "--sample", "sales", "book.xlsx"]),
@@ -871,7 +916,7 @@ mod region_tests {
             s.set_region_override(region.unwrap());
             assert!(s.execute("app.region", serde_json::json!({"region":"unsupported"})).is_err());
             assert_eq!(s.region().tag, "it-IT");
-            assert_eq!(s.prefs.region, "en-US");
+            assert_eq!(s.prefs.region, "auto");
             s.execute("app.region", serde_json::json!({"region": chosen})).unwrap();
             s.new_workbook();
             assert_eq!(s.region().tag, chosen);

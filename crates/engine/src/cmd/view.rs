@@ -212,7 +212,7 @@ fn region(s: &mut Session, p: &Json) -> Result<Json> {
         "region": r.tag,
         "name": r.name,
         "decimal": r.decimal.to_string(),
-        "group": r.group.to_string(),
+        "group": if r.grouping == gridcraft_core::region::Grouping::None { String::new() } else { r.group.to_string() },
         "dateOrder": order,
         "shortDate": r.short_date,
         "longDate": r.long_date,

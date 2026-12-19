@@ -49,6 +49,42 @@ pub fn parse_input_in(s: &str, sys: DateSystem, region: &Region) -> Parsed {
     Parsed { value: Value::text(s), format: None }
 }
 
+/// The canonical spelling of human-entered plain numeric text with regional marks. Validates
+/// grouping before translating it; a different decimal convention never silently wins. Leaves
+/// dates, fractions, and currencies other than `$` to their existing entry paths.
+pub fn canonical_number_input(input: &str, region: &Region) -> Option<String> {
+    let t = input.trim();
+    let accounting = parenthesized(t);
+    let plain = accounting.as_deref().unwrap_or(t);
+    if !plain.chars().all(|c| {
+        c.is_ascii_digit() || matches!(c, '+' | '-' | 'e' | 'E' | '%' | '$') || c.is_whitespace() || c == region.decimal || region.is_group(c)
+    }) || accounting.as_ref().is_some_and(|s| s.strip_prefix('$').map_or(s.as_str(), str::trim_start).starts_with(['-', '+', '(']))
+    {
+        return None;
+    }
+    let (_, style) = parse_plain(plain, region)?;
+    let mut canonical: String = t.chars().filter(|&c| !region.is_group(c)).map(|c| if c == region.decimal { '.' } else { c }).collect();
+    if matches!(style, Some("#,##0" | "#,##0.00")) {
+        // Rewrite Indian groups into the canonical three-digit pattern without converting to an
+        // f64 and back, so recorded commands preserve the original number and inferred style.
+        let start = canonical.find(|c: char| c.is_ascii_digit())?;
+        let count = canonical[start..].bytes().take_while(u8::is_ascii_digit).count();
+        let (prefix, rest) = canonical.split_at(start);
+        let (digits, suffix) = rest.split_at(count);
+        let mut grouped = String::with_capacity(canonical.len() + count / 3);
+        grouped.push_str(prefix);
+        for (i, d) in digits.bytes().enumerate() {
+            if i > 0 && (count - i).is_multiple_of(3) {
+                grouped.push(',');
+            }
+            grouped.push(char::from(d));
+        }
+        grouped.push_str(suffix);
+        canonical = grouped;
+    }
+    Some(canonical)
+}
+
 /// Numeric text as arithmetic coerces it ("1,000", "50%", "$3", "1/2/2020", "10:00"). en-US:
 /// worksheet text coercion does not follow the region.
 pub fn parse_number_text(s: &str) -> Option<f64> {
@@ -141,6 +177,7 @@ fn groups_ok(groups: &[&str], grouping: Grouping) -> bool {
     }
     let thousands = groups.iter().skip(1).all(|g| g.len() == 3);
     match grouping {
+        Grouping::None => false,
         Grouping::Thousands => thousands,
         // Indian: 12,34,567. The thousands pattern is read too.
         Grouping::Indian => {

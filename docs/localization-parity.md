@@ -67,6 +67,15 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   month 7) for `ddd`/`dddd` after `mmm`/`mmmm`; a `B2` section showing only the weekday uses
   the real weekday for serials 0–59 and gives `#VALUE!` for the last days of 9999. Excel's
   Buddhist-year `b`/`bb`/`bbbb` tokens are not supported.
+- **Desktop number settings.** With no region override, the grid and typed numeric cells use
+  the formatting locale, independent of the interface. Windows and macOS use the system's
+  decimal and grouping marks; Linux follows the numeric locale (`LC_ALL`, `LC_NUMERIC`, `LANG`)
+  and locale data. The OS settings are read once per launch. Explicit `--region TAG` or a saved
+  `app.region` tag takes precedence; `app.region {"region":"auto"}` returns to the OS default.
+  A number formatted with the other convention is not silently reinterpreted. Formula names
+  and argument punctuation, text coercion, clipboard/CSV formats, XLSX and machine input remain
+  on their existing paths. Browser sessions without a host formatting region and headless
+  sessions without `--region` still default to en-US.
 - **Regional date-text formulas.** `DATEVALUE` and `TIMEVALUE` use the shared
   `Workbook.region` / `parse_input_in` parser from #1524 and `region-typed-input`.
   The `--region TAG` native/CLI flag applies before the first calculation; `app.region`

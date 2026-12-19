@@ -164,7 +164,9 @@ see [`mcp.md`](mcp.md) and [`cli.md`](cli.md).
 
 Start with `gridcraft --region it-IT --control 7979 book.xlsx` to select the region
 before the first recalculation for this launch, without overwriting the saved preference.
-`app.region` queries the effective region or deliberately replaces it and updates the saved choice:
+`app.region` queries the effective region or deliberately replaces it and updates the saved choice.
+Use `{"region":"auto"}` to restore the host default. The `group` response is empty when no grouping
+mark is configured. The command does not change the canonical grammar used by automation:
 
 ```json
 {"id": 2, "method": "engine.execute", "params": {"command": "app.region", "params": {"region": "it-IT"}}}
