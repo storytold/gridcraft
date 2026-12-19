@@ -1452,9 +1452,11 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
     let key = (b.prepared.doc, m.name.to_ascii_lowercase());
     if rule == OnConflict::Overwrite {
         if let Some(asked) = s.macro_confirmations.remove(&key) {
-            let current = &s.doc()?.wb;
-            if !asked.matches(current) {
-                let question = super::OverwriteQuestion::new(current);
+            let Some(current) = s.docs.iter().find(|d| d.uid == b.prepared.doc).map(|d| d.wb.clone()) else {
+                return Err(EngineError::NoDocument);
+            };
+            if !asked.matches(&current) {
+                let question = super::OverwriteQuestion::new(&current);
                 s.macro_confirmations.insert(key, question);
                 return Err(EngineError::Confirm(format!(
                     "The workbook changed while you were asked about macro '{}'. Check again and run it again with onConflict overwrite, shiftDown, shiftRight or fail",
