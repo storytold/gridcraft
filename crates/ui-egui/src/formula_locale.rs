@@ -23,17 +23,9 @@ pub(crate) fn canonical(
         return Ok(text.to_string());
     }
     if let Some(region) = numbers
-        && !text.starts_with(['=', '\''])
+        && let Some(canonical) = gridcraft_engine::core::parse::canonical_typed_input(text, wb.date_system, region)
     {
-        use gridcraft_engine::core::{parse::canonical_number_input, region::EN_US};
-        if let Some(number) = canonical_number_input(text, region) {
-            return Ok(number);
-        }
-        // Do not feed a failed regional number to the en-US parser, which can accept the same
-        // glyphs with a different value. Text stays text instead of guessing the other locale.
-        if !text.contains('$') && canonical_number_input(text, &EN_US).is_some() {
-            return Ok(format!("'{text}"));
-        }
+        return Ok(canonical);
     }
     if locale == FormulaLocale::En {
         return Ok(text.to_string());
@@ -42,12 +34,15 @@ pub(crate) fn canonical(
     // Decimal-comma number entry follows the same preference, without rewriting text or dates.
     let normalized = body.trim().replace(locale.decimal_separator(), ".");
     let number = normalized.strip_suffix('%').unwrap_or(&normalized);
-    let is_number = numbers.is_none() && number.parse::<f64>().is_ok_and(f64::is_finite);
+    let locale_number = number.parse::<f64>().is_ok_and(f64::is_finite);
+    // With regional number marks, the formula language's decimal doesn't make a number (`1,5` and
+    // `-1,5` both stay text when the region writes `1.5`).
+    let is_number = numbers.is_none() && locale_number;
     // Same formula detection as the engine's `input_to_cell` (no trimming: " =1" is text): a `+`
     // or `-` entry is a formula when it reads as one and text when it doesn't, and a signed number
     // in this locale (`-1,5`) is a number. The apostrophe keeps the engine from reading such text
     // again in English syntax.
-    if !body.starts_with('=') && !is_number && gridcraft_engine::core::parse::starts_formula(body) {
+    if !body.starts_with('=') && !locale_number && gridcraft_engine::core::parse::starts_formula(body) {
         return Ok(canonical(&format!("={body}"), locale, wb, sheet, cell, numbers).unwrap_or_else(|_| format!("'{body}")));
     }
     if body.starts_with('=') {

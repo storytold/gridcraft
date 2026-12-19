@@ -681,6 +681,38 @@ mod regional_number_tests {
         assert_eq!(sh.value(CellRef::new(0, 1)), Value::Number(12.5));
     }
 
+    #[test]
+    fn typed_dates_follow_the_region_the_grid_shows() {
+        for (tag, typed, (y, m, d)) in [("en-GB", "01/02/2024", (2024, 2, 1)), ("de-DE", "05.12.2026", (2026, 12, 5))] {
+            let mut session = gridcraft_engine::Session::new();
+            session.set_system_region(gridcraft_engine::core::region::find(tag).unwrap());
+            session.new_workbook();
+            let mut app = SheetApp::new(session, Default::default());
+            app.begin_edit(Some(typed.into()), false);
+            assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+            let serial = gridcraft_engine::core::date::serial_from_ymd(gridcraft_engine::core::DateSystem::D1900, y, m, d).unwrap();
+            assert_eq!(a1(&app), Value::Number(serial), "{typed} in {tag}");
+            let doc = app.session.doc().unwrap();
+            let sh = doc.wb.active().unwrap();
+            assert_eq!(gridcraft_engine::display::cell_text(&doc.wb, sh, CellRef::new(0, 0)), typed, "shown as typed");
+            // F2 shows it the same way and Enter keeps it.
+            assert_eq!(gridcraft_engine::display::edit_text(&doc.wb, sh, CellRef::new(0, 0)), typed);
+        }
+    }
+
+    #[test]
+    fn a_signed_formula_language_decimal_stays_text_under_regional_marks() {
+        // Spanish formulas write 1,5; an en-US regional format writes 1.5. Neither -1,5 nor 1,5 is a number.
+        let mut session = gridcraft_engine::Session::new();
+        session.set_system_region(&EN_US);
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = crate::i18n::Language::Es;
+        app.begin_edit(Some("-1,5".into()), false);
+        assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+        assert_eq!(a1(&app), Value::text("-1,5"));
+    }
+
     fn custom_app() -> SheetApp {
         let mut session = gridcraft_engine::Session::new();
         session.set_system_region(&CUSTOM);

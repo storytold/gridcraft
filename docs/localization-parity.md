@@ -69,12 +69,16 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   Buddhist-year `b`/`bb`/`bbbb` tokens are not supported.
 - **Desktop number settings.** With no region override, the grid and typed numeric cells use
   the formatting locale, independent of the interface. Windows and macOS use the system's
-  decimal and grouping marks; Linux follows the numeric locale (`LC_ALL`, `LC_NUMERIC`, `LANG`)
-  and locale data. The OS settings are read once per launch. In File › Options › General,
+  decimal and grouping marks; Linux follows the numeric locale (`LC_ALL`, `LC_NUMERIC`, `LANG`),
+  using GridCraft's region table where it has the locale and CLDR data otherwise; the C locale
+  means en-US. The OS settings are read once per launch. In File › Options › General,
   **Regional format** defaults to **System**; choosing a named region overrides the OS without
   changing the interface language. A `--region TAG` flag overrides the choice for one launch.
-  GridCraft reads a number only in the selected convention; it does not guess another one.
-  For example, `1,234` means 1.234 with a decimal comma, or 1234 with a grouping comma.
+  Typed numbers, dates and times are read in the region the grid shows them in (`01/02/2024` is
+  1 February in en-GB), including what Ctrl+; and Ctrl+Shift+; insert. GridCraft reads them only
+  in the selected convention; it does not guess another one. For example, `1,234` means 1.234
+  with a decimal comma, or 1234 with a grouping comma, and `$1.234` stays text where the
+  currency isn't `$`. Pasted text is still read the en-US way.
   Formula names and argument punctuation, text coercion, clipboard/CSV formats, XLSX and machine input remain
   on their existing paths. Browser sessions without a host formatting region and headless
   sessions without `--region` still default to en-US.

@@ -85,6 +85,69 @@ pub fn canonical_number_input(input: &str, region: &Region) -> Option<String> {
     Some(canonical)
 }
 
+/// What a person typed in `region`, spelled so that [`parse_input`] (the canonical en-US reader
+/// that commands, macros and files use) reads the same value and, where it can, the same
+/// automatic format: `25/09/2026` in en-GB becomes `9/25/2026`, `05.12.2026` in de-DE
+/// `12/5/2026`, `1.234,5` in de-DE `1234.5`. `None` when the input needs no change: both
+/// readers agree, or it is a formula or forced text. When the en-US reader would turn the region's
+/// text into a number or a numeric date (`1.234` in a region that groups with spaces, `$1.234`
+/// where the currency isn't `$`), the input comes back as forced text (`'…`): the value is never
+/// guessed in the other convention.
+pub fn canonical_typed_input(input: &str, sys: DateSystem, region: &Region) -> Option<String> {
+    if input.starts_with(['\'', '=']) {
+        return None;
+    }
+    if let Some(number) = canonical_number_input(input, region) {
+        return Some(number);
+    }
+    let regional = parse_input_in(input, sys, region);
+    let us = parse_input(input, sys);
+    if regional == us {
+        return None;
+    }
+    if let Value::Number(n) = regional.value {
+        let candidates = spellings(n, sys);
+        // The same value and automatic format; otherwise at least the same value.
+        let same = |c: &&String| parse_input(c, sys) == regional;
+        let value = |c: &&String| matches!(parse_input(c, sys).value, Value::Number(m) if m == n);
+        if let Some(c) = candidates.iter().find(same).or_else(|| candidates.iter().find(value)) {
+            return Some(c.clone());
+        }
+        return Some(format!("'{input}"));
+    }
+    // The region reads text. Quote it only where the en-US reader would make a number out of the
+    // same digits; unambiguous words (`Mar 4, 2026`, `TRUE`) keep their canonical meaning.
+    let digits_only = !input.chars().any(char::is_alphabetic);
+    (canonical_number_input(input, &EN_US).is_some() || (digits_only && matches!(us.value, Value::Number(_)))).then(|| format!("'{input}"))
+}
+
+/// Canonical en-US spellings of a serial for [`canonical_typed_input`]: its date and time forms
+/// as [`parse_input`] infers them, then the plain number.
+fn spellings(n: f64, sys: DateSystem) -> Vec<String> {
+    const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut out = Vec::new();
+    if let Some(dt) = crate::date::datetime_from_serial(sys, n) {
+        let (y, m, d) = (dt.year, dt.month, dt.day);
+        let mon = MON.get(m.saturating_sub(1) as usize).copied().unwrap_or("Jan");
+        let (h, mi, s) = (dt.hour, dt.minute, dt.second);
+        let (h12, ap) = (if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" });
+        let times = [format!("{h}:{mi:02}"), format!("{h}:{mi:02}:{s:02}"), format!("{h12}:{mi:02} {ap}"), format!("{h12}:{mi:02}:{s:02} {ap}")];
+        let dates = [format!("{m}/{d}/{y}"), format!("{y:04}-{m:02}-{d:02}"), format!("{d}-{mon}-{y}"), format!("{d}-{mon}"), format!("{mon}-{y}")];
+        if n >= 1.0 {
+            out.extend(dates.iter().cloned());
+            if n.fract() != 0.0 {
+                out.extend(dates.iter().flat_map(|date| times.iter().map(move |t| format!("{date} {t}"))));
+            }
+        } else {
+            out.extend(times.iter().cloned());
+        }
+        let total = (n * 24.0).floor();
+        out.push(format!("{total}:{mi:02}:{s:02}"));
+    }
+    out.push(format!("{n}"));
+    out
+}
+
 /// Numeric text as arithmetic coerces it ("1,000", "50%", "$3", "1/2/2020", "10:00"). en-US:
 /// worksheet text coercion does not follow the region.
 pub fn parse_number_text(s: &str) -> Option<f64> {
@@ -768,6 +831,60 @@ mod tests {
     }
 
     /// Parse synthetic text in a named registry region using the 1900 date system.
+    #[test]
+    /// Typed regional dates and times reach the canonical reader as the same value.
+    fn typed_regional_entries_are_respelled_for_the_canonical_reader() {
+        use crate::region::{all, find};
+        let c = |s: &str, tag: &str| canonical_typed_input(s, DateSystem::D1900, find(tag).unwrap());
+        assert_eq!(c("01/02/2024", "en-GB").as_deref(), Some("2/1/2024"));
+        assert_eq!(c("13/02/2024", "en-GB").as_deref(), Some("2/13/2024"));
+        assert_eq!(c("05.12.2026", "de-DE").as_deref(), Some("12/5/2026"));
+        assert_eq!(c("1.234,5", "de-DE").as_deref(), Some("1,234.5"), "grouping kept, so #,##0 is inferred");
+        assert_eq!(c("2/1/2024", "en-US"), None, "en-US needs nothing");
+        assert_eq!(c("Total", "de-DE"), None);
+        // A dollar amount where the currency isn't `$` is never read the en-US way.
+        assert_eq!(c("$1.234", "es-ES").as_deref(), Some("'$1.234"));
+        let inputs = [
+            "01/02/2024",
+            "1/2/24",
+            "25.09.2026",
+            "2026/1/2",
+            "2026-01-02",
+            "5/12",
+            "3:30",
+            "15:45:10",
+            "3:30 PM",
+            "3:30 p. m.",
+            "午後3:30",
+            "01/02/2024 13:45",
+            "1.234,5",
+            "1 234,5",
+            "1'234.5",
+            "12,5 %",
+            "4 mars 2026",
+            "4-Mar-2026",
+            "1.5e3",
+        ];
+        for r in all() {
+            for s in inputs {
+                let regional = parse_input_in(s, DateSystem::D1900, r);
+                match canonical_typed_input(s, DateSystem::D1900, r) {
+                    // Forced text: the cell keeps what was typed rather than a guessed number.
+                    Some(t) if t.starts_with('\'') => {}
+                    Some(t) => assert_eq!(parse_input(&t, DateSystem::D1900).value, regional.value, "{s:?} in {} → {t:?}", r.tag),
+                    // Unchanged: both readers agree, or the region reads text that the canonical reader
+                    // reads unambiguously by its words (`4-Mar-2026`).
+                    None => assert!(
+                        parse_input(s, DateSystem::D1900) == regional
+                            || (s.chars().any(char::is_alphabetic) && matches!(regional.value, Value::Text(_))),
+                        "{s:?} in {}",
+                        r.tag
+                    ),
+                }
+            }
+        }
+    }
+
     fn pin(region: &str, s: &str) -> Parsed {
         parse_input_in(s, DateSystem::D1900, crate::region::find(region).unwrap())
     }

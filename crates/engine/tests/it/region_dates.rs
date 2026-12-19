@@ -134,7 +134,10 @@ fn editing_an_imported_numeric_date_keeps_its_value_in_every_region() {
             let sh = d.wb.active().unwrap();
             let at = CellRef::parse("A1").unwrap();
             assert_eq!(gridcraft_engine::display::cell_text(&d.wb, sh, at), shown);
-            gridcraft_engine::display::edit_text(&d.wb, sh, at)
+            let text = gridcraft_engine::display::edit_text(&d.wb, sh, at);
+            assert_eq!(text, shown, "F2 shows the date as the grid does");
+            // Enter in the editor respells regional text canonically before `cell.set`.
+            gridcraft_engine::core::parse::canonical_typed_input(&text, d.wb.date_system, d.wb.region).unwrap_or(text)
         };
         s.execute("cell.set", json!({"cell": "A1", "input": editor_text})).unwrap();
         assert_eq!(value(&s, "A1"), Value::Number(46024.0), "F2 then Enter in {region}");
@@ -504,4 +507,17 @@ fn a_date_shown_like_a_grouped_number_is_edited_as_an_iso_date() {
     let at = CellRef::parse("A1").unwrap();
     assert_eq!(gridcraft_engine::display::cell_text(&d.wb, sh, at), "1.000");
     assert_eq!(gridcraft_engine::display::edit_text(&d.wb, sh, at), "1900-01-01", "1.000 would read back as 1000 in de-DE");
+}
+
+#[test]
+/// F2 on a number in a Text-formatted cell shows its canonical spelling, not regional marks.
+fn a_text_formatted_number_is_edited_canonically() {
+    let mut s = Session::new();
+    s.set_region("de-DE").unwrap();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1.234"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "@"})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert_eq!(gridcraft_engine::display::edit_text(&d.wb, sh, CellRef::parse("A1").unwrap()), "1.234");
 }

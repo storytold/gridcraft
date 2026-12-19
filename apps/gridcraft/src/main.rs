@@ -464,18 +464,25 @@ impl std::fmt::Debug for DesktopArgs {
 }
 
 /// The app uses the host's numeric conventions, not the translated interface language.
-fn grid_region(settings: &craft_i18n::Region) -> gridcraft_engine::core::Region {
-    let base = gridcraft_engine::core::region::lookup(&settings.numbers);
-    // Linux and the BSDs supply a numeric locale instead of per-symbol overrides. Use the same
-    // CLDR data as the other Craft apps even where the sheet's date/currency table lacks that tag.
+/// `os_marks`: Windows and macOS report the user's own decimal and grouping marks. Elsewhere the
+/// only such overrides come from the C locale, which states no regional preference.
+fn grid_region(settings: &craft_i18n::Region, os_marks: bool) -> gridcraft_engine::core::Region {
+    use gridcraft_engine::core::region;
+    let base = region::lookup(&settings.numbers);
+    let (os_decimal, os_grouping) = if os_marks { (settings.decimal, settings.grouping) } else { (None, None) };
+    // GridCraft's own table is authoritative for its regions (fr-CH writes 1'234.5 where CLDR has a
+    // decimal comma). CLDR, as the other Craft apps use it, covers locales the table lacks.
+    if os_decimal.is_none() && os_grouping.is_none() && region::find(&settings.numbers).is_some() {
+        return *base;
+    }
     let defaults = craft_i18n::Region::from_tag(&settings.numbers);
     let format = craft_i18n::Format::new(&defaults, craft_i18n::Digits::Latin);
     let decimal_text = format.number_ungrouped(1.5, 1);
     let group_text = format.number(1_234_567.5, 1);
-    let decimal = settings.decimal.or_else(|| decimal_text.strip_prefix('1')?.strip_suffix('5')?.chars().next()).unwrap_or(base.decimal);
+    let decimal = os_decimal.or_else(|| decimal_text.strip_prefix('1')?.strip_suffix('5')?.chars().next()).unwrap_or(base.decimal);
     // Read marks off the formatted digits: the shared convenience `separators` omits whitespace,
     // including the nonbreaking space that is a real grouping separator in France.
-    let group = settings.grouping.unwrap_or_else(|| {
+    let group = os_grouping.unwrap_or_else(|| {
         group_text
             .split_once(decimal_text.chars().find(|c| !c.is_ascii_digit()).unwrap_or(base.decimal))
             .and_then(|(whole, _)| whole.chars().find(|c| !c.is_ascii_digit()))
@@ -485,7 +492,7 @@ fn grid_region(settings: &craft_i18n::Region) -> gridcraft_engine::core::Region 
 
 fn system_grid_region() -> &'static gridcraft_engine::core::Region {
     static REGION: std::sync::OnceLock<gridcraft_engine::core::Region> = std::sync::OnceLock::new();
-    REGION.get_or_init(|| grid_region(&craft_i18n::Region::system()))
+    REGION.get_or_init(|| grid_region(&craft_i18n::Region::system(), cfg!(any(windows, target_vendor = "apple"))))
 }
 
 fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Option<String>) -> DesktopArgs {
@@ -828,13 +835,24 @@ mod region_tests {
         let mut os = craft_i18n::Region::from_tag("en-US");
         os.decimal = Some(',');
         os.grouping = Some(Some('\u{202f}'));
-        let region = grid_region(&os);
+        let region = grid_region(&os, true);
         assert_eq!((region.tag, region.decimal, region.group), ("en-US", ',', '\u{202f}'));
         assert_eq!(parse_input_in("1\u{202f}234,50", DateSystem::D1900, &region).value, Value::Number(1234.5));
         os.grouping = Some(Some(','));
-        let region = grid_region(&os);
+        let region = grid_region(&os, true);
         assert_eq!(region.grouping, Grouping::None);
         assert_eq!(parse_input_in("1,234", DateSystem::D1900, &region).value, Value::Number(1.234));
+    }
+
+    #[test]
+    fn locale_only_hosts_keep_the_table_and_treat_c_as_no_preference() {
+        use gridcraft_engine::core::region::Grouping;
+        // LC_NUMERIC=C states no preference: thousands stay grouped.
+        let c = grid_region(&craft_i18n::Region::from_tag("C"), false);
+        assert_eq!((c.decimal, c.group, c.grouping), ('.', ',', Grouping::Thousands));
+        // GridCraft's table writes Swiss French 1'234.5, as glibc does.
+        let ch = grid_region(&craft_i18n::Region::from_tag("fr-CH"), false);
+        assert_eq!((ch.decimal, ch.group), ('.', '\''));
     }
 
     #[cfg(target_os = "linux")]
@@ -847,15 +865,17 @@ mod region_tests {
             assert_eq!(region.decimal, ',');
             assert!(region.is_group('\u{202f}'));
         } else {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "region_tests::linux_numeric_locale_survives_into_grid_formatting"])
                 .env(CHILD, "1")
                 .env_remove("LC_ALL")
                 .env("LC_NUMERIC", "fr_FR.UTF-8")
                 .env("LANG", "en_US.UTF-8")
-                .status()
+                .output()
                 .unwrap();
-            assert!(status.success());
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            // A renamed test would run nothing and still exit 0.
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
         }
     }
 
