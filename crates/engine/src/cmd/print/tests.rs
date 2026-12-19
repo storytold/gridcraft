@@ -532,6 +532,34 @@ fn rtl_sheet_sparkline_reflects_with_cell_geometry() {
 }
 
 #[test]
+fn pdf_keeps_dense_sparkline_bars_separate() {
+    const BARS: u32 = 512;
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    for row in 0..BARS {
+        sh.set_value(CellRef::new(row, 0), Value::Number(f64::from(1 + row % 2)));
+    }
+    sh.sparklines.push(Sparkline {
+        cell: CellRef::new(0, 1),
+        source: format!("A1:A{BARS}"),
+        kind: SparklineKind::Column,
+        color: Color::rgb(255, 0, 255),
+        markers: false,
+        group: None,
+    });
+
+    let options = PrintOptions { ranges: RangeRef::parse("B1").into_iter().collect(), ..PrintOptions::default() };
+    let pdf = render_pdf(&wb, &layouts(&wb, &options), "", "").unwrap().bytes;
+
+    let commands = String::from_utf8_lossy(&pdf);
+    let (_, sparkline) = commands.split_once("1 0 1 rg\n").unwrap();
+    let rectangles: Vec<_> = sparkline.lines().take_while(|line| line.ends_with(" re f")).collect();
+    assert_eq!(rectangles.len(), BARS as usize, "one vector rectangle per bar");
+    let height = |rect: &str| rect.split_whitespace().nth(3).unwrap().parse::<f32>().unwrap();
+    assert!(height(rectangles[0]) < height(rectangles[1]), "the first short bar stays shorter than its neighbor");
+}
+
+#[test]
 fn explicit_left_and_right_keep_their_side_on_a_right_to_left_sheet() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["LEFT"], ["RIGHT"]]})).unwrap();
@@ -1249,6 +1277,131 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
     let kept = image_bytes(&capped);
     assert!((1..=budget).contains(&kept), "{kept} bytes of images kept with a {budget}-byte budget");
     assert!(contains(&capped, "%%EOF"));
+}
+
+#[test]
+fn draft_print_omits_graphics_but_keeps_text_and_page_setup() {
+    let mut s = s();
+    for (cell, input) in [("A1", "Print text alpha"), ("A12", "Print text omega")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    s.execute("pageLayout.pageSetup", json!({"paper": "A4", "orientation": "landscape", "printArea": "A1:J13"})).unwrap();
+    s.execute("home.fillColor", json!({"range": "H10", "color": "#DDEEAA"})).unwrap();
+    s.execute("insert.shape", json!({"kind": "rectangle", "at": "F6", "width": 75, "height": 50, "fill": "#EE3366"})).unwrap();
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(22, 15, image::Rgba([0, 85, 211, 255]));
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let id = wb.next_object_id();
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.images.push(Image {
+        id,
+        anchor: Anchor { cell: CellRef::new(2, 2), width: 85.0, height: 45.0, ..Default::default() },
+        data: std::sync::Arc::new(png.clone()),
+        mime: "image/png".into(),
+        alt: String::new(),
+    });
+    sh.set_picture(CellRef::new(8, 2), std::sync::Arc::new(CellPicture { data: png, mime: "image/png".into(), alt: String::new() }));
+    for draft in [false, true, false] {
+        s.execute("pageLayout.pageSetup", json!({"draft": draft})).unwrap();
+        let (pdf, pages) = pdf_of(&mut s, json!({}));
+        assert_eq!(pages, 1);
+        for unchanged in ["/MediaBox [0 0 841.89 595.28]", "(Print text alpha) Tj", "(Print text omega) Tj", "0.867 0.933 0.667 rg"] {
+            assert!(contains(&pdf, unchanged), "{unchanged}");
+        }
+        // The floating and the cell picture have a Draft check each; this count fails without either.
+        assert_eq!(String::from_utf8_lossy(&pdf).matches(" Do Q").count(), if draft { 0 } else { 2 }, "pictures drawn with draft {draft}");
+        // Not a check that the picture is omitted (the count is): an omitted cell picture must not
+        // fall through to the text branch, which would print its fallback value.
+        assert!(!contains(&pdf, "(#VALUE!) Tj"), "the cell picture printed its fallback value with draft {draft}");
+        assert_eq!(contains(&pdf, "0.933 0.2 0.4 rg"), !draft);
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!((sh.images.len(), sh.shapes.len(), sh.cell_pictures.len()), (1, 1, 1));
+    }
+}
+
+#[test]
+fn draft_print_omits_gridlines_and_keeps_the_gridlines_option() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Grid text"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B3", "input": "Merged text"})).unwrap();
+    // A merged block outlines itself with the gridlines; its cells' own borders are not gridlines.
+    s.execute("home.mergeCells", json!({"range": "B3:C4"})).unwrap();
+    s.execute("home.borders", json!({"range": "A6:B6", "preset": "outside", "style": "thick"})).unwrap();
+    let mut print = |gridlines: bool, draft: bool| {
+        s.execute("pageLayout.pageSetup", json!({"gridlines": gridlines, "draft": draft})).unwrap();
+        let out = s.execute("file.print", json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().print.gridlines, gridlines, "printing keeps the option");
+        crate::io::base64_decode(out["base64"].as_str().unwrap()).unwrap()
+    };
+    let strokes = |pdf: &[u8]| String::from_utf8_lossy(pdf).lines().filter(|l| l.ends_with(" S")).map(str::to_string).collect::<Vec<_>>();
+    let plain = print(false, false);
+    let normal = print(true, false);
+    let draft = print(true, true);
+    for pdf in [&plain, &normal, &draft] {
+        assert!(contains(pdf, "(Grid text) Tj") && contains(pdf, "(Merged text) Tj"));
+    }
+    assert!(!strokes(&plain).is_empty(), "the cell borders print");
+    assert!(strokes(&normal).len() > strokes(&plain).len(), "a normal print draws the gridlines");
+    assert_eq!(strokes(&draft), strokes(&plain), "Draft draws the borders and no gridlines");
+    assert!(draft == print(false, true), "in Draft the gridlines option changes nothing on the page");
+    assert!(print(true, false) == normal, "clearing Draft prints the gridlines again");
+}
+
+#[test]
+fn draft_print_only_grows_the_automatic_range_for_printed_drawings() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Keep this on page one"})).unwrap();
+    s.execute("insert.shape", json!({"kind": "rectangle", "at": "B141", "width": 45, "height": 25, "fill": "#EE3366"})).unwrap();
+    let preview = |s: &mut Session| s.execute("file.printPreview", json!({})).unwrap()["pages"].as_u64().unwrap();
+
+    let ordinary = preview(&mut s);
+    assert!(ordinary > 1, "the outlying shape expands the ordinary print area");
+    assert_eq!(pdf_of(&mut s, json!({})).1, ordinary);
+    s.execute("pageLayout.pageSetup", json!({"draft": true})).unwrap();
+    assert_eq!(preview(&mut s), 1);
+    let (draft, pages) = pdf_of(&mut s, json!({}));
+    assert_eq!(pages, 1);
+    assert!(contains(&draft, "(Keep this on page one) Tj"));
+    assert!(!contains(&draft, "0.933 0.2 0.4 rg"));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().shapes.len(), 1);
+
+    s.execute("pageLayout.pageSetup", json!({"printArea": "A1:B145"})).unwrap();
+    let explicit = preview(&mut s);
+    assert!(explicit > 1, "Draft honors the explicit print area");
+    assert_eq!(pdf_of(&mut s, json!({})).1, explicit);
+    s.execute("pageLayout.pageSetup", json!({"draft": false, "printArea": ""})).unwrap();
+    assert_eq!(preview(&mut s), ordinary);
+    assert_eq!(pdf_of(&mut s, json!({})).1, ordinary);
+}
+
+#[test]
+fn workbook_draft_print_skips_object_only_sheets_and_keeps_one_blank_fallback() {
+    let mut s = s();
+    s.execute("insert.shape", json!({"kind": "rectangle", "at": "B141", "width": 45, "height": 25, "fill": "#EE3366"})).unwrap();
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    assert!(sheet.used_range().is_none(), "the shape is the only content");
+    let name = sheet.name.clone();
+    let book = json!({"sheets": "all"});
+    let ordinary = s.execute("file.printPreview", book.clone()).unwrap();
+    assert_eq!(ordinary["pageList"][0]["sheet"], name.as_str());
+    assert_ne!(ordinary["pageList"][0]["range"], "A1");
+
+    s.execute("pageLayout.pageSetup", json!({"draft": true})).unwrap();
+    let fallback = s.execute("file.printPreview", book.clone()).unwrap();
+    assert_eq!(fallback["pages"], 1);
+    assert_eq!(fallback["pageList"][0]["sheet"], name.as_str());
+    assert_eq!(fallback["pageList"][0]["range"], "A1");
+
+    s.execute("home.insertSheet", json!({"name": "Text"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Visible sheet text"})).unwrap();
+    let preview = s.execute("file.printPreview", book.clone()).unwrap();
+    assert_eq!(preview["pages"], 1);
+    assert_eq!(preview["pageList"][0]["sheet"], "Text");
+    let (pdf, pages) = pdf_of(&mut s, book);
+    assert_eq!(pages, 1);
+    assert!(contains(&pdf, "(Visible sheet text) Tj"));
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().shapes.len(), 1);
 }
 
 #[test]
