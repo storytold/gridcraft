@@ -908,7 +908,10 @@ fn untranslate_booleans(expr: &mut Expr, locale: FormulaLocale, known_name: &imp
 /// decimal point between digits. Quoted text keeps its bytes. A plain scan rather than the
 /// tokenizer because canonical text holds spellings a locale lexer reads as other things: a
 /// canonical `1.5` lexes as a reference trim (`A1.5!B2`) in Russian input, and a bare `,` as
-/// an error.
+/// an error. Structured references are the one place a whole token is localized: their body is
+/// routed through [`FormulaLocale::table_reference`], exactly like normal (non-fallback) display,
+/// so `#` specifiers and the column separator convert and a bare column holding the locale
+/// separator is protected, while `"`/`'` inside a column name stay literal.
 fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
     let list = locale.list_separator();
     let decimal = locale.decimal_separator();
@@ -989,9 +992,15 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
                 }
             }
             '[' => {
-                brackets += 1;
-                out.push(c);
-                i += 1;
+                // A structured reference: localize its whole inside at once (like the display
+                // path) rather than per character. This keeps a column separator that is also
+                // the locale's list separator protected for the round trip, converts `#`
+                // specifiers, and leaves `"`/`'` column characters literal.
+                let (body, after) = structured_ref_body(&chars, i);
+                out.push('[');
+                out.push_str(&locale.table_reference(&body, true));
+                out.push(']');
+                i = after;
             }
             ']' => {
                 brackets = brackets.saturating_sub(1);
@@ -1075,6 +1084,45 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
         }
     }
     out
+}
+
+/// The text between a `[` at `open` and its matching `]`, and the index just past the `]`. Tracks
+/// nested `[[` and treats an apostrophe as escaping the next character (so `']` stays inside), the
+/// same rule `table_reference` uses for column names. The body is what the locale localizes.
+fn structured_ref_body(chars: &[char], open: usize) -> (String, usize) {
+    let mut body = String::new();
+    let mut depth = 1usize;
+    let mut i = open + 1;
+    while i < chars.len() {
+        match chars[i] {
+            '\'' => {
+                body.push(chars[i]);
+                i += 1;
+                if i < chars.len() {
+                    body.push(chars[i]);
+                    i += 1;
+                }
+            }
+            '[' => {
+                depth += 1;
+                body.push(chars[i]);
+                i += 1;
+            }
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (body, i + 1);
+                }
+                body.push(chars[i]);
+                i += 1;
+            }
+            _ => {
+                body.push(chars[i]);
+                i += 1;
+            }
+        }
+    }
+    (body, chars.len())
 }
 
 /// Renders an expression that `normalize` already localized, at its current length: canonical
@@ -1458,14 +1506,18 @@ mod limit_tests {
     #[test]
     fn locale_fallback_keeps_structured_reference_parts_verbatim() {
         // The fallback respells separators in the canonical text, but never ones that belong to
-        // a structured reference (a `Table1[...]` column). A column name that holds a
-        // digit-period (`Table1[rate1.2]`) must keep its `.` even in the decimal-comma locales,
-        // and a column-separator comma inside `[[...],[...]]` is not an argument comma. (CR:
-        // the `,` branch was already guarded; the `.` branch used to swap the period to the
-        // locale decimal `,`, naming a different column.)
+        // an argument or array. Structured references are localized like the display path (their
+        // body goes through `table_reference`): a column name that holds a digit-period
+        // (`Table1[rate1.2]`) keeps its `.`, the `#` specifier and column separator convert for
+        // the locales that have a table-item catalog (Pl), and locales without one (Es, Ru) keep
+        // the body verbatim. (CR: the earlier character scan couldn't localize a bare column
+        // holding the locale separator.)
         assert_eq!(swap_to_locale("Table1[rate1.2]", FormulaLocale::Es), "Table1[rate1.2]");
         assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Es), "Table1[[#Headers],[Qty]]");
-        assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Pl), "Table1[[#Headers],[Qty]]");
+        assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Pl), "Table1[[#Nagłówki];[Qty]]");
+        // A bare column holding the locale list separator gets brackets so it round-trips as one
+        // column rather than splitting on re-entry (`T[a;b]` -> `T[[a;b]]`).
+        assert_eq!(swap_to_locale("SUM(T[a;b],1)", FormulaLocale::Pl), "SUM(T[[a;b]];1)");
         // Argument separators and numbers outside brackets still swap for the locale, including
         // exponent form (`1.5E-10` -> `1,5E-10`), which the lexer reads as the same number.
         assert_eq!(swap_to_locale("SUM(1.5,2.25)", FormulaLocale::Es), "SUM(1,5;2,25)");
@@ -1480,11 +1532,11 @@ mod limit_tests {
         // brackets swaps to the locale decimal there too, and brackets still stay whole.
         assert_eq!(swap_to_locale("SUM(1.5,2.25)", FormulaLocale::Ru), "SUM(1,5;2,25)");
         assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Ru), "Table1[[#Headers],[Qty]]");
-        // A brace inside a column name must not toggle array state, so the next outer argument
-        // comma stays a list separator (`T[a{b],1` -> `T[a{b};1`) instead of becoming `\`.
+        // A brace inside a structured-reference column is column content (a `[[a{b],1]` body),
+        // so it is consumed by the structured-reference path, not array state.
         assert_eq!(swap_to_locale("SUM(T[a{b],1)", FormulaLocale::Es), "SUM(T[a{b];1)");
-        // An apostrophe inside a structured-reference column stays a literal (not a quoted-sheet
-        // opener), so bracket depth returns to zero and the outer comma becomes the list sep.
+        // An apostrophe inside a structured-reference column escapes the next character, so a `']`
+        // stays inside the column and the outer comma becomes the list separator.
         assert_eq!(swap_to_locale("SUM(T[a']b],1)", FormulaLocale::Es), "SUM(T[a']b];1)");
         // A dotted name (`rate.1.2`) keeps every period; the second one is not a decimal.
         assert_eq!(swap_to_locale("SUM(rate.1.2,1.5)", FormulaLocale::Es), "SUM(rate.1.2;1,5)");
