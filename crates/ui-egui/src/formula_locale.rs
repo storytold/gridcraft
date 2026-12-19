@@ -374,6 +374,18 @@ mod tests {
         // folds the stored reference, so it is refused rather than committing `=FALSE+TRUE+2`.
         let mixed = canonical("=ЛОЖЬ+ИСТИНА+2", FormulaLocale::Ru, &wb, 0, at);
         assert_eq!(mixed.err().map(|e| e.msg), Some(BOOLEAN_CONFLICT_MSG.to_string()));
+        // A stored `=ИСТИНА+TRUE` distinguishes the unbound name from the literal: replacing the
+        // *name* and leaving the *literal* (`=1+TRUE`) is safe and committed; keeping the name
+        // unchanged is still the conflict.
+        let mut wb2 = Workbook::new();
+        wb2.sheets.push(std::sync::Arc::new(Sheet::new("Sheet1")));
+        let mut s2 = Sheet::new("Sheet1");
+        s2.set_cell(at, Cell::formula(Formula::new("=ИСТИНА+TRUE")));
+        wb2.sheets[0] = std::sync::Arc::new(s2);
+        let safe = canonical("=1+TRUE", FormulaLocale::Ru, &wb2, 0, at);
+        assert_eq!(safe.ok().as_deref(), Some("=1+TRUE"));
+        let kept = canonical("=ИСТИНА+TRUE", FormulaLocale::Ru, &wb2, 0, at);
+        assert_eq!(kept.err().map(|e| e.msg), Some(BOOLEAN_CONFLICT_MSG.to_string()));
         // The workbook defining the name keeps the spelling a safe reference.
         let mut wb_defined = wb.clone();
         wb_defined.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });

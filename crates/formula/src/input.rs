@@ -612,7 +612,7 @@ impl FormulaLocale {
 pub fn parse_input(src: &str, locale: FormulaLocale, known_name: impl Fn(&str) -> bool) -> Result<Expr, ParseError> {
     let mut expr = parser::parse_syntax(src, locale)?;
     if locale != FormulaLocale::En {
-        normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, false)?;
+        normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, false, 0)?;
         // The alias pass rewrites localized names to canonical ones, which changes the text
         // length: short Russian names (СУММ -> SUM) make the canonical form shorter, long ones
         // (СЧЁТ -> COUNT, 4 -> 5 characters) make it longer. What the engine stores and bounds
@@ -674,7 +674,8 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
     // would be rewritten to the literal `TRUE`/`FALSE` there); a short localized display never
     // hits it.
     let mut localized_expr = expr.clone();
-    normalize(&mut localized_expr, locale, &known_name, &mut Bindings::default(), 0, true)?;
+    let collision = expr_holds_unbound_boolean_alias(expr, locale, &known_name);
+    normalize(&mut localized_expr, locale, &known_name, &mut Bindings::default(), 0, true, collision)?;
     let localized = print_after_normalize(&localized_expr, locale);
     if localized.chars().count() > parser::MAX_FORMULA_LEN {
         // Localize the canonical text with the locale's separators. This fallback must stay
@@ -1167,6 +1168,7 @@ fn normalize(
     bindings: &mut Bindings,
     depth: usize,
     display: bool,
+    collision: u8, // bit set of alias spellings that are unbound names in the whole expression
 ) -> Result<(), ParseError> {
     if depth > parser::MAX_DEPTH {
         return Err(ParseError { msg: "formula is nested too deeply".into(), pos: 0 });
@@ -1176,7 +1178,11 @@ fn normalize(
         Expr::Bool(value) if display => {
             let (truth, falsity) = locale.boolean_names();
             let alias = if *value { truth } else { falsity };
-            if !bound(alias, bindings) {
+            let bit = if *value { 1u8 } else { 2u8 };
+            // Keep the literal canonical (TRUE/FALSE) when its localized spelling also names an
+            // unbound reference in the same formula: localizing it would conflate the literal
+            // with the stored name, and editing out the name could then be wrongly rejected.
+            if !bound(alias, bindings) && collision & bit == 0 {
                 *expr = Expr::Name(alias.into());
             }
         }
@@ -1194,13 +1200,13 @@ fn normalize(
                 for pair in pairs.chunks_mut(2) {
                     if let [declaration, value] = pair {
                         // The new name is not in scope in its own value expression.
-                        normalize(value, locale, known_name, bindings, depth + 1, display)?;
+                        normalize(value, locale, known_name, bindings, depth + 1, display, collision)?;
                         if let Expr::Name(name) = declaration {
                             bindings.push(name);
                         }
                     }
                 }
-                normalize(body, locale, known_name, bindings, depth + 1, display)?;
+                normalize(body, locale, known_name, bindings, depth + 1, display, collision)?;
             }
             bindings.truncate(saved);
         }
@@ -1212,7 +1218,7 @@ fn normalize(
                         bindings.push(name);
                     }
                 }
-                normalize(body, locale, known_name, bindings, depth + 1, display)?;
+                normalize(body, locale, known_name, bindings, depth + 1, display, collision)?;
             }
             bindings.truncate(saved);
         }
@@ -1222,30 +1228,30 @@ fn normalize(
                 *name = alias.to_string();
             }
             for arg in args {
-                normalize(arg, locale, known_name, bindings, depth + 1, display)?;
+                normalize(arg, locale, known_name, bindings, depth + 1, display, collision)?;
             }
         }
         Expr::Invoke(callee, args) => {
-            normalize(callee, locale, known_name, bindings, depth + 1, display)?;
+            normalize(callee, locale, known_name, bindings, depth + 1, display, collision)?;
             for arg in args {
-                normalize(arg, locale, known_name, bindings, depth + 1, display)?;
+                normalize(arg, locale, known_name, bindings, depth + 1, display, collision)?;
             }
         }
-        Expr::Unary(_, child) | Expr::Paren(child) => normalize(child, locale, known_name, bindings, depth + 1, display)?,
+        Expr::Unary(_, child) | Expr::Paren(child) => normalize(child, locale, known_name, bindings, depth + 1, display, collision)?,
         Expr::Binary(..) => {
             // Follow the left spine of a flat chain (A1+A2+…) in a loop: it is not nesting.
             // Each call leaves `bindings` as it found them, so the order does not matter.
             let mut node = expr;
             while let Expr::Binary(_, left, right) = node {
-                normalize(right, locale, known_name, bindings, depth + 1, display)?;
+                normalize(right, locale, known_name, bindings, depth + 1, display, collision)?;
                 node = left;
             }
-            normalize(node, locale, known_name, bindings, depth, display)?;
+            normalize(node, locale, known_name, bindings, depth, display, collision)?;
         }
         Expr::Array(rows) if display => {
             for row in rows {
                 for child in row {
-                    normalize(child, locale, known_name, bindings, depth + 1, display)?;
+                    normalize(child, locale, known_name, bindings, depth + 1, display, collision)?;
                 }
             }
         }
@@ -1651,5 +1657,14 @@ mod limit_tests {
         let invoked = format!("({ist})(1){tail}", ist = "ИСТИНА", tail = "+SUM(1)".repeat(1_168));
         let shown = print_input(&crate::parse(&invoked).unwrap(), FormulaLocale::Ru, |_| false).unwrap();
         assert!(shown.starts_with("(ИСТИНА)(1)"), "{shown}");
+    }
+
+    #[test]
+    fn display_keeps_a_boolean_literal_canonical_when_its_alias_names_an_unbound_reference() {
+        // Stored `=ИСТИНА+TRUE`: ИСТИНА is an unbound name and TRUE is a literal. Localizing both
+        // to ИСТИНА would conflate them, so the literal keeps its canonical spelling and the two
+        // stay distinguishable. Editing out the name (leaving the literal) is then a safe edit.
+        let shown = print_input(&crate::parse("ИСТИНА+TRUE").unwrap(), FormulaLocale::Ru, |_| false).unwrap();
+        assert_eq!(shown, "ИСТИНА+TRUE");
     }
 }
