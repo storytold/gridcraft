@@ -738,10 +738,27 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     apply_criteria_range(wb, sheet, af.range, &af.criteria);
 }
 
+/// Whether the active sheet AutoFilter's criteria reject `row`, evaluated on its cells even when
+/// `row` is now the filter's header row (a row promoted by deleting the old header). Rejection
+/// does not prove the filter hid the row: the model keeps one `hidden` flag, so a row hidden by
+/// hand that also fails the criteria is classified the same way.
+pub(crate) fn autofilter_criteria_fail(wb: &Workbook, sh: &Sheet, row: u32) -> bool {
+    let Some(af) = &sh.autofilter else { return false };
+    if af.criteria.is_empty() {
+        return false;
+    }
+    let prepared = PreparedFilter::new(sh, af.range, &af.criteria);
+    // An Icon criterion cannot be evaluated; its visibility fallback must not turn a hidden row
+    // into a criterion rejection. Other criteria still reject normally.
+    !af.criteria.iter().enumerate().all(|(i, (off, crit))| prepared.criterion_matches(wb, sh, row, i, *off, crit, false, false, None))
+}
+
 /// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.
 fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, criteria: &[(u32, FilterCriterion)]) {
     let hide: Vec<(u32, bool)> = if let Some(sh) = wb.sheet(sheet) {
         let prepared = PreparedFilter::new(sh, af_range, criteria);
+        // The header row is never hidden by the filter, and clearing criteria leaves it as it is:
+        // a header hidden by hand stays hidden.
         (prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).map(|row| (row, !prepared.row_passes(wb, sh, row, false))).collect()
     } else {
         return;
