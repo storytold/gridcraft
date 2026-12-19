@@ -7,7 +7,30 @@ use gridcraft_model::{CalcSettings, LineIndex, Sheet, Workbook};
 
 use crate::{EngineError, Result};
 
+mod json_table;
 mod sylk;
+
+/// Native workbooks have a required sheets field. Keep malformed workbooks on
+/// the native reader's error path, and never save table imports over their source.
+pub(crate) fn json_data(kind: Option<FileKind>, bytes: &[u8]) -> bool {
+    if kind == Some(FileKind::JsonLines) {
+        return true;
+    }
+    if kind != Some(FileKind::Json) || bytes.len() > json_table::MAX_DOCUMENT_BYTES {
+        return false;
+    }
+    #[derive(serde::Deserialize)]
+    struct Native {
+        #[serde(rename = "sheets")]
+        _sheets: serde::de::IgnoredAny,
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    match bytes.iter().find(|b| !b.is_ascii_whitespace()) {
+        Some(b'[') => true,
+        Some(b'{') => serde_json::from_slice::<Native>(bytes).is_err(),
+        _ => false,
+    }
+}
 
 /// The function library's answers to what the XLSX and XLS readers and the XLSX writer need to know about functions
 /// (which names are built in, which parameters take a single value).
@@ -27,6 +50,7 @@ pub enum FileKind {
     Csv,
     Tsv,
     Json,
+    JsonLines,
     Html,
     /// SYLK symbolic link text (import only).
     Sylk,
@@ -44,6 +68,7 @@ impl FileKind {
             "tsv" | "tab" | "txt" => FileKind::Tsv,
             ext if craft_gridcraft_format::is_extension(ext) => FileKind::Json,
             "html" | "htm" => FileKind::Html,
+            "jsonl" | "ndjson" => FileKind::JsonLines,
             "slk" => FileKind::Sylk,
             _ => return None,
         })
@@ -353,6 +378,9 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             })?;
         return Ok((wb, report.warnings));
     }
+    if json_data(kind, bytes) {
+        return json_table::read(bytes, kind == Some(FileKind::JsonLines));
+    }
     if let Some(read) = read_html_table(name, kind, bytes, csv_as_text) {
         return read;
     }
@@ -611,6 +639,7 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
         // A workbook read from CSV keeps the separator it was read with (a `;` file stays `;`).
         FileKind::Csv => wb.sheet(sheet).map(|sh| csv(wb, sh, Some(wb.csv_delimiter.unwrap_or(b',')))).transpose().map(Option::unwrap_or_default),
         FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
+        FileKind::JsonLines => Err(EngineError::Other("JSON Lines is supported for import only. Save as .xlsx.".into())),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
     }
