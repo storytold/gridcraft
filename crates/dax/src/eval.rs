@@ -437,14 +437,8 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn evaluate_table(&self, expr: &BoundExpr) -> Result<TableValue, EvalError> {
-        let mut ctx = Context {
-            filters: FilterContext::default(),
-            rows: Vec::new(),
-            vars: Vec::new(),
-            grouping_scope: None,
-            measure_depth: 0,
-            eval_depth: 0,
-        };
+        let mut ctx =
+            Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0, eval_depth: 0 };
         self.eval_table(expr, &mut ctx)
     }
 

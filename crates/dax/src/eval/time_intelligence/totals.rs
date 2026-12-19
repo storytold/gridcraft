@@ -453,14 +453,8 @@ mod tests {
     #[test]
     fn nested_context_starts_outside_any_group() {
         // The same call outside a grouping has no scope to carry.
-        let ctx = Context {
-            filters: FilterContext::default(),
-            rows: Vec::new(),
-            vars: Vec::new(),
-            grouping_scope: None,
-            measure_depth: 0,
-            eval_depth: 0,
-        };
+        let ctx =
+            Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0, eval_depth: 0 };
         assert_eq!(nested_context(FilterContext::default(), &ctx).grouping_scope, None);
     }
 }

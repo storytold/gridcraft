@@ -739,11 +739,8 @@ fn nested_tables_in_a_measure_chain_return_an_error() {
     // Table functions recurse too, so they count toward the same evaluation depth limit.
     let mut model = model();
     for i in 0..40 {
-        let formula = if i == 0 {
-            "1".to_string()
-        } else {
-            format!("COUNTROWS({}ROW(\"X\", [Table {}]){})", "DISTINCT(".repeat(40), i - 1, ")".repeat(40))
-        };
+        let formula =
+            if i == 0 { "1".to_string() } else { format!("COUNTROWS({}ROW(\"X\", [Table {}]){})", "DISTINCT(".repeat(40), i - 1, ")".repeat(40)) };
         model.measures.push(Measure { name: format!("Table {i}"), formula, table: Some("Sales".into()), format: None, expr: None });
     }
     model.parse_formulas().expect("model parses");
