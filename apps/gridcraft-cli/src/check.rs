@@ -29,6 +29,7 @@ use crate::error::{CliError, unicode};
 use crate::{Io, outln};
 
 mod calc;
+mod control_drawings;
 mod fidelity;
 mod package;
 mod report;

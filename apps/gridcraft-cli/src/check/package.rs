@@ -1,14 +1,14 @@
 use super::*;
 
 /// Largest package part read while validating a written package.
-const MAX_XML_PART: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_XML_PART: u64 = 64 * 1024 * 1024;
 
 /// Most zip entries looked at while validating a written package.
 const MAX_ENTRIES: usize = 200_000;
 
 /// Decompressed bytes that comparing one package's relationship kinds may read in total: the
 /// relationship parts themselves and the targets whose content is checked.
-const RELATIONSHIP_BUDGET: u64 = 512 * 1024 * 1024;
+pub(super) const RELATIONSHIP_BUDGET: u64 = 512 * 1024 * 1024;
 
 /// Relationship kinds (lower case) whose absence after a save isn't a loss: the calculation chain is
 /// a cache Excel rebuilds, and GridCraft never writes it.
