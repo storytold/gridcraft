@@ -283,6 +283,38 @@ fn installed_in(cat: &[Face], names: &[String]) -> Vec<String> {
     out
 }
 
+/// Open fonts that stand in for a workbook font that isn't installed: each has the same advance
+/// widths as the font it replaces, so text fills its cells as it would with that font. Calibri's
+/// twin, Carlito, is already the cell role's fallback (`theme::font_setup`), so it isn't listed.
+const METRIC_TWINS: &[(&str, &str)] = &[("Cambria", "Caladea")];
+
+/// The workbook fonts in `names` that aren't installed but whose metric twin is, as
+/// `(name the workbook uses, twin family)` pairs. The twin's faces are bound under the workbook's
+/// name, like [`installed_among`]'s families, so [`cell_family`](crate::theme::cell_family) finds
+/// them by the name the cell carries.
+pub fn twins_among(names: &[String]) -> Vec<(String, String)> {
+    catalog_now().map(|cat| twins_in(cat, names)).unwrap_or_default()
+}
+
+/// [`twins_among`] over a given catalog: an installed font always wins over its twin.
+fn twins_in(cat: &[Face], names: &[String]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for wanted in names {
+        if !seen.insert(wanted.as_str()) || cat.iter().any(|f| f.answers_to(wanted)) {
+            continue;
+        }
+        let twin = METRIC_TWINS.iter().find(|(name, _)| name.eq_ignore_ascii_case(wanted)).map(|(_, twin)| *twin);
+        if let Some(twin) = twin
+            && cat.iter().any(|f| f.answers_to(twin))
+        {
+            out.push((wanted.clone(), twin.to_string()));
+        }
+    }
+    out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
 /// The font list a combo box shows: the standard [`crate::ribbon::FONTS`] names first (what Excel
 /// offers, and what we substitute), then every other installed family A–Z. Never blocks: until the
 /// background scan finishes it returns just the standard names.
@@ -683,6 +715,24 @@ mod tests {
         let used: Vec<String> = ["맑은 고딕", "Malgun Gothic", "Not Installed", "맑은 고딕", "malgun gothic"].map(String::from).to_vec();
         assert_eq!(installed_in(&cat, &used), ["Malgun Gothic", "malgun gothic", "맑은 고딕"]);
         assert!(installed_in(&[], &used).is_empty());
+    }
+
+    #[test]
+    fn a_missing_font_binds_its_installed_metric_twin_under_the_workbook_name() {
+        let used: Vec<String> = ["Cambria", "cambria", "Cambria", "Georgia"].map(String::from).to_vec();
+        let twin = face("Caladea", &["Caladea"], "Caladea-Regular.ttf", 400.0);
+
+        // Without the font, each spelling in use binds the twin, once.
+        let twins = twins_in(std::slice::from_ref(&twin), &used);
+        assert_eq!(twins.len(), 2, "{twins:?}");
+        assert!(twins.iter().all(|(name, family)| name.eq_ignore_ascii_case("Cambria") && family == "Caladea"), "{twins:?}");
+
+        // The font itself, when installed, wins over its twin.
+        let real = face("Cambria", &["Cambria"], "cambria.ttc", 400.0);
+        assert!(twins_in(&[real, twin], &used).is_empty());
+
+        // No twin installed: nothing to bind, and the name falls back to its role as before.
+        assert!(twins_in(&[face("Georgia", &["Georgia"], "Georgia.ttf", 400.0)], &used).is_empty());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
