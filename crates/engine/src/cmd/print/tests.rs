@@ -2185,3 +2185,14 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
 }
+
+#[test]
+fn pdf_general_negative_keeps_digit_budget() {
+    let mut s = s();
+    s.execute("home.columnWidth", json!({"cols": "A", "chars": 20})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=ATAN(-1)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "-12345678901"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&pdf, "(-0.785398163) Tj"), "wide General column keeps 9 decimals for =ATAN(-1)");
+    assert!(contains(&pdf, "(-12345678901) Tj"), "wide General column keeps 11-digit negative integer");
+}
