@@ -639,6 +639,104 @@ fn source_follows_a_renamed_table() {
     assert!(crate::pivot::resolve_source(&back, &pts[0].source, 0).is_ok(), "{}", pts[0].source);
 }
 
+#[test]
+fn a_report_a_file_brought_shows_its_style_under_the_cells_own_formatting() {
+    use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, Fill, Font, NumFmt, Style};
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"]})).unwrap();
+    let red = Fill::solid(Color::Rgb(0xFF0000));
+    let green = Fill::solid(Color::Rgb(0x00FF00));
+    let left = BorderLine { style: BorderStyle::Thin, color: Color::Rgb(0) };
+    let elements = vec![
+        ("wholeTable".into(), Style { borders: Borders { left, ..Borders::default() }, ..Style::default() }),
+        ("headerRow".into(), Style { fill: red, font: Font { bold: true, ..Font::default() }, ..Style::default() }),
+    ];
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        wb.custom_table_styles.push("Ours", true, elements);
+    }
+    edit_pt(&mut s, |pt| pt.style = "Ours".into());
+    assert_eq!(text(&s, "A3"), "Row Labels");
+    // As Excel saves it: the style is not in the cells, which keep only their own formatting.
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let own_fill = wb.styles.intern(Style { fill: green, borders: Borders { diag_up: left, ..Borders::default() }, ..Style::default() });
+        let own_format = wb.styles.intern(Style { num_fmt: NumFmt::new("0.00"), ..Style::default() });
+        let si = wb.active_sheet();
+        let sh = wb.sheet_mut(si).unwrap();
+        let area = sh.pivots[0].last_range.unwrap();
+        for c in area.iter().collect::<Vec<_>>() {
+            sh.set_style(c, Default::default());
+        }
+        sh.set_style(CellRef::parse("A4").unwrap(), own_fill);
+        sh.set_style(CellRef::parse("B4").unwrap(), own_format);
+        crate::pivot::style_loaded_reports(wb);
+    }
+    let at = |a: &str| {
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(d.wb.active_sheet()).unwrap();
+        d.wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).clone()
+    };
+    assert_eq!(at("A3").fill, red);
+    assert!(at("A3").font.bold);
+    // The cell's own fill, diagonal border and number format stay, with the style's border under them.
+    assert_eq!(at("A4").fill, green);
+    assert_eq!(at("A4").borders.left, left);
+    assert_eq!(at("A4").borders.diag_up, left);
+    assert_eq!(at("B4").num_fmt, NumFmt::new("0.00"));
+    assert_ne!(at("A5").fill, red);
+}
+
+#[test]
+fn a_custom_style_from_the_file_paints_the_refreshed_report() {
+    use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, Fill, Font, Style};
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"], "filters": ["Region"]})).unwrap();
+    let red = Fill::solid(Color::Rgb(0xFF0000));
+    let header = Style { fill: red, font: Font { bold: true, ..Font::default() }, ..Style::default() };
+    let left = BorderLine { style: BorderStyle::Thin, color: Color::Rgb(0) };
+    let whole = Style { borders: Borders { left, ..Borders::default() }, ..Style::default() };
+    let elements = || vec![("wholeTable".into(), whole.clone()), ("headerRow".into(), header.clone()), ("pageFieldValues".into(), header.clone())];
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        wb.custom_table_styles.push("Ours", true, elements());
+        wb.custom_table_styles.push("Tables only", false, elements());
+    }
+    let at = |s: &Session, a: &str| {
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(d.wb.active_sheet()).unwrap();
+        d.wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).clone()
+    };
+    edit_pt(&mut s, |pt| pt.style = "Ours".into());
+    // A3 is the header row, B1 the report filter's value, A4 an item.
+    assert_eq!(text(&s, "A3"), "Row Labels");
+    assert_eq!(at(&s, "A3").fill, red);
+    assert!(at(&s, "A3").font.bold);
+    assert_eq!(at(&s, "B1").fill, red);
+    assert_ne!(at(&s, "A4").fill, red);
+    assert_eq!(at(&s, "A4").borders.left, whole.borders.left);
+    // A style the file keeps for tables is not a PivotTable's.
+    edit_pt(&mut s, |pt| pt.style = "Tables only".into());
+    assert_ne!(at(&s, "A3").fill, red);
+    // A part that turns bold off wins over a bold whole table, and a style's number format
+    // doesn't replace the report's.
+    let bold = Style { font: Font { bold: true, ..Font::default() }, num_fmt: gridcraft_model::NumFmt::new("0.0%"), ..Style::default() };
+    let not_bold = Style { dxf_stated: gridcraft_model::style::DxfStated { bold: true, ..Default::default() }, ..Style::default() };
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let elements = vec![("wholeTable".into(), bold), ("headerRow".into(), not_bold)];
+        wb.custom_table_styles.push("Plain header", true, elements);
+    }
+    edit_pt(&mut s, |pt| pt.style = "Plain header".into());
+    assert!(!at(&s, "A3").font.bold);
+    assert!(at(&s, "A4").font.bold);
+    assert_ne!(at(&s, "B4").num_fmt.as_str(), "0.0%");
+}
+
 /// Edits the active sheet's last PivotTable in the model (settings only a file sets) and
 /// refreshes it.
 fn edit_pt(s: &mut Session, f: impl FnOnce(&mut gridcraft_model::PivotTable)) {
@@ -2400,4 +2498,58 @@ fn source_follows_a_renamed_sheet() {
     let pts = &back.sheet(si).unwrap().pivots;
     assert_eq!(pts.len(), 1);
     assert_eq!(crate::pivot::resolve_source(&back, &pts[0].source, si).map(|(i, _)| i), Ok(back.sheet_index("My Data").unwrap()));
+}
+
+/// A report this app saved already has its style in the cells, with whatever the user changed on
+/// top: bold turned off on a header stays off when the file is opened again. The same file from
+/// another application has no style in its cells, so there the style shows under them.
+#[test]
+fn a_report_saved_with_its_style_keeps_formatting_the_user_turned_off() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"]})).unwrap();
+    let bold = |wb: &gridcraft_model::Workbook, a: &str| {
+        let sh = wb.sheet(wb.active_sheet()).unwrap();
+        wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).font.bold
+    };
+    assert!(bold(&s.doc().unwrap().wb, "A3") && bold(&s.doc().unwrap().wb, "B3"), "the style makes the header bold");
+    s.execute("home.bold", json!({"range": "A3", "on": false})).unwrap();
+    assert!(!bold(&s.doc().unwrap().wb, "A3"));
+    for name in ["t.xlsx", "t.json"] {
+        let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, name).unwrap();
+        let (back, _) = crate::io::open_bytes(name, &bytes).unwrap();
+        assert!(!bold(&back, "A3"), "{name}: bold stays off");
+        assert!(bold(&back, "B3"), "{name}: the rest of the header keeps the style");
+    }
+    let (theirs, _) = reopen_patched_part(&s, "docProps/app.xml", |x| x.replace(gridcraft_xlsx::APPLICATION, "Another App"));
+    assert!(bold(&theirs, "A3"), "another application's file: the style's bold shows under the cell");
+}
+
+/// A report saved before its source changed can have the size its PivotTable computes with its
+/// lines elsewhere: the style is not laid on it, or a subtotal's formatting would land on an item.
+#[test]
+fn a_saved_report_whose_lines_moved_is_left_unstyled_on_open() {
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Region", "Product"], "values": ["Sales"]})).unwrap();
+    assert_eq!(text(&s, "A3"), "Row Labels");
+    let styled_header = |s: &mut Session, saved: [&str; 2]| {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let si = wb.active_sheet();
+        let sh = wb.sheet_mut(si).unwrap();
+        let area = sh.pivots[0].last_range.unwrap();
+        // As Excel saves it: no style in the cells.
+        for c in area.iter().collect::<Vec<_>>() {
+            sh.set_style(c, Default::default());
+        }
+        sh.set_value(CellRef::parse("A5").unwrap(), Value::text(saved[0]));
+        sh.set_value(CellRef::parse("A6").unwrap(), Value::text(saved[1]));
+        crate::pivot::style_loaded_reports(wb);
+        let sh = wb.sheet(si).unwrap();
+        wb.styles.get(sh.style_id(CellRef::parse("A3").unwrap())).font.bold
+    };
+    // A5 and A6 are two products of the first region.
+    let (a5, a6) = (text(&s, "A5"), text(&s, "A6"));
+    assert!(styled_header(&mut s, [&a5, &a6]), "a report whose lines are in place gets its style");
+    assert!(styled_header(&mut s, [&a6, &a5]), "so does one whose items are in another order");
+    assert!(!styled_header(&mut s, [&a5, "East Total"]), "a report with another line where an item goes is left as saved");
 }
