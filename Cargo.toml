@@ -114,6 +114,7 @@ craft-host = { version = "0.1.0", git = "https://github.com/storytold/craft-libs
 craft-keymap = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436" }
 craft-theme = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436" }
 craft-print = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436", features = ["ui"] }
+craft-font-catalog = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
