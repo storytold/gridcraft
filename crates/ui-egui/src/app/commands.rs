@@ -10,11 +10,15 @@ impl SheetApp {
         // after the engine accepts it. Without a preset, the engine uses "bottom".
         let border_preset =
             if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
+        let reveal_dependency = id == "edit.goToSpecial" && matches!(params.get("kind").and_then(Json::as_str), Some("precedents" | "dependents"));
         let r = self.run_command(id, params);
-        if r.is_ok()
-            && let Some(preset) = border_preset
-        {
-            self.grid.last_border = preset;
+        if r.is_ok() {
+            if reveal_dependency {
+                self.grid.ensure_visible = true;
+            }
+            if let Some(preset) = border_preset {
+                self.grid.last_border = preset;
+            }
         }
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that GridCraft's copy is newer while that text is still there.

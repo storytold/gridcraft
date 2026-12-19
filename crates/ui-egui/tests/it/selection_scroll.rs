@@ -2,6 +2,7 @@
 //! Go To and Select over the control channel scroll the active cell into view.
 
 use egui::{Event, Key, Modifiers};
+use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
 use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_ui_egui::control::{Outcome, handle};
@@ -363,4 +364,41 @@ fn ctrl_shift_right_on_a_whole_column_follows_across_and_keeps_the_rows() {
     assert_eq!(h.state().session.active().unwrap().selection.current(), RangeRef::parse("A:XFD").unwrap());
     assert!(scroll(&h).x > 0.0, "the view follows the extension across");
     assert_eq!(scroll(&h).y, down, "the view stays on the rows it showed");
+}
+
+#[test]
+fn go_to_special_dependency_keyboard_confirmation_reveals_the_active_cell() {
+    let mut h = harness();
+    h.state_mut().session.execute("cell.set", json!({"cell": "A200", "input": "=A1+1"})).unwrap();
+    h.state_mut().session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    h.run_steps(3);
+    assert!(visible(&h, "A1") && !visible(&h, "A200"));
+    h.state_mut().open_dialog("goToSpecial", json!({}));
+    h.run_steps(6);
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Dependents").click();
+    h.run_steps(3);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none());
+    assert_eq!(active(&h), CellRef::parse("A200").unwrap());
+    assert!(visible(&h, "A200") && !visible(&h, "A1"));
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(active(&h), CellRef::parse("A201").unwrap(), "grid receives keyboard input after confirmation");
+}
+
+#[test]
+fn go_to_special_dependency_no_match_keeps_the_viewport() {
+    let mut h = harness();
+    h.state_mut().session.execute("selection.set", json!({"cell": "A200"})).unwrap();
+    h.run_steps(3);
+    assert!(visible(&h, "A1") && !visible(&h, "A200"));
+    h.state_mut().open_dialog("goToSpecial", json!({}));
+    h.run_steps(6);
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Dependents").click();
+    h.run_steps(3);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(4);
+    assert!(h.state().message.is_some());
+    assert_eq!(active(&h), CellRef::parse("A200").unwrap());
+    assert!(visible(&h, "A1") && !visible(&h, "A200"));
 }
