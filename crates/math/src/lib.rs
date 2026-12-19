@@ -260,6 +260,10 @@ impl Grid {
 
 /// The size, nesting, macro and matrix caps, checked before RaTeX sees the source.
 fn check_caps(latex: &str) -> Result<(), MathError> {
+    check_caps_at_depth(latex, MAX_DEPTH)
+}
+
+fn check_caps_at_depth(latex: &str, max_depth: usize) -> Result<(), MathError> {
     if latex.len() > MAX_SOURCE_BYTES {
         return Err(SOURCE_TOO_LONG.clone());
     }
@@ -368,8 +372,8 @@ fn check_caps(latex: &str) -> Result<(), MathError> {
         match open {
             Some(true) => {
                 depth += 1;
-                if depth > MAX_DEPTH {
-                    return Err(MathError::new(format!("Equations can nest at most {MAX_DEPTH} levels deep."), Some(i..i + c.len_utf8())));
+                if depth > max_depth {
+                    return Err(MathError::new(format!("Equations can nest at most {max_depth} levels deep."), Some(i..i + c.len_utf8())));
                 }
             }
             Some(false) => depth = depth.saturating_sub(1),

@@ -21,8 +21,12 @@ const DEFAULT_SIZE_PT: f32 = 11.0;
 /// runs carry a colour: fraction bars, radical signs and brackets take the paragraph's.
 pub fn to_omml(latex: &str, size_pt: f32, ink: Option<[u8; 3]>) -> Result<String, MathError> {
     // What the sheet can't draw is not saved as an equation either.
-    crate::check(latex)?;
+    // The pinned reader enters one root sequence and an atom and a sequence per
+    // group. Beyond its limit it silently drops the rest, so keep the source as text.
+    let max_groups = (craft_math::math::MAX_DEPTH - 1) / 2;
+    crate::check_caps_at_depth(latex, crate::MAX_DEPTH.min(max_groups))?;
     crate::guarded(|| {
+        crate::parse(latex)?;
         let mut nodes = parse_latex_checked(latex).map_err(|what| MathError::new(format!("{what} can't be saved as an Office equation."), None))?;
         if !fits_drawingml_matrices(&nodes) {
             return Err(MathError::new(
@@ -57,6 +61,15 @@ mod tests {
 
     fn om(s: &str) -> String {
         to_omml(s, 11.0, None).unwrap()
+    }
+
+    #[test]
+    fn a_group_at_the_reader_cutoff_falls_back_instead_of_losing_the_suffix() {
+        let nested = |n: usize| format!("{}x{}+y", "{".repeat(n), "}".repeat(n));
+        assert!(om(&nested(31)).contains("x+y"));
+        let source = nested(32);
+        assert!(crate::check(&source).is_ok());
+        assert!(to_omml(&source, 11.0, None).is_err());
     }
 
     #[test]
