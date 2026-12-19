@@ -678,6 +678,13 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
     let localized = print_after_normalize(&localized_expr, locale);
     if localized.chars().count() > parser::MAX_FORMULA_LEN {
         let plain = print_canonical(expr, locale, &known_name)?;
+        // The fallback can still grow past the limit: structured-reference localization expands
+        // a bare column holding the locale separator (`T[a;b]` -> `T[[a;b]]`). A canonical text
+        // at 8191 chars can become an 8193-character fallback, so reject it rather than show
+        // text that would fail to re-enter.
+        if plain.chars().count() > parser::MAX_FORMULA_LEN {
+            return Err(ParseError { msg: format!("formula is longer than {} characters", parser::MAX_FORMULA_LEN), pos: 0 });
+        }
         return Ok(plain);
     }
     Ok(localized)

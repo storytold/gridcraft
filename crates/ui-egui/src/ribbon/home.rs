@@ -234,7 +234,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .open_memory(popup_command(forced, fa.clicked()))
                 .show(|ui| {
-                    if let Some(c) = color_palette(ui, &theme_colors(app), "No Fill") {
+                    if let Some(c) = color_palette(ui, &theme_colors(app), app.ui.language.tr("No Fill")) {
                         if c != "none" {
                             app.grid.last_fill = c.clone();
                         }
@@ -254,7 +254,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .open_memory(popup_command(forced, ca.clicked()))
                 .show(|ui| {
-                    if let Some(c) = color_palette(ui, &theme_colors(app), "Automatic") {
+                    if let Some(c) = color_palette(ui, &theme_colors(app), app.ui.language.tr("Automatic")) {
                         if c != "none" {
                             app.grid.last_font_color = c.clone();
                         }
