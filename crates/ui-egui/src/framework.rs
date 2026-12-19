@@ -18,8 +18,9 @@ use craft_ui::fonts::{I18nScripts, SystemFonts, UiFonts};
 use craft_ui::runtime::commands::{CommandInput, CommandSet as _, QuitCommand};
 use craft_ui::runtime::env::{RootEnv, Scale};
 use craft_ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
-use craft_ui::runtime::frame::{FrameInput, FrameOutput};
+use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
 use craft_ui::runtime::keys::{Intent, with_window_intents};
+use craft_ui::runtime::open::{self, OpenRequest};
 use craft_ui::shell::embed;
 use craft_window::system::WindowSystem;
 
@@ -88,10 +89,43 @@ fn command_overrides() -> Arc<Overrides> {
 }
 
 impl SheetApp {
-    /// The framework's part of `App::raw_input_hook`, once per frame before the first pass: takes what the runtime
-    /// gathered since the last frame and gives the coming passes the root values (theme mode, interface scale).
+    /// The framework's part of `App::raw_input_hook`, once per frame before the first pass: runs the requests the
+    /// passes made (links and files), takes what the runtime gathered since the last frame and gives the coming
+    /// passes the root values (theme mode, interface scale). It is `embed::before_input` with GridCraft's link
+    /// route in `run_request`.
     pub fn before_input(&mut self, ctx: &egui::Context) {
-        embed::before_input(ctx, |output| self.frame_input(output));
+        let mut output = frame::take_output(ctx);
+        let from_synthetic = std::mem::take(&mut self.links_from_synthetic);
+        for request in std::mem::take(&mut output.opened) {
+            if let Err(error) = self.run_request(ctx, &request, from_synthetic) {
+                output.open_failures.push((request, error));
+            }
+        }
+        frame::set_input(ctx, self.frame_input(output));
+    }
+
+    /// Runs one request the passes made. A link goes to the host's `open_url`, and only from input the user gave:
+    /// a control-channel step cannot open one, and a link must be `http`, `https` or `mailto`. Without a host
+    /// `open_url`, and for files, the framework's runner opens the request.
+    fn run_request(&self, ctx: &egui::Context, request: &OpenRequest, from_synthetic: bool) -> Result<(), String> {
+        match request {
+            OpenRequest::Url { url, .. } => {
+                if from_synthetic {
+                    return Err(format!("control-channel input cannot open {url:?}"));
+                }
+                if !matches!(gridcraft_engine::links::classify(url.as_str()), gridcraft_engine::links::LinkKind::External(_)) {
+                    return Err(format!("Only http, https and mailto links open, not {url:?}"));
+                }
+                match &self.services.open_url {
+                    Some(open_url) => {
+                        open_url(url.as_str());
+                        Ok(())
+                    }
+                    None => open::run(ctx, request),
+                }
+            }
+            _ => open::run(ctx, request),
+        }
     }
 
     /// The root values of this frame. GridCraft registers no commands with the runtime (it unbinds the framework's
@@ -114,42 +148,10 @@ impl SheetApp {
 
     /// The framework dialogs open on [`SheetApp::framework_dialogs`], once per frame after GridCraft's own UI.
     pub(crate) fn run_framework_dialogs(&mut self, ui: &mut egui::Ui) {
-        #[cfg(not(target_arch = "wasm32"))]
-        let (commands_before, releases_url) = (
-            ui.ctx().output(|output| output.commands.len()),
-            // The result dialog can emit its link and close during the same pass.
-            self.services.open_url.as_ref().and_then(|_| crate::updates_ui::result_releases_link(self)),
-        );
+        // A link a pass with control-channel input queues must not open: `before_input` reads this flag.
+        self.links_from_synthetic |= self.synthetic_pending;
         self.framework_dialogs.run(ui);
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(open) = &self.services.open_url {
-            let prompt_url =
-                self.framework_dialogs.get::<craft_update::stack_dialogs::UpdatePromptDialog>().map(|prompt| prompt.release().html_url.as_str());
-            // Closing the result can open a queued prompt at the end of this pass.
-            for url in prompt_url.into_iter().chain(releases_url.as_deref()) {
-                if take_update_dialog_link(ui.ctx(), commands_before, url) && !self.synthetic_pending {
-                    open(url);
-                }
-            }
-        }
     }
-}
-
-/// The shared update dialogs emit egui URL commands that desktop eframe leaves unhandled.
-/// Take the expected link from this pass, leaving earlier and unrelated commands in place.
-#[cfg(not(target_arch = "wasm32"))]
-fn take_update_dialog_link(ctx: &egui::Context, commands_before: usize, url: &str) -> bool {
-    ctx.output_mut(|output| {
-        let mut index = 0;
-        let mut clicked = false;
-        output.commands.retain(|command| {
-            let release_link = index >= commands_before && matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == url);
-            index += 1;
-            clicked |= release_link;
-            !release_link
-        });
-        clicked
-    })
 }
 
 /// Declares the grid `id`, drawn in this pass, as the window's document canvas. Tab, the edit chords and the
@@ -195,6 +197,12 @@ mod tests {
 
     use super::*;
 
+    /// The app's frame boundary: `before_input` runs the requests the passes made, as `raw_input_hook` does.
+    fn next_frame(harness: &mut egui_kittest::Harness<'_, SheetApp>) {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().before_input(&ctx);
+    }
+
     #[test]
     fn startup_release_notes_open_through_the_host() {
         const RELEASE_URL: &str = "https://github.com/storytold/gridcraft/releases/tag/v0.20.0";
@@ -222,11 +230,13 @@ mod tests {
         harness.state_mut().synthetic_pending = true;
         harness.get_by_label("What's New").click();
         harness.run();
+        next_frame(&mut harness);
         assert!(opened.borrow().is_empty(), "control-channel input cannot open a browser");
 
         harness.state_mut().synthetic_pending = false;
         harness.get_by_label("What's New").click();
         harness.run();
+        next_frame(&mut harness);
         assert_eq!(opened.borrow().as_slice(), [RELEASE_URL]);
         assert!(harness.state().framework_dialogs.is_open::<UpdatePromptDialog>());
 

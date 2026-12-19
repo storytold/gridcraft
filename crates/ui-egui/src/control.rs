@@ -5,6 +5,7 @@
 //! - `engine.commands {search?}` — every command with enablement and params docs
 //! - `document.inspect`, `sheet.read {range?}`, `cell.get {cell?}` — read state
 //! - `ui.inspect` — UI state (ribbon tab, editor, dialog, selected object, grid geometry, perf)
+//! - `view.scrollTo {x?, y?}` — set active sheet view offsets without moving the selection
 //! - `ui.object.select {id?, kind?}` — select a floating object; replies with its rect
 //! - `ui.click {x, y, button?, count?, shift?, cmd?, alt?}`, `ui.drag {x, y, toX, toY}`,
 //!   `ui.move {x, y}` — real pointer input in window points
@@ -142,6 +143,7 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
     let r = ctx.content_rect();
     let v = app.view();
     json!({
+        "tabStripRatio": crate::tabs::tab_strip_ratio(app),
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
         "window": [r.width(), r.height()],
         "grid": app.grid.cells_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
@@ -178,6 +180,29 @@ fn editor_json(app: &SheetApp, e: &crate::editor::EditState) -> Json {
         });
     let text = if hidden { Json::Null } else { json!(e.text) };
     json!({"cell": e.cell.a1(), "text": text, "hidden": hidden, "formulaBar": e.from_formula_bar, "point": e.can_point(), "python": e.python})
+}
+
+/// Positions the active sheet view without running a document command or moving the selection.
+fn scroll_to(app: &mut SheetApp, p: &Json) -> Outcome {
+    let Some(offsets) = p.as_object().filter(|o| !o.is_empty() && o.keys().all(|k| matches!(k.as_str(), "x" | "y"))) else {
+        return err("expected x and/or y scroll offsets for the active sheet");
+    };
+    let mut scroll = app.view().scroll;
+    for (axis, component) in [("x", &mut scroll.x), ("y", &mut scroll.y)] {
+        if let Some(offset) = offsets.get(axis) {
+            let Some(offset) = offset.as_f64().map(|n| n as f32).filter(|n| n.is_finite()) else {
+                return err(format!("`{axis}` must be a finite scroll offset"));
+            };
+            *component = offset.max(0.0);
+        }
+    }
+    let Some(view) = app.view_mut() else { return err("no active sheet") };
+    view.scroll = scroll;
+    // A selection command earlier in the same control batch may still have a reveal queued.
+    app.grid.ensure_visible = false;
+    app.grid.reveal_moving_end = false;
+    app.grid.reveal_from = None;
+    ok(Json::Null)
 }
 
 /// `ui.dialog.cancel`: closes the open dialog as its Cancel button does, going back to the sheet
@@ -278,6 +303,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 ("view.theme", "Display Theme", ""),
                 ("view.animations", "Animations", "{on?: bool} (toggles without it) → {on}"),
                 ("options.autoComplete", "Enable AutoComplete for cell values", "{on?: bool} (toggles without it) → {on}"),
+                ("options.editDirectlyInCells", "Edit cells on double-click", "{on?: bool} (toggles without it) → {on}"),
                 ("options.highlightActiveRow", "Highlight the active cell's row", "{on?: bool} (toggles without it) → {on}"),
                 (
                     "options.agents",
@@ -296,6 +322,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                     "{mode?: \"extend\" (F8) | \"add\" (Shift+F8) | \"off\"} → {mode}; {} reports the mode",
                 ),
                 ("ui.backstage", "File (Backstage view)", "{page?: home|new|open|info|saveAs|print|export|options|account|close}"),
+                ("ui.clearRecentFiles", "Clear recent files", ""),
                 (
                     "ui.printSettings",
                     "Print Settings",
@@ -317,6 +344,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         "engine.journal" => ok(json!(app.session.journal.iter().map(|(id, p)| json!({"command": id, "params": p})).collect::<Vec<_>>())),
         "document.inspect" | "sheet.read" | "cell.get" | "selection.stats" => wrap(direct(app, method, p, false)),
         "ui.inspect" => ok(inspect(app, ctx)),
+        "view.scrollTo" => scroll_to(app, p),
         "ui.ribbon" => {
             app.ui.ribbon_tab = s("tab").unwrap_or("Home").to_string();
             app.ui.ribbon_collapsed = false;
@@ -341,6 +369,21 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 o.insert("formulaBar".into(), json!(app.session.prefs.formula_bar));
             }
             ok(out)
+        }
+        "view.setTabStripRatio" => {
+            let Some(ratio) = p
+                .as_object()
+                .filter(|params| params.len() == 1)
+                .and_then(|params| params.get("ratio"))
+                .and_then(Json::as_f64)
+                .filter(|ratio| ratio.is_finite())
+            else {
+                return err("expected a finite tab strip ratio");
+            };
+            match crate::tabs::set_tab_strip_ratio(app, ratio) {
+                Ok(()) => ok(Json::Null),
+                Err(message) => err(message),
+            }
         }
         "ui.dialog" => {
             app.open_dialog(s("name").unwrap_or(""), p.clone());
@@ -382,7 +425,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                     }
                     let params = crate::dialogs::build_params(&d);
                     let home = app.ui_window();
-                    let r = app.run(cmd, params);
+                    let r = d.validate_page_setup_target(app).and_then(|()| app.run(cmd, params));
                     if r.is_err() {
                         app.return_dialog(home, d);
                     }
