@@ -1201,6 +1201,7 @@ fn web_save_harness() -> (egui_kittest::Harness<'static, SheetApp>, gridcraft_ui
 fn save_as(h: &mut egui_kittest::Harness<'static, SheetApp>) {
     h.state_mut().open_dialog("saveAs", serde_json::json!({}));
     h.run_steps(2);
+}
 
 /// A workbook with a sheet left out of whole-workbook printing, saved as `path` before it was marked.
 fn marked_after_saving(services: Services, path: &str) -> egui_kittest::Harness<'static, SheetApp> {
