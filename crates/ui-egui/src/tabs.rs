@@ -330,6 +330,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     if renaming {
                                         let mut text = app.grid.rename_text.clone();
                                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(6.0, 5.0))));
+                                        let return_key = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter);
                                         let ed = child
                                             .add(egui::TextEdit::singleline(&mut text).font(theme::ui_font(13.0)).desired_width(r.width() - 12.0))
                                             .accessible_name(app.ui.language.tr("Sheet Name"));
@@ -338,6 +339,14 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                             ed.request_focus();
                                         }
                                         if ed.lost_focus() {
+                                            let pointer_pressed_outside_editor = ui.input(|input| {
+                                                input.events.iter().any(|event| {
+                                                    matches!(event, egui::Event::PointerButton { pos, pressed: true, .. } if !ed.rect.contains(*pos))
+                                                })
+                                            });
+                                            if !pointer_pressed_outside_editor {
+                                                ui.input_mut(|input| input.consume_shortcut(&return_key));
+                                            }
                                             if !crate::framework::escape_pressed(ui.ctx()) && text != name {
                                                 app.run_or_alert("sheet.rename", json!({"sheet": i, "name": text}));
                                             }
