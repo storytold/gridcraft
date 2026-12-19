@@ -734,11 +734,23 @@ fn same_content(a: Option<&gridcraft_model::Cell>, b: Option<&gridcraft_model::C
     }
 }
 
+/// Indent in sheet pixels for a cell; centered alignments do not apply indent.
+pub(crate) fn cell_indent(align: gridcraft_model::HAlign, indent: u8, value: &gridcraft_core::Value, indent_width: f32) -> f32 {
+    if matches!(align, gridcraft_model::HAlign::Center | gridcraft_model::HAlign::CenterAcross | gridcraft_model::HAlign::Distributed)
+        || (align == gridcraft_model::HAlign::General && matches!(value, gridcraft_core::Value::Bool(_) | gridcraft_core::Value::Error(_)))
+    {
+        0.0
+    } else {
+        f32::from(indent) * indent_width
+    }
+}
+
 /// Lines a single text line needs when word-wrapped into `width` points. The grid wraps whole
 /// words (egui's LayoutJob), so dividing the total width by the column width undercounts: each
 /// drawn line ends early at the last word that fits. A word wider than the column breaks
-/// mid-word, the way egui does. (#1969)
+/// mid-word, the way egui does, without splitting a single grapheme across lines. (#1969)
 fn wrapped_line_count(line: &str, width: f32, size: f32, bold: bool) -> f32 {
+    use unicode_segmentation::UnicodeSegmentation;
     let word_w = |w: &str| crate::cmd::format::approx_text_width(w, size, bold);
     let space_w = word_w(" ");
     let mut lines = 1.0f32;
@@ -746,13 +758,20 @@ fn wrapped_line_count(line: &str, width: f32, size: f32, bold: bool) -> f32 {
     for word in line.split_whitespace() {
         let w = word_w(word);
         if w > width {
-            // wider than the column: egui fills the current line, then breaks it across lines
+            // wider than the column: egui fills the current line, then breaks mid-word on graphemes
             if used > 0.0 {
                 lines += 1.0;
+                used = 0.0;
             }
-            let chunks = (w / width).ceil();
-            lines += chunks - 1.0;
-            used = w - (chunks - 1.0) * width;
+            for g in word.graphemes(true) {
+                let gw = word_w(g);
+                if used > 0.0 && used + gw > width {
+                    lines += 1.0;
+                    used = gw;
+                } else {
+                    used += gw;
+                }
+            }
             continue;
         }
         let gap = if used > 0.0 { space_w } else { 0.0 };
@@ -912,7 +931,8 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
             // Each explicit line break starts a new line, and the column width can fold it further.
             if st.align.wrap && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
                 let text = crate::display::cell_text(wb, sh, at);
-                let w = sh.col_width(c).max(1.0) - 6.0;
+                let indent = cell_indent(st.align.h, st.align.indent, &cell.value, wb.indent_width());
+                let w = sh.col_width(c).max(1.0) - 6.0 - indent;
                 lines = text.lines().map(|l| wrapped_line_count(l, w.max(1.0), size, st.font.bold)).sum::<f32>().max(1.0);
             }
         } else if st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE {

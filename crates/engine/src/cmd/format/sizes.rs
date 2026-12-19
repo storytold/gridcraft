@@ -221,7 +221,7 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
             }
             for (first, last) in runs {
                 let span = RangeRef::new(CellRef::new(u.start.row, first), CellRef::new(u.end.row, last));
-                for (cell, _) in sh.cells.iter_range(span) {
+                for (cell, cell_data) in sh.cells.iter_range(span) {
                     if !cols.contains(&cell.col) {
                         continue;
                     }
@@ -235,6 +235,8 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
                     let table_font = sh.table_at(cell).map(|t| crate::tables::table_cell_style(&cx.wb, si, t, cell).font);
                     let font = table_font.as_ref().unwrap_or(&st.font);
                     let text = crate::display::cell_text(&cx.wb, sh, cell);
+                    let value = sh.value_ref(cell).unwrap_or(&cell_data.value);
+                    let indent = crate::cmd::cell_indent(st.align.h, st.align.indent, value, cx.wb.indent_width());
                     for line in text.lines() {
                         let w = match &measure {
                             Some(m) => {
@@ -251,7 +253,7 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
                             }
                             None => approx_text_width(line, font.size, font.bold),
                         };
-                        let w = w + 6.0 + st.align.indent as f32 * 9.0 + sh.filter_button_space(cell);
+                        let w = w + 6.0 + indent + sh.filter_button_space(cell);
                         let max = maxes.entry(cell.col).or_insert(0.0);
                         *max = max.max(w);
                     }

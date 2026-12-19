@@ -918,10 +918,10 @@ fn widen_for_numbers(s: &mut Session, p: &Json) -> Result<Json> {
                     break;
                 }
                 budget -= 1;
-                if !matches!(sh.value_ref(c), Some(gridcraft_core::Value::Number(_)))
-                    || sh.cols.get(&c.col).is_some_and(|i| i.custom || i.hidden)
-                    || in_merge(c)
-                {
+                let Some(val) = sh.value_ref(c) else {
+                    continue;
+                };
+                if !matches!(val, gridcraft_core::Value::Number(_)) || sh.cols.get(&c.col).is_some_and(|i| i.custom || i.hidden) || in_merge(c) {
                     continue;
                 }
                 let id = sh.style_id(c);
@@ -935,7 +935,7 @@ fn widen_for_numbers(s: &mut Session, p: &Json) -> Result<Json> {
                     Some(m) => m(t, &st.font, exact),
                     None => approx_text_width(t, st.font.size, st.font.bold),
                 });
-                let w = w + 6.0 + st.align.indent as f32 * 9.0;
+                let w = w + 6.0 + super::cell_indent(st.align.h, st.align.indent, val, cx.wb.indent_width());
                 let e = need.entry(c.col).or_insert(0.0);
                 *e = e.max(w);
             }
@@ -1348,5 +1348,174 @@ mod tests {
     fn width_units() {
         assert_eq!(chars_to_points(8.43), 64.0);
         assert!((points_to_chars(64.0) - 8.43).abs() < 0.01);
+    }
+
+    #[test]
+    fn autofit_adds_the_normal_fonts_indent() {
+        let measure_diff = |normal_font: Option<(&str, f32)>| {
+            let mut s = crate::Session::new();
+            s.new_workbook();
+            if let Some((name, size)) = normal_font {
+                let d = s.doc_mut().unwrap();
+                let mut wb = (*d.wb).clone();
+                let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+                normal.font.name = name.into();
+                normal.font.size = size;
+                wb.styles = gridcraft_model::StyleTable::with_default(normal);
+                d.wb = std::sync::Arc::new(wb);
+            }
+            s.execute("cell.set", json!({"cell": "A1", "input": "Sample"})).unwrap();
+            s.execute("cell.set", json!({"cell": "B1", "input": "Sample"})).unwrap();
+            s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"indent": 2}}})).unwrap();
+            s.execute("home.autofitColumnWidth", json!({"cols": "A:B"})).unwrap();
+            col(&s, 1).0 - col(&s, 0).0
+        };
+        assert_eq!(measure_diff(None), 18.0, "Calibri 11 uses 9 px per indent level");
+        assert_eq!(measure_diff(Some(("Arial", 10.0))), 24.0, "Arial 10 uses 12 px per indent level");
+    }
+
+    #[test]
+    fn autofit_ignores_unused_indent_for_centered_cells() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        {
+            let d = s.doc_mut().unwrap();
+            let mut wb = (*d.wb).clone();
+            let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+            normal.font.name = "Courier New".into();
+            normal.font.size = 10.0;
+            wb.styles = gridcraft_model::StyleTable::with_default(normal);
+            d.wb = std::sync::Arc::new(wb);
+        }
+        s.execute("cell.set", json!({"cell": "A1", "input": "Sample"})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": "Sample"})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"align": {"h": "Center"}}})).unwrap();
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"h": "Center", "indent": 2}}})).unwrap();
+        s.execute("home.autofitColumnWidth", json!({"cols": "A:B"})).unwrap();
+        assert_eq!(col(&s, 1).0, col(&s, 0).0, "centered indented column must match plain centered column");
+    }
+
+    #[test]
+    fn autofit_uses_spilled_value_for_general_indent() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        {
+            let d = s.doc_mut().unwrap();
+            let mut wb = (*d.wb).clone();
+            let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+            normal.font.name = "Courier New".into();
+            normal.font.size = 10.0;
+            wb.styles = gridcraft_model::StyleTable::with_default(normal);
+            d.wb = std::sync::Arc::new(wb);
+        }
+        // Spilled Boolean under General alignment is centered, so indent must not widen column B.
+        s.execute("cell.set", json!({"cell": "A1", "input": "={TRUE,TRUE}"})).unwrap();
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"align": {"h": "General", "indent": 2}}})).unwrap();
+        // Spilled text under General alignment stays left-aligned and keeps its 48 px indent.
+        s.execute("cell.set", json!({"cell": "C1", "input": "={\"Hi\",\"Hi\"}"})).unwrap();
+        s.execute("home.formatCells", json!({"range": "D1", "style": {"align": {"h": "General", "indent": 2}}})).unwrap();
+        s.execute("home.autofitColumnWidth", json!({"cols": "A:D"})).unwrap();
+        assert_eq!(col(&s, 1).0, col(&s, 0).0, "spilled General Boolean must not reserve unused indent");
+        assert_eq!(col(&s, 3).0 - col(&s, 2).0, 48.0, "spilled General text must keep its Normal-font indent");
+    }
+
+    #[test]
+    fn row_autofit_reserves_indent_for_wrapped_non_centered_text() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        {
+            let d = s.doc_mut().unwrap();
+            let mut wb = (*d.wb).clone();
+            let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+            normal.font.name = "Courier New".into();
+            normal.font.size = 10.0;
+            wb.styles = gridcraft_model::StyleTable::with_default(normal);
+            d.wb = std::sync::Arc::new(wb);
+        }
+        // Courier New 10 gives 48 px at indent=2. In a 72 px column, "Hello World" fits on 1 line
+        // without indent (66 px usable), but wraps onto multiple lines with 48 px indent (18 px usable).
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 72})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "Hello World"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A1", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "wrap": true}}}),
+        )
+        .unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "Hello World"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A2", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "indent": 2, "wrap": true}}}),
+        )
+        .unwrap();
+        s.execute("cell.set", json!({"cell": "A3", "input": "Hello World"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A3", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Center", "indent": 2, "wrap": true}}}),
+        )
+        .unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(
+            sh.row_height(1) > sh.row_height(0),
+            "wrapped left-indented row should grow for wrapped lines ({} vs {})",
+            sh.row_height(1),
+            sh.row_height(0)
+        );
+        assert_eq!(sh.row_height(2), sh.row_height(0), "wrapped centered-indented row must ignore unused indent");
+    }
+
+    #[test]
+    fn row_autofit_keeps_single_grapheme_on_one_line_when_indent_fills_column() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        // Calibri 11 gives 18 px at indent=2, leaving 0 px usable inside a 24 px column (24 - 6 - 18).
+        // A single grapheme ("W") must still count as one wrapped line, not 13 lines.
+        s.execute("home.columnWidth", json!({"cols": "A:A", "width": 24})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "W"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A1", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "wrap": true}}}),
+        )
+        .unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "W"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A2", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "indent": 2, "wrap": true}}}),
+        )
+        .unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.row_height(1), sh.row_height(0), "single grapheme must stay one line tall ({} vs {})", sh.row_height(1), sh.row_height(0));
+
+        // With Courier New 10 (48 px at indent=2) in a 72 px column, 18 px remain — only one
+        // Calibri 11 "W" (~12.47 px) fits per line, so "WWWW" needs 4 lines (same as "W\nW\nW\nW").
+        {
+            let d = s.doc_mut().unwrap();
+            let mut wb = (*d.wb).clone();
+            let mut normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).clone();
+            normal.font.name = "Courier New".into();
+            normal.font.size = 10.0;
+            wb.styles = gridcraft_model::StyleTable::with_default(normal);
+            d.wb = std::sync::Arc::new(wb);
+        }
+        s.execute("home.columnWidth", json!({"cols": "B:B", "width": 72})).unwrap();
+        s.execute("cell.set", json!({"cell": "B3", "input": "WWWW"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "B3", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "indent": 2, "wrap": true}}}),
+        )
+        .unwrap();
+        s.execute("cell.set", json!({"cell": "B4", "input": "W\nW\nW\nW"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "B4", "style": {"font": {"name": "Calibri", "size": 11.0}, "align": {"h": "Left", "wrap": true}}}),
+        )
+        .unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(
+            sh.row_height(2),
+            sh.row_height(3),
+            "four wide graphemes in 18 px must count four lines ({} vs {})",
+            sh.row_height(2),
+            sh.row_height(3)
+        );
     }
 }

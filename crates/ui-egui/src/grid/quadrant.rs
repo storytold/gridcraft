@@ -371,12 +371,24 @@ pub(crate) fn paint_checkbox(p: &egui::Painter, rect: Rect, size: f32, on: bool)
     }
 }
 
-fn text_overflows_cell(numeric: bool, value: &Value, rotation: i16, width: f32, rect_width: f32, pad: f32) -> bool {
-    !numeric && !matches!(value, Value::Number(_)) && rotation.abs() != 90 && width > rect_width - 2.0 * pad
+fn effective_indent(indent: u8, indent_width: f32, zoom: f32, halign: HAlign) -> f32 {
+    if matches!(halign, HAlign::Center | HAlign::CenterAcross | HAlign::Distributed) { 0.0 } else { f32::from(indent) * indent_width * zoom }
+}
+
+fn text_overflows_cell(numeric: bool, value: &Value, rotation: i16, has_fill: bool, width: f32, rect_width: f32, pad: f32) -> bool {
+    !numeric && !matches!(value, Value::Number(_)) && !has_fill && rotation.abs() != 90 && width > rect_width - 2.0 * pad
 }
 
 fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: u32, in_merge: bool) -> bool {
     filter_space == 0.0 && (overflows || across_end > col) && !in_merge
+}
+
+fn can_shrink_horizontal(alignment: &gridcraft_engine::model::Alignment, rotated: bool) -> bool {
+    alignment.shrink && !alignment.wrap && !rotated && alignment.h != HAlign::Fill
+}
+
+fn general_display_span(fit_span: f32, char_w: f32, shrink: bool) -> f32 {
+    if shrink { fit_span.max(11.0 * char_w + 4.0) } else { fit_span }
 }
 
 fn number_fit_span(value: &Value, alignment: &gridcraft_engine::model::Alignment, show_formulas: bool, horizontal: f32, height: f32) -> f32 {
@@ -437,9 +449,13 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     let bold_dx = |size: f32| if embolden { (size / 36.0).max(1.0 / ppp) } else { 0.0 };
     // Digits fit by the cell's own font and size, not the default 11pt (9pt marks in narrow columns).
     let char_w = p.layout_no_wrap("0".to_string(), font.clone(), Color32::PLACEHOLDER).size().x.max(1.0);
+    let rotated = st.align.rotation != 0 && st.align.rotation != 255;
     let avail_w = rect.right() - text_left;
-    let fit_span = number_fit_span(&v, &st.align, sh.show_formulas, avail_w, rect.height());
-    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, fit_span / z.max(0.1) * z, char_w);
+    let number_indent = effective_indent(st.align.indent, wb.indent_width(), z, st.align.h);
+    let fit_span = number_fit_span(&v, &st.align, sh.show_formulas, (avail_w - number_indent).max(0.0), rect.height());
+    let shrink_general = can_shrink_horizontal(&st.align, rotated);
+    let display_span = general_display_span(fit_span, char_w, shrink_general);
+    let (mut text, ncolor, numeric, fill_char) = display_text(wb, sh, c, &v, st, display_span, char_w);
     if sh.show_formulas && sh.cell(c).is_some_and(|cell| cell.formula.is_some()) {
         text = crate::formula_locale::display(&text, crate::i18n::current(p.ctx()).formula_locale(), wb, si);
     }
@@ -458,9 +474,8 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
         },
         h => painted_halign(h, geo.rtl),
     };
-    let indent = st.align.indent as f32 * 9.0 * z;
+    let indent = effective_indent(st.align.indent, wb.indent_width(), z, halign);
     let pad = 2.5 * z;
-    let rotated = st.align.rotation != 0 && st.align.rotation != 255;
     let can_wrap = gridcraft_engine::display::cell_can_wrap(wb, sh, c, &v);
     // Rotated text wraps along its own direction (below), not across the column width.
     if !rotated && can_wrap && (st.align.wrap || st.align.h == HAlign::Justify) {
@@ -493,9 +508,7 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     // Shrink to fit: too-wide content is drawn in a smaller font so it fits the cell (or the
     // merged area): it neither spills, nor is clipped, nor turns into ####.
     // Wrap Text takes precedence even for values that stay on one line.
-    let small = (st.align.shrink && !st.align.wrap && !rotated && st.align.h != HAlign::Fill && fill_char.is_none())
-        .then(|| shrink_font(p, &first_line, &font, avail_w - 2.0 * pad - indent))
-        .flatten();
+    let small = (shrink_general && fill_char.is_none()).then(|| shrink_font(p, &first_line, &font, avail_w - 2.0 * pad - indent)).flatten();
     let shrunk = small.is_some();
     let font = small.unwrap_or(font);
     let layout = |text: String| {
@@ -507,7 +520,7 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     let mut galley = layout(first_line.clone());
     let mut w = galley.size().x;
     // Wrapped upright numbers fit along the cell's height. Repeat fills keep their column span.
-    let number_avail = fill_char.map_or(fit_span, |_| avail_w) - 2.0 * pad;
+    let number_avail = (fill_char.map_or(fit_span, |_| (avail_w - indent).max(0.0)) - 2.0 * pad).max(0.0);
     let hashed = !shrunk && (numeric || matches!(v, Value::Number(_))) && w > number_avail && st.align.h != HAlign::Fill;
     if hashed {
         // Measured on `#` itself: it is wider than `0` in some fonts, and #### must fit its cell.
@@ -525,7 +538,7 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
         let base_w = w;
         let cw = p.layout_no_wrap(ch.to_string(), font.clone(), color).size().x.max(1.0);
         // A merged cell's width counts offscreen columns: no screen shows more repeats than this.
-        let n = ((((avail_w - 2.0 * pad) - base_w) / cw).floor().max(0.0) as usize).min(MAX_FILL_REPEATS);
+        let n = ((((avail_w - 2.0 * pad - indent) - base_w) / cw).floor().max(0.0) as usize).min(MAX_FILL_REPEATS);
         let mut s = first_line.clone();
         if first_line.is_char_boundary(pos) {
             s.insert_str(pos, &ch.to_string().repeat(n));
@@ -544,7 +557,8 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     };
     // Overflow into empty neighbours for text (not upright text, whose width is its line height).
     let mut clip = *rect;
-    let overflows = text_overflows_cell(numeric, &v, st.align.rotation, w, rect.width(), pad);
+    let span = w + indent;
+    let overflows = text_overflows_cell(numeric, &v, st.align.rotation, fill_char.is_some(), span, rect.width(), pad);
     if should_expand_text(filter_space, overflows, across_end, c.col, in_merge(c).is_some()) {
         let mut right = rect.right();
         let mut left = rect.left();
@@ -553,14 +567,14 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
         }
         if matches!(halign, HAlign::Left | HAlign::Center | HAlign::Justify) {
             let mut cc = c.col + 1;
-            while right - rect.left() < w + 2.0 * pad && cc < MAX_COLS && empty_ok(CellRef::new(c.row, cc)) && cc <= c1 + 20 {
+            while right - rect.left() < span + 2.0 * pad && cc < MAX_COLS && empty_ok(CellRef::new(c.row, cc)) && cc <= c1 + 20 {
                 right = geo.x_end(sh, cc);
                 cc += 1;
             }
         }
         if matches!(halign, HAlign::Right | HAlign::Center) {
             let mut cc = c.col;
-            while rect.right() - left < w + 2.0 * pad && cc > 0 && empty_ok(CellRef::new(c.row, cc - 1)) && cc + 20 > c0 {
+            while rect.right() - left < span + 2.0 * pad && cc > 0 && empty_ok(CellRef::new(c.row, cc - 1)) && cc + 20 > c0 {
                 cc -= 1;
                 left = geo.x(sh, cc);
             }

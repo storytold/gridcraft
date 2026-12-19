@@ -678,6 +678,12 @@ fn reference_name(formula: &str) -> Option<String> {
 }
 
 impl Workbook {
+    /// Width of one cell indent level, in 96-dpi sheet pixels, derived from the workbook's
+    /// Normal style (`StyleId::DEFAULT`) font.
+    pub fn indent_width(&self) -> f32 {
+        crate::style::indent_width(&self.styles.get(crate::StyleId::DEFAULT).font)
+    }
+
     /// Rewrites every reference the workbook holds with `f`, given where each is held, in one
     /// place: cell formulas (keeping their array and spill kind), defined names, conditional
     /// formats and data validation (written for their range's top-left cell, so they move as
