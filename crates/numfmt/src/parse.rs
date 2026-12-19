@@ -125,6 +125,14 @@ impl Cond {
     }
 }
 
+/// A `[$-F800]` / `[$-F400]` tag: the system long date or long time, which the region decides
+/// (the tokens that follow the tag in the code are only the fallback).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum System {
+    LongDate,
+    LongTime,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SecKind {
     Number,
@@ -154,6 +162,7 @@ pub(crate) struct Section {
     /// The section also carried the gannen tag (`[$-ja-JP-x-gannen]`, `[$-x-gannen411]`): era
     /// year 1 shows `元`.
     pub gannen: bool,
+    pub system: Option<System>,
     /// Date sections: the most digits of any `.0`/`.00`/`.000` part (at most 3), which decides how
     /// the time of day is rounded.
     pub sub_digits: u8,
@@ -294,6 +303,7 @@ struct Raw {
     color: Option<FormatColor>,
     cond: Option<Cond>,
     currency: bool,
+    system: Option<System>,
     calendar: Calendar,
     /// The section's calendar prefix as written, `'1'` or `'2'` (whether or not a locale tag
     /// cancels it).
@@ -328,6 +338,7 @@ fn tokenize(src: &str) -> Raw {
         color: None,
         cond: None,
         currency: false,
+        system: None,
         calendar: Calendar::Gregorian,
         prefix: None,
         invalid: false,
@@ -398,7 +409,10 @@ fn tokenize(src: &str) -> Raw {
             '[' => {
                 if let Some(next) = bracket_end(&cs, i, last_close) {
                     let content: String = cs.get(i + 1..next - 1).unwrap_or(&[]).iter().collect();
-                    bracket(&mut raw_parts(toks, &mut raw.color, &mut raw.cond, &mut raw.currency, &mut raw.japanese, &mut raw.gannen), &content);
+                    bracket(
+                        &mut raw_parts(toks, &mut raw.color, &mut raw.cond, &mut raw.currency, &mut raw.japanese, &mut raw.gannen, &mut raw.system),
+                        &content,
+                    );
                     i = next;
                 } else {
                     push_lit(toks, "[");
@@ -555,8 +569,10 @@ struct RawParts<'a> {
     currency: &'a mut bool,
     japanese: &'a mut bool,
     gannen: &'a mut bool,
+    system: &'a mut Option<System>,
 }
 
+/// Bundles the section fields a `[...]` tag can set, so [`bracket`] takes one argument.
 fn raw_parts<'a>(
     toks: &'a mut Vec<Tok>,
     color: &'a mut Option<FormatColor>,
@@ -564,8 +580,9 @@ fn raw_parts<'a>(
     currency: &'a mut bool,
     japanese: &'a mut bool,
     gannen: &'a mut bool,
+    system: &'a mut Option<System>,
 ) -> RawParts<'a> {
-    RawParts { toks, color, cond, currency, japanese, gannen }
+    RawParts { toks, color, cond, currency, system, japanese, gannen }
 }
 
 /// `[$-411]`, `[$-ja]` and `[$-ja-JP]` select the Japanese calendar; the tag also says whether
@@ -594,6 +611,18 @@ fn bracket(p: &mut RawParts<'_>, content: &str) {
             *p.cond = Some(c);
         }
         return;
+    }
+    // The system long date and time: `[$-F800]`, `[$-F400]`, or the newer `[$-x-sysdate]`.
+    match lc.as_str() {
+        "$-f800" | "$-x-sysdate" => {
+            *p.system = Some(System::LongDate);
+            return;
+        }
+        "$-f400" | "$-x-systime" => {
+            *p.system = Some(System::LongTime);
+            return;
+        }
+        _ => {}
     }
     if let Some(body) = content.strip_prefix('$') {
         if let Some(gannen) = japanese_tag(&lc) {
@@ -628,7 +657,7 @@ fn date_part(t: &Tok) -> Option<DatePart> {
 }
 
 fn analyze(raw: Raw) -> Section {
-    let Raw { mut toks, color, cond, currency, calendar, prefix, invalid, japanese, gannen } = raw;
+    let Raw { mut toks, color, cond, currency, system, calendar, prefix, invalid, japanese, gannen } = raw;
     // `g` and `e` mean an era name and an era year only in a Japanese-calendar section, so they
     // are resolved here, once the section's bracket tags (which may follow them) have been read.
     for t in toks.iter_mut() {
@@ -642,7 +671,7 @@ fn analyze(raw: Raw) -> Section {
         };
         *t = resolved;
     }
-    let is_date = toks.iter().any(|t| matches!(t, Tok::Date(_)));
+    let is_date = system.is_some() || toks.iter().any(|t| matches!(t, Tok::Date(_)));
     let has_general = toks.iter().any(|t| matches!(t, Tok::General));
     let mut sec = Section {
         toks: Vec::new(),
@@ -660,6 +689,7 @@ fn analyze(raw: Raw) -> Section {
         fill: toks.iter().any(|t| matches!(t, Tok::Fill(_))),
         japanese,
         gannen,
+        system,
         sub_digits: 0,
         needs_date: false,
         ampm: false,
