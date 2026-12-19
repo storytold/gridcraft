@@ -1402,7 +1402,6 @@ fn a_download_asks_before_it_drops_a_print_exclusion() {
     }
 }
 
-
 #[test]
 fn get_data_imports_a_csv_into_the_open_workbook_instead_of_replacing_it() {
     let dir = std::env::temp_dir().join(format!("gridcraft-get-data-{}", std::process::id()));
