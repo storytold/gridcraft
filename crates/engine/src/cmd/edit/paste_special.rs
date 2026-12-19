@@ -120,6 +120,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Notes on a protected sheet are locked: refuse the paste that would add or replace one.
     let notes_locked = crate::cmd::insert::links::check_notes_unlocked(s, dest_sheet).is_err();
+    let before_wb = s.doc()?.wb.clone();
     edit(s, |cx| {
         // Notes and column widths write no cell, formats and validation none unless linked (a linked
         // paste writes a formula into every cell): only the rest is an entry that grows a table.
@@ -136,6 +137,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         };
         let mut moved_formulas = std::collections::BTreeMap::new();
         let mut moved_pictures = std::collections::BTreeMap::new();
+        let mut moved_tables = Vec::new();
         // A cut moves the rules its cells hold now, not the clipboard's: rules cleared or added
         // since the cut would otherwise come back or be lost.
         let live_source = if cut_move { cx.wb.sheet(clip.sheet).cloned() } else { None };
@@ -144,13 +146,24 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             let source = cx.sheet_mut(clip.sheet)?;
             moved_pictures = source.cell_pictures.iter().filter(|(c, _)| src.contains(**c)).map(|(c, p)| (*c, p.clone())).collect();
             let taken = source.take_cells(src);
-            // Notes, hyperlinks and merged areas sit beside the cells, and a cut takes them
-            // with the block: the destination is written from the clipboard snapshot taken
-            // before the cut, so removing them here loses nothing and leaves the old place
-            // clean instead of leaving one merged block and one note behind.
+            // Notes, hyperlinks, merged areas and whole tables sit beside the cells, and a cut
+            // takes them with the block: the destination is written from the clipboard snapshot
+            // taken before the cut, so removing them here loses nothing and leaves the old place
+            // clean instead of leaving one merged block, one note, or an empty table shell behind.
             source.comments.retain(|c, _| !src.contains(*c));
             source.hyperlinks.retain(|c, _| !src.contains(*c));
             source.merges.retain(|m| !src.contains_range(m));
+            if clip.areas.is_empty() {
+                let mut kept = Vec::with_capacity(source.tables.len());
+                for t in std::mem::take(&mut source.tables) {
+                    if src.contains_range(&t.range) {
+                        moved_tables.push(t);
+                    } else {
+                        kept.push(t);
+                    }
+                }
+                source.tables = kept;
+            }
             for (c, _) in &taken {
                 cx.touch(clip.sheet, *c);
             }
@@ -428,6 +441,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     cols.cols.insert(pasted.start.col + dc, info);
                 }
             }
+        }
+        // Whole tables inside the copied or cut block travel with a plain Paste.
+        if cut_move {
+            move_pasted_tables(cx, &before_wb, (clip.sheet, dest_sheet), (&src_sheet_name, &dest_name), (src, at), moved_tables)?;
+        } else if what == What::All && !link && !transpose && !skip_blanks && op == "none" && clip.areas.is_empty() && skip_rows.is_empty() {
+            copy_pasted_tables(cx, &before_wb, (&src_wb, clip.sheet), (src, at), dest_sheet, (tiles_r, tiles_c), (h, w))?;
         }
         // Merged areas inside the copied block travel with it.
         if matches!(what, What::All | What::Formats) && !transpose {
@@ -799,4 +818,268 @@ pub(crate) fn check_python_fits(py: &gridcraft_model::PyCode, sheet: &str, at: C
         at.a1(),
         gridcraft_model::python::MAX_FORMULA_CHARS
     )))
+}
+
+fn collect_legacy_array_ranges(sh: &gridcraft_model::Sheet) -> Vec<RangeRef> {
+    sh.cells.iter().filter_map(|(_, x)| x.formula.as_ref().and_then(|f| f.array).filter(|a| !a.is_single())).collect()
+}
+
+fn check_formula_len(text: &str) -> Result<()> {
+    let body = text.strip_prefix('=').unwrap_or(text);
+    if body.len() > gridcraft_formula::MAX_FORMULA_LEN && body.chars().count() > gridcraft_formula::MAX_FORMULA_LEN {
+        return Err(EngineError::Other(format!("Formula is longer than {} characters.", gridcraft_formula::MAX_FORMULA_LEN)));
+    }
+    Ok(())
+}
+
+fn rebind_table_name(e: gridcraft_formula::Expr, old: &str, new: &str, shadowed: bool) -> gridcraft_formula::Expr {
+    if old.eq_ignore_ascii_case(new) {
+        return e;
+    }
+    let mut bound = Vec::new();
+    crate::cmd::insert::table::map_scoped(e, &mut bound, &mut |x, bound| match x {
+        gridcraft_formula::Expr::Struct(mut st) if st.table.eq_ignore_ascii_case(old) => {
+            st.table = new.to_string();
+            gridcraft_formula::Expr::Struct(st)
+        }
+        gridcraft_formula::Expr::Name(n) if !shadowed && n.eq_ignore_ascii_case(old) && !bound.iter().any(|b| b.eq_ignore_ascii_case(old)) => {
+            if bound.iter().any(|b| b.eq_ignore_ascii_case(new)) {
+                gridcraft_formula::Expr::Struct(gridcraft_formula::StructRef {
+                    table: new.to_string(),
+                    specifiers: vec![gridcraft_formula::StructItem::Data],
+                    col_start: None,
+                    col_end: None,
+                })
+            } else {
+                gridcraft_formula::Expr::Name(new.to_string())
+            }
+        }
+        other => other,
+    })
+}
+
+fn rebind_copied_table_cell_formulas(sh: &mut gridcraft_model::Sheet, range: RangeRef, old: &str, new: &str, shadowed: bool) -> Result<()> {
+    if old.eq_ignore_ascii_case(new) {
+        return Ok(());
+    }
+    let coords: Vec<CellRef> = range.iter().filter(|&c| sh.cells.get(c).is_some_and(|x| x.formula.is_some())).collect();
+    for c in coords {
+        if let Some(cell) = sh.cells.get_mut(c)
+            && let Some(f) = &cell.formula
+            && let Some(expr) = f.expr()
+        {
+            let mut next = Formula::from_expr(rebind_table_name(expr, old, new, shadowed));
+            if next.text != f.text {
+                check_formula_len(&next.text)?;
+                next.array = f.array;
+                next.dynamic = f.dynamic;
+                cell.formula = Some(std::sync::Arc::new(next));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn relocate_table_formula(text: &str, transform: impl FnOnce(gridcraft_formula::Expr) -> gridcraft_formula::Expr) -> Result<String> {
+    let has_eq = text.starts_with('=');
+    let Ok(expr) = gridcraft_formula::parse(text) else { return Ok(text.to_string()) };
+    let out = gridcraft_formula::print(&transform(expr));
+    check_formula_len(&out)?;
+    Ok(if has_eq { format!("={out}") } else { out })
+}
+
+fn relocate_table_column_formulas(
+    t: &mut gridcraft_model::Table,
+    mut transform: impl FnMut(gridcraft_formula::Expr) -> gridcraft_formula::Expr,
+) -> Result<()> {
+    for col in &mut t.columns {
+        if let Some(f) = col.formula.as_deref()
+            && !f.is_empty()
+        {
+            col.formula = Some(relocate_table_formula(f, &mut transform)?);
+        }
+        if col.totals == gridcraft_model::TotalsFn::Custom
+            && let Some(f) = col.totals_label.as_deref()
+            && !f.is_empty()
+        {
+            col.totals_label = Some(relocate_table_formula(f, &mut transform)?);
+        }
+    }
+    Ok(())
+}
+
+fn move_pasted_tables(
+    cx: &mut crate::cmd::Ctx<'_>,
+    before_wb: &gridcraft_model::Workbook,
+    (src_sheet, dest_sheet): (usize, usize),
+    (src_sheet_name, dest_name): (&str, &str),
+    (src, at): (RangeRef, CellRef),
+    moved_tables: Vec<gridcraft_model::Table>,
+) -> Result<()> {
+    if moved_tables.is_empty() {
+        return Ok(());
+    }
+    // Setting `cx.structural = true` below bypasses commit's array check; enforce it for the cell
+    // writes already made in this edit.
+    crate::cmd::check_arrays(before_wb, &cx.wb)?;
+    let legacy_arrays = cx.wb.sheet(dest_sheet).map(collect_legacy_array_ranges).unwrap_or_default();
+    let dr = at.row as i64 - src.start.row as i64;
+    let dc = at.col as i64 - src.start.col as i64;
+    let move_edit = if dest_sheet == src_sheet {
+        gridcraft_formula::adjust::Edit::Move { from: src, to_row: at.row, to_col: at.col }
+    } else {
+        gridcraft_formula::adjust::Edit::MoveToSheet { from: src, to_sheet: dest_name.to_string(), to_row: at.row, to_col: at.col }
+    };
+    for mut t in moved_tables {
+        let Some(a) = t.range.start.offset(dr, dc) else { continue };
+        let Some(b) = t.range.end.offset(dr, dc) else { continue };
+        let dest_range = RangeRef::new(a, b);
+        if cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.tables.iter().any(|existing| existing.range.intersects(&dest_range))) {
+            return Err(EngineError::Other("A table can't overlap another table.".into()));
+        }
+        if legacy_arrays.iter().any(|a| a.intersects(&dest_range)) {
+            return Err(EngineError::Other("Multi-cell array formulas aren't allowed in tables.".into()));
+        }
+        relocate_table_column_formulas(&mut t, |e| {
+            let e = if dest_sheet != src_sheet {
+                e.map(&mut |x| match x {
+                    gridcraft_formula::Expr::Ref(mut r) if r.sheet == gridcraft_formula::SheetSel::Current => {
+                        r.sheet = gridcraft_formula::SheetSel::Named(src_sheet_name.to_string());
+                        gridcraft_formula::Expr::Ref(r)
+                    }
+                    other => other,
+                })
+            } else {
+                e
+            };
+            gridcraft_formula::adjust::adjust(e, dest_name, src_sheet_name, &move_edit)
+        })?;
+        t.range = dest_range;
+        if dest_sheet != src_sheet || dr != 0 {
+            t.filter.clear();
+        }
+        let sh = cx.sheet_mut(dest_sheet)?;
+        sh.merges.retain(|m| !m.intersects(&dest_range));
+        sh.tables.push(t);
+        cx.structural = true;
+    }
+    Ok(())
+}
+
+fn copy_pasted_tables(
+    cx: &mut crate::cmd::Ctx<'_>,
+    before_wb: &gridcraft_model::Workbook,
+    (src_wb, src_sheet_idx): (&gridcraft_model::Workbook, usize),
+    (src, at): (RangeRef, CellRef),
+    dest_sheet: usize,
+    (tiles_r, tiles_c): (u32, u32),
+    (h, w): (u32, u32),
+) -> Result<()> {
+    let Some(src_sheet) = src_wb.sheet(src_sheet_idx) else { return Ok(()) };
+    let src_tables: Vec<&gridcraft_model::Table> = src_sheet.tables.iter().filter(|t| src.contains_range(&t.range)).collect();
+    if src_tables.is_empty() {
+        return Ok(());
+    }
+    // Setting `cx.structural = true` below bypasses commit's array check; enforce it for the cell
+    // writes already made in this edit.
+    crate::cmd::check_arrays(before_wb, &cx.wb)?;
+    let legacy_arrays = cx.wb.sheet(dest_sheet).map(collect_legacy_array_ranges).unwrap_or_default();
+    let mut names = TableNameAllocator::new(&cx.wb);
+    for tr in 0..tiles_r {
+        for tc in 0..tiles_c {
+            for t in &src_tables {
+                let off_r = t.range.start.row - src.start.row;
+                let off_c = t.range.start.col - src.start.col;
+                let Some(a) = at.offset(i64::from(tr * h + off_r), i64::from(tc * w + off_c)) else { continue };
+                let Some(b) = a.offset(i64::from(t.range.height()) - 1, i64::from(t.range.width()) - 1) else { continue };
+                let dest_range = RangeRef::new(a, b);
+                if cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.tables.iter().any(|existing| existing.range.intersects(&dest_range))) {
+                    continue;
+                }
+                if legacy_arrays.iter().any(|a| a.intersects(&dest_range)) {
+                    return Err(EngineError::Other("Multi-cell array formulas aren't allowed in tables.".into()));
+                }
+                let id = cx.wb.next_object_id();
+                let name = names.allocate(&t.name);
+                let shadowed = src_wb.name(&t.name, src_sheet_idx).is_some();
+                let mut copy = (*t).clone();
+                copy.id = id;
+                copy.name = name;
+                let dr = dest_range.start.row as i64 - t.range.start.row as i64;
+                let dc = dest_range.start.col as i64 - t.range.start.col as i64;
+                let new_name = copy.name.clone();
+                relocate_table_column_formulas(&mut copy, |e| {
+                    rebind_table_name(gridcraft_formula::adjust::shift_relative(e, dr, dc), &t.name, &new_name, shadowed)
+                })?;
+                for col in &mut copy.columns {
+                    col.xml = None;
+                    col.unique_name = None;
+                    col.query_field_id = None;
+                }
+                copy.range = dest_range;
+                copy.filter.clear();
+                copy.table_type = None;
+                copy.connection_id = None;
+                copy.query_table = None;
+                let sh = cx.sheet_mut(dest_sheet)?;
+                rebind_copied_table_cell_formulas(sh, dest_range, &t.name, &new_name, shadowed)?;
+                sh.merges.retain(|m| !m.intersects(&dest_range));
+                sh.tables.push(copy);
+                cx.structural = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Allocates unique, valid, length-bounded table names across all tiles of a single paste without
+/// re-scanning the workbook on every clone.
+struct TableNameAllocator {
+    taken: std::collections::HashSet<String>,
+    next_suffix: std::collections::HashMap<String, u32>,
+}
+
+impl TableNameAllocator {
+    fn new(wb: &gridcraft_model::Workbook) -> Self {
+        let mut taken = std::collections::HashSet::new();
+        for sh in &wb.sheets {
+            for t in &sh.tables {
+                taken.insert(t.name.to_ascii_lowercase());
+            }
+        }
+        for n in &wb.names {
+            taken.insert(n.name.to_ascii_lowercase());
+        }
+        Self { taken, next_suffix: std::collections::HashMap::new() }
+    }
+
+    fn allocate(&mut self, base: &str) -> String {
+        if !base.is_empty() && crate::cmd::insert::table::valid_table_name(base) && self.taken.insert(base.to_ascii_lowercase()) {
+            return base.to_string();
+        }
+        let stem = base.trim_end_matches(|c: char| c.is_ascii_digit());
+        let (raw_prefix, default_start) = if stem.is_empty() || !crate::cmd::insert::table::valid_table_name(stem) {
+            ("Table", 1u32)
+        } else if stem.len() < base.len() {
+            (stem, 1u32)
+        } else {
+            (stem, 2u32)
+        };
+        let probe = format!("{raw_prefix}{default_start}");
+        let prefix =
+            if CellRef::parse(&probe).is_some() || crate::cmd::formulas::is_r1c1(&probe) { format!("{raw_prefix}_") } else { raw_prefix.to_string() };
+        let key = prefix.to_ascii_lowercase();
+        let mut n = self.next_suffix.get(&key).copied().unwrap_or(default_start);
+        loop {
+            let suffix = n.to_string();
+            let max_prefix = 255usize.saturating_sub(suffix.len());
+            let mut cand: String = prefix.chars().take(max_prefix).collect();
+            cand.push_str(&suffix);
+            n = n.saturating_add(1);
+            if crate::cmd::insert::table::valid_table_name(&cand) && self.taken.insert(cand.to_ascii_lowercase()) {
+                self.next_suffix.insert(key, n);
+                return cand;
+            }
+        }
+    }
 }
