@@ -840,14 +840,20 @@ mod tests {
         assert_eq!(queries["queries"].as_array().map(Vec::len), Some(1));
         assert_eq!(queries["queries"][0]["name"], json!("Sales"));
         let at = |a1| CellRef::parse(a1).unwrap();
-        assert_eq!(dest.doc().unwrap().wb.sheet_index("Sales").map(|i| dest.doc().unwrap().wb.sheet(i).unwrap().value(at("B3"))), Some(Value::Number(4.)));
+        assert_eq!(
+            dest.doc().unwrap().wb.sheet_index("Sales").map(|i| dest.doc().unwrap().wb.sheet(i).unwrap().value(at("B3"))),
+            Some(Value::Number(4.))
+        );
         // A second load without refreshQuery must not silently reuse the name.
         assert!(dest.execute("data.getData", json!({"path": path, "queryName": "Sales", "sourceRange": "A1:B3"})).is_err());
         // A refresh must confirm the saved path.
         assert!(dest.execute("data.getData", json!({"path": "/elsewhere/sales.xlsx", "refreshQuery": "Sales"})).is_err());
         write_source(json!([["Region", "Qty"], ["East", 9], ["West", 30]]));
         dest.execute("data.getData", json!({"path": path, "refreshQuery": "Sales"})).unwrap();
-        assert_eq!(dest.doc().unwrap().wb.sheet_index("Sales").map(|i| dest.doc().unwrap().wb.sheet(i).unwrap().value(at("B2"))), Some(Value::Number(9.)));
+        assert_eq!(
+            dest.doc().unwrap().wb.sheet_index("Sales").map(|i| dest.doc().unwrap().wb.sheet(i).unwrap().value(at("B2"))),
+            Some(Value::Number(9.))
+        );
         // A manual edit of the loaded area blocks refresh instead of being overwritten.
         dest.execute("cell.set", json!({"cell": "Sales!B2", "input": "99"})).unwrap();
         assert!(dest.execute("data.getData", json!({"path": path, "refreshQuery": "Sales"})).is_err());
@@ -868,7 +874,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sales.xlsx");
         let mut src = s();
-        src.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Qty", "Price"], ["East", 3, 3], ["West", 4, 8], ["North", 2, 5]]})).unwrap();
+        src.execute(
+            "range.setValues",
+            json!({"range": "A1", "values": [["Region", "Qty", "Price"], ["East", 3, 3], ["West", 4, 8], ["North", 2, 5]]}),
+        )
+        .unwrap();
         std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
         let mut dest = s();
         let steps = json!([
@@ -883,7 +893,9 @@ mod tests {
         assert_eq!(preview["values"][2][1], json!("32"));
         assert_eq!(dest.doc().unwrap().wb.sheets.len(), sheets, "preview must not add sheets");
         // An unknown step is refused before anything is written.
-        assert!(dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:C4", "preview": true, "steps": [{"op": "dropTable"}]})).is_err());
+        assert!(
+            dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:C4", "preview": true, "steps": [{"op": "dropTable"}]})).is_err()
+        );
         // Loading with the same steps lands the transformed table on a new sheet.
         dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:C4", "steps": steps})).unwrap();
         let sh = dest.doc().unwrap().wb.active().unwrap();

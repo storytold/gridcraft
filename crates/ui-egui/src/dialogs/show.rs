@@ -246,7 +246,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let mut win_open = true;
     let mut confirm = false;
     let width = match d.name.as_str() {
-        "workbookSource" => (ctx.content_rect().width()-48.0).clamp(300.0,870.0),
+        "workbookSource" => (ctx.content_rect().width() - 48.0).clamp(300.0, 870.0),
         "formatCells" => 560.0,
         "about" => 820.0,
         "insertFunction" | "functionArguments" | "commandSearch" | "nameManager" | "manageRules" | "newFormattingRule" | "journal" | "agents"

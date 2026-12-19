@@ -200,7 +200,8 @@ fn render(s: &Session, report: &Report, source: &str) -> Result<(Vec<Scalar>, Ve
     if range.count() > 250_000 || u64::from(range.height()) * (u64::from(range.width()) + report.calculated_columns.len() as u64) > 500_000 {
         return Err(problem("Use at most 250,000 source cells and 500,000 cells including calculated columns."));
     }
-    if report.measures.is_empty() || report.measures.len() > 64 || report.calculated_columns.len() > 8 || report.rows.len() + report.columns.len() > 8 {
+    if report.measures.is_empty() || report.measures.len() > 64 || report.calculated_columns.len() > 8 || report.rows.len() + report.columns.len() > 8
+    {
         return Err(problem("Choose 1–64 measures, up to 8 calculated columns and up to 8 grouping fields."));
     }
     let name = report.table.clone().unwrap_or_else(|| "Data".into());
@@ -377,10 +378,7 @@ pub(super) fn refresh_linked(s: &mut Session) -> Result<Json> {
                 continue;
             }
         };
-        let (old_rows, old_cols) = (
-            definition["rows"].as_u64().unwrap_or(0) as usize,
-            definition["columns"].as_u64().unwrap_or(0) as usize,
-        );
+        let (old_rows, old_cols) = (definition["rows"].as_u64().unwrap_or(0) as usize, definition["columns"].as_u64().unwrap_or(0) as usize);
         let height = rows.len() + 1;
         let width = headers.len();
         let result = edit(s, |cx| {
@@ -489,10 +487,15 @@ mod tests {
     #[test]
     fn linked_reports_refresh_from_their_stored_definition() {
         let mut s = sales();
-        let result = s.execute("pivot.modelReport", json!({
+        let result = s
+            .execute(
+                "pivot.modelReport",
+                json!({
             "source":"A1:C4","rows":["Region"],"linked":true,
             "calculatedColumns":[{"name":"Revenue","formula":"Data[Price]*Data[Qty]"}],
-            "measures":[{"name":"Total","formula":"SUM(Data[Revenue])"}]})).unwrap();
+            "measures":[{"name":"Total","formula":"SUM(Data[Revenue])"}]}),
+            )
+            .unwrap();
         assert_eq!(result["snapshot"], false);
         let sheet_name = result["sheet"].as_str().unwrap().to_owned();
         // A snapshot report would keep 16; a linked one follows the source.
@@ -504,10 +507,14 @@ mod tests {
         let sheet = s.doc().unwrap().wb.sheet_index(&sheet_name).and_then(|i| s.doc().unwrap().wb.sheet(i)).unwrap();
         assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(40.0));
         // An unlinked report on the same source stays a snapshot.
-        s.execute("pivot.modelReport", json!({
+        s.execute(
+            "pivot.modelReport",
+            json!({
             "source":"A1:C4","rows":["Region"],
             "calculatedColumns":[{"name":"Revenue","formula":"Data[Price]*Data[Qty]"}],
-            "measures":[{"name":"Total","formula":"SUM(Data[Revenue])"}]})).unwrap();
+            "measures":[{"name":"Total","formula":"SUM(Data[Revenue])"}]}),
+        )
+        .unwrap();
         let snapshot_name = s.doc().unwrap().wb.active().unwrap().name.clone();
         let snapshot = s.doc().unwrap().wb.active().unwrap().clone();
         let source_idx = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();

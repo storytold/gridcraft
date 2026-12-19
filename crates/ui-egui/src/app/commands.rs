@@ -157,7 +157,7 @@ impl SheetApp {
         if id == "data.queriesConnections" {
             return crate::queries::open(self, false);
         }
-        if id == "data.refreshAll" && params.as_object().is_some_and(|p|p.is_empty()) {
+        if id == "data.refreshAll" && params.as_object().is_some_and(|p| p.is_empty()) {
             return crate::queries::open(self, true);
         }
         // A menu/shortcut opens the settings first; the Print page's button submits explicitly.
@@ -491,13 +491,13 @@ impl SheetApp {
     fn import_file(&mut self, path: String) {
         use gridcraft_engine::io::FileKind;
         let kind = FileKind::from_path(&path);
-        let stem = std::path::Path::new(&path).file_stem().and_then(|s|s.to_str()).unwrap_or("Query").chars().take(60).collect::<String>();
+        let stem = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("Query").chars().take(60).collect::<String>();
         let existing = self.run("data.queries", json!({})).unwrap_or_default();
         let mut query = stem.clone();
         let mut suffix = 2;
         while existing["queries"].as_array().into_iter().flatten().any(|q| q["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&query))) {
-            query=format!("{stem} ({suffix})");
-            suffix+=1;
+            query = format!("{stem} ({suffix})");
+            suffix += 1;
         }
         if !matches!(kind, Some(FileKind::Xlsx | FileKind::Xls | FileKind::Xlsb | FileKind::Ods | FileKind::Sylk)) {
             return self.replace_dialog(|_| Some(dialogs::Dialog::data_source(path, vec![], query, kind == Some(FileKind::Parquet))));
@@ -566,8 +566,10 @@ impl SheetApp {
             "open" => {
                 if let Some(start) = &self.services.open_async {
                     start();
-                } else if let (Some(kind),Some(pick))=(params.get("sourceKind").and_then(Json::as_str),&self.services.pick_source) {
-                    if let Some(path)=pick(kind) {self.import_file(path);}
+                } else if let (Some(kind), Some(pick)) = (params.get("sourceKind").and_then(Json::as_str), &self.services.pick_source) {
+                    if let Some(path) = pick(kind) {
+                        self.import_file(path);
+                    }
                 } else if let Some(pick) = &self.services.pick_open
                     && let Some(path) = pick()
                 {
