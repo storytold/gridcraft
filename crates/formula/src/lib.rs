@@ -12,7 +12,7 @@ pub mod printer;
 mod workbook_refs;
 
 pub use ast::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, TrimMode, UnOp};
-pub use input::{FormulaLocale, parse_input, print_input};
+pub use input::{FormulaLocale, expr_holds_unbound_boolean_alias, folds_unbound_boolean_alias, parse_input, print_input};
 pub use parser::{MAX_FORMULA_LEN, ParseError, normalize_function_name, parse, parse_closing_parens, parse_name, parse_tokens};
 pub use printer::{Dialect, print, print_r1c1, print_with, quote_sheet};
 pub use workbook_refs::{is_external_workbook_qualifier, workbook_reference_ordinals};
@@ -27,6 +27,9 @@ pub const WORKBOOK_NAME_PREFIX: &str = "[0]!";
 pub fn may_be_bound(name: &str) -> bool {
     !name.starts_with(WORKBOOK_NAME_PREFIX)
 }
+
+#[cfg(test)]
+mod i18n_ru_tests;
 
 /// Whether two LET/LAMBDA names are the same: case-insensitive in any script, as in Excel
 /// (`dług` = `DŁUG`, `ß` = `ẞ`). Close to Unicode's default case folding: lower case, plus the
