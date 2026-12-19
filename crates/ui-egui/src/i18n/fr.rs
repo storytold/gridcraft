@@ -485,6 +485,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Text Box" => "Zone de texte",
         "Macros" => "Macros",
         "Record Macro" => "Enregistrer une macro",
+        "Refresh" => "Actualiser",
         "Stop Recording" => "Arrêter l’enregistrement",
         "Use Relative References" => "Utiliser les références relatives",
         "Run\nMacro" => "Exécuter la macro",

@@ -166,6 +166,25 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                     [("Edit Hyperlink…", "ui:insertLink"), ("Open Hyperlink", "ui:openLink"), ("Remove Hyperlink", "edit.clearHyperlinks")],
                 );
             }
+            // Resolved when the menu opened, from the clicked (or active) cell on the sheet active
+            // then, and offered only while that same sheet (by uid, not position) is still active:
+            // switching sheets, or replacing the sheet at the same index by copy/undo, must not
+            // retarget Refresh, and a non-cell click records no pivot at all.
+            let pivot = if app
+                .grid
+                .context_menu_sheet
+                .is_some_and(|uid| app.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| sh.uid.get() == uid.get()))
+            {
+                app.grid.context_menu_pivot.clone()
+            } else {
+                None
+            };
+            if pivot.is_some()
+                && let Some(i) = items.iter().position(|(_, id)| *id == "edit.clearContents")
+            {
+                items.insert(i + 1, ("-", ""));
+                items.insert(i + 2, ("Refresh", "pivot.refresh"));
+            }
             if show_details_offered(app)
                 && let Some(i) = items.iter().position(|(_, id)| *id == "data.sortDescending")
             {
@@ -220,6 +239,11 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                             app.copy_to_clipboard(ui.ctx(), id);
                         }
                         "edit.paste" => app.paste_from_clipboard(),
+                        "pivot.refresh" => {
+                            if let Some(name) = &pivot {
+                                app.run_or_alert("pivot.refresh", json!({"pivot": name}));
+                            }
+                        }
                         other => app.run_or_alert(other, json!({})),
                     }
                 }
@@ -239,6 +263,8 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !resp.response.rect.contains(p)))
     {
         app.grid.context_menu = None;
+        app.grid.context_menu_pivot = None;
+        app.grid.context_menu_sheet = None;
     }
 }
 
