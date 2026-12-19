@@ -3742,6 +3742,33 @@ fn autosum_of_a_single_cell_stops_at_a_blank_cell() {
 }
 
 #[test]
+fn autosum_of_a_single_cell_reaches_past_empty_cells_to_the_numbers() {
+    // #5639: an empty cell between the numbers and the AutoSum cell gave an empty `=SUM()`.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "A5"})).unwrap();
+    s.execute("formulas.autoSum", json!({})).unwrap();
+    assert_eq!(formula_at(&s, "A5").as_deref(), Some("SUM(A1:A4)"));
+    assert_eq!(v(&s, "A5"), Value::Number(6.0));
+    // The same along a row, when nothing is above the cell.
+    s.execute("range.setValues", json!({"range": "C8", "values": [[4, 5]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "G8"})).unwrap();
+    s.execute("formulas.autoSum", json!({})).unwrap();
+    assert_eq!(formula_at(&s, "G8").as_deref(), Some("SUM(C8:F8)"));
+    // Text past the empty cells is no data to total: AutoSum still opens an empty `=SUM()`.
+    s.execute("range.setValues", json!({"range": "J10", "values": [["Total"]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "J12"})).unwrap();
+    s.execute("formulas.autoSum", json!({})).unwrap();
+    assert_eq!(formula_at(&s, "J12"), None);
+    // Spilled values count, as numbers and as text that stops the guess, also below the last
+    // stored cell.
+    s.execute("cell.set", json!({"cell": "L20", "input": "={1;\"stop\";3}"})).unwrap();
+    s.execute("selection.set", json!({"cell": "L24"})).unwrap();
+    s.execute("formulas.autoSum", json!({})).unwrap();
+    assert_eq!(formula_at(&s, "L24").as_deref(), Some("SUM(L22:L23)"));
+}
+
+#[test]
 fn autosum_over_a_row_totals_it_to_the_right() {
     // As in Excel: a row selected and AutoSum puts one total to its right, not a one-cell total
     // under each of its cells.
