@@ -590,7 +590,7 @@ impl FormulaLocale {
         if self == Self::En { ',' } else { ';' }
     }
     pub fn decimal_separator(self) -> char {
-        if matches!(self, Self::En | Self::Ru) { '.' } else { ',' }
+        if self == Self::En { '.' } else { ',' }
     }
     pub fn array_column_separator(self) -> char {
         if self == Self::En { ',' } else { '\\' }
@@ -964,12 +964,19 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
                 i += 1;
             }
             '{' => {
-                array = true;
+                // A column name can hold a brace (`T[a{b]`): only toggles array state outside a
+                // structured reference, so a brace inside brackets does not misread the next
+                // outer argument comma as an array column separator.
+                if brackets == 0 {
+                    array = true;
+                }
                 out.push(c);
                 i += 1;
             }
             '}' => {
-                array = false;
+                if brackets == 0 {
+                    array = false;
+                }
                 out.push(c);
                 i += 1;
             }
@@ -1288,7 +1295,7 @@ mod limit_tests {
         // enough to stay localized keeps decimals and strings untouched too.
         let expr = crate::parse("SUM(1.5,2.25)+CONCAT(\"a,b;c\",\"x\")").unwrap();
         let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
-        assert_eq!(shown, "СУММ(1.5;2.25)+СЦЕП(\"a,b;c\";\"x\")");
+        assert_eq!(shown, "СУММ(1,5;2,25)+СЦЕП(\"a,b;c\";\"x\")");
         assert_eq!(crate::print(&parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap()), crate::print(&expr));
         // Forced past the limit of the localized display (899 two-argument `СУММ` calls show
         // as 8,989 characters of 8,090 canonical ones), a formula prints canonical with the
@@ -1433,8 +1440,13 @@ mod limit_tests {
         assert_eq!(swap_to_locale("SUM(rate1.2,1.5)", FormulaLocale::Es), "SUM(rate1.2;1,5)");
         // A Cyrillic name with a digit-period is protected the same way in a decimal-comma locale.
         assert_eq!(swap_to_locale("SUM(ДАННЫЕ1.2,1.5)", FormulaLocale::Es), "SUM(ДАННЫЕ1.2;1,5)");
-        // Russian keeps '.' for decimals, so dots never swap, and brackets stay whole.
+        // Russian now also uses ',' for decimals (and ';' for lists), like Es/Pl: a period outside
+        // brackets swaps to the locale decimal there too, and brackets still stay whole.
+        assert_eq!(swap_to_locale("SUM(1.5,2.25)", FormulaLocale::Ru), "SUM(1,5;2,25)");
         assert_eq!(swap_to_locale("Table1[[#Headers],[Qty]]", FormulaLocale::Ru), "Table1[[#Headers],[Qty]]");
+        // A brace inside a column name must not toggle array state, so the next outer argument
+        // comma stays a list separator (`T[a{b],1` -> `T[a{b};1`) instead of becoming `\`.
+        assert_eq!(swap_to_locale("SUM(T[a{b],1)", FormulaLocale::Es), "SUM(T[a{b];1)");
     }
 
     #[test]

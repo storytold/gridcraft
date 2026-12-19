@@ -347,9 +347,9 @@ mod tests {
         assert!(plus.is_err(), "{plus:?}");
         assert!(plus.unwrap_err().msg.contains("not bound"));
         // The workbook defining the name keeps the spelling a safe reference.
-        wb.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
-        assert_eq!(canonical("=ИСТИНА+2", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=ИСТИНА+2"));
-        wb.names.clear();
+        let mut wb_defined = wb.clone();
+        wb_defined.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
+        assert_eq!(canonical("=ИСТИНА+2", FormulaLocale::Ru, &wb_defined, 0, at).ok().as_deref(), Some("=ИСТИНА+2"));
         // A LET parameter bound to the spelling is the language at work, not a conflict.
         assert_eq!(canonical("=LET(ИСТИНА;1;ИСТИНА+2)", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=LET(ИСТИНА,1,ИСТИНА+2)"));
         // A call spelled as the alias lexes as a function, not a name, and commits.
@@ -385,8 +385,9 @@ mod tests {
         let edlet_open = canonical("=LET(x;ИСТИНА;x+2", FormulaLocale::Ru, &wb, 0, at);
         assert!(edlet_open.is_err(), "{edlet_open:?}");
         // The workbook defining the name keeps it a safe reference in a LET value too.
-        wb.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
-        assert_eq!(canonical("=LET(x;ИСТИНА;x+2)", FormulaLocale::Ru, &wb, 0, at).ok().as_deref(), Some("=LET(x,ИСТИНА,x+2)"));
+        let mut wb_defined = wb.clone();
+        wb_defined.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
+        assert_eq!(canonical("=LET(x;ИСТИНА;x+2)", FormulaLocale::Ru, &wb_defined, 0, at).ok().as_deref(), Some("=LET(x,ИСТИНА,x+2)"));
     }
 
     #[test]

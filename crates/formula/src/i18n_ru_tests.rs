@@ -23,7 +23,7 @@ fn russian_aliases_and_argument_separators() {
         ("ПРОСМОТРX(A2;B:B;C:C)", "XLOOKUP(A2,B:B,C:C)"),
         ("СЕГОДНЯ()", "TODAY()"),
         ("ЕСЛИОШИБКА(B2;0)", "IFERROR(B2,0)"),
-        ("ПЛТ(0.08/12;10;10000)", "PMT(0.08/12,10,10000)"),
+        ("ПЛТ(0,08/12;10;10000)", "PMT(0.08/12,10,10000)"),
         ("=ИСТИНА", "TRUE"),
         ("=ложь", "FALSE"),
         ("СУММ(1;SUM(2;3);СРЗНАЧ(4;6))", "SUM(1,SUM(2,3),AVERAGE(4,6))"),
@@ -41,12 +41,15 @@ fn russian_names_resolve_case_insensitively() {
 }
 
 #[test]
-fn russian_uses_dot_for_decimals_and_semicolon_for_lists() {
-    let expr = parse_input("ЕСЛИ(ИСТИНА;СУММ(1.5;2.25);0)", FormulaLocale::Ru, |_| false).unwrap();
+fn russian_uses_comma_for_decimals_and_semicolon_for_lists() {
+    // ru-RU Excel uses ',' as the decimal separator and ';' as the list separator (like Es/Pl):
+    // a natural `=СУММ(1,5;2,25)` is the way a Russian user types it.
+    let expr = parse_input("ЕСЛИ(ИСТИНА;СУММ(1,5;2,25);0)", FormulaLocale::Ru, |_| false).unwrap();
     assert_eq!(print(&expr), "IF(TRUE,SUM(1.5,2.25),0)");
-    assert_eq!(print_input(&expr, FormulaLocale::Ru, |_| false).unwrap(), "ЕСЛИ(ИСТИНА;СУММ(1.5;2.25);0)");
-    // A comma is not an argument separator in Russian entry, and a semicolon is not one in English.
-    assert!(parse_input("СУММ(1,2)", FormulaLocale::Ru, |_| false).is_err());
+    assert_eq!(print_input(&expr, FormulaLocale::Ru, |_| false).unwrap(), "ЕСЛИ(ИСТИНА;СУММ(1,5;2,25);0)");
+    // A decimal comma is part of the number; a semicolon splits arguments, as in English too.
+    assert_eq!(ru("СУММ(1,5)"), "SUM(1.5)");
+    assert!(parse_input("СУММ(1;2)", FormulaLocale::Ru, |_| false).is_ok());
     assert!(parse_input("SUM(1;2)", FormulaLocale::En, |_| false).is_err());
     // Arrays: `\\` separates columns, `;` rows.
     assert_eq!(ru("СУММ({1\\2;3\\4})"), "SUM({1,2;3,4})");
@@ -56,7 +59,7 @@ fn russian_uses_dot_for_decimals_and_semicolon_for_lists() {
 fn russian_display_round_trips() {
     let expr = parse(r#"IF(A1="a,b;c",CONCAT("1.5",","),SUM(0.25,A1:A3))"#).unwrap();
     let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
-    assert_eq!(shown, "ЕСЛИ(A1=\"a,b;c\";СЦЕП(\"1.5\";\",\");СУММ(0.25;A1:A3))");
+    assert_eq!(shown, "ЕСЛИ(A1=\"a,b;c\";СЦЕП(\"1.5\";\",\");СУММ(0,25;A1:A3))");
     assert_eq!(print(&parse_input(&shown, FormulaLocale::Ru, |_| false).unwrap()), print(&expr));
 }
 

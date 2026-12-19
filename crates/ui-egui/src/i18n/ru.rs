@@ -1114,6 +1114,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Picture: {alt}" => "Изображение: {alt}",
         "Format Control: {name}" => "Формат элемента управления: {name}",
         "Error at character {position}: {message}" => "Ошибка в символе {position}: {message}",
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments." => {
+            "В формуле «{formula}» есть проблема: в символе {position} используйте «{separator}» между аргументами функции."
+        }
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => {
+            "В формуле «{formula}» есть проблема: проверьте формулу около символа {position}."
+        }
         "Macro definitions are not supported in equations." => "Определения макросов в формулах не поддерживаются.",
         "A % can't be combined with a link in an equation." => "Знак % нельзя сочетать со ссылкой в формуле.",
         "Equations can nest at most 32 levels deep." => "Формулы могут иметь не более 32 уровней вложенности.",
