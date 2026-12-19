@@ -22,13 +22,21 @@ fn folder_confinement_cli_checks_initial_in_before_reading() {
     let root = p.join("allowed");
     let outside = p.join("outside/in.csv");
     let inside = root.join("in.csv");
-    let denied = run(&["mcp", "--automation-read-root", root.to_str().unwrap(), "--in", outside.to_str().unwrap()]);
+    let r = root.to_str().unwrap();
+    let denied = run(&["mcp", "--automation-read-root", r, "--automation-write-root", r, "--in", outside.to_str().unwrap()]);
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("outside the read root"));
-    let allowed = run(&["mcp", "--automation-read-root", root.to_str().unwrap(), "--in", inside.to_str().unwrap()]);
+    let allowed = run(&["mcp", "--automation-read-root", r, "--automation-write-root", r, "--in", inside.to_str().unwrap()]);
     assert!(allowed.status.success(), "{}", String::from_utf8_lossy(&allowed.stderr));
     let inline = format!("--automation-read-root={}", root.display());
-    assert!(run(&["mcp", &inline, "--in", inside.to_str().unwrap()]).status.success());
+    let inline_write = format!("--automation-write-root={}", root.display());
+    assert!(run(&["mcp", &inline, &inline_write, "--in", inside.to_str().unwrap()]).status.success());
+    // Rule 18: without both roots it refuses before reading anything, and names the two flags.
+    for rootless in [vec!["mcp", "--in", inside.to_str().unwrap()], vec!["mcp", "--automation-read-root", r, "--in", inside.to_str().unwrap()]] {
+        let refused = run(&rootless);
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success() && said.contains("--automation-write-root"), "{rootless:?}: {said}");
+    }
 }
 #[test]
 fn folder_confinement_cli_rejects_ambiguous_or_unenforceable_configuration() {
@@ -46,6 +54,6 @@ fn folder_confinement_cli_rejects_ambiguous_or_unenforceable_configuration() {
         let o = run(&args);
         assert!(!o.status.success(), "{args:?}");
     }
-    assert!(!run(&["mcp", "--automation-read-root", p.join("missing").to_str().unwrap()]).status.success());
-    assert!(!run(&["mcp", "--automation-read-root", root.join("in.csv").to_str().unwrap()]).status.success());
+    assert!(!run(&["mcp", "--automation-read-root", p.join("missing").to_str().unwrap(), "--automation-write-root", r]).status.success());
+    assert!(!run(&["mcp", "--automation-read-root", root.join("in.csv").to_str().unwrap(), "--automation-write-root", r]).status.success());
 }
