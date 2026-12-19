@@ -484,7 +484,7 @@ impl SheetApp {
     }
 
     /// The caller has confirmed access to this exact saved source.
-    pub(crate) fn edit_data_query(&mut self, query: &Json) {
+    pub fn edit_data_query(&mut self, query: &Json) {
         self.replace_dialog(|_| Some(dialogs::Dialog::edit_query(query)));
     }
 
