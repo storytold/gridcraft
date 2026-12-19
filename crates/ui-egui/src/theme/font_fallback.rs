@@ -38,6 +38,7 @@ pub(super) fn load_faces(fonts: &mut FontDefinitions, faces: Vec<(&'static str, 
             if let Some(mut fd) = try_load(&[(path.as_str(), *index)]) {
                 // CJK text shares the Latin baseline; symbols and emoji keep box centering.
                 fd.tweak.set_baseline_fallback(key.starts_with("sys-cjk-"));
+                set_regular_weight(&mut fd);
                 fonts.font_data.insert(key.to_string(), Arc::new(fd));
                 keys.push(key.to_string());
                 loaded.push(path.clone());
@@ -46,6 +47,20 @@ pub(super) fn load_faces(fonts: &mut FontDefinitions, faces: Vec<(&'static str, 
         }
     }
     keys
+}
+
+/// Requests Regular weight (`wght = 400`) on variable fallback faces whose default weight is not
+/// Regular, such as variable Noto Sans CJK and Noto Sans Hebrew (default Thin = 100). Static faces
+/// and variable faces that already default to Regular are left untouched.
+#[cfg(not(target_arch = "wasm32"))]
+fn set_regular_weight(fd: &mut super::FontData) {
+    const REGULAR_WEIGHT: f32 = 400.0;
+    if let Some(axis) = fd.variation_axes().into_iter().find(|a| a.tag == "wght")
+        && (axis.default - REGULAR_WEIGHT).abs() > 0.5
+        && axis.range.contains(REGULAR_WEIGHT)
+    {
+        fd.tweak.coords.push("wght", REGULAR_WEIGHT);
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -58,7 +73,8 @@ pub(super) fn load_fallback(_fonts: &mut FontDefinitions, _han: HanOrder) -> Vec
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn load_preferred_arabic(fonts: &mut FontDefinitions) -> Vec<String> {
     let Some((path, index)) = fontconfig_arabic() else { return Vec::new() };
-    let Some(fd) = try_load(&[(path.as_str(), index)]) else { return Vec::new() };
+    let Some(mut fd) = try_load(&[(path.as_str(), index)]) else { return Vec::new() };
+    set_regular_weight(&mut fd);
     fonts.font_data.insert(PREFERRED_ARABIC.into(), Arc::new(fd));
     vec![PREFERRED_ARABIC.into()]
 }
@@ -187,6 +203,18 @@ fn noto_cjk(locale: &str, face: u32) -> Vec<(String, u32)> {
     for d in LINUX_CJK_DIRS {
         v.push((format!("{d}/NotoSansCJK{locale}-Regular.otf"), 0));
         v.push((format!("{d}/NotoSansCJK-Regular.ttc"), face));
+    }
+    // Variable Noto Sans CJK collections (Fedora package folder, Flatpak host mounts, and standard
+    // CJK directories including /usr/local/share/fonts/noto-cjk). Static faces win above; when a
+    // variable collection loads, `set_regular_weight` overrides its Thin (100) default to Regular.
+    for path in
+        ["/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc", "/run/host/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc"]
+    {
+        v.push((path.into(), face));
+    }
+    for d in LINUX_CJK_DIRS {
+        v.push((format!("{d}/NotoSansCJK-VF.ttc"), face));
+        v.push((format!("{d}/NotoSansCJK-VF.otf.ttc"), face));
     }
     v
 }
@@ -317,7 +345,7 @@ pub(super) fn hebrew() -> Vec<(String, u32)> {
             "/System/Library/Fonts/LucidaGrande.ttc",
             "/System/Library/Fonts/Lucida Grande.ttc",
         ],
-        &["NotoSansHebrew-Regular.ttf", "dejavu/DejaVuSans.ttf", "freefont/FreeSans.ttf"],
+        &["NotoSansHebrew-Regular.ttf", "NotoSansHebrew.ttf", "dejavu/DejaVuSans.ttf", "freefont/FreeSans.ttf"],
         "/usr/share/fonts/google-noto-vf/NotoSansHebrew[wght].ttf",
     )
 }
