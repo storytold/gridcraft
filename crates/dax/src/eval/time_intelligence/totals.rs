@@ -268,7 +268,14 @@ fn normalized(mut dates: Vec<f64>) -> Vec<f64> {
 /// `SUMMARIZE`/`SUMMARIZECOLUMNS` group must still see the group's scope (`ISINSCOPE`), so the scope
 /// is propagated rather than reset.
 fn nested_context(filters: FilterContext, ctx: &Context) -> Context {
-    Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone(), measure_depth: ctx.measure_depth }
+    Context {
+        filters,
+        rows: Vec::new(),
+        vars: ctx.vars.clone(),
+        grouping_scope: ctx.grouping_scope.clone(),
+        measure_depth: ctx.measure_depth,
+        eval_depth: ctx.eval_depth,
+    }
 }
 
 /// Removes the filters the computed window replaces. A date dimension key replaces every filter on
@@ -435,6 +442,7 @@ mod tests {
             vars: vec![Scalar::Integer(7)],
             grouping_scope: Some(vec![(0, 1), (0, 2)]),
             measure_depth: 0,
+            eval_depth: 0,
         };
         let inner = nested_context(FilterContext::default(), &ctx);
         assert_eq!(inner.grouping_scope, Some(vec![(0, 1), (0, 2)]));
@@ -445,7 +453,14 @@ mod tests {
     #[test]
     fn nested_context_starts_outside_any_group() {
         // The same call outside a grouping has no scope to carry.
-        let ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0 };
+        let ctx = Context {
+            filters: FilterContext::default(),
+            rows: Vec::new(),
+            vars: Vec::new(),
+            grouping_scope: None,
+            measure_depth: 0,
+            eval_depth: 0,
+        };
         assert_eq!(nested_context(FilterContext::default(), &ctx).grouping_scope, None);
     }
 }

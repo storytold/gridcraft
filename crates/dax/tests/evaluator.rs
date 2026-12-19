@@ -720,6 +720,21 @@ fn long_measure_chain_returns_an_error_instead_of_overflowing() {
 }
 
 #[test]
+fn long_formulas_in_a_measure_chain_return_an_error() {
+    // Each measure is far below the measure limit, but the formulas together nest past the evaluation depth limit.
+    let mut model = model();
+    for i in 0..40 {
+        let formula = if i == 0 { "1".to_string() } else { format!("[Wide {}]{}", i - 1, " + 1".repeat(60)) };
+        model.measures.push(Measure { name: format!("Wide {i}"), formula, table: Some("Sales".into()), format: None, expr: None });
+    }
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("chain has no cycle");
+    let error = evaluator.evaluate_measure("Wide 39", FilterContext::default()).expect_err("too deep");
+    assert!(error.message.contains("too deeply"), "{error:?}");
+    assert!(evaluator.evaluate_measure("Wide 5", FilterContext::default()).is_ok());
+}
+
+#[test]
 fn min_and_max_answer_the_text_extremum_of_a_text_column() {
     let mut model = DataModel {
         tables: vec![ModelTable {
