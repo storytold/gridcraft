@@ -398,7 +398,7 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         if !advanced && matches!(kind, None | Some(FileKind::Csv | FileKind::Tsv)) {
             return from_csv(s, p);
         }
-        (crate::io::read_file(&path)?, path.to_owned())
+        (crate::io::read_file(path)?, path.to_owned())
     };
     // File > Open can recover text or an HTML table named .xls. An unattended
     // refresh must never replace a report with a download error page. Plain
