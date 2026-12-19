@@ -93,10 +93,17 @@ fn setting_a_print_setting_retires_the_name_kept_for_it() {
         names.push(kept(PRINT_AREA_NAME, 1));
     }
     let has = |s: &Session, name: &str, scope: usize| s.doc().unwrap().wb.names.iter().any(|n| n.name == name && n.scope == Some(scope));
+    // In manual mode a formula waiting for F9 keeps its value: dropping the name is no full recalc.
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=A1+1"})).unwrap();
+    s.execute("formulas.calculationOptions", json!({"mode": "manual"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[5]]})).unwrap();
+    let b1 = |s: &Session| s.doc().unwrap().wb.sheet(0).unwrap().value(CellRef::parse("B1").unwrap());
 
     s.execute("pageLayout.printArea", json!({"range": "A1:B2"})).unwrap();
     s.execute("pageLayout.printArea", json!({"clear": true})).unwrap();
     assert!(!has(&s, PRINT_AREA_NAME, 0), "set, then cleared: the kept name is gone");
+    assert_eq!(b1(&s), Value::Number(2.0), "B1 still waits for F9");
     assert!(has(&s, PRINT_TITLES_NAME, 0) && has(&s, PRINT_AREA_NAME, 1), "names the command did not touch stay");
     s.execute("pageLayout.printTitles", json!({"rows": "1:1"})).unwrap();
     assert!(!has(&s, PRINT_TITLES_NAME, 0));

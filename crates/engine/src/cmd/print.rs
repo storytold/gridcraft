@@ -471,10 +471,10 @@ fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
             pr.page_order = o;
         }
         if print_area.is_some() {
-            drop_kept_print_name(cx, si, PRINT_AREA_NAME);
+            drop_kept_print_name(&mut cx.wb, si, PRINT_AREA_NAME);
         }
         if title_rows.is_some() || title_cols.is_some() {
-            drop_kept_print_name(cx, si, PRINT_TITLES_NAME);
+            drop_kept_print_name(&mut cx.wb, si, PRINT_TITLES_NAME);
         }
         Ok(())
     })?;
@@ -487,12 +487,11 @@ pub(super) const PRINT_AREA_NAME: &str = "_xlnm.Print_Area";
 pub(super) const PRINT_TITLES_NAME: &str = "_xlnm.Print_Titles";
 
 /// Drops sheet `si`'s print-area or print-titles name, kept from a file because it was no range
-/// (`#REF!`), once that setting is set or cleared here, so a save doesn't bring it back. Formulas
-/// that read the name are recalculated, as when a name is deleted.
-pub(super) fn drop_kept_print_name(cx: &mut super::Ctx, si: usize, name: &str) {
-    if cx.wb.names.iter().any(|n| n.scope == Some(si) && n.name.eq_ignore_ascii_case(name)) {
-        cx.wb.names_mut().retain(|n| !(n.scope == Some(si) && n.name.eq_ignore_ascii_case(name)));
-        cx.structural = true;
+/// (`#REF!`), once that setting is set or cleared here, so a save doesn't bring it back. The
+/// commit recalculates formulas that read it, as for any change to the names.
+pub(super) fn drop_kept_print_name(wb: &mut gridcraft_model::Workbook, si: usize, name: &str) {
+    if wb.names.iter().any(|n| n.scope == Some(si) && n.name.eq_ignore_ascii_case(name)) {
+        wb.names_mut().retain(|n| !(n.scope == Some(si) && n.name.eq_ignore_ascii_case(name)));
     }
 }
 
