@@ -29,6 +29,8 @@ pub mod view;
 pub mod whatif;
 pub mod wordart;
 
+mod name_readers;
+
 use gridcraft_calc::Key;
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::Workbook;
@@ -367,6 +369,8 @@ pub(crate) fn cell_param_on(s: &Session, p: &Json, key: &str, sheet: usize) -> R
 /// `changed` collects cells whose content changed; set `structural` for row/column/sheet edits
 /// (full recalc).
 pub struct Ctx<'a> {
+    before: &'a Workbook,
+    unlocked_ranges: &'a [(String, String)],
     pub wb: Workbook,
     pub changed: Vec<Key>,
     pub structural: bool,
@@ -418,6 +422,8 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     let since = |t0: std::time::Duration| wall_clock().saturating_sub(t0);
     let mut sel = d.selection.clone();
     let mut ctx = Ctx {
+        before: &d.wb,
+        unlocked_ranges: &d.unlocked_ranges,
         wb: (*d.wb).clone(),
         changed: Vec::new(),
         structural: false,
@@ -462,17 +468,18 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     }
     if structural || recalc_all {
         d.calc.recalc_all(&mut wb);
-    } else if rebuild_deps {
-        d.calc.rebuild(&wb);
-        if wb.calc.mode == gridcraft_model::CalcMode::Manual || grown.is_empty() {
-            d.calc.cells_changed(&mut wb, &changed);
-        } else {
-            let mut seeds = changed.clone();
-            seeds.extend(grown);
-            d.calc.cells_changed(&mut wb, &seeds);
+    } else {
+        let mut seeds = changed;
+        if rebuild_deps {
+            d.calc.rebuild(&wb);
+            // See `Ctx::grown`: in manual mode only the edited cells are calculated.
+            if wb.calc.mode != gridcraft_model::CalcMode::Manual {
+                seeds.extend(grown);
+            }
         }
-    } else if !changed.is_empty() {
-        d.calc.cells_changed(&mut wb, &changed);
+        // A command that rewrites a hidden name (a solver model, a custom view) recalculates the
+        // formulas reading it as well, whether or not a table grew: see the `name_readers` module.
+        name_readers::recalc_after_name_changes(&mut d.calc, &mut wb, &d.wb, seeds);
     }
     controls::sync_linked_values(&mut wb);
     if let Some(t0) = t0 {
@@ -943,6 +950,18 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
 }
 
 impl Ctx<'_> {
+    /// Applies the same protection rule to cell metadata as to the cell's contents.
+    pub(crate) fn require_cell_editable(&self, sheet: usize, at: CellRef) -> Result<()> {
+        if let Some(sh) = self.before.sheet(sheet)
+            && sh.is_protected()
+            && self.before.styles.get(sh.style_id(at)).protection.locked
+            && let Some(message) = locked_cell_error(sh, at, self.unlocked_ranges)
+        {
+            return Err(EngineError::Other(message));
+        }
+        Ok(())
+    }
+
     pub fn sheet_index(&self) -> usize {
         self.wb.active_sheet()
     }

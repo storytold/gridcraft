@@ -1,8 +1,9 @@
 use super::draw::{Block, Look, rgb_of};
 use super::{
     Baseline, CellRef, Color, Font, HAlign, MAX_COLS, Page, Point, RangeRef, ReadingOrder, Sheet, Style, StyleTable, TextDirection, Underline,
-    VAlign, Value,
+    VAlign, Value, Workbook,
 };
+use gridcraft_model::ErrorPrintMode;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) const PAD_PX: f32 = 2.0;
@@ -312,6 +313,42 @@ pub(super) struct TextPlacement<'a> {
     pub limits: (f32, f32),
 }
 
+/// Text that replaces the formatted value when printing or previewing a cell.
+pub fn cell_print_text_override(wb: &Workbook, sh: &Sheet, c: CellRef, value: &Value) -> Option<String> {
+    let error_text = match (value, sh.print.error_print_mode) {
+        (Value::Error(_), Some(ErrorPrintMode::Blank)) => Some(""),
+        (Value::Error(_), Some(ErrorPrintMode::Dash)) => Some("--"),
+        (Value::Error(_), Some(ErrorPrintMode::Na)) => Some("#N/A"),
+        _ => None,
+    };
+    if sh.show_formulas
+        && (error_text.is_none() || sh.cell(c).is_some_and(|cell| cell.formula.is_some()) && !crate::display::formula_hidden(wb, sh, c))
+    {
+        return Some(crate::display::cell_text(wb, sh, c));
+    }
+    error_text.map(str::to_owned)
+}
+
+fn text_for_print(
+    b: &Block,
+    placement: &TextPlacement<'_>,
+    value: &Value,
+    formatted: gridcraft_numfmt::Formatted,
+    font: Font,
+    size: f32,
+    avail: f32,
+) -> String {
+    if let Some(text) = cell_print_text_override(b.wb, b.sh, placement.cell, value) {
+        return text;
+    }
+    let style = &placement.look.style;
+    if let Some(n) = general_number(value, style.num_fmt.as_str(), b.sh.show_formulas) {
+        return format_general_number(n, style.align.shrink && !style.align.wrap, font, size, avail);
+    }
+    // The look's code, which a conditional format can override (#1163), formatted once by the caller.
+    with_fill_space(formatted.text, formatted.fill)
+}
+
 pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) {
     let TextPlacement { cell: c, look: l, rect, merged, merges, limits } = placement;
     let (x, y, w, h) = rect;
@@ -344,14 +381,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let fit_width = upright_number.unwrap_or(avail);
     let shrink_to_fit = st.align.shrink && !st.align.wrap;
     let general_number = general_number(&v, code, sh.show_formulas);
-    let mut text = if sh.show_formulas {
-        crate::display::cell_text(wb, sh, c)
-    } else if let Some(n) = general_number {
-        format_general_number(n, shrink_to_fit, font, size, fit_width)
-    } else {
-        // The look's code, which a conditional format can override (#1163), formatted once above.
-        with_fill_space(formatted.text, formatted.fill)
-    };
+    let mut text = text_for_print(b, &placement, &v, formatted, font, size, fit_width);
     if !wrap {
         text = text.replace(['\n', '\r'], " ");
     }
