@@ -1820,3 +1820,46 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+#[test]
+fn a_tiled_skip_blanks_paste_counts_note_only_cells_toward_the_bound() {
+    // Under Skip Blanks, blank cells carrying notes still paste in Comments and All modes, so
+    // they must count toward MAX_TILED_PASTE_CELLS while staying excluded in value-only modes.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "7"})).unwrap();
+    s.execute("review.newNote", json!({"cell": "A1", "text": "n1"})).unwrap();
+    for r in 2..=100 {
+        s.execute("review.newNote", json!({"cell": format!("A{r}"), "text": format!("n{r}")})).unwrap();
+    }
+    s.execute("edit.copy", json!({"range": "A1:A100"})).unwrap();
+
+    // 50,005 tiles × 100 cells (1 value + 99 note-only cells) = 5,000,500 > MAX_TILED_PASTE_CELLS:
+    // refused in both All and Comments modes, writing nothing.
+    s.execute("selection.set", json!({"range": "C1:G1000100"})).unwrap();
+    for what in ["all", "comments"] {
+        let err = s.execute("edit.pasteSpecial", json!({"what": what, "skipBlanks": true})).unwrap_err();
+        assert!(err.to_string().contains("too large"), "{what}: {err}");
+        assert_eq!(value_at(&s, "C1"), Value::Empty, "{what}: nothing was pasted");
+        assert!(!s.doc().unwrap().wb.sheet(0).unwrap().comments.contains_key(&CellRef::parse("C2").unwrap()), "{what}: no note landed");
+    }
+
+    // In Values mode notes do not paste, so only the 1 non-blank cell per tile counts and is visited.
+    super::paste_special::VISITED.with(|n| n.set(0));
+    s.execute("edit.pasteSpecial", json!({"what": "values", "skipBlanks": true})).unwrap();
+    assert_eq!(super::paste_special::VISITED.with(|n| n.get()), 50_005, "only the one value per tile is visited");
+    assert_eq!(value_at(&s, "C1"), Value::Number(7.0));
+    assert!(!s.doc().unwrap().wb.sheet(0).unwrap().comments.contains_key(&CellRef::parse("C2").unwrap()));
+
+    // On a small tiled selection, All + skipBlanks visits all 100 cells per tile (4 × 100) and
+    // pastes every note while preserving existing destination values under note-only source cells.
+    s.execute("cell.set", json!({"cell": "I2", "input": "99"})).unwrap();
+    s.execute("selection.set", json!({"range": "I1:J200"})).unwrap();
+    super::paste_special::VISITED.with(|n| n.set(0));
+    s.execute("edit.pasteSpecial", json!({"what": "all", "skipBlanks": true})).unwrap();
+    assert_eq!(super::paste_special::VISITED.with(|n| n.get()), 400, "each tile visits its value and 99 note-only cells");
+    assert_eq!(value_at(&s, "I2"), Value::Number(99.0), "destination value under a note-only source cell stays");
+    let note = |a: &str| s.doc().unwrap().wb.sheet(0).unwrap().comments.get(&CellRef::parse(a).unwrap()).map(|c| c.text.as_str());
+    assert_eq!(note("I2"), Some("n2"));
+    assert_eq!(note("J200"), Some("n100"));
+}

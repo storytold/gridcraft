@@ -343,9 +343,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     clip.range.contains(CellRef::new(src.start.row.saturating_add(sr), src.start.col.saturating_add(sc)))
                 };
                 // With `skipBlanks`, the write loop leaves a destination cell alone when the source
-                // cell that would land on it is blank, so those cells are not writes and must not
-                // count either (the same blank rule the loop applies at the write site).
+                // cell that would land on it is blank — unless it carries a note in Comments or All
+                // mode, which still pastes onto the destination cell.
                 let src_sh = clip.wb.sheet(clip.sheet);
+                let pastes_notes = matches!(what, What::Comments | What::All);
                 let leaves_unchanged = |d: CellRef| {
                     if !skip_blanks {
                         return false;
@@ -356,7 +357,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     let sref = CellRef::new(src.start.row.saturating_add(sr), src.start.col.saturating_add(sc));
                     match src_sh {
                         Some(ssh) => {
-                            !ssh.cell_pictures.contains_key(&sref)
+                            !(pastes_notes && ssh.comments.contains_key(&sref))
+                                && !ssh.cell_pictures.contains_key(&sref)
                                 && ssh.value(sref).is_empty()
                                 && ssh.cell(sref).is_none_or(|x| x.formula.is_none() && x.py.is_none())
                         }
@@ -379,10 +381,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             _ => Vec::new(),
         };
         let merged_cells = src_merges.iter().fold(0u64, |n, m| n.saturating_add(m.count()));
-        // With `skipBlanks`, blank source cells inside the copy's used range write nothing
-        // either, so the bounding used range overcounts in the same way: count the copy's
-        // non-blank cells (the same blank rule as the write loop), and among them the ones a
-        // merged area covers, which the merged count already holds.
+        // With `skipBlanks`, blank source cells write nothing unless they carry a note in
+        // Comments or All mode, so the bounding used range overcounts in the same way: count the
+        // copy's non-blank cells plus those note-only cells (the same rule as the write loop),
+        // and among them the ones a merged area covers, which the merged count already holds.
         let (non_blank, non_blank_merged) = match src_sh {
             Some(ssh) if skip_blanks && !link => {
                 let merges_index = RangeIndex::new(src_merges.clone());
@@ -398,7 +400,18 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 // inside the copy whose value is not blank, the write loop's own rule;
                 // a spill key with a stored cell was already counted above.
                 let spills = ssh.spill.iter().filter(|(c, v)| clip.range.contains(**c) && ssh.cell(**c).is_none() && !v.is_empty()).map(|(c, _)| *c);
-                held.chain(pics).chain(spills).fold((0u64, 0u64), |(n, in_merge), c| {
+                // In Comments and All modes, a note on an otherwise blank cell still pastes onto
+                // the destination, so count those note-only cells too (notes on non-blank cells
+                // were already counted above).
+                let notes = matches!(what, What::Comments | What::All).then(|| {
+                    ssh.comments.keys().copied().filter(|c| {
+                        src.contains(*c)
+                            && !ssh.cell_pictures.contains_key(c)
+                            && ssh.value(*c).is_empty()
+                            && ssh.cell(*c).is_none_or(|x| x.formula.is_none() && x.py.is_none())
+                    })
+                });
+                held.chain(pics).chain(spills).chain(notes.into_iter().flatten()).fold((0u64, 0u64), |(n, in_merge), c| {
                     (n.saturating_add(1), in_merge.saturating_add(u64::from(merges_index.any_intersects(&RangeRef::new(c, c)))))
                 })
             }
@@ -535,12 +548,16 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             let side =
                 src_sheet.spill.keys().chain(src_sheet.cell_pictures.keys()).chain(src_sheet.comments.keys()).chain(src_sheet.hyperlinks.keys());
             held.extend(side.chain(moved_formulas.keys()).chain(moved_pictures.keys()).filter(|c| src.contains(**c)).map(|c| offset(*c)));
-            // Under Skip Blanks the blank ones (a formatted empty cell, a note) write nothing, so
-            // they stay out of the visit: every tile then walks only the cells the size check
-            // counted, not the whole copied block, which can be a thousand formatted blanks
-            // around one value.
+            // Under Skip Blanks a blank cell writes nothing unless it carries a note in Comments
+            // or All mode, so all other blanks (such as formatted empty cells) stay out of the
+            // visit: every tile then walks only the cells the size check counted, not the whole
+            // copied block, which can be a thousand formatted blanks around one value.
             if skip_blanks {
-                held.retain(|&(r, c)| !blank_source(CellRef::new(src.start.row + r, src.start.col + c)));
+                let pastes_notes = matches!(what, What::Comments | What::All);
+                held.retain(|&(r, c)| {
+                    let sc = CellRef::new(src.start.row + r, src.start.col + c);
+                    !blank_source(sc) || (pastes_notes && src_sheet.comments.contains_key(&sc))
+                });
             }
             held
         };
