@@ -1482,7 +1482,7 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
                 let question = s.next_overwrite_question(&current);
                 s.macro_confirmations.insert(key, question);
                 return Err(EngineError::Confirm(format!(
-                    "The workbook changed while you were asked about macro '{}'. Check again and run it again with onConflict overwrite, shiftDown, shiftRight or fail",
+                    "The question you answered about macro '{}' is no longer current. Check again and run it again with onConflict overwrite, shiftDown, shiftRight or fail",
                     m.name
                 )));
             }

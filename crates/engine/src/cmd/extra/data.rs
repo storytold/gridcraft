@@ -334,8 +334,15 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
     // `selected` calls before `open_bytes_values_only` ever sees the bytes.
     let is_sylk = kind == Some(FileKind::Sylk) && bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes).starts_with(b"ID");
     if selected {
-        if !matches!(sniffed, gridcraft_xlsx::Format::Xlsx | gridcraft_xlsx::Format::Xls | gridcraft_xlsx::Format::Xlsb | gridcraft_xlsx::Format::Ods)
-            && !is_sylk
+        if !matches!(
+            sniffed,
+            gridcraft_xlsx::Format::Xlsx
+                | gridcraft_xlsx::Format::Xls
+                | gridcraft_xlsx::Format::Xlsb
+                | gridcraft_xlsx::Format::Ods
+                | gridcraft_xlsx::Format::Encrypted
+                | gridcraft_xlsx::Format::LegacyBinary
+        ) && !is_sylk
         {
             return Err(bad("data.getData", "Expected a workbook. Use File > Open to inspect a text or HTML report."));
         }
@@ -796,7 +803,7 @@ mod tests {
         dest.execute("cell.set", json!({"cell": "Inventory!B2", "input": "99"})).unwrap();
         let again =
             dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite", "confirmReply": true})).unwrap_err();
-        assert!(again.to_string().contains("changed"), "{again}");
+        assert!(again.to_string().contains("no longer current"), "{again}");
         assert_eq!(
             dest.doc()
                 .unwrap()

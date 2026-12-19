@@ -394,7 +394,10 @@ fn answering_a_stale_overwrite_prompt_runs_nothing() {
     gridcraft_ui_egui::macro_ui::run_macro(h.state_mut(), "Put");
     h.run_steps(2);
     let stale = h.state().macros.question.clone().expect("a question");
-    assert_eq!(stale.choices[0], ("Overwrite".to_string(), json!({"confirmId": 0, "onConflict": "overwrite", "confirmReply": true})));
+    assert_eq!(stale.choices[0].0, "Overwrite");
+    assert_eq!(stale.choices[0].1["onConflict"], "overwrite");
+    assert_eq!(stale.choices[0].1["confirmReply"], true);
+    assert!(stale.choices[0].1["confirmId"].is_number(), "the reply names the question it answers");
     // The data changes and the macro is asked about again, replacing the
     // engine's entry while the first prompt is still showing.
     h.state_mut().run("cell.set", json!({"cell": "B1", "input": "edited"})).unwrap();

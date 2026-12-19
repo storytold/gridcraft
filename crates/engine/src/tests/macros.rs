@@ -2600,6 +2600,7 @@ fn a_reply_after_consumption_reasks() {
     assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("new"));
 }
 
+#[test]
 fn an_overwrite_answer_only_applies_to_its_workbook() {
     let mut session = s();
     for index in 0..2 {
