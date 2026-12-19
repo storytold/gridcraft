@@ -13,13 +13,14 @@ use craft_xlsx::{
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{
     Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, ErrorStyle, FilterCriterion, Formula, LineInfo, NoteBox, NoteCorner, Orientation,
-    PageOrder, Sheet, SparklineKind, Style, Table, TotalsFn, Validation, ValidationKind, Workbook, default_icon_thresholds, icon_count,
+    PageOrder, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineKind, Style, Table, TotalsFn, Validation, ValidationKind, Workbook,
+    default_icon_thresholds, icon_count,
 };
 
 use crate::drawing::{Obj, image_content_type, image_ext};
 use crate::fmla::text_to_file;
 use crate::styles::{color_attrs, dxf_id, dxf_xml};
-use crate::tables::{paper_id, px_to_col_width, px_to_pt};
+use crate::tables::{col_width_to_px, paper_id, px_to_col_width, px_to_pt};
 use crate::write::{
     CT_CHART, CT_COMMENTS, CT_DRAWING, CT_QUERY_TABLE, CT_TABLE, CT_THREADED_COMMENTS, NS_MAIN, NS_REL, NS_THREADED, Out, REL_THREADED_COMMENT, Rels,
     XML_DECL, x14_cf_rule_guid,
@@ -176,8 +177,9 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     let max_row_outline = sheet.rows.values().map(|r| r.outline).max().unwrap_or(0);
     let max_col_outline = sheet.cols.values().map(|r| r.outline).max().unwrap_or(0);
     part.features.format = Some(CraftSheetFormat {
-        default_col_width: ((sheet.default_col_width - gridcraft_model::DEFAULT_COL_WIDTH).abs() > 0.01)
-            .then(|| px_to_col_width(sheet.default_col_width)),
+        default_col_width: sheet.xlsx_default_col_width.filter(|&width| col_width_to_px(width) == sheet.default_col_width).or_else(|| {
+            ((sheet.default_col_width - gridcraft_model::DEFAULT_COL_WIDTH).abs() > 0.01).then(|| px_to_col_width(sheet.default_col_width))
+        }),
         default_row_height: Some(px_to_pt(sheet.default_row_height)),
         custom_height: ((sheet.default_row_height - gridcraft_model::DEFAULT_ROW_HEIGHT).abs() > 0.01).then_some(true),
         outline_level_row: (max_row_outline > 0).then_some(u32::from(max_row_outline)),
@@ -245,11 +247,14 @@ fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32
     let mut cols = Vec::new();
     let mut run: Option<(u32, u32, LineInfo)> = None;
     let push_run = |cols: &mut Vec<CraftColumn>, (a, b, i): (u32, u32, LineInfo)| {
-        let w = i.size.unwrap_or(sheet.default_col_width);
+        let width = i
+            .xlsx_width
+            .filter(|&width| i.size == Some(col_width_to_px(width)))
+            .unwrap_or_else(|| px_to_col_width(i.size.unwrap_or(sheet.default_col_width)));
         cols.push(CraftColumn {
             first: a,
             last: b,
-            width: Some(px_to_col_width(w)),
+            width: Some(width),
             // As Excel writes them: a width that AutoFit or a number format sized is bestFit too, so
             // it keeps widening when the file is opened again; one set by hand is customWidth only.
             custom_width: i.size.is_some(),
@@ -280,8 +285,7 @@ fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32
 }
 
 fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
-    let active = sheet.view_active.a1();
-    let (pane, selections) = match sheet.freeze {
+    let pane = match sheet.freeze {
         Some((rows, cols)) if rows > 0 || cols > 0 => {
             let pane_name = match (rows > 0, cols > 0) {
                 (true, true) => "bottomRight",
@@ -293,33 +297,36 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
                 cols.max(sheet.view_top_left.col).min(gridcraft_core::MAX_COLS - 1),
             )
             .a1();
-            let pane = CraftPane {
+            Some(CraftPane {
                 x_split: (cols > 0).then_some(f64::from(cols)),
                 y_split: (rows > 0).then_some(f64::from(rows)),
                 top_left_cell: Some(top_left),
                 active_pane: Some(pane_name.to_string()),
                 state: Some("frozen".to_string()),
                 ..Default::default()
-            };
-            let sel = CraftSelection {
-                pane: Some(pane_name.to_string()),
-                active_cell: Some(active),
-                active_cell_id: None,
-                sqref: vec![to_craft_range(RangeRef::cell(sheet.view_active))],
-                ..Default::default()
-            };
-            (Some(pane), vec![sel])
+            })
         }
-        _ => {
-            let sel = CraftSelection {
-                pane: None,
-                active_cell: Some(active),
-                active_cell_id: None,
-                sqref: vec![to_craft_range(RangeRef::cell(sheet.view_active))],
-                ..Default::default()
-            };
-            (None, vec![sel])
-        }
+        _ => sheet.split_pane.as_ref().map(|split| CraftPane {
+            x_split: split.x,
+            y_split: split.y,
+            top_left_cell: split.top_left.map(|cell| cell.a1()),
+            active_pane: split.active_pane.clone(),
+            state: Some("split".to_string()),
+            ..Default::default()
+        }),
+    };
+    let selection = CraftSelection {
+        pane: pane.as_ref().and_then(|pane| pane.active_pane.clone()),
+        active_cell: Some(sheet.view_active.a1()),
+        active_cell_id: None,
+        sqref: vec![to_craft_range(RangeRef::cell(sheet.view_active))],
+        ..Default::default()
+    };
+    use gridcraft_model::SheetViewMode::{Normal, PageBreakPreview, PageLayout};
+    let saved_zoom = |mode| {
+        let remembered = sheet.view_zooms.get(mode);
+        let zoom = if mode == sheet.view && (remembered.is_some() || (mode == Normal && sheet.zoom != 100)) { Some(sheet.zoom) } else { remembered };
+        zoom.filter(|z| (10..=400).contains(z)).map(u32::from)
     };
     CraftSheetView {
         tab_selected: selected.then_some(true),
@@ -331,11 +338,13 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
         right_to_left: sheet.right_to_left.then_some(true),
         view: (sheet.view != gridcraft_model::SheetViewMode::Normal).then(|| sheet.view.as_str().to_string()),
         zoom_scale: (sheet.zoom != 100 && (10..=400).contains(&sheet.zoom)).then_some(u32::from(sheet.zoom)),
-        zoom_scale_normal: (sheet.zoom != 100 && (10..=400).contains(&sheet.zoom)).then_some(u32::from(sheet.zoom)),
+        zoom_scale_normal: saved_zoom(Normal),
+        zoom_scale_page_layout_view: saved_zoom(PageLayout),
+        zoom_scale_sheet_layout_view: saved_zoom(PageBreakPreview),
         top_left_cell: (sheet.view_top_left != CellRef::default() && sheet.freeze.is_none()).then(|| sheet.view_top_left.a1()),
         workbook_view_id: Some(0),
         pane,
-        selections,
+        selections: vec![selection],
         ..Default::default()
     }
 }
@@ -347,6 +356,82 @@ struct CellWriteInput<'a> {
     header_override: Option<&'a String>,
     spill_value: Option<&'a Value>,
     dynamic_range: Option<&'a RangeRef>,
+}
+
+fn write_sparkline_axis(s: &mut String, attribute: &str, manual: &str, axis: Option<SparklineAxis>) {
+    let kind = match axis {
+        Some(SparklineAxis::Individual) => "individual",
+        Some(SparklineAxis::Group) => "group",
+        Some(SparklineAxis::Custom(bound)) => {
+            if let Some(value) = bound.filter(|value| value.is_finite()) {
+                let _ = write!(s, r#" {manual}="{}""#, num(value));
+            }
+            "custom"
+        }
+        None => return,
+    };
+    let _ = write!(s, r#" {attribute}="{kind}""#);
+}
+
+fn write_sparkline_groups(s: &mut String, sheet: &Sheet) {
+    let mut groups: BTreeMap<usize, Vec<&Sparkline>> = BTreeMap::new();
+    for member in &sheet.sparklines {
+        if let Some(settings) = member.group {
+            groups.entry(settings.id).or_default().push(member);
+        }
+    }
+    // Emit each group where its first surviving member occurs. Ungrouped sparklines stream
+    // through the existing singleton path without building one vector per sparkline.
+    for member in &sheet.sparklines {
+        if let Some(settings) = member.group {
+            if let Some(members) = groups.remove(&settings.id) {
+                write_sparkline_group(s, sheet, member, &members);
+            }
+        } else {
+            write_sparkline_group(s, sheet, member, std::slice::from_ref(&member));
+        }
+    }
+}
+
+fn write_sparkline_group(s: &mut String, sheet: &Sheet, first: &Sparkline, members: &[&Sparkline]) {
+    let ty = match first.kind {
+        SparklineKind::Line => "",
+        SparklineKind::Column => r#" type="column""#,
+        SparklineKind::WinLoss => r#" type="stacked""#,
+    };
+    s.push_str("<x14:sparklineGroup");
+    if let Some(settings) = first.group {
+        write_sparkline_axis(s, "minAxisType", "manualMin", settings.minimum);
+        write_sparkline_axis(s, "maxAxisType", "manualMax", settings.maximum);
+        if let Some(empty) = settings.empty {
+            let value = match empty {
+                SparklineEmpty::Gap => "gap",
+                SparklineEmpty::Zero => "zero",
+                SparklineEmpty::Span => "span",
+            };
+            let _ = write!(s, r#" displayEmptyCellsAs="{value}""#);
+        }
+        if let Some(hidden) = settings.display_hidden {
+            let _ = write!(s, r#" displayHidden="{}""#, u8::from(hidden));
+        }
+    } else {
+        s.push_str(r#" displayEmptyCellsAs="gap""#);
+    }
+    s.push_str(ty);
+    if first.markers {
+        s.push_str(r#" markers="1""#);
+    }
+    let color = if first.color == Color::Auto { r#"rgb="FF376092""#.to_string() } else { color_attrs(&first.color) };
+    let _ = write!(s, "><x14:colorSeries {color}/><x14:sparklines>");
+    for member in members {
+        let src = if member.source.contains('!') {
+            member.source.clone()
+        } else {
+            format!("{}!{}", gridcraft_formula::quote_sheet(&sheet.name), member.source)
+        };
+        let _ = write!(s, "<x14:sparkline><xm:f>{}</xm:f><xm:sqref>{}</xm:sqref></x14:sparkline>", esc(&src), member.cell.a1());
+    }
+    s.push_str("</x14:sparklines></x14:sparklineGroup>");
 }
 
 fn write_sheet_extensions(s: &mut String, sheet: &Sheet, x14_cf: &str) {
@@ -362,23 +447,7 @@ fn write_sheet_extensions(s: &mut String, sheet: &Sheet, x14_cf: &str) {
     }
     if !sheet.sparklines.is_empty() {
         let _ = write!(s, "<ext uri=\"{{05C60535-1F16-4fd2-B633-F4F36F0B64E0}}\" xmlns:x14=\"{X14_NS}\"><x14:sparklineGroups xmlns:xm=\"{XM_NS}\">");
-        for sp in &sheet.sparklines {
-            let ty = match sp.kind {
-                SparklineKind::Line => "",
-                SparklineKind::Column => " type=\"column\"",
-                SparklineKind::WinLoss => " type=\"stacked\"",
-            };
-            let src =
-                if sp.source.contains('!') { sp.source.clone() } else { format!("{}!{}", gridcraft_formula::quote_sheet(&sheet.name), sp.source) };
-            let color = if sp.color == Color::Auto { "rgb=\"FF376092\"".to_string() } else { color_attrs(&sp.color) };
-            let _ = write!(
-                s,
-                "<x14:sparklineGroup displayEmptyCellsAs=\"gap\"{ty}{}><x14:colorSeries {color}/><x14:sparklines><x14:sparkline><xm:f>{}</xm:f><xm:sqref>{}</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup>",
-                if sp.markers { " markers=\"1\"" } else { "" },
-                esc(&src),
-                sp.cell.a1()
-            );
-        }
+        write_sparkline_groups(s, sheet);
         s.push_str("</x14:sparklineGroups></ext>");
     }
     if has_exts {
@@ -471,7 +540,7 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
             drels.add_uri(crate::chartex::REL_CHARTEX, &format!("../charts/chartEx{n}.xml"))
         } else {
             let name = format!("xl/charts/chart{}.xml", out.charts);
-            match crate::passthrough::kept_chart(wb, sheet, ch) {
+            match crate::passthrough::kept_chart(wb, si, sheet, ch, &mut out.kept) {
                 // Unchanged since it was read: the original part, with what the model doesn't hold.
                 Some(k) => crate::passthrough::write_kept_chart(k, &name, &mut drels, out),
                 None => {
@@ -520,15 +589,19 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
     });
     print.setup = Some(CraftPageSetup {
         paper_size: paper_id(&p.paper).filter(|&id| id != 1),
+        cell_comments: p.note_print_mode.map(|mode| mode.id().into()),
         paper_width: (paper_id(&p.paper).is_none()).then(|| gridcraft_model::paper::size_pt(&p.paper).map(|(w, _)| format!("{w}pt"))).flatten(),
         paper_height: (paper_id(&p.paper).is_none()).then(|| gridcraft_model::paper::size_pt(&p.paper).map(|(_, h)| format!("{h}pt"))).flatten(),
         scale: (p.scale != 100 && (10..=400).contains(&p.scale)).then_some(u32::from(p.scale)),
         first_page_number: p.first_page_number,
         fit_to_width: p.fit_to.map(|(w, _)| u32::from(w)),
         fit_to_height: p.fit_to.map(|(_, h)| u32::from(h)),
+        black_and_white: p.black_and_white,
         page_order: (p.page_order != PageOrder::DownThenOver).then(|| p.page_order.id().to_string()),
         orientation: Some(if p.orientation == Orientation::Landscape { "landscape" } else { "portrait" }.to_string()),
+        draft: p.draft.then_some(true),
         use_first_page_number: p.first_page_number.map(|_| true),
+        errors: p.error_print_mode.map(|mode| mode.id().into()),
         rel_id: kept.page_setup_id().map(str::to_string),
         ..Default::default()
     });

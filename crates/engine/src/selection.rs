@@ -313,6 +313,11 @@ pub fn current_region(sheet: &Sheet, c: CellRef) -> RangeRef {
     region_where(sheet, c, |_| true)
 }
 
+/// Tests an exact region without following connected cells past the expected bounds.
+pub(crate) fn current_region_matches(sheet: &Sheet, c: CellRef, expected: RangeRef) -> bool {
+    region_within(c, expected, |cell| has_region_content(sheet, cell)) == Some(expected)
+}
+
 /// The data region a sheet AutoFilter takes from `c`, a cell outside any table: the current
 /// region, kept off the tables it reaches. Observed in Windows Excel 16 (table B4:C8, text in
 /// A1:A3, A5:A8 and B3; the current region of A1 is A1:C8): from A1 the filter covers A1:A3, from
@@ -343,7 +348,19 @@ pub fn current_region_outside_tables(sheet: &Sheet, c: CellRef) -> RangeRef {
 
 /// The current region around `c`, counting only filled cells that `counts` accepts.
 fn region_where(sheet: &Sheet, c: CellRef, counts: impl Fn(CellRef) -> bool) -> RangeRef {
-    let filled = |c: CellRef| (sheet.cell(c).is_some_and(gridcraft_model::Cell::has_content) || sheet.spill.contains_key(&c)) && counts(c);
+    let worksheet = RangeRef::new(CellRef::new(0, 0), CellRef::new(MAX_ROWS - 1, MAX_COLS - 1));
+    region_within(c, worksheet, |cell| has_region_content(sheet, cell) && counts(cell)).unwrap_or(RangeRef::cell(c))
+}
+
+fn has_region_content(sheet: &Sheet, c: CellRef) -> bool {
+    sheet.cell(c).is_some_and(gridcraft_model::Cell::has_content) || sheet.spill.contains_key(&c)
+}
+
+/// A connected strip beyond the bounds rejects the region. Clipping it would change what counts as connected.
+fn region_within(c: CellRef, bounds: RangeRef, filled: impl Fn(CellRef) -> bool) -> Option<RangeRef> {
+    if !bounds.contains(c) {
+        return None;
+    }
     // Whether a row (or column) has a filled cell between two columns (rows), inclusive.
     let row_has = |row: u32, a: u32, b: u32| (a..=b).any(|col| filled(CellRef::new(row, col)));
     let col_has = |col: u32, a: u32, b: u32| (a..=b).any(|row| filled(CellRef::new(row, col)));
@@ -354,23 +371,35 @@ fn region_where(sheet: &Sheet, c: CellRef, counts: impl Fn(CellRef) -> bool) -> 
         let before = (r0, r1, c0, c1);
         let (lo_c, hi_c) = (c0.saturating_sub(1), (c1 + 1).min(MAX_COLS - 1));
         while r0 > 0 && row_has(r0 - 1, lo_c, hi_c) {
+            if r0 == bounds.start.row {
+                return None;
+            }
             r0 -= 1;
         }
         while r1 + 1 < MAX_ROWS && row_has(r1 + 1, lo_c, hi_c) {
+            if r1 == bounds.end.row {
+                return None;
+            }
             r1 += 1;
         }
         let (lo_r, hi_r) = (r0.saturating_sub(1), (r1 + 1).min(MAX_ROWS - 1));
         while c0 > 0 && col_has(c0 - 1, lo_r, hi_r) {
+            if c0 == bounds.start.col {
+                return None;
+            }
             c0 -= 1;
         }
         while c1 + 1 < MAX_COLS && col_has(c1 + 1, lo_r, hi_r) {
+            if c1 == bounds.end.col {
+                return None;
+            }
             c1 += 1;
         }
         if (r0, r1, c0, c1) == before {
             break;
         }
     }
-    RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1))
+    Some(RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1)))
 }
 
 #[cfg(test)]
@@ -412,6 +441,37 @@ mod tests {
             s.set_value(CellRef::new(r, 1), Value::Number(1.0));
         }
         assert_eq!(current_region(&s, CellRef::new(5, 0)).a1(), "A1:B20000");
+    }
+
+    #[test]
+    fn bounded_region_stops_at_the_first_connected_cell_outside_the_candidate() {
+        let candidate = RangeRef::parse("A1:A3").unwrap();
+        let probes = std::cell::RefCell::new(Vec::new());
+        let filled = |cell: CellRef| {
+            probes.borrow_mut().push(cell);
+            // Model a long occupied column with a wide occupied row at its far end.
+            cell.col == 0 || cell.row == 99_999
+        };
+        assert_eq!(region_within(CellRef::new(1, 0), candidate, filled), None);
+        assert_eq!(probes.into_inner(), [CellRef::new(0, 0), CellRef::new(2, 0), CellRef::new(3, 0)]);
+    }
+
+    #[test]
+    fn exact_region_matching_preserves_diagonal_spill_connections_and_sheet_edges() {
+        let mut s = Sheet::new("S");
+        let start = CellRef::new(1, 0);
+        s.set_value(CellRef::new(0, 0), Value::Number(1.0));
+        s.set_value(start, Value::Number(2.0));
+        s.spill.insert(CellRef::new(2, 1), Value::Number(3.0));
+        let expected = RangeRef::parse("A1:B3").unwrap();
+        assert_eq!(current_region(&s, start), expected);
+        assert!(current_region_matches(&s, start, expected));
+        assert!(!current_region_matches(&s, start, RangeRef::parse("A1:A2").unwrap()));
+        assert!(!current_region_matches(&s, start, RangeRef::parse("A1:B4").unwrap()));
+
+        let corner = CellRef::new(MAX_ROWS - 1, MAX_COLS - 1);
+        s.set_value(corner, Value::Number(4.0));
+        assert!(current_region_matches(&s, corner, RangeRef::cell(corner)));
     }
 
     #[test]

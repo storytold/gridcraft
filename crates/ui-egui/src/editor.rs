@@ -306,7 +306,8 @@ impl EditState {
     /// `-` while typing so point mode starts immediately on the first keypad press (as after `=`);
     /// committing a bare `+` or `-` without pointing still enters text in the engine.
     pub fn is_formula(&self) -> bool {
-        !self.python && (self.text == "+" || self.text == "-" || gridcraft_engine::core::parse::starts_formula(&self.text))
+        !self.python
+            && (self.text == "+" || self.text == "-" || gridcraft_engine::core::parse::starts_formula(&self.text))
     }
 
     fn byte_caret(&self) -> usize {
@@ -645,6 +646,21 @@ mod tests {
         assert!(e.can_point());
         let e2 = EditState::new(1, 0, CellRef::new(0, 0), "hello".into(), true, false);
         assert!(!e2.can_point());
+    }
+
+    #[test]
+    fn lone_plus_or_minus_starts_point_mode() {
+        // #5598: Excel inserts a reference when an arrow key follows a lone + or -.
+        for (lead, want) in [("+", "+A1"), ("-", "-A1")] {
+            let mut e = EditState::new(1, 0, CellRef::new(1, 0), lead.into(), true, false);
+            assert!(e.is_formula());
+            assert!(e.can_point());
+            e.insert_ref("A1");
+            assert_eq!(e.text, want);
+        }
+        let e = EditState::new(1, 0, CellRef::new(1, 0), "-5".into(), true, false);
+        assert!(!e.is_formula());
+        assert!(!e.can_point());
     }
 
     #[test]
