@@ -1,19 +1,78 @@
 use super::*;
 
+use crate::document_properties::{CONTENT_TYPE as CUSTOM_PROPERTIES_CONTENT_TYPE, PropertyRoots, SourceProperties};
+
+#[derive(Clone)]
+struct RawRelationships {
+    rels: Vec<PreservedRel>,
+    custom_roots: PropertyRoots,
+    leaf: bool,
+}
+
+fn strict_relationships() -> craft_xml::Options<'static> {
+    craft_xml::Options::local().strict().with_limits(craft_xml::Limits {
+        max_input: MAX_META as usize,
+        max_depth: xml::MAX_DEPTH,
+        max_elements: xml::MAX_XML_NODES,
+        ..Default::default()
+    })
+}
+
+fn is_custom_property_type(ty: Option<&str>) -> bool {
+    ty.is_some_and(|ty| kind(ty).eq_ignore_ascii_case("custom-properties"))
+}
+
+fn incomplete_roots(has_custom_root: bool) -> RawRelationships {
+    let custom_roots = if has_custom_root { PropertyRoots::IncompleteWithEvidence } else { PropertyRoots::Unknown };
+    RawRelationships { rels: vec![], custom_roots, leaf: false }
+}
+
 /// A part's relationships with full type URIs. `Ok(vec![])` when it has none; an error when the
 /// rels part is damaged or too large (its part then can't be kept faithfully).
 fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
+    raw_rels_with_intent(cx, part, false).map(|source| source.rels)
+}
+
+/// Counts original records before filtering. Package roots always require complete metadata;
+/// a custom property's outgoing metadata is certified only when requested. Other retained
+/// graphs keep the same lenient relationship reader.
+fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str, certify_leaf: bool) -> Result<RawRelationships, String> {
     let name = rels_part_name(part);
     let bytes = match cx.pkg.read_limited(&name, MAX_META) {
         Ok(Some(b)) => b,
-        Ok(None) => return Ok(vec![]),
+        Ok(None) if part.is_empty() => return Ok(incomplete_roots(false)),
+        Ok(None) => return Ok(RawRelationships { rels: vec![], custom_roots: PropertyRoots::Complete(0), leaf: certify_leaf }),
         Err(e) => return Err(e.to_string()),
     };
-    let root = xml::parse(&bytes).map_err(|e| format!("{name}: {e}"))?;
+    let root = match xml::parse(&bytes) {
+        Ok(root) => root,
+        Err(_) if part.is_empty() => {
+            // A broken package root may still have a readable prefix with a typed relationship.
+            // It supplies evidence of loss without supplying any relationships to retain.
+            let (partial, _) = strict_relationships().parse_streaming_partial::<craft_xml::Error>(&bytes, &[], |_| Ok(()));
+            let has_custom_root = partial
+                .as_ref()
+                .filter(|root| root.local() == "Relationships")
+                .is_some_and(|root| root.children("Relationship").any(|r| is_custom_property_type(r.attr("Type"))));
+            return Ok(incomplete_roots(has_custom_root));
+        }
+        Err(e) => return Err(format!("{name}: {e}")),
+    };
     let (dir, _) = package::split_dir(part);
     let mut out = vec![];
+    let mut custom_roots = 0;
+    let mut original_rels = 0;
     for r in root.kids("Relationship") {
+        original_rels += 1;
+        if is_custom_property_type(r.attr("Type")) {
+            custom_roots += 1;
+        }
         if out.len() >= MAX_RELS {
+            if part.is_empty() {
+                let has_custom_root =
+                    custom_roots > 0 || root.kids("Relationship").skip(original_rels).any(|r| is_custom_property_type(r.attr("Type")));
+                return Ok(incomplete_roots(has_custom_root));
+            }
             return Err(format!("{name}: too many relationships"));
         }
         let (Some(id), Some(target)) = (r.attr("Id"), r.attr("Target")) else { continue };
@@ -25,7 +84,14 @@ fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
             external,
         });
     }
-    Ok(out)
+    drop(root);
+    let complete = (!part.is_empty() && !certify_leaf) || strict_relationships().parse(&bytes).is_ok_and(|root| root.local() == "Relationships");
+    let custom_roots = match (complete, custom_roots) {
+        (true, count) => PropertyRoots::Complete(count),
+        (false, 0) => PropertyRoots::Unknown,
+        (false, _) => PropertyRoots::IncompleteWithEvidence,
+    };
+    Ok(RawRelationships { rels: out, custom_roots, leaf: certify_leaf && complete && original_rels == 0 })
 }
 
 // ---------------------------------------------------------------- reading
@@ -49,24 +115,46 @@ fn chart_sheet_entries<'a>(wb_xml: &'a xml::El, wb_rels: &[PreservedRel], file_t
 pub struct KeptReader {
     on: bool,
     strict: bool,
+    /// Package metadata and its pre-filter intent, read once before graph retention starts.
+    package_rels: Result<RawRelationships, String>,
     defaults: HashMap<String, String>,
     overrides: HashMap<String, String>,
     budget: usize,
     parts_left: usize,
+    /// Whether the workbook's model database was dropped by the keep budget, whatever the part's
+    /// name (`xl/model/item.data`, or another name a producer used): a cache sourced from a model
+    /// the package held and the reader refused is unusable, whatever the part is called.
+    model_dropped: bool,
+    /// The model database when the reader could not keep it — above
+    /// [`crate::passthrough::MAX_KEPT_PART`], or out of keep budget or part slots — which makes
+    /// saving refuse rather than lose it.
+    dropped_model: Option<DroppedPart>,
+    /// Cache definition parts of the PivotTables kept with their sheets (source in another
+    /// workbook, a data connection or the Data Model), kept with the workbook.
+    pivot_caches: Vec<(String, KeptSource)>,
 }
 
 impl KeptReader {
+    /// Whether unmodelled content is kept for this package (not for Strict Open XML files).
+    pub fn keeps(&self) -> bool {
+        self.on
+    }
+
     pub fn new(cx: &mut Ctx<'_>) -> KeptReader {
         let mut k = KeptReader {
             on: true,
             strict: false,
+            package_rels: raw_rels_with_intent(cx, "", false),
             defaults: HashMap::new(),
             overrides: HashMap::new(),
             budget: kept_total(),
-            parts_left: MAX_KEPT_PARTS,
+            parts_left: kept_parts(),
+            model_dropped: false,
+            dropped_model: None,
+            pivot_caches: vec![],
         };
-        if let Ok(root) = raw_rels(cx, "")
-            && root.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
+        if let Ok(root) = &k.package_rels
+            && root.rels.iter().any(|r| r.rel_type.starts_with("http://purl.oclc.org/"))
         {
             k.on = false;
             k.strict = true;
@@ -87,6 +175,14 @@ impl KeptReader {
             None => k.on = false,
         }
         k
+    }
+
+    /// The model database the reader could not keep, if any, with the reason.
+    ///
+    /// Such a part can't be kept, so saving the workbook would lose the model: the writer refuses
+    /// it instead ([`crate::IoError::DroppedPart`]).
+    pub fn dropped_model(&self) -> Option<DroppedPart> {
+        self.dropped_model.clone()
     }
 
     fn content_type(&self, part: &str) -> Option<String> {
@@ -122,7 +218,7 @@ impl KeptReader {
                 return Err("its relationships are nested too deeply".into());
             }
             if parts.len() >= self.parts_left {
-                return Err("it has too many parts".into());
+                return Err(format!("it has too many parts: no slot left for {name} ({} parts)", self.parts_left));
             }
             let content_type = self.content_type(&name).ok_or_else(|| format!("{name} has no content type"))?;
             let data = match cx.pkg.read_limited(&name, MAX_KEPT_PART) {
@@ -132,7 +228,7 @@ impl KeptReader {
             };
             bytes = bytes.saturating_add(data.len());
             if bytes > self.budget {
-                return Err("it is too large".into());
+                return Err(format!("it is too large: {name} needs {bytes} bytes and only {} are left", self.budget));
             }
             let rels = raw_rels(cx, &name)?;
             for r in rels.iter().filter(|r| !r.external) {
@@ -141,7 +237,12 @@ impl KeptReader {
                 }
                 queue.push_back((r.target.clone(), depth + 1));
             }
-            parts.push(PreservedPart { name, content_type, data: Arc::from(data), rels });
+            let (dxfs, num_fmts) = if content_type == CT_PIVOT_TABLE || content_type == CT_PIVOT_CACHE_DEF {
+                style_refs(cx, &data).ok_or_else(|| format!("{name} is damaged"))?
+            } else {
+                (vec![], vec![])
+            };
+            parts.push(PreservedPart { name, content_type, data: Arc::from(data), rels, dxfs, num_fmts });
         }
         self.budget = self.budget.saturating_sub(bytes);
         self.parts_left = self.parts_left.saturating_sub(parts.len());
@@ -179,8 +280,29 @@ impl KeptReader {
         Ok(())
     }
 
-    /// Package-root and workbook-level content.
-    pub fn workbook(&mut self, cx: &mut Ctx<'_>, wb_part: &str, wb_xml: &xml::El, file_to_model: &[Option<usize>]) -> Option<Arc<Preserved>> {
+    /// Package-root and workbook-level content, with original custom-property root intent and
+    /// proof of a complete leaf, before filtering or graph retention can remove dependencies.
+    ///
+    /// `data_model` is the data model's declaration cut from the workbook text already read
+    /// ([`crate::extlist::data_model_ext`]); keeping it must not read the part again.
+    pub fn workbook(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        wb_part: &str,
+        data_model: Option<&str>,
+        wb_xml: &xml::El,
+        file_to_model: &[Option<usize>],
+        has_reference_syntax: bool,
+    ) -> (Option<Arc<Preserved>>, SourceProperties) {
+        let mut custom_properties =
+            SourceProperties { roots: self.package_rels.as_ref().ok().map_or(PropertyRoots::Unknown, |source| source.custom_roots), leaf: false };
+        // A surviving part with this declared type is independent evidence when the root
+        // relationships could not identify its owner.
+        if custom_properties.roots == PropertyRoots::Unknown
+            && self.overrides.iter().any(|(name, ty)| ty == CUSTOM_PROPERTIES_CONTENT_TYPE && cx.pkg.has(name))
+        {
+            custom_properties.roots = PropertyRoots::IncompleteWithEvidence;
+        }
         if !self.on {
             let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
             for (_, se) in chart_sheet_entries(wb_xml, &wb_rels, file_to_model) {
@@ -189,13 +311,16 @@ impl KeptReader {
             if self.strict {
                 cx.warn("unmodelled content of a Strict Open XML workbook (custom XML, links, controls…) is not kept on save");
             }
-            return None;
+            return (None, custom_properties);
         }
         let mut p = Preserved::default();
         let mut seen = HashSet::new();
         // Package root: custom document properties, ribbon customisation, task panes.
-        if let Ok(root) = raw_rels(cx, "") {
-            for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
+        if let Ok(root) = self.package_rels.clone() {
+            for r in root.rels.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
+                if custom_properties.roots == PropertyRoots::Complete(1) && !r.external && is_kind(r, &["custom-properties"]) {
+                    custom_properties.leaf = raw_rels_with_intent(cx, &r.target, true).is_ok_and(|source| source.leaf);
+                }
                 let mut q = Preserved::default();
                 match self.keep(cx, &mut q, std::slice::from_ref(r), &mut seen) {
                     Ok(()) => {
@@ -210,6 +335,26 @@ impl KeptReader {
         for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS)) {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
                 cx.warn(format!("{} part {} was dropped: {why}", kind(&r.rel_type), r.target));
+                // The data model is kept on its own, connections or not: a save must not lose it,
+                // and GridCraft refuses to write a package without a model it could not keep. A
+                // dangling relationship names a part the package never held, so nothing was lost
+                // there (`closure` fails it with "is missing") and no drop is recorded.
+                if kind(&r.rel_type) == "powerPivotData" && cx.pkg.has(&r.target) {
+                    self.model_dropped = true;
+                    // Any keep failure counts, not only the per-part size limit: parts kept earlier
+                    // can use up the byte budget or the part slots first, and the save must lose
+                    // nothing either way.
+                    self.dropped_model = Some(DroppedPart { name: r.target.clone(), size: cx.pkg.part_size(&r.target), reason: why });
+                }
+            }
+        }
+        // The Data Model part itself is kept with the workbook roots above, connections or not: a
+        // save must never lose it. Its tables are still only usable through the workbook's
+        // connections, so the warning says what is actually kept.
+        for r in wb_rels.iter().filter(|r| !r.external && is_kind(r, DATA_MODEL_GRAPH)).take(1) {
+            let kept = p.parts.iter().any(|part| normalize(&part.name) == normalize(&r.target));
+            if kept {
+                cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here");
             }
         }
         // Chart sheets: the sheet entry (name, state, position) plus the chart sheet part and the
@@ -256,6 +401,7 @@ impl KeptReader {
                 Err(why) => cx.warn(format!("links to external workbooks were dropped: {why}")),
             }
         }
+        self.keep_pivot_caches(cx, wb_xml, &wb_rels, &mut p, &mut seen);
         // Excel trusts the saved cell values only when both are present; without them it
         // recalculates everything on open, and links into closed workbooks come back as errors.
         if let Some(v) = wb_xml.child("fileVersion") {
@@ -268,24 +414,112 @@ impl KeptReader {
             x.push_str("/>");
             p.elements.push(PreservedXml { slot: "fileVersion".into(), xml: x });
         }
-        let calc_features = wb_xml
-            .child("extLst")
-            .and_then(|l| l.kids("ext").find(|e| e.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(CALC_FEATURES_URI))))
-            .and_then(|e| e.child("calcFeatures"));
-        if let Some(c) = calc_features {
-            let mut x = format!("<ext uri=\"{CALC_FEATURES_URI}\" xmlns:xcalcf=\"{NS_CALC_FEATURES}\"><xcalcf:calcFeatures>");
-            for name in c.kids("feature").filter_map(|f| f.attr("name")) {
-                let _ = write!(x, "<xcalcf:feature name=\"{}\"/>", esc_attr(name));
-            }
-            x.push_str("</xcalcf:calcFeatures></ext>");
-            p.elements.push(PreservedXml { slot: "ext".into(), xml: x });
-        }
-        (!p.is_empty()).then(|| Arc::new(p))
+        // calcFeatures and the self-contained extensions (x14/x15 workbookPr, Mac entries).
+        crate::extlist::keep_workbook(cx, data_model, wb_xml.child("extLst"), has_reference_syntax, &mut p);
+        ((!p.is_empty()).then(|| Arc::new(p)), custom_properties)
     }
 
-    /// Sheet-level content of the sheet part `part`.
-    pub fn sheet(&mut self, cx: &mut Ctx<'_>, part: &str, name: &str) -> Option<Arc<Preserved>> {
+    /// Keeps the original chart part, and the parts behind it, of each chart read into `sheet`
+    /// from a chart part (`Ctx::chart_parts`), with the chart as read. A chart that can't be kept
+    /// (missing or damaged part, size limits) is written from the model on save, as before.
+    pub fn charts(&mut self, cx: &mut Ctx<'_>, sheet: &mut Sheet) {
+        let read = std::mem::take(&mut cx.chart_parts);
+        if !self.on || read.is_empty() {
+            return;
+        }
+        let mut kept = vec![];
+        for (id, part) in read {
+            let Some(ch) = sheet.charts.iter().find(|c| c.id == id) else { continue };
+            let root = PreservedRel { id: String::new(), rel_type: format!("{NS_REL}/chart"), target: part.clone(), external: false };
+            if let Ok(parts) = self.closure(cx, &root, &HashSet::new(), CHART_GRAPH) {
+                kept.push(PreservedChart { id, chart: unplaced(ch), part, parts });
+            }
+        }
+        if !kept.is_empty() {
+            let mut p = sheet.preserved.as_deref().cloned().unwrap_or_default();
+            p.charts = kept;
+            sheet.preserved = Some(Arc::new(p));
+        }
+    }
+
+    /// The caches of the kept PivotTables, each with its `<pivotCache>` entry (original `cacheId`
+    /// and relationship id).
+    fn keep_pivot_caches(&mut self, cx: &mut Ctx<'_>, wb_xml: &xml::El, wb_rels: &[PreservedRel], p: &mut Preserved, seen: &mut HashSet<String>) {
+        let caches = std::mem::take(&mut self.pivot_caches);
+        // A cache names its connection by id in the kept connections part, and a Data Model cache
+        // reads the kept model: without them Excel refuses the file or can't refresh it.
+        let connections = p.rels.iter().any(|r| is_kind(r, &["connections"]));
+        let model = p.rels.iter().any(|r| is_kind(r, DATA_MODEL_GRAPH));
+        let (mut no_connections, mut no_model) = (0usize, 0usize);
+        for (cache, source) in &caches {
+            match source {
+                KeptSource::Connection | KeptSource::DataModel if !connections => {
+                    no_connections += 1;
+                    continue;
+                }
+                // A workbook written without the model part still carries its PivotTable: GridCraft
+                // writes that shape when the caller has no model bytes, and dropping it on the next
+                // save would lose the user's pivot. Only a model the package held and the keep budget
+                // refused makes the cache unusable — the recorded drop, whatever the part's name, not
+                // a lookup of `xl/model/item.data`: a package whose model is `xl/model/custom.data`
+                // would otherwise keep the cache and expose a pivot whose model is gone. A package
+                // that never held a model records no drop, so its cache stays.
+                KeptSource::DataModel if !model && self.model_dropped => {
+                    no_model += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            let entry = wb_xml.child("pivotCaches").into_iter().flat_map(|c| c.kids("pivotCache")).find_map(|c| {
+                let id = c.attr_u32("cacheId")?;
+                let r = wb_rels.iter().find(|r| Some(r.id.as_str()) == c.attr("id") && !r.external && is_kind(r, &["pivotCacheDefinition"]))?;
+                (normalize(&r.target) == normalize(cache)).then(|| (id, r.clone()))
+            });
+            let Some((id, r)) = entry else {
+                cx.warn(format!(
+                    "the cache {cache} of a PivotTable on {} is not in the workbook's list; the PivotTable was dropped",
+                    source.describe()
+                ));
+                continue;
+            };
+            match self.keep_through(cx, p, std::slice::from_ref(&r), seen, PIVOT_CACHE_GRAPH) {
+                Ok(()) => p.elements.push(PreservedXml {
+                    slot: "pivotCache".into(),
+                    xml: format!("<pivotCache xmlns:r=\"{NS_REL}\" cacheId=\"{id}\" r:id=\"{}\"/>", esc_attr(&r.id)),
+                }),
+                Err(why) => cx.warn(format!("the cache of a PivotTable on {} was dropped with its PivotTables: {why}", source.describe())),
+            }
+        }
+        if no_connections > 0 {
+            cx.warn(format!(
+                "{no_connections} PivotTable cache(s) on a data connection or the Data Model were dropped with their PivotTables (kept as plain cells): the workbook's data connections were not kept"
+            ));
+        }
+        if no_model > 0 {
+            cx.warn(format!(
+                "{no_model} PivotTable cache(s) on the workbook's Data Model were dropped with their PivotTables (kept as plain cells): the Data Model was not kept"
+            ));
+        }
+    }
+
+    /// Sheet-level content of the sheet part `part`; `pivots` are its PivotTables whose source is
+    /// in another workbook. `controls` says which form controls the
+    /// sheet reader modelled (their VML shapes are left out of the kept content) and whether the
+    /// VML drawing holds others that only it lists.
+    pub fn sheet(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        part: &str,
+        name: &str,
+        pivots: &[ExternalPivot],
+        controls: &crate::controls::ReadControls,
+    ) -> Option<Arc<Preserved>> {
         if !self.on {
+            if !pivots.is_empty() {
+                cx.warn(format!(
+                    "sheet \"{name}\": PivotTables on another workbook, a data connection or the Data Model are not kept on save in this file"
+                ));
+            }
             return None;
         }
         let rels = match raw_rels(cx, part) {
@@ -305,13 +539,40 @@ impl KeptReader {
         // Notes have one VML drawing per sheet; another one holds the header and footer pictures.
         let vml_drawings = rels.iter().filter(|r| is_kind(r, &["vmlDrawing"])).count();
         let notes = rels.iter().filter(|r| is_kind(r, &["comments"])).count();
-        if rels.iter().any(|r| is_kind(r, SHEET_ELEMENT_KINDS)) || vml_drawings > notes {
-            self.sheet_elements(cx, part, name, &rels, &mut p, &mut seen);
+        if rels.iter().any(|r| is_kind(r, SHEET_ELEMENT_KINDS)) || vml_drawings > notes || controls.vml_only_unmodelled {
+            self.sheet_elements(cx, part, name, &rels, &mut p, &mut seen, controls);
+        }
+        for ep in pivots {
+            let Some(r) = rels.iter().find(|r| r.id == ep.rel_id && !r.external && is_kind(r, &["pivotTable"])) else { continue };
+            // The cache is kept with the workbook, not followed from here.
+            let mut scoped = seen.clone();
+            scoped.insert(normalize(&ep.cache_part));
+            match self.keep_through(cx, &mut p, std::slice::from_ref(r), &mut scoped, PIVOT_TABLE_GRAPH) {
+                Ok(()) => {
+                    scoped.remove(&normalize(&ep.cache_part));
+                    seen = scoped;
+                    if !self.pivot_caches.iter().any(|(c, _)| normalize(c) == normalize(&ep.cache_part)) {
+                        self.pivot_caches.push((ep.cache_part.clone(), ep.source));
+                    }
+                }
+                Err(why) => cx.warn(format!("sheet \"{name}\": a PivotTable on {} was dropped: {why}", ep.source.describe())),
+            }
         }
         (!p.is_empty()).then(|| Arc::new(p))
     }
 
-    fn sheet_elements(&mut self, cx: &mut Ctx<'_>, part: &str, name: &str, rels: &[PreservedRel], p: &mut Preserved, seen: &mut HashSet<String>) {
+    #[allow(clippy::too_many_arguments)]
+    fn sheet_elements(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        part: &str,
+        name: &str,
+        rels: &[PreservedRel],
+        p: &mut Preserved,
+        seen: &mut HashSet<String>,
+        controls: &crate::controls::ReadControls,
+    ) {
+        let read_controls = &controls.modelled;
         let scan = match cx.pkg.read(part) {
             Ok(Some(bytes)) => scan_sheet(&bytes),
             _ => None,
@@ -344,10 +605,16 @@ impl KeptReader {
                 Err(why) => cx.warn(format!("sheet \"{name}\": header and footer pictures were dropped: {why}")),
             }
         }
-        let mut frags = scan.fragments;
-        // Controls and OLE objects are drawn from shapes in the legacy VML drawing.
-        if frags.iter().any(|(slot, _)| slot != "picture") {
-            match self.vml(cx, rels, scan.legacy_drawing.as_deref(), seen) {
+        // Form controls the sheet reader modelled are written from the model; the others stay.
+        let mut frags: Vec<(String, String)> = scan
+            .fragments
+            .into_iter()
+            .filter_map(|(slot, x)| if slot == "controls" { without_controls(&x, read_controls).map(|x| (slot, x)) } else { Some((slot, x)) })
+            .collect();
+        // Controls and OLE objects are drawn from shapes in the legacy VML drawing. Controls only
+        // the drawing lists need it too, whether or not a `<controls>` element is left.
+        if frags.iter().any(|(slot, _)| slot != "picture") || controls.vml_only_unmodelled {
+            match self.vml(cx, rels, scan.legacy_drawing.as_deref(), seen, read_controls) {
                 Ok((vml, parts)) => {
                     p.parts.extend(parts);
                     p.vml = Some(vml);
@@ -376,21 +643,22 @@ impl KeptReader {
                 Err(why) => cx.warn(format!("sheet \"{name}\": {slot} were dropped: {why}")),
             }
         }
-        if p.elements.iter().any(|e| e.slot == "oleObjects" || e.slot == "controls") {
+        if p.elements.iter().any(|e| e.slot == "oleObjects" || e.slot == "controls") || (controls.vml_only_unmodelled && p.vml.is_some()) {
             cx.warn(format!("sheet \"{name}\": embedded objects and form controls are not shown; they are kept for saving"));
         } else {
             p.vml = None;
         }
     }
 
-    /// The sheet's VML drawing without its notes (GridCraft writes those), and the parts its
-    /// shapes refer to (preview images).
+    /// The sheet's VML drawing without its notes and the form controls read into the model
+    /// (GridCraft writes those), and the parts its shapes refer to (preview images).
     fn vml(
         &mut self,
         cx: &mut Ctx<'_>,
         rels: &[PreservedRel],
         rid: Option<&str>,
         seen: &mut HashSet<String>,
+        read_controls: &HashSet<u64>,
     ) -> Result<(PreservedPart, Vec<PreservedPart>), String> {
         let rel = rid.and_then(|id| rels.iter().find(|r| r.id == id && !r.external)).ok_or("the sheet has no VML drawing")?;
         // Charged to the kept total like any other part: many sheets can point at one highly
@@ -407,14 +675,69 @@ impl KeptReader {
         };
         self.budget = self.budget.saturating_sub(data.len());
         let text = String::from_utf8(data).map_err(|_| "the VML drawing is not UTF-8".to_string())?;
-        let text = strip_notes(&text);
+        let text = strip_shapes(&text, read_controls);
         let vrels = raw_rels(cx, &rel.target)?;
         let mut q = Preserved::default();
         let roots: Vec<PreservedRel> = vrels.iter().filter(|r| !r.external).cloned().collect();
         self.keep(cx, &mut q, &roots, seen)?;
-        let vml = PreservedPart { name: rel.target.clone(), content_type: CT_VML.into(), data: Arc::from(text.into_bytes()), rels: vrels };
+        let vml = PreservedPart {
+            name: rel.target.clone(),
+            content_type: CT_VML.into(),
+            data: Arc::from(text.into_bytes()),
+            rels: vrels,
+            ..Default::default()
+        };
         Ok((vml, q.parts))
     }
+}
+
+/// Attribute values of `local` (any prefix) in an XML part, in document order. `None` when the
+/// XML is damaged.
+fn attr_values(data: &[u8], local: &[&[u8]], mut f: impl FnMut(&[u8], &str)) -> Option<()> {
+    let text = xml::to_utf8(data);
+    let mut reader = Reader::from_reader(text.as_ref());
+    let mut buf = vec![];
+    loop {
+        match reader.read_event_into(&mut buf).ok()? {
+            Event::Eof => return Some(()),
+            Event::Start(e) | Event::Empty(e) => {
+                for a in e.attributes().with_checks(false) {
+                    let a = a.ok()?;
+                    let k = a.key.local_name();
+                    if let Some(name) = local.iter().find(|n| **n == k.as_ref().as_bytes()) {
+                        f(name, &a.value);
+                    }
+                }
+            }
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+/// The differential formats (`dxfId`) and custom number formats (`numFmtId`) of the source
+/// styles part a kept PivotTable or pivot cache refers to. `None` when its XML is damaged.
+type StyleRefs = (Vec<(u32, gridcraft_model::Style)>, Vec<(u32, String)>);
+fn style_refs(cx: &Ctx<'_>, data: &[u8]) -> Option<StyleRefs> {
+    let mut dxfs: Vec<(u32, gridcraft_model::Style)> = vec![];
+    let mut fmts: Vec<(u32, String)> = vec![];
+    // Membership sets: a crafted part can name many distinct ids, so scanning the vectors would be quadratic.
+    let (mut seen_dxfs, mut seen_fmts) = (HashSet::new(), HashSet::new());
+    attr_values(data, &[b"dxfId", b"numFmtId"], |name, v| {
+        let Ok(id) = v.trim().parse::<u32>() else { return };
+        if name == b"dxfId" {
+            if let Some(s) = cx.dxfs.get(id as usize)
+                && seen_dxfs.insert(id)
+            {
+                dxfs.push((id, s.clone()));
+            }
+        } else if let Some(code) = cx.num_fmts.get(&id)
+            && seen_fmts.insert(id)
+        {
+            fmts.push((id, code.clone()));
+        }
+    })?;
+    Some((dxfs, fmts))
 }
 
 /// What a sheet part holds for pass-through.
@@ -444,40 +767,39 @@ fn scan_sheet(bytes: &[u8]) -> Option<SheetScan> {
             Event::Start(e) if !in_root => {
                 in_root = true;
                 for a in e.attributes().with_checks(false).flatten() {
-                    if let Some(p) = a.key.as_ref().strip_prefix(b"xmlns:")
-                        && let (Ok(p), Ok(v)) = (std::str::from_utf8(p), std::str::from_utf8(&a.value))
-                        && !v.contains('"')
+                    if let Some(p) = a.key.as_ref().strip_prefix("xmlns:")
+                        && !a.value.contains('"')
                     {
-                        decls.push((p.to_string(), v.to_string()));
+                        decls.push((p.to_string(), a.value.to_string()));
                     }
                 }
             }
             Event::Start(e) => {
-                let local = e.local_name().as_ref().to_vec();
-                match local.as_slice() {
-                    b"pageSetup" => out.page_setup = rel_id_attr(&e),
-                    b"legacyDrawing" => out.legacy_drawing = rel_id_attr(&e),
-                    b"legacyDrawingHF" => out.legacy_drawing_hf = rel_id_attr(&e),
+                let local = e.local_name().as_ref().to_string();
+                match local.as_str() {
+                    "pageSetup" => out.page_setup = rel_id_attr(&e),
+                    "legacyDrawing" => out.legacy_drawing = rel_id_attr(&e),
+                    "legacyDrawingHF" => out.legacy_drawing_hf = rel_id_attr(&e),
                     _ => {}
                 }
                 reader.read_to_end(e.name()).ok()?;
                 let end = usize::try_from(reader.buffer_position()).ok()?;
-                let wanted = matches!(local.as_slice(), b"picture" | b"oleObjects" | b"controls" | b"AlternateContent");
+                let wanted = matches!(local.as_str(), "picture" | "oleObjects" | "controls" | "AlternateContent");
                 if wanted && end.saturating_sub(start) <= MAX_FRAGMENT {
                     let frag = text.get(start..end)?;
                     push_fragment(&mut out, frag, &local, &decls);
                 }
             }
             Event::Empty(e) if in_root => {
-                let local = e.local_name().as_ref().to_vec();
-                if local == b"legacyDrawing" || local == b"legacyDrawingHF" || local == b"pageSetup" {
+                let local = e.local_name().as_ref().to_string();
+                if local == "legacyDrawing" || local == "legacyDrawingHF" || local == "pageSetup" {
                     let id = rel_id_attr(&e);
-                    match local.as_slice() {
-                        b"pageSetup" => out.page_setup = id,
-                        b"legacyDrawing" => out.legacy_drawing = id,
+                    match local.as_str() {
+                        "pageSetup" => out.page_setup = id,
+                        "legacyDrawing" => out.legacy_drawing = id,
                         _ => out.legacy_drawing_hf = id,
                     }
-                } else if local == b"picture"
+                } else if local == "picture"
                     && let Some(frag) = text.get(start..usize::try_from(reader.buffer_position()).ok()?)
                 {
                     push_fragment(&mut out, frag, &local, &decls);
@@ -492,16 +814,12 @@ fn scan_sheet(bytes: &[u8]) -> Option<SheetScan> {
 
 /// The `r:id` of an element (an `id` attribute with a namespace prefix).
 fn rel_id_attr(e: &BytesStart<'_>) -> Option<String> {
-    e.attributes()
-        .with_checks(false)
-        .flatten()
-        .find(|a| a.key.local_name().as_ref() == b"id" && a.key.prefix().is_some())
-        .and_then(|a| String::from_utf8(a.value.to_vec()).ok())
+    e.attributes().with_checks(false).flatten().find(|a| a.key.local_name().as_ref() == "id" && a.key.prefix().is_some()).map(|a| a.value.to_string())
 }
 
-fn push_fragment(out: &mut SheetScan, frag: &str, local: &[u8], decls: &[(String, String)]) {
+fn push_fragment(out: &mut SheetScan, frag: &str, local: &str, decls: &[(String, String)]) {
     let frag = with_decls(frag, decls);
-    let slot = if local == b"AlternateContent" {
+    let slot = if local == "AlternateContent" {
         // The kept element is the one the first choice holds.
         let Ok(el) = xml::parse(frag.as_bytes()) else { return };
         match el.child("Choice").and_then(|c| c.children.first()) {
@@ -509,7 +827,7 @@ fn push_fragment(out: &mut SheetScan, frag: &str, local: &[u8], decls: &[(String
             None => return,
         }
     } else {
-        String::from_utf8_lossy(local).into_owned()
+        local.to_string()
     };
     if SHEET_SLOTS.contains(&slot.as_str()) && !out.fragments.iter().any(|(s, _)| *s == slot) {
         out.fragments.push((slot, frag));
@@ -557,13 +875,20 @@ fn shape_spans(vml: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// VML without its note shapes (`ObjectType="Note"`).
-fn strip_notes(vml: &str) -> String {
+/// VML without its note shapes and the shapes numbered in `drop`, each judged as the control
+/// reader judges it, from the shape's own tags and never from text elsewhere in it: a note by its
+/// client data's `ObjectType` ([`crate::controls::is_note_data`]), its number from its `id`, else
+/// its `o:spid` ([`crate::controls::number_of`]). Each tag is read on its own ([`xml::first_start`]),
+/// so a caption's unclosed `<br>` doesn't hide the client data after it. A shape with no number
+/// that isn't a note is kept.
+fn strip_shapes(vml: &str, drop: &HashSet<u64>) -> String {
     let mut out = String::with_capacity(vml.len());
     let mut last = 0;
     for (a, b) in shape_spans(vml) {
-        let shape = vml.get(a..b).unwrap_or("");
-        if shape.contains("ObjectType=\"Note\"") {
+        let shape = vml.get(a..b).unwrap_or("").as_bytes();
+        let note = xml::first_start(shape, "ClientData").is_some_and(|d| crate::controls::is_note_data(&d));
+        let numbered = xml::first_start(shape, "shape").and_then(|s| crate::controls::number_of(&s)).is_some_and(|n| drop.contains(&n));
+        if note || numbered {
             out.push_str(vml.get(last..a).unwrap_or(""));
             last = b;
         }
@@ -595,19 +920,32 @@ pub(super) fn vml_block_max(vml: &str) -> u64 {
     used.max(claimed)
 }
 
-/// Kept VML (controls, OLE objects) plus GridCraft's note shapes: the notes get ids in a fresh
-/// shape block so they can't collide with the kept shapes the sheet XML refers to.
+/// The first shape block free in kept VML: GridCraft's own shapes (notes, then form controls) are
+/// numbered from `block * 1024 + 1` when they join it ([`merge_vml`]).
+pub(super) fn first_free_block(kept: &str) -> u64 {
+    shape_numbers(kept).into_iter().max().unwrap_or(0) / 1024 + 1
+}
+
+/// Kept VML (controls, OLE objects) plus GridCraft's note and form control shapes: ours get ids
+/// in fresh shape blocks so they can't collide with the kept shapes the sheet XML refers to.
 pub(super) fn merge_vml(kept: &str, ours: &str) -> String {
     let Some(close) = kept.rfind("</xml>") else { return ours.to_string() };
-    let block = shape_numbers(kept).into_iter().max().unwrap_or(0) / 1024 + 1;
+    let block = first_free_block(kept);
     let mut add = String::new();
-    if !kept.contains("id=\"_x0000_t202\"")
-        && let Some(i) = ours.find("<v:shapetype")
-        && let Some(j) = ours.get(i..).and_then(|s| s.find("</v:shapetype>"))
-    {
-        add.push_str(ours.get(i..i + j + "</v:shapetype>".len()).unwrap_or(""));
+    // Our shape types (notes, form controls) that the kept drawing doesn't define.
+    let mut from = 0;
+    while let Some(i) = ours.get(from..).and_then(|s| s.find("<v:shapetype")).map(|i| i + from) {
+        let Some(j) = ours.get(i..).and_then(|s| s.find("</v:shapetype>")).map(|j| i + j + "</v:shapetype>".len()) else { break };
+        let ty = ours.get(i..j).unwrap_or("");
+        let id = attr_value(ty, "id").unwrap_or("");
+        if !id.is_empty() && !kept.contains(&format!("id=\"{id}\"")) && !kept.contains(&format!("id='{id}'")) {
+            add.push_str(ty);
+        }
+        from = j;
     }
-    for (k, (a, b)) in shape_spans(ours).into_iter().enumerate() {
+    let spans = shape_spans(ours);
+    let blocks = (spans.len() as u64 + 1).div_ceil(1024).max(1);
+    for (k, (a, b)) in spans.into_iter().enumerate() {
         let shape = ours.get(a..b).unwrap_or("");
         let id = block.saturating_mul(1024).saturating_add(1 + k as u64);
         match (shape.find("id=\"_x0000_s"), shape.find("id=\"_x0000_s").and_then(|i| shape.get(i + 4..)?.find('"').map(|j| i + 4 + j))) {
@@ -618,14 +956,131 @@ pub(super) fn merge_vml(kept: &str, ours: &str) -> String {
         }
     }
     let mut head = kept.get(..close).unwrap_or("").to_string();
-    // Claim the block in the drawing's id map.
+    // Claim the blocks in the drawing's id map.
     if let Some(i) = head.find("<o:idmap")
         && let Some(d) = head.get(i..).and_then(|s| s.find("data=\"")).map(|d| i + d + "data=\"".len())
         && let Some(e) = head.get(d..).and_then(|s| s.find('"')).map(|e| d + e)
     {
-        head.insert_str(e, &format!(",{block}"));
+        let claimed: String = (block..block.saturating_add(blocks)).map(|b| format!(",{b}")).collect();
+        head.insert_str(e, &claimed);
     }
     format!("{head}{add}{}", kept.get(close..).unwrap_or(""))
+}
+
+/// The value of the first attribute `name` in XML text `x`, in either quote style (`name="v"` or
+/// `name='v'`), when it has one. The name must start a token (`id` is not the end of `spid`).
+fn attr_value<'a>(x: &'a str, name: &str) -> Option<&'a str> {
+    let mut from = 0;
+    while let Some(i) = x.get(from..)?.find(name).map(|i| i + from) {
+        from = i + name.len();
+        let starts_token = x.get(..i).is_some_and(|before| before.ends_with(|c: char| c.is_whitespace() || c == '<'));
+        let Some(rest) = x.get(from..).map(str::trim_start).and_then(|r| r.strip_prefix('=')).map(str::trim_start) else { continue };
+        if !starts_token {
+            continue;
+        }
+        if let Some(q) = rest.chars().next().filter(|q| *q == '"' || *q == '\'') {
+            let body = rest.get(q.len_utf8()..)?;
+            return body.find(q).and_then(|e| body.get(..e));
+        }
+    }
+    None
+}
+
+/// A kept `<controls>` fragment without the controls whose `shapeId` is in `drop` (they are
+/// written from the model): a bare `<control>` child goes when it is one of them, and within an
+/// `mc:AlternateContent` child only those controls go, in each of its branches, the wrapper
+/// staying while a control remains. `None` when nothing is left. A fragment that doesn't parse
+/// is returned unchanged.
+fn without_controls(frag: &str, drop: &HashSet<u64>) -> Option<String> {
+    if drop.is_empty() {
+        return Some(frag.to_string());
+    }
+    let mut reader = Reader::from_str(frag);
+    let mut out = String::with_capacity(frag.len());
+    let (mut last, mut left, mut inside) = (0usize, 0usize, false);
+    loop {
+        let Ok(start) = usize::try_from(reader.buffer_position()) else { return Some(frag.to_string()) };
+        let ev = match reader.read_event() {
+            Ok(ev) => ev,
+            Err(_) => return Some(frag.to_string()),
+        };
+        let child = match ev {
+            Event::Eof => break,
+            Event::Start(e) if e.local_name().as_ref() == "controls" => {
+                inside = true;
+                continue;
+            }
+            Event::End(e) if e.local_name().as_ref() == "controls" => {
+                inside = false;
+                continue;
+            }
+            Event::Start(e) if inside => {
+                if reader.read_to_end(e.name()).is_err() {
+                    return Some(frag.to_string());
+                }
+                true
+            }
+            Event::Empty(_) if inside => true,
+            _ => false,
+        };
+        if !child {
+            continue;
+        }
+        let Ok(end) = usize::try_from(reader.buffer_position()) else { return Some(frag.to_string()) };
+        let text = frag.get(start..end).unwrap_or("");
+        let Some((kept, controls, dropped)) = controls_kept(text, drop) else { return Some(frag.to_string()) };
+        if dropped == 0 {
+            // Nothing of ours in it: the child stays as it is.
+            left += 1;
+        } else {
+            out.push_str(frag.get(last..start).unwrap_or(""));
+            if controls > 0 {
+                out.push_str(&kept);
+                left += 1;
+            }
+            last = end;
+        }
+    }
+    out.push_str(frag.get(last..).unwrap_or(""));
+    (left > 0).then_some(out)
+}
+
+/// One child of a `<controls>` element with the `<control>` elements numbered in `drop` taken
+/// out, wherever they are in it (a bare control, or the Choice and Fallback branches of an
+/// `mc:AlternateContent`), as (the text, the controls that remain, the controls taken out). The
+/// `shapeId` is read as the control reader reads it (an attribute, in either quote style). `None`
+/// when the child doesn't parse.
+fn controls_kept(child: &str, drop: &HashSet<u64>) -> Option<(String, usize, usize)> {
+    let mut reader = Reader::from_str(child);
+    let mut out = String::with_capacity(child.len());
+    let (mut last, mut kept, mut dropped) = (0usize, 0usize, 0usize);
+    loop {
+        let start = usize::try_from(reader.buffer_position()).ok()?;
+        let (e, has_end) = match reader.read_event().ok()? {
+            Event::Eof => break,
+            Event::Start(e) => (e, true),
+            Event::Empty(e) => (e, false),
+            _ => continue,
+        };
+        if e.local_name().as_ref() != "control" {
+            // A wrapper or a branch: its controls are the events that follow.
+            continue;
+        }
+        let number = e.try_get_attribute("shapeId").ok().flatten().and_then(|a| crate::controls::shape_number(&a.value));
+        if has_end {
+            reader.read_to_end(e.name()).ok()?;
+        }
+        let end = usize::try_from(reader.buffer_position()).ok()?;
+        if number.is_some_and(|n| drop.contains(&n)) {
+            out.push_str(child.get(last..start)?);
+            last = end;
+            dropped += 1;
+        } else {
+            kept += 1;
+        }
+    }
+    out.push_str(child.get(last..)?);
+    Some((out, kept, dropped))
 }
 
 /// Rewrites relationship-id attributes (`r:id`, `r:embed`…: any attribute in the relationships
@@ -634,7 +1089,7 @@ pub(super) fn merge_vml(kept: &str, ours: &str) -> String {
 pub fn map_rel_ids(x: &str, map: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
     let mut reader = Reader::from_str(x);
     let mut writer = Writer::new(Vec::with_capacity(x.len()));
-    let mut prefixes: HashSet<Vec<u8>> = HashSet::new();
+    let mut prefixes: HashSet<String> = HashSet::new();
     let mut depth = 0usize;
     loop {
         match reader.read_event().ok()? {
@@ -661,25 +1116,23 @@ pub fn map_rel_ids(x: &str, map: &mut dyn FnMut(&str) -> Option<String>) -> Opti
     String::from_utf8(writer.into_inner()).ok()
 }
 
-fn map_start(e: &BytesStart<'_>, prefixes: &mut HashSet<Vec<u8>>, map: &mut dyn FnMut(&str) -> Option<String>) -> Option<BytesStart<'static>> {
+fn map_start(e: &BytesStart<'_>, prefixes: &mut HashSet<String>, map: &mut dyn FnMut(&str) -> Option<String>) -> Option<BytesStart<'static>> {
     for a in e.attributes().with_checks(false) {
         let a = a.ok()?;
-        if let Some(p) = a.key.as_ref().strip_prefix(b"xmlns:")
-            && (a.value.as_ref() == NS_REL.as_bytes() || a.value.as_ref() == NS_REL_STRICT.as_bytes())
+        if let Some(p) = a.key.as_ref().strip_prefix("xmlns:")
+            && (a.value == NS_REL || a.value == NS_REL_STRICT)
         {
-            prefixes.insert(p.to_vec());
+            prefixes.insert(p.to_string());
         }
     }
-    let name = String::from_utf8(e.name().as_ref().to_vec()).ok()?;
-    let mut out = BytesStart::new(name);
+    let mut out = BytesStart::new(e.name().as_ref().to_string());
     for a in e.attributes().with_checks(false) {
         let a = a.ok()?;
         let key = a.key.as_ref();
-        let is_rel = !key.starts_with(b"xmlns") && a.key.prefix().is_some_and(|p| prefixes.contains(p.as_ref()));
+        let is_rel = !key.starts_with("xmlns") && a.key.prefix().is_some_and(|p| prefixes.contains(p.as_ref()));
         if is_rel {
-            let old = std::str::from_utf8(&a.value).ok()?;
-            let new = map(old)?;
-            out.push_attribute(Attribute { key: QName(key), value: Cow::Owned(esc_attr(&new).into_bytes()) });
+            let new = map(&a.value)?;
+            out.push_attribute(Attribute { key: QName(key), value: Cow::Owned(esc_attr(&new)) });
         } else {
             out.push_attribute(Attribute { key: QName(key), value: a.value.clone() });
         }

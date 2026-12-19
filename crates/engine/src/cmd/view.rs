@@ -1,12 +1,12 @@
 //! View tab (sheet view state that's saved with the file) and Page Layout settings.
 
 use gridcraft_core::RangeRef;
-use gridcraft_model::Orientation;
+use gridcraft_model::{Orientation, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cell_param_on, cmd, edit, f64_param, has_doc, str_param,
-    target_range, target_sheet, u32_param,
+    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cell_param_on, cmd, edit, f64_param, has_doc, split_sheet,
+    str_param, target_range, target_sheet, u32_param,
 };
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -38,6 +38,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("view.gridlines", "Gridlines", ["View", "Show"], None, "{on?}", has_doc, |s, p| sheet_flag(s, p, "gridlines")),
         cmd!("view.headings", "Headings", ["View", "Show"], None, "{on?}", has_doc, |s, p| sheet_flag(s, p, "headings")),
         cmd!("view.showZeros", "Show Zeros", [], None, "{on?}", has_doc, |s, p| sheet_flag(s, p, "zeros")),
+        cmd!(
+            noundo "view.showPageBreaks",
+            "Show Page Breaks",
+            [],
+            None,
+            "{sheet?, on?} → {on}: dashed page boundaries in Normal view (a display option, not saved with the file)",
+            has_doc,
+            show_page_breaks
+        ),
         cmd!("view.showOutlineSymbols", "Show Outline Symbols", [], Some("Ctrl+8"), "{on?}", has_doc, |s, p| sheet_flag(s, p, "outlineSymbols")),
         cmd!("view.showObjects", "Show Objects", [], Some("Ctrl+6"), "{on?}", has_doc, show_objects),
         cmd!(
@@ -62,8 +71,26 @@ pub fn specs() -> Vec<CommandSpec> {
             workbook_view_flag(s, p, "vertical")
         }),
         cmd!("view.rightToLeft", "Sheet Right-to-Left", ["Page Layout", "Sheet Options"], None, "{on?}", has_doc, |s, p| sheet_flag(s, p, "rtl")),
-        cmd!("view.zoom", "Zoom", ["View", "Zoom"], None, "{percent: 10..400}", has_doc, zoom),
-        cmd!("view.zoom100", "100%", ["View", "Zoom"], None, "{}", has_doc, |s, _| zoom(s, &json!({"percent": 100}))),
+        cmd!(noundo "view.zoom", "Zoom", ["View", "Zoom"], None, "{percent: 10..400}", has_doc, zoom),
+        cmd!(
+            query "view.defaultZoom",
+            "Default Zoom for New Workbooks",
+            ["File", "Options", "General"],
+            None,
+            "{percent?: 10..400} → {percent} (application preference for new blank workbooks)",
+            always,
+            default_zoom
+        ),
+        cmd!(noundo "view.zoom100", "100%", ["View", "Zoom"], None, "{}", has_doc, |s, _| zoom(s, &json!({"percent": 100}))),
+        cmd!(
+            query "options.defaultAccounting",
+            "Default Accounting Currency",
+            [],
+            None,
+            "{currency?: USD|EUR|GBP|CHF, position?: auto|before|after}",
+            always,
+            default_accounting
+        ),
         cmd!(query "view.formulaBar", "Formula Bar", ["View", "Show"], None, "{on?: bool}", always, |s, p| {
             s.prefs.formula_bar = bool_param(p, "on").unwrap_or(!s.prefs.formula_bar);
             Ok(json!({"on": s.prefs.formula_bar}))
@@ -77,17 +104,12 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             status_bar
         ),
-        cmd!("view.zoomToSelection", "Zoom to Selection", ["View", "Zoom"], None, "{viewWidth?, viewHeight?}", has_doc, zoom_selection),
+        cmd!(noundo "view.zoomToSelection", "Zoom to Selection", ["View", "Zoom"], None, "{viewWidth?, viewHeight?, fitZoomMultiplier?: a factor in (0,1] applied after fitting}", has_doc, zoom_selection),
         cmd!("pageLayout.orientation", "Orientation", ["Page Layout", "Page Setup"], None, "{orientation: portrait|landscape}", has_doc, orientation),
-        cmd!(
-            "pageLayout.size",
-            "Size",
-            ["Page Layout", "Page Setup"],
-            None,
-            "{paper: Letter|Legal|A4|A3|A5|A6|Tabloid|Executive|Ledger|B4|B5|B6|B4 (ISO)|B5 (ISO)|B6 (ISO)|Japanese Postcard|Japanese Double Postcard|Japanese Envelope #3|Japanese Envelope #4|Japanese Envelope Kaku #2|Japanese Envelope Kaku #3 (B4/B5/B6 are the JIS sizes)}",
-            has_doc,
-            paper
-        ),
+        CommandSpec {
+            params: super::print::PAPER_COMMAND_PARAMS.size.as_str(),
+            ..cmd!("pageLayout.size", "Size", ["Page Layout", "Page Setup"], None, "", has_doc, paper)
+        },
         cmd!(
             "pageLayout.margins",
             "Margins",
@@ -102,7 +124,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Print Area",
             ["Page Layout", "Page Setup", "Print Area"],
             None,
-            "{range?, clear?: bool}",
+            "{sheet?: name or zero-based index, range?: A1:B2 or Sheet!A1:B2 (required when setting an inactive sheet), clear?: bool}",
             has_doc,
             print_area
         ),
@@ -187,7 +209,7 @@ fn freeze_panes(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn set_freeze(s: &mut Session, si: usize, f: Option<(u32, u32)>) -> Result<Json> {
     edit(s, |cx| {
-        cx.sheet_mut(si)?.freeze = f;
+        cx.sheet_mut(si)?.set_frozen_panes(f);
         Ok(json!({"freeze": f}))
     })
 }
@@ -225,6 +247,26 @@ fn workbook_view_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json> {
     })
 }
 
+/// Excel's Show page breaks: a display option of the sheet, so it neither records an undo step
+/// nor marks a clean workbook as changed (like `set_view`).
+fn show_page_breaks(s: &mut Session, p: &Json) -> Result<Json> {
+    let si = target_sheet(s, p)?;
+    let d = s.doc_mut()?;
+    let dirty = d.is_dirty();
+    let current = d.wb.sheet(si).is_some_and(|sh| sh.show_page_breaks);
+    let on = bool_param(p, "on").unwrap_or(!current);
+    if on != current {
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        if let Some(sh) = wb.sheet_mut(si) {
+            sh.show_page_breaks = on;
+        }
+        if !dirty {
+            d.saved = d.wb.clone();
+        }
+    }
+    Ok(json!({"on": on}))
+}
+
 /// Ctrl+6: hides every object, or shows them again. Placeholders (from a file) count as shown.
 fn show_objects(s: &mut Session, p: &Json) -> Result<Json> {
     use gridcraft_model::ShowObjects;
@@ -233,6 +275,29 @@ fn show_objects(s: &mut Session, p: &Json) -> Result<Json> {
         cx.wb.show_objects = if on { ShowObjects::All } else { ShowObjects::None };
         Ok(json!({"on": on}))
     })
+}
+
+/// Sets the application-wide Accounting preferences without needing a workbook.
+fn default_accounting(s: &mut Session, p: &Json) -> Result<Json> {
+    // An explicit null reads as "not given", as for the other optional parameters.
+    if p.get("currency").is_some_and(|v| !v.is_null() && !matches!(v.as_str(), Some("USD" | "EUR" | "GBP" | "CHF"))) {
+        return Err(bad("options.defaultAccounting", "currency must be USD, EUR, GBP or CHF"));
+    }
+    if p.get("position").is_some_and(|v| !v.is_null() && !matches!(v.as_str(), Some("auto" | "before" | "after"))) {
+        return Err(bad("options.defaultAccounting", "position must be auto, before or after"));
+    }
+
+    if let Some(currency) = str_param(p, "currency") {
+        s.prefs.default_accounting_currency = currency.into();
+    }
+    if let Some(position) = str_param(p, "position") {
+        s.prefs.accounting_symbol_position = position.into();
+    }
+
+    Ok(json!({
+        "currency": s.prefs.default_accounting_currency,
+        "position": s.prefs.accounting_symbol_position
+    }))
 }
 
 fn status_bar(s: &mut Session, p: &Json) -> Result<Json> {
@@ -259,6 +324,18 @@ fn status_bar(s: &mut Session, p: &Json) -> Result<Json> {
     }))
 }
 
+/// Read or change the default zoom without modifying an open workbook.
+fn default_zoom(s: &mut Session, p: &Json) -> Result<Json> {
+    if let Some(value) = p.get("percent") {
+        let percent =
+            value.as_u64().filter(|n| (10..=400).contains(n)).ok_or_else(|| bad("view.defaultZoom", "percent must be an integer from 10 to 400"))?;
+        s.prefs.default_zoom = percent as u16;
+        s.default_zoom_writes = s.default_zoom_writes.saturating_add(1);
+    }
+    // A stored value outside the range is read as new workbooks use it.
+    Ok(json!({"percent": s.prefs.default_zoom.clamp(10, 400)}))
+}
+
 fn zoom(s: &mut Session, p: &Json) -> Result<Json> {
     let z = f64_param(p, "percent").ok_or_else(|| bad("view.zoom", "missing `percent`"))?.clamp(10.0, 400.0) as u16;
     let d = s.doc_mut()?;
@@ -267,11 +344,53 @@ fn zoom(s: &mut Session, p: &Json) -> Result<Json> {
     let si = wb.active_sheet();
     if let Some(sh) = wb.sheet_mut(si) {
         sh.zoom = z;
+        let remembered = &mut sh.view_zooms;
+        if remembered.is_independent() {
+            remembered.remember(sh.view, z);
+        } else {
+            // Shared zoom follows the active view, including when the file remembered another view.
+            for saved in [&mut remembered.normal, &mut remembered.page_layout, &mut remembered.page_break_preview].into_iter().flatten() {
+                *saved = z;
+            }
+        }
     }
     if !dirty {
         d.saved = d.wb.clone();
     }
     Ok(json!({"zoom": z}))
+}
+
+/// Zoom belongs to the window, not to the edits (Excel doesn't undo it, #2313): undo and redo keep
+/// each sheet's current zoom when they swap in another snapshot of the workbook. Back at the saved
+/// state, the zoom alone doesn't make the workbook dirty, as with `view.zoom`.
+pub(crate) fn keep_zoom(d: &mut crate::DocState, now: &Workbook) {
+    // Sheets have no stable id. A name missing from `now` is a rename being undone or redone, which
+    // keeps the sheet count and position: the sheet is the one at the same index, under a name the
+    // restored snapshot doesn't have.
+    let renamed = |i: usize| {
+        (now.sheets.len() == d.wb.sheets.len()).then(|| now.sheets.get(i)).flatten().filter(|sh| !d.wb.sheets.iter().any(|s| s.name == sh.name))
+    };
+    let current = |i: usize, name: &str| now.sheets.iter().find(|sh| sh.name == name).or_else(|| renamed(i)).map(|sh| (sh.zoom, sh.view_zooms));
+    let changed: Vec<_> =
+        d.wb.sheets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, sh)| current(i, &sh.name).filter(|zoom| *zoom != (sh.zoom, sh.view_zooms)).map(|zoom| (i, zoom)))
+            .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let saved = std::sync::Arc::ptr_eq(&d.wb, &d.saved);
+    let wb = std::sync::Arc::make_mut(&mut d.wb);
+    for (i, (zoom, remembered)) in changed {
+        if let Some(sh) = wb.sheet_mut(i) {
+            sh.zoom = zoom;
+            sh.view_zooms = remembered;
+        }
+    }
+    if saved {
+        d.saved = d.wb.clone();
+    }
 }
 
 fn zoom_selection(s: &mut Session, p: &Json) -> Result<Json> {
@@ -283,7 +402,10 @@ fn zoom_selection(s: &mut Session, p: &Json) -> Result<Json> {
     let vw = f64_param(p, "viewWidth").unwrap_or(1200.0);
     let vh = f64_param(p, "viewHeight").unwrap_or(700.0);
     let z = ((vw / w).min(vh / h) * 100.0).clamp(10.0, 400.0).floor();
-    zoom(s, &json!({"percent": z}))
+    // Apply display compensation after the fit clamp: a result capped at 400% used to
+    // draw at 320% of a 1:1 grid. This input remains explicit when a command is replayed.
+    let display = f64_param(p, "fitZoomMultiplier").filter(|v| *v > 0.0 && *v <= 1.0).unwrap_or(1.0);
+    zoom(s, &json!({"percent": z * display}))
 }
 
 fn orientation(s: &mut Session, p: &Json) -> Result<Json> {
@@ -296,7 +418,9 @@ fn orientation(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn paper(s: &mut Session, p: &Json) -> Result<Json> {
-    let paper = str_param(p, "paper").unwrap_or("Letter").to_string();
+    // A known paper is stored under its table name; any other name is kept (it prints on Letter).
+    let name = str_param(p, "paper").unwrap_or("Letter");
+    let paper = gridcraft_model::paper::canonical(name).unwrap_or(name).to_string();
     edit(s, |cx| {
         let si = cx.sheet_index();
         cx.sheet_mut(si)?.print.paper = paper.clone();
@@ -329,10 +453,30 @@ fn margins(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn print_area(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "pageLayout.printArea";
     let clear = bool_param(p, "clear").unwrap_or(false);
+    let range = str_param(p, "range").or_else(|| str_param(p, "cell"));
+    let explicit_sheet = p.get("sheet").filter(|v| !v.is_null());
+    if let Some(sheet) = explicit_sheet
+        && !sheet.is_string()
+        && !sheet.as_u64().is_some_and(|i| usize::try_from(i).is_ok())
+    {
+        return Err(bad(CMD, "`sheet` must be a sheet name or zero-based index"));
+    }
+    let si = target_sheet(s, p)?;
+    let wb = &s.doc()?.wb;
+    // The shared resolver gives an explicit sheet precedence. Require agreement before editing.
+    if explicit_sheet.is_some()
+        && let Some((Some(name), _)) = range.map(split_sheet)
+        && wb.sheet_index(&name) != Some(si)
+    {
+        return Err(bad(CMD, format!("range names sheet `{name}`, which does not match `sheet`")));
+    }
+    if !clear && range.is_none() && si != wb.active_sheet() {
+        return Err(bad(CMD, "`range` is required when setting the print area of an inactive sheet"));
+    }
     let r = target_range(s, p)?;
     edit(s, |cx| {
-        let si = cx.sheet_index();
         cx.sheet_mut(si)?.print.print_area = if clear { None } else { Some(r) };
         Ok(Json::Null)
     })
@@ -535,6 +679,108 @@ fn theme(s: &mut Session, p: &Json) -> Result<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gridcraft_core::CellRef;
+
+    #[test]
+    fn imported_view_zooms_restore_across_switches_edits_and_reopen() {
+        use gridcraft_model::{SheetViewMode, SheetViewZooms};
+
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.view = SheetViewMode::PageLayout;
+        sh.zoom = 85;
+        sh.view_zooms = SheetViewZooms { normal: Some(130), page_layout: Some(85), page_break_preview: Some(67) };
+        let bytes = crate::io::save_bytes(&wb, "view.xlsx").unwrap();
+        let mut s = Session::new();
+        s.execute("file.open", json!({"name": "view.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+        let zoom = |s: &Session| s.doc().unwrap().wb.active().unwrap().zoom;
+        assert_eq!(zoom(&s), 85);
+        for (id, want) in [("view.normal", 130), ("view.pageBreakPreview", 67), ("view.pageLayout", 85)] {
+            s.execute(id, json!({})).unwrap();
+            assert_eq!(zoom(&s), want);
+        }
+        assert!(!s.doc().unwrap().is_dirty());
+        s.execute("cell.set", json!({"cell": "A1", "input": "Edit"})).unwrap();
+        s.execute("view.zoom", json!({"percent": 92})).unwrap();
+        s.execute("view.normal", json!({})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty());
+        assert_eq!(zoom(&s), 130);
+        s.execute("view.pageLayout", json!({})).unwrap();
+        assert_eq!(zoom(&s), 92);
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(zoom(&s), 92);
+        let saved = crate::io::save_bytes(&s.doc().unwrap().wb, "view.xlsx").unwrap();
+        let (back, _) = crate::io::open_bytes("view.xlsx", &saved).unwrap();
+        assert_eq!(back.active().unwrap().view_zooms, SheetViewZooms { normal: Some(130), page_layout: Some(92), page_break_preview: Some(67) });
+
+        let mut fresh = Session::new();
+        fresh.new_workbook();
+        fresh.execute("view.zoom", json!({"percent": 115})).unwrap();
+        fresh.execute("view.pageLayout", json!({})).unwrap();
+        assert_eq!(zoom(&fresh), 115);
+        fresh.execute("view.zoom", json!({"percent": 90})).unwrap();
+        fresh.execute("view.normal", json!({})).unwrap();
+        assert_eq!(zoom(&fresh), 90);
+        assert!(!fresh.doc().unwrap().is_dirty());
+    }
+
+    #[test]
+    fn shared_view_zoom_updates_the_saved_normal_zoom_without_adding_other_attributes() {
+        use gridcraft_model::{SheetViewMode, SheetViewZooms};
+        use std::io::{Cursor, Read};
+
+        for (initial_zoom, normal) in [(130, Some(130)), (100, None)] {
+            let mut wb = Workbook::new();
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.zoom = initial_zoom;
+            sh.view_zooms.normal = normal;
+            let seed = crate::io::save_bytes(&wb, "shared.xlsx").unwrap();
+            let mut s = Session::new();
+            s.execute("file.open", json!({"name": "shared.xlsx", "base64": crate::io::base64_encode(&seed)})).unwrap();
+
+            let view_state = |s: &Session| {
+                let sh = s.doc().unwrap().wb.active().unwrap();
+                (sh.view, sh.zoom, sh.view_zooms)
+            };
+            let before = SheetViewZooms { normal, ..Default::default() };
+            assert_eq!(view_state(&s), (SheetViewMode::Normal, initial_zoom, before));
+            s.execute("view.pageLayout", json!({})).unwrap();
+            assert_eq!(view_state(&s), (SheetViewMode::PageLayout, initial_zoom, before));
+            s.execute("view.zoom", json!({"percent": 90})).unwrap();
+            let edited = view_state(&s);
+            let doc = s.doc().unwrap();
+            assert!(!doc.is_dirty());
+            assert!(doc.undo.is_empty() && doc.redo.is_empty());
+
+            let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+            let mut reopened = Session::new();
+            reopened.execute("file.open", json!({"name": "saved.xlsx", "base64": saved["base64"]})).unwrap();
+            let (mode, zoom, remembered) = view_state(&reopened);
+            assert_eq!((mode, zoom), (SheetViewMode::PageLayout, 90));
+            reopened.execute("view.normal", json!({})).unwrap();
+            let (mode, zoom, _) = view_state(&reopened);
+            assert_eq!((mode, zoom), (SheetViewMode::Normal, 90));
+            assert!(!reopened.doc().unwrap().is_dirty());
+
+            let expected = SheetViewZooms { normal: normal.map(|_| 90), ..Default::default() };
+            assert_eq!(edited, (SheetViewMode::PageLayout, 90, expected));
+            assert_eq!(remembered.normal, expected.normal);
+            let bytes = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+            let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+            let mut xml = String::new();
+            archive.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut xml).unwrap();
+            assert!(xml.contains(r#" view="pageLayout""#), "{xml}");
+            assert!(xml.contains(r#" zoomScale="90""#), "{xml}");
+            if normal.is_some() {
+                assert!(xml.contains(r#" zoomScaleNormal="90""#), "{xml}");
+            } else {
+                assert!(!xml.contains(" zoomScaleNormal="), "{xml}");
+            }
+            assert!(!xml.contains(" zoomScalePageLayoutView="), "{xml}");
+            assert!(!xml.contains(" zoomScaleSheetLayoutView="), "{xml}");
+        }
+    }
 
     #[test]
     fn zoom_100_resets_the_active_sheet_zoom() {
@@ -546,6 +792,127 @@ mod tests {
     }
 
     #[test]
+    fn default_accounting_preferences_work_through_the_engine() {
+        let mut s = Session::new();
+        assert!(s.commands().iter().any(|c| c.id == "options.defaultAccounting"));
+
+        let defaults = json!({"currency": "USD", "position": "auto"});
+        assert_eq!(s.execute("options.defaultAccounting", json!({})).unwrap(), defaults);
+
+        let changed = json!({"currency": "EUR", "position": "after"});
+        assert_eq!(s.execute("options.defaultAccounting", changed.clone()).unwrap(), changed);
+
+        assert!(s.execute("options.defaultAccounting", json!({"currency": "JPY", "position": "before"})).is_err());
+        assert!(s.execute("options.defaultAccounting", json!({"position": "invalid"})).is_err());
+        // An explicit null is "not given".
+        assert_eq!(
+            s.execute("options.defaultAccounting", json!({"currency": null, "position": "before"})).unwrap(),
+            json!({"currency": "EUR", "position": "before"})
+        );
+        s.execute("options.defaultAccounting", json!({"position": "after"})).unwrap();
+        assert_eq!(s.prefs.default_accounting_currency, "EUR");
+        assert_eq!(s.prefs.accounting_symbol_position, "after");
+    }
+
+    #[test]
+    fn zoom_to_selection_applies_display_compensation_after_capping_fit() {
+        let mut s = Session::new();
+        s.new_workbook();
+        for (params, expected) in [(json!({}), 400), (json!({"fitZoomMultiplier": 0.8}), 320), (json!({"fitZoomMultiplier": 1e308}), 400)] {
+            assert_eq!(s.execute("view.zoomToSelection", params).unwrap()["zoom"], expected);
+        }
+        assert_eq!(s.execute("view.zoom", json!({"percent": 400})).unwrap()["zoom"], 400);
+    }
+
+    #[test]
+    fn zooming_is_not_an_undo_step() {
+        // Excel keeps zoom on the window, not in the edit history (#2313): wheel, slider, dialog,
+        // 100% and Zoom to Selection leave Undo and Redo alone.
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "y"})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        let (undo, redo) = s.doc().map(|d| (d.undo.len(), d.redo.len())).unwrap();
+        for (id, params, zoom) in [
+            ("view.zoom", json!({"percent": 150}), 150),
+            ("view.zoomToSelection", json!({"viewWidth": 1200, "viewHeight": 700}), 400),
+            ("view.zoom100", json!({}), 100),
+        ] {
+            s.execute(id, params).unwrap();
+            let d = s.doc().unwrap();
+            assert_eq!(d.wb.active().unwrap().zoom, zoom, "{id}");
+            assert_eq!((d.undo.len(), d.redo.len()), (undo, redo), "{id} touched the history");
+        }
+        let a1 = CellRef::parse("A1").unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.doc().unwrap().wb.active().unwrap().value(a1).is_empty(), "Ctrl+Z after zooming undoes the last edit");
+    }
+
+    #[test]
+    fn undo_and_redo_keep_the_current_zoom() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let zoom = |s: &Session| s.doc().unwrap().wb.active().unwrap().zoom;
+        s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+        s.execute("view.zoom", json!({"percent": 200})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("A1").unwrap()).is_empty());
+        assert_eq!(zoom(&s), 200, "undo keeps the zoom");
+        // Back at the state on disk: the zoom alone doesn't make the workbook dirty, as in `zoom`.
+        assert!(!s.doc().unwrap().is_dirty());
+        s.execute("view.zoom", json!({"percent": 50})).unwrap();
+        s.execute("edit.redo", json!({})).unwrap();
+        assert!(!s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("A1").unwrap()).is_empty());
+        assert_eq!(zoom(&s), 50, "redo keeps the zoom");
+    }
+
+    #[test]
+    fn undoing_a_rename_keeps_the_current_zoom() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let active = |s: &Session| {
+            let sh = s.doc().unwrap().wb.active().unwrap();
+            (sh.name.clone(), sh.zoom)
+        };
+        let before = active(&s).0;
+        s.execute("sheet.rename", json!({"name": "Data"})).unwrap();
+        s.execute("view.zoom", json!({"percent": 150})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(active(&s), (before, 150), "undoing the rename keeps the zoom");
+        s.execute("view.zoom", json!({"percent": 75})).unwrap();
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(active(&s), ("Data".to_string(), 75), "redoing the rename keeps the zoom");
+    }
+
+    #[test]
+    fn undoing_several_steps_keeps_each_sheet_its_own_zoom() {
+        // Adding C then deleting B leaves as many sheets as before under other names: across both
+        // steps at once, that looks like B renamed to C, and C's zoom used to land on B.
+        let mut s = Session::new();
+        s.new_workbook();
+        let zoom = |s: &Session, name: &str| {
+            let wb = &s.doc().unwrap().wb;
+            wb.sheet(wb.sheet_index(name).unwrap()).unwrap().zoom
+        };
+        let names = |s: &Session| s.doc().unwrap().wb.sheets.iter().map(|sh| sh.name.clone()).collect::<Vec<_>>();
+        let first = names(&s)[0].clone();
+        s.execute("home.insertSheet", json!({"name": "B", "before": 1})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "C", "before": 2})).unwrap();
+        s.execute("home.deleteSheet", json!({"sheet": "B"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "C"})).unwrap();
+        s.execute("view.zoom", json!({"percent": 150})).unwrap();
+        s.execute("edit.undo", json!({"steps": 2})).unwrap();
+        assert_eq!(names(&s), [first.clone(), "B".to_string()]);
+        assert_eq!(zoom(&s, "B"), 100, "B never had C's zoom");
+        s.execute("sheet.activate", json!({"sheet": "B"})).unwrap();
+        s.execute("view.zoom", json!({"percent": 80})).unwrap();
+        s.execute("edit.redo", json!({"steps": 2})).unwrap();
+        assert_eq!(names(&s), [first, "C".to_string()]);
+        assert_eq!(zoom(&s, "C"), 150, "C gets its own zoom back, not B's");
+    }
+
+    #[test]
     fn formula_bar_toggles_without_a_workbook_and_defaults_to_shown() {
         let mut s = Session::new();
         assert!(s.prefs.formula_bar);
@@ -554,6 +921,74 @@ mod tests {
         // A prefs.json saved before the option existed keeps the formula bar shown.
         let old: crate::Prefs = serde_json::from_str(r#"{"userName": "Ann"}"#).unwrap();
         assert!(old.formula_bar);
+    }
+
+    /// New workbooks use the configured default without changing open workbooks.
+    #[test]
+    fn default_zoom_applies_only_to_new_workbooks() {
+        let mut s = Session::new();
+        s.new_workbook();
+
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().zoom, 100);
+
+        let result = s.execute("view.defaultZoom", json!({"percent": 175})).unwrap();
+        assert_eq!(result["percent"], 175);
+
+        // Changing the preference must not alter the current workbook.
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().zoom, 100);
+
+        s.prefs.sheets_in_new_workbook = 3;
+        s.execute("file.new", json!({})).unwrap();
+
+        let wb = &s.doc().unwrap().wb;
+        assert_eq!(wb.sheets.len(), 3);
+        assert!(wb.sheets.iter().all(|sh| sh.zoom == 175));
+
+        // A sheet-specific zoom must not overwrite the default preference.
+        s.execute("view.zoom", json!({"percent": 80})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().zoom, 80);
+        assert_eq!(s.prefs.default_zoom, 175);
+
+        // Another new workbook still uses the preference.
+        s.execute("file.new", json!({})).unwrap();
+        assert!(s.doc().unwrap().wb.sheets.iter().all(|sh| sh.zoom == 175));
+    }
+
+    /// Validate the supported zoom range and compatibility with older preferences.
+    #[test]
+    fn default_zoom_validates_values_and_persists_with_old_prefs_compatibility() {
+        let mut s = Session::new();
+
+        assert_eq!(s.execute("view.defaultZoom", json!({})).unwrap()["percent"], 100);
+
+        for invalid in [json!(9), json!(401), json!(-1), json!(125.5), json!("150"), Json::Null] {
+            assert!(s.execute("view.defaultZoom", json!({"percent": invalid})).is_err());
+            assert_eq!(s.prefs.default_zoom, 100);
+        }
+
+        for valid in [10, 150, 400] {
+            assert_eq!(s.execute("view.defaultZoom", json!({"percent": valid})).unwrap()["percent"], valid);
+        }
+
+        let saved = serde_json::to_value(&s.prefs).unwrap();
+        assert_eq!(saved["defaultZoom"], 400);
+
+        let restored: crate::Prefs = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.default_zoom, 400);
+
+        // Settings files created before this preference existed remain valid.
+        let old: crate::Prefs = serde_json::from_str(r#"{"userName":"Legacy User"}"#).unwrap();
+        assert_eq!(old.default_zoom, 100);
+    }
+
+    /// A stored value outside the range reads back as new workbooks use it.
+    #[test]
+    fn default_zoom_reads_back_as_new_workbooks_use_it() {
+        let mut s = Session::new();
+        s.prefs.default_zoom = 5;
+        let read = s.execute("view.defaultZoom", json!({})).unwrap()["percent"].as_u64().unwrap();
+        s.new_workbook();
+        assert_eq!(read, u64::from(s.doc().unwrap().wb.active().unwrap().zoom));
     }
 
     #[test]

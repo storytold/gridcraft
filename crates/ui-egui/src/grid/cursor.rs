@@ -1,5 +1,9 @@
+use gridcraft_engine::model::ObjKind;
+
+use super::editor::validation_arrow;
 use super::geo::Geo;
 use super::interact::{col_edge, freeze_handles, hidden_col_edge, hidden_row_edge, on_border, row_edge};
+use super::tables::column_selection_edge;
 use super::{CellRef, Color32, CursorIcon, Drag, Pos2, RangeRef, Rect, Sheet, SheetApp, Stroke, pos2, vec2};
 
 /// Decide after interaction so drag start and release use the new state in the same frame.
@@ -21,8 +25,9 @@ pub(super) fn update_cursor(app: &mut SheetApp, ui: &egui::Ui, resp: &egui::Resp
     {
         app.grid.hover_cell = in_cells.then(|| geo.cell_at(sh, p));
     }
-    // Draw tools own the cursor over cells, including while recording a stroke.
-    if !app.session.draw_tool.is_empty() && in_cells {
+    // Draw tools and Insert › Controls placement own the cursor over cells, including while
+    // recording a stroke or drawing the control.
+    if (!app.session.draw_tool.is_empty() || app.grid.placing.is_some()) && in_cells {
         ctx.set_cursor_icon(CursorIcon::Crosshair);
         return;
     }
@@ -54,7 +59,8 @@ fn drag_cursor(drag: &Drag, rtl: bool) -> Option<CursorIcon> {
         Drag::ResizeCol { .. } => Some(CursorIcon::ResizeColumn),
         Drag::ResizeRow { .. } => Some(CursorIcon::ResizeRow),
         Drag::Freeze { cols, .. } => Some(if *cols { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical }),
-        Drag::Object { handle: Some(h), .. } => Some(h.cursor(rtl)),
+        Drag::Rotate { .. } => Some(CursorIcon::Crosshair),
+        Drag::Object { handle: Some(h), .. } | Drag::ChartData { corner: h, .. } => Some(h.cursor(rtl)),
     }
 }
 
@@ -78,10 +84,24 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
     let on_cur_border = on_border(cur_rect, p) && border_panes.iter().any(|r| r.contains(p));
     // The selected object's handles resize it; any object's body moves it.
     let idle = app.grid.drag == Drag::None && app.editor.is_none();
-    let object_handle = if idle { crate::chartview::selected_handle(app, geo, sh, p).map(|(.., h)| h) } else { None };
-    let on_object = idle && crate::chartview::hit(app, geo, sh, p).is_some();
-    if let Some(h) = object_handle {
+    let object_handle = if idle { crate::chartview::selected_handle(app, geo, sh, p) } else { None };
+    let hit = if idle { crate::chartview::hit(app, geo, sh, p) } else { None };
+    // A form control works on click unless it is selected (or Ctrl or Cmd is held).
+    let mods = ctx.input(|i| i.modifiers);
+    let works = hit.is_some_and(|(o, _)| o.kind == ObjKind::Control && app.selected_object != Some(o) && !mods.command && !mods.ctrl);
+    let on_object = hit.is_some();
+    // A corner of the selected chart's values outline resizes the chart's data, where no object covers it.
+    let data_handle = if idle && !on_object { crate::chartview::chart_data_handle(app, geo, sh, p).map(|(.., h)| h) } else { None };
+    let on_rotate = idle && crate::chartview::selected_rotate(app, geo, sh, p).is_some();
+    if on_rotate {
+        ctx.set_cursor_icon(CursorIcon::Crosshair);
+    } else if let Some((o, _, h)) = object_handle {
+        let deg = crate::chartview::frame_of(sh, o).0;
+        ctx.set_cursor_icon(if deg == 0.0 { h.cursor(geo.rtl) } else { crate::frame::Handle { x: h.sides().0, y: h.sides().1 }.cursor(deg) });
+    } else if let Some(h) = data_handle {
         ctx.set_cursor_icon(h.cursor(geo.rtl));
+    } else if works {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
     } else if on_object {
         ctx.set_cursor_icon(CursorIcon::Move);
     } else if near_col_edge || (in_row_header && row_edge(geo, sh, p.y).is_some()) {
@@ -93,6 +113,8 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
         }
     } else if in_cells && app.editor.is_none() && on_cur_border {
         ctx.set_cursor_icon(CursorIcon::Move);
+    } else if column_selection_edge(app, ctx, geo, sh, p).is_some() && !validation_arrow(sh, geo, sel.active).is_some_and(|r| r.contains(p)) {
+        paint_table_column_cursor(ctx, geo.mirror_pos(p));
     } else if in_cells {
         ctx.set_cursor_icon(CursorIcon::Cell);
     } else if in_col_header {
@@ -109,6 +131,17 @@ fn freeze_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poi
         let tip = if cols { "Drag to freeze columns" } else { "Drag to freeze rows" };
         resp.clone().on_hover_text_at_pointer(crate::i18n::current(ctx).tr(tip));
     }
+}
+
+/// The arrow's tip is the pointer position so it points at the top edge of the header.
+fn paint_table_column_cursor(ctx: &egui::Context, at: Pos2) {
+    ctx.set_cursor_icon(CursorIcon::None);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("gridcraft.table_column_cursor")));
+    let offset = |x, y| at + vec2(x, y);
+    let tokens = crate::theme::Tokens::get(ctx);
+    painter.line_segment([offset(0.0, -14.0), offset(0.0, -6.0)], Stroke::new(5.0, tokens.grid_bg));
+    painter.line_segment([offset(0.0, -14.0), offset(0.0, -6.0)], Stroke::new(3.0, tokens.cell_text));
+    painter.add(egui::Shape::convex_polygon(vec![at, offset(-5.0, -7.0), offset(5.0, -7.0)], tokens.cell_text, Stroke::new(1.0, tokens.grid_bg)));
 }
 
 /// The resize cursor over a column or row header edge. Just past a hidden column or row, Excel
