@@ -1,9 +1,9 @@
-#[cfg(not(target_arch = "wasm32"))]
-use super::Arc;
 use super::FontDefinitions;
 use super::font_setup::HanOrder;
 #[cfg(not(target_arch = "wasm32"))]
 use super::font_setup::{in_dirs, try_load};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{Arc, FontData};
 
 /// Loads the system non-Latin fallback faces (one file per script family) and returns their keys so
 /// every family can carry them as fallback. egui's bundled fonts have no coverage beyond Latin, so
@@ -33,9 +33,16 @@ pub(super) fn load_faces(fonts: &mut FontDefinitions, faces: Vec<(&'static str, 
     for (key, cands) in faces {
         for (path, index) in &cands {
             if loaded.contains(path) {
+                if key == "sys-latin" {
+                    // The file an earlier face loaded may not map ẞ or ự; try the next candidate.
+                    continue;
+                }
                 break; // a face loaded for an earlier script already covers this one
             }
             if let Some(mut fd) = try_load(&[(path.as_str(), *index)]) {
+                if key == "sys-latin" && !latin_covers(&fd) {
+                    continue;
+                }
                 // CJK text shares the Latin baseline; symbols and emoji keep box centering.
                 fd.tweak.set_baseline_fallback(key.starts_with("sys-cjk-"));
                 fonts.font_data.insert(key.to_string(), Arc::new(fd));
@@ -136,6 +143,10 @@ pub(super) fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u
         ("sys-telugu", indic(Indic::Telugu)),
         ("sys-kannada", indic(Indic::Kannada)),
         ("sys-malayalam", indic(Indic::Malayalam)),
+        // Latin Extended-A/Additional and Vietnamese (ẞ, ự) catch only what the Latin primaries
+        // and the script faces above leave. DejaVu Sans also maps Hebrew and Arabic, so it must
+        // stay behind their dedicated faces; it sits just before the symbol faces it backs up.
+        ("sys-latin", latin()),
         ("sys-symbols", symbols()),
         ("sys-symbols-2", symbols_more()),
     ]
@@ -449,6 +460,64 @@ fn symbols() -> Vec<(String, u32)> {
     v
 }
 
+/// One Latin family's candidates: Windows first, then macOS, then the Linux layouts in order.
+/// `variable` is a last variable-font file for the family (Noto ships one).
+#[cfg(not(target_arch = "wasm32"))]
+fn latin_family(win: &str, mac: &[&str], linux: &[&str], variable: Option<&str>) -> Vec<(String, u32)> {
+    let w = windows_fonts();
+    let mut v: Vec<(String, u32)> = vec![(format!("{w}\\{win}"), 0)];
+    v.extend(mac.iter().map(|p| (p.to_string(), 0)));
+    v.extend(in_dirs(&linux_noto_dirs(), linux).into_iter().map(|p| (p, 0)));
+    if let Some(var) = variable {
+        v.push((var.to_string(), 0));
+    }
+    v
+}
+
+/// The explicit Latin Extended fallback: every DejaVu candidate first (it maps all of
+/// U+1E00–U+1EFF, including U+1E9E ẞ and Vietnamese U+1EF1 ự), then every Noto candidate, then
+/// every Carlito candidate. Within each family the order is Windows, macOS, Linux. The bundled
+/// Ubuntu face and many interface faces stop at Latin-1, so this is not only a fallback for scripts.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn latin() -> Vec<(String, u32)> {
+    let mut v = latin_family(
+        "DejaVuSans.ttf",
+        &["/Library/Fonts/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/DejaVuSans.ttf"],
+        &["DejaVuSans.ttf", "dejavu/DejaVuSans.ttf"],
+        None,
+    );
+    // Some distributions install DejaVu only in these layouts.
+    for path in [
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/ttf-dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    ] {
+        v.push((path.to_string(), 0));
+    }
+    v.extend(latin_family(
+        "NotoSans-Regular.ttf",
+        &["/Library/Fonts/NotoSans-Regular.ttf", "/System/Library/Fonts/Supplemental/NotoSans-Regular.ttf"],
+        &["NotoSans-Regular.ttf"],
+        Some("/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf"),
+    ));
+    v.extend(latin_family(
+        "Carlito-Regular.ttf",
+        &["/Library/Fonts/Carlito-Regular.ttf", "/System/Library/Fonts/Supplemental/Carlito-Regular.ttf"],
+        &["Carlito-Regular.ttf", "crosextra/Carlito-Regular.ttf"],
+        None,
+    ));
+    // Carlito ships in `crosextra` on Debian/Ubuntu, `google-carlito-fonts` on Fedora and in its
+    // own directory on other layouts.
+    for root in ["/usr/share/fonts", "/run/host/fonts", "/usr/local/share/fonts", "/run/host/local-fonts"] {
+        v.push((format!("{root}/crosextra/Carlito-Regular.ttf"), 0));
+        v.push((format!("{root}/carlito/Carlito-Regular.ttf"), 0));
+        v.push((format!("{root}/truetype/crosextra/Carlito-Regular.ttf"), 0));
+        v.push((format!("{root}/google-carlito-fonts/Carlito-Regular.ttf"), 0));
+    }
+    v
+}
+
 /// A second symbol face for what the first lacks (⌘ and other technical symbols): Noto Sans
 /// Symbols 2 where it is installed, or Segoe UI Symbol behind Segoe UI.
 #[cfg(not(target_arch = "wasm32"))]
@@ -466,6 +535,40 @@ pub(super) fn symbols_more() -> Vec<(String, u32)> {
         v.push((format!("{d}/NotoSansSymbols2-Regular.ttf"), 0));
     }
     v
+}
+
+/// Whether a face maps the two glyphs the explicit Latin Extended fallback exists for: ẞ and the
+/// Vietnamese ự.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn latin_covers(data: &FontData) -> bool {
+    use skrifa::MetadataProvider;
+    skrifa::FontRef::from_index((*data.font).as_ref(), data.index)
+        .is_ok_and(|font| ['\u{1E9E}', '\u{1EF1}'].iter().all(|&c| font.charmap().map(c).is_some()))
+}
+
+/// Loads only the explicit Latin Extended fallback face, for the pinned test set: the one host
+/// face that set may use (see `pinned_font_definitions`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn load_latin_fallback(fonts: &mut FontDefinitions) -> Vec<String> {
+    load_faces(fonts, vec![("sys-latin", latin())], Vec::new())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn load_latin_fallback(_fonts: &mut FontDefinitions) -> Vec<String> {
+    Vec::new()
+}
+
+/// Whether the explicit Latin Extended fallback can load a face that maps ẞ and ự (tests skip
+/// their glyph checks without one).
+pub fn latin_face_installed() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        latin().iter().any(|(p, i)| try_load(&[(p.as_str(), *i)]).is_some_and(|fd| latin_covers(&fd)))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
 }
 
 /// Whether any symbol fallback face is installed (tests skip their glyph checks without one).

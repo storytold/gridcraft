@@ -139,6 +139,7 @@ fn language_reorders_only_the_han_faces() {
             "sys-telugu",
             "sys-kannada",
             "sys-malayalam",
+            "sys-latin",
             "sys-symbols",
             "sys-symbols-2"
         ]
@@ -162,6 +163,7 @@ fn language_reorders_only_the_han_faces() {
             "sys-telugu",
             "sys-kannada",
             "sys-malayalam",
+            "sys-latin",
             "sys-symbols",
             "sys-symbols-2"
         ]
@@ -170,6 +172,205 @@ fn language_reorders_only_the_han_faces() {
     for l in [Language::En, Language::Zh, Language::Ko, Language::Ru, Language::PtBr, Language::De, Language::Cs, Language::Fr, Language::Tr] {
         assert_eq!(HanOrder::of(l), HanOrder::Chinese, "{l:?} shares the default order (no font rebuild)");
     }
+}
+
+#[test]
+/// The Latin Extended fallback catches only what the script faces above leave: DejaVu Sans also
+/// maps Hebrew and Arabic, so every script face must precede it.
+fn latin_extended_fallback_follows_every_script_face() {
+    for han in [HanOrder::Japanese, HanOrder::Chinese] {
+        let keys: Vec<&str> = fallback_faces(han).into_iter().map(|(k, _)| k).collect();
+        let latin = keys.iter().position(|k| *k == "sys-latin").expect("sys-latin is a fallback face");
+        let symbols = keys.iter().position(|k| *k == "sys-symbols").expect("sys-symbols is a fallback face");
+        assert_eq!(latin + 1, symbols, "sys-latin sits immediately before the symbol faces");
+        for script in [
+            "sys-cjk-han-ja",
+            "sys-cjk-han-zh",
+            "sys-cjk-hangul",
+            "sys-thai",
+            "sys-lao",
+            "sys-hebrew",
+            "sys-arabic",
+            "sys-devanagari",
+            "sys-bengali",
+            "sys-gurmukhi",
+            "sys-gujarati",
+            "sys-odia",
+            "sys-tamil",
+            "sys-telugu",
+            "sys-kannada",
+            "sys-malayalam",
+        ] {
+            let at = keys.iter().position(|k| *k == script).unwrap_or_else(|| panic!("{script} missing from the fallback faces"));
+            assert!(at < latin, "{script} must precede sys-latin");
+        }
+    }
+}
+
+#[test]
+/// Hebrew and Arabic resolve before the Latin fallback: in every family that carries the script
+/// faces, the first face mapping each sample is never sys-latin, and sys-hebrew/sys-arabic are
+/// ahead of it. A fontconfig-preferred Arabic face may resolve Arabic first, as designed.
+fn hebrew_and_arabic_resolve_before_the_latin_fallback() {
+    let fonts = font_definitions_for_language(Language::En);
+    for (key, sample) in [("sys-hebrew", "אבג"), ("sys-arabic", "العربية")] {
+        if !fonts.font_data.contains_key(key) {
+            eprintln!("skipped {key}: no face installed");
+            continue;
+        }
+        let mut checked = 0;
+        for (family, chain) in &fonts.families {
+            // Monospace and the default families do not carry the script fallbacks.
+            let Some(at) = chain.iter().position(|k| k == key) else { continue };
+            checked += 1;
+            let first =
+                chain.iter().find(|k| fonts.font_data.get(*k).is_some_and(|d| face_covers(d, sample))).expect("the script face maps its sample");
+            assert_ne!(first.as_str(), "sys-latin", "{sample:?} must not resolve through sys-latin in {family:?}");
+            if let Some(latin) = chain.iter().position(|k| k == "sys-latin") {
+                assert!(at < latin, "{key} must precede sys-latin in {family:?}");
+            }
+            let data = fonts.font_data.get(key).expect("the chain only names loaded faces");
+            assert!(face_covers(data, sample), "{key} is loaded but does not map {sample:?}");
+        }
+        assert!(checked > 0, "no family carries {key}");
+    }
+}
+
+#[test]
+/// The Latin fallback lists every DejaVu candidate before the first Noto candidate, and every Noto
+/// candidate before the first Carlito candidate, whatever the host has installed.
+fn latin_fallback_groups_families_in_preference_order() {
+    let paths: Vec<String> = super::font_fallback::latin().into_iter().map(|(p, _)| p).collect();
+    let file = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_ascii_lowercase();
+    let is_dejavu = |p: &str| file(p) == "dejavusans.ttf";
+    let is_noto = |p: &str| matches!(file(p).as_str(), "notosans-regular.ttf" | "notosans[wght].ttf");
+    let is_carlito = |p: &str| file(p) == "carlito-regular.ttf";
+    let first_noto = paths.iter().position(|p| is_noto(p)).expect("a Noto candidate");
+    let first_carlito = paths.iter().position(|p| is_carlito(p)).expect("a Carlito candidate");
+    assert!(paths.iter().any(|p| is_dejavu(p)), "DejaVu candidates exist");
+    for (i, path) in paths.iter().enumerate() {
+        if is_dejavu(path) {
+            assert!(i < first_noto, "DejaVu candidate after the first Noto candidate: {path}");
+        }
+        if is_noto(path) {
+            assert!(i < first_carlito, "Noto candidate after the first Carlito candidate: {path}");
+        }
+    }
+}
+
+/// A deterministic covering fixture for the Latin fallback test: the bundled Ubuntu face with a
+/// synthetic cmap that maps ẞ and ự to its existing S and u glyphs. No font file is added to the
+/// repository; this lets the loader's "later covering candidate" path run on any host.
+fn covering_latin_fixture() -> Option<Vec<u8>> {
+    let mut font = epaint_default_fonts::UBUNTU_LIGHT.to_vec();
+    let num_tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+    let cmap_rec = (0..num_tables).map(|i| 12 + i * 16).find(|&r| &font[r..r + 4] == b"cmap")?;
+    let (s_glyph, u_glyph) = {
+        use skrifa::MetadataProvider;
+        let face = skrifa::FontRef::from_index(&font, 0).ok()?;
+        let cmap = face.charmap();
+        (u16::try_from(cmap.map('S')?.to_u32()).ok()?, u16::try_from(cmap.map('u')?.to_u32()).ok()?)
+    };
+    // One format-4 subtable: ẞ and ự map to the S and u glyphs, followed by the 0xFFFF sentinel.
+    let segs = [(0x1E9Eu16, s_glyph), (0x1EF1u16, u_glyph), (0xFFFFu16, 0u16)];
+    let mut sub = Vec::new();
+    let length = (16 + 8 * segs.len()) as u16;
+    for v in [4u16, length, 0, (segs.len() * 2) as u16, 4, 1, 2] {
+        sub.extend_from_slice(&v.to_be_bytes());
+    }
+    for (code, _) in segs {
+        sub.extend_from_slice(&code.to_be_bytes());
+    }
+    sub.extend_from_slice(&0u16.to_be_bytes()); // reservedPad
+    for (code, _) in segs {
+        sub.extend_from_slice(&code.to_be_bytes());
+    }
+    for (i, (code, glyph)) in segs.iter().enumerate() {
+        let delta = if i + 1 == segs.len() { 1u16 } else { glyph.wrapping_sub(*code) };
+        sub.extend_from_slice(&delta.to_be_bytes());
+    }
+    for _ in segs {
+        sub.extend_from_slice(&0u16.to_be_bytes());
+    }
+    // cmap header + one Windows Unicode BMP encoding record pointing at offset 12.
+    let mut cmap = Vec::new();
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&3u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&12u32.to_be_bytes());
+    cmap.extend_from_slice(&sub);
+    while !font.len().is_multiple_of(4) {
+        font.push(0);
+    }
+    let offset = font.len() as u32;
+    let length = cmap.len() as u32;
+    let checksum = cmap.chunks(4).fold(0u32, |sum, chunk| {
+        let mut word = [0u8; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        sum.wrapping_add(u32::from_be_bytes(word))
+    });
+    font.extend_from_slice(&cmap);
+    font[cmap_rec + 4..cmap_rec + 8].copy_from_slice(&checksum.to_be_bytes());
+    font[cmap_rec + 8..cmap_rec + 12].copy_from_slice(&offset.to_be_bytes());
+    font[cmap_rec + 12..cmap_rec + 16].copy_from_slice(&length.to_be_bytes());
+    Some(font)
+}
+
+/// A uniquely created temporary directory removed automatically when dropped.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn create(label: &str) -> std::io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = std::env::temp_dir().join(format!("gridcraft-{label}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+/// The Latin loader rejects a readable face that lacks ẞ/ự and takes a later candidate that maps
+/// them; with no covering candidate it installs nothing.
+fn latin_fallback_checks_the_loaded_face_covers_the_glyphs() {
+    use super::font_fallback::latin_covers;
+    let dir = TempDir::create("latin-coverage").expect("temp dir");
+    let incomplete_path = dir.path().join("incomplete.ttf");
+    std::fs::write(&incomplete_path, epaint_default_fonts::UBUNTU_LIGHT).expect("font fixture");
+    let incomplete = incomplete_path.to_string_lossy().into_owned();
+    assert!(!latin_covers(&try_load(&[(incomplete.as_str(), 0)]).expect("the fixture parses")), "the fixture lacks ẞ and ự");
+
+    let mut none = FontDefinitions::default();
+    let loaded = load_faces(&mut none, vec![("sys-latin", vec![(incomplete.clone(), 0)])], Vec::new());
+    assert!(loaded.is_empty(), "a face without ẞ/ự is not accepted");
+    assert!(!none.font_data.contains_key("sys-latin"));
+
+    let covering_path = dir.path().join("covering.ttf");
+    std::fs::write(&covering_path, covering_latin_fixture().expect("covering fixture")).expect("write covering fixture");
+    let covering = covering_path.to_string_lossy().into_owned();
+    assert!(latin_covers(&try_load(&[(covering.as_str(), 0)]).expect("the covering fixture parses")), "the covering fixture maps ẞ and ự");
+
+    let mut fonts = FontDefinitions::default();
+    let loaded = load_faces(&mut fonts, vec![("sys-latin", vec![(incomplete, 0), (covering, 0)])], Vec::new());
+    assert_eq!(loaded, vec!["sys-latin".to_string()], "the later covering candidate is loaded");
+    let face = fonts.font_data.get("sys-latin").expect("loaded");
+    assert!(latin_covers(face), "the loaded face maps ẞ and ự");
 }
 
 #[test]
@@ -327,6 +528,11 @@ fn chain_covers(fonts: &FontDefinitions, chain: &[String], ch: char) -> bool {
         .iter()
         .filter_map(|key| fonts.font_data.get(key))
         .any(|data| skrifa::FontRef::from_index((*data.font).as_ref(), data.index).is_ok_and(|font| font.charmap().map(ch).is_some()))
+}
+
+fn face_covers(data: &FontData, text: &str) -> bool {
+    use skrifa::MetadataProvider;
+    skrifa::FontRef::from_index((*data.font).as_ref(), data.index).is_ok_and(|font| text.chars().all(|ch| font.charmap().map(ch).is_some()))
 }
 
 #[test]

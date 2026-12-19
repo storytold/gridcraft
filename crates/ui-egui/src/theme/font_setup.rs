@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::Blob;
-use super::font_fallback::{load_fallback, load_preferred_arabic};
+use super::font_fallback::{load_fallback, load_latin_fallback, load_preferred_arabic};
 use super::{Arc, Color32, FontData, FontDefinitions, FontFamily, FontId};
 
 /// A font from the optional craft-fonts build input (`CRAFT_FONTS_DIR` at build time; see
@@ -473,11 +473,15 @@ pub fn font_definitions_for_language(language: crate::i18n::Language) -> FontDef
 }
 
 /// The bundled faces plus the pinned craft-fonts faces, with no system-font probing or installed
-/// workbook-font binding.
+/// workbook-font binding, and one deliberate exception: the explicit Latin Extended fallback
+/// (`sys-latin`) is added when the host has DejaVu Sans, Noto Sans or Carlito, because the
+/// bundled faces stop at Latin-1 (no ẞ, no Vietnamese). Tests that check those glyphs gate on
+/// `latin_face_installed()` and print a skip when the host has none; nothing else is probed.
 ///
 /// Integration tests use this through their shared harness, so a minimal CI image and a developer
-/// machine see the same font set. Craft-fonts remains a pinned build input rather than a repository
-/// asset; without it only egui's bundled faces are available, which is the documented no-font mode.
+/// machine see the same font set apart from that face. Craft-fonts remains a pinned build input
+/// rather than a repository asset; without it only egui's bundled faces are available, which is
+/// the documented no-font mode.
 pub fn pinned_font_definitions() -> FontDefinitions {
     font_definitions_impl(crate::i18n::Language::En, Vec::new(), false)
 }
@@ -510,7 +514,9 @@ pub(super) fn font_definitions_impl(
         fallback.extend(load_fallback(&mut fonts, HanOrder::of(language)));
         fallback
     } else {
-        Vec::new()
+        // The pinned set adds only the explicit Latin Extended fallback, when the host has it:
+        // the bundled faces stop at Latin-1. Nothing else is probed.
+        load_latin_fallback(&mut fonts)
     };
     let hack = fonts.font_data.contains_key(HACK).then_some(HACK);
     for role in [UI, UI_BOLD, CELL, CELL_BOLD, CELL_ITALIC, CELL_BOLD_ITALIC, SERIF, MONO, MATH, MATH_ITALIC, MATH_BOLD] {
