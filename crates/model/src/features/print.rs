@@ -11,7 +11,10 @@ pub enum Orientation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PrintSettings {
     pub orientation: Orientation,
-    /// Paper size name (`Letter`, `A4`, `Legal`…).
+    /// Paper size name (`Letter`, `A4`, `Legal`…; see [`crate::paper`]). Empty means no paper is
+    /// stated, so the printer's or locale's paper applies: a reader may leave it so for a file
+    /// that states none (none does yet). Print layout falls back to Letter and XLSX writes no
+    /// `paperSize`. New sheets default to Letter.
     pub paper: String,
     /// Margins in inches: left, right, top, bottom, header, footer.
     pub margins: [f32; 6],
@@ -23,13 +26,22 @@ pub struct PrintSettings {
     pub fit_to: Option<(u16, u16)>,
     pub gridlines: bool,
     pub headings: bool,
+    /// Print worksheet cells without graphics or gridlines (XLSX `pageSetup draft`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
     pub center_h: bool,
     pub center_v: bool,
+    /// XLSX `pageSetup errors`. Absent uses Displayed without adding metadata on save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_print_mode: Option<ErrorPrintMode>,
     /// The header and footer of odd pages, and of every page unless the variants below apply.
     pub header: String,
     pub footer: String,
     pub row_breaks: Vec<u32>,
     pub col_breaks: Vec<u32>,
+    /// The sheet's XLSX `pageSetup blackAndWhite` flag. Preserve an explicit off value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub black_and_white: Option<bool>,
     /// Different First Page: the sheet's first printed page uses `first_header`/`first_footer`.
     #[serde(default)]
     pub different_first: bool,
@@ -53,6 +65,50 @@ pub struct PrintSettings {
     /// sheet is more than one page wide and tall.
     #[serde(default)]
     pub page_order: PageOrder,
+    /// Left out when the whole workbook prints or exports to PDF, unless every visible sheet is
+    /// (an OpenDocument sheet's `table:print="false"`; Excel has no such flag).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub excluded: bool,
+    /// Page Setup › Page › First page number: the number the sheet's first printed page takes,
+    /// or `None` for Automatic (XLSX `pageSetup firstPageNumber` with `useFirstPageNumber`). Left
+    /// out of a JSON workbook when Automatic, so files without it are written as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_page_number: Option<u32>,
+    /// Imported XLSX `pageSetup cellComments` for legacy notes. An absent setting stays absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_print_mode: Option<NotePrintMode>,
+}
+
+/// SpreadsheetML cell-error display for print (ISO/IEC 29500-1, ST_PrintError).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorPrintMode {
+    Displayed,
+    Blank,
+    Dash,
+    #[serde(rename = "NA", alias = "na")]
+    Na,
+}
+
+impl ErrorPrintMode {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Displayed => "displayed",
+            Self::Blank => "blank",
+            Self::Dash => "dash",
+            Self::Na => "NA",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "displayed" => Some(Self::Displayed),
+            "blank" => Some(Self::Blank),
+            "dash" => Some(Self::Dash),
+            "NA" => Some(Self::Na),
+            _ => None,
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -91,6 +147,34 @@ impl PageOrder {
         match self {
             PageOrder::DownThenOver => col.saturating_mul(rows).saturating_add(row),
             PageOrder::OverThenDown => row.saturating_mul(cols).saturating_add(col),
+        }
+    }
+}
+
+/// How XLSX requests printing the sheet's legacy notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotePrintMode {
+    None,
+    AsDisplayed,
+    AtEnd,
+}
+
+impl NotePrintMode {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::AsDisplayed => "asDisplayed",
+            Self::AtEnd => "atEnd",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "none" => Some(Self::None),
+            "asDisplayed" => Some(Self::AsDisplayed),
+            "atEnd" => Some(Self::AtEnd),
+            _ => None,
         }
     }
 }
@@ -172,12 +256,15 @@ impl Default for PrintSettings {
             fit_to: None,
             gridlines: false,
             headings: false,
+            draft: false,
             center_h: false,
             center_v: false,
+            error_print_mode: None,
             header: String::new(),
             footer: String::new(),
             row_breaks: vec![],
             col_breaks: vec![],
+            black_and_white: None,
             different_first: false,
             different_odd_even: false,
             first_header: String::new(),
@@ -187,14 +274,17 @@ impl Default for PrintSettings {
             hf_scale_with_doc: true,
             hf_align_with_margins: true,
             page_order: PageOrder::DownThenOver,
+            excluded: false,
+            first_page_number: None,
+            note_print_mode: None,
         }
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SheetProtection {
-    /// Hash of the password (Excel-compatible, written to XLSX `sheetProtection`; never the
-    /// password itself).
+    /// Hash of the password, never the password itself. XLSX `sheetProtection` writes its Excel
+    /// form ([`crate::PasswordHash::excel`]); a digest alone has none and is not written there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<crate::PasswordHash>,
     /// The internal hash older GridCraft JSON workbooks stored ([`password_hash`]); still
@@ -248,13 +338,25 @@ pub fn password_hash(pw: &str) -> u64 {
 pub struct LineInfo {
     /// Size in pixels at 96 dpi; `None` = default (rows auto-fit to content).
     pub size: Option<f32>,
+    /// An imported XLSX column width when converting it to pixels loses precision.
+    #[serde(skip)]
+    pub xlsx_width: Option<f64>,
     pub hidden: bool,
     pub outline: u8,
     pub collapsed: bool,
     pub style: Option<crate::style::StyleId>,
-    /// The size was set by the user (rows): automatic heights follow the content.
+    /// The size was set by the user. Rows without it follow their content's height; columns
+    /// without it widen when a number format makes their numbers wider (`home.increaseDecimal`…).
     #[serde(default)]
     pub custom: bool,
+}
+
+impl LineInfo {
+    /// A size edit replaces the original file width, including edits that land on the same pixel.
+    pub fn set_size(&mut self, size: Option<f32>) {
+        self.size = size;
+        self.xlsx_width = None;
+    }
 }
 
 #[cfg(test)]
@@ -280,5 +382,28 @@ mod tests {
         assert!(saved.as_object_mut().unwrap().remove("page_order").is_some());
         p = serde_json::from_value(saved).unwrap();
         assert_eq!(p, PrintSettings::default());
+    }
+
+    #[test]
+    fn excluded_is_saved_only_when_set_and_old_settings_load_included() {
+        let saved = serde_json::to_value(PrintSettings::default()).unwrap();
+        assert!(saved.get("excluded").is_none());
+        let p = PrintSettings { excluded: true, ..Default::default() };
+        let saved = serde_json::to_value(&p).unwrap();
+        assert_eq!(saved["excluded"], true);
+        assert_eq!(serde_json::from_value::<PrintSettings>(saved).unwrap(), p);
+    }
+
+    #[test]
+    fn first_page_number_is_saved_only_when_set() {
+        // Automatic writes nothing, so a JSON workbook without a first page number is unchanged and
+        // one saved before the field existed loads as Automatic.
+        let saved = serde_json::to_value(PrintSettings::default()).unwrap();
+        assert!(saved.get("first_page_number").is_none(), "{saved}");
+        assert_eq!(serde_json::from_value::<PrintSettings>(saved).unwrap().first_page_number, None);
+        let p = PrintSettings { first_page_number: Some(7), ..Default::default() };
+        let saved = serde_json::to_value(&p).unwrap();
+        assert_eq!(saved["first_page_number"], 7);
+        assert_eq!(serde_json::from_value::<PrintSettings>(saved).unwrap(), p);
     }
 }

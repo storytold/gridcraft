@@ -56,6 +56,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
 fn comments(app: &mut SheetApp, ui: &mut Ui) {
     let Some(d) = app.session.active() else { return };
     let Some(sh) = d.wb.active() else { return };
+    let sheet_key = (d.uid, sh.uid.get());
     let list: Vec<(String, gridcraft_engine::model::Comment)> = sh.comments.iter().map(|(c, m)| (c.a1(), m.clone())).collect();
     if list.is_empty() {
         ui.label(egui::RichText::new("No comments on this sheet yet. Select a cell and choose New Comment.").italics());
@@ -69,41 +70,68 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
             .stroke(egui::Stroke::new(1.0, t.separator))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    if ui.link(egui::RichText::new(&cell).strong()).clicked() {
-                        let _ = app.run("selection.set", json!({"cell": cell}));
-                        app.grid.ensure_visible = true;
+                let mut show_thread = |ui: &mut Ui, author: &str, text: &str, replies: &[(String, String)], resolved: bool| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.link(egui::RichText::new(&cell).strong()).clicked() {
+                            let _ = app.run("selection.set", json!({"cell": cell}));
+                            app.grid.ensure_visible = true;
+                        }
+                        ui.label(egui::RichText::new(author).color(t.text_dim));
+                        if resolved {
+                            ui.label(egui::RichText::new("Resolved").small().color(t.accent));
+                        }
+                    });
+                    ui.label(text);
+                    for (a, txt) in replies {
+                        ui.label(egui::RichText::new(format!("↳ {a}: {txt}")).color(t.text));
                     }
-                    ui.label(egui::RichText::new(&c.author).color(t.text_dim));
-                    if c.resolved {
-                        ui.label(egui::RichText::new("Resolved").small().color(t.accent));
-                    }
-                });
-                ui.label(&c.text);
-                for (a, txt) in &c.replies {
-                    ui.label(egui::RichText::new(format!("↳ {a}: {txt}")).color(t.text));
+                };
+                for thread in &c.other_threads {
+                    show_thread(ui, &thread.author, &thread.text, &thread.replies, thread.resolved);
+                    ui.separator();
                 }
-                let key = egui::Id::unique(("reply", &cell));
-                let mut draft: String = ui.ctx().data_mut(|m| m.get_temp(key)).unwrap_or_default();
+                show_thread(ui, &c.author, &c.text, &c.replies, c.resolved);
+                let key = egui::Id::unique(("comment_reply", sheet_key, &cell));
+                let uid = c.uid.get();
+                let mut draft = ui
+                    .ctx()
+                    .data(|m| m.get_temp::<(u64, String)>(key))
+                    .filter(|(thread, _)| *thread == uid)
+                    .map(|(_, text)| text)
+                    .unwrap_or_default();
                 // Buttons first, right to left, so the reply field gets exactly the width they leave:
                 // a field sized by a guess wider than the row pushes the resizable pane wider every frame.
                 ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Delete").clicked() {
-                            app.run_or_alert("review.deleteComment", json!({"cell": cell}));
-                        }
+                    // Promoting a thread changes the number of widgets above this row. Keep
+                    // focus on the same controls when the card stays at the same cell.
+                    let id = ui.make_persistent_id(("thread-controls", sheet_key, &cell));
+                    let row = egui::UiBuilder::new().scope_id(id).layout(egui::Layout::right_to_left(egui::Align::Center));
+                    ui.scope_builder(row, |ui| {
+                        let delete = ui.small_button("Delete").clicked();
                         if ui.small_button(if c.resolved { "Reopen" } else { "Resolve" }).clicked() {
                             app.run_or_alert("review.resolveComment", json!({"cell": cell, "resolved": !c.resolved}));
                         }
                         let send = ui.small_button("Send").clicked();
                         let r = ui.add(egui::TextEdit::singleline(&mut draft).hint_text("Reply…").desired_width(ui.available_width()));
-                        if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || send) && !draft.is_empty() {
+                        if delete {
+                            match app.run("review.deleteComment", json!({"cell": cell, "primaryOnly": true})) {
+                                // An earlier thread may now be primary at the same cell.
+                                Ok(_) => draft.clear(),
+                                Err(error) => app.alert(error),
+                            }
+                        } else if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || send) && !draft.is_empty() {
                             app.run_or_alert("review.replyComment", json!({"cell": cell, "text": draft}));
                             draft.clear();
                         }
                     });
                 });
-                ui.ctx().data_mut(|m| m.insert_temp(key, draft));
+                ui.ctx().data_mut(|m| {
+                    if draft.is_empty() {
+                        m.remove::<(u64, String)>(key);
+                    } else {
+                        m.insert_temp(key, (uid, draft));
+                    }
+                });
             });
         ui.add_space(6.0);
     }
@@ -178,6 +206,7 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
         return;
     };
     let theme = app.session.active().map(|d| d.wb.theme.clone()).unwrap_or_default();
+    let lang = crate::i18n::current(ui.ctx());
     ui.collapsing("Chart Title", |ui| {
         let field = egui::Id::unique(("gridcraft.chart_title", id));
         if let Some(title) = crate::widgets::committed_text(ui, field, chart.title.as_deref().unwrap_or(""), None) {
@@ -195,6 +224,8 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
                 ("100% Stacked Bar", "bar", "stacked100"),
                 ("Line", "line", "markers"),
                 ("Stacked Line", "line", "stacked"),
+                ("100% Stacked Line", "line", "stacked100"),
+                ("100% Stacked Line with Markers", "line", "stacked100Markers"),
                 ("Area", "area", ""),
                 ("Stacked Area", "area", "stacked"),
                 ("100% Stacked Area", "area", "stacked100"),
@@ -202,6 +233,7 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
                 ("Doughnut", "doughnut", ""),
                 ("Scatter", "scatter", ""),
                 ("Radar", "radar", ""),
+                ("Pareto", "pareto", ""),
             ] {
                 let cur = chart.kind == gridcraft_engine::cmd::insert::chart_kind(k, s);
                 if ui.selectable_label(cur, l).clicked() {
@@ -209,6 +241,20 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
                 }
             }
         });
+        if matches!(chart.kind, gridcraft_chart::ChartKind::Pie | gridcraft_chart::ChartKind::Doughnut) {
+            let draft = egui::Id::unique(("gridcraft.chart_first_slice_draft", id));
+            let current = u32::from(chart.first_slice_angle);
+            if let Some(angle) = chart_slider(ui, draft, current, 0..=359, lang.tr("First slice angle")) {
+                app.run_or_alert("chart.set", json!({"chart": id, "firstSliceAngle": angle}));
+            }
+        }
+        if chart.kind == gridcraft_chart::ChartKind::Doughnut {
+            let draft = egui::Id::unique(("gridcraft.chart_hole_size_draft", id));
+            let current = u32::from(chart.hole_size);
+            if let Some(hole) = chart_slider(ui, draft, current, 10..=90, lang.tr("Doughnut hole size")) {
+                app.run_or_alert("chart.set", json!({"chart": id, "holeSize": hole}));
+            }
+        }
     });
     ui.collapsing("Legend", |ui| {
         ui.horizontal(|ui| {
@@ -317,7 +363,7 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
         let b = ui.add(egui::DragValue::new(&mut h).prefix("Height ").range(range(current.1)));
         if a.drag_stopped() || a.lost_focus() || b.drag_stopped() || b.lost_focus() {
             ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
-            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if !crate::framework::escape_pressed(ui.ctx()) {
                 // Only an edited dimension is sent: the other keeps what the chart has, however
                 // large a file made it.
                 let mut params = serde_json::Map::new();
@@ -338,4 +384,22 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
             ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
         }
     });
+}
+
+/// A chart slider that keeps the value being dragged in a per-chart draft and submits it once
+/// through `chart.set` when the interaction ends, like the Size controls. Escape cancels, and a
+/// value the chart already has is not sent again.
+fn chart_slider(ui: &mut Ui, draft: egui::Id, value: u32, range: std::ops::RangeInclusive<u32>, label: &str) -> Option<u32> {
+    let mut current = ui.data_mut(|d| d.get_temp::<u32>(draft)).unwrap_or(value);
+    let r = ui.add(egui::Slider::new(&mut current, range).text(label));
+    if r.drag_stopped() || r.clicked() || r.lost_focus() {
+        ui.data_mut(|d| d.remove::<u32>(draft));
+        if crate::framework::escape_pressed(ui.ctx()) || current == value { None } else { Some(current) }
+    } else if r.dragged() || r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(draft, current));
+        None
+    } else {
+        ui.data_mut(|d| d.remove::<u32>(draft));
+        None
+    }
 }

@@ -1,5 +1,4 @@
-//! `[0]!Name` ("this workbook") in chart references: read as the bare name, written back for
-//! workbook-scoped names only.
+//! `[0]!Name` ("this workbook") in chart references: preserve explicit workbook scope.
 
 use std::io::Read;
 use std::sync::Arc;
@@ -10,12 +9,12 @@ use crate::chart::chart_ref_from_file;
 use crate::{read_xlsx, write_xlsx};
 
 #[test]
-fn this_book_prefix_is_dropped_only_in_front_of_names() {
+fn file_chart_references_keep_their_scope() {
     for (file, model) in [
-        ("[0]!TaskNames", "TaskNames"),
-        ("=[0]!TaskNames", "TaskNames"),
-        ("  [0]!_Hidden ", "_Hidden"),
-        ("([0]!a,[0]!b)", "(a,b)"),
+        ("[0]!TaskNames", "[0]!TaskNames"),
+        ("=[0]!TaskNames", "[0]!TaskNames"),
+        ("  [0]!_Hidden ", "[0]!_Hidden"),
+        ("([0]!a,[0]!b)", "([0]!a,[0]!b)"),
         // External books keep their index: they go through externalLink parts.
         ("[1]Sheet1!$A$1:$A$5", "[1]Sheet1!$A$1:$A$5"),
         ("[2]!Rates", "[2]!Rates"),
@@ -29,7 +28,7 @@ fn this_book_prefix_is_dropped_only_in_front_of_names() {
         ("Sheet1!$B$2:$B$9", "Sheet1!$B$2:$B$9"),
         ("", ""),
         ("[0]!", "[0]!"),
-        ("[0]!é", "é"),
+        ("[0]!é", "[0]!é"),
     ] {
         assert_eq!(chart_ref_from_file(file), model, "{file}");
     }
@@ -47,6 +46,8 @@ fn series(name: &str, values: &str) -> Series {
         smooth: false,
         trendlines: Vec::new(),
         quartiles: Default::default(),
+        number_format: None,
+        innermost_categories: false,
     }
 }
 
@@ -78,6 +79,8 @@ fn chart_names_are_written_qualified() {
         data_table: None,
         gridlines: true,
         style: 2,
+        hole_size: 75,
+        first_slice_angle: 0,
         x_title: None,
         y_title: None,
         source: None,
@@ -85,7 +88,7 @@ fn chart_names_are_written_qualified() {
         pivot: None,
     });
     wb.sheets = vec![Arc::new(s), Arc::new(Sheet::new("My Data"))];
-    wb.names = vec![
+    *wb.names_mut() = vec![
         name("Items", None, "Data!$A$2:$A$4"),
         name("Amounts", None, "OFFSET(Items,0,1)"),
         name("Title", None, "Data!$B$1"),
@@ -124,12 +127,12 @@ fn chart_names_are_written_qualified() {
     assert_eq!(
         got,
         [
-            (Some("Title"), Some("Items"), "Amounts"),
-            (Some("Data!$B$1"), Some("Items"), "Data!Local"),
-            (Some("Plain"), Some("Items"), "Data!$B$2:$B$4"),
-            (Some("'My Data'!Other"), Some("Items"), "'My Data'!Other"),
-            (Some("Literal"), Some("Items"), "NoSuchName"),
-            (Some("Gone!Thing"), Some("Items"), "Gone!Thing"),
+            (Some("[0]!Title"), Some("[0]!Items"), "[0]!Amounts"),
+            (Some("Data!$B$1"), Some("[0]!Items"), "Data!Local"),
+            (Some("Plain"), Some("[0]!Items"), "Data!$B$2:$B$4"),
+            (Some("'My Data'!Other"), Some("[0]!Items"), "'My Data'!Other"),
+            (Some("Literal"), Some("[0]!Items"), "[0]!NoSuchName"),
+            (Some("Gone!Thing"), Some("[0]!Items"), "Gone!Thing"),
         ]
     );
     // A second save writes the same references.
@@ -157,6 +160,8 @@ fn chart_names_keep_spaces_around_a_quoted_sheet_name() {
         data_table: None,
         gridlines: true,
         style: 2,
+        hole_size: 75,
+        first_slice_angle: 0,
         x_title: None,
         y_title: None,
         source: None,
@@ -164,7 +169,7 @@ fn chart_names_keep_spaces_around_a_quoted_sheet_name() {
         pivot: None,
     });
     wb.sheets = vec![Arc::new(s), Arc::new(Sheet::new(" Sales "))];
-    wb.names = vec![
+    *wb.names_mut() = vec![
         name("Items", None, "Sales!$A$2:$A$4"),
         name("Data", Some(0), "Sales!$B$2:$B$4"),
         name("Data", Some(1), "' Sales '!$B$2:$B$4"),
