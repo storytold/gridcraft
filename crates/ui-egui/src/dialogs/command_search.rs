@@ -23,7 +23,7 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
     }
 
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
-    let q = d.search.to_ascii_lowercase();
+    let q = d.search.to_lowercase();
     let cmds: Vec<(String, String, String, Option<String>)> = app
         .session
         .commands()
@@ -31,11 +31,12 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
         .filter(|c| c.enabled)
         .filter(|c| {
             // Match the untranslated label and id, and the on-screen translated label, so a
-            // hint example in any activated language (e.g. «жирный») finds the command.
+            // hint example in any activated language (e.g. «жирный») finds the command. Unicode
+            // lowercasing keeps Cyrillic case variants («полужирный»/«Полужирный») matching.
             q.is_empty()
-                || c.label.to_ascii_lowercase().contains(&q)
-                || c.id.to_ascii_lowercase().contains(&q)
-                || app.ui.language.tr(c.label).to_ascii_lowercase().contains(&q)
+                || c.label.to_lowercase().contains(&q)
+                || c.id.to_lowercase().contains(&q)
+                || app.ui.language.tr(c.label).to_lowercase().contains(&q)
         })
         .map(|c| (c.id.to_string(), c.label.to_string(), c.menu.join(" › "), c.shortcut_for_platform(mac)))
         .take(40)

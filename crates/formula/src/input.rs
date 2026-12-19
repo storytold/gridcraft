@@ -928,10 +928,9 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
     while i < chars.len() {
         let c = chars[i];
         match c {
-            '"' | '\'' => {
-                // A string literal or a quoted sheet name: copy it verbatim, a doubled quote
-                // staying inside it.
-                let closer = c;
+            '"' => {
+                // A string literal: copy it verbatim, a doubled quote staying inside it.
+                let closer = '"';
                 out.push(c);
                 i += 1;
                 loop {
@@ -950,6 +949,42 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
                         i += 1;
                     } else {
                         break;
+                    }
+                }
+            }
+            '\'' => {
+                if brackets > 0 {
+                    // Inside a structured reference an apostrophe (possibly a `''` escape) is a
+                    // column-name character, not a quoted-sheet-name opener: copy it and the
+                    // escaped character verbatim without touching bracket depth.
+                    out.push(c);
+                    i += 1;
+                    if i < chars.len() && chars[i] == '\'' {
+                        out.push('\'');
+                        i += 1;
+                    }
+                } else {
+                    // A quoted sheet name: copy it verbatim, a doubled quote staying inside.
+                    let closer = '\'';
+                    out.push(c);
+                    i += 1;
+                    loop {
+                        if i >= chars.len() {
+                            break;
+                        }
+                        if chars[i] != closer {
+                            out.push(chars[i]);
+                            i += 1;
+                            continue;
+                        }
+                        out.push(closer);
+                        i += 1;
+                        if i < chars.len() && chars[i] == closer {
+                            out.push(closer);
+                            i += 1;
+                        } else {
+                            break;
+                        }
                     }
                 }
             }
@@ -995,17 +1030,18 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
             '.' => {
                 // A period is respelled to the locale decimal only inside a real numeric literal,
                 // which may carry an exponent (`1.5E-10`). It is not a decimal inside a name:
-                // `rate1.2` and `ДАННЫЕ1.2` have a letter before the digits, so their period stays.
-                // Walk the literal as digits, optional exponent (e/E, optional sign, digits), and
-                // require token boundaries on both sides so `1.2A` never reads as a number. Inside
-                // a structured reference brackets already keep the period verbatim.
+                // `rate1.2`, `ДАННЫЕ1.2` and a dotted `rate.1` may have a letter or a period before
+                // the digits, so their periods stay. Walk the literal as digits, optional exponent
+                // (e/E, optional sign, digits), and require token boundaries on both sides so
+                // `1.2A` never reads as a number. Inside a structured reference brackets already
+                // keep the period verbatim.
                 let between = i > 0 && i + 1 < chars.len() && chars[i - 1].is_ascii_digit() && chars[i + 1].is_ascii_digit();
                 let word_is_number = {
                     let mut lo = i; // the digits to the left of the period
                     while lo > 0 && chars[lo - 1].is_ascii_digit() {
                         lo -= 1;
                     }
-                    let left_bound = lo == 0 || !(chars[lo - 1].is_alphanumeric() || chars[lo - 1] == '_');
+                    let left_bound = lo == 0 || !(chars[lo - 1].is_alphanumeric() || chars[lo - 1] == '_' || chars[lo - 1] == '.');
                     let mut ok = left_bound && lo < i;
                     let mut j = i + 1; // digits to the right, then an optional exponent
                     while j < chars.len() && chars[j].is_ascii_digit() {
@@ -1447,6 +1483,11 @@ mod limit_tests {
         // A brace inside a column name must not toggle array state, so the next outer argument
         // comma stays a list separator (`T[a{b],1` -> `T[a{b};1`) instead of becoming `\`.
         assert_eq!(swap_to_locale("SUM(T[a{b],1)", FormulaLocale::Es), "SUM(T[a{b];1)");
+        // An apostrophe inside a structured-reference column stays a literal (not a quoted-sheet
+        // opener), so bracket depth returns to zero and the outer comma becomes the list sep.
+        assert_eq!(swap_to_locale("SUM(T[a']b],1)", FormulaLocale::Es), "SUM(T[a']b];1)");
+        // A dotted name (`rate.1.2`) keeps every period; the second one is not a decimal.
+        assert_eq!(swap_to_locale("SUM(rate.1.2,1.5)", FormulaLocale::Es), "SUM(rate.1.2;1,5)");
     }
 
     #[test]

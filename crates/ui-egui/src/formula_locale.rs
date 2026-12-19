@@ -83,6 +83,15 @@ pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale,
         return error.to_string();
     }
 
+    // The boolean-fold conflict is a specific actionable reason, not a syntax problem: surface it
+    // directly (telling the user to define or rename the name) instead of the generic
+    // near-character warning, which stays open on a syntactically valid edit.
+    if error.msg == BOOLEAN_CONFLICT_MSG {
+        return language
+            .tr("A name in this formula reads as TRUE or FALSE in this language. Define it or spell the formula differently.")
+            .to_string();
+    }
+
     let body = text.strip_prefix('=').unwrap_or(text);
     let pos = error.pos.min(body.len());
     let separator_position = unexpected_function_argument_start(body, pos, error, locale);
@@ -407,5 +416,23 @@ mod tests {
         assert_eq!(entry("--").as_deref(), Some("'--"));
         assert_eq!(entry("+34 612 345 678").as_deref(), Some("'+34 612 345 678"));
         assert_eq!(entry("=--"), None);
+    }
+
+    #[test]
+    fn entry_error_surfaces_the_boolean_name_conflict() {
+        // The fold-conflict edit is refused for a specific reason (the name reads as TRUE/FALSE in
+        // the locale); the helper reports that explanation in the active language instead of a
+        // generic near-character syntax warning, which would stay open on valid syntax.
+        let conflict = ParseError { msg: BOOLEAN_CONFLICT_MSG.into(), pos: 1 };
+        let ru = entry_error("=ИСТИНА+2", &conflict, FormulaLocale::Ru, Language::Ru);
+        assert!(ru.contains("ИСТИНА") && ru.contains("ЛОЖЬ"), "{ru}");
+        assert!(ru.to_lowercase().contains("определите"), "{ru}");
+        assert!(!ru.contains("проверьте формулу"), "{ru}");
+        // English keeps the raw parse error.
+        assert_eq!(entry_error("=ИСТИНА+2", &conflict, FormulaLocale::En, Language::En), conflict.to_string());
+        // Ordinary parse errors keep the general near-character formatting.
+        let syntax = ParseError { msg: "unexpected end of formula".into(), pos: 6 };
+        let ru_syntax = entry_error("=ИСТИНА+", &syntax, FormulaLocale::Ru, Language::Ru);
+        assert!(ru_syntax.contains("проверьте формулу"), "{ru_syntax}");
     }
 }
