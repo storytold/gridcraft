@@ -154,6 +154,12 @@ impl SheetApp {
     }
 
     pub fn run_or_alert(&mut self, id: &str, params: Json) {
+        if id == "data.queriesConnections" {
+            return crate::queries::open(self, false);
+        }
+        if id == "data.refreshAll" && params.as_object().is_some_and(|p| p.is_empty()) {
+            return crate::queries::open(self, true);
+        }
         // A menu/shortcut opens the settings first; the Print page's button submits explicitly.
         if id == "file.print" {
             if self.services.print_native.is_some() {
@@ -477,6 +483,47 @@ impl SheetApp {
         self.session.active().and_then(|d| d.wb.active().map(|s| s.is_protected())).unwrap_or(false)
     }
 
+    /// The caller has confirmed access to this exact saved source.
+    pub fn edit_data_query(&mut self, query: &Json) {
+        self.replace_dialog(|_| Some(dialogs::Dialog::edit_query(query)));
+    }
+
+    fn import_file(&mut self, path: String) {
+        use gridcraft_engine::io::FileKind;
+        let kind = FileKind::from_path(&path);
+        let stem = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("Query").chars().take(60).collect::<String>();
+        let existing = self.run("data.queries", json!({})).unwrap_or_default();
+        let mut query = stem.clone();
+        let mut suffix = 2;
+        while existing["queries"].as_array().into_iter().flatten().any(|q| q["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&query))) {
+            query = format!("{stem} ({suffix})");
+            suffix += 1;
+        }
+        if !matches!(kind, Some(FileKind::Xlsx | FileKind::Xls | FileKind::Xlsb | FileKind::Ods | FileKind::Sylk)) {
+            return self.replace_dialog(|_| Some(dialogs::Dialog::data_source(path, vec![], query, kind == Some(FileKind::Parquet))));
+        }
+        let sources = match self.run("data.getData", json!({"path":path,"navigator":true})) {
+            Ok(v) => v,
+            Err(e) => return self.alert(e),
+        };
+        let mut choices = Vec::new();
+        for sheet in sources["sheets"].as_array().into_iter().flatten() {
+            let Some(name) = sheet["name"].as_str() else { continue };
+            if let Some(range) = sheet["range"].as_str() {
+                choices.push(json!({"label":format!("{name}  ·  {range}"), "sourceSheet":name}));
+            }
+            for table in sheet["tables"].as_array().into_iter().flatten() {
+                if let Some(t) = table["name"].as_str() {
+                    choices.push(json!({"label":format!("{name}  ›  {t}"),"sourceSheet":name,"sourceTable":t}));
+                }
+            }
+        }
+        if choices.is_empty() {
+            return self.alert("This workbook has no data to import.".into());
+        }
+        self.replace_dialog(|_| Some(dialogs::Dialog::data_source(path, choices, query, false)));
+    }
+
     pub fn open_dialog(&mut self, name: &str, params: Json) {
         if let Err(e) = self.commit_text_box_edit() {
             self.message = Some(("Text Box".into(), clean_error(&e)));
@@ -511,13 +558,26 @@ impl SheetApp {
             return;
         }
         match name {
+            "syncedLibrary" => {
+                if let Some(path) = self.services.pick_synced_file.as_ref().and_then(|pick| pick()) {
+                    self.import_file(path);
+                }
+            }
             "open" => {
                 if let Some(start) = &self.services.open_async {
                     start();
+                } else if let (Some(kind), Some(pick)) = (params.get("sourceKind").and_then(Json::as_str), &self.services.pick_source) {
+                    if let Some(path) = pick(kind) {
+                        self.import_file(path);
+                    }
                 } else if let Some(pick) = &self.services.pick_open
                     && let Some(path) = pick()
                 {
-                    self.open_path(&path);
+                    if params.get("getData").and_then(Json::as_bool) == Some(true) {
+                        self.import_file(path);
+                    } else {
+                        self.open_path(&path);
+                    }
                 }
             }
             "saveAs" => {

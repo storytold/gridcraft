@@ -23,6 +23,7 @@ mod window;
 pub(crate) use cells::is_checkbox_cell;
 use cells::{background, checkbox, draw_border, new_cell_style, recently_used, theme_colors, theme_fonts, toggle_checkbox, use_in_formula};
 use chart::{add_element, change_colors, format_series, move_chart, quick_layout, select_data, set_scatter_series_x, set_values_range};
+pub(super) use data::connections::{definitions as saved_queries, stamp};
 use data::{from_csv, from_table_range, queries, table_resize};
 use objects::{align, arrange, rotate, selection_pane, shape_fill, shape_outline};
 pub(crate) use scripts::has_scripts;
@@ -225,9 +226,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Get Data",
             ["Data", "Get & Transform Data"],
             None,
-            "{path | text} (CSV/TSV/JSON array of objects) → new sheet table",
+            "{path | text, navigator?, preview?, queryName?, refreshQuery?: name with matching path, connectionOnly?, steps?, sourceSheet?, sourceRange? | sourceTable?, at? | replaceRange? | sheet?, sourceColumns?: Parquet names} → saved workbook values, CSV/TSV, JSON records, JSON Lines, XML or desktop Parquet",
             has_doc,
-            from_csv
+            data::get_data
         ),
         cmd!(
             "data.fromTableRange",
@@ -237,6 +238,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "{range?} → copies the table/range to a new sheet as a table",
             has_doc,
             from_table_range
+        ),
+        cmd!(query "data.queries", "Workbook Queries", ["Data", "Queries & Connections"], None, "{} → saved local queries and destination ranges", has_doc, data::connections::list),
+        cmd!(
+            "data.removeQuery",
+            "Remove Query",
+            ["Data", "Queries & Connections"],
+            None,
+            "{name} → forget the connection and keep its data",
+            has_doc,
+            data::connections::remove
         ),
         cmd!(query "data.queriesConnections", "Queries & Connections", ["Data", "Queries & Connections"], None, "{} → imported tables", has_doc, queries),
         // Automate

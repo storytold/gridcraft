@@ -2401,3 +2401,11 @@ fn source_follows_a_renamed_sheet() {
     assert_eq!(pts.len(), 1);
     assert_eq!(crate::pivot::resolve_source(&back, &pts[0].source, si).map(|(i, _)| i), Ok(back.sheet_index("My Data").unwrap()));
 }
+
+#[test]
+fn refresh_all_reports_invalid_linked_report_metadata() {
+    let mut s = sales();
+    crate::cmd::stash::set_json(std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb), "file_model_reports", &json!([{}])).unwrap();
+    let result = s.execute("data.refreshAll", json!({})).unwrap();
+    assert!(result["errors"][0]["error"].as_str().is_some_and(|message| message.contains("linked report")), "{result}");
+}

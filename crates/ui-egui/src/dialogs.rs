@@ -25,6 +25,7 @@ mod format_cells;
 mod function_arguments;
 mod insert_function;
 mod names;
+mod navigator;
 mod paste;
 mod ref_edit;
 mod show;
@@ -159,6 +160,9 @@ impl Dialog {
     /// stores, a typed percentage selects Custom, and Fit selection makes OK run
     /// `view.zoomToSelection` (its view size was captured when the dialog opened).
     pub(crate) fn set_value(&mut self, key: &str, value: Json) {
+        if self.name == "workbookSource" && matches!(key, "path" | "choices" | "refreshQuery" | "source" | "parquet") {
+            return;
+        }
         if self.name == "zoom" {
             match key {
                 "preset" => match value.as_str() {
@@ -766,10 +770,30 @@ impl Dialog {
                     Check { key: "comma", label: "Text to Columns|Comma" },
                     Check { key: "space", label: "Space" },
                     Text { key: "other", label: "Other:" },
+                    Text { key: "dateOrderText", label: "Column date orders (General, DMY, MDY, YMD)" },
                     Check { key: "treatConsecutive", label: "Treat consecutive delimiters as one" },
                     Text { key: "destination", label: "Destination:" },
                 ],
                 json!({"tab": true, "comma": true, "destination": active}),
+            ),
+            "modelReport" => Dialog::form(
+                name,
+                "Pivot Report with Measures",
+                "pivot.modelReport",
+                vec![
+                    Note("The report can be updated with Refresh All. Separate multiple definitions with semicolons.".into()),
+                    Text { key: "source", label: "Source range (blank for current region)" },
+                    Text { key: "model", label: "Model table instead (blank for a source range)" },
+                    Text { key: "table", label: "Table name in formulas" },
+                    Text { key: "rows", label: "Row fields (comma-separated)" },
+                    Text { key: "columns", label: "Column fields (comma-separated)" },
+                    Text { key: "calculatedColumns", label: "Calculated columns (Revenue = Data[Price] * Data[Qty])" },
+                    Text { key: "measures", label: "Measures (Total = SUM(Data[Revenue]))" },
+                    Text { key: "lookupSpec", label: "Optional lookup (Sheet2!A1:B9, Places, ID, Region)" },
+                    Check { key: "grandTotals", label: "Show grand totals" },
+                    Check { key: "linked", label: "Keep report settings for refresh" },
+                ],
+                json!({"table":"Data","grandTotals":true,"linked":true}),
             ),
             "fromClipboard" => from_clipboard_form(app, p("at").as_str())?,
             "removeDuplicates" => Dialog::form(

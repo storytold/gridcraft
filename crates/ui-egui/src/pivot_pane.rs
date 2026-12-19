@@ -43,7 +43,34 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     f["areas"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
                 let mut on = !areas.is_empty();
                 let numeric = f["numeric"].as_bool().unwrap_or(false);
-                let r = ui.checkbox(&mut on, egui::RichText::new(&fname).font(theme::ui_font(13.0)));
+                // The menu also reaches checked fields: a second Values entry can
+                // summarize the same column independently of the first.
+                let r = ui
+                    .horizontal(|ui| {
+                        let menu =
+                            ui.add(egui::Button::new("▾").min_size(vec2(24.0, 24.0))).accessible_name(format!("{} {fname}", lang.tr("Add Field")));
+                        let field = ui.checkbox(&mut on, egui::RichText::new(&fname).font(theme::ui_font(13.0)));
+                        let action = if field.secondary_clicked() {
+                            Some(egui::SetOpenCommand::Bool(true))
+                        } else {
+                            menu.clicked().then_some(egui::SetOpenCommand::Toggle)
+                        };
+                        egui::Popup::menu(&menu).open_memory(action).show(|ui| {
+                            for (area, label) in
+                                [("filters", "Add to Filters"), ("rows", "Add to Rows"), ("columns", "Add to Columns"), ("values", "Add to Values")]
+                            {
+                                if area != "values" && (f["calculated"].as_bool().unwrap_or(false) || areas.iter().any(|a| a == area)) {
+                                    continue;
+                                }
+                                if ui.button(lang.tr(label)).clicked() {
+                                    ui.close();
+                                    app.run_or_alert("pivot.addField", json!({"pivot":name,"field":fname,"area":area}));
+                                }
+                            }
+                        });
+                        field
+                    })
+                    .inner;
                 if r.changed() {
                     let res = if on {
                         app.run("pivot.addField", json!({"pivot": name, "field": fname, "area": if numeric { "values" } else { "rows" }}))

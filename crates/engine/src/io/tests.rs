@@ -1939,3 +1939,20 @@ fn html_export_spans_a_merge_over_the_rows_the_table_keeps() {
     assert_eq!(shown.split_off(4), after(3), "{shown:?}");
     assert_eq!(shown.len(), 4, "A1:B4 as a browser lays it out: {shown:?}");
 }
+
+#[test]
+fn json_table_imports_have_no_save_target_and_native_books_still_reopen() {
+    use serde_json::json;
+    for (name, data) in [("records.json", r#"[{"code":"001"}]"#), ("records.NDJSON", r#"{"code":"001"}"#)] {
+        let mut session = crate::Session::new();
+        session.execute("file.open", json!({"name":name,"base64":base64_encode(data.as_bytes())})).unwrap();
+        let doc = session.doc().unwrap();
+        assert!(doc.display_title().ends_with(".xlsx"));
+        assert_eq!(doc.wb.sheet(0).unwrap().value(CellRef::new(1, 0)), gridcraft_core::Value::text("001"));
+        let native = save_bytes(&doc.wb, "book.json").unwrap();
+        assert!(!json_data(Some(FileKind::Json), &native));
+        let (reopened, _) = open_bytes("book.json", &native).unwrap();
+        assert_eq!(reopened.sheet(0).unwrap().value(CellRef::new(1, 0)), gridcraft_core::Value::text("001"));
+    }
+    assert!(open_bytes("broken.json", br#"{"sheets":42}"#).is_err());
+}
