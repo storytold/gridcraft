@@ -415,7 +415,12 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         if selected {
             if !matches!(
                 sniffed,
-                gridcraft_xlsx::Format::Xlsx | gridcraft_xlsx::Format::Xls | gridcraft_xlsx::Format::Xlsb | gridcraft_xlsx::Format::Ods
+                gridcraft_xlsx::Format::Xlsx
+                    | gridcraft_xlsx::Format::Xls
+                    | gridcraft_xlsx::Format::Xlsb
+                    | gridcraft_xlsx::Format::Ods
+                    | gridcraft_xlsx::Format::Encrypted
+                    | gridcraft_xlsx::Format::LegacyBinary
             ) && !is_sylk
             {
                 return Err(bad("data.getData", "Expected a workbook. Use File > Open to inspect a text or HTML report."));
