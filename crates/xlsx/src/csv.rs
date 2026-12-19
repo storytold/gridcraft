@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::date::{days_in_month_in, serial_from_ymd};
-use gridcraft_core::parse::{Parsed, parse_input};
+use gridcraft_core::parse::{Parsed, parse_input, trim_field_padding};
 use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Value, col_to_letters};
 use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
 
@@ -153,9 +153,12 @@ impl NumericDate {
 
 /// A numeric date written with `/` or `-`, with the serial it has read day first and month first.
 /// `None` when the field isn't such a date (including ISO `yyyy-mm-dd`, month names and dots,
-/// which read one way and keep the input parser).
+/// which read one way and keep the input parser, and fields padded with a Unicode space, which
+/// stay text as in typed input).
 fn numeric_date(field: &str, sys: DateSystem) -> Option<NumericDate> {
-    let text = field.trim();
+    // The date parser trims Unicode spaces in split_time, so reject Unicode padding before it
+    // runs: a no-break-padded date or date-time stays text, like `parse_input` keeps it (#4531).
+    let text = trim_field_padding(field)?;
     let (date, time) = split_time(text, sys);
     // Typed input reads a trailing comma after a date (`3/4/2026,`); do the same here.
     let date = date.trim_end_matches(',');

@@ -14,6 +14,21 @@ pub struct Parsed {
     pub format: Option<&'static str>,
 }
 
+/// ASCII whitespace as Excel trims it around typed or imported input: C's `isspace` set, so the
+/// vertical tab (`\x0b`) is included even though Rust's `char::is_ascii_whitespace` leaves it out.
+fn is_field_padding(c: char) -> bool {
+    c.is_ascii_whitespace() || c == '\u{000b}'
+}
+
+/// `s` without the whitespace Excel strips around a field: ASCII whitespace and the vertical tab.
+/// `None` when the field carries Unicode padding (a no-break, thin or other Unicode space), which
+/// keeps the field as text instead of being coerced (#4531). The CSV date path uses the same
+/// check before it reads a field as a date.
+pub fn trim_field_padding(s: &str) -> Option<&str> {
+    let t = s.trim_matches(is_field_padding);
+    (s.trim() == t).then_some(t)
+}
+
 /// Interprets typed cell input (not formulas). Text that isn't a number, date, boolean or error
 /// stays text. A leading apostrophe forces text.
 pub fn parse_input(s: &str, sys: DateSystem) -> Parsed {
@@ -23,7 +38,12 @@ pub fn parse_input(s: &str, sys: DateSystem) -> Parsed {
     if let Some(rest) = s.strip_prefix('\'') {
         return Parsed { value: Value::text(rest), format: None };
     }
-    let t = s.trim();
+    // Only ASCII whitespace is trimmed before numeric inference: a no-break or Unicode space
+    // around a number keeps the field text, like the reference does (#4531). The date and time
+    // paths trim Unicode spaces themselves, so a field they would pad away is text from here.
+    let Some(t) = trim_field_padding(s) else {
+        return Parsed { value: Value::text(s), format: None };
+    };
     if t.eq_ignore_ascii_case("TRUE") {
         return Parsed { value: Value::Bool(true), format: None };
     }
@@ -658,5 +678,37 @@ mod tests {
         for text in ["3/4/2026", "10:30", "1 1/2", "abc", "12abc", "", "  ", "TRUE", "#N/A", "((1))", "(-5)", "$(5)%", "(1/2)"] {
             assert_eq!(number_stored_as_text(text), None, "{text}");
         }
+    }
+
+    /// A no-break or Unicode space around numeric-looking typed or imported input does not turn
+    /// it into a number: only ASCII whitespace is trimmed before numeric inference, so the
+    /// padding survives as cell text like it does in the reference (#4531).
+    #[test]
+    fn unicode_padded_numeric_input_stays_text() {
+        assert_eq!(p(" 42 ").value, Value::Number(42.0), "ASCII padding still trims");
+        assert_eq!(p("\u{a0}42\u{a0}").value, Value::text("\u{a0}42\u{a0}"));
+        assert_eq!(p("42\u{a0}").value, Value::text("42\u{a0}"));
+        assert_eq!(p("\u{202f}42").value, Value::text("\u{202f}42"));
+        assert_eq!(p("\u{a0}TRUE\u{a0}").value, Value::text("\u{a0}TRUE\u{a0}"), "boolean words keep their padding too");
+        // The date and time paths trim Unicode spaces themselves, so the padding must be
+        // rejected before they run.
+        assert_eq!(p("\u{a0}3/4/2026\u{a0}").value, Value::text("\u{a0}3/4/2026\u{a0}"), "a padded date keeps its padding");
+        assert_eq!(p("\u{a0}10:30\u{a0}").value, Value::text("\u{a0}10:30\u{a0}"), "a padded time keeps its padding");
+        assert!(matches!(p(" 3/4/2026 ").value, Value::Number(_)), "ASCII-padded dates still parse");
+        assert!(matches!(p(" 10:30 ").value, Value::Number(_)), "ASCII-padded times still parse");
+    }
+
+    /// The vertical tab is ASCII whitespace to Excel but not to Rust's `is_ascii_whitespace`:
+    /// padding with it still infers numbers, booleans and dates, while a Unicode space next to it
+    /// still keeps the field text (#4531).
+    #[test]
+    fn vertical_tab_padding_still_infers() {
+        assert_eq!(p("\u{0b}42\u{0b}").value, Value::Number(42.0));
+        assert_eq!(p("\u{0b} 42 \u{0b}").value, Value::Number(42.0));
+        assert_eq!(p("\u{0b}TRUE\u{0b}").value, Value::Bool(true));
+        assert!(matches!(p("\u{0b}3/4/2026\u{0b}").value, Value::Number(_)), "a vertical-tab-padded date still parses");
+        assert!(matches!(p("\u{0b}10:30\u{0b}").value, Value::Number(_)), "a vertical-tab-padded time still parses");
+        assert_eq!(p("\u{0b}\u{a0}42\u{a0}\u{0b}").value, Value::text("\u{0b}\u{a0}42\u{a0}\u{0b}"));
+        assert_eq!(p("\u{0b}42\u{a0}").value, Value::text("\u{0b}42\u{a0}"));
     }
 }
