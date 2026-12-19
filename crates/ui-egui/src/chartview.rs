@@ -9,7 +9,7 @@ use gridcraft_chart::{ChartLabels, HAlign, Prim, VAlign};
 use gridcraft_engine::model::{Anchor, ObjKind, ObjRef, ShapeKind, Sheet, Workbook};
 
 use crate::SheetApp;
-use crate::grid::Geo;
+use crate::grid::{Geo, Pane};
 use crate::theme::{self, Tokens};
 
 fn rgba(c: [u8; 4]) -> Color32 {
@@ -286,6 +286,44 @@ pub(crate) fn anchor_rect(geo: &Geo, sh: &Sheet, a: &Anchor) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(a.width * geo.z, a.height.max(1.0) * geo.z))
 }
 
+/// Screen rectangle of `a` as projected into `pane`, or `None` when `a` is anchored in a
+/// scrolling row/column that cannot appear in a frozen pane on that axis.
+pub(crate) fn pane_anchor_rect(geo: &Geo, sh: &Sheet, a: &Anchor, pane: Pane) -> Option<Rect> {
+    if (pane.frozen_rows && a.cell.row >= geo.fr) || (pane.frozen_cols && a.cell.col >= geo.fc) {
+        return None;
+    }
+    let x = geo.pane_x(sh, a.cell.col, pane.frozen_cols) + a.dx * geo.z;
+    let y = geo.pane_y(sh, a.cell.row, pane.frozen_rows) + a.dy * geo.z;
+    Some(Rect::from_min_size(pos2(x, y), vec2(a.width * geo.z, a.height.max(1.0) * geo.z)))
+}
+
+/// True when `r` has interior overlap with `clip`, so merely touching a freeze line does not leak
+/// an object into the neighbouring pane.
+fn overlaps_pane(r: Rect, clip: Rect) -> bool {
+    r.max.x > clip.min.x && r.min.x < clip.max.x && r.max.y > clip.min.y && r.min.y < clip.max.y
+}
+
+/// Axis-aligned bounding box of `r` turned `deg` degrees clockwise about its centre.
+fn object_bounds(r: Rect, deg: f32) -> Rect {
+    if deg == 0.0 {
+        return r;
+    }
+    let c = r.center();
+    let mut b = Rect::NOTHING;
+    for corner in [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()] {
+        b.extend_with(crate::frame::turn(corner, c, deg));
+    }
+    b
+}
+
+/// Whether any part of `a` is visible inside `clip` in at least one pane.
+fn anchor_visible(geo: &Geo, sh: &Sheet, a: &Anchor, clip: Rect) -> bool {
+    geo.panes().into_iter().any(|pane| {
+        let pane_clip = pane.clip.intersect(clip);
+        pane_clip.is_positive() && pane_anchor_rect(geo, sh, a, pane).is_some_and(|r| overlaps_pane(r, pane_clip))
+    })
+}
+
 /// The shapes one floating object painted (indices into the painter's layer) and its logical
 /// rectangle, so a right-to-left sheet can move it as a whole instead of mirroring it.
 pub(crate) struct PaintedObject {
@@ -308,7 +346,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     if let Some((_, data)) = selected_chart_data(app, geo, wb, si, sh, p.clip_rect()) {
         paint_chart_data(p, geo, sh, &data);
     } else if let Some(ch) = sh.charts.iter().find(|ch| app.selected_chart() == Some(ch.id))
-        && anchor_rect(geo, sh, &ch.anchor).intersects(p.clip_rect())
+        && anchor_visible(geo, sh, &ch.anchor, p.clip_rect())
     {
         // Series that are not one block of cells: each series' values on this sheet.
         for s in &ch.series {
@@ -324,12 +362,43 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
             }
         }
     }
-    let mut done = |start: egui::layers::ShapeIdx, rect: Rect| painted.push(PaintedObject { shapes: start.0..p.add(egui::Shape::Noop).0, rect });
     // The grid paints the active workbook: its pictures are cached under it.
     let doc = app.session.active().map_or(0, |d| d.uid);
+    let hover = p.ctx().input(|i| i.pointer.hover_pos()).map(|h| geo.mirror_pos(h)).filter(|h| geo.in_cells(*h));
+    // Paint objects per pane so scrolling objects clip behind frozen rows and columns.
+    for pane in geo.panes() {
+        let clip = pane.clip.intersect(p.clip_rect());
+        if !clip.is_positive() {
+            continue;
+        }
+        let pp = p.with_clip_rect(clip);
+        let ctx = PanePaintCtx { app, painter: &pp, geo, wb, si, sh, pane, doc, hover: hover.filter(|h| clip.contains(*h)) };
+        paint_pane_objects(&ctx, &mut painted);
+    }
+    painted
+}
+
+struct PanePaintCtx<'a> {
+    app: &'a SheetApp,
+    painter: &'a Painter,
+    geo: &'a Geo,
+    wb: &'a Arc<Workbook>,
+    si: usize,
+    sh: &'a Sheet,
+    pane: Pane,
+    doc: u64,
+    hover: Option<Pos2>,
+}
+
+fn paint_pane_objects(ctx: &PanePaintCtx<'_>, painted: &mut Vec<PaintedObject>) {
+    let PanePaintCtx { app, painter: p, geo, wb, si, sh, pane, doc, hover } = *ctx;
+    let clip = p.clip_rect();
+    let mut done = |start: egui::layers::ShapeIdx, rect: Rect| painted.push(PaintedObject { shapes: start.0..p.add(egui::Shape::Noop).0, rect });
     for sp in &sh.shapes {
-        let r = anchor_rect(geo, sh, &sp.anchor);
-        if !r.intersects(p.clip_rect()) {
+        let Some(r) = pane_anchor_rect(geo, sh, &sp.anchor, pane) else {
+            continue;
+        };
+        if !overlaps_pane(object_bounds(r, sp.rotation), clip) {
             continue;
         }
         let start = p.add(egui::Shape::Noop);
@@ -408,8 +477,10 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         done(start, r);
     }
     for im in &sh.images {
-        let r = anchor_rect(geo, sh, &im.anchor);
-        if !r.intersects(p.clip_rect()) {
+        let Some(r) = pane_anchor_rect(geo, sh, &im.anchor, pane) else {
+            continue;
+        };
+        if !overlaps_pane(r, clip) {
             continue;
         }
         let start = p.add(egui::Shape::Noop);
@@ -421,8 +492,10 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         done(start, r);
     }
     for (ci, ch) in sh.charts.iter().enumerate() {
-        let r = anchor_rect(geo, sh, &ch.anchor);
-        if !r.intersects(p.clip_rect()) {
+        let Some(r) = pane_anchor_rect(geo, sh, &ch.anchor, pane) else {
+            continue;
+        };
+        if !overlaps_pane(r, clip) {
             continue;
         }
         let start = p.add(egui::Shape::Noop);
@@ -430,16 +503,16 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         p.rect_filled(r.translate(vec2(0.0, 1.5)), 2.0, Color32::from_black_alpha(18));
         p.rect_filled(r, 0.0, Tokens::get(p.ctx()).grid_bg);
         let prims = chart_prims(app, p, geo.z, wb, si, ci, ch);
-        paint_prims(&p.with_clip_rect(r.intersect(p.clip_rect())), r.min, &prims, geo.z);
+        paint_prims(&p.with_clip_rect(r.intersect(clip)), r.min, &prims, geo.z);
         done(start, r);
     }
-    paint_slicers(p, geo, wb, si, sh);
+    paint_slicers(p, geo, wb, si, sh, pane);
     // Form controls sit above every other object.
-    let hover = p.ctx().input(|i| i.pointer.hover_pos()).map(|h| geo.mirror_pos(h)).filter(|h| geo.in_cells(*h));
     for c in &sh.controls {
-        let r = anchor_rect(geo, sh, &c.anchor);
-        // A slider's value shows beside it while it is dragged.
-        if !r.expand(24.0).intersects(p.clip_rect()) {
+        let Some(r) = pane_anchor_rect(geo, sh, &c.anchor, pane) else {
+            continue;
+        };
+        if !overlaps_pane(r, clip) {
             continue;
         }
         let start = p.add(egui::Shape::Noop);
@@ -449,15 +522,16 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     // The selected object's frame and handles go over every object, and move with it on a
     // right-to-left sheet.
     if let Some(o) = app.selected_object
-        && let Some(r) = object_rect(geo, sh, o)
-        && r.intersects(p.clip_rect())
+        && let Some(a) = sh.object_anchor(o)
+        && let Some(r) = pane_anchor_rect(geo, sh, &a, pane)
     {
-        let start = p.add(egui::Shape::Noop);
         let (deg, rotates, resizes) = frame_of(sh, o);
-        crate::frame::paint(p, r, deg, rotates, resizes);
-        done(start, r);
+        if overlaps_pane(object_bounds(r, deg), clip) {
+            let start = p.add(egui::Shape::Noop);
+            crate::frame::paint(p, r, deg, rotates, resizes);
+            done(start, r);
+        }
     }
-    painted
 }
 
 /// Geometry of a slicer's parts within its screen rect.
@@ -493,11 +567,13 @@ pub fn slicer_layout(rect: Rect, z: f32, n: usize, columns: u32) -> SlicerLayout
     SlicerLayout { header, clear, tiles }
 }
 
-fn paint_slicers(p: &Painter, geo: &Geo, wb: &Workbook, si: usize, sh: &Sheet) {
+fn paint_slicers(p: &Painter, geo: &Geo, wb: &Workbook, si: usize, sh: &Sheet, pane: Pane) {
     let tk = theme::Tokens::get(p.ctx());
     for sl in &sh.slicers {
-        let r = anchor_rect(geo, sh, &sl.anchor);
-        if !r.intersects(p.clip_rect()) {
+        let Some(r) = pane_anchor_rect(geo, sh, &sl.anchor, pane) else {
+            continue;
+        };
+        if !overlaps_pane(r, p.clip_rect()) {
             continue;
         }
         let items = gridcraft_engine::cmd::slicer::slicer_items(wb, si, sl);
@@ -539,12 +615,15 @@ pub enum SlicerAction {
 /// A click on a slicer's value tile or clear button, if any. A click elsewhere in a slicer returns
 /// `None` so the caller can treat it as a select/drag on the object.
 pub fn slicer_click(geo: &Geo, sh: &Sheet, wb: &Workbook, si: usize, p: Pos2) -> Option<(u32, SlicerAction)> {
-    if !geo.cells.contains(p) || objects_hidden(wb) {
+    if objects_hidden(wb) {
         return None;
     }
+    let pane = geo.pane_at(p)?;
     for sl in sh.slicers.iter().rev() {
-        let r = anchor_rect(geo, sh, &sl.anchor);
-        if !r.contains(p) {
+        let Some(r) = pane_anchor_rect(geo, sh, &sl.anchor, pane) else {
+            continue;
+        };
+        if !overlaps_pane(r, pane.clip) || !r.contains(p) {
             continue;
         }
         let items = gridcraft_engine::cmd::slicer::slicer_items(wb, si, sl);
@@ -598,7 +677,7 @@ pub(crate) fn selected_chart_data(
         _ => None,
     };
     // A drag that scrolls the chart away keeps its preview: the block is still being dragged.
-    if dragged.is_none() && !anchor_rect(geo, sh, &ch.anchor).intersects(clip) {
+    if dragged.is_none() && !anchor_visible(geo, sh, &ch.anchor, clip) {
         return None;
     }
     let data = gridcraft_engine::chart_data::chart_data(wb, si, ch).filter(|d| d.sheet == si)?;
@@ -663,63 +742,84 @@ pub fn object_rect(geo: &Geo, sh: &Sheet, o: ObjRef) -> Option<Rect> {
 /// area: a handle that lies under the headers, the formula bar or a scroll bar leaves the press
 /// to them. Nothing while objects are hidden.
 pub fn selected_handle(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option<(ObjRef, Rect, crate::objects::Handle)> {
-    if !geo.cells.contains(p) || app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
+    if app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
         return None;
     }
+    let pane = geo.pane_at(p)?;
     let o = app.selected_object?;
-    let r = object_rect(geo, sh, o)?;
+    let a = sh.object_anchor(o)?;
+    let r = pane_anchor_rect(geo, sh, &a, pane)?;
     let (deg, _, resizes) = frame_of(sh, o);
-    if !resizes {
+    if !resizes || !overlaps_pane(object_bounds(r, deg), pane.clip) {
         return None;
     }
-    crate::objects::handle_at(r, crate::frame::turn(p, r.center(), -deg)).map(|h| (o, r, h))
+    let h = crate::objects::handle_at(r, crate::frame::turn(p, r.center(), -deg))?;
+    let h_pos = crate::frame::turn(h.pos(r), r.center(), deg);
+    pane.clip.contains(h_pos).then_some((o, r, h))
 }
 
 /// The selected object and its rect when `p` is on its rotation handle.
 pub fn selected_rotate(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option<(ObjRef, Rect)> {
-    if !geo.cells.contains(p) || app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
+    if app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
         return None;
     }
+    let pane = geo.pane_at(p)?;
     let o = app.selected_object?;
-    let r = object_rect(geo, sh, o)?;
+    let a = sh.object_anchor(o)?;
+    let r = pane_anchor_rect(geo, sh, &a, pane)?;
     let (deg, rotates, _) = frame_of(sh, o);
-    (rotates && matches!(crate::frame::grab_at(r, deg, true, p), Some(crate::frame::Grab::Rotate))).then_some((o, r))
+    (rotates
+        && overlaps_pane(object_bounds(r, deg), pane.clip)
+        && pane.clip.contains(crate::frame::rotate_handle(r, deg))
+        && matches!(crate::frame::grab_at(r, deg, true, p), Some(crate::frame::Grab::Rotate)))
+    .then_some((o, r))
 }
 
 /// The topmost object under `p` and its rect: form controls paint on top, so they are hit first,
 /// then slicers, charts, pictures and shapes (equations included), each from the top of its stack.
 /// Nothing is hit outside the cell area or while objects are hidden.
 pub fn hit(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option<(ObjRef, Rect)> {
-    if !geo.cells.contains(p) || app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
+    if app.session.active().is_some_and(|d| objects_hidden(&d.wb)) {
         return None;
     }
+    let pane = geo.pane_at(p)?;
     for c in sh.controls.iter().rev() {
-        let r = anchor_rect(geo, sh, &c.anchor);
-        if r.contains(p) {
+        let Some(r) = pane_anchor_rect(geo, sh, &c.anchor, pane) else {
+            continue;
+        };
+        if overlaps_pane(r, pane.clip) && r.contains(p) {
             return Some((ObjRef::new(ObjKind::Control, c.id), r));
         }
     }
     for sl in sh.slicers.iter().rev() {
-        let r = anchor_rect(geo, sh, &sl.anchor);
-        if r.contains(p) {
+        let Some(r) = pane_anchor_rect(geo, sh, &sl.anchor, pane) else {
+            continue;
+        };
+        if overlaps_pane(r, pane.clip) && r.contains(p) {
             return Some((ObjRef::new(ObjKind::Slicer, sl.id), r));
         }
     }
     for ch in sh.charts.iter().rev() {
-        let r = anchor_rect(geo, sh, &ch.anchor);
-        if r.expand(4.0).contains(p) {
+        let Some(r) = pane_anchor_rect(geo, sh, &ch.anchor, pane) else {
+            continue;
+        };
+        if overlaps_pane(r, pane.clip) && r.expand(4.0).contains(p) {
             return Some((ObjRef::new(ObjKind::Chart, ch.id), r));
         }
     }
     for im in sh.images.iter().rev() {
-        let r = anchor_rect(geo, sh, &im.anchor);
-        if r.contains(p) {
+        let Some(r) = pane_anchor_rect(geo, sh, &im.anchor, pane) else {
+            continue;
+        };
+        if overlaps_pane(r, pane.clip) && r.contains(p) {
             return Some((ObjRef::new(ObjKind::Image, im.id), r));
         }
     }
     for s in sh.shapes.iter().rev() {
-        let r = anchor_rect(geo, sh, &s.anchor);
-        if r.expand(3.0).contains(crate::frame::turn(p, r.center(), -s.rotation)) {
+        let Some(r) = pane_anchor_rect(geo, sh, &s.anchor, pane) else {
+            continue;
+        };
+        if overlaps_pane(object_bounds(r, s.rotation), pane.clip) && r.expand(3.0).contains(crate::frame::turn(p, r.center(), -s.rotation)) {
             let kind = if s.kind == ShapeKind::Equation { ObjKind::Equation } else { ObjKind::Shape };
             return Some((ObjRef::new(kind, s.id), r));
         }

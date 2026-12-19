@@ -215,6 +215,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
         app.selected_object = None;
     }
     let objects = crate::chartview::paint_objects(app, &painter.with_clip_rect(geo.cells), &geo, &wb, si, sh);
+    paint_freeze_lines(&painter.with_clip_rect(geo.cells), &geo);
     paint_overlays(OverlayInput {
         app,
         ui,
@@ -488,14 +489,19 @@ fn paint_panes(input: PanesInput<'_>, cf: &mut CfCache, label_hit: &mut LabelHit
         });
         paint_selection(SelectionPaintInput { painter: &p, geo, sheet: sh, selection: sel, outline, tokens: t, app, rows: *rows, cols: *cols });
     }
-    // Freeze lines.
-    if geo.fr > 0 {
-        painter.line_segment([pos2(geo.cells.left(), split.y), pos2(geo.cells.right(), split.y)], Stroke::new(1.0, Color32::from_gray(150)));
-    }
-    if geo.fc > 0 {
-        painter.line_segment([pos2(split.x, geo.cells.top()), pos2(split.x, geo.cells.bottom())], Stroke::new(1.0, Color32::from_gray(150)));
-    }
     quads
+}
+
+/// Freeze divider lines, painted after floating objects so scrolled objects stay behind them.
+fn paint_freeze_lines(painter: &Painter, geo: &Geo) {
+    let split = pos2(geo.cells.left() + geo.frozen_w, geo.cells.top() + geo.frozen_h);
+    let stroke = Stroke::new(1.0, Color32::from_gray(150));
+    if geo.fr > 0 && split.y < geo.cells.bottom() {
+        painter.line_segment([pos2(geo.cells.left(), split.y), pos2(geo.cells.right(), split.y)], stroke);
+    }
+    if geo.fc > 0 && split.x < geo.cells.right() {
+        painter.line_segment([pos2(split.x, geo.cells.top()), pos2(split.x, geo.cells.bottom())], stroke);
+    }
 }
 
 /// The worksheet is painted virtually, so it needs its own scrollbar rather than a
