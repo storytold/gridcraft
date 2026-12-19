@@ -692,6 +692,8 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 /// characters in each cell" (Microsoft Support, *Excel formatting and features that are not
 /// transferred to other file formats*): number formats applied, never column-width `#####`.
 ///
+/// Always with en-US separators and names, whatever the workbook's region: CSV is read back with
+/// en-US rules (`gridcraft_xlsx::read_csv`), so a regional `1.000` would reopen as 1.
 /// One intentional difference: a number shown as General is not narrowed to the cell width and
 /// never gets an exponent (`gridcraft_numfmt::format_value_full`). Below 1E+15 it is written as
 /// `&` converts it (15 significant digits); from 1E+15 as the shortest digits that read back as
@@ -746,7 +748,7 @@ fn write_delimited(
     cell_text: impl Fn(CellRef) -> String,
 ) -> Result<(Vec<u8>, Option<CsvLoss>)> {
     let written = match delimiter {
-        Some(d) => gridcraft_xlsx::write_csv_encoded_report(sh, d, encoding, &cell_text),
+        Some(d) => gridcraft_xlsx::write_csv_encoded_report(sh, d, sh.csv_min_columns, encoding, &cell_text),
         None => gridcraft_xlsx::write_tsv_encoded_report(sh, encoding, &cell_text),
     }
     .map_err(|e| EngineError::Other(e.to_string()))?;
@@ -757,7 +759,7 @@ fn write_delimited(
         return Ok((written.bytes, Some(CsvLoss { encoding, replaced: written.replaced, fell_back_to_utf8: false })));
     }
     let utf8 = match delimiter {
-        Some(d) => gridcraft_xlsx::write_csv_encoded(sh, d, CsvEncoding::Utf8, &cell_text),
+        Some(d) => gridcraft_xlsx::write_csv_encoded(sh, d, sh.csv_min_columns, CsvEncoding::Utf8, &cell_text),
         None => gridcraft_xlsx::write_tsv(sh, &cell_text),
     }
     .map_err(|e| EngineError::Other(e.to_string()))?;

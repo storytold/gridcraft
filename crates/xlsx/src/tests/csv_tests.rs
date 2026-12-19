@@ -354,20 +354,20 @@ fn csv_export_encodings_round_trip() {
     let expected = "日本語,かな,ｶﾅ,\"a,b\"\r\n";
     let utf8 = write_csv(sh, b',', text_of(sh)).unwrap();
     assert_eq!(utf8, expected.as_bytes(), "the default export is still BOM-less UTF-8");
-    assert_eq!(write_csv_encoded(sh, b',', CsvEncoding::Utf8, text_of(sh)).unwrap(), utf8);
+    assert_eq!(write_csv_encoded(sh, b',', 0, CsvEncoding::Utf8, text_of(sh)).unwrap(), utf8);
     // `Auto` is import-only: writing it is UTF-8 without a BOM.
-    assert_eq!(write_csv_encoded(sh, b',', CsvEncoding::Auto, text_of(sh)).unwrap(), utf8);
-    let bom = write_csv_encoded(sh, b',', CsvEncoding::Utf8Bom, text_of(sh)).unwrap();
+    assert_eq!(write_csv_encoded(sh, b',', 0, CsvEncoding::Auto, text_of(sh)).unwrap(), utf8);
+    let bom = write_csv_encoded(sh, b',', 0, CsvEncoding::Utf8Bom, text_of(sh)).unwrap();
     assert!(bom.starts_with(&[0xEF, 0xBB, 0xBF]), "{bom:?}");
     assert_eq!(bom.get(3..), Some(utf8.as_slice()), "the bytes after the BOM are UTF-8");
-    let shift_jis = write_csv_encoded(sh, b',', CsvEncoding::ShiftJis, text_of(sh)).unwrap();
+    let shift_jis = write_csv_encoded(sh, b',', 0, CsvEncoding::ShiftJis, text_of(sh)).unwrap();
     assert_eq!(shift_jis, japanese_cp932());
     let back = read_csv(&shift_jis, &CsvOptions::default()).unwrap();
     for (col, text) in ["日本語", "かな", "ｶﾅ", "a,b"].into_iter().enumerate() {
         assert_eq!(v(&back, 0, col as u32), Value::text(text), "column {col}");
     }
     assert_eq!(back.csv_encoding, Some(CsvEncoding::ShiftJis));
-    assert_eq!(write_csv_encoded(sh, b',', CsvEncoding::Windows1252, text_of(sh)).unwrap(), b"???,??,??,\"a,b\"\r\n");
+    assert_eq!(write_csv_encoded(sh, b',', 0, CsvEncoding::Windows1252, text_of(sh)).unwrap(), b"???,??,??,\"a,b\"\r\n");
 }
 
 /// Microsoft CP932 has a byte for the wave dash and the double vertical line that WHATWG
@@ -378,7 +378,7 @@ fn cp932_symbols_whatwg_only_maps_when_decoding_still_export() {
     let mut s = Sheet::new("S");
     s.set_value(CellRef::new(0, 0), Value::text("1〜5"));
     s.set_value(CellRef::new(0, 1), Value::text("a‖b"));
-    let bytes = write_csv_encoded(&s, b',', CsvEncoding::ShiftJis, text_of(&s)).unwrap();
+    let bytes = write_csv_encoded(&s, b',', 0, CsvEncoding::ShiftJis, text_of(&s)).unwrap();
     assert_eq!(bytes, b"1\x81\x60\x35,a\x81\x61\x62\r\n", "{bytes:?}");
     // The bytes are the ones Excel writes; CP932-decoding them gives the equivalents the code page
     // maps those bytes to (`～` U+FF5E, `∥` U+2225), exactly as Excel and encoding_rs do.
@@ -394,7 +394,7 @@ fn unmappable_characters_become_question_marks_not_entities() {
     let mut s = Sheet::new("S");
     s.set_value(CellRef::new(0, 0), Value::text("Ǎ😀x"));
     s.set_value(CellRef::new(0, 1), Value::text("ok"));
-    let bytes = write_csv_encoded(&s, b',', CsvEncoding::ShiftJis, text_of(&s)).unwrap();
+    let bytes = write_csv_encoded(&s, b',', 0, CsvEncoding::ShiftJis, text_of(&s)).unwrap();
     assert_eq!(bytes, b"??x,ok\r\n");
     assert!(!bytes.windows(2).any(|w| w == b"&#"), "never an HTML character reference: {bytes:?}");
     let back = read_csv(&bytes, &CsvOptions { encoding: CsvEncoding::ShiftJis, ..Default::default() }).unwrap();
@@ -405,12 +405,12 @@ fn unmappable_characters_become_question_marks_not_entities() {
     let long = "a".repeat(20_000);
     let mut wide = Sheet::new("W");
     wide.set_value(CellRef::new(0, 0), Value::text(long.as_str()));
-    assert_eq!(write_csv_encoded(&wide, b',', CsvEncoding::ShiftJis, text_of(&wide)).unwrap(), format!("{long}\r\n").as_bytes());
+    assert_eq!(write_csv_encoded(&wide, b',', 0, CsvEncoding::ShiftJis, text_of(&wide)).unwrap(), format!("{long}\r\n").as_bytes());
     let repeated = "日本語".repeat(4000);
     let mut jp = Sheet::new("J");
     jp.set_value(CellRef::new(0, 0), Value::text(repeated.as_str()));
     let cp932: Vec<u8> = std::iter::repeat_n([0x93u8, 0xFA, 0x96, 0x7B, 0x8C, 0xEA], 4000).flatten().chain(*b"\r\n").collect();
-    assert_eq!(write_csv_encoded(&jp, b',', CsvEncoding::ShiftJis, text_of(&jp)).unwrap(), cp932);
+    assert_eq!(write_csv_encoded(&jp, b',', 0, CsvEncoding::ShiftJis, text_of(&jp)).unwrap(), cp932);
 }
 
 #[test]
@@ -871,23 +871,23 @@ fn csv_encoding_reports_the_characters_it_replaced() {
     let mut s = Sheet::new("S");
     s.set_value(CellRef::new(0, 0), Value::text("Ǎ😀x"));
     s.set_value(CellRef::new(0, 1), Value::text("ok"));
-    let written = crate::write_csv_encoded_report(&s, b',', CsvEncoding::ShiftJis, text_of(&s)).unwrap();
+    let written = crate::write_csv_encoded_report(&s, b',', 0, CsvEncoding::ShiftJis, text_of(&s)).unwrap();
     assert_eq!(written.bytes, b"??x,ok\r\n");
     assert_eq!(written.replaced, 2);
     // Windows-1252 has no byte for either character.
-    let cp1252 = crate::write_csv_encoded_report(&s, b',', CsvEncoding::Windows1252, text_of(&s)).unwrap();
+    let cp1252 = crate::write_csv_encoded_report(&s, b',', 0, CsvEncoding::Windows1252, text_of(&s)).unwrap();
     assert_eq!(cp1252.bytes, b"??x,ok\r\n");
     assert_eq!(cp1252.replaced, 2);
     // UTF-8 (with or without a BOM) never replaces anything.
     for encoding in [CsvEncoding::Utf8, CsvEncoding::Utf8Bom, CsvEncoding::Auto] {
-        let written = crate::write_csv_encoded_report(&s, b',', encoding, text_of(&s)).unwrap();
+        let written = crate::write_csv_encoded_report(&s, b',', 0, encoding, text_of(&s)).unwrap();
         assert_eq!(written.replaced, 0, "{encoding:?}");
         assert!(String::from_utf8(written.bytes).unwrap().contains("Ǎ😀x"), "{encoding:?}");
     }
     // The CP932 equivalents `〜` and `‖` are written as their bytes, so they are not losses.
     let mut wave = Sheet::new("W");
     wave.set_value(CellRef::new(0, 0), Value::text("1〜5,a‖b"));
-    let written = crate::write_csv_encoded_report(&wave, b',', CsvEncoding::ShiftJis, text_of(&wave)).unwrap();
+    let written = crate::write_csv_encoded_report(&wave, b',', 0, CsvEncoding::ShiftJis, text_of(&wave)).unwrap();
     assert_eq!(written.replaced, 0);
     // The comma quotes the field; the CP932 bytes themselves are Excel's.
     assert_eq!(written.bytes, b"\"1\x81\x60\x35,a\x81\x61\x62\"\r\n");

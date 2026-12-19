@@ -34,10 +34,12 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Create a blank or sample workbook using the session region before its first calculation.
 fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
     let i = match str_param(p, "sample") {
         Some(name) => {
-            let wb = crate::sample::build(name).ok_or_else(|| bad("file.new", format!("unknown sample `{name}`")))?;
+            let mut wb = crate::sample::build(name).ok_or_else(|| bad("file.new", format!("unknown sample `{name}`")))?;
+            wb.region = s.region();
             let title = crate::sample::title(name);
             s.add_document(DocState::new(wb, None, title, crate::Trust::Local))
         }
@@ -62,7 +64,7 @@ fn csv_encoding_param(cmd: &str, p: &Json) -> Result<Option<gridcraft_model::Csv
 fn csv_loss_warnings(loss: Option<crate::io::CsvLoss>) -> Vec<String> {
     loss.map(|loss| vec![loss.message()]).unwrap_or_default()
 }
-
+/// Open a file or supplied bytes, then attach its document under the current session region.
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
     let (name, bytes) = if let Some(b) = str_param(p, "base64") {
         (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?)
@@ -94,6 +96,8 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
             Some(_) => {}
         }
     }
+    // DATEVALUE and TIMEVALUE must use the session region on the first opening-time recalc.
+    wb.region = s.region();
     wb.source_dir = str_param(p, "path").and_then(crate::io::source_dir);
     // What `CELL("filename")` reports (#1489). A workbook opened from bytes knows its name but
     // never a folder, so it reports `[name]Sheet` with none; an import reports the file it came
@@ -203,12 +207,13 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
     // A save that had to drop characters, or changed the file's encoding to keep them, says so:
-    // never a silent `?`.
-    let warnings = csv_loss_warnings(loss);
-    if let Some(message) = warnings.first() {
+    // never a silent `?`. Like the other save losses, `warnings` is present only when there is one.
+    let mut r = json!({"path": path, "bytes": bytes.len()});
+    if let Some(message) = csv_loss_warnings(loss).first() {
         s.ui_requests.push(crate::UiRequest::Message(message.clone()));
+        r["warnings"] = json!([message]);
     }
-    Ok(json!({"path": path, "bytes": bytes.len(), "warnings": warnings}))
+    Ok(r)
 }
 
 /// The format saving `d` at `path` writes: the document's own file keeps the format its content
@@ -256,7 +261,11 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
-    Ok(json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len(), "warnings": warnings}))
+    let mut r = json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()});
+    if !warnings.is_empty() {
+        r["warnings"] = json!(warnings);
+    }
+    Ok(r)
 }
 
 /// File › Close closes the active window; the workbook closes with its last window.
@@ -298,11 +307,12 @@ fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
         crate::io::save_bytes_encoded_report(&wb, &target, encoding)?
     };
     crate::io::write_file(&target, &bytes)?;
-    let warnings = csv_loss_warnings(loss);
-    if let Some(message) = warnings.first() {
+    let mut r = json!({"path": target, "bytes": bytes.len()});
+    if let Some(message) = csv_loss_warnings(loss).first() {
         s.ui_requests.push(crate::UiRequest::Message(message.clone()));
+        r["warnings"] = json!([message]);
     }
-    Ok(json!({"path": target, "bytes": bytes.len(), "warnings": warnings}))
+    Ok(r)
 }
 
 fn properties(s: &mut Session, p: &Json) -> Result<Json> {

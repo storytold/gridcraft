@@ -787,20 +787,29 @@ pub fn write_csv_limited(sheet: &Sheet, delimiter: u8, limit: usize, cell_text: 
 /// [`write_csv`] in `encoding`: [`CsvEncoding::Utf8Bom`] writes `EF BB BF` before the UTF-8 bytes,
 /// [`CsvEncoding::ShiftJis`] and [`CsvEncoding::Windows1252`] encode in that code page (a character
 /// it cannot map becomes `?`), and [`CsvEncoding::Auto`] writes UTF-8 without a BOM.
-pub fn write_csv_encoded(sheet: &Sheet, delimiter: u8, encoding: CsvEncoding, cell_text: impl FnMut(CellRef) -> String) -> Result<Vec<u8>, IoError> {
-    write_csv_encoded_report(sheet, delimiter, encoding, cell_text).map(|w| w.bytes)
+pub fn write_csv_encoded(
+    sheet: &Sheet,
+    delimiter: u8,
+    min_columns: u32,
+    encoding: CsvEncoding,
+    cell_text: impl FnMut(CellRef) -> String,
+) -> Result<Vec<u8>, IoError> {
+    write_csv_encoded_report(sheet, delimiter, min_columns, encoding, cell_text).map(|w| w.bytes)
 }
 
 /// [`write_csv_encoded`], reporting how many characters the code page replaced with `?`
 /// ([`CsvWritten::replaced`]): a caller that named the code page can report them, and one that only
-/// remembered it can write the sheet again as UTF-8 instead of losing them.
+/// remembered it can write the sheet again as UTF-8 instead of losing them. `min_columns` pads
+/// every emitted row to at least that many fields, for a source CSV whose trailing fields were
+/// empty (see [`write_csv_with_min_columns`]).
 pub fn write_csv_encoded_report(
     sheet: &Sheet,
     delimiter: u8,
+    min_columns: u32,
     encoding: CsvEncoding,
     cell_text: impl FnMut(CellRef) -> String,
 ) -> Result<CsvWritten, IoError> {
-    write_delimited(sheet, delimiter, MAX_CSV_BYTES, true, 0, encoding, cell_text)
+    write_delimited(sheet, delimiter, MAX_CSV_BYTES, true, min_columns.min(MAX_COLS), encoding, cell_text)
 }
 
 /// Writes CSV with at least `min_columns` fields on every emitted row, for a source CSV
