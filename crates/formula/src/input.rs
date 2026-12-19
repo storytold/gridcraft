@@ -11,6 +11,7 @@ pub enum FormulaLocale {
     En,
     Es,
     Pl,
+    Hu,
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -32,6 +33,8 @@ const SPANISH: &[(&str, &str)] = &[
     ("FALSE", "FALSO"),
 ];
 
+#[path = "hungarian.rs"]
+mod hungarian;
 mod pl;
 
 impl FormulaLocale {
@@ -41,6 +44,7 @@ impl FormulaLocale {
             Self::En => &[],
             Self::Es => SPANISH,
             Self::Pl => pl::FUNCTIONS,
+            Self::Hu => hungarian::ALIASES,
         }
     }
     /// Localized error values, shown and accepted (Spanish keeps the English spellings).
@@ -140,6 +144,7 @@ impl FormulaLocale {
             Self::En => ("TRUE", "FALSE"),
             Self::Es => ("VERDADERO", "FALSO"),
             Self::Pl => ("PRAWDA", "FAŁSZ"),
+            Self::Hu => ("IGAZ", "HAMIS"),
         }
     }
     pub fn list_separator(self) -> char {
