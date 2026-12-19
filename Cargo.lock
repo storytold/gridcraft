@@ -3342,6 +3342,7 @@ dependencies = [
  "craft-automation",
  "craft-behavior",
  "craft-control",
+ "craft-font-catalog",
  "craft-host",
  "craft-keymap",
  "craft-print",
