@@ -125,7 +125,7 @@ fn editing_an_imported_numeric_date_keeps_its_value_in_every_region() {
     source.execute("cell.set", json!({"cell": "A1", "input": 46024})).unwrap();
     source.execute("home.numberFormat", json!({"range": "A1", "code": "m/d/yyyy"})).unwrap();
     let saved = source.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
-    for region in ["en-US", "it-IT", "ja-JP"] {
+    for (region, shown) in [("en-US", "1/2/2026"), ("it-IT", "02/01/2026"), ("ja-JP", "2026/1/2")] {
         let mut s = Session::new();
         s.set_region(region).unwrap();
         s.execute("file.open", json!({"name": "imported-date.xlsx", "base64": saved["base64"]})).unwrap();
@@ -133,7 +133,7 @@ fn editing_an_imported_numeric_date_keeps_its_value_in_every_region() {
             let d = s.doc().unwrap();
             let sh = d.wb.active().unwrap();
             let at = CellRef::parse("A1").unwrap();
-            assert_eq!(gridcraft_engine::display::cell_text(&d.wb, sh, at), "1/2/2026");
+            assert_eq!(gridcraft_engine::display::cell_text(&d.wb, sh, at), shown);
             gridcraft_engine::display::edit_text(&d.wb, sh, at)
         };
         s.execute("cell.set", json!({"cell": "A1", "input": editor_text})).unwrap();
