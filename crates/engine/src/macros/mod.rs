@@ -30,15 +30,17 @@ pub mod run;
 pub struct OverwriteQuestion {
     pub id: u64,
     snapshot: Arc<Weak<Workbook>>,
+    inputs: Vec<run::Bound>,
+    output: Option<resolve::Place>,
 }
 
 impl OverwriteQuestion {
-    pub(super) fn new_with_id(id: u64, wb: &Arc<Workbook>) -> Self {
-        Self { id, snapshot: Arc::new(Arc::downgrade(wb)) }
+    pub(super) fn new_with_id(id: u64, wb: &Arc<Workbook>, run: &run::Prepared) -> Self {
+        Self { id, snapshot: Arc::new(Arc::downgrade(wb)), inputs: run.inputs.clone(), output: run.output }
     }
 
-    pub(super) fn matches(&self, wb: &Workbook) -> bool {
-        self.snapshot.upgrade().is_some_and(|asked| asked.as_ref() == wb)
+    pub(super) fn matches(&self, wb: &Workbook, run: &run::Prepared) -> bool {
+        self.inputs == run.inputs && self.output == run.output && self.snapshot.upgrade().is_some_and(|asked| asked.as_ref() == wb)
     }
 }
 
@@ -54,10 +56,10 @@ impl crate::Session {
 
     /// Mints a question for `wb` with the next id, which no question has had
     /// before, for a caller about to store it as the pending entry.
-    pub(super) fn next_overwrite_question(&mut self, wb: &Arc<Workbook>) -> OverwriteQuestion {
+    pub(super) fn next_overwrite_question(&mut self, wb: &Arc<Workbook>, run: &run::Prepared) -> OverwriteQuestion {
         let id = self.next_question_id;
         self.next_question_id = self.next_question_id.wrapping_add(1);
-        OverwriteQuestion::new_with_id(id, wb)
+        OverwriteQuestion::new_with_id(id, wb, run)
     }
 
     /// Whether the stored question for this macro is still the one a

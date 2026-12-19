@@ -2620,3 +2620,22 @@ fn an_overwrite_answer_only_applies_to_its_workbook() {
     assert!(matches!(session.execute("macro.run", retry), Err(EngineError::Confirm(_))));
     assert_eq!(v(&session, "B1"), gridcraft_core::Value::text("edited"));
 }
+
+#[test]
+fn overwrite_reply_cannot_change_the_output_anchor() {
+    let mut s = s();
+    set(&mut s, "A1", "first");
+    set(&mut s, "B1", "second");
+    put(
+        &mut s,
+        json!({"name":"Demo","output":{"anchor":"A1","onConflict":"ask"},
+        "steps":[{"command":"cell.set","params":{"cell":"Output","input":"new"}}]}),
+    );
+    let uid = s.doc().unwrap().uid;
+    assert!(matches!(s.execute("macro.run", json!({"name":"Demo","output":"A1"})), Err(EngineError::Confirm(_))));
+    let id = s.overwrite_question_id(uid, "Demo").unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    let retry = s.execute("macro.run", json!({"name":"Demo","output":"B1","confirmReply":true,"confirmId":id,"onConflict":"overwrite"}));
+    assert!(matches!(retry, Err(EngineError::Confirm(_))));
+    assert_eq!(before, s.doc().unwrap().wb);
+}

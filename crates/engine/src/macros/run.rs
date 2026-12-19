@@ -491,15 +491,17 @@ struct Guard {
     partial: Option<String>,
     /// The conflict rule is ask.
     ask: bool,
+    // Bind late conflicts to the original coordinates, before any step moved cells.
+    invocation: Prepared,
 }
 
 impl Guard {
-    fn new(start: Arc<Workbook>, partial: Option<&Json>, ask: bool) -> Guard {
+    fn new(start: Arc<Workbook>, partial: Option<&Json>, ask: bool, invocation: &Prepared) -> Guard {
         let partial = partial.map(|p| {
             let text = |k: &str| p.get(k).and_then(Json::as_str).unwrap_or_default().to_string();
             format!("step {} ({})", text("step"), text("reason"))
         });
-        Guard { origin: (0..start.sheets.len()).map(Some).collect(), start, partial, ask }
+        Guard { origin: (0..start.sheets.len()).map(Some).collect(), start, partial, ask, invocation: invocation.clone() }
     }
 
     /// What one step wrote over that held data when the run started: cells outside the inputs,
@@ -888,7 +890,7 @@ impl Machine {
                 if g.ask {
                     // Fingerprint the run-start state this consent covers,
                     // so an Overwrite retry after a change re-asks.
-                    let question = s.next_overwrite_question(&g.start);
+                    let question = s.next_overwrite_question(&g.start, &g.invocation);
                     s.macro_confirmations.insert((self.doc, self.name.to_ascii_lowercase()), question);
                 }
                 return Err(StepError { confirm: g.ask, ..fail(msg) });
@@ -1478,8 +1480,8 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
                 return Err(EngineError::NoDocument);
             };
             let asked = s.macro_confirmations.remove(&key);
-            if !asked.is_some_and(|q| Some(q.id) == b.confirm_id && q.matches(&current)) {
-                let question = s.next_overwrite_question(&current);
+            if !asked.is_some_and(|q| Some(q.id) == b.confirm_id && q.matches(&current, &b.prepared)) {
+                let question = s.next_overwrite_question(&current, &b.prepared);
                 s.macro_confirmations.insert(key, question);
                 return Err(EngineError::Confirm(format!(
                     "The question you answered about macro '{}' is no longer current. Check again and run it again with onConflict overwrite, shiftDown, shiftRight or fail",
@@ -1513,7 +1515,7 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
                 // Overwrite retry after a change re-asks instead of running.
                 let wb = s.docs.iter().find(|d| d.uid == b.prepared.doc).map(|d| d.wb.clone());
                 if let Some(wb) = wb {
-                    let question = s.next_overwrite_question(&wb);
+                    let question = s.next_overwrite_question(&wb, &b.prepared);
                     s.macro_confirmations.insert(key, question);
                 }
                 return Err(EngineError::Confirm(format!(
@@ -1543,7 +1545,7 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
         }
     }
     let start = s.docs.iter().find(|d| d.uid == b.prepared.doc).ok_or(EngineError::NoDocument)?.wb.clone();
-    machine.guard = Some(Guard::new(start, fp.partial.as_ref(), rule == OnConflict::Ask));
+    machine.guard = Some(Guard::new(start, fp.partial.as_ref(), rule == OnConflict::Ask, &b.prepared));
     Ok((machine, shifted))
 }
 
