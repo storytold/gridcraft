@@ -128,6 +128,8 @@ pub struct UiState {
     /// Enable AutoComplete for cell values (File ▸ Options ▸ Editing): typed text is completed
     /// from the one matching entry in the same column.
     pub autocomplete: bool,
+    /// Expand the edited column when Enter commits a cell.
+    pub autofit_on_enter: bool,
     /// Double-click edits the cell instead of selecting its formula precedents.
     pub edit_directly_in_cells: bool,
     /// Tint the active cell's whole row (File ▸ Options ▸ General), on every sheet and workbook, so
@@ -184,6 +186,7 @@ impl Default for UiState {
             status_bar: true,
             animations: true,
             autocomplete: true,
+            autofit_on_enter: false,
             edit_directly_in_cells: true,
             highlight_active_row: false,
             autosave: false,

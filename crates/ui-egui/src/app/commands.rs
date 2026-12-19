@@ -315,6 +315,10 @@ impl SheetApp {
                 self.ui.autocomplete = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.autocomplete);
                 Ok(json!({"on": self.ui.autocomplete}))
             }
+            "options.autofitOnEnter" => {
+                self.ui.autofit_on_enter = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.autofit_on_enter);
+                Ok(json!({"on": self.ui.autofit_on_enter}))
+            }
             "options.editDirectlyInCells" => {
                 self.ui.edit_directly_in_cells = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.edit_directly_in_cells);
                 Ok(json!({"on": self.ui.edit_directly_in_cells}))
