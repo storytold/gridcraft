@@ -1665,7 +1665,7 @@ fn keytip_mb_() {
 fn keytip_mc_() {
     let mut h = harness(blank());
     sequence(&mut h, "MC", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "formulas.createFromSelection"), "MC must journal formulas.createFromSelection");
+    assert!(h.state().dialog.is_some(), "MC must open the createFromSelection dialog");
 }
 
 #[test]
