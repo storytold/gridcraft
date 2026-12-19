@@ -684,7 +684,7 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
         // canonical spelling `T[a;b]` re-enters this locale as two columns and would silently
         // change the reference on commit; returning the protected fallback keeps the reference
         // intact (a commit of an over-limit fallback fails visibly with the length error).
-        let plain = print_canonical(expr, locale, &known_name)?;
+        let plain = print_canonical(expr, locale);
         return Ok(plain);
     }
     Ok(localized)
@@ -819,101 +819,14 @@ pub fn expr_holds_unbound_boolean_alias(expr: &Expr, locale: FormulaLocale, know
     entry_holds_unbound_boolean_alias(expr, t, f, &mut Vec::new(), &known_name)
 }
 
-/// A localized boolean would flip on that reparse (`ИСТИНА` is a plain name in Russian input,
-/// not the literal), so a boolean the display translated is rewritten back to its canonical
-/// spelling, which every locale lexes as the same literal.
-fn print_canonical(expr: &Expr, locale: FormulaLocale, known_name: &impl Fn(&str) -> bool) -> Result<String, ParseError> {
-    let mut expr = expr.clone();
-    untranslate_booleans(&mut expr, locale, known_name)?;
-    Ok(swap_to_locale(&crate::print(&expr), locale))
-}
-
-/// Rewrites a boolean the locale spells as an alias (`ИСТИНА` in Russian input) back to the
-/// canonical literal, which every locale lexes as the same literal. A scan over the printed
-/// text would hit the same spelling inside a string (`"ИСТИНА"`) or a sheet name, where it is
-/// text, not the literal. A name the workbook defines (or a `LET`/`LAMBDA` parameter binds)
-/// keeps its spelling: it is the reference, not the literal, and `normalize` in display mode
-/// spared it for the same reason. An unbound name spelled as the alias (file or API syntax can
-/// carry one, and `parse` does not resolve names) has no spelling that survives the commit
-/// round trip: the alias re-reads as the boolean, the canonical literal is a boolean too. It
-/// is an alias conflict, so report it rather than silently turning the reference into `TRUE`.
-fn untranslate_booleans(expr: &mut Expr, locale: FormulaLocale, known_name: &impl Fn(&str) -> bool) -> Result<(), ParseError> {
-    let (t, f) = locale.boolean_aliases();
-    if (t, f) == ("TRUE", "FALSE") {
-        return Ok(());
-    }
-    fn walk(e: &mut Expr, t: &str, f: &str, bindings: &mut Vec<String>, known_name: &impl Fn(&str) -> bool) -> Result<(), ParseError> {
-        let bound = |name: &str| bindings.iter().any(|b| eq_ignore_russian(b, name)) || known_name(name);
-        match e {
-            Expr::Name(name) if !bound(name) && eq_ignore_russian(name, t) => {
-                return Err(ParseError {
-                    msg: format!("`{name}` is not a defined name, and {t} input reads it as TRUE; define the name or spell it differently"),
-                    pos: 0,
-                });
-            }
-            Expr::Name(name) if !bound(name) && eq_ignore_russian(name, f) => {
-                return Err(ParseError {
-                    msg: format!("`{name}` is not a defined name, and {f} input reads it as FALSE; define the name or spell it differently"),
-                    pos: 0,
-                });
-            }
-            Expr::Unary(_, child) | Expr::Paren(child) => walk(child, t, f, bindings, known_name)?,
-            Expr::Binary(_, left, right) => {
-                walk(left, t, f, bindings, known_name)?;
-                walk(right, t, f, bindings, known_name)?;
-            }
-            Expr::Call(name, args) if name == "LET" && args.len() >= 3 && !args.len().is_multiple_of(2) => {
-                let saved = bindings.len();
-                if let Some((body, pairs)) = args.split_last_mut() {
-                    for pair in pairs.chunks_mut(2) {
-                        if let [declaration, value] = pair {
-                            walk(value, t, f, bindings, known_name)?;
-                            if let Expr::Name(n) = declaration {
-                                bindings.push(n.clone());
-                            }
-                        }
-                    }
-                    walk(body, t, f, bindings, known_name)?;
-                }
-                bindings.truncate(saved);
-            }
-            Expr::Call(name, args) if name == "LAMBDA" => {
-                let saved = bindings.len();
-                // Only the last expression is the body; the parameters before it are names to
-                // bind and are never visited, or a parameter would report its own conflict.
-                if let Some((body, params)) = args.split_last_mut() {
-                    for p in params.iter_mut() {
-                        if let Expr::Name(n) = p {
-                            bindings.push(n.clone());
-                        }
-                    }
-                    walk(body, t, f, bindings, known_name)?;
-                }
-                bindings.truncate(saved);
-            }
-            Expr::Invoke(callee, args) => {
-                walk(callee, t, f, bindings, known_name)?;
-                for a in args.iter_mut() {
-                    walk(a, t, f, bindings, known_name)?;
-                }
-            }
-            Expr::Call(_, args) => {
-                for a in args.iter_mut() {
-                    walk(a, t, f, bindings, known_name)?;
-                }
-            }
-            Expr::Array(rows) => {
-                for row in rows.iter_mut() {
-                    for a in row.iter_mut() {
-                        walk(a, t, f, bindings, known_name)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    walk(expr, t, f, &mut Vec::new(), known_name)
+/// Renders the canonical formula text with the locale's separators/decimal. Names are kept
+/// as-is, including an unbound boolean-alias spelling: it cannot be safely canonicalized here
+/// (the alias re-reads as the boolean, and the canonical literal is a boolean too), and the UI
+/// commit guard refuses to fold such a stored reference, so the display must show the locale
+/// syntax (arguments separated as this locale reads them) rather than raw canonical commas that
+/// would change the arguments if the user committed them.
+fn print_canonical(expr: &Expr, locale: FormulaLocale) -> String {
+    swap_to_locale(&crate::print(expr), locale)
 }
 
 /// Rewrites canonical formula text to the locale's input characters, one character for one:
@@ -1644,20 +1557,19 @@ mod limit_tests {
     fn a_short_unbound_boolean_alias_displays_without_an_error() {
         // A short stored formula whose unbound name is spelled as the locale boolean shows its
         // localized alias (`ИСТИНА`), because the display fits and the commit guard refuses the
-        // fold on edit. The alias-conflict error is reserved for the long-form fallback, where
-        // the canonical spelling would rewrite the reference to `TRUE`. (Reported by review.)
+        // fold on edit. (Reported by review.)
         let expr = crate::parse("ИСТИНА+1").unwrap();
         let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
         assert_eq!(shown, "ИСТИНА+1");
         // (Committing this displayed text back over the stored cell is refused by the UI guard
         // `canonical()` → `folds_unbound_boolean_alias`, which is tested in formula_locale.rs; at
         // this lib level `parse_input` still reads the unbound alias as the boolean, as it should.)
-        // A long formula that must fall back still reports the conflict rather than rewriting
-        // the unbound reference to `TRUE`: canonical 7,706 chars, localized 8,806 > the limit.
-        let long = format!("ИСТИНА{}", "+SUM(1)".repeat(1_100));
+        // A long formula that must fall back keeps the alias as a name and the locale's
+        // separators, so the displayed text does not re-read canonical commas as decimals.
+        let long = format!("ИСТИНА+SUM(1,2){}", "+SUM(1,2)".repeat(900));
         let expr = crate::parse(&long).unwrap();
-        let err = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap_err();
-        assert!(err.msg.contains("not a defined name"), "{err}");
+        let shown = print_input(&expr, FormulaLocale::Ru, |_| false).unwrap();
+        assert!(shown.starts_with("ИСТИНА+") && shown.contains("SUM(1;2)"), "{shown}");
     }
 
     #[test]
@@ -1711,31 +1623,29 @@ mod limit_tests {
     }
 
     #[test]
-    fn fallback_display_reports_an_unbound_boolean_alias() {
+    fn fallback_keeps_an_unbound_boolean_alias_name_and_locale_separators() {
         // `parse` (file/API syntax) resolves nothing, so an unbound name spelled as the RU
-        // boolean can reach the fallback. Neither spelling round-trips there: the alias
-        // re-reads as the boolean and the canonical literal is a boolean too. Report the
-        // conflict instead of silently turning the reference into TRUE; the caller keeps
-        // the stored text rather than committing a changed formula.
-        let long_body = format!("ИСТИНА{}", "+SUM(1)".repeat(1_100));
-        let err = print_input(&crate::parse(&long_body).unwrap(), FormulaLocale::Ru, |_| false).unwrap_err();
-        assert!(err.msg.contains("ИСТИНА") && err.msg.contains("TRUE"), "{err}");
+        // boolean can reach the fallback. Printing it must keep the name (so the commit guard
+        // can protect it on edit) AND use the locale's separators, so the displayed text does
+        // not re-read canonical commas as decimals and collapse the arguments on commit.
+        let long_body = format!("ИСТИНА+SUM(1,2){}", "+SUM(1,2)".repeat(900));
+        let shown = print_input(&crate::parse(&long_body).unwrap(), FormulaLocale::Ru, |_| false).unwrap();
+        assert!(shown.starts_with("ИСТИНА+"), "{shown}");
+        assert!(shown.contains("SUM(1;2)") && !shown.contains("SUM(1,2)"), "{shown}");
         // A name bound the other way stays intact: the workbook defines it (folded case
         // and ё/е like the parser), so printing it as a name is safe.
         let defined = print_input(&crate::parse(&long_body).unwrap(), FormulaLocale::Ru, |n| n.to_lowercase() == "истина");
         assert!(defined.is_ok(), "{defined:?}");
-        // A LAMBDA binds its parameters and its body is the last expression: an alias the
-        // parameters cover stays a name, and an unbound alias in the body is the same
-        // conflict the call paths report.
+        // A LAMBDA binds its parameters and keeps an unbound alias in the body as a name too.
         let bound = format!("LAMBDA({ist},1,{ist})", ist = "ИСТИНА");
         assert!(print_input(&crate::parse(&bound).unwrap(), FormulaLocale::Ru, |_| false).is_ok());
-        let unbound = format!("LAMBDA(x,1,{ist}{tail})", ist = "ИСТИНА", tail = "+SUM(1)".repeat(1_100));
-        let err = print_input(&crate::parse(&unbound).unwrap(), FormulaLocale::Ru, |_| false).unwrap_err();
-        assert!(err.msg.contains("TRUE"), "{err}");
+        let unbound = format!("LAMBDA(x,1,{ist}+SUM(1,2){tail})", ist = "ИСТИНА", tail = "+SUM(1,2)".repeat(899));
+        let shown = print_input(&crate::parse(&unbound).unwrap(), FormulaLocale::Ru, |_| false).unwrap();
+        assert!(shown.contains("ИСТИНА") && shown.contains("SUM(1;2)"), "{shown}");
         // The callee of an invocation is an expression too: `(ИСТИНА)(…)` parses to
-        // `Invoke(Name("ИСТИНА"), …)`, and an unbound alias there is the same conflict.
+        // `Invoke(Name("ИСТИНА"), …)`, and an unbound alias there stays a kept name.
         let invoked = format!("({ist})(1){tail}", ist = "ИСТИНА", tail = "+SUM(1)".repeat(1_168));
-        let err = print_input(&crate::parse(&invoked).unwrap(), FormulaLocale::Ru, |_| false).unwrap_err();
-        assert!(err.msg.contains("TRUE"), "{err}");
+        let shown = print_input(&crate::parse(&invoked).unwrap(), FormulaLocale::Ru, |_| false).unwrap();
+        assert!(shown.starts_with("(ИСТИНА)(1)"), "{shown}");
     }
 }
