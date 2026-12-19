@@ -8,9 +8,11 @@ use gridcraft_dax::{
 };
 use serde::Deserialize;
 
+use crate::cmd::stash;
+
 use super::{CellRef, EngineError, Json, Result, Session, create, edit, json, other, pv};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Definition {
     name: String,
     formula: String,
@@ -38,6 +40,8 @@ struct Report {
     #[serde(default)]
     columns: Vec<String>,
     grand_totals: Option<bool>,
+    #[serde(default)]
+    linked: bool,
 }
 
 fn problem(e: impl std::fmt::Display) -> EngineError {
@@ -190,31 +194,25 @@ fn read_table(wb: &super::Workbook, source: &str, name: String) -> Result<ModelT
     Ok(ModelTable { name, columns, rows })
 }
 
-pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
-    let report = Report::deserialize(p).map_err(problem)?;
-    let source = create::source_param(s, p)?;
+fn render(s: &Session, report: &Report, source: &str) -> Result<(Vec<Scalar>, Vec<Vec<Scalar>>)> {
     let wb = &s.doc()?.wb;
-    if wb.protected_structure {
-        return Err(other("The workbook is protected and cannot be changed."));
-    }
-    let (_, range) = pv::resolve_source(wb, &source, wb.active_sheet()).map_err(other)?;
+    let (_, range) = pv::resolve_source(wb, source, wb.active_sheet()).map_err(other)?;
     if range.count() > 250_000 || u64::from(range.height()) * (u64::from(range.width()) + report.calculated_columns.len() as u64) > 500_000 {
         return Err(problem("Use at most 250,000 source cells and 500,000 cells including calculated columns."));
     }
-    if report.measures.is_empty() || report.measures.len() > 64 || report.calculated_columns.len() > 8 || report.rows.len() + report.columns.len() > 8
-    {
+    if report.measures.is_empty() || report.measures.len() > 64 || report.calculated_columns.len() > 8 || report.rows.len() + report.columns.len() > 8 {
         return Err(problem("Choose 1–64 measures, up to 8 calculated columns and up to 8 grouping fields."));
     }
-    let name = report.table.unwrap_or_else(|| "Data".into());
+    let name = report.table.clone().unwrap_or_else(|| "Data".into());
     if name.trim().is_empty()
         || name.len() > 255
         || report.measures.iter().chain(&report.calculated_columns).any(|d| d.name.trim().is_empty() || d.name.len() > 255 || d.formula.len() > 1024)
     {
         return Err(problem("Supply names of 1–255 bytes and formulas of at most 1024 bytes."));
     }
-    let table = read_table(wb, &source, name.clone())?;
+    let table = read_table(wb, source, name.clone())?;
     let mut model = DataModel { tables: vec![table], ..Default::default() };
-    if let Some(lookup) = report.lookup {
+    if let Some(lookup) = &report.lookup {
         let (_, range) = pv::resolve_source(wb, &lookup.source, wb.active_sheet()).map_err(other)?;
         if range.count() > 250_000 || lookup.table.trim().is_empty() || lookup.table.len() > 255 {
             return Err(problem("Use a named lookup table with at most 250,000 cells."));
@@ -222,9 +220,9 @@ pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
         model.tables.push(read_table(wb, &lookup.source, lookup.table.clone())?);
         model.relationships.push(gridcraft_dax::Relationship {
             from_table: name.clone(),
-            from_column: lookup.foreign_key,
-            to_table: lookup.table,
-            to_column: lookup.key,
+            from_column: lookup.foreign_key.clone(),
+            to_table: lookup.table.clone(),
+            to_column: lookup.key.clone(),
             inactive: false,
             bidirectional: false,
         });
@@ -235,11 +233,11 @@ pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     let scan_limit = 100_000.min(50_000_000 / model.tables.iter().map(|t| t.rows.len()).sum::<usize>().max(1));
-    for def in report.calculated_columns {
-        calculated_column(&mut model, def)?;
+    for def in &report.calculated_columns {
+        calculated_column(&mut model, def.clone())?;
     }
-    for def in report.measures {
-        model.measures.push(Measure { name: def.name, formula: def.formula, table: Some(name.clone()), format: None, expr: None });
+    for def in &report.measures {
+        model.measures.push(Measure { name: def.name.clone(), formula: def.formula.clone(), table: Some(name.clone()), format: None, expr: None });
     }
     model.parse_formulas().map_err(problem)?;
     for measure in &mut model.measures {
@@ -269,8 +267,8 @@ pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let first = model.measures.first().ok_or_else(|| problem("A measure is required."))?;
     let result = PivotTable::new("Report", &first.name)
         .with_values(model.measures.iter().map(|m| m.name.clone()).collect())
-        .with_row_fields(fields(report.rows))
-        .with_column_fields(fields(report.columns))
+        .with_row_fields(fields(report.rows.clone()))
+        .with_column_fields(fields(report.columns.clone()))
         .with_layout(PivotLayout::Tabular)
         .with_grand_totals(report.grand_totals.unwrap_or(true))
         .with_max_cells(scan_limit)
@@ -282,15 +280,57 @@ pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(problem("The report does not fit on a sheet."));
     }
     let headers = result.columns.into_iter().map(|col| Scalar::String(col.name)).collect();
+    Ok((headers, result.rows))
+}
+
+const KEY: &str = "file_model_reports";
+
+fn definitions(wb: &super::Workbook) -> Result<Vec<Json>> {
+    let Some(text) = stash::get(wb, KEY) else { return Ok(Vec::new()) };
+    let saved: Vec<Json> = serde_json::from_str(&text).map_err(|_| problem("Cannot read this workbook's linked reports."))?;
+    if saved.len() > 64 || saved.iter().any(|d| d["sheet"].as_str().is_none() || !d["params"].is_object()) {
+        return Err(problem("Invalid linked report definitions."));
+    }
+    Ok(saved)
+}
+
+fn store(wb: &mut super::Workbook, definitions: &[Json]) -> Result<()> {
+    if definitions.is_empty() {
+        stash::remove(wb, KEY);
+        return Ok(());
+    }
+    stash::set_json(wb, KEY, &json!(definitions))
+}
+
+pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
+    let report = Report::deserialize(p).map_err(problem)?;
+    let source = create::source_param(s, p)?;
+    if s.doc()?.wb.protected_structure {
+        return Err(other("The workbook is protected and cannot be changed."));
+    }
+    let (headers, rows) = render(s, &report, &source)?;
+    let height = rows.len() + 1;
+    let width = headers.len();
+    let linked = report.linked;
     let (at, response) = edit(s, |cx| {
         let at = create::insert_sheet_before_active(cx);
-        let sheet = cx.wb.sheet_mut(at).ok_or(EngineError::NoDocument)?;
-        for (r, row) in std::iter::once(headers).chain(result.rows).enumerate() {
-            for (c, value) in row.into_iter().enumerate() {
-                sheet.set_value(CellRef::new(r as u32, c as u32), cell(value)?);
+        let sheet_name = cx.wb.sheet(at).map(|sh| sh.name.clone()).ok_or(EngineError::NoDocument)?;
+        {
+            let sheet = cx.sheet_mut(at)?;
+            for (r, row) in std::iter::once(headers).chain(rows).enumerate() {
+                for (c, value) in row.into_iter().enumerate() {
+                    sheet.set_value(CellRef::new(r as u32, c as u32), cell(value)?);
+                }
             }
         }
-        let response = json!({"sheet":sheet.name,"source":source,"rows":height,"columns":width,"snapshot":true});
+        let response = json!({"sheet":sheet_name,"source":source,"rows":height,"columns":width,"snapshot":!linked});
+        if linked {
+            let mut params = p.clone();
+            params["source"] = json!(source);
+            let mut saved = definitions(&cx.wb)?;
+            saved.push(json!({"sheet": sheet_name, "params": params, "rows": height, "columns": width}));
+            store(&mut cx.wb, &saved)?;
+        }
         cx.wb.set_active_sheet(at);
         *cx.sel = crate::Selection::default();
         cx.structural = true;
@@ -299,6 +339,78 @@ pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let doc = s.doc_mut()?;
     doc.sheet_selections.insert(at.min(doc.sheet_selections.len()), crate::Selection::default());
     Ok(response)
+}
+
+/// Re-render every linked model report from its stored definition and rewrite
+/// its sheet in place. Unlinked reports stay snapshots, as before.
+pub(super) fn refresh_linked(s: &mut Session) -> Result<Json> {
+    if s.doc()?.wb.protected_structure {
+        return Err(other("The workbook is protected and cannot be changed."));
+    }
+    let mut saved = definitions(&s.doc()?.wb)?;
+    let mut refreshed = 0usize;
+    let mut errors: Vec<Json> = Vec::new();
+    for definition in saved.iter_mut() {
+        let Some(sheet_name) = definition["sheet"].as_str().map(str::to_owned) else { continue };
+        let Some(index) = s.doc()?.wb.sheet_index(&sheet_name) else {
+            errors.push(json!({"report": sheet_name, "error": "The report sheet is missing."}));
+            continue;
+        };
+        let report = match Report::deserialize(definition["params"].clone()) {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(json!({"report": sheet_name, "error": e.to_string()}));
+                continue;
+            }
+        };
+        let source = match create::source_param(s, &definition["params"]) {
+            Ok(src) => src,
+            Err(e) => {
+                errors.push(json!({"report": sheet_name, "error": e.to_string()}));
+                continue;
+            }
+        };
+        let (headers, rows) = match render(s, &report, &source) {
+            Ok(rendered) => rendered,
+            Err(e) => {
+                errors.push(json!({"report": sheet_name, "error": e.to_string()}));
+                continue;
+            }
+        };
+        let (old_rows, old_cols) = (
+            definition["rows"].as_u64().unwrap_or(0) as usize,
+            definition["columns"].as_u64().unwrap_or(0) as usize,
+        );
+        let height = rows.len() + 1;
+        let width = headers.len();
+        let result = edit(s, |cx| {
+            let sheet = cx.sheet_mut(index)?;
+            for r in 0..old_rows {
+                for c in 0..old_cols {
+                    sheet.set_value(CellRef::new(r as u32, c as u32), Value::Empty);
+                }
+            }
+            for (r, row) in std::iter::once(headers).chain(rows).enumerate() {
+                for (c, value) in row.into_iter().enumerate() {
+                    sheet.set_value(CellRef::new(r as u32, c as u32), cell(value)?);
+                }
+            }
+            cx.structural = true;
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                definition["rows"] = json!(height);
+                definition["columns"] = json!(width);
+                refreshed += 1;
+            }
+            Err(e) => errors.push(json!({"report": sheet_name, "error": e.to_string()})),
+        }
+    }
+    if refreshed > 0 {
+        crate::cmd::commit(s.doc_mut()?, |cx| store(&mut cx.wb, &saved))?;
+    }
+    Ok(json!({"refreshed": refreshed, "errors": errors}))
 }
 
 #[cfg(test)]
@@ -372,5 +484,37 @@ mod tests {
             assert!(s.execute("pivot.modelReport", json!({"source":"A1:C4","measures":[{"name":"Bad","formula":formula}]})).is_err());
             assert_eq!(s.doc().unwrap().wb.sheets.len(), 1);
         }
+    }
+
+    #[test]
+    fn linked_reports_refresh_from_their_stored_definition() {
+        let mut s = sales();
+        let result = s.execute("pivot.modelReport", json!({
+            "source":"A1:C4","rows":["Region"],"linked":true,
+            "calculatedColumns":[{"name":"Revenue","formula":"Data[Price]*Data[Qty]"}],
+            "measures":[{"name":"Total","formula":"SUM(Data[Revenue])"}]})).unwrap();
+        assert_eq!(result["snapshot"], false);
+        let sheet_name = result["sheet"].as_str().unwrap().to_owned();
+        // A snapshot report would keep 16; a linked one follows the source.
+        let source_idx = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).set_active_sheet(source_idx);
+        s.execute("range.setValues", json!({"range":"B2","values":[[10]]})).unwrap();
+        let refreshed = s.execute("data.refreshAll", json!({})).unwrap();
+        assert_eq!(refreshed["refreshed"], json!(1));
+        let sheet = s.doc().unwrap().wb.sheet_index(&sheet_name).and_then(|i| s.doc().unwrap().wb.sheet(i)).unwrap();
+        assert_eq!(sheet.value(CellRef::new(1, 1)), Value::Number(40.0));
+        // An unlinked report on the same source stays a snapshot.
+        s.execute("pivot.modelReport", json!({
+            "source":"A1:C4","rows":["Region"],
+            "calculatedColumns":[{"name":"Revenue","formula":"Data[Price]*Data[Qty]"}],
+            "measures":[{"name":"Total","formula":"SUM(Data[Revenue])"}]})).unwrap();
+        let snapshot_name = s.doc().unwrap().wb.active().unwrap().name.clone();
+        let snapshot = s.doc().unwrap().wb.active().unwrap().clone();
+        let source_idx = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).set_active_sheet(source_idx);
+        s.execute("range.setValues", json!({"range":"B2","values":[[99]]})).unwrap();
+        s.execute("data.refreshAll", json!({})).unwrap();
+        let after = s.doc().unwrap().wb.sheet_index(&snapshot_name).and_then(|i| s.doc().unwrap().wb.sheet(i)).unwrap();
+        assert_eq!(after.value(CellRef::new(1, 1)), snapshot.value(CellRef::new(1, 1)));
     }
 }

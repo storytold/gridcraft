@@ -141,7 +141,7 @@ fn preview(app:&mut SheetApp,ui:&mut Ui,d:&mut Dialog,height:f32)->bool{
         ui.button(lang.tr("Refresh Preview")).clicked()
     }).inner;
     // Avoid reading a large file for every keystroke in a range or field list.
-    if refresh || (stale && !ui.ctx().wants_keyboard_input()) || d.result.is_none() {
+    if refresh || (stale && !ui.ctx().egui_wants_keyboard_input()) || d.result.is_none() {
         let data=app.run("data.getData",p.clone()).unwrap_or_else(|e|json!({"error":e}));
         d.result=Some(json!({"request":p,"data":data}));
     }
@@ -170,4 +170,142 @@ fn preview(app:&mut SheetApp,ui:&mut Ui,d:&mut Dialog,height:f32)->bool{
     });
     for note in data["warnings"].as_array().into_iter().flatten().filter_map(Json::as_str) {ui.small(note);}
     true
+}
+
+fn checkbox(ui:&mut Ui,d:&mut Dialog,key:&str,label:&str) {
+    let mut checked=d.values.get(key).and_then(Json::as_bool).unwrap_or(false);
+    let response=ui.checkbox(&mut checked,label);
+    if response.changed(){d.set_value(key,json!(checked));}
+}
+
+fn destination(ui:&mut Ui,d:&mut Dialog,lang:Language) {
+    let editing=d.values.get("refreshQuery").is_some_and(Json::is_string);
+    if editing {
+        ui.label(format!("{} {}",lang.tr("Editing saved query:"),text(d,"refreshQuery")));
+        ui.small(lang.tr("The source file is fixed. OK saves the transformation steps; refresh the query from Queries & Connections to reload it."));
+        return;
+    }
+    input(ui,d,"queryName",lang.tr("Query name"),200.0);
+    select(ui,d,"destination",lang.tr("Load to"),&[
+        ("new",lang.tr("New worksheet")),
+        ("existing",lang.tr("Existing cell")),
+        ("replace",lang.tr("Replace range")),
+        ("connection",lang.tr("Connection only")),
+    ]);
+    match text(d,"destination") {
+        "existing" => input(ui,d,"at",lang.tr("Destination cell"),180.0),
+        "replace" => input(ui,d,"replaceRange",lang.tr("Replace and clear"),180.0),
+        _ => {}
+    }
+    if text(d,"destination") != "connection" && text(d,"destination") != "replace" {
+        checkbox(ui,d,"linked",lang.tr("Save query for refresh"));
+    }
+}
+
+fn step_summary(step:&Json)->String {
+    let op=step.get("op").and_then(Json::as_str).unwrap_or("");
+    let col=step.get("column").and_then(Json::as_str).unwrap_or("");
+    match op {
+        "skip" => format!("Skip {} row(s)",step.get("count").and_then(Json::as_u64).unwrap_or(0)),
+        "select" => format!("Keep columns: {}",step.get("columns").and_then(Json::as_array).map(|a|a.iter().filter_map(Json::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()),
+        "rename" => format!("Rename {col} to {}",step.get("name").and_then(Json::as_str).unwrap_or("")),
+        "filter" => format!("Filter {col} {} {}",step.get("operator").and_then(Json::as_str).unwrap_or(""),step.get("value").and_then(Json::as_str).unwrap_or("")),
+        "sort" => format!("Sort by {col}{}",if step.get("descending").and_then(Json::as_bool)==Some(true){" (descending)"}else{""}),
+        "type" => format!("Change {col} to {}",step.get("type").and_then(Json::as_str).unwrap_or("")),
+        "calculate" => format!("Calculate {} = {} {} {}",step.get("name").and_then(Json::as_str).unwrap_or(""),step.get("left").and_then(Json::as_str).unwrap_or(""),step.get("operator").and_then(Json::as_str).unwrap_or(""),step.get("right").and_then(Json::as_str).unwrap_or("")),
+        "removeDuplicates" => format!("Remove duplicates by {col}"),
+        "append" => format!("Append {}",step.get("sheet").and_then(Json::as_str).unwrap_or("")),
+        "merge" => format!("Merge {} on {} = {}",step.get("sheet").and_then(Json::as_str).unwrap_or(""),col,step.get("key").and_then(Json::as_str).unwrap_or("")),
+        _ => op.to_owned(),
+    }
+}
+
+fn transformations(ui:&mut Ui,d:&mut Dialog,lang:Language) {
+    ui.separator();
+    ui.strong(lang.tr("Transformations"));
+    let mut remove:Option<usize>=None;
+    let mut current=steps(d).to_vec();
+    for (i,step) in current.iter().enumerate() {
+        ui.horizontal(|ui|{
+            ui.label(step_summary(step));
+            if ui.small_button(lang.tr("Remove")).clicked(){remove=Some(i);}
+        });
+    }
+    if let Some(i)=remove {
+        current.remove(i);
+        d.set_value("steps",json!(current));
+    }
+    ui.horizontal(|ui|{
+        select(ui,d,"new_op",lang.tr("Add step"),&[
+            ("skip",lang.tr("Skip rows")),
+            ("select",lang.tr("Select columns")),
+            ("rename",lang.tr("Rename column")),
+            ("filter",lang.tr("Filter rows")),
+            ("sort",lang.tr("Sort by column")),
+            ("type",lang.tr("Change column type")),
+            ("calculate",lang.tr("Calculated column")),
+            ("removeDuplicates",lang.tr("Remove duplicates")),
+            ("append",lang.tr("Append sheet")),
+            ("merge",lang.tr("Merge sheet")),
+        ]);
+        if ui.button(lang.tr("Add")).clicked() {
+            let get=|key:&str|text(d,key).trim().to_owned();
+            let step=match text(d,"new_op") {
+                "skip" => get("new_count").parse::<usize>().ok().map(|count|json!({"op":"skip","count":count})),
+                "select" => (!get("new_columns").is_empty()).then(||json!({"op":"select","columns":get("new_columns").split(',').map(str::trim).filter(|s|!s.is_empty()).collect::<Vec<_>>()})),
+                "rename" => (!get("new_column").is_empty()&&!get("new_name").is_empty()).then(||json!({"op":"rename","column":get("new_column"),"name":get("new_name")})),
+                "filter" => (!get("new_column").is_empty()).then(||json!({"op":"filter","column":get("new_column"),"operator":get("new_operator"),"value":get("new_value")})),
+                "sort" => (!get("new_column").is_empty()).then(||json!({"op":"sort","column":get("new_column"),"descending":d.values.get("new_descending").and_then(Json::as_bool).unwrap_or(false)})),
+                "type" => (!get("new_column").is_empty()).then(||json!({"op":"type","column":get("new_column"),"type":get("new_type")})),
+                "calculate" => (!get("new_name").is_empty()&&!get("new_left").is_empty()&&!get("new_right").is_empty()).then(||json!({"op":"calculate","name":get("new_name"),"left":get("new_left"),"operator":get("new_operator2"),"right":get("new_right")})),
+                "removeDuplicates" => (!get("new_column").is_empty()).then(||json!({"op":"removeDuplicates","column":get("new_column")})),
+                "append" => (!get("new_sheet").is_empty()).then(||json!({"op":"append","sheet":get("new_sheet")})),
+                "merge" => (!get("new_sheet").is_empty()&&!get("new_column").is_empty()&&!get("new_key").is_empty()).then(||json!({"op":"merge","sheet":get("new_sheet"),"column":get("new_column"),"key":get("new_key")})),
+                _ => None,
+            };
+            if let Some(step)=step {
+                let mut next=steps(d).to_vec();
+                next.push(step);
+                d.set_value("steps",json!(next));
+                for key in ["new_count","new_columns","new_column","new_name","new_value","new_left","new_right","new_sheet","new_key"] {d.set_value(key,json!(""));}
+            }
+        }
+    });
+    match text(d,"new_op") {
+        "skip" => input(ui,d,"new_count",lang.tr("Rows to skip"),100.0),
+        "select" => input(ui,d,"new_columns",lang.tr("Columns (comma-separated)"),260.0),
+        "rename" => {input(ui,d,"new_column",lang.tr("Column"),160.0);input(ui,d,"new_name",lang.tr("New name"),160.0);}
+        "filter" => {
+            input(ui,d,"new_column",lang.tr("Column"),160.0);
+            select(ui,d,"new_operator",lang.tr("Condition"),&[("=","="),("!=","≠"),("<","<"),("<=","≤"),(">",">"),(">=","≥"),("contains",lang.tr("Contains"))]);
+            input(ui,d,"new_value",lang.tr("Value"),160.0);
+        }
+        "sort" => {input(ui,d,"new_column",lang.tr("Column"),160.0);checkbox(ui,d,"new_descending",lang.tr("Descending"));}
+        "type" => {input(ui,d,"new_column",lang.tr("Column"),160.0);select(ui,d,"new_type",lang.tr("Type"),&[("number",lang.tr("Number")),("text",lang.tr("Text")),("boolean",lang.tr("Boolean"))]);}
+        "calculate" => {input(ui,d,"new_name",lang.tr("New column"),140.0);input(ui,d,"new_left",lang.tr("Left column"),140.0);select(ui,d,"new_operator2",lang.tr("Operator"),&[("+","+"),("-","-"),("*","*"),("/","/")]);input(ui,d,"new_right",lang.tr("Right column"),140.0);}
+        "removeDuplicates" => input(ui,d,"new_column",lang.tr("Column"),160.0),
+        "append" => input(ui,d,"new_sheet",lang.tr("Sheet"),160.0),
+        "merge" => {input(ui,d,"new_sheet",lang.tr("Sheet"),160.0);input(ui,d,"new_column",lang.tr("Column"),160.0);input(ui,d,"new_key",lang.tr("Lookup key"),160.0);}
+        _ => {}
+    }
+}
+
+pub(super) fn show(app:&mut SheetApp,ui:&mut Ui,d:&mut Dialog,confirm:&mut bool,open:&mut bool) {
+    let lang=app.ui.language;
+    egui::ScrollArea::vertical().id_salt("navigator").show(ui,|ui|{
+        ui.horizontal(|ui|{
+            ui.strong(lang.tr("Source"));
+            ui.label(text(d,"path"));
+        });
+        if d.values.get("parquet")==Some(&Json::Bool(true)) {
+            ui.small(lang.tr("Parquet file. Enter exact field names to load only those columns, or leave blank for all."));
+        }
+        sheet_list(ui,d,lang,220.0);
+        ui.separator();
+        destination(ui,d,lang);
+        ui.separator();
+        preview(app,ui,d,240.0);
+        transformations(ui,d,lang);
+    });
+    super::show::ok_cancel(ui,confirm,open);
 }

@@ -1,0 +1,126 @@
+//! Queries & Connections task pane. Saved queries live in the workbook (see
+//! `engine::cmd::extra::data::connections`); this pane only lists them and
+//! runs the same `data.getData` / `data.removeQuery` commands as automation.
+//! A Refresh click is the user's confirmation of the saved source path.
+
+use crate::SheetApp;
+use egui::Ui;
+use serde_json::{Value as Json, json};
+
+#[derive(Default)]
+pub struct State {
+    /// Cached `data.queries` result; `None` means (re)read on the next frame.
+    queries: Option<Json>,
+}
+
+pub(crate) fn open(app: &mut SheetApp, refresh: bool) {
+    app.grid.pane = Some("queries".into());
+    app.query_pane.queries = None;
+    if refresh {
+        refresh_all(app);
+    }
+}
+
+/// Refresh every saved query, then every pivot report, and report the outcome.
+fn refresh_all(app: &mut SheetApp) {
+    let Some(queries) = app.run("data.queries", json!({})).ok().and_then(|r| r.get("queries").cloned()) else {
+        app.alert("Could not read this workbook's saved queries.".into());
+        return;
+    };
+    let mut ok = 0usize;
+    let mut failed: Vec<String> = Vec::new();
+    for query in queries.as_array().into_iter().flatten() {
+        let (Some(name), Some(path)) = (query.get("name").and_then(Json::as_str), query.get("path").and_then(Json::as_str)) else {
+            continue;
+        };
+        match app.run("data.getData", json!({"path": path, "refreshQuery": name})) {
+            Ok(_) => ok += 1,
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    // Pivot reports refresh through the same command id; the `queries` flag is
+    // ignored by the pivot handler, which only reads `replace`.
+    let pivots = app.run("data.refreshAll", json!({"queries": true}));
+    let mut summary = format!("Refreshed {ok} quer{}", if ok == 1 { "y" } else { "ies" });
+    if let Ok(r) = &pivots {
+        if let Some(n) = r.get("refreshed").and_then(Json::as_u64) {
+            summary.push_str(&format!(" and {n} pivot report{}", if n == 1 { "" } else { "s" }));
+        }
+        if let Some(errors) = r.get("errors").and_then(Json::as_array) {
+            for error in errors {
+                failed.push(format!("Pivot: {}", error.get("error").and_then(Json::as_str).unwrap_or("unknown error")));
+            }
+        }
+    } else if let Err(e) = &pivots {
+        failed.push(format!("Pivot reports: {e}"));
+    }
+    app.query_pane.queries = None;
+    if failed.is_empty() {
+        app.message = Some(("Refresh All".into(), summary));
+    } else {
+        app.message = Some(("Refresh All".into(), format!("{summary}. Failed: {}", failed.join("; "))));
+    }
+}
+
+fn refresh_one(app: &mut SheetApp, name: &str, path: &str) {
+    match app.run("data.getData", json!({"path": path, "refreshQuery": name})) {
+        Ok(_) => app.message = Some(("Refresh".into(), format!("Refreshed {name}."))),
+        Err(e) => app.alert(e),
+    }
+    app.query_pane.queries = None;
+}
+
+pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+    let lang = app.ui.language;
+    ui.horizontal(|ui| {
+        if ui.button(lang.tr("Refresh All")).clicked() {
+            refresh_all(app);
+        }
+        ui.label(lang.tr("Refreshes saved queries and pivot reports."));
+    });
+    ui.add_space(6.0);
+    if app.query_pane.queries.is_none() {
+        app.query_pane.queries = app.run("data.queries", json!({})).ok();
+    }
+    let Some(saved) = app.query_pane.queries.as_ref().and_then(|r| r.get("queries").cloned()) else {
+        ui.label(lang.tr("Could not read this workbook's saved queries."));
+        return;
+    };
+    let Some(queries) = saved.as_array() else { return };
+    if queries.is_empty() {
+        ui.label(lang.tr("No saved queries yet. Use Get Data to import a file and keep it for refresh."));
+        return;
+    }
+    for query in queries {
+        let Some(name) = query.get("name").and_then(Json::as_str).map(str::to_owned) else { continue };
+        let Some(path) = query.get("path").and_then(Json::as_str).map(str::to_owned) else { continue };
+        ui.separator();
+        ui.strong(&name);
+        ui.small(&path);
+        if query.get("connectionOnly").and_then(Json::as_bool) == Some(true) {
+            ui.small(lang.tr("Connection only — no worksheet destination."));
+        } else if let (Some(sheet), Some(range)) = (query.get("sheet").and_then(Json::as_str), query.get("range").and_then(Json::as_str)) {
+            ui.small(format!("{sheet}!{range}"));
+        }
+        if let (Some(rows), Some(cols)) = (query.get("rows").and_then(Json::as_u64), query.get("cols").and_then(Json::as_u64)) {
+            ui.small(format!("{rows} × {cols}"));
+        }
+        if let Some(steps) = query.get("steps").and_then(Json::as_array).filter(|s| !s.is_empty()) {
+            ui.small(format!("{} {}", steps.len(), lang.tr("transformation steps")));
+        }
+        ui.horizontal(|ui| {
+            if ui.button(lang.tr("Refresh")).clicked() {
+                refresh_one(app, &name, &path);
+            }
+            if ui.button(lang.tr("Transform Data")).clicked() {
+                app.edit_data_query(query);
+            }
+            if ui.button(lang.tr("Remove")).clicked() {
+                match app.run("data.removeQuery", json!({"name": name})) {
+                    Ok(_) => app.query_pane.queries = None,
+                    Err(e) => app.alert(e),
+                }
+            }
+        });
+    }
+}

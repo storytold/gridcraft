@@ -233,7 +233,7 @@ pub(super) fn refresh(s: &mut Session, p: &Json) -> Result<Json> {
 
 pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
     let replace = bool_param(p, "replace").unwrap_or(false);
-    edit(s, |cx| {
+    let mut result = edit(s, |cx| {
         let mut n = 0;
         let mut errors = vec![];
         for si in 0..cx.wb.sheets.len() {
@@ -248,7 +248,17 @@ pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
         }
         cx.structural = n > 0;
         Ok(json!({"refreshed": n, "errors": errors}))
-    })
+    })?;
+    // Linked model reports are re-rendered from their stored definitions.
+    if let Ok(reports) = super::model_report::refresh_linked(s) {
+        if let Some(n) = result.get_mut("refreshed") {
+            *n = json!(n.as_u64().unwrap_or(0) + reports.get("refreshed").and_then(Json::as_u64).unwrap_or(0));
+        }
+        if let Some(errors) = result.get_mut("errors").and_then(Json::as_array_mut) {
+            errors.extend(reports.get("errors").and_then(Json::as_array).cloned().unwrap_or_default());
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {

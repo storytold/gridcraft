@@ -821,6 +821,75 @@ mod tests {
         assert_eq!(sh.value(CellRef::new(0, MAX_COLS - 1)), Value::text("x"));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn saved_query_loads_to_a_new_sheet_and_refreshes_in_place() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.xlsx");
+        let write_source = |values: serde_json::Value| {
+            let mut src = s();
+            src.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+            std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        };
+        write_source(json!([["Region", "Qty"], ["East", 3], ["West", 4]]));
+        let mut dest = s();
+        let loaded = dest.execute("data.getData", json!({"path": path, "queryName": "Sales", "sourceRange": "A1:B3"})).unwrap();
+        assert_eq!(loaded["sheet"], json!("Sales"));
+        let queries = dest.execute("data.queries", json!({})).unwrap();
+        assert_eq!(queries["queries"].as_array().map(Vec::len), Some(1));
+        assert_eq!(queries["queries"][0]["name"], json!("Sales"));
+        let at = |a1| CellRef::parse(a1).unwrap();
+        assert_eq!(dest.doc().unwrap().wb.sheet_index("Sales").map(|i| dest.doc().unwrap().wb.sheet(i).unwrap().value(at("B3"))), Some(Value::Number(4.)));
+        // A second load without refreshQuery must not silently reuse the name.
+        assert!(dest.execute("data.getData", json!({"path": path, "queryName": "Sales", "sourceRange": "A1:B3"})).is_err());
+        // A refresh must confirm the saved path.
+        assert!(dest.execute("data.getData", json!({"path": "/elsewhere/sales.xlsx", "refreshQuery": "Sales"})).is_err());
+        write_source(json!([["Region", "Qty"], ["East", 9], ["West", 30]]));
+        dest.execute("data.getData", json!({"path": path, "refreshQuery": "Sales"})).unwrap();
+        assert_eq!(dest.doc().unwrap().wb.sheet_index("Sales").map(|i| dest.doc().unwrap().wb.sheet(i).unwrap().value(at("B2"))), Some(Value::Number(9.)));
+        // A manual edit of the loaded area blocks refresh instead of being overwritten.
+        dest.execute("cell.set", json!({"cell": "Sales!B2", "input": "99"})).unwrap();
+        assert!(dest.execute("data.getData", json!({"path": path, "refreshQuery": "Sales"})).is_err());
+        // Connection-only queries save without touching sheets.
+        let sheets = dest.doc().unwrap().wb.sheets.len();
+        dest.execute("data.getData", json!({"path": path, "queryName": "Sales link", "connectionOnly": true})).unwrap();
+        assert_eq!(dest.doc().unwrap().wb.sheets.len(), sheets);
+        // Removing a query keeps its data.
+        dest.execute("data.removeQuery", json!({"name": "Sales"})).unwrap();
+        assert_eq!(dest.doc().unwrap().wb.sheets.len(), sheets);
+        assert_eq!(dest.execute("data.queries", json!({})).unwrap()["queries"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn preview_and_transform_steps_apply_without_touching_the_document() {
+        use gridcraft_core::{CellRef, Value};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.xlsx");
+        let mut src = s();
+        src.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Qty", "Price"], ["East", 3, 3], ["West", 4, 8], ["North", 2, 5]]})).unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        let steps = json!([
+            {"op": "filter", "column": "Qty", "operator": ">", "value": "2"},
+            {"op": "calculate", "name": "Gross", "left": "Qty", "operator": "*", "right": "Price"},
+            {"op": "select", "columns": ["Region", "Gross"]}
+        ]);
+        let sheets = dest.doc().unwrap().wb.sheets.len();
+        let preview = dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:C4", "preview": true, "steps": steps})).unwrap();
+        assert_eq!((preview["rows"].as_u64(), preview["cols"].as_u64()), (Some(3), Some(2)), "{preview}");
+        assert_eq!(preview["values"][1][1], json!("9"));
+        assert_eq!(preview["values"][2][1], json!("32"));
+        assert_eq!(dest.doc().unwrap().wb.sheets.len(), sheets, "preview must not add sheets");
+        // An unknown step is refused before anything is written.
+        assert!(dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:C4", "preview": true, "steps": [{"op": "dropTable"}]})).is_err());
+        // Loading with the same steps lands the transformed table on a new sheet.
+        dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:C4", "steps": steps})).unwrap();
+        let sh = dest.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.value(CellRef::parse("B3").unwrap()), Value::Number(32.));
+    }
+
     #[test]
     fn a_separator_is_one_character_the_reader_can_split_at() {
         let mut s = s();
