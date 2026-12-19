@@ -26,6 +26,7 @@ use super::{
 mod draw;
 mod header_footer;
 mod layout;
+mod notes;
 mod objects;
 mod text;
 
@@ -58,6 +59,7 @@ use layout::bands;
 pub(crate) use layout::split_bands;
 pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
 use layout::{seg_size, segments};
+use notes::{collect_displayed_notes, draw_displayed_notes};
 use objects::{PicCache, draw_objects};
 pub use text::cell_print_text_override;
 #[cfg(test)]
@@ -151,6 +153,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     let mut pics = PicCache::default();
     for lay in layouts {
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
+        let print_notes = lay.settings.note_print_mode == Some(gridcraft_model::NotePrintMode::AsDisplayed);
         let mut cf = crate::cf::CfCache::new();
         let k = lay.k();
         // Draft leaves the gridlines out of the print; the sheet's own option stays as it is.
@@ -169,6 +172,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
             let pg = doc.add_page(lay.page_w, lay.page_h);
             let mut y = oy + lay.heading_h * k;
             let mut body: Option<Block> = None;
+            let mut notes = Vec::new();
             for (rsi, rs) in rsegs.iter().enumerate() {
                 let mut x = ox + lay.heading_w * k;
                 for (csi, cs) in csegs.iter().enumerate() {
@@ -188,6 +192,9 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                     if lay.settings.headings {
                         draw_headings(pg, &b, rsi == 0, csi == 0, (ox, oy), (lay.heading_w * k, lay.heading_h * k));
                     }
+                    if print_notes {
+                        collect_displayed_notes(&b, &mut notes);
+                    }
                     x += seg_size(sh, *cs, false) * k;
                     if rsi + 1 == rsegs.len() && csi + 1 == csegs.len() {
                         body = Some(b);
@@ -206,6 +213,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                 pg.fill_rect(ox, oy, lay.heading_w * k, lay.heading_h * k, fill);
                 pg.rect_stroke(ox, oy, lay.heading_w * k, lay.heading_h * k, 0.3, [0xA0, 0xA0, 0xA0]);
             }
+            draw_displayed_notes(pg, lay, &notes);
             let cx = HfContext {
                 page: page_no,
                 pages: total,

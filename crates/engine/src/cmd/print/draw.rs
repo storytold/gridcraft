@@ -193,14 +193,14 @@ impl Block<'_> {
         let (x, y, w, h) = self.rect(r);
         (self.text_x(x, w), y, w, h)
     }
-    fn x(&self, col: u32) -> f32 {
+    pub(super) fn x(&self, col: u32) -> f32 {
         if col >= self.cols.0 && col <= self.cols.1 + 1 {
             return self.xs.get((col - self.cols.0) as usize).copied().unwrap_or(0.0);
         }
         let x0 = self.xs.first().copied().unwrap_or(0.0);
         x0 + ((self.sh.col_left(col) - self.sh.col_left(self.cols.0)) as f32) * self.k
     }
-    fn y(&self, row: u32) -> f32 {
+    pub(super) fn y(&self, row: u32) -> f32 {
         if row >= self.rows.0 && row <= self.rows.1 + 1 {
             return self.ys.get((row - self.rows.0) as usize).copied().unwrap_or(0.0);
         }

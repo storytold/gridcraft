@@ -499,6 +499,17 @@ pub struct NoteBox {
     pub size_pt: Option<(f64, f64)>,
 }
 
+impl NoteBox {
+    pub const DEFAULT_SIZE_PT: (f64, f64) = (108.0, 59.25);
+
+    /// The box a note made here gets. XLSX import stores this default as `None`.
+    pub const DEFAULT: Self = Self {
+        from: NoteCorner { col: 1, col_px: 15, row: 0, row_px: 2 },
+        to: NoteCorner { col: 3, col_px: 15, row: 4, row_px: 16 },
+        size_pt: Some(Self::DEFAULT_SIZE_PT),
+    };
+}
+
 /// One corner of a [`NoteBox`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteCorner {
