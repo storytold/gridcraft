@@ -9,7 +9,7 @@ use unicode_segmentation::UnicodeSegmentation;
 pub(super) const PAD_PX: f32 = 2.0;
 
 /// Most lines [`wrap_lines`] returns (it may return one more, the rest of a paragraph).
-const MAX_WRAP_LINES: usize = 2000;
+pub(super) const MAX_WRAP_LINES: usize = 2000;
 
 pub(super) struct TextLine {
     pub(super) text: String,
