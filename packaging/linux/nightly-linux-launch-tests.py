@@ -193,7 +193,7 @@ class FlatNightlyTar(unittest.TestCase):
 
 
 class StagedFormats(unittest.TestCase):
-    """package.sh with stub binaries, a stub nfpm and a stub strip."""
+    """package.sh with stub binaries, a stub man-and-completions example, a stub nfpm and a stub strip."""
 
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
@@ -208,6 +208,16 @@ class StagedFormats(unittest.TestCase):
             binary = self.target / "release" / name
             binary.write_text(RECORDER)
             binary.chmod(0o755)
+        # The man-and-completions example writes the files it does for a real build; this one writes placeholders.
+        example = self.target / "release" / "examples" / "man-and-completions"
+        example.parent.mkdir(parents=True, exist_ok=True)
+        example.write_text(
+            '#!/bin/sh\nmkdir -p "$1"\n'
+            'for f in gridcraft-cli.bash _gridcraft-cli gridcraft-cli.fish gridcraft-cli.1 gridcraft-cli-run.1; do\n'
+            '  echo "stub" >"$1/$f"\n'
+            'done\n'
+        )
+        example.chmod(0o755)
         # `strip` would refuse the recorder scripts; the real one is a no-op for a non-ELF file too.
         (self.stubs / "strip").write_text("#!/bin/sh\nexit 0\n")
         (self.stubs / "strip").chmod(0o755)
@@ -297,7 +307,9 @@ class StagedFormats(unittest.TestCase):
         desktop = (stage / "usr/share/applications/ai.storyteller.gridcraft.desktop").read_text()
         self.assertIn("Exec=gridcraft %F\n", desktop)
         self.assertIn("MimeType=", desktop)
-        with tarfile.open(self.dist / "gridcraft-0.19.1-linux-x86_64.tar.gz") as tar:
+        import tomllib
+        cargo_version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+        with tarfile.open(self.dist / f"gridcraft-{cargo_version}-linux-x86_64.tar.gz") as tar:
             names = {member.name.split("/", 1)[-1] for member in tar.getmembers()}
         self.assertIn("bin/gridcraft", names)
         self.assertNotIn("bin/gridcraft-nightly", names)
