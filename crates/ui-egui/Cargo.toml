@@ -16,6 +16,7 @@ craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-keymap = { workspace = true }
 craft-print = { workspace = true }
+craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da" }
 craft-theme = { workspace = true }
 craft-window = { workspace = true }
 gridcraft-engine = { workspace = true }
