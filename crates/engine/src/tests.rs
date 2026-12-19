@@ -2433,6 +2433,17 @@ fn sorting_a_selected_column_expands_to_the_adjacent_data() {
     }
 }
 
+/// Custom Sort opens on the whole block, not on the one selected column.
+#[test]
+fn custom_sort_dialog_opens_on_the_expanded_block() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name", "Score"], ["b", 3], ["c", 1], ["a", 2]]})).unwrap();
+    s.execute("selection.set", json!({"range": "B2:B4"})).unwrap();
+    s.execute("data.sort", json!({})).unwrap();
+    let reqs = s.take_ui_requests();
+    assert!(reqs.iter().any(|r| matches!(r, crate::UiRequest::Dialog(name, a) if name == "sort" && a["range"] == "A1:B4")), "{reqs:?}");
+}
+
 /// A gap in the data, or something further down that stretches the used range, does not make the
 /// sort fall back to one column: the region around the selection's first cell is sorted as a block.
 #[test]
