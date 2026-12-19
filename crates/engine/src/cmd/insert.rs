@@ -833,19 +833,29 @@ mod tests {
         assert!(!sh.tables[0].totals_row);
         assert_eq!(sh.tables[0].range.end.row, 2);
         assert_eq!(sh.value(CellRef::new(3, 1)).display(), "keep");
-        // A formula below is protected too.
-        s.execute("cell.set", json!({"cell": "B4", "input": ""})).unwrap();
-        s.execute("cell.set", json!({"cell": "C4", "input": "=A2"})).unwrap();
-        assert!(s.execute("table.totalRow", json!({"on": true})).is_err());
-        assert!(s.doc().unwrap().wb.active().unwrap().cell(CellRef::new(3, 2)).is_some_and(|c| c.formula.is_some()));
         // A cell outside the table's columns does not block it.
-        s.execute("cell.set", json!({"cell": "C4", "input": ""})).unwrap();
+        s.execute("cell.set", json!({"cell": "B4", "input": ""})).unwrap();
         s.execute("cell.set", json!({"cell": "D4", "input": "outside"})).unwrap();
         s.execute("table.totalRow", json!({"on": true})).unwrap();
         let sh = s.doc().unwrap().wb.active().unwrap();
         assert!(sh.tables[0].totals_row);
         assert_eq!(sh.value(CellRef::new(3, 0)).display(), "Total");
         assert_eq!(sh.value(CellRef::new(3, 3)).display(), "outside");
+    }
+
+    #[test]
+    fn total_row_refuses_when_a_formula_is_below() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["H1", "H2"], ["1", "2"]]})).unwrap();
+        // Entered before the table exists: typing right below a table extends it.
+        s.execute("cell.set", json!({"cell": "B3", "input": "=A2"})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B2", "header": true})).unwrap();
+        s.execute("selection.set", json!({"range": "A2"})).unwrap();
+        assert!(s.execute("table.totalRow", json!({"on": true})).is_err());
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(!sh.tables[0].totals_row);
+        assert!(sh.cell(CellRef::new(2, 1)).is_some_and(|c| c.formula.is_some()));
     }
 
     #[test]
