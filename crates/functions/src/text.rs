@@ -1578,10 +1578,10 @@ mod tests {
     #[test]
     fn arraytotext_past_the_text_limit_is_calc() {
         let emoji = "\u{1F600}";
-        let fits = av(arr(vec![vec![tv(&emoji.repeat(8192)), tv(&emoji.repeat(8191))]]));
-        is_err(ev("ARRAYTOTEXT", vec![fits]), CellError::Calc);
-        let ok = av(arr(vec![vec![tv(&emoji.repeat(8192)), tv(&emoji.repeat(8190))]]));
-        is_text(ev("ARRAYTOTEXT", vec![ok]), &format!("{}, {}", emoji.repeat(8192), emoji.repeat(8190)));
+        let over = av(arr(vec![vec![tv(&emoji.repeat(8192)), tv(&emoji.repeat(8191))]]));
+        is_err(ev("ARRAYTOTEXT", vec![over]), CellError::Calc);
+        let fits = av(arr(vec![vec![tv(&emoji.repeat(8192)), tv(&emoji.repeat(8190))]]));
+        is_text(ev("ARRAYTOTEXT", vec![fits]), &format!("{}, {}", emoji.repeat(8192), emoji.repeat(8190)));
     }
 
     #[test]
