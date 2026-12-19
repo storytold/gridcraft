@@ -145,7 +145,8 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Re-entering what a plain value cell already holds changes nothing: keep the workbook, its
     // clean state and the undo/redo history as they are (like `shape.setText` with the same text).
-    if !array {
+    // A macro's dry run logs every write, also one that keeps the value, so it takes the edit path.
+    if !array && d.touched.is_none() {
         let mut probe = (*d.wb).clone();
         let cell = input_to_cell(&input, sheet, at, &mut probe)?;
         let has_picture = d.wb.sheet(sheet).is_some_and(|sh| sh.cell_pictures.contains_key(&at));
