@@ -801,6 +801,9 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     } else if let Some((dr, dc, array, fill)) = action {
         if arrow {
             app.commit_edit_arrow(dr, dc);
+        } else if dr != 0 && dc == 0 {
+            // Only the editor's Enter/Shift+Enter action has a vertical, non-arrow move.
+            app.commit_edit_on_enter(dr, dc);
         } else {
             app.commit_edit(dr, dc, array, fill);
         }

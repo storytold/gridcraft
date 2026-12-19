@@ -225,6 +225,11 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         cx.touch(sheet, at);
         Ok(Json::Null)
     })?;
+    if !array && bool_param(p, "autoFit").unwrap_or(false) {
+        let measure = s.text_width.clone();
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut()?.wb);
+        crate::cmd::format::grow_column_to_fit(wb, sheet, at.col, measure.as_ref());
+    }
     let v = s.doc()?.wb.sheet(sheet).map(|sh| sh.value(at)).unwrap_or_default();
     Ok(json!({"cell": at.a1(), "value": v.display()}))
 }
