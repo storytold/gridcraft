@@ -2410,6 +2410,7 @@ fn shortcuts_parse_to_one_letter_and_avoid_reserved_and_taken_ones() {
     wb.macros.push(gridcraft_model::Macro { name: "A".into(), shortcut: Some("Ctrl+Shift+M".into()), ..Default::default() });
     wb.macros.push(gridcraft_model::Macro { name: "B".into(), ..Default::default() });
     assert!(shortcut_conflict(&wb, "B", 's').is_some_and(|m| m.contains("Save As")));
+    assert!(shortcut_conflict(&wb, "B", 'v').is_some_and(|m| m.contains("Paste Values")));
     assert!(shortcut_conflict(&wb, "B", 'm').is_some_and(|m| m.contains("“A”")));
     // A macro keeps its own letter.
     assert_eq!(shortcut_conflict(&wb, "a", 'M'), None);
