@@ -72,6 +72,48 @@ fn print_area_uses_the_qualified_sheet_and_survives_xlsx_reopen() {
 }
 
 #[test]
+fn setting_a_print_setting_retires_the_name_kept_for_it() {
+    // #5644: a print area or titles name that was no range (`#REF!`) is kept from the file. Once
+    // the setting is set or cleared here, the kept name must not come back on save.
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Second"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    let kept = |name: &str, scope: usize| gridcraft_model::DefinedName {
+        name: name.into(),
+        scope: Some(scope),
+        formula: "#REF!".into(),
+        comment: String::new(),
+        hidden: false,
+    };
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let mut names = wb.names_mut();
+        names.push(kept(PRINT_AREA_NAME, 0));
+        names.push(kept(PRINT_TITLES_NAME, 0));
+        names.push(kept(PRINT_AREA_NAME, 1));
+    }
+    let has = |s: &Session, name: &str, scope: usize| s.doc().unwrap().wb.names.iter().any(|n| n.name == name && n.scope == Some(scope));
+
+    s.execute("pageLayout.printArea", json!({"range": "A1:B2"})).unwrap();
+    s.execute("pageLayout.printArea", json!({"clear": true})).unwrap();
+    assert!(!has(&s, PRINT_AREA_NAME, 0), "set, then cleared: the kept name is gone");
+    assert!(has(&s, PRINT_TITLES_NAME, 0) && has(&s, PRINT_AREA_NAME, 1), "names the command did not touch stay");
+    s.execute("pageLayout.printTitles", json!({"rows": "1:1"})).unwrap();
+    assert!(!has(&s, PRINT_TITLES_NAME, 0));
+    s.execute("pageLayout.pageSetup", json!({"sheet": "Second", "printArea": null})).unwrap();
+    assert!(!has(&s, PRINT_AREA_NAME, 1), "Page Setup clearing the print area retires it too");
+
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let bytes = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("xl/workbook.xml").unwrap(), &mut xml).unwrap();
+    assert!(!xml.contains("#REF!"), "{xml}");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(has(&s, PRINT_AREA_NAME, 1), "undo brings the kept name back");
+}
+
+#[test]
 fn print_area_checks_explicit_targets_before_editing() {
     let mut s = three_print_sheets();
     let second_area = |s: &Session| s.doc().unwrap().wb.sheet(1).unwrap().print.print_area;
