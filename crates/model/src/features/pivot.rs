@@ -280,7 +280,7 @@ pub fn pivot_key(data_field: &str, items: &[(&str, &str, bool)]) -> String {
 
 #[derive(Default)]
 struct LookupInner {
-    cells: std::sync::OnceLock<Vec<PivotDataCell>>,
+    cells: std::sync::OnceLock<std::sync::Arc<Vec<PivotDataCell>>>,
     keys: std::sync::OnceLock<std::collections::HashMap<String, usize>>,
 }
 
@@ -293,12 +293,20 @@ pub struct PivotLookup(std::sync::Arc<LookupInner>);
 impl PivotLookup {
     /// The value cells, if they were set.
     pub fn cells(&self) -> Option<&[PivotDataCell]> {
-        self.0.cells.get().map(Vec::as_slice)
+        self.0.cells.get().map(|cells| cells.as_slice())
     }
 
     /// Sets the value cells (the first set wins) and returns them.
     pub fn set_cells(&self, cells: Vec<PivotDataCell>) -> &[PivotDataCell] {
-        self.0.cells.get_or_init(|| cells)
+        self.0.cells.get_or_init(|| std::sync::Arc::new(cells)).as_slice()
+    }
+
+    /// Give a staged calculation its own lazy slots. A fully indexed lookup needs no writes.
+    pub fn fork_if_lazy(&self) -> Option<Self> {
+        if self.0.keys.get().is_some() {
+            return None;
+        }
+        Some(Self(std::sync::Arc::new(LookupInner { cells: self.0.cells.clone(), keys: std::sync::OnceLock::new() })))
     }
 
     /// The cell with this value field and exactly these items, by hash.
@@ -398,6 +406,17 @@ impl Default for PivotTable {
 #[cfg(test)]
 mod pivot_lookup_tests {
     use super::*;
+
+    #[test]
+    fn staging_a_lazy_lookup_shares_cells_without_warming_the_original() {
+        let live = PivotLookup::default();
+        live.set_cells(vec![cell("Region", "East", Value::text("East"), 1)]);
+        let staged = live.fork_if_lazy().unwrap();
+        assert!(std::ptr::eq(live.cells().unwrap(), staged.cells().unwrap()));
+        assert!(staged.find("Sales", &[("Region", "East", false)]).is_some());
+        assert!(live.0.keys.get().is_none());
+        assert!(staged.fork_if_lazy().is_none());
+    }
 
     fn cell(field: &str, label: &str, value: Value, row: u32) -> PivotDataCell {
         PivotDataCell {

@@ -402,13 +402,26 @@ pub struct Ctx<'a> {
 }
 
 pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
+    edit_with_validation(s, f, None::<fn(&Workbook) -> Result<()>>)
+}
+
+/// A post-recalc validator can reject an edit before its workbook, calc state or logs are published.
+pub(crate) fn edit_with_validation<R>(
+    s: &mut Session,
+    f: impl FnOnce(&mut Ctx) -> Result<R>,
+    validate: Option<impl FnOnce(&Workbook) -> Result<()>>,
+) -> Result<R> {
     let d = s.doc_mut()?;
-    commit(d, |cx| {
-        let r = f(cx)?;
-        crate::tables::auto_expand_tables(cx);
-        crate::tables::sync_headers(cx);
-        Ok(r)
-    })
+    commit_with_validation(
+        d,
+        |cx| {
+            let r = f(cx)?;
+            crate::tables::auto_expand_tables(cx);
+            crate::tables::sync_headers(cx);
+            Ok(r)
+        },
+        validate,
+    )
 }
 
 fn wall_clock() -> std::time::Duration {
@@ -416,6 +429,14 @@ fn wall_clock() -> std::time::Duration {
 }
 
 pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
+    commit_with_validation(d, f, None::<fn(&Workbook) -> Result<()>>)
+}
+
+fn commit_with_validation<R>(
+    d: &mut DocState,
+    f: impl FnOnce(&mut Ctx) -> Result<R>,
+    validate: Option<impl FnOnce(&Workbook) -> Result<()>>,
+) -> Result<R> {
     // `GRIDCRAFT_PROFILE` timing, never on wasm where the clock traps. `elapsed` on the epoch
     // reads the wall clock without the (disallowed) `now`.
     let t0 = if cfg!(target_arch = "wasm32") { None } else { std::env::var_os("GRIDCRAFT_PROFILE").map(|_| wall_clock()) };
@@ -450,28 +471,21 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if wb.calc.precision_as_displayed {
         round_edited_as_displayed(&d.wb, &mut wb, &mut changed, structural);
     }
-    if let Some(log) = d.touched.as_mut() {
-        for (si, c) in changed.iter().take(TOUCH_LOG_LIMIT.saturating_sub(log.len())) {
-            if let Some(sh) = wb.sheet(*si) {
-                log.push((sh.name.clone(), *c));
-            }
-        }
-    }
-    if let Some(log) = d.edits.as_mut() {
-        log.extend(edits);
-    }
     if changed.len() <= 200_000 {
         fit_rows.extend(changed.iter().map(|(s, c)| (*s, c.row)));
     }
     if let Some(t0) = t0 {
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
+    let touch_keys = d.touched.as_ref().map(|log| changed.iter().take(TOUCH_LOG_LIMIT.saturating_sub(log.len())).copied().collect::<Vec<_>>());
+    let mut staged_calc = validate.as_ref().map(|_| d.calc.stage_edit());
+    let calc = staged_calc.as_mut().unwrap_or(&mut d.calc);
     if structural || recalc_all {
-        d.calc.recalc_all(&mut wb);
+        calc.recalc_all(&mut wb);
     } else {
         let mut seeds = changed;
         if rebuild_deps {
-            d.calc.rebuild(&wb);
+            calc.rebuild(&wb);
             // See `Ctx::grown`: in manual mode only the edited cells are calculated.
             if wb.calc.mode != gridcraft_model::CalcMode::Manual {
                 seeds.extend(grown);
@@ -479,9 +493,12 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         }
         // A command that rewrites a hidden name (a solver model, a custom view) recalculates the
         // formulas reading it as well, whether or not a table grew: see the `name_readers` module.
-        name_readers::recalc_after_name_changes(&mut d.calc, &mut wb, &d.wb, seeds);
+        name_readers::recalc_after_name_changes(calc, &mut wb, &d.wb, seeds);
     }
     controls::sync_linked_values(&mut wb);
+    if let Some(validate) = validate {
+        validate(&wb)?;
+    }
     if let Some(t0) = t0 {
         eprintln!("commit: + recalc {:?}", since(t0));
     }
@@ -502,6 +519,20 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     }
     if let Some(t0) = t0 {
         eprintln!("commit: + rows {:?}", since(t0));
+    }
+    if let (Some(log), Some(touch_keys)) = (d.touched.as_mut(), touch_keys) {
+        for (si, c) in touch_keys {
+            if let Some(sh) = wb.sheet(si) {
+                log.push((sh.name.clone(), c));
+            }
+        }
+    }
+    if let Some(log) = d.edits.as_mut() {
+        log.extend(edits);
+    }
+    if let Some(mut calc) = staged_calc {
+        calc.publish_staged_pivot_lookups(&mut wb);
+        d.calc = calc;
     }
     d.wb = std::sync::Arc::new(wb);
     d.selection = sel;

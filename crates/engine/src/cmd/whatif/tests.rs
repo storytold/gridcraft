@@ -340,6 +340,349 @@ fn consolidate_by_position_and_label() {
 }
 
 #[test]
+fn consolidate_leaves_text_only_numeric_results_blank_through_xlsx_reopen() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10, "text", 0]]})).unwrap();
+    let cases = [
+        ("average", 2, 10.0, None, 0.0),
+        ("sum", 3, 10.0, None, 0.0),
+        ("countNums", 4, 1.0, None, 1.0),
+        ("countnums", 5, 1.0, None, 1.0),
+        ("count", 6, 1.0, Some(1.0), 1.0),
+    ];
+    for (function, row, _, _, _) in cases {
+        let result = s.execute("data.consolidate", json!({"sources": ["A1:D1"], "destination": format!("F{row}"), "function": function})).unwrap();
+        assert_eq!(result["range"], json!(format!("F{row}:I{row}")), "{function}");
+    }
+
+    s.execute("cell.set", json!({"cell": "A8", "input": "=NA()"})).unwrap();
+    s.execute("data.consolidate", json!({"sources": ["A8"], "destination": "F8", "function": "countNums"})).unwrap();
+
+    let assert_results = |book: &Session| {
+        for (function, row, number, text_count, zero) in cases {
+            assert_eq!(v(book, &format!("F{row}")), Value::Number(number), "{function}: numeric input");
+            assert_eq!(v(book, &format!("G{row}")), text_count.map_or(Value::Empty, Value::Number), "{function}: text input");
+            assert_eq!(v(book, &format!("H{row}")), Value::Number(zero), "{function}: zero input");
+            assert_eq!(v(book, &format!("I{row}")), Value::Empty, "{function}: blank input");
+        }
+        assert_eq!(v(book, "A8"), Value::Error(gridcraft_core::CellError::NA));
+        assert_eq!(v(book, "F8"), Value::Number(0.0), "an error is not a number or a blank");
+    };
+
+    assert_results(&s);
+    let bytes = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = Session::new();
+    reopened.execute("file.open", json!({"name": "consolidated.xlsx", "base64": bytes["base64"]})).unwrap();
+    assert_results(&reopened);
+}
+
+#[test]
+fn consolidate_keeps_axis_labels_when_a_numeric_result_is_blank() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["", "Numbers", "Names", "Zeros"], ["North", 10, "text", 0]]})).unwrap();
+    let result = s
+        .execute("data.consolidate", json!({"sources": ["A1:D2"], "destination": "F1", "topRow": true, "leftColumn": true, "function": "sum"}))
+        .unwrap();
+    assert_eq!(result["range"], "F1:I2");
+    assert_eq!(v(&s, "G1"), Value::text("Numbers"));
+    assert_eq!(v(&s, "H1"), Value::text("Names"));
+    assert_eq!(v(&s, "I1"), Value::text("Zeros"));
+    assert_eq!(v(&s, "F2"), Value::text("North"));
+    assert_eq!(v(&s, "G2"), Value::Number(10.0));
+    assert_eq!(v(&s, "H2"), Value::Empty);
+    assert_eq!(v(&s, "I2"), Value::Number(0.0));
+}
+
+#[test]
+fn consolidate_refuses_blank_spill_outputs_before_writing_any_cells() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(1,2)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "text"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B3", "input": "=SEQUENCE(2,1)"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D4", "values": [[7, "text"]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "A4", "input": "99"})).unwrap();
+    s.execute("cell.set", json!({"cell": "G4", "input": "=10*B4"})).unwrap();
+    s.execute("cell.set", json!({"cell": "H1", "input": "redo marker"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+
+    let d = s.doc().unwrap();
+    let before = (d.revision, d.undo.len(), d.redo.len());
+    assert_eq!(before.2, 1);
+    for (source, destination, anchor, spill, formula) in [("D1", "B1", "A1", "B1", "=SEQUENCE(1,2)"), ("D4:E4", "A4", "B3", "B4", "=SEQUENCE(2,1)")] {
+        assert_eq!(n(&s, spill), 2.0);
+        let error = s.execute("data.consolidate", json!({"sources": [source], "destination": destination, "function": "sum"})).unwrap_err();
+        assert!(error.to_string().contains(&format!("spill from {anchor}")), "{error}");
+        assert_eq!(s.execute("cell.get", json!({"cell": anchor})).unwrap()["formula"], formula);
+        assert_eq!(s.execute("cell.get", json!({"cell": spill})).unwrap()["spilledFrom"], anchor);
+        assert_eq!(n(&s, spill), 2.0);
+        assert_eq!(n(&s, "A4"), 99.0, "the numeric result was not written");
+        assert_eq!(n(&s, "G4"), 20.0);
+        let d = s.doc().unwrap();
+        assert_eq!((d.revision, d.undo.len(), d.redo.len()), before);
+    }
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "H1"), Value::text("redo marker"));
+}
+
+#[test]
+fn consolidate_refuses_a_spill_that_grows_during_recalc_atomically() {
+    // The formula-backed size also checks that rejecting the replacement preserves its graph edge.
+    for size in ["2", "=C3"] {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "C3", "input": "2"})).unwrap();
+        s.execute("cell.set", json!({"cell": "B3", "input": size})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(B3,1)"})).unwrap();
+        s.execute("range.setValues", json!({"range": "D1", "values": [["text", 3]]})).unwrap();
+        s.execute("cell.set", json!({"cell": "G1", "input": "=SUM(A1:A3)"})).unwrap();
+        s.execute("cell.set", json!({"cell": "H1", "input": "redo marker"})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(v(&s, "A3"), Value::Empty);
+        assert_eq!(n(&s, "A2"), 2.0);
+        assert_eq!(n(&s, "G1"), 3.0);
+
+        let d = s.doc_mut().unwrap();
+        d.touched = Some(Vec::new());
+        d.edits = Some(Vec::new());
+        let wb = d.wb.clone();
+        let before = (d.revision, d.undo.len(), d.redo.len(), d.calc.last_recalc_cells);
+        assert_eq!(before.2, 1);
+        let events = (s.journal.len(), s.ui_requests.len());
+
+        let error = s.execute("data.consolidate", json!({"sources": ["D1:E1"], "destination": "A3", "function": "sum"})).unwrap_err();
+        assert!(error.to_string().contains("intended blank result at A3"), "{error}");
+        let d = s.doc().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&d.wb, &wb));
+        assert_eq!((d.revision, d.undo.len(), d.redo.len(), d.calc.last_recalc_cells), before);
+        assert!(d.touched.as_ref().unwrap().is_empty());
+        assert!(d.edits.as_ref().unwrap().is_empty());
+        assert_eq!((s.journal.len(), s.ui_requests.len()), events);
+        assert_eq!(v(&s, "A3"), Value::Empty);
+        assert_eq!(n(&s, "B3"), 2.0);
+        assert_eq!(n(&s, "G1"), 3.0);
+
+        let precedent = if size == "=C3" { "C3" } else { "B3" };
+        s.execute("cell.set", json!({"cell": precedent, "input": "3"})).unwrap();
+        assert_eq!(n(&s, "B3"), 3.0);
+        assert_eq!(n(&s, "A3"), 3.0);
+        assert_eq!(n(&s, "G1"), 6.0);
+        assert_eq!(s.execute("cell.get", json!({"cell": "A3"})).unwrap()["spilledFrom"], "A1");
+    }
+}
+
+#[test]
+fn consolidate_refuses_a_new_empty_spill_child_during_recalc_atomically() {
+    use gridcraft_core::CellError;
+
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["a", "x", 1], ["b", "x", 2], ["a", "y", 3]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "M3", "input": "99"})).unwrap();
+    s.execute("cell.set", json!({"cell": "K1", "input": "=PIVOTBY(A1:A3,B1:B3,C1:C3,LAMBDA(x,SUM(x)))"})).unwrap();
+    assert_eq!(v(&s, "K1"), Value::Error(CellError::Spill));
+    assert_eq!(v(&s, "M3"), Value::Number(99.0));
+    assert!(s.doc().unwrap().wb.active().unwrap().spill_anchor(CellRef::parse("M3").unwrap()).is_none());
+    s.execute("cell.set", json!({"cell": "O1", "input": "text"})).unwrap();
+    s.execute("cell.set", json!({"cell": "J1", "input": "redo marker"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+
+    let d = s.doc_mut().unwrap();
+    d.touched = Some(Vec::new());
+    d.edits = Some(Vec::new());
+    let wb = d.wb.clone();
+    let before = (d.revision, d.undo.len(), d.redo.len(), d.calc.last_recalc_cells);
+    assert_eq!(before.2, 1);
+    let events = (s.journal.len(), s.ui_requests.len());
+
+    let error = s.execute("data.consolidate", json!({"sources": ["O1"], "destination": "M3", "function": "sum"})).unwrap_err();
+    assert!(error.to_string().contains("blank result into the spill from K1"), "{error}");
+    let d = s.doc().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&d.wb, &wb));
+    assert_eq!((d.revision, d.undo.len(), d.redo.len(), d.calc.last_recalc_cells), before);
+    assert!(d.touched.as_ref().unwrap().is_empty());
+    assert!(d.edits.as_ref().unwrap().is_empty());
+    assert_eq!((s.journal.len(), s.ui_requests.len()), events);
+    assert_eq!(v(&s, "K1"), Value::Error(CellError::Spill));
+    assert_eq!(v(&s, "M3"), Value::Number(99.0));
+    assert!(d.wb.active().unwrap().spill_anchor(CellRef::parse("M3").unwrap()).is_none());
+
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "M3", "input": ""})).unwrap();
+    assert_eq!(v(&s, "K1"), Value::Empty);
+    assert_eq!(v(&s, "M3"), Value::Empty);
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().spill_anchor(CellRef::parse("M3").unwrap()), Some(CellRef::parse("K1").unwrap()));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().spill_anchor(CellRef::parse("N3").unwrap()), Some(CellRef::parse("K1").unwrap()));
+}
+
+#[test]
+fn consolidate_allows_blank_output_next_to_a_constant_spill() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(2,1)"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["text", 3]]})).unwrap();
+    s.execute("data.consolidate", json!({"sources": ["D1:E1"], "destination": "A3", "function": "sum"})).unwrap();
+    assert_eq!(n(&s, "A2"), 2.0);
+    assert_eq!(v(&s, "A3"), Value::Empty);
+    assert_eq!(n(&s, "B3"), 3.0);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "B3"), Value::Empty);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "A3"), Value::Empty);
+    assert_eq!(n(&s, "B3"), 3.0);
+}
+
+#[test]
+fn consolidate_keeps_xlsx_pivot_lookup_private_until_commit() {
+    use gridcraft_core::CellError;
+
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "M1", "values": [["Key", "Sales"], [0, 10], [2, 20]]})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "M1:N3", "destination": "D1", "rows": ["Key"], "values": ["Sales"]})).unwrap();
+    assert_eq!(n(&s, "D2"), 0.0);
+    assert_eq!(n(&s, "E2"), 10.0);
+    s.execute("cell.set", json!({"cell": "D2", "input": "1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "G2", "input": "1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "F1", "input": "=SEQUENCE(G2,1)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "J1", "input": r#"=GETPIVOTDATA("Sales",$D$1,"Key",0)+0*$G$2"#})).unwrap();
+    s.execute("range.setValues", json!({"range": "A5", "values": [[0, 10, "text", 0, 10, "text", 3], [0, 10, "text", 0, 10, "text", 1]]})).unwrap();
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    s.add_document(crate::DocState::new(wb, None, "Reopened".into(), crate::Trust::FromFile));
+
+    let original = s.doc().unwrap().wb.clone();
+    assert!(original.active().unwrap().pivots[0].data_index.cells().is_none());
+    assert_eq!(n(&s, "D2"), 1.0);
+    assert_eq!(v(&s, "F2"), Value::Empty);
+    assert_eq!(v(&s, "J1"), Value::Error(CellError::Ref));
+    let error = s.execute("data.consolidate", json!({"sources": ["A5:G5"], "destination": "A2", "function": "sum"})).unwrap_err();
+    assert!(error.to_string().contains("intended blank result at F2"), "{error}");
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &original));
+    assert!(original.active().unwrap().pivots[0].data_index.cells().is_none());
+    assert_eq!(n(&s, "D2"), 1.0);
+    assert_eq!(n(&s, "G2"), 1.0);
+    assert_eq!(v(&s, "F2"), Value::Empty);
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(v(&s, "J1"), Value::Error(CellError::Ref));
+    let before_repair = s.doc().unwrap().wb.clone();
+    assert!(before_repair.active().unwrap().pivots[0].data_index.cells().is_none());
+
+    s.execute("data.consolidate", json!({"sources": ["A6:G6"], "destination": "A2", "function": "sum"})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.wb.active().unwrap().pivots[0].data_index.cells().is_some());
+    assert!(before_repair.active().unwrap().pivots[0].data_index.cells().is_none());
+    assert_eq!(n(&s, "D2"), 0.0);
+    assert_eq!(n(&s, "J1"), 10.0);
+    assert_eq!(v(&s, "F2"), Value::Empty);
+
+    // Check the graph immediately after Consolidate, before Undo or Redo can rebuild it.
+    let mut calc = d.calc.clone();
+    let mut workbook = (*d.wb).clone();
+    let sheet = workbook.active_sheet();
+    let unrelated = CellRef::parse("Z1").unwrap();
+    workbook.sheet_mut(sheet).unwrap().set_value(unrelated, Value::Number(1.0));
+    calc.cells_changed(&mut workbook, &[(sheet, unrelated)]);
+    assert_eq!(calc.last_recalc_cells, 0);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(n(&s, "D2"), 1.0);
+    assert_eq!(v(&s, "J1"), Value::Error(CellError::Ref));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(n(&s, "J1"), 10.0);
+}
+
+#[test]
+fn consolidate_refuses_a_blank_that_table_headers_would_fill() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "B1", "values": [["Amount"], [7]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B1:B2", "header": true, "name": "Amounts"})).unwrap();
+    s.execute("cell.set", json!({"cell": "G1", "input": "=SUM(Amounts[Amount])"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D10", "values": [["text", 11]]})).unwrap();
+    s.execute("data.consolidate", json!({"sources": ["D10:E10"], "destination": "D12", "function": "sum"})).unwrap();
+    assert_eq!(v(&s, "D12"), Value::Empty);
+    assert_eq!(n(&s, "E12"), 11.0);
+    s.execute("cell.set", json!({"cell": "H1", "input": "redo marker"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(n(&s, "G1"), 7.0);
+
+    let d = s.doc_mut().unwrap();
+    d.touched = Some(Vec::new());
+    d.edits = Some(Vec::new());
+    let wb = d.wb.clone();
+    let selection = d.selection.clone();
+    let history = (d.revision, d.undo.len(), d.redo.len());
+    assert_eq!(history.2, 1);
+    let events = (s.journal.len(), s.ui_requests.len());
+    let error = s.execute("data.consolidate", json!({"sources": ["D10:E10"], "destination": "B1", "function": "sum"})).unwrap_err();
+    assert!(error.to_string().contains("intended blank result at B1"), "{error}");
+    let d = s.doc().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&d.wb, &wb));
+    assert_eq!((d.revision, d.undo.len(), d.redo.len()), history);
+    assert_eq!(d.selection, selection);
+    assert!(d.touched.as_ref().unwrap().is_empty());
+    assert!(d.edits.as_ref().unwrap().is_empty());
+    assert_eq!((s.journal.len(), s.ui_requests.len()), events);
+    assert_eq!(d.wb.active().unwrap().tables[0].columns[0].name, "Amount");
+    assert_eq!(v(&s, "B1"), Value::text("Amount"));
+    assert_eq!(v(&s, "C1"), Value::Empty);
+    assert_eq!(n(&s, "G1"), 7.0);
+    assert_eq!(s.execute("cell.get", json!({"cell": "G1"})).unwrap()["formula"], "=SUM(Amounts[Amount])");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&s, "H1"), Value::text("redo marker"));
+
+    s.execute("data.consolidate", json!({"sources": ["E10"], "destination": "B1", "function": "sum"})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text("11"));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().tables[0].columns[0].name, "11");
+    assert_eq!(n(&s, "G1"), 7.0);
+    s.execute("cell.set", json!({"cell": "B1", "input": ""})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text("Column1"));
+    assert_eq!(n(&s, "G1"), 7.0);
+}
+
+#[test]
+fn consolidate_can_replace_the_spill_anchor_and_undo_the_write() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(1,2)"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [[7, "text"]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "G1", "input": "=SUM(B1)"})).unwrap();
+
+    // A numeric-only write into the spill keeps the existing behavior.
+    s.execute("data.consolidate", json!({"sources": ["D1"], "destination": "B1", "function": "sum"})).unwrap();
+    assert_eq!(n(&s, "B1"), 7.0);
+    assert_eq!(v(&s, "A1"), Value::Error(gridcraft_core::CellError::Spill));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(n(&s, "B1"), 2.0);
+    assert_eq!(n(&s, "G1"), 2.0);
+
+    s.execute("data.consolidate", json!({"sources": ["D1:E1"], "destination": "A1", "function": "sum"})).unwrap();
+    let assert_replaced = |s: &Session| {
+        assert_eq!(n(s, "A1"), 7.0);
+        assert_eq!(v(s, "B1"), Value::Empty);
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.spill_anchor(CellRef::new(0, 1)).is_none());
+        assert_eq!(n(s, "G1"), 0.0);
+    };
+    assert_replaced(&s);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["formula"], "=SEQUENCE(1,2)");
+    assert_eq!(s.execute("cell.get", json!({"cell": "B1"})).unwrap()["spilledFrom"], "A1");
+    assert_eq!(n(&s, "B1"), 2.0);
+    assert_eq!(n(&s, "G1"), 2.0);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_replaced(&s);
+}
+
+#[test]
+fn consolidate_keeps_the_spill_anchor_in_the_unwritten_label_corner() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SEQUENCE(2,2)"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["", "Value"], ["Item", "text"]]})).unwrap();
+    let error = s
+        .execute("data.consolidate", json!({"sources": ["D1:E2"], "destination": "A1", "topRow": true, "leftColumn": true, "function": "sum"}))
+        .unwrap_err();
+    assert!(error.to_string().contains("spill from A1"), "{error}");
+    assert_eq!(n(&s, "B1"), 2.0);
+    assert_eq!(n(&s, "A2"), 3.0);
+    assert_eq!(n(&s, "B2"), 4.0);
+}
+
+#[test]
 fn advanced_filter_refuses_a_list_times_criteria_product_over_the_work_limit() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Name"], ["A"]]})).unwrap();
