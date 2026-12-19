@@ -869,6 +869,25 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn queries_list_dependencies_before_the_queries_that_read_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.xlsx");
+        let mut src = s();
+        src.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Qty"], ["East", 3], ["West", 4]]})).unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        // Saved in reverse dependency order: Second first, then its source Base.
+        dest.execute("data.getData", json!({"path": path, "queryName": "Second", "sourceRange": "A1:B3"})).unwrap();
+        dest.execute("data.getData", json!({"path": path, "queryName": "Base", "sourceRange": "A1:B3"})).unwrap();
+        // Give Second an append step reading Base's sheet; refreshing it now works.
+        dest.execute("data.getData", json!({"path": path, "refreshQuery": "Second", "steps": [{"op": "append", "sheet": "Base"}]})).unwrap();
+        let listed = dest.execute("data.queries", json!({})).unwrap();
+        let names: Vec<_> = listed["queries"].as_array().unwrap().iter().filter_map(|q| q["name"].as_str()).collect();
+        assert_eq!(names, ["Base", "Second"], "{listed}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn preview_and_transform_steps_apply_without_touching_the_document() {
         use gridcraft_core::{CellRef, Value};
         let dir = tempfile::tempdir().unwrap();

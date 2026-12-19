@@ -31,8 +31,38 @@ fn store(wb: &mut Workbook, queries: &[Json]) -> Result<()> {
     stash::set_json(wb, KEY, &json!(queries))
 }
 
+/// A query depends on another when an append or merge step reads the sheet
+/// the other query loads into. Connection-only queries have no sheet.
+fn depends_on(query: &Json, dependency: &Json) -> bool {
+    let Some(sheet) = dependency["sheet"].as_str() else { return false };
+    query["steps"].as_array().is_some_and(|steps| {
+        steps.iter().any(|step| {
+            matches!(step.get("op").and_then(Json::as_str), Some("append" | "merge")) && step.get("sheet").and_then(Json::as_str) == Some(sheet)
+        })
+    })
+}
+
+/// Dependencies first, stored order otherwise. A cycle keeps its stored
+/// order: refreshing is still attempted, and the failing query reports why.
+fn ordered(mut queries: Vec<Json>) -> Vec<Json> {
+    let mut emitted: Vec<Json> = Vec::new();
+    while !queries.is_empty() {
+        // Ready when every query it depends on has already been emitted.
+        let ready = queries.iter().position(|q| {
+            !queries.iter().any(|other| {
+                !std::ptr::eq(other, q)
+                    && depends_on(q, other)
+                    && !emitted.iter().any(|e| e["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(other["name"].as_str().unwrap_or(""))))
+            })
+        });
+        let next = queries.remove(ready.unwrap_or(0));
+        emitted.push(next);
+    }
+    emitted
+}
+
 pub(in crate::cmd::extra) fn list(s: &mut Session, _: &Json) -> Result<Json> {
-    Ok(json!({"queries":definitions(&s.doc()?.wb)?}))
+    Ok(json!({"queries":ordered(definitions(&s.doc()?.wb)?)}))
 }
 
 fn find(queries: &[Json], name: &str) -> Option<usize> {
