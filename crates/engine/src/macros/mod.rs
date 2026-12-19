@@ -24,16 +24,21 @@ pub mod run;
 
 /// Each prompt has its own identity. A weak snapshot avoids retaining old
 /// workbooks after edits. If the snapshot is gone, the retry must ask again.
+/// The `id` names this question alone: a reply must name it, so a delayed
+/// reply cannot consume a successor question for the same macro.
 #[derive(Clone, Debug)]
-pub struct OverwriteQuestion(Arc<Weak<Workbook>>);
+pub struct OverwriteQuestion {
+    pub id: u64,
+    snapshot: Arc<Weak<Workbook>>,
+}
 
 impl OverwriteQuestion {
-    pub(super) fn new(wb: &Arc<Workbook>) -> Self {
-        Self(Arc::new(Arc::downgrade(wb)))
+    pub(super) fn new_with_id(id: u64, wb: &Arc<Workbook>) -> Self {
+        Self { id, snapshot: Arc::new(Arc::downgrade(wb)) }
     }
 
     pub(super) fn matches(&self, wb: &Workbook) -> bool {
-        self.0.upgrade().is_some_and(|asked| asked.as_ref() == wb)
+        self.snapshot.upgrade().is_some_and(|asked| asked.as_ref() == wb)
     }
 }
 
@@ -42,17 +47,30 @@ impl crate::Session {
         self.macro_confirmations.get(&(doc, name.trim().to_ascii_lowercase())).cloned()
     }
 
+    /// The `id` of the pending question for this macro, for a reply to name.
+    pub fn overwrite_question_id(&self, doc: u64, name: &str) -> Option<u64> {
+        self.overwrite_question(doc, name).map(|question| question.id)
+    }
+
+    /// Mints a question for `wb` with the next id, which no question has had
+    /// before, for a caller about to store it as the pending entry.
+    pub(super) fn next_overwrite_question(&mut self, wb: &Arc<Workbook>) -> OverwriteQuestion {
+        let id = self.next_question_id;
+        self.next_question_id = self.next_question_id.wrapping_add(1);
+        OverwriteQuestion::new_with_id(id, wb)
+    }
+
     /// Whether the stored question for this macro is still the one a
     /// prompt displays: a newer question replaces the entry, so an older
     /// prompt's answer must not run against it.
     pub fn overwrite_question_matches(&self, doc: u64, name: &str, question: &OverwriteQuestion) -> bool {
-        self.overwrite_question(doc, name).is_some_and(|current| Arc::ptr_eq(&current.0, &question.0))
+        self.overwrite_question(doc, name).is_some_and(|current| Arc::ptr_eq(&current.snapshot, &question.snapshot))
     }
 
     /// Dismissing an older window must not cancel a newer prompt, even
     /// for the same macro. The handle also follows a rename.
     pub fn dismiss_overwrite_question(&mut self, question: &OverwriteQuestion) {
-        self.macro_confirmations.retain(|_, pending| !Arc::ptr_eq(&question.0, &pending.0));
+        self.macro_confirmations.retain(|_, pending| !Arc::ptr_eq(&question.snapshot, &pending.snapshot));
     }
 }
 

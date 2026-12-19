@@ -58,6 +58,9 @@ pub struct Question {
     pub params: Json,
     pub choices: Vec<(String, Json)>,
     overwrite: Option<gridcraft_engine::macros::OverwriteQuestion>,
+    /// The `id` of the pending overwrite question, sent back as `confirmId`
+    /// with the Overwrite choice so the reply names this question alone.
+    overwrite_id: Option<u64>,
 }
 
 /// The macros of the active workbook: (name, description, shortcut).
@@ -137,7 +140,7 @@ fn question_text(e: &str, prefix: &str) -> Option<String> {
 /// that needs approval; Overwrite, Shift Down or Shift Right for a macro whose output would land
 /// on data; OK (`overwrite: true`) for anything else. False when `e` is not a question.
 pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) -> bool {
-    let (text, choices) = if let Some(q) = question_text(e, "approve: ") {
+    let (text, mut choices) = if let Some(q) = question_text(e, "approve: ") {
         (q, vec![("Run".to_string(), json!({"approve": true}))])
     } else if let Some(q) = question_text(e, "confirm: ") {
         if id.starts_with("macro.") {
@@ -158,12 +161,20 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
         return false;
     };
     let doc = app.session.active().map_or(0, |d| d.uid);
-    let overwrite = if matches!(id, "macro.run" | "macro.debug") && choices.iter().any(|(_, p)| p["onConflict"] == "overwrite") {
-        params["name"].as_str().and_then(|name| app.session.overwrite_question(doc, name))
+    let (overwrite, overwrite_id) = if matches!(id, "macro.run" | "macro.debug") && choices.iter().any(|(_, p)| p["onConflict"] == "overwrite") {
+        let overwrite = params["name"].as_str().and_then(|name| app.session.overwrite_question(doc, name));
+        let overwrite_id = params["name"].as_str().and_then(|name| app.session.overwrite_question_id(doc, name));
+        (overwrite, overwrite_id)
     } else {
-        None
+        (None, None)
     };
-    app.macros.question = Some(Question { doc, title: title.into(), text, command: id.into(), params: params.clone(), choices, overwrite });
+    if let Some(confirm_id) = overwrite_id
+        && let Some((_, extra)) = choices.iter_mut().find(|(_, p)| p["onConflict"] == "overwrite")
+    {
+        extra["confirmId"] = json!(confirm_id);
+    }
+    app.macros.question =
+        Some(Question { doc, title: title.into(), text, command: id.into(), params: params.clone(), choices, overwrite, overwrite_id });
     true
 }
 
@@ -242,7 +253,8 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
     let stale_overwrite = q
         .overwrite
         .as_ref()
-        .is_some_and(|question| q.params["name"].as_str().is_none_or(|name| !app.session.overwrite_question_matches(q.doc, name, question)));
+        .is_some_and(|question| q.params["name"].as_str().is_none_or(|name| !app.session.overwrite_question_matches(q.doc, name, question)))
+        || q.overwrite_id.is_some_and(|id| q.params["name"].as_str().is_none_or(|name| app.session.overwrite_question_id(q.doc, name) != Some(id)));
     if let Some(choice) = &answer
         && let Some(question) = &q.overwrite
         && (app.session.active().is_none_or(|d| d.uid != q.doc) || choice.as_ref().is_none_or(|p| p["onConflict"] != "overwrite"))
@@ -515,6 +527,7 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
                     params: json!({"name": e.name}),
                     choices: vec![("Delete".into(), json!({}))],
                     overwrite: None,
+                    overwrite_id: None,
                 });
             }
             if ui.add_enabled(is_macro, egui::Button::new("Options…").min_size(w)).clicked()

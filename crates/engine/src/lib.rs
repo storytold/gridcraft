@@ -611,6 +611,9 @@ pub struct Session {
     pub macro_approvals: std::collections::HashSet<(u64, String)>,
     /// Pending questions keyed by workbook UID and case-insensitive macro name.
     pub(crate) macro_confirmations: std::collections::HashMap<(u64, String), macros::OverwriteQuestion>,
+    /// The next `id` for a pending overwrite question; never reused, so a
+    /// reply naming an old id can never match a newer question.
+    next_question_id: u64,
     /// The macro being debugged, between debugger actions.
     pub macro_debug: Option<macros::debug::Debugger>,
     /// How many times `view.defaultZoom` was given a percent. Like the preference it counts, a

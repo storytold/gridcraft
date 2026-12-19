@@ -888,7 +888,8 @@ impl Machine {
                 if g.ask {
                     // Fingerprint the run-start state this consent covers,
                     // so an Overwrite retry after a change re-asks.
-                    s.macro_confirmations.insert((self.doc, self.name.to_ascii_lowercase()), super::OverwriteQuestion::new(&g.start));
+                    let question = s.next_overwrite_question(&g.start);
+                    s.macro_confirmations.insert((self.doc, self.name.to_ascii_lowercase()), question);
                 }
                 return Err(StepError { confirm: g.ask, ..fail(msg) });
             }
@@ -1419,6 +1420,9 @@ pub struct Begun {
     /// requesting an overwrite afresh: only then may a pending entry be
     /// consumed.
     pub confirm_reply: bool,
+    /// The `id` of the question this reply answers (`confirmId`), if given:
+    /// a reply consumes a pending entry only when the entry has this id.
+    pub confirm_id: Option<u64>,
 }
 
 /// The checks before a run, on the active workbook: the macro exists, the policy allows it, the
@@ -1438,7 +1442,15 @@ pub fn begin(s: &mut Session, name: &str, p: &Json) -> Result<Begun> {
     let rule = conflict_rule(p, &m)?;
     let time_limit_ms = time_limit(p);
     let inputs = prepared.inputs_json(&s.doc()?.wb);
-    Ok(Begun { mac: m, prepared, rule, time_limit_ms, inputs, confirm_reply: p.get("confirmReply").and_then(Json::as_bool).unwrap_or(false) })
+    Ok(Begun {
+        mac: m,
+        prepared,
+        rule,
+        time_limit_ms,
+        inputs,
+        confirm_reply: p.get("confirmReply").and_then(Json::as_bool).unwrap_or(false),
+        confirm_id: p.get("confirmId").and_then(Json::as_u64),
+    })
 }
 
 /// The footprint check and the output rule, inside the run's undo group: an error when the macro
@@ -1455,16 +1467,19 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
     machine.time_limit_ms = b.time_limit_ms;
     let key = (b.prepared.doc, m.name.to_ascii_lowercase());
     if rule == OnConflict::Overwrite {
-        // Only a reply to a stored question may consume it. A fresh
-        // overwrite request runs as before, pending entries untouched.
-        if b.confirm_reply
-            && let Some(asked) = s.macro_confirmations.remove(&key)
-        {
+        // Only a reply naming a stored question may consume it: the entry
+        // must carry the reply's `confirmId` and still match the workbook.
+        // A missing entry, a mismatched id or a changed workbook re-asks
+        // with a fresh question, so a delayed or repeated reply never runs
+        // against a question it did not answer. A fresh overwrite request
+        // (no `confirmReply`) runs as before, pending entries untouched.
+        if b.confirm_reply {
             let Some(current) = s.docs.iter().find(|d| d.uid == b.prepared.doc).map(|d| d.wb.clone()) else {
                 return Err(EngineError::NoDocument);
             };
-            if !asked.matches(&current) {
-                let question = super::OverwriteQuestion::new(&current);
+            let asked = s.macro_confirmations.remove(&key);
+            if !asked.is_some_and(|q| Some(q.id) == b.confirm_id && q.matches(&current)) {
+                let question = s.next_overwrite_question(&current);
                 s.macro_confirmations.insert(key, question);
                 return Err(EngineError::Confirm(format!(
                     "The workbook changed while you were asked about macro '{}'. Check again and run it again with onConflict overwrite, shiftDown, shiftRight or fail",
@@ -1496,8 +1511,10 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
                 });
                 // Fingerprint the workbook this consent covers, so an
                 // Overwrite retry after a change re-asks instead of running.
-                if let Some(d) = s.docs.iter().find(|d| d.uid == b.prepared.doc) {
-                    s.macro_confirmations.insert(key, super::OverwriteQuestion::new(&d.wb));
+                let wb = s.docs.iter().find(|d| d.uid == b.prepared.doc).map(|d| d.wb.clone());
+                if let Some(wb) = wb {
+                    let question = s.next_overwrite_question(&wb);
+                    s.macro_confirmations.insert(key, question);
                 }
                 return Err(EngineError::Confirm(format!(
                     "Macro '{}' would write over cells that hold data ({what}).{unseen} Overwrite them, or run again with onConflict shiftDown, shiftRight or fail",
@@ -1626,6 +1643,9 @@ pub fn check_params(p: &Json, m: &Macro) -> Result<()> {
         if given(k).is_some_and(|v| !v.is_boolean()) {
             return refuse(format!("`{k}` must be true or false."));
         }
+    }
+    if given("confirmId").is_some_and(|v| v.as_u64().is_none()) {
+        return refuse("`confirmId` must be a whole number or null.".into());
     }
     if let Some(o) = given("output") {
         let ok = o.as_str().map(str::trim).is_some_and(|t| !t.is_empty() && t.chars().count() <= MAX_MACRO_REF && !t.chars().any(char::is_control));

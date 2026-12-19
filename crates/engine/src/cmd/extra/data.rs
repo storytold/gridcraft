@@ -802,7 +802,13 @@ mod tests {
             Value::Number(99.0)
         );
         // Consent given for the current state runs the refresh.
-        dest.execute("macro.run", json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite", "confirmReply": true})).unwrap();
+        let uid = dest.doc().unwrap().uid;
+        let confirm_id = dest.overwrite_question_id(uid, "RefreshStock").unwrap();
+        dest.execute(
+            "macro.run",
+            json!({"name": "RefreshStock", "approve": true, "onConflict": "overwrite", "confirmReply": true, "confirmId": confirm_id}),
+        )
+        .unwrap();
         assert_eq!(
             dest.doc()
                 .unwrap()
