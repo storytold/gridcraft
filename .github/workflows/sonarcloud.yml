@@ -20,5 +20,5 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main
     with:
       # Match the main CI gate so coverage exercises every glyph-sensitive UI case.
-      fonts-ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+      fonts-ref: c1db6d1a8ed772191241c3d185e2104be84d8691
     secrets: inherit
