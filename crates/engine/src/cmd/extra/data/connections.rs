@@ -14,7 +14,7 @@ fn problem(text: &str) -> EngineError {
     bad("data.getData", text)
 }
 
-fn definitions(wb: &Workbook) -> Result<Vec<Json>> {
+pub(in crate::cmd) fn definitions(wb: &Workbook) -> Result<Vec<Json>> {
     let Some(text) = stash::get(wb, KEY) else { return Ok(Vec::new()) };
     let saved: Vec<Json> = serde_json::from_str(&text).map_err(|_| problem("Cannot read this workbook's queries."))?;
     if saved.len() > 256 || saved.iter().any(|q| str_param(q, "name").is_none() || str_param(q, "path").is_none()) {
@@ -37,7 +37,8 @@ fn depends_on(query: &Json, dependency: &Json) -> bool {
     let Some(sheet) = dependency["sheet"].as_str() else { return false };
     query["steps"].as_array().is_some_and(|steps| {
         steps.iter().any(|step| {
-            matches!(step.get("op").and_then(Json::as_str), Some("append" | "merge")) && step.get("sheet").and_then(Json::as_str) == Some(sheet)
+            matches!(step.get("op").and_then(Json::as_str), Some("append" | "merge"))
+                && step.get("sheet").and_then(Json::as_str).is_some_and(|n| n.eq_ignore_ascii_case(sheet))
         })
     })
 }
@@ -102,7 +103,7 @@ pub(super) fn resolve(wb: &Workbook, p: &Json) -> Result<Option<Json>> {
 
 // Detect manual edits or movement between loads, including across an XLSX
 // round trip. This is a consistency check, not permission to open a file.
-fn stamp(sh: &Sheet, r: RangeRef) -> Result<String> {
+pub(in crate::cmd) fn stamp(sh: &Sheet, r: RangeRef) -> Result<String> {
     let mut state = 0xcbf29ce484222325_u64;
     for c in r.iter() {
         if sh.cell(c).is_some_and(|cell| cell.formula.is_some() || cell.py.is_some()) {

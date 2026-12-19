@@ -8,9 +8,12 @@ use gridcraft_dax::{
 };
 use serde::Deserialize;
 
-use crate::cmd::stash;
+use crate::cmd::{
+    extra::{saved_queries, stamp},
+    stash,
+};
 
-use super::{CellRef, EngineError, Json, Result, Session, create, edit, json, other, pv};
+use super::{CellRef, EngineError, Json, RangeRef, Result, Session, Sheet, create, edit, json, other, pv};
 
 #[derive(Clone, Deserialize)]
 struct Definition {
@@ -324,10 +327,50 @@ fn store_model_definitions(wb: &mut super::Workbook, definitions: &[Json]) -> Re
     stash::set_json(wb, MODEL_KEY, &json!(definitions))
 }
 
+/// A query may grow or shrink. Only follow an explicitly linked query at
+/// the original anchor; removing a connection leaves the imported cells.
+fn query_source(wb: &super::Workbook, queries: &[Json], name: &str, original: &str) -> Option<String> {
+    let q = queries.iter().find(|q| q["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))?;
+    let (index, initial) = pv::resolve_source(wb, original, wb.active_sheet()).ok()?;
+    let sheet = q["sheet"].as_str()?;
+    let range = RangeRef::parse(q["range"].as_str()?)?;
+    if wb.sheet_index(sheet)? != index || range.start != initial.start {
+        return None;
+    }
+    Some(format!("'{}'!{}", sheet.replace('\'', "''"), range.a1()))
+}
+
+fn model_source(wb: &super::Workbook, model: &str) -> Result<String> {
+    let table = model_definitions(wb)?
+        .into_iter()
+        .find(|d| d["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(model)))
+        .ok_or_else(|| problem(format!("No model table named '{model}'.")))?;
+    let source = table["source"].as_str().ok_or_else(|| problem("Missing model table source."))?;
+    if let Some(name) = table["query"].as_str() {
+        return query_source(wb, &saved_queries(wb)?, name, source)
+            .ok_or_else(|| problem(format!("The linked query for '{model}' is missing or has moved.")));
+    }
+    Ok(source.to_owned())
+}
+
 /// The model tables registered in this workbook: named ranges a model report
 /// can build from instead of typing a source range.
 pub(super) fn model_list(s: &mut Session, _: &Json) -> Result<Json> {
-    Ok(json!({"tables":model_definitions(&s.doc()?.wb)?}))
+    let wb = &s.doc()?.wb;
+    let mut tables = model_definitions(wb)?;
+    if tables.iter().any(|t| t["query"].is_string()) {
+        let queries = saved_queries(wb)?;
+        for table in &mut tables {
+            if let (Some(name), Some(source)) = (table["query"].as_str(), table["source"].as_str()) {
+                if let Some(current) = query_source(wb, &queries, name, source) {
+                    table["source"] = json!(current);
+                } else {
+                    table["missingQuery"] = json!(true);
+                }
+            }
+        }
+    }
+    Ok(json!({"tables":tables}))
 }
 
 pub(super) fn model_add(s: &mut Session, p: &Json) -> Result<Json> {
@@ -350,7 +393,13 @@ pub(super) fn model_add(s: &mut Session, p: &Json) -> Result<Json> {
         if saved.len() >= 64 {
             return Err(problem("This workbook already has 64 model tables."));
         }
-        let definition = json!({"name": name, "source": source});
+        let mut definition = json!({"name": name, "source": source});
+        if let Some(query) = p["query"].as_str().map(str::trim) {
+            if !query.eq_ignore_ascii_case(name) || query_source(&cx.wb, &saved_queries(&cx.wb)?, query, &source).is_none() {
+                return Err(problem("The model table must match the linked query destination."));
+            }
+            definition["query"] = json!(query);
+        }
         saved.push(definition.clone());
         store_model_definitions(&mut cx.wb, &saved)?;
         Ok(definition)
@@ -370,17 +419,37 @@ pub(super) fn model_remove(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+fn report_area(rows: u64, cols: u64) -> Result<RangeRef> {
+    if rows == 0 || cols == 0 || rows > u64::from(MAX_ROWS) || cols > u64::from(MAX_COLS) || rows * cols > 500_000 {
+        return Err(problem("Invalid linked report dimensions."));
+    }
+    Ok(RangeRef::new(CellRef::new(0, 0), CellRef::new(rows as u32 - 1, cols as u32 - 1)))
+}
+
+fn check_output(sheet: &Sheet, old: RangeRef, new: RangeRef) -> Result<String> {
+    if sheet.is_protected() || sheet.visibility != gridcraft_model::Visibility::Visible {
+        return Err(problem("The report sheet must be visible and unprotected."));
+    }
+    for area in [old, new] {
+        if sheet.tables.iter().any(|t| t.range.intersects(&area))
+            || sheet.pivots.iter().any(|p| p.last_range.is_some_and(|r| r.intersects(&area)))
+            || sheet.merges.iter().chain(sheet.spill_ranges.values()).any(|r| r.intersects(&area))
+            || sheet.cell_pictures.keys().any(|&c| area.contains(c))
+            || sheet.cells.iter_range(area).any(|(c, cell)| cell.has_content() && !old.contains(c))
+        {
+            return Err(problem("Refreshing would overwrite other content on the report sheet."));
+        }
+    }
+    stamp(sheet, old).map_err(|_| problem("The report contains a formula."))
+}
+
 pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let report = Report::deserialize(p).map_err(problem)?;
     let source = if let Some(model) = &report.model {
         if crate::cmd::str_param(p, "source").is_some_and(|t| !t.trim().is_empty()) {
             return Err(problem("Use a model table or a source range, not both."));
         }
-        model_definitions(&s.doc()?.wb)?
-            .into_iter()
-            .find(|d| d["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(model)))
-            .and_then(|d| d["source"].as_str().map(str::to_owned))
-            .ok_or_else(|| problem(format!("No model table named '{model}'.")))?
+        model_source(&s.doc()?.wb, model)?
     } else {
         create::source_param(s, p)?
     };
@@ -407,7 +476,11 @@ pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
             let mut params = p.clone();
             params["source"] = json!(source);
             let mut saved = definitions(&cx.wb)?;
-            saved.push(json!({"sheet": sheet_name, "params": params, "rows": height, "columns": width}));
+            if saved.len() >= 64 {
+                return Err(problem("This workbook already has 64 linked reports."));
+            }
+            let stamp = stamp(cx.sheet_mut(at)?, report_area(height as u64, width as u64)?)?;
+            saved.push(json!({"sheet": sheet_name, "params": params, "rows": height, "columns": width, "stamp":stamp}));
             store(&mut cx.wb, &saved)?;
         }
         cx.wb.set_active_sheet(at);
@@ -423,13 +496,14 @@ pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
 /// Re-render every linked model report from its stored definition and rewrite
 /// its sheet in place. Unlinked reports stay snapshots, as before.
 pub(super) fn refresh_linked(s: &mut Session) -> Result<Json> {
-    if s.doc()?.wb.protected_structure {
+    let mut saved = definitions(&s.doc()?.wb)?;
+    if !saved.is_empty() && s.doc()?.wb.protected_structure {
         return Err(other("The workbook is protected and cannot be changed."));
     }
-    let mut saved = definitions(&s.doc()?.wb)?;
     let mut refreshed = 0usize;
     let mut errors: Vec<Json> = Vec::new();
-    for definition in saved.iter_mut() {
+    for i in 0..saved.len() {
+        let definition = &saved[i];
         let Some(sheet_name) = definition["sheet"].as_str().map(str::to_owned) else { continue };
         let Some(index) = s.doc()?.wb.sheet_index(&sheet_name) else {
             errors.push(json!({"report": sheet_name, "error": "The report sheet is missing."}));
@@ -442,7 +516,11 @@ pub(super) fn refresh_linked(s: &mut Session) -> Result<Json> {
                 continue;
             }
         };
-        let source = match create::source_param(s, &definition["params"]) {
+        let resolved = match &report.model {
+            Some(model) => model_source(&s.doc()?.wb, model),
+            None => create::source_param(s, &definition["params"]),
+        };
+        let source = match resolved {
             Ok(src) => src,
             Err(e) => {
                 errors.push(json!({"report": sheet_name, "error": e.to_string()}));
@@ -456,35 +534,46 @@ pub(super) fn refresh_linked(s: &mut Session) -> Result<Json> {
                 continue;
             }
         };
-        let (old_rows, old_cols) = (definition["rows"].as_u64().unwrap_or(0) as usize, definition["columns"].as_u64().unwrap_or(0) as usize);
         let height = rows.len() + 1;
         let width = headers.len();
         let result = edit(s, |cx| {
+            let old = report_area(definition["rows"].as_u64().unwrap_or_default(), definition["columns"].as_u64().unwrap_or_default())?;
+            let new = report_area(height as u64, width as u64)?;
             let sheet = cx.sheet_mut(index)?;
-            for r in 0..old_rows {
-                for c in 0..old_cols {
-                    sheet.set_value(CellRef::new(r as u32, c as u32), Value::Empty);
-                }
+            let previous = check_output(sheet, old, new)?;
+            if !definition["stamp"].is_null() && definition["stamp"] != previous {
+                return Err(problem("The report output has changed. Restore it or create a new report."));
+            }
+            for c in old.iter().filter(|&c| !new.contains(c)) {
+                sheet.set_value(c, Value::Empty);
             }
             for (r, row) in std::iter::once(headers).chain(rows).enumerate() {
                 for (c, value) in row.into_iter().enumerate() {
                     sheet.set_value(CellRef::new(r as u32, c as u32), cell(value)?);
                 }
             }
+            // The cells and their saved extent must undo together.
+            let mut updated = saved.clone();
+            updated[i]["rows"] = json!(height);
+            updated[i]["columns"] = json!(width);
+            let current = stamp(sheet, new)?;
+            // Adopt older reports only when the re-render matches the existing
+            // output. An error here discards all writes in this edit.
+            if definition["stamp"].is_null() && (old != new || previous != current) {
+                return Err(problem("Cannot verify the previous output. Create a new report."));
+            }
+            updated[i]["stamp"] = json!(current);
+            store(&mut cx.wb, &updated)?;
             cx.structural = true;
-            Ok(())
+            Ok(updated)
         });
         match result {
-            Ok(()) => {
-                definition["rows"] = json!(height);
-                definition["columns"] = json!(width);
+            Ok(updated) => {
+                saved = updated;
                 refreshed += 1;
             }
             Err(e) => errors.push(json!({"report": sheet_name, "error": e.to_string()})),
         }
-    }
-    if refreshed > 0 {
-        crate::cmd::commit(s.doc_mut()?, |cx| store(&mut cx.wb, &saved))?;
     }
     Ok(json!({"refreshed": refreshed, "errors": errors}))
 }
@@ -599,6 +688,84 @@ mod tests {
                 .is_err()
         );
         assert!(s.execute("pivot.modelReport", json!({"model": "Missing", "measures": [{"name": "T", "formula": "SUM(Data[Price])"}]})).is_err());
+    }
+
+    #[test]
+    fn linked_model_reports_follow_the_registry_instead_of_a_stale_range() {
+        let mut s = sales();
+        s.execute("data.modelAdd", json!({"name": "Sales", "source": "A1:C4"})).unwrap();
+        s.execute(
+            "pivot.modelReport",
+            json!({"model": "Sales", "linked": true,
+            "measures": [{"name":"Total","formula":"SUM(Sales[Price])"}]}),
+        )
+        .unwrap();
+        s.execute("data.modelRemove", json!({"name": "Sales"})).unwrap();
+        let result = s.execute("data.refreshAll", json!({})).unwrap();
+        assert_eq!(result["refreshed"], 0);
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        s.execute("data.modelAdd", json!({"name": "Sales", "source": "Sheet1!A1:C3"})).unwrap();
+        assert_eq!(s.execute("data.refreshAll", json!({})).unwrap()["refreshed"], 1);
+        let sheet = s.doc().unwrap().wb.active().unwrap();
+        assert!(sheet.used_range().unwrap().iter().any(|c| sheet.value(c) == Value::Number(7.0)));
+    }
+
+    fn linked_sales() -> Session {
+        let mut s = sales();
+        s.execute(
+            "pivot.modelReport",
+            json!({
+                "source":"A1:C4", "rows":["Region"], "linked":true,
+                "measures":[{"name":"Total","formula":"SUM(Data[Price])"}]
+            }),
+        )
+        .unwrap();
+        s
+    }
+
+    #[test]
+    fn older_linked_report_adopts_matching_output_after_reopen() {
+        let s = linked_sales();
+        let mut wb = (*s.doc().unwrap().wb).clone();
+        let mut saved = definitions(&wb).unwrap();
+        saved[0].as_object_mut().unwrap().remove("stamp");
+        store(&mut wb, &saved).unwrap();
+        let (back, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap();
+        let mut reopened = Session::new();
+        reopened.add_document(crate::DocState::new(back, None, "Sales".into(), crate::Trust::Local));
+        assert_eq!(reopened.execute("data.refreshAll", json!({})).unwrap()["refreshed"], 1);
+        assert!(definitions(&reopened.doc().unwrap().wb).unwrap()[0]["stamp"].is_string());
+    }
+
+    #[test]
+    fn linked_refresh_preserves_manual_edits() {
+        let mut s = linked_sales();
+        s.execute("range.setValues", json!({"range":"B2","values":[[1234]]})).unwrap();
+        let result = s.execute("data.refreshAll", json!({})).unwrap();
+        assert_eq!(result["refreshed"], 0);
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(1, 1)), Value::Number(1234.0));
+    }
+
+    #[test]
+    fn growing_linked_report_preserves_neighbors_and_undo_restores_its_extent() {
+        let mut s = linked_sales();
+        let next = s.doc().unwrap().wb.active().unwrap().used_range().unwrap().end.row + 1;
+        let dest = CellRef::new(next, 0);
+        s.execute("range.setValues", json!({"range":dest.a1(),"values":[["note"]]})).unwrap();
+        let source = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).set_active_sheet(source);
+        s.execute("range.setValues", json!({"range":"A2","values":[["North"]]})).unwrap();
+        let result = s.execute("data.refreshAll", json!({})).unwrap();
+        assert_eq!(result["refreshed"], 0);
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).set_active_sheet(0);
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().value(dest), Value::Text("note".into()));
+        s.execute("range.setValues", json!({"range":dest.a1(),"values":[[null]]})).unwrap();
+        assert_eq!(s.execute("data.refreshAll", json!({})).unwrap()["refreshed"], 1);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().value(dest), Value::Empty);
+        assert_eq!(s.execute("data.refreshAll", json!({})).unwrap()["refreshed"], 1);
     }
 
     #[test]
