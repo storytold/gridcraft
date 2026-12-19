@@ -72,3 +72,52 @@ fn importing_saves_a_query_that_the_queries_pane_can_refresh() {
     assert_eq!(d.values.get("refreshQuery").and_then(serde_json::Value::as_str), Some(query["name"].as_str().unwrap()));
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn workbook_transform_survives_reopen_and_keyboard_refresh() {
+    use egui::{Event, Key, Modifiers};
+    let dir = std::env::temp_dir().join(format!("gridcraft-reopen-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("Input.xlsx");
+    let output = dir.join("Result.xlsx");
+    let write = |qty: i32| {
+        let mut s = crate::support::blank_session();
+        s.execute("range.setValues", json!({"range":"A1","values":[["Item","Qty"],["Pens",qty]]})).unwrap();
+        std::fs::write(&source, gridcraft_engine::io::save_bytes(&s.active().unwrap().wb, "Input.xlsx").unwrap()).unwrap();
+    };
+    write(2);
+    let mut h = crate::support::blank_harness(6);
+    let selected = source.clone();
+    h.state_mut().services.pick_source = Some(Box::new(move |kind| (kind == "workbook").then(|| selected.display().to_string())));
+    h.state_mut().open_dialog("open", json!({"getData":true,"sourceKind":"workbook"}));
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    handle(h.state_mut(), &ctx, "ui.dialog.set", &json!({"field":"steps","value":[{"op":"select","columns":["Qty"]}]}));
+    let result = handle(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({}));
+    assert!(matches!(result,Outcome::Done(v) if v["ok"]==true));
+    h.state_mut().run("file.save", json!({"path":output})).unwrap();
+    write(9);
+    let mut session = gridcraft_engine::Session::new();
+    session.execute("file.open", json!({"path":output})).unwrap();
+    let mut h = crate::support::harness(session, 6);
+    let value = |app: &gridcraft_ui_egui::SheetApp, row| {
+        let wb = &app.session.active().unwrap().wb;
+        wb.sheet(wb.sheet_index("Input").unwrap()).unwrap().value(CellRef::new(row, 0))
+    };
+    assert_eq!(value(h.state(), 0), Value::text("Qty"));
+    assert_eq!(value(h.state(), 1), Value::Number(2.));
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::Key {
+            key: Key::F5,
+            physical_key: Some(Key::F5),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::CTRL | Modifiers::COMMAND | Modifiers::ALT,
+        });
+    }
+    h.run_steps(3);
+    assert_eq!(value(h.state(), 1), Value::Number(9.), "{:?}", h.state().message);
+    std::fs::remove_file(source).unwrap();
+    std::fs::remove_file(output).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
