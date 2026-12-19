@@ -15,7 +15,7 @@ const NS_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/rela
 const NS_XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
 const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
-const SVG_EXT_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+const SVG_EXT_URI: &str = crate::drawing::SVG_BLIP_EXT_URI;
 
 fn png() -> Vec<u8> {
     let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -236,7 +236,10 @@ fn a_dangling_svg_relationship_warns_and_keeps_the_picture() {
 
 /// Rewrites the central-directory **uncompressed-size** field (u32 LE at record offset 24) of the
 /// named media entry, leaving every other byte of the archive untouched — a part that declares far
-/// more than it stores, as a truncated or corrupted package would.
+/// more than it stores, as a truncated or corrupted package would. Assumes the archive carries no
+/// ZIP64 extra fields: `make_zip` cannot emit them at these sizes, and the zip reader only consults
+/// them when the 32-bit slot holds the `0xFFFFFFFF` sentinel, so a future ZIP64-emitting writer
+/// would make this rewrite fail loudly at the size assertion rather than pass silently.
 fn rewrite_cd_uncompressed_size(bytes: &[u8], entry: &[u8], size: u32) -> Vec<u8> {
     const CD_SIG: u32 = 0x02014b50;
     let mut out = bytes.to_vec();
@@ -343,7 +346,7 @@ fn an_oversized_svg_vector_is_warned_and_the_sheet_survives() {
     let bytes = package_with_svg_picture(None);
     let oversized = rewrite_cd_uncompressed_size(&bytes, b"xl/media/image2.svg", 600 * 1024 * 1024);
     let (imported, report) = read_xlsx(&oversized).unwrap();
-    assert!(report.warnings.iter().any(|w| w.contains("is too large")), "the oversized vector is warned about: {:?}", report.warnings);
+    assert!(report.warnings.iter().any(|w| w.contains("was not read")), "the oversized vector is warned about: {:?}", report.warnings);
     let sheet = &imported.sheets[0];
     assert_eq!(sheet.value(CellRef::parse("A1").unwrap()), Value::Text("keep me".into()), "the sheet keeps its cells");
     let img = &sheet.images[0];

@@ -144,7 +144,7 @@ fn mime_for(name: &str) -> &'static str {
 
 /// Excel's drawing extension that carries an SVG picture's vector source beside its PNG fallback
 /// (`<a:ext uri="{96DAC541-…}"><asvg:svgBlip r:embed="…"/></a:ext>` under the blip).
-const SVG_BLIP_EXT_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+pub(crate) const SVG_BLIP_EXT_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 
 /// The size an SVG vector part may ask for. Bounded like the optional Python part
 /// (`python_part.rs`) so a failed read charges 64 MiB (+1) to the package budget
@@ -175,12 +175,14 @@ fn read_svg_blip(blip: &El, rels: &[crate::package::Rel], cx: &mut Ctx<'_>) -> R
     // charges a failed read the entire remaining allowance, and even the optional
     // read charged MAX_PART (512 MiB) per failure — two damaged parts sank the
     // 1 GB budget. The allowance is bounded like the optional Python part, and a
-    // damaged or oversized vector is recovery, not refusal: the raster fallback
-    // stands and the sheet survives. The recovery has a ceiling: each failed read
-    // still charges its allowance against the package budget, so once that budget
-    // is spent the package-wide limits refuse the workbook as they do everywhere
-    // else, and a vector read meeting a spent budget warns here but cannot keep the
-    // picture's raster (or any later read) alive.
+    // damaged or oversized vector is recovery, not refusal. The recovery has a
+    // ceiling: each damaged read still charges its allowance against the package
+    // budget (a part over the allowance charges nothing; a read meeting a spent
+    // budget spends the rest in one hit), so roughly fifteen damaged vectors fit
+    // before the budget is spent — and once it is, the package-wide limits refuse
+    // the workbook as they do everywhere else. A vector read meeting a spent
+    // budget warns here but cannot keep the picture's raster (or any later read)
+    // alive.
     match cx.pkg.read_optional_limited(&rel.target, MAX_SVG_PART_BYTES) {
         Ok(Some(data)) => Ok(Some(data.into())),
         Ok(None) => {
@@ -188,7 +190,7 @@ fn read_svg_blip(blip: &El, rels: &[crate::package::Rel], cx: &mut Ctx<'_>) -> R
             Ok(None)
         }
         Err(IoError::TooLarge(e)) => {
-            cx.warn(format!("an SVG picture's vector source ({}) is too large ({e}); the picture kept its raster fallback", rel.target));
+            cx.warn(format!("an SVG picture's vector source ({}) was not read ({e}); the picture kept its raster fallback", rel.target));
             Ok(None)
         }
         Err(e) => {

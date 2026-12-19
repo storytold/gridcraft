@@ -315,8 +315,8 @@ fn validate_xlsx_workbook(wb: &Workbook) -> Result<(), IoError> {
         .any(|sheet| sheet.images.iter().any(|img| img.svg.as_ref().is_some_and(|svg| svg.len() as u64 > crate::drawing::MAX_SVG_PART_BYTES)))
     {
         return Err(IoError::Format(format!(
-            "an SVG picture's vector source is larger than the {} the reader keeps; shrink it before saving as XLSX",
-            crate::drawing::MAX_SVG_PART_BYTES
+            "an SVG picture's vector source is larger than the {} MiB the reader keeps; shrink it before saving as XLSX",
+            crate::drawing::MAX_SVG_PART_BYTES / (1024 * 1024)
         )));
     }
     check_sheet_names(wb)
