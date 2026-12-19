@@ -1290,6 +1290,15 @@ fn identical_text_entry_is_a_noop_but_a_formula_is_not() {
 }
 
 #[test]
+fn entering_the_fallback_error_over_a_cell_picture_replaces_the_picture() {
+    let mut s = s();
+    insert_cell_picture(&mut s, "B2", "Picture");
+    assert!(cell_picture(&s, "B2").is_some());
+    s.execute("cell.set", json!({"cell": "B2", "input": "#VALUE!"})).unwrap();
+    assert!(cell_picture(&s, "B2").is_none());
+}
+
+#[test]
 fn redo_selects_the_redone_cell() {
     // #1855: type into A1..A3, click A1, undo, redo: the selection follows the edit to A3.
     let mut s = s();

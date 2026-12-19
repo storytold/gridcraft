@@ -148,8 +148,9 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     if !array {
         let mut probe = (*d.wb).clone();
         let cell = input_to_cell(&input, sheet, at, &mut probe)?;
+        let has_picture = d.wb.sheet(sheet).is_some_and(|sh| sh.cell_pictures.contains_key(&at));
         let same = match (&cell, d.wb.sheet(sheet).and_then(|sh| sh.cell(at))) {
-            (Some(new), Some(old)) => new.formula.is_none() && old.formula.is_none() && new == old,
+            (Some(new), Some(old)) => new.formula.is_none() && old.formula.is_none() && new == old && !has_picture,
             (None, None) => true,
             _ => false,
         };

@@ -2159,6 +2159,7 @@ fn a_script_step_that_only_opened_a_dialog_is_left_out_of_the_recording() {
     assert_eq!(v(&s, "B1").display(), "1");
     assert!(!s.take_ui_requests().iter().any(|q| matches!(q, crate::UiRequest::Dialog(..))));
 
+    set(&mut s, "B1", "");
     s.execute("macro.record", json!({"relative": false})).unwrap();
     s.execute("automate.runScript", json!({"name": "EditThenAsk"})).unwrap();
     s.recorder.as_mut().unwrap().ran.clear();
