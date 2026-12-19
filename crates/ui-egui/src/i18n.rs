@@ -194,6 +194,17 @@ impl Language {
         }
     }
 
+    /// The formula syntax for this language in `region`. A language with a formula table of its
+    /// own keeps it; any other takes the separators its region writes (a decimal comma means
+    /// `;` between arguments), as Excel takes them from the regional settings, not the language.
+    pub fn formula_locale_in(self, region: &gridcraft_engine::core::Region) -> gridcraft_engine::formula::FormulaLocale {
+        use gridcraft_engine::formula::FormulaLocale;
+        match self.formula_locale() {
+            FormulaLocale::En if region.decimal == ',' => FormulaLocale::Semicolon,
+            locale => locale,
+        }
+    }
+
     /// Translates an interface label; untranslated labels fall back to English.
     ///
     /// A label that needs two translations (Home's text "Orientation" vs Page Layout's print

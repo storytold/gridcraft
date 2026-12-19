@@ -248,7 +248,7 @@ fn capitalise(s: &str) -> String {
 /// The cell edit shows the formula as it is built; OK enters it, Cancel puts the edit back.
 pub(super) fn function_arguments(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     let language = app.ui.language;
-    let locale = app.editor.as_ref().map_or(language.formula_locale(), |e| e.locale);
+    let locale = app.editor.as_ref().map_or_else(|| app.formula_locale(), |e| e.locale);
     let name = text_value(d, "function");
     let p = params_of(&name, locale);
     let mut args = args_of(d, &p);
