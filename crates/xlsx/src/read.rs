@@ -60,6 +60,8 @@ pub struct Ctx<'a> {
     /// Whether GridCraft calculates a function, when the caller says: cell formulas wrapped by
     /// Google Sheets' export are then read as the formula inside (see [`crate::read_xlsx_with`]).
     pub known_function: Option<&'a dyn Fn(&str) -> bool>,
+    /// Values-only reading (see [`crate::ReadOptions::values_only`]).
+    pub values_only: bool,
     pub(crate) google_sheets_fallbacks: crate::fmla::GoogleSheetsFallbacks,
     /// The code of the workbook's Python cells, from its Python part.
     pub python: crate::python_part::ScriptsIn,
@@ -432,6 +434,7 @@ fn remember_imported_chart_tab(wb: &Workbook, active_rel: Option<&str>) {
 pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(Workbook, ReadReport), IoError> {
     let functions = opts.functions;
     let known_function = opts.known_function;
+    let values_only = opts.values_only;
     let pkg = Package::open(bytes)?;
     let mut cx = Ctx {
         pkg,
@@ -457,6 +460,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         legacy_formulas: vec![],
         shared_formula_bytes: 0,
         known_function,
+        values_only,
         google_sheets_fallbacks: Default::default(),
         python: Default::default(),
         chart_parts: vec![],

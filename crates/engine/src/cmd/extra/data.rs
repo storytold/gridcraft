@@ -227,7 +227,7 @@ fn check_saved_values(wb: &Workbook, source: &Source, warnings: &mut Vec<String>
     let mut missing = 0;
     for (_, cell) in sh.cells.iter_range(source.range) {
         has_data |= !cell.value.is_empty();
-        if cell.formula.is_some() && cell.value.is_empty() {
+        if (cell.formula.is_some() || cell.py.is_some()) && cell.value.is_empty() {
             missing += 1;
         }
     }
@@ -235,7 +235,7 @@ fn check_saved_values(wb: &Workbook, source: &Source, warnings: &mut Vec<String>
         return Err(EngineError::Other("The selected cells contain no saved values to import.".into()));
     }
     if missing != 0 {
-        warnings.push(format!("{missing} formulas had no saved result and were imported as blanks."));
+        warnings.push(format!("{missing} formulas and Python cells had no saved result and were imported as blanks."));
     }
     Ok(())
 }
@@ -327,7 +327,7 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
     {
         return Err(bad("data.getData", "Expected a workbook. Use File > Open to inspect a text or HTML report."));
     }
-    let (wb, mut warnings) = crate::io::open_bytes(path, &bytes)?;
+    let (wb, mut warnings) = crate::io::open_bytes_values_only(path, &bytes)?;
     if navigate {
         let mut result = workbook_sources(&wb);
         result["warnings"] = json!(warnings);
@@ -359,7 +359,11 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         if !source.table_header {
             json!({"sheet":name, "rows":src.height(), "cols":src.width()})
         } else {
-            as_table(s, name, src.height(), src.width())
+            let (result, warning) = as_table(s, name, src.height(), src.width());
+            if let Some(warning) = warning {
+                warnings.push(warning);
+            }
+            result
         }
     };
     if !warnings.is_empty() {
@@ -421,7 +425,7 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     let name = new_sheet(s, p)?;
     let sheet = s.doc()?.wb.active_sheet();
     write_parsed(s, sheet, CellRef::new(0, 0), &wb, 0, src)?;
-    Ok(as_table(s, name, src.height(), src.width()))
+    Ok(warn_partial(as_table(s, name, src.height(), src.width())))
 }
 
 /// The `delimiter` parameter as the byte the CSV reader splits at: one character other than a
@@ -515,7 +519,7 @@ fn write_json_rows(s: &mut Session, p: &Json, at: Option<(usize, CellRef)>, rows
     }
     let name = new_sheet(s, p)?;
     s.execute("range.setValues", json!({"range": "A1", "values": rows}))?;
-    Ok(as_table(s, name, h, w))
+    Ok(warn_partial(as_table(s, name, h, w)))
 }
 
 /// Writes the CSV reader's cells in `src` to `sheet` from `at`, as a paste replaces cells: each
@@ -527,18 +531,20 @@ fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, sou
     edit(s, |cx| {
         for c in src.iter() {
             let dest = CellRef::new(at.row + (c.row - src.start.row), at.col + (c.col - src.start.col));
-            match from.cell(c).filter(|cell| cell.value != Value::Empty) {
-                Some(cell) => {
+            // The displayed saved value, including a spill child's: `cell(c)` alone
+            // is empty under a spill. Formatting still comes from the stored cell.
+            let value = from.value(c);
+            if value.is_empty() {
+                cx.sheet_mut(sheet)?.remove_cell(dest);
+            } else {
+                let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
+                if let Some(cell) = from.cell(c) {
                     let format = &read.styles.get(cell.style).num_fmt;
-                    let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(dest)).unwrap_or_default();
                     if format.as_str() != "General" {
                         style = cx.wb.styles.derive(style, |st| st.num_fmt = format.clone());
                     }
-                    cx.sheet_mut(sheet)?.set_cell(dest, Cell { value: cell.value.clone(), formula: None, style, py: None });
                 }
-                None => {
-                    cx.sheet_mut(sheet)?.remove_cell(dest);
-                }
+                cx.sheet_mut(sheet)?.set_cell(dest, Cell { value, formula: None, style, py: None });
             }
             cx.changed.push((sheet, dest));
         }
@@ -567,11 +573,29 @@ fn new_sheet(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// The imported block at A1 of the new sheet as a table with a header row, its columns fitted.
-fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> Json {
+/// When table creation fails (a generated name already taken, say) the data is still imported:
+/// the caller reports it as a warning and the result says no table was made, instead of
+/// returning ordinary success for a partial import.
+/// Attaches an `as_table` warning to its result, for callers with no warnings channel of their own.
+fn warn_partial((mut result, warning): (Json, Option<String>)) -> Json {
+    if let Some(warning) = warning {
+        result["warnings"] = json!([warning]);
+    }
+    result
+}
+
+fn as_table(s: &mut Session, name: Json, rows: u32, cols: u32) -> (Json, Option<String>) {
     let range = RangeRef::new(CellRef::new(0, 0), CellRef::new(rows.saturating_sub(1), cols.saturating_sub(1)));
-    let _ = s.execute("insert.table", json!({"range": range.a1(), "header": true}));
+    let warning = match s.execute("insert.table", json!({"range": range.a1(), "header": true})) {
+        Ok(_) => None,
+        Err(e) => Some(format!("The data was imported, but the table could not be created: {e}")),
+    };
     let _ = s.execute("home.autofitColumnWidth", json!({"cols": RangeRef::cols(0, cols.saturating_sub(1)).a1()}));
-    json!({"sheet": name, "rows": rows, "cols": cols})
+    let mut result = json!({"sheet": name, "rows": rows, "cols": cols});
+    if warning.is_some() {
+        result["table"] = json!(false);
+    }
+    (result, warning)
 }
 
 pub(super) fn from_table_range(s: &mut Session, p: &Json) -> Result<Json> {
@@ -829,5 +853,80 @@ mod tests {
         // Small imports still work.
         let out = s.execute("data.getData", json!({"text": r#"[{"a": 1}, {"b": 2}]"#})).unwrap();
         assert_eq!((out["rows"].as_u64(), out["cols"].as_u64()), (Some(3), Some(2)), "{out}");
+    }
+
+    #[test]
+    fn write_parsed_copies_spill_values_as_plain_values() {
+        use super::write_parsed;
+        use gridcraft_core::{CellRef, RangeRef, Value};
+        use gridcraft_model::{Cell, Formula, Workbook};
+        // A source whose B2 holds only a spill from the B1 formula.
+        let mut read = Workbook::new();
+        {
+            let sh = read.sheet_mut(0).unwrap();
+            let mut anchor = Cell::formula(Formula::new("SEQUENCE(2)"));
+            anchor.value = Value::Number(1.0);
+            sh.cells.set(CellRef::new(0, 1), anchor);
+            sh.spill.insert(CellRef::new(1, 1), Value::Number(2.0));
+            sh.spill_ranges.insert(CellRef::new(0, 1), RangeRef::new(CellRef::new(0, 1), CellRef::new(1, 1)));
+        }
+        let mut dest = s();
+        let range = write_parsed(&mut dest, 0, CellRef::new(0, 0), &read, 0, RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 1))).unwrap();
+        assert_eq!(range.a1(), "A1:B2");
+        let sh = dest.doc().unwrap().wb.sheet(0).unwrap();
+        assert_eq!(sh.value(CellRef::new(1, 1)), Value::Number(2.0));
+        assert!(sh.cell(CellRef::new(0, 1)).unwrap().formula.is_none(), "imports stay values only");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn uncached_python_cell_warns_like_a_formula() {
+        use gridcraft_core::{CellRef, Value};
+        use gridcraft_model::{Cell, PyCode, StyleId};
+        let mut src = s();
+        {
+            let wb = std::sync::Arc::make_mut(&mut src.doc_mut().unwrap().wb);
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.set_cell(
+                CellRef::parse("A1").unwrap(),
+                Cell { value: Value::Empty, formula: None, style: StyleId::DEFAULT, py: Some(std::sync::Arc::new(PyCode::new("1"))) },
+            );
+            sh.set_cell(CellRef::parse("A2").unwrap(), Cell::value(Value::Number(7.0)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("py.xlsx");
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        let out = dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:A2"})).unwrap();
+        assert!(out["warnings"].as_array().into_iter().flatten().any(|w| w.as_str().is_some_and(|t| t.contains("Python"))), "{out}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_table_name_taken_by_a_defined_name_reports_a_partial_import() {
+        use gridcraft_core::{CellRef, Value};
+        use gridcraft_model::DefinedName;
+        let mut src = s();
+        src.execute("home.insertSheet", json!({"name": "Report"})).unwrap();
+        src.execute("range.setValues", json!({"range": "A1", "values": [["Qty"], [42]]})).unwrap();
+        src.execute("insert.table", json!({"range": "A1:A2", "name": "Items", "header": true})).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.xlsx");
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        // "Table1" is the name a new table would get; a defined name holds it.
+        std::sync::Arc::make_mut(&mut dest.doc_mut().unwrap().wb).names_mut().push(DefinedName {
+            name: "Table1".into(),
+            scope: None,
+            formula: "$A$1".into(),
+            comment: String::new(),
+            hidden: false,
+        });
+        let out = dest.execute("data.getData", json!({"path": path, "sourceTable": "Items", "sheet": "Inventory"})).unwrap();
+        assert_eq!(out["table"], json!(false));
+        assert!(out["warnings"].as_array().is_some_and(|w| !w.is_empty()), "{out}");
+        let sh = dest.doc().unwrap().wb.sheet_index("Inventory").and_then(|i| dest.doc().unwrap().wb.sheet(i)).unwrap();
+        assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::Number(42.0));
+        assert!(sh.tables.is_empty());
     }
 }

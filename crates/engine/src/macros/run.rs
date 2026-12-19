@@ -466,6 +466,10 @@ pub struct Machine {
     pub last_params: Option<Json>,
     /// Files the run wrote ("step 1 (file.exportCsv)"): rolling the run back doesn't take them back.
     pub wrote_files: Vec<String>,
+    /// Warnings returned by steps (a Get Data refresh that wrote blanks, say):
+    /// carried in the run result, since the unattended caller never sees the
+    /// queued messages.
+    pub warnings: Vec<String>,
     /// Repeat and If bodies by the path of their frame: a body is copied the first time its step
     /// runs, not on every pass.
     bodies: HashMap<String, Arc<Vec<Step>>>,
@@ -575,6 +579,7 @@ impl Machine {
             partial: None,
             last_params: None,
             wrote_files: Vec::new(),
+            warnings: Vec::new(),
             bodies: HashMap::new(),
             param_bytes: 0,
             guard: None,
@@ -854,6 +859,11 @@ impl Machine {
                 UiRequest::OpenUrl(_) => blocked = Some(format!("{id} would open a web page, which macros don't do.")),
                 UiRequest::EditCell(_) | UiRequest::InsertName(_) => {}
                 m @ UiRequest::Message(_) => s.ui_requests.push(m),
+            }
+        }
+        if let Ok(v) = &r {
+            if let Some(warnings) = v.get("warnings").and_then(Json::as_array) {
+                self.warnings.extend(warnings.iter().filter_map(Json::as_str).map(str::to_owned));
             }
         }
         r.map_err(|e| fail(e.to_string()))?;
@@ -1515,6 +1525,9 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
                     }
                     if shifted {
                         out["shifted"] = json!(b.rule.name());
+                    }
+                    if !machine.warnings.is_empty() {
+                        out["warnings"] = json!(machine.warnings);
                     }
                     Ok(out)
                 }
