@@ -96,6 +96,35 @@ fn a_day_first_date_and_time_is_read_day_first() {
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
 
+/// #4531: CSV fields padded with a no-break space stay text, including dates and date-times in a
+/// date-enabled column and times in a time column, while unpadded neighbours and vertical-tab
+/// padding still parse.
+#[test]
+fn unicode_padded_dates_and_times_stay_text() {
+    let src = "When,At\n\
+        03/04/2026,10:30\n\
+        \u{a0}12/01/2026\u{a0},\u{a0}11:45\u{a0}\n\
+        31/05/2026,12:00\n\
+        \u{a0}6/7/2026 08:15\u{a0},01:00\n";
+    let (wb, report) = read_csv_with_report(src.as_bytes(), &CsvOptions::default()).unwrap();
+    // "When" is day first because of 31/05; padded fields do not take part in that inference.
+    assert_eq!(v(&wb, 1, 0), date(2026, 4, 3));
+    assert_eq!(v(&wb, 2, 0), Value::text("\u{a0}12/01/2026\u{a0}"));
+    assert_eq!(v(&wb, 3, 0), date(2026, 5, 31));
+    assert_eq!(v(&wb, 4, 0), Value::text("\u{a0}6/7/2026 08:15\u{a0}"));
+    // The time column keeps the padded times as text, with their padding.
+    assert_eq!(v(&wb, 1, 1), Value::Number(10.5 / 24.0));
+    assert_eq!(v(&wb, 2, 1), Value::text("\u{a0}11:45\u{a0}"));
+    assert_eq!(v(&wb, 3, 1), Value::Number(0.5));
+    assert_eq!(v(&wb, 4, 1), Value::Number(1.0 / 24.0));
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+    // The vertical tab is ASCII whitespace to Excel: a vertical-tab-padded CSV date still reads as
+    // a date, matching typed input.
+    let wb = read_csv("When\n\u{0b}31/05/2026\u{0b}\n".as_bytes(), &CsvOptions::default()).unwrap();
+    assert_eq!(v(&wb, 1, 0), date(2026, 5, 31));
+}
+
 #[test]
 fn iso_dates_are_not_reordered_by_their_column() {
     let wb = read_csv(b"When\n31/05/2026\n2026-03-04\n", &CsvOptions::default()).unwrap();
