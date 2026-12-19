@@ -73,8 +73,9 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   and locale data. The OS settings are read once per launch. In File › Options › General,
   **Regional format** defaults to **System**; choosing a named region overrides the OS without
   changing the interface language. A `--region TAG` flag overrides the choice for one launch.
-  A number formatted with the other convention is not silently reinterpreted. Formula names
-  and argument punctuation, text coercion, clipboard/CSV formats, XLSX and machine input remain
+  GridCraft reads a number only in the selected convention; it does not guess another one.
+  For example, `1,234` means 1.234 with a decimal comma, or 1234 with a grouping comma.
+  Formula names and argument punctuation, text coercion, clipboard/CSV formats, XLSX and machine input remain
   on their existing paths. Browser sessions without a host formatting region and headless
   sessions without `--region` still default to en-US.
 - **Regional date-text formulas.** `DATEVALUE` and `TIMEVALUE` use the shared
