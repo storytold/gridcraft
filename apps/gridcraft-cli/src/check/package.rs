@@ -6,6 +6,11 @@ const MAX_XML_PART: u64 = 64 * 1024 * 1024;
 /// Most zip entries looked at while validating a written package.
 const MAX_ENTRIES: usize = 200_000;
 
+/// Most elements and attributes, counted together, collected from one XML part: each becomes heap
+/// strings, so the byte cap alone lets a 64 MB part of tiny elements or attributes expand to about a
+/// gigabyte.
+const MAX_XML_ITEMS: usize = 1_000_000;
+
 /// Decompressed bytes that comparing one package's relationship kinds may read in total: the
 /// relationship parts themselves and the targets whose content is checked.
 const RELATIONSHIP_BUDGET: u64 = 512 * 1024 * 1024;
@@ -28,13 +33,17 @@ fn xml_elements(xml: &[u8]) -> Result<Vec<XmlElement>, String> {
     let mut reader = quick_xml::Reader::from_reader(xml);
     let mut buf = Vec::new();
     let mut out = Vec::new();
+    let mut items = 0usize;
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                let attrs = e
+                // Attributes past what is left aren't collected: the element itself already goes over.
+                let left = MAX_XML_ITEMS.saturating_sub(items);
+                let attrs: Vec<(String, String)> = e
                     .attributes()
                     .with_checks(false)
                     .flatten()
+                    .take(left)
                     .map(|a| {
                         let v = match a.normalized_value(quick_xml::XmlVersion::Explicit1_0) {
                             Ok(v) => v.into_owned(),
@@ -43,6 +52,10 @@ fn xml_elements(xml: &[u8]) -> Result<Vec<XmlElement>, String> {
                         (local_name(a.key.as_ref()).to_string(), v)
                     })
                     .collect();
+                items += 1 + attrs.len();
+                if items > MAX_XML_ITEMS {
+                    return Err(format!("more than {MAX_XML_ITEMS} elements and attributes"));
+                }
                 out.push((local_name(e.name().as_ref()).to_string(), attrs));
             }
             Ok(Event::Eof) => break,
@@ -379,6 +392,28 @@ mod tests {
     use std::io::Write as _;
 
     use super::*;
+
+    #[test]
+    fn xml_elements_rejects_too_many_elements() {
+        let mut xml = b"<r>".to_vec();
+        for _ in 0..MAX_XML_ITEMS {
+            xml.extend_from_slice(b"<a/>");
+        }
+        xml.extend_from_slice(b"</r>");
+        assert!(xml_elements(&xml).is_err());
+        assert_eq!(xml_elements(b"<r><a/></r>").map(|v| v.len()), Ok(2));
+    }
+
+    #[test]
+    fn xml_elements_rejects_too_many_attributes() {
+        let mut xml = b"<r".to_vec();
+        for _ in 0..MAX_XML_ITEMS {
+            xml.extend_from_slice(b" a=\"\"");
+        }
+        xml.extend_from_slice(b"/>");
+        assert!(xml_elements(&xml).is_err());
+        assert_eq!(xml_elements(b"<r a=\"1\" b=\"2\"/>").map(|v| v.len()), Ok(1));
+    }
 
     /// A package with `count` relationship parts of `size` bytes each, none of them describing an
     /// existing part.
