@@ -45,6 +45,51 @@ pub(crate) fn canonical(
     Ok(text.to_string())
 }
 
+/// Presents a failed localized formula entry without exposing parser token internals.
+/// The input is the exact text held by the editor, and parse positions are relative to the
+/// formula body (after `=` when present).
+pub(crate) fn entry_error(text: &str, error: &ParseError, locale: FormulaLocale, language: Language) -> String {
+    if locale == FormulaLocale::En {
+        return error.to_string();
+    }
+
+    let body = text.strip_prefix('=').unwrap_or(text);
+    let pos = error.pos.min(body.len());
+    let separator_position = unexpected_function_argument_start(body, pos, error, locale);
+    let display_pos = separator_position.unwrap_or(pos);
+    let prefix_chars = body.get(..display_pos).map_or(0, |prefix| prefix.chars().count());
+    let equals = if text.starts_with('=') { 1 } else { 0 };
+    let char_position = prefix_chars + equals + 1;
+    let position = char_position.to_string();
+
+    // The parser uses a comma in its canonical grammar. Only replace that expectation with the
+    // active locale's function separator when this is the specific function-argument error;
+    // unrelated parse errors must not suggest a delimiter change.
+    let template = if separator_position.is_some() && !text.contains(locale.list_separator()) {
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments."
+    } else {
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}."
+    };
+    let separator = locale.list_separator().to_string();
+    language.tr_fill(template, &[("formula", text), ("position", &position), ("separator", &separator)])
+}
+
+/// Finds the comma-led number token consumed before the parser reports an argument error. Return
+/// its source start so the diagnostic can point to the actual rejected separator.
+fn unexpected_function_argument_start(body: &str, pos: usize, error: &ParseError, locale: FormulaLocale) -> Option<usize> {
+    if locale.decimal_separator() == locale.list_separator() {
+        return None;
+    }
+    let found = error.msg.strip_prefix("expected `,` or `)`, found ")?;
+    let tokens = formula::lexer::tokenize_locale(body, locale).ok()?;
+    let current = tokens.iter().position(|token| token.start == pos)?;
+    let offending = tokens[..current].iter().rev().find(|token| !matches!(token.tok, formula::lexer::Tok::Space))?;
+    (matches!(offending.tok, formula::lexer::Tok::Number(_))
+        && format!("{:?}", offending.tok) == found
+        && body.get(offending.start..offending.end).is_some_and(|source| source.starts_with(locale.decimal_separator())))
+    .then_some(offending.start)
+}
+
 pub(crate) fn display(text: &str, locale: FormulaLocale, wb: &Workbook, sheet: usize) -> String {
     // English (and every language without a formula table) shows the stored text, `_xludf.`
     // prefixes aside, and skips a parse per frame.
@@ -154,6 +199,75 @@ mod tests {
     /// The hint for `name`, empty when there is none.
     fn sig(name: &str, locale: FormulaLocale, language: Language) -> String {
         signature(name, locale, language).unwrap_or_default()
+    }
+
+    #[test]
+    fn localized_formula_errors_quote_typed_input_and_use_the_active_separator() {
+        let formula = "=SUMA(1,2,3)";
+        let workbook = Workbook::new();
+        let cell = CellRef::parse("A1").unwrap();
+        let error = canonical(formula, FormulaLocale::Es, &workbook, 0, cell).unwrap_err();
+        let spanish = entry_error(formula, &error, FormulaLocale::Es, Language::Es);
+        assert!(spanish.starts_with("Hay un problema con esta fórmula:"), "{spanish}");
+        assert!(spanish.contains("“=SUMA(1,2,3)”"), "{spanish}");
+        assert!(spanish.contains("“;” entre los argumentos de función"), "{spanish}");
+        assert!(spanish.contains("carácter 10"), "the hint points to the rejected comma: {spanish}");
+        assert!(!spanish.contains("Number("), "{spanish}");
+
+        let spaced = "=SUMA(1,2,3 )";
+        let spaced_error = canonical(spaced, FormulaLocale::Es, &workbook, 0, cell).unwrap_err();
+        let spaced_message = entry_error(spaced, &spaced_error, FormulaLocale::Es, Language::Es);
+        assert!(spaced_message.contains("“;” entre los argumentos de función"), "{spaced_message}");
+        assert!(spaced_message.contains("carácter 10"), "whitespace before `)` does not move the hint: {spaced_message}");
+
+        let polish_error = canonical(formula, FormulaLocale::Pl, &workbook, 0, cell).unwrap_err();
+        let polish = entry_error(formula, &polish_error, FormulaLocale::Pl, Language::Pl);
+        assert!(polish.starts_with("Wystąpił problem z tą formułą:"), "{polish}");
+        assert!(polish.contains("“=SUMA(1,2,3)”"), "{polish}");
+        assert!(polish.contains("“;” między argumentami funkcji"), "{polish}");
+        assert!(!polish.contains("Number("), "{polish}");
+    }
+
+    #[test]
+    fn localized_formula_errors_do_not_recommend_a_separator_for_other_parse_errors() {
+        let error = ParseError { msg: "unexpected end of formula".into(), pos: 5 };
+        let message = entry_error("=SUMA(", &error, FormulaLocale::Es, Language::Es);
+        assert!(message.contains("cerca del carácter"), "{message}");
+        assert!(!message.contains("entre los argumentos"), "{message}");
+
+        let message = entry_error("=SUMA(", &error, FormulaLocale::Pl, Language::Pl);
+        assert!(message.starts_with("Wystąpił problem z tą formułą:"), "{message}");
+        assert!(message.contains("Sprawdź tę formułę w pobliżu znaku"), "{message}");
+
+        // A formula that already uses the localized separator may have a different syntax error
+        // (for example, a decimal mark); do not tell the user to replace it.
+        let error = ParseError { msg: "expected `,` or `)`, found Word(\".5\")".into(), pos: 8 };
+        let message = entry_error("=SUMA(1.5;2)", &error, FormulaLocale::Es, Language::Es);
+        assert!(message.contains("“=SUMA(1.5;2)”"), "{message}");
+        assert!(!message.contains("entre los argumentos"), "{message}");
+
+        // A decimal-dot error with no semicolon must not be diagnosed as an argument separator.
+        let workbook = Workbook::new();
+        let cell = CellRef::parse("A1").unwrap();
+        let decimal = "=SUMA(1.5)";
+        let error = canonical(decimal, FormulaLocale::Es, &workbook, 0, cell).unwrap_err();
+        let message = entry_error(decimal, &error, FormulaLocale::Es, Language::Es);
+        assert!(message.contains("“=SUMA(1.5)”"), "{message}");
+        assert!(!message.contains("entre los argumentos"), "{message}");
+        assert_eq!(entry_error("=SUM(1,2)", &error, FormulaLocale::En, Language::En), error.to_string());
+    }
+
+    #[test]
+    fn localized_formula_error_uses_effective_candidate_and_its_character_position() {
+        let retained_draft = "=SUMA(1,";
+        let effective_candidate = "=SUMA(1,2,3)";
+        let error = ParseError { msg: "expected `,` or `)`, found Number(0.3)".into(), pos: 7 };
+
+        let message = entry_error(effective_candidate, &error, FormulaLocale::Es, Language::Es);
+        assert!(message.contains("“=SUMA(1,2,3)”"), "{message}");
+        assert!(!message.contains(&format!("“{retained_draft}”")), "{message}");
+        assert!(message.contains("carácter 9"), "{message}");
+        assert_eq!(retained_draft, "=SUMA(1,", "formatting an effective candidate does not mutate the editor draft");
     }
 
     /// Hints keep the formula syntax's name and separators and translate the argument names

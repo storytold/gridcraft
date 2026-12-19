@@ -3,7 +3,7 @@ use super::{
     AutoFilter, CellRef, EngineError, FilterCriterion, Json, Ordering, RangeRef, Result, Session, Sheet, Value, Workbook, bad, bool_param, col_param,
     data_target, edit, json,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 // ---------------------------------------------------------------- filter
 
@@ -453,18 +453,50 @@ fn table_filter_range(t: &gridcraft_model::Table) -> Option<RangeRef> {
     (end_row >= t.range.start.row).then(|| RangeRef::new(t.range.start, CellRef::new(end_row, t.range.end.col)))
 }
 
-/// Precomputed per-criterion stats, blank flags, and lowercased value sets for evaluating a filter over rows.
+struct ValueKeys {
+    labels: HashMap<String, bool>,
+    formatted: HashMap<u32, String>,
+}
+
+impl ValueKeys {
+    /// Marks which criterion spellings are displayed labels, including past the checklist's cap.
+    /// Retains the formatted values so applying the filter or building the checklist can reuse them.
+    fn new(wb: &Workbook, sh: &Sheet, range: RangeRef, col: u32, values: &[String]) -> Self {
+        let mut labels: HashMap<_, _> = values.iter().map(|value| (filter_case_key(value.trim()), false)).collect();
+        let mut remaining = labels.len();
+        let mut formatted = HashMap::new();
+        for row in range.start.row.saturating_add(1)..=range.end.row {
+            if remaining == 0 {
+                break;
+            }
+            let cell = CellRef::new(row, col);
+            let Some(v) = sh.value_ref(cell).filter(|v| !filter_dropdown_blank(v)) else { continue };
+            let shown = formatted_value(wb, sh, cell, v);
+            let text = display_text(wb, sh, cell, &shown);
+            if let Some(is_label) = labels.get_mut(&filter_case_key(text.trim()))
+                && !*is_label
+            {
+                *is_label = true;
+                remaining -= 1;
+            }
+            formatted.insert(row, shown);
+        }
+        Self { labels, formatted }
+    }
+}
+
+/// Precomputed per-criterion statistics, blank flags, and value keys for evaluating rows.
 struct PreparedFilter<'a> {
     range: RangeRef,
     criteria: &'a [(u32, FilterCriterion)],
     criterion_blanks: Vec<bool>,
-    criterion_values: HashMap<usize, HashSet<String>>,
+    criterion_values: HashMap<usize, ValueKeys>,
     col_stats: HashMap<usize, (Option<f64>, f64)>,
 }
 
 impl<'a> PreparedFilter<'a> {
-    /// Precomputes blank flags, value lookup sets, Top10 thresholds, and column averages once before evaluating rows.
-    fn new(sh: &Sheet, af_range: RangeRef, criteria: &'a [(u32, FilterCriterion)]) -> Self {
+    /// Precomputes blank flags, value keys, Top10 thresholds, and column averages before evaluating rows.
+    fn new(wb: &Workbook, sh: &Sheet, af_range: RangeRef, criteria: &'a [(u32, FilterCriterion)]) -> Self {
         let range = RangeRef::new(af_range.start, CellRef::new(af_range.end.row.min(gridcraft_core::MAX_ROWS - 1), af_range.end.col));
         let criterion_blanks = criteria
             .iter()
@@ -476,9 +508,13 @@ impl<'a> PreparedFilter<'a> {
         let criterion_values = criteria
             .iter()
             .enumerate()
-            .filter_map(|(i, (_, c))| match c {
-                FilterCriterion::Values { values, .. } => Some((i, values.iter().map(|v| filter_case_key(v.trim())).collect())),
-                _ => None,
+            .filter_map(|(i, (off, c))| {
+                let FilterCriterion::Values { values, identities, .. } = c else { return None };
+                if identities.iter().any(|id| !id.starts_with("fmtws:")) {
+                    return None;
+                }
+                let col = range.start.col.checked_add(*off)?;
+                Some((i, ValueKeys::new(wb, sh, range, col, values)))
             })
             .collect();
         let mut col_stats = HashMap::new();
@@ -505,6 +541,10 @@ impl<'a> PreparedFilter<'a> {
         Self { range, criteria, criterion_blanks, criterion_values, col_stats }
     }
 
+    fn preformatted(&self, i: usize, row: u32) -> Option<&str> {
+        self.criterion_values.get(&i)?.formatted.get(&row).map(String::as_str)
+    }
+
     /// Evaluates a single criterion `(i, off, crit)` on `row`. `known_shown` is the cell's formatted
     /// value when the caller already has it; otherwise the cell is formatted at most once, and only
     /// for criteria that read its text.
@@ -527,7 +567,7 @@ impl<'a> PreparedFilter<'a> {
         let c = CellRef::new(row, col);
         let v = sh.value(c);
         let formatted = std::cell::OnceCell::new();
-        let shown = || known_shown.unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)).as_str());
+        let shown = || known_shown.or_else(|| self.preformatted(i, row)).unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)));
         let text = || display_text(wb, sh, c, shown());
         match crit {
             FilterCriterion::Values { values, blanks, identities } => {
@@ -544,9 +584,13 @@ impl<'a> PreparedFilter<'a> {
                     if has_primary {
                         row_matches_primary_identities(wb, sh, c, &v, shown, identities)
                     } else {
-                        self.criterion_values
-                            .get(&i)
-                            .is_some_and(|set| set.contains(&filter_case_key(text().trim())) || set.contains(&filter_case_key(v.display().trim())))
+                        self.criterion_values.get(&i).is_some_and(|keys| {
+                            keys.labels.contains_key(&filter_case_key(text().trim()))
+                                || keys.labels.get(&filter_case_key(v.display().trim())).is_some_and(|is_label| {
+                                    // Show Formulas changes the label, not the ability to filter by the result.
+                                    !*is_label || (sh.show_formulas && visible_formula_text(wb, sh, c).is_some())
+                                })
+                        })
                     }
                 };
                 if pre_migration {
@@ -675,8 +719,8 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
         }
         let unhide: Vec<u32> = if let Some(sh) = wb.sheet(si) {
             let after_specs = collect_sheet_filters(sh);
-            let old_prepared: Vec<_> = before_filters.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
-            let new_prepared: Vec<_> = after_specs.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
+            let old_prepared: Vec<_> = before_filters.iter().map(|(r, c)| PreparedFilter::new(wb, sh, *r, c)).collect();
+            let new_prepared: Vec<_> = after_specs.iter().map(|(r, c)| PreparedFilter::new(wb, sh, *r, c)).collect();
             sh.rows
                 .iter()
                 .filter(|(_, info)| info.hidden)
@@ -741,7 +785,7 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
 /// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.
 fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, criteria: &[(u32, FilterCriterion)]) {
     let hide: Vec<(u32, bool)> = if let Some(sh) = wb.sheet(sheet) {
-        let prepared = PreparedFilter::new(sh, af_range, criteria);
+        let prepared = PreparedFilter::new(wb, sh, af_range, criteria);
         (prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).map(|row| (row, !prepared.row_passes(wb, sh, row, false))).collect()
     } else {
         return;
@@ -876,7 +920,7 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
         Some((_, (_, FilterCriterion::Values { identities, .. }))) if !identities.is_empty() => Some(identities.as_slice()),
         _ => None,
     };
-    let prepared = PreparedFilter::new(sh, af.range, &af.criteria);
+    let prepared = PreparedFilter::new(wb, sh, af.range, &af.criteria);
     type ChoiceBucket = ((u8, i64, String), FilterChoice, (String, &'static str));
     let mut seen: std::collections::BTreeMap<Option<String>, ChoiceBucket> = std::collections::BTreeMap::new();
     // Imported end rows cannot add choices beyond the grid either.
@@ -898,13 +942,19 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
             continue;
         }
         // Each row is formatted once; its label, identity and checkbox all reuse the text.
-        let shown = formatted_value(wb, sh, c, &v);
-        let t = display_text(wb, sh, c, &shown);
-        let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, Some(&shown)));
-        let base = cell_base_token(&v, &shown);
+        let formatted;
+        let shown = if let Some(shown) = selected.and_then(|(i, _)| prepared.preformatted(i, row)) {
+            shown
+        } else {
+            formatted = formatted_value(wb, sh, c, &v);
+            &formatted
+        };
+        let t = display_text(wb, sh, c, shown);
+        let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, Some(shown)));
+        let base = cell_base_token(&v, shown);
         let split_formulas = sh.show_formulas || selected_identities.is_some_and(|ids| ids.iter().any(|id| id_splits_base(id, &base)));
         let split_fmtws = true;
-        let id = cell_identity_token(wb, sh, c, &base, &shown, split_formulas, split_fmtws);
+        let id = cell_identity_token(wb, sh, c, &base, shown, split_formulas, split_fmtws);
         let val_trimmed = v.display().trim().to_string();
         let formula_src = visible_formula_text(wb, sh, c);
         let has_visible_formula = sh.show_formulas && formula_src.is_some();
@@ -1244,5 +1294,15 @@ mod unicode_filter_tests {
         assert_eq!(format_calls(|| drop(filter_choices(&wb, 0, 0))), non_blank, "with a criterion on the column");
         assert_eq!(filter_choices(&wb, 0, 0), expected(false));
         assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying the criterion");
+
+        // A canonical spelling with no matching label needs the whole column scanned before
+        // checking rows. The scan's formatted text is reused by both consumers.
+        s.execute("data.filterBy", json!({"column": "A", "values": ["1.5"]})).unwrap();
+        let mut wb = (*s.doc().unwrap().wb).clone();
+        let mut choices = Vec::new();
+        assert_eq!(format_calls(|| choices = filter_choices(&wb, 0, 0)), non_blank, "with a criterion without identities");
+        assert_eq!(choices.iter().filter(|c| c.checked).map(|c| c.label.as_str()).collect::<Vec<_>>(), ["1.50"]);
+        assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying a criterion without identities");
+        assert!(!wb.active().unwrap().is_row_hidden(1) && wb.active().unwrap().is_row_hidden(2));
     }
 }

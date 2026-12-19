@@ -5,10 +5,11 @@ use gridcraft_model::{Orientation, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cell_param_on, cmd, edit, f64_param, has_doc, str_param,
-    target_range, target_sheet, u32_param,
+    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cell_param_on, cmd, edit, f64_param, has_doc, split_sheet,
+    str_param, target_range, target_sheet, u32_param,
 };
 
+/// Register view, application-region and page-layout commands with their undo and query behavior.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -72,11 +73,38 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!("view.rightToLeft", "Sheet Right-to-Left", ["Page Layout", "Sheet Options"], None, "{on?}", has_doc, |s, p| sheet_flag(s, p, "rtl")),
         cmd!(noundo "view.zoom", "Zoom", ["View", "Zoom"], None, "{percent: 10..400}", has_doc, zoom),
+        cmd!(
+            query "view.defaultZoom",
+            "Default Zoom for New Workbooks",
+            ["File", "Options", "General"],
+            None,
+            "{percent?: 10..400} → {percent} (application preference for new blank workbooks)",
+            always,
+            default_zoom
+        ),
         cmd!(noundo "view.zoom100", "100%", ["View", "Zoom"], None, "{}", has_doc, |s, _| zoom(s, &json!({"percent": 100}))),
+        cmd!(
+            query "options.defaultAccounting",
+            "Default Accounting Currency",
+            [],
+            None,
+            "{currency?: USD|EUR|GBP|CHF, position?: auto|before|after}",
+            always,
+            default_accounting
+        ),
         cmd!(query "view.formulaBar", "Formula Bar", ["View", "Show"], None, "{on?: bool}", always, |s, p| {
             s.prefs.formula_bar = bool_param(p, "on").unwrap_or(!s.prefs.formula_bar);
             Ok(json!({"on": s.prefs.formula_bar}))
         }),
+        cmd!(
+            noundo "app.region",
+            "Region",
+            [],
+            None,
+            "{region?: \"en-US\"|\"en-GB\"|\"en-IN\"|\"es-ES\"|\"de-DE\"|\"fr-FR\"|\"it-IT\"|\"pt-BR\"|\"pt-PT\"|\"ru-RU\"|\"cs-CZ\"|\"ja-JP\"|\"ko-KR\"|\"zh-CN\"|\"zh-TW\"} — sets the region used by DATEVALUE and TIMEVALUE; recalculates open workbooks without changing their dirty state. Refresh PivotTables separately. Input commands and display stay en-US; independent of interface language and not stored in XLSX. Without `region` reports the current one → {region, name, decimal, group, dateOrder, shortDate, longDate, available: [tags]}",
+            always,
+            region
+        ),
         cmd!(
             query "view.statusBar",
             "Customize Status Bar",
@@ -88,15 +116,10 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "view.zoomToSelection", "Zoom to Selection", ["View", "Zoom"], None, "{viewWidth?, viewHeight?, fitZoomMultiplier?: a factor in (0,1] applied after fitting}", has_doc, zoom_selection),
         cmd!("pageLayout.orientation", "Orientation", ["Page Layout", "Page Setup"], None, "{orientation: portrait|landscape}", has_doc, orientation),
-        cmd!(
-            "pageLayout.size",
-            "Size",
-            ["Page Layout", "Page Setup"],
-            None,
-            "{paper: Letter|Legal|A0|A1|A2|A4|A3|A5|A6|Tabloid|Executive|Ledger|B4|B5|B6|B4 (ISO)|B5 (ISO)|B6 (ISO)|Japanese Postcard|Japanese Double Postcard|Japanese Envelope #3|Japanese Envelope #4|Japanese Envelope Kaku #2|Japanese Envelope Kaku #3|Statement|Envelope #10|Envelope DL (B4/B5/B6 are the JIS sizes)}",
-            has_doc,
-            paper
-        ),
+        CommandSpec {
+            params: super::print::PAPER_COMMAND_PARAMS.size.as_str(),
+            ..cmd!("pageLayout.size", "Size", ["Page Layout", "Page Setup"], None, "", has_doc, paper)
+        },
         cmd!(
             "pageLayout.margins",
             "Margins",
@@ -111,7 +134,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Print Area",
             ["Page Layout", "Page Setup", "Print Area"],
             None,
-            "{range?, clear?: bool}",
+            "{sheet?: name or zero-based index, range?: A1:B2 or Sheet!A1:B2 (required when setting an inactive sheet), clear?: bool}",
             has_doc,
             print_area
         ),
@@ -171,6 +194,30 @@ pub fn specs() -> Vec<CommandSpec> {
             theme
         ),
     ]
+}
+
+/// Sets or reports the formula date-text region; never opens a dialog.
+fn region(s: &mut Session, p: &Json) -> Result<Json> {
+    let r = match str_param(p, "region") {
+        Some(tag) => s.set_region(tag)?,
+        None if p.get("region").is_some_and(|v| !v.is_null()) => return Err(bad("app.region", "`region` must be a tag such as \"pt-BR\"")),
+        None => s.region(),
+    };
+    let order = match r.date_order {
+        gridcraft_core::region::DateOrder::Mdy => "MDY",
+        gridcraft_core::region::DateOrder::Dmy => "DMY",
+        gridcraft_core::region::DateOrder::Ymd => "YMD",
+    };
+    Ok(json!({
+        "region": r.tag,
+        "name": r.name,
+        "decimal": r.decimal.to_string(),
+        "group": r.group.to_string(),
+        "dateOrder": order,
+        "shortDate": r.short_date,
+        "longDate": r.long_date,
+        "available": gridcraft_core::region::all().iter().map(|r| r.tag).collect::<Vec<_>>(),
+    }))
 }
 
 fn freeze_panes(s: &mut Session, p: &Json) -> Result<Json> {
@@ -264,6 +311,29 @@ fn show_objects(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// Sets the application-wide Accounting preferences without needing a workbook.
+fn default_accounting(s: &mut Session, p: &Json) -> Result<Json> {
+    // An explicit null reads as "not given", as for the other optional parameters.
+    if p.get("currency").is_some_and(|v| !v.is_null() && !matches!(v.as_str(), Some("USD" | "EUR" | "GBP" | "CHF"))) {
+        return Err(bad("options.defaultAccounting", "currency must be USD, EUR, GBP or CHF"));
+    }
+    if p.get("position").is_some_and(|v| !v.is_null() && !matches!(v.as_str(), Some("auto" | "before" | "after"))) {
+        return Err(bad("options.defaultAccounting", "position must be auto, before or after"));
+    }
+
+    if let Some(currency) = str_param(p, "currency") {
+        s.prefs.default_accounting_currency = currency.into();
+    }
+    if let Some(position) = str_param(p, "position") {
+        s.prefs.accounting_symbol_position = position.into();
+    }
+
+    Ok(json!({
+        "currency": s.prefs.default_accounting_currency,
+        "position": s.prefs.accounting_symbol_position
+    }))
+}
+
 fn status_bar(s: &mut Session, p: &Json) -> Result<Json> {
     let st = &mut s.prefs.status_bar;
     for (key, flag) in [
@@ -286,6 +356,18 @@ fn status_bar(s: &mut Session, p: &Json) -> Result<Json> {
         "maximum": st.maximum,
         "sum": st.sum,
     }))
+}
+
+/// Read or change the default zoom without modifying an open workbook.
+fn default_zoom(s: &mut Session, p: &Json) -> Result<Json> {
+    if let Some(value) = p.get("percent") {
+        let percent =
+            value.as_u64().filter(|n| (10..=400).contains(n)).ok_or_else(|| bad("view.defaultZoom", "percent must be an integer from 10 to 400"))?;
+        s.prefs.default_zoom = percent as u16;
+        s.default_zoom_writes = s.default_zoom_writes.saturating_add(1);
+    }
+    // A stored value outside the range is read as new workbooks use it.
+    Ok(json!({"percent": s.prefs.default_zoom.clamp(10, 400)}))
 }
 
 fn zoom(s: &mut Session, p: &Json) -> Result<Json> {
@@ -405,10 +487,30 @@ fn margins(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn print_area(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "pageLayout.printArea";
     let clear = bool_param(p, "clear").unwrap_or(false);
+    let range = str_param(p, "range").or_else(|| str_param(p, "cell"));
+    let explicit_sheet = p.get("sheet").filter(|v| !v.is_null());
+    if let Some(sheet) = explicit_sheet
+        && !sheet.is_string()
+        && !sheet.as_u64().is_some_and(|i| usize::try_from(i).is_ok())
+    {
+        return Err(bad(CMD, "`sheet` must be a sheet name or zero-based index"));
+    }
+    let si = target_sheet(s, p)?;
+    let wb = &s.doc()?.wb;
+    // The shared resolver gives an explicit sheet precedence. Require agreement before editing.
+    if explicit_sheet.is_some()
+        && let Some((Some(name), _)) = range.map(split_sheet)
+        && wb.sheet_index(&name) != Some(si)
+    {
+        return Err(bad(CMD, format!("range names sheet `{name}`, which does not match `sheet`")));
+    }
+    if !clear && range.is_none() && si != wb.active_sheet() {
+        return Err(bad(CMD, "`range` is required when setting the print area of an inactive sheet"));
+    }
     let r = target_range(s, p)?;
     edit(s, |cx| {
-        let si = cx.sheet_index();
         cx.sheet_mut(si)?.print.print_area = if clear { None } else { Some(r) };
         Ok(Json::Null)
     })
@@ -724,6 +826,29 @@ mod tests {
     }
 
     #[test]
+    fn default_accounting_preferences_work_through_the_engine() {
+        let mut s = Session::new();
+        assert!(s.commands().iter().any(|c| c.id == "options.defaultAccounting"));
+
+        let defaults = json!({"currency": "USD", "position": "auto"});
+        assert_eq!(s.execute("options.defaultAccounting", json!({})).unwrap(), defaults);
+
+        let changed = json!({"currency": "EUR", "position": "after"});
+        assert_eq!(s.execute("options.defaultAccounting", changed.clone()).unwrap(), changed);
+
+        assert!(s.execute("options.defaultAccounting", json!({"currency": "JPY", "position": "before"})).is_err());
+        assert!(s.execute("options.defaultAccounting", json!({"position": "invalid"})).is_err());
+        // An explicit null is "not given".
+        assert_eq!(
+            s.execute("options.defaultAccounting", json!({"currency": null, "position": "before"})).unwrap(),
+            json!({"currency": "EUR", "position": "before"})
+        );
+        s.execute("options.defaultAccounting", json!({"position": "after"})).unwrap();
+        assert_eq!(s.prefs.default_accounting_currency, "EUR");
+        assert_eq!(s.prefs.accounting_symbol_position, "after");
+    }
+
+    #[test]
     fn zoom_to_selection_applies_display_compensation_after_capping_fit() {
         let mut s = Session::new();
         s.new_workbook();
@@ -830,6 +955,74 @@ mod tests {
         // A prefs.json saved before the option existed keeps the formula bar shown.
         let old: crate::Prefs = serde_json::from_str(r#"{"userName": "Ann"}"#).unwrap();
         assert!(old.formula_bar);
+    }
+
+    /// New workbooks use the configured default without changing open workbooks.
+    #[test]
+    fn default_zoom_applies_only_to_new_workbooks() {
+        let mut s = Session::new();
+        s.new_workbook();
+
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().zoom, 100);
+
+        let result = s.execute("view.defaultZoom", json!({"percent": 175})).unwrap();
+        assert_eq!(result["percent"], 175);
+
+        // Changing the preference must not alter the current workbook.
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().zoom, 100);
+
+        s.prefs.sheets_in_new_workbook = 3;
+        s.execute("file.new", json!({})).unwrap();
+
+        let wb = &s.doc().unwrap().wb;
+        assert_eq!(wb.sheets.len(), 3);
+        assert!(wb.sheets.iter().all(|sh| sh.zoom == 175));
+
+        // A sheet-specific zoom must not overwrite the default preference.
+        s.execute("view.zoom", json!({"percent": 80})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().zoom, 80);
+        assert_eq!(s.prefs.default_zoom, 175);
+
+        // Another new workbook still uses the preference.
+        s.execute("file.new", json!({})).unwrap();
+        assert!(s.doc().unwrap().wb.sheets.iter().all(|sh| sh.zoom == 175));
+    }
+
+    /// Validate the supported zoom range and compatibility with older preferences.
+    #[test]
+    fn default_zoom_validates_values_and_persists_with_old_prefs_compatibility() {
+        let mut s = Session::new();
+
+        assert_eq!(s.execute("view.defaultZoom", json!({})).unwrap()["percent"], 100);
+
+        for invalid in [json!(9), json!(401), json!(-1), json!(125.5), json!("150"), Json::Null] {
+            assert!(s.execute("view.defaultZoom", json!({"percent": invalid})).is_err());
+            assert_eq!(s.prefs.default_zoom, 100);
+        }
+
+        for valid in [10, 150, 400] {
+            assert_eq!(s.execute("view.defaultZoom", json!({"percent": valid})).unwrap()["percent"], valid);
+        }
+
+        let saved = serde_json::to_value(&s.prefs).unwrap();
+        assert_eq!(saved["defaultZoom"], 400);
+
+        let restored: crate::Prefs = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.default_zoom, 400);
+
+        // Settings files created before this preference existed remain valid.
+        let old: crate::Prefs = serde_json::from_str(r#"{"userName":"Legacy User"}"#).unwrap();
+        assert_eq!(old.default_zoom, 100);
+    }
+
+    /// A stored value outside the range reads back as new workbooks use it.
+    #[test]
+    fn default_zoom_reads_back_as_new_workbooks_use_it() {
+        let mut s = Session::new();
+        s.prefs.default_zoom = 5;
+        let read = s.execute("view.defaultZoom", json!({})).unwrap()["percent"].as_u64().unwrap();
+        s.new_workbook();
+        assert_eq!(read, u64::from(s.doc().unwrap().wb.active().unwrap().zoom));
     }
 
     #[test]

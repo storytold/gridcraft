@@ -11,8 +11,13 @@ fn discovery_reports_a_directory_read_error() {
     let path = std::env::temp_dir().join(format!("gridcraft-check-not-a-directory-{}", std::process::id()));
     std::fs::write(&path, "not a directory").unwrap();
     let mut discovery = Discovery::default();
-    let mut seen = std::collections::HashMap::new();
-    assert!(walk(&path, 0, false, &mut discovery, &mut seen));
+    assert!(walk(
+        &path,
+        0,
+        &mut discovery,
+        #[cfg(unix)]
+        false,
+    ));
     assert!(discovery.files.is_empty());
     assert_eq!(discovery.failures.len(), 1);
     assert_eq!(discovery.failures[0].path, path.to_string_lossy());
@@ -208,7 +213,7 @@ fn full_calc_on_load_means_no_oracle() {
 #[test]
 fn volatile_names_propagate() {
     let mut wb = book(&[("A1", "=Stamp+1", n(1.0))]);
-    wb.names.push(gridcraft_engine::model::DefinedName {
+    wb.names_mut().push(gridcraft_engine::model::DefinedName {
         name: "Stamp".into(),
         scope: None,
         formula: "TODAY()".into(),
@@ -230,10 +235,10 @@ fn volatile_names_propagate_through_a_long_chain_in_one_walk() {
         |name: String, formula: String| gridcraft_engine::model::DefinedName { name, scope: None, formula, comment: String::new(), hidden: false };
     for i in 0..LEN {
         let formula = if i + 1 == LEN { "NOW()".to_string() } else { format!("Chain{}+1", i + 1) };
-        wb.names.push(name(format!("Chain{i}"), formula));
+        wb.names_mut().push(name(format!("Chain{i}"), formula));
     }
-    wb.names.push(name("Plain".into(), "Chain0*0+Other".into()));
-    wb.names.push(name("Other".into(), "1".into()));
+    wb.names_mut().push(name("Plain".into(), "Chain0*0+Other".into()));
+    wb.names_mut().push(name("Other".into(), "1".into()));
     let set = volatile_names(&wb);
     assert!((0..LEN).all(|i| set.contains(&format!("CHAIN{i}"))));
     assert!(set.contains("PLAIN"));
@@ -510,4 +515,19 @@ fn json_schema_keys() {
         ])
     );
     assert_eq!(keys(&v["functions"][0]), set(&["name", "checked", "mismatched", "primary"]));
+}
+
+#[test]
+/// Apply the selected region before checking cached DATEVALUE results and their dependent formulas.
+fn region_is_applied_before_oracle_recalculation() {
+    for (tag, text) in [("en-GB", "13/01/2026"), ("ja-JP", "26/01/13")] {
+        let formula = format!("=DATEVALUE(\"{text}\")");
+        let wb = book(&[("A1", &formula, n(46035.0)), ("B1", "=MONTH(A1)", n(1.0))]);
+        let selected = check(&wb, &Options { region: gridcraft_engine::find_region(tag).unwrap(), ..Default::default() });
+        assert_eq!((selected.calc.checked, selected.calc.matched, selected.calc.mismatched), (2, 2, 0));
+        assert!(selected.is_clean(), "{selected:?}");
+        let default = check(&wb, &Options::default());
+        assert_eq!(default.calc.mismatched, 2);
+        assert_eq!(default.calc.mismatches[0].actual, Value::Error(CellError::Value));
+    }
 }
