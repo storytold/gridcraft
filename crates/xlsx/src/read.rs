@@ -609,18 +609,20 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                 continue;
             }
             if lname == "_xlnm.print_area" || lname == "_xlnm.print_titles" {
-                if let Some(si) = scope
-                    && let Some(sheet) = wb.sheet_mut(si)
-                {
-                    if lname == "_xlnm.print_area" {
-                        sheet.print.print_area = parse_print_area(text);
-                    } else {
-                        let (rows, cols) = parse_print_titles(text);
-                        sheet.print.title_rows = rows;
-                        sheet.print.title_cols = cols;
-                    }
+                let Some(sheet) = scope.and_then(|si| wb.sheet_mut(si)) else { continue };
+                let read = if lname == "_xlnm.print_area" {
+                    sheet.print.print_area = parse_print_area(text);
+                    sheet.print.print_area.is_some()
+                } else {
+                    let (rows, cols) = parse_print_titles(text);
+                    sheet.print.title_rows = rows;
+                    sheet.print.title_cols = cols;
+                    rows.is_some() || cols.is_some()
+                };
+                // One that is no range (`#REF!` once its cells were deleted) is kept as a name, as it is.
+                if read {
+                    continue;
                 }
-                continue;
             }
             defined.push(DefinedName {
                 name: name.to_string(),
