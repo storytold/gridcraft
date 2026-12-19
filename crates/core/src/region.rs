@@ -25,6 +25,9 @@
 //!   2005 г.`, `2005年8月23日`), as in Microsoft's National Language Support tables.
 //! - Korean writes the short date `yyyy-mm-dd` (CLDR: `yy. M. d.`), also as in Microsoft's
 //!   National Language Support tables.
+//! - Bulgarian writes the long date like Russian (`23 август 2005 г.`, no weekday) but leaves the
+//!   trailing `г.` off the short date (CLDR: `d.MM.yy 'г'.`), so a short date as shown reads back
+//!   as typed (`23.08.2005`).
 //! - Month names for `mmm` are CLDR's abbreviated names (so en-GB has `Sept`), except
 //!   Portuguese, which drops CLDR's period (`jan`, not `jan.`) as Excel in Brazil shows it.
 //! - French and Portuguese (Portugal) group digits with U+00A0 (Windows), not CLDR's U+202F.
@@ -497,6 +500,32 @@ static RU_RU: Region = Region {
     currency_format_int: "#,##0\u{a0}\"₽\"",
 };
 
+static BG_BG: Region = Region {
+    tag: "bg-BG",
+    name: "Български (България)",
+    lcid: 0x0402,
+    decimal: ',',
+    group: '\u{a0}',
+    grouping: Grouping::Thousands,
+    date_order: DateOrder::Dmy,
+    date_sep: '.',
+    time_sep: ':',
+    short_date: "dd.mm.yyyy",
+    long_date: "d mmmm yyyy\" г.\"",
+    short_time: "hh:mm",
+    long_time: "hh:mm:ss",
+    datetime: "dd.mm.yyyy hh:mm",
+    months: ["януари", "февруари", "март", "април", "май", "юни", "юли", "август", "септември", "октомври", "ноември", "декември"],
+    months_abbr: ["яну", "фев", "март", "апр", "май", "юни", "юли", "авг", "сеп", "окт", "ное", "дек"],
+    months_genitive: None,
+    weekdays: ["неделя", "понеделник", "вторник", "сряда", "четвъртък", "петък", "събота"],
+    weekdays_abbr: ["нд", "пн", "вт", "ср", "чт", "пт", "сб"],
+    am_pm: ["пр.об.", "сл.об."],
+    currency: "€",
+    currency_format: "#,##0.00 \"€\"",
+    currency_format_int: "#,##0 \"€\"",
+};
+
 static CS_CZ: Region = Region {
     tag: "cs-CZ",
     name: "Čeština (Česko)",
@@ -627,9 +656,9 @@ static ZH_TW: Region = Region {
     currency_format_int: "\"NT$\"#,##0",
 };
 
-static ALL: [&Region; 20] = [
-    &EN_US, &EN_GB, &EN_IN, &EN_CH, &ES_ES, &DE_DE, &DE_CH, &FR_FR, &FR_CH, &IT_IT, &IT_CH, &NL_NL, &PT_BR, &PT_PT, &RU_RU, &CS_CZ, &JA_JP, &KO_KR,
-    &ZH_CN, &ZH_TW,
+static ALL: [&Region; 21] = [
+    &EN_US, &EN_GB, &EN_IN, &EN_CH, &ES_ES, &DE_DE, &DE_CH, &FR_FR, &FR_CH, &IT_IT, &IT_CH, &NL_NL, &PT_BR, &PT_PT, &RU_RU, &BG_BG, &CS_CZ, &JA_JP,
+    &KO_KR, &ZH_CN, &ZH_TW,
 ];
 
 /// Every region, English (United States) first.
@@ -709,6 +738,7 @@ pub fn lookup(tag: &str) -> &'static Region {
         },
         "nl" => "nl-NL",
         "ru" => "ru-RU",
+        "bg" => "bg-BG",
         "cs" => "cs-CZ",
         "ja" => "ja-JP",
         "ko" => "ko-KR",
@@ -824,6 +854,9 @@ mod tests {
             ("zh-Hant-CN", "zh-CN"),
             ("zh-Hans-TW", "zh-TW"),
             ("cs_CZ.UTF-8", "cs-CZ"),
+            ("bg", "bg-BG"),
+            ("bg_BG.UTF-8", "bg-BG"),
+            ("bg-BG-u-nu-latn", "bg-BG"),
             ("C", "en-US"),
             ("", "en-US"),
             ("xx-YY", "en-US"),
@@ -845,6 +878,16 @@ mod tests {
             assert!(r.months.iter().all(|m| !m.is_empty()) && r.months_abbr.iter().all(|m| !m.is_empty()), "{}", r.tag);
             assert!(r.weekdays.iter().all(|m| !m.is_empty()) && r.weekdays_abbr.iter().all(|m| !m.is_empty()), "{}", r.tag);
             assert_eq!(find(r.tag).map(|x| x.tag), Some(r.tag));
+        }
+    }
+
+    #[test]
+    fn every_region_reads_back_the_month_names_it_shows() {
+        for r in all() {
+            for ((month, full), abbr) in (1..=12).zip(r.months).zip(r.months_abbr) {
+                assert_eq!(r.month_from_name(full), Some(month), "{} {full}", r.tag);
+                assert_eq!(r.month_from_name(abbr), Some(month), "{} {abbr}", r.tag);
+            }
         }
     }
 
