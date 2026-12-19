@@ -498,11 +498,42 @@ fn a_wheel_turn_without_ctrl_ends_a_ctrl_wheel_touch() {
 
 /// One grid frame of `app` in a headless context.
 fn grid_frame(app: &mut crate::SheetApp) {
+    grid_frame_with(app, Vec::new());
+}
+
+/// [`grid_frame`] with input `events`.
+fn grid_frame_with(app: &mut crate::SheetApp, events: Vec<egui::Event>) {
     let ctx = egui::Context::default();
     crate::framework::install_headless(&ctx);
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
-    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| super::show(app, ui));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| super::show(app, ui));
     out.textures_delta.clear(); // nothing consumes the uploads in a headless test
+}
+
+#[test]
+fn a_zoom_glide_keeps_the_cell_under_the_pointer_in_the_next_frame() {
+    // #1851: the frame that sets the zoom notes the sheet point under the pointer, and the first
+    // frame at the new zoom scrolls it back there.
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    let mut app = crate::SheetApp::new(session, Default::default());
+    app.ui.animations = false; // the zoom goes to its step at once
+    grid_frame(&mut app);
+    app.view_mut().unwrap().scroll = vec2(2000.0, 3000.0);
+    grid_frame(&mut app);
+    let at = pos2(500.0, 400.0);
+    let under = |app: &crate::SheetApp| app.grid.geo.as_ref().unwrap().scrolled_point(at);
+    let (Some(x), Some(y)) = under(&app) else { panic!("the pointer is over cells") };
+
+    let place = (app.session.active().unwrap().uid, 0);
+    app.grid.wheel_zoom = Some(WheelZoom { place, notches: 0.0, time: 0.0, glide: Some((200, 100)), anchor: None });
+    for _ in 0..2 {
+        grid_frame_with(&mut app, vec![egui::Event::PointerMoved(at)]);
+    }
+    assert_eq!(app.session.active().unwrap().wb.sheet(0).unwrap().zoom, 200);
+    let (Some(now_x), Some(now_y)) = under(&app) else { panic!("the pointer is over cells") };
+    assert!((now_x - x).abs() < 0.05 && (now_y - y).abs() < 0.05, "({now_x}, {now_y}) vs ({x}, {y})");
+    assert_eq!(app.grid.wheel_zoom.and_then(|w| w.anchor), None, "the anchor is used once");
 }
 
 /// The line positions, used range and conditional formatting statistics the grid keeps between
