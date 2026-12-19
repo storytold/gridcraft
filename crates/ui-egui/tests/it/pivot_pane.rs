@@ -105,3 +105,36 @@ fn the_field_list_scrollbar_sits_at_the_pane_edge() {
         .expect("the field list draws a scrollbar");
     assert!(bar.right() > 1200.0 - 20.0, "the scrollbar {bar:?} sits at the pane's right edge, not beside the field names ({first:?})");
 }
+
+#[test]
+fn a_checked_source_field_can_be_summarized_twice() {
+    use egui::{Event, Modifiers, PointerButton};
+    use egui_kittest::kittest::Queryable as _;
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range":"A1","values":[["Region","Sales"],["East",10],["West",20]]})).unwrap();
+    session.execute("insert.pivotTable", json!({"source":"A1:B3","rows":["Region"],"values":["Sales"]})).unwrap();
+    let mut h = crate::common::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+    let pos = h.get_by_label("Sales").rect().center();
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    h.get_by_label("Add to Values").click();
+    h.run_steps(3);
+    let doc = h.state().session.active().unwrap();
+    let values = &doc.wb.active().unwrap().pivots.first().unwrap().values;
+    assert_eq!(values.len(), 2);
+    assert_eq!(values[0].source_col, values[1].source_col);
+    assert_ne!(values[0].name, values[1].name);
+}
