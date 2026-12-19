@@ -794,13 +794,13 @@ fn arraytotext(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
             } else if c > 0 {
                 out.push_str(if strict { "," } else { ", " });
             }
-            push_capped(&mut out, &value_text(arr.get(r, c).unwrap_or(&Value::Empty), strict), CellError::Value)?;
+            push_capped(&mut out, &value_text(arr.get(r, c).unwrap_or(&Value::Empty), strict), CellError::Calc)?;
         }
     }
     if strict {
         out.push('}');
     }
-    check_len(out)
+    check_calc(out)
 }
 
 fn build_regex(pattern: &str, insensitive: bool) -> R<regex::Regex> {
@@ -1573,6 +1573,15 @@ mod tests {
         let a = av(arr(vec![vec![nv(1.0), tv("a")], vec![Value::Bool(true), Value::Error(CellError::NA)]]));
         is_text(ev("ARRAYTOTEXT", vec![a.clone()]), "1, a, TRUE, #N/A");
         is_text(ev("ARRAYTOTEXT", vec![a, n(1.0)]), "{1,\"a\";TRUE,#N/A}");
+    }
+
+    #[test]
+    fn arraytotext_past_the_text_limit_is_calc() {
+        let emoji = "\u{1F600}";
+        let fits = av(arr(vec![vec![tv(&emoji.repeat(8192)), tv(&emoji.repeat(8191))]]));
+        is_err(ev("ARRAYTOTEXT", vec![fits]), CellError::Calc);
+        let ok = av(arr(vec![vec![tv(&emoji.repeat(8192)), tv(&emoji.repeat(8190))]]));
+        is_text(ev("ARRAYTOTEXT", vec![ok]), &format!("{}, {}", emoji.repeat(8192), emoji.repeat(8190)));
     }
 
     #[test]
