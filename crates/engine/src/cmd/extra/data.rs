@@ -225,11 +225,14 @@ fn source_selection(wb: &Workbook, p: &Json) -> Result<Source> {
 
 fn check_saved_values(wb: &Workbook, source: &Source, warnings: &mut Vec<String>) -> Result<()> {
     let sh = wb.sheet(source.sheet).ok_or(EngineError::NoDocument)?;
-    let mut has_data = false;
+    // Spill children hold no stored cell at all, so scan the spill map too.
+    let mut has_data = sh.spill.keys().any(|c| source.range.contains(*c));
     let mut missing = 0;
-    for (_, cell) in sh.cells.iter_range(source.range) {
-        has_data |= !cell.value.is_empty();
-        if cell.formula.is_some() && cell.value.is_empty() {
+    for (pos, cell) in sh.cells.iter_range(source.range) {
+        // The displayed value: a spill child holds its result in `Sheet.spill`,
+        // not in its (empty) stored cell.
+        has_data |= !sh.value(pos).is_empty();
+        if (cell.formula.is_some() || cell.py.is_some()) && cell.value.is_empty() {
             missing += 1;
         }
     }
@@ -237,7 +240,7 @@ fn check_saved_values(wb: &Workbook, source: &Source, warnings: &mut Vec<String>
         return Err(EngineError::Other("The selected cells contain no saved values to import.".into()));
     }
     if missing != 0 {
-        warnings.push(format!("{missing} formulas had no saved result and were imported as blanks."));
+        warnings.push(format!("{missing} formulas and Python cells had no saved result and were imported as blanks."));
     }
     Ok(())
 }
@@ -1122,5 +1125,45 @@ mod tests {
         // Small imports still work.
         let out = s.execute("data.getData", json!({"text": r#"[{"a": 1}, {"b": 2}]"#})).unwrap();
         assert_eq!((out["rows"].as_u64(), out["cols"].as_u64()), (Some(3), Some(2)), "{out}");
+    }
+
+    #[test]
+    fn a_range_of_only_spill_children_has_saved_values() {
+        use super::check_saved_values;
+        use gridcraft_core::{CellRef, RangeRef, Value};
+        use gridcraft_model::Workbook;
+        let mut wb = Workbook::new();
+        wb.sheet_mut(0).unwrap().spill.insert(CellRef::new(1, 0), Value::Number(2.0));
+        let mut warnings = Vec::new();
+        // Selecting only the spill child must not report "no saved values".
+        check_saved_values(
+            &wb,
+            &super::Source { sheet: 0, range: RangeRef::new(CellRef::new(1, 0), CellRef::new(1, 0)), table_header: false },
+            &mut warnings,
+        )
+        .unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn uncached_python_cell_warns_like_a_formula() {
+        use gridcraft_core::{CellRef, Value};
+        use gridcraft_model::{Cell, PyCode, StyleId};
+        let mut src = s();
+        {
+            let wb = std::sync::Arc::make_mut(&mut src.doc_mut().unwrap().wb);
+            let sh = wb.sheet_mut(0).unwrap();
+            sh.set_cell(
+                CellRef::parse("A1").unwrap(),
+                Cell { value: Value::Empty, formula: None, style: StyleId::DEFAULT, py: Some(std::sync::Arc::new(PyCode::new("1"))) },
+            );
+            sh.set_cell(CellRef::parse("A2").unwrap(), Cell::value(Value::Number(7.0)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("py.xlsx");
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        let out = dest.execute("data.getData", json!({"path": path, "sourceRange": "A1:A2"})).unwrap();
+        assert!(out["warnings"].as_array().into_iter().flatten().any(|w| w.as_str().is_some_and(|t| t.contains("Python"))), "{out}");
     }
 }
