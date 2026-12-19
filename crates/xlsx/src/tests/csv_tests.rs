@@ -599,6 +599,26 @@ fn csv_used_range_limit_is_enforced_while_reading() {
     assert!(read_csv(dense, &CsvOptions::default()).is_ok());
 }
 
+/// #4492: a literal U+FEFF at the start of A1 must be quoted so re-opening doesn't strip it as a UTF-8 BOM.
+#[test]
+fn a_leading_bom_in_a1_survives_a_save() {
+    let mut sheet = Sheet::new("Sheet1");
+    sheet.set_value(CellRef::new(0, 0), Value::text("\u{feff}FIRST"));
+    sheet.set_value(CellRef::new(0, 1), Value::text("\u{feff}SECOND"));
+    sheet.set_value(CellRef::new(1, 0), Value::text("\u{feff}THIRD"));
+
+    let cell_text = |c| sheet.value(c).as_text().unwrap_or("").to_string();
+    let csv_bytes = write_csv(&sheet, b',', cell_text).unwrap();
+    assert!(!csv_bytes.starts_with(b"\xEF\xBB\xBF"), "CSV must not start with an unquoted BOM");
+    let reopened_csv = read_csv(&csv_bytes, &CsvOptions::default()).unwrap();
+    assert_eq!(reopened_csv.sheet(0).unwrap().value(CellRef::new(0, 0)), Value::text("\u{feff}FIRST"));
+
+    let tsv_bytes = crate::write_tsv(&sheet, cell_text).unwrap();
+    assert!(!tsv_bytes.starts_with(b"\xEF\xBB\xBF"), "TSV must not start with an unquoted BOM");
+    let reopened_tsv = read_csv(&tsv_bytes, &CsvOptions { delimiter: b'\t', ..Default::default() }).unwrap();
+    assert_eq!(reopened_tsv.sheet(0).unwrap().value(CellRef::new(0, 0)), Value::text("\u{feff}FIRST"));
+}
+
 /// `sep=` naming nothing reads through craft-csv with a stand-in delimiter the text doesn't hold
 /// (`sep_line_names_the_delimiter` has the usual cases). A text holding every noncharacter still
 /// opens whole: another character stands in. Review of #2270: it was split at U+FDD0.
