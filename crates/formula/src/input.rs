@@ -976,7 +976,7 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
                     while lo > 0 && chars[lo - 1].is_ascii_digit() {
                         lo -= 1;
                     }
-                    let left_bound = lo == 0 || !(chars[lo - 1].is_alphanumeric() || chars[lo - 1] == '_' || chars[lo - 1] == '.');
+                    let left_bound = lo == 0 || !(chars[lo - 1].is_alphanumeric() || matches!(chars[lo - 1], '_' | '.' | '$' | '\\' | '?'));
                     let mut ok = left_bound && lo < i;
                     let mut j = i + 1; // digits to the right, then an optional exponent
                     while j < chars.len() && chars[j].is_ascii_digit() {
@@ -997,7 +997,7 @@ fn swap_to_locale(canonical: &str, locale: FormulaLocale) -> String {
                             j = m;
                         }
                     }
-                    let right_bound = j >= chars.len() || !(chars[j].is_alphanumeric() || chars[j] == '_');
+                    let right_bound = j >= chars.len() || !(chars[j].is_alphanumeric() || matches!(chars[j], '_' | '$' | '\\' | '?'));
                     ok && right_bound && j > i + 1
                 };
                 out.push(if brackets > 0 || !(between && word_is_number) { c } else { decimal });
@@ -1466,6 +1466,10 @@ mod limit_tests {
         assert_eq!(swap_to_locale("SUM(T[a']b],1)", FormulaLocale::Es), "SUM(T[a']b];1)");
         // A dotted name (`rate.1.2`) keeps every period; the second one is not a decimal.
         assert_eq!(swap_to_locale("SUM(rate.1.2,1.5)", FormulaLocale::Es), "SUM(rate.1.2;1,5)");
+        // `?`, `$` and `\` are lexer word characters too, so they keep a digit-period inside a
+        // name from becoming the locale decimal (`rate?1.2`, `a1.2$`).
+        assert_eq!(swap_to_locale("SUM(rate?1.2,1.5)", FormulaLocale::Es), "SUM(rate?1.2;1,5)");
+        assert_eq!(swap_to_locale("SUM(a1.2$,2)", FormulaLocale::Es), "SUM(a1.2$;2)");
     }
 
     #[test]
