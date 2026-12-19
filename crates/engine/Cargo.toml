@@ -34,6 +34,9 @@ url = "2.5"
 cap-std = "4.0.3"
 getrandom = "0.4"
 
+[target.'cfg(windows)'.dependencies]
+same-file = "1.0.6"
+
 [dev-dependencies]
 gridcraft-xlsx = { workspace = true, features = ["test-support"] }
 gridcraft-model = { workspace = true, features = ["test-support"] }
