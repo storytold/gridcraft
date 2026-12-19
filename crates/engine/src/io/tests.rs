@@ -1939,3 +1939,22 @@ fn html_export_spans_a_merge_over_the_rows_the_table_keeps() {
     assert_eq!(shown.split_off(4), after(3), "{shown:?}");
     assert_eq!(shown.len(), 4, "A1:B4 as a browser lays it out: {shown:?}");
 }
+
+/// A sparse delimited file whose used range is over `MAX_IMPORT_CELLS`: two filled fields per row,
+/// in the first and the last column, so it is cheap to build and would otherwise be read in full.
+fn sparse_oversized_text(delimiter: char) -> String {
+    let last_col = usize::try_from(gridcraft_core::MAX_COLS).unwrap() - 1;
+    let rows = usize::try_from(MAX_IMPORT_CELLS).unwrap() / last_col + 2;
+    let line = format!("a{}b\n", delimiter.to_string().repeat(last_col));
+    line.repeat(rows)
+}
+
+#[test]
+fn opening_text_over_the_cell_limit_is_refused() {
+    for (name, delimiter) in [("big.csv", ','), ("big.tsv", '\t')] {
+        let text = sparse_oversized_text(delimiter);
+        let err = open_bytes(name, text.as_bytes()).unwrap_err();
+        assert!(err.to_string().contains("over the limit"), "{name}: {err}");
+    }
+    assert!(open_bytes("small.csv", b"a,b\n1,2\n").is_ok());
+}
