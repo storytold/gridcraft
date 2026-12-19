@@ -301,22 +301,22 @@ fn test_name(seq: &str) -> String {
 fn render_tests(entries: &[Entry], probe: &Probe) -> String {
     let mut out = String::from(HEADER);
     for e in entries {
-        let body = match e.kind.as_str() {
-            "tab" if e.target == "File" => format!(
+        let picker = FILE_PICKER_COMMANDS.iter().find_map(|(command, picker)| (*command == e.target).then_some(*picker));
+        let body = match (e.kind.as_str(), picker) {
+            ("tab", _) if e.target == "File" => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().backstage.is_some(), \"{seq} must open the File view\");\n    assert_eq!(h.state().keytips.prefix(), Some({seq:?}));",
                 seq = e.seq,
             ),
-            "tab" => format!(
+            ("tab", _) => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert_eq!(h.state().ui.ribbon_tab, {tab:?}, \"{seq} must switch to the {tab} tab\");",
                 seq = e.seq,
                 tab = e.target,
             ),
-            "command" if e.pending && !probe.contains_key(&e.target) => format!(
+            ("command", _) if e.pending && !probe.contains_key(&e.target) => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().dialog.is_none(), \"{seq} must not open a dialog\");\n    assert!(h.state().message.is_none(), \"{seq} must not open a message box\");\n    assert!(h.state().toast.is_none(), \"{seq} must not raise a toast\");\n    assert!(h.state().session.journal.is_empty(), \"{seq} must not journal\");",
                 seq = e.seq,
             ),
-            "command" if FILE_PICKER_COMMANDS.iter().any(|(c, _)| *c == e.target) => {
-                let picker = FILE_PICKER_COMMANDS.iter().find(|(c, _)| *c == e.target).map(|(_, p)| *p).expect("matched file picker command");
+            ("command", Some(picker)) => {
                 let callback = if picker == "pick_save" {
                     "move |_suggested| { capture.set(capture.get() + 1); None }"
                 } else {
@@ -327,7 +327,7 @@ fn render_tests(entries: &[Entry], probe: &Probe) -> String {
                     seq = e.seq,
                 )
             }
-            "command" if UI_DIALOG_COMMANDS.iter().any(|(c, _)| *c == e.target) => {
+            ("command", _) if UI_DIALOG_COMMANDS.iter().any(|(c, _)| *c == e.target) => {
                 let dialog = UI_DIALOG_COMMANDS.iter().find(|(c, _)| *c == e.target).map_or("", |(_, d)| d);
                 let preview = if e.target == "insert.recommendedCharts" {
                     "// The dialog previews chart types for the selected data, so the sheet needs some.\n    h.state_mut().session.execute(\"range.setValues\", serde_json::json!({\"range\": \"A1\", \"values\": [[\"Fruit\", \"Sales\"], [\"Apples\", 5], [\"Pears\", 3]]})).unwrap();\n    h.state_mut().session.execute(\"selection.set\", serde_json::json!({\"range\": \"A1:B3\"})).unwrap();\n    "
@@ -339,7 +339,7 @@ fn render_tests(entries: &[Entry], probe: &Probe) -> String {
                     seq = e.seq,
                 )
             }
-            "command" => match probe.get(&e.probe_key()).copied().unwrap_or(2) {
+            ("command", _) => match probe.get(&e.probe_key()).copied().unwrap_or(2) {
                 0 => format!(
                     "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().session.journal.iter().any(|(id, _)| id == {id:?}), \"{seq} must journal {id}\");",
                     seq = e.seq,
@@ -357,26 +357,26 @@ fn render_tests(entries: &[Entry], probe: &Probe) -> String {
                 ),
             },
             // Options is a Backstage page rather than a dialog box.
-            "dialog" if e.target == "options" => format!(
+            ("dialog", _) if e.target == "options" => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().backstage.is_some(), \"{seq} must open the Options page\");",
                 seq = e.seq,
             ),
             // From Clipboard first reads the clipboard, which the test harness doesn't have: it
             // says so rather than opening a dialog with nothing to import.
-            "dialog" if e.target == "fromClipboard" => format!(
+            ("dialog", _) if e.target == "fromClipboard" => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains(\"clipboard\")), \"{seq} must open From Clipboard, which says there is no clipboard here\");",
                 seq = e.seq,
             ),
-            "dialog" => format!(
+            ("dialog", _) => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().dialog.is_some(), \"{seq} must open the {dialog} dialog\");",
                 seq = e.seq,
                 dialog = e.target,
             ),
-            "control" => format!(
+            ("control", _) => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().message.is_none() && h.state().toast.is_none(), \"{seq} must route to its control without an error box\");\n    assert_eq!(h.state().keytips.prefix(), None);",
                 seq = e.seq,
             ),
-            "continue" => format!(
+            ("continue", _) => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert_eq!(h.state().keytips.prefix(), Some({seq:?}), \"{seq} must stay armed waiting for more input\");",
                 seq = e.seq,
             ),
