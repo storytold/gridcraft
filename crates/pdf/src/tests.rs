@@ -1440,3 +1440,51 @@ fn latin_extended_letters_use_each_faces_own_resource() {
         assert!(find(&pdf, CID_BASE_FONT.as_bytes()).is_none(), "{name}: CJK font used");
     }
 }
+
+/// Hindi and Gujarati are shaped and drawn from an embedded face, not set code point by code point
+/// in the CJK font, which has no glyphs for them (#4920).
+#[test]
+fn indic_text_is_shaped_in_an_embedded_face() {
+    for (script, text, word, consonant) in
+        [(arabic::Script::Devanagari, "हिन्दी क्षेत्र", "कि", 'क'), (arabic::Script::Gujarati, "ગુજરાતી ક્ષેત્ર", "કિ", 'ક')]
+    {
+        let mut doc = PdfDoc::new();
+        doc.add_page(600.0, 300.0).text(30.0, 70.0, 20.0, Font::Helvetica, [0, 0, 0], text);
+        if !arabic::shaped(Font::Helvetica, text) {
+            assert!(doc.missing_indic_font(), "{text}: a missing face is reported");
+            check_xref(&doc.finish().unwrap()).unwrap();
+            continue;
+        }
+        assert!(!doc.missing_indic_font());
+        let pdf = doc.finish().unwrap();
+        check_xref(&pdf).unwrap();
+        assert!(find(&pdf, b"/UniGB-UTF16-H").is_none(), "{text} is never set in the CJK font");
+        assert!(find(&pdf, b"/Subtype /Type3").is_some());
+        assert_eq!(utf16_entry(&pdf, "/ActualText").unwrap(), text, "the text copies out as typed");
+
+        let glyphs = |text| -> Vec<(u32, f32)> {
+            let layout = arabic::layout(Font::Helvetica, text, TextDirection::Auto).unwrap();
+            layout.items.iter().filter_map(|item| if let arabic::Item::Glyph { id, x, .. } = item { Some((*id, *x)) } else { None }).collect()
+        };
+        let conjunct: String = text.split(' ').nth(1).unwrap().chars().take(3).collect();
+        assert!(glyphs(&conjunct).len() < conjunct.chars().count(), "{conjunct} is a conjunct, not three letters");
+        let base = arabic::glyph_id(script, Font::Helvetica, consonant).unwrap();
+        let drawn = glyphs(word);
+        let base_x = drawn.iter().find(|(id, _)| *id == base).map(|(_, x)| *x).expect("the consonant is drawn");
+        assert!(drawn.iter().any(|(id, x)| *id != base && *x < base_x), "{word}: the vowel sign is drawn left of its consonant");
+    }
+}
+
+#[test]
+fn indic_text_keeps_latin_in_the_standard_font_and_is_drawn_bold() {
+    let text = "Total कुल 12";
+    if !arabic::shaped(Font::Helvetica, text) {
+        return;
+    }
+    let layout = arabic::layout(Font::Helvetica, text, TextDirection::Auto).unwrap();
+    let latin: String =
+        layout.items.iter().filter_map(|item| if let arabic::Item::Latin { text, .. } = item { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(latin, "Total  12", "only the Devanagari word is drawn from the embedded face");
+    let bold = arabic::layout(Font::HelveticaBold, text, TextDirection::Auto).unwrap();
+    assert!(bold.items.iter().any(|item| matches!(item, arabic::Item::Glyph { .. })), "bold Hindi is shaped too, emboldened if need be");
+}
