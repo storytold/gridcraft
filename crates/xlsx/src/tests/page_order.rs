@@ -197,3 +197,11 @@ fn first_page_number_is_read_and_written_back() {
     let xml = sheet_xml(&write_xlsx(&wb).unwrap());
     assert!(xml.contains(r#"firstPageNumber="1""#) && xml.contains(r#"useFirstPageNumber="1""#), "{xml}");
 }
+
+#[test]
+fn fit_to_page_without_page_setup_reads_as_one_page_by_one_page() {
+    // fitToWidth and fitToHeight default to 1 in CT_PageSetup, also when <pageSetup> is absent.
+    let body = r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[], "", "")).unwrap();
+    assert_eq!(wb.sheet(0).unwrap().print.fit_to, Some((1, 1)));
+}

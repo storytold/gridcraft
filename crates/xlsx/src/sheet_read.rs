@@ -647,12 +647,15 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
         if let Some(s) = ps.scale {
             sheet.print.scale = s.clamp(10, 400) as u16;
         }
-        if fit_to_page {
-            let w = ps.fit_to_width.unwrap_or(1).min(32767) as u16;
-            let h = ps.fit_to_height.unwrap_or(1).min(32767) as u16;
-            sheet.print.fit_to = Some((w, h));
-        }
         sheet.print.note_print_mode = ps.cell_comments.as_deref().and_then(NotePrintMode::parse);
+    }
+    if fit_to_page {
+        // CT_PageSetup (ECMA-376 Part 1, sml.xsd) gives fitToWidth and fitToHeight a default of 1,
+        // so Fit To with no <pageSetup> at all is one page wide by one page tall.
+        let setup = print.setup.as_ref();
+        let w = setup.and_then(|ps| ps.fit_to_width).unwrap_or(1).min(32767) as u16;
+        let h = setup.and_then(|ps| ps.fit_to_height).unwrap_or(1).min(32767) as u16;
+        sheet.print.fit_to = Some((w, h));
     }
     if let Some(hf) = &print.header_footer {
         let pr = &mut sheet.print;
