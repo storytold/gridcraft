@@ -1,6 +1,7 @@
 //! Localized aliases accepted at user-entry boundaries; file syntax stays English.
 
 use crate::{Expr, ParseError, parser};
+use gridcraft_core::CellError;
 
 /// Formula-entry syntax selected by the interface language. Other interface languages
 /// currently use the canonical English function table until a translation table is supplied.
@@ -9,6 +10,7 @@ pub enum FormulaLocale {
     #[default]
     En,
     Es,
+    Pl,
     Hu,
 }
 
@@ -33,30 +35,132 @@ const SPANISH: &[(&str, &str)] = &[
 
 #[path = "hungarian.rs"]
 mod hungarian;
+mod pl;
 
 impl FormulaLocale {
-    fn aliases(self) -> &'static [(&'static str, &'static str)] {
+    /// `(English, localized)` function names; functions not listed keep their English name.
+    pub fn aliases(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::En => &[],
             Self::Es => SPANISH,
+            Self::Pl => pl::FUNCTIONS,
             Self::Hu => hungarian::ALIASES,
         }
     }
+    /// Localized error values, shown and accepted (Spanish keeps the English spellings).
+    fn error_names(self) -> &'static [(CellError, &'static str)] {
+        if self == Self::Pl { pl::ERRORS } else { &[] }
+    }
+    fn table_items(self) -> &'static [(&'static str, &'static str)] {
+        if self == Self::Pl { pl::TABLE_ITEMS } else { &[] }
+    }
+    pub fn error_name(self, error: CellError) -> &'static str {
+        self.error_names().iter().find(|(e, _)| *e == error).map(|(_, local)| *local).unwrap_or(error.as_str())
+    }
+    /// The error literal `src` starts with in this locale and its length in chars. English
+    /// spellings stay accepted, as English function names do.
+    pub fn error_prefix(self, src: &str) -> Option<(CellError, usize)> {
+        let aliases = if self == Self::Pl { pl::ERROR_ALIASES } else { &[] };
+        let localized = aliases.iter().chain(self.error_names()).map(|(e, t)| (*e, *t));
+        localized.chain(CellError::ALL.iter().map(|e| (*e, e.as_str()))).find_map(|(e, t)| {
+            let len = t.chars().count();
+            let head: String = src.chars().take(len).collect();
+            crate::same_name(&head, t).then_some((e, len))
+        })
+    }
+    /// Converts the inside of a structured reference (`#Dane`, `[#Nagłówki];[Kol]`) to canonical
+    /// syntax (`display` false) or to this locale: the `#` specifiers and the separator between
+    /// bracketed parts. Column names are left alone.
+    pub fn table_reference(self, body: &str, display: bool) -> String {
+        let items = self.table_items();
+        if items.is_empty() {
+            return body.to_string();
+        }
+        let swap = |item: &str| -> Option<&'static str> {
+            let item = item.trim();
+            items
+                .iter()
+                .find(|(en, local)| crate::same_name(item, if display { en } else { local }))
+                .map(|(en, local)| if display { *local } else { *en })
+        };
+        if let Some(whole) = swap(body) {
+            return whole.to_string();
+        }
+        let (from, to) = if display { (',', self.list_separator()) } else { (self.list_separator(), ',') };
+        // A bare column holding the local separator (`[Kwota;netto]`) gets brackets, or entering
+        // it again would split it in two.
+        if display && !body.contains('[') && body.contains(to) {
+            return match body.strip_prefix('@') {
+                Some(column) => format!("@[{column}]"),
+                None => format!("[{body}]"),
+            };
+        }
+        let mut out = String::with_capacity(body.len());
+        let mut part = String::new();
+        let mut depth = 0usize;
+        let mut chars = body.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                // `'` escapes the next character in column names.
+                '\'' => {
+                    let target = if depth > 0 { &mut part } else { &mut out };
+                    target.push(c);
+                    if let Some(n) = chars.next() {
+                        target.push(n);
+                    }
+                }
+                '[' => {
+                    depth += 1;
+                    if depth == 1 {
+                        part.clear();
+                    } else {
+                        part.push(c);
+                    }
+                }
+                ']' if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0 {
+                        out.push('[');
+                        out.push_str(swap(&part).unwrap_or(&part));
+                        out.push(']');
+                    } else {
+                        part.push(c);
+                    }
+                }
+                _ if depth > 0 => part.push(c),
+                c if c == from => out.push(to),
+                c => out.push(c),
+            }
+        }
+        if depth > 0 {
+            // Unbalanced: the parser reports it on the original text.
+            return body.to_string();
+        }
+        out
+    }
+    /// The localized spellings of TRUE and FALSE.
+    fn boolean_names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::En => ("TRUE", "FALSE"),
+            Self::Es => ("VERDADERO", "FALSO"),
+            Self::Pl => ("PRAWDA", "FAŁSZ"),
+            Self::Hu => ("IGAZ", "HAMIS"),
+        }
+    }
     pub fn list_separator(self) -> char {
-        if self != Self::En { ';' } else { ',' }
+        if self == Self::En { ',' } else { ';' }
     }
     pub fn decimal_separator(self) -> char {
-        if self != Self::En { ',' } else { '.' }
+        if self == Self::En { '.' } else { ',' }
     }
     pub fn array_column_separator(self) -> char {
-        if self != Self::En { '\\' } else { ',' }
+        if self == Self::En { ',' } else { '\\' }
     }
     pub fn function_name(self, canonical: &str) -> &str {
-        self.aliases().iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, alias)| *alias).unwrap_or(canonical)
+        self.aliases().iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, local)| *local).unwrap_or(canonical)
     }
     pub fn canonical_name(self, localized: &str) -> &str {
-        let upper = localized.to_uppercase();
-        self.aliases().iter().find(|(_, alias)| *alias == upper).map(|(en, _)| *en).unwrap_or(localized)
+        self.aliases().iter().find(|(_, local)| crate::same_name(local, localized)).map(|(en, _)| *en).unwrap_or(localized)
     }
 }
 
@@ -65,7 +169,7 @@ impl FormulaLocale {
 pub fn parse_input(src: &str, locale: FormulaLocale, known_name: impl Fn(&str) -> bool) -> Result<Expr, ParseError> {
     let mut expr = parser::parse_syntax(src, locale)?;
     if locale != FormulaLocale::En {
-        normalize(&mut expr, &known_name, &mut Bindings::default(), 0, false, locale)?;
+        normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, false)?;
     }
     Ok(expr)
 }
@@ -100,7 +204,7 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
         return Ok(crate::print(expr));
     }
     let mut expr = expr.clone();
-    normalize(&mut expr, &known_name, &mut Bindings::default(), 0, true, locale)?;
+    normalize(&mut expr, locale, &known_name, &mut Bindings::default(), 0, true)?;
     let canonical = crate::print(&expr);
     let tokens = crate::lexer::tokenize(&canonical).map_err(|e| ParseError { msg: e.msg, pos: e.pos })?;
     let mut out = String::new();
@@ -119,6 +223,12 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
             }
             Tok::Number(_) => out.push_str(&text.replace('.', &locale.decimal_separator().to_string())),
             Tok::Comma => out.push(if array_depth > 0 { locale.array_column_separator() } else { locale.list_separator() }),
+            Tok::Error(e) => out.push_str(locale.error_name(e)),
+            Tok::Struct(body) => {
+                out.push('[');
+                out.push_str(&locale.table_reference(&body, true));
+                out.push(']');
+            }
             _ => out.push_str(text),
         }
     }
@@ -126,10 +236,15 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
 }
 
 pub(crate) fn boolean_alias(name: &str, locale: FormulaLocale) -> Option<bool> {
-    match locale.canonical_name(name) {
-        "TRUE" => Some(true),
-        "FALSE" => Some(false),
-        _ => None,
+    let (truth, falsity) = locale.boolean_names();
+    if locale == FormulaLocale::En {
+        None
+    } else if crate::same_name(name, truth) {
+        Some(true)
+    } else if crate::same_name(name, falsity) {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -171,11 +286,11 @@ impl Bindings {
 
 fn normalize(
     expr: &mut Expr,
+    locale: FormulaLocale,
     known_name: &impl Fn(&str) -> bool,
     bindings: &mut Bindings,
     depth: usize,
     display: bool,
-    locale: FormulaLocale,
 ) -> Result<(), ParseError> {
     if depth > parser::MAX_DEPTH {
         return Err(ParseError { msg: "formula is nested too deeply".into(), pos: 0 });
@@ -183,7 +298,8 @@ fn normalize(
     let bound = |name: &str, bindings: &Bindings| bindings.contains(name) || known_name(name);
     match expr {
         Expr::Bool(value) if display => {
-            let alias = locale.function_name(if *value { "TRUE" } else { "FALSE" });
+            let (truth, falsity) = locale.boolean_names();
+            let alias = if *value { truth } else { falsity };
             if !bound(alias, bindings) {
                 *expr = Expr::Name(alias.into());
             }
@@ -199,13 +315,13 @@ fn normalize(
                 for pair in pairs.chunks_mut(2) {
                     if let [declaration, value] = pair {
                         // The new name is not in scope in its own value expression.
-                        normalize(value, known_name, bindings, depth + 1, display, locale)?;
+                        normalize(value, locale, known_name, bindings, depth + 1, display)?;
                         if let Expr::Name(name) = declaration {
                             bindings.push(name);
                         }
                     }
                 }
-                normalize(body, known_name, bindings, depth + 1, display, locale)?;
+                normalize(body, locale, known_name, bindings, depth + 1, display)?;
             }
             bindings.truncate(saved);
         }
@@ -217,7 +333,7 @@ fn normalize(
                         bindings.push(name);
                     }
                 }
-                normalize(body, known_name, bindings, depth + 1, display, locale)?;
+                normalize(body, locale, known_name, bindings, depth + 1, display)?;
             }
             bindings.truncate(saved);
         }
@@ -227,30 +343,30 @@ fn normalize(
                 *name = alias.to_string();
             }
             for arg in args {
-                normalize(arg, known_name, bindings, depth + 1, display, locale)?;
+                normalize(arg, locale, known_name, bindings, depth + 1, display)?;
             }
         }
         Expr::Invoke(callee, args) => {
-            normalize(callee, known_name, bindings, depth + 1, display, locale)?;
+            normalize(callee, locale, known_name, bindings, depth + 1, display)?;
             for arg in args {
-                normalize(arg, known_name, bindings, depth + 1, display, locale)?;
+                normalize(arg, locale, known_name, bindings, depth + 1, display)?;
             }
         }
-        Expr::Unary(_, child) | Expr::Paren(child) => normalize(child, known_name, bindings, depth + 1, display, locale)?,
+        Expr::Unary(_, child) | Expr::Paren(child) => normalize(child, locale, known_name, bindings, depth + 1, display)?,
         Expr::Binary(..) => {
             // Follow the left spine of a flat chain (A1+A2+…) in a loop: it is not nesting.
             // Each call leaves `bindings` as it found them, so the order does not matter.
             let mut node = expr;
             while let Expr::Binary(_, left, right) = node {
-                normalize(right, known_name, bindings, depth + 1, display, locale)?;
+                normalize(right, locale, known_name, bindings, depth + 1, display)?;
                 node = left;
             }
-            normalize(node, known_name, bindings, depth, display, locale)?;
+            normalize(node, locale, known_name, bindings, depth, display)?;
         }
         Expr::Array(rows) if display => {
             for row in rows {
                 for child in row {
-                    normalize(child, known_name, bindings, depth + 1, display, locale)?;
+                    normalize(child, locale, known_name, bindings, depth + 1, display)?;
                 }
             }
         }

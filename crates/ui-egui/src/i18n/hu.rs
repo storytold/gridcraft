@@ -1139,6 +1139,27 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
             "A munkafüzet automatizálásai. A GridCraft a saját szkriptjeit futtatja; a fájl VBA-projektjét megőrzi, de nem hajtja végre."
         }
+        "Exit" => "Kilépés",
+        "Linear Trend" => "Lineáris trend",
+        "Growth Trend" => "Exponenciális trend",
+        "Copy Cells" => "Cellák másolása",
+        "Fill Series" => "Adatsor kitöltése",
+        "Fill Formatting Only" => "Csak a formázás kitöltése",
+        "Fill Without Formatting" => "Kitöltés formázás nélkül",
+        "Fill Days" => "Kitöltés napokkal",
+        "Fill Weekdays" => "Kitöltés munkanapokkal",
+        "Fill Months" => "Kitöltés hónapokkal",
+        "Fill Years" => "Kitöltés évekkel",
+        "Auto Fill Options" => "Automatikus kitöltési beállítások",
+        "Paste Special|Add" => "Összeadás",
+        "Text to Columns|Comma" => "Vessző",
+        "More entries not shown" => "További elemek nem jelennek meg",
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments." => {
+            "Hiba van a következő képletben: „{formula}”. A(z) {position}. karakternél a függvény argumentumait a(z) „{separator}” jellel válassza el."
+        }
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => {
+            "Hiba van a következő képletben: „{formula}”. Ellenőrizze a képletet a(z) {position}. karakter környékén."
+        }
         _ => return None,
     })
 }

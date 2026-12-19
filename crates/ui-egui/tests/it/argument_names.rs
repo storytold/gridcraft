@@ -31,6 +31,7 @@ fn editing(text: &str) -> (Context, SheetApp) {
 
 fn editing_in_language(text: &str, language: Language) -> (Context, SheetApp) {
     let ctx = Context::default();
+    gridcraft_ui_egui::framework::install_headless(&ctx);
     let mut session = Session::new();
     session.new_workbook();
     let mut app = crate::common::app(session);
