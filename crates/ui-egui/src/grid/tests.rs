@@ -406,6 +406,54 @@ fn upward_text_with_middle_align_is_centred_in_a_merged_block() {
 }
 
 #[test]
+fn zoom_keeps_the_point_under_the_pointer() {
+    // #1851: Ctrl+wheel zoomed towards the top-left corner. With frozen panes (whose width
+    // grows with the zoom too) the sheet point under the pointer stays under it.
+    let mut sh = Sheet::new("S");
+    sh.freeze = Some((2, 1));
+    let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 700.0));
+    let (at, scroll) = (pos2(500.0, 400.0), vec2(2000.0, 3000.0));
+    let under = |g: &Geo, sh: &Sheet| {
+        let (col, row) = (g.col_at(sh, at.x), g.row_at(sh, at.y));
+        (col, row, (at.x - g.x(sh, col)) / g.z, (at.y - g.y(sh, row)) / g.z)
+    };
+    let before = Geo::new(&sh, rect, scroll);
+    let point = before.scrolled_point(at);
+    let was = under(&before, &sh);
+    for zoom in [200, 50] {
+        sh.zoom = zoom;
+        let kept = Geo::new(&sh, rect, Geo::new(&sh, rect, scroll).scroll_keeping(at, point));
+        let now = under(&kept, &sh);
+        assert_eq!((now.0, now.1), (was.0, was.1), "{zoom}%");
+        assert!((now.2 - was.2).abs() < 0.01 && (now.3 - was.3).abs() < 0.01, "{zoom}%: {now:?} vs {was:?}");
+    }
+    // Over the frozen panes nothing scrolls.
+    let frozen = pos2(before.cells.left() + 1.0, before.cells.top() + 1.0);
+    assert_eq!(before.scrolled_point(frozen), (None, None));
+    assert_eq!(Geo::new(&sh, rect, scroll).scroll_keeping(frozen, point), scroll);
+}
+
+#[test]
+fn zoom_anchor_on_a_right_to_left_sheet_uses_the_mirrored_position() {
+    // #1851: on a right-to-left sheet the row headers are on the screen's right, so a pointer
+    // near the left edge is over cells and must still anchor the zoom.
+    let mut sh = Sheet::new("S");
+    sh.right_to_left = true;
+    let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 700.0));
+    let scroll = vec2(2000.0, 3000.0);
+    let before = Geo::new(&sh, rect, scroll);
+    let near_left = pos2(24.0, 400.0);
+    let a = before.zoom_anchor(near_left, 200).expect("over cells");
+    assert_eq!(a.at, pos2(976.0, 400.0));
+    // The row headers (screen right edge) are not cells.
+    assert!(before.zoom_anchor(pos2(990.0, 400.0), 200).is_none());
+    let was = before.col_at(&sh, before.mirror_x(near_left.x));
+    sh.zoom = 200;
+    let kept = Geo::new(&sh, rect, Geo::new(&sh, rect, scroll).scroll_keeping(a.at, a.point));
+    assert_eq!(kept.col_at(&sh, kept.mirror_x(near_left.x)), was);
+}
+
+#[test]
 fn a_wheel_turn_without_ctrl_ends_a_ctrl_wheel_touch() {
     use super::end_stuck_ctrl_wheel;
     use egui::{Event, Modifiers, MouseWheelUnit, TouchPhase, vec2};
@@ -450,11 +498,42 @@ fn a_wheel_turn_without_ctrl_ends_a_ctrl_wheel_touch() {
 
 /// One grid frame of `app` in a headless context.
 fn grid_frame(app: &mut crate::SheetApp) {
+    grid_frame_with(app, Vec::new());
+}
+
+/// [`grid_frame`] with input `events`.
+fn grid_frame_with(app: &mut crate::SheetApp, events: Vec<egui::Event>) {
     let ctx = egui::Context::default();
     crate::framework::install_headless(&ctx);
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
-    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| super::show(app, ui));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| super::show(app, ui));
     out.textures_delta.clear(); // nothing consumes the uploads in a headless test
+}
+
+#[test]
+fn a_zoom_glide_keeps_the_cell_under_the_pointer_in_the_next_frame() {
+    // #1851: the frame that sets the zoom notes the sheet point under the pointer, and the first
+    // frame at the new zoom scrolls it back there.
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    let mut app = crate::SheetApp::new(session, Default::default());
+    app.ui.animations = false; // the zoom goes to its step at once
+    grid_frame(&mut app);
+    app.view_mut().unwrap().scroll = vec2(2000.0, 3000.0);
+    grid_frame(&mut app);
+    let at = pos2(500.0, 400.0);
+    let under = |app: &crate::SheetApp| app.grid.geo.as_ref().unwrap().scrolled_point(at);
+    let (Some(x), Some(y)) = under(&app) else { panic!("the pointer is over cells") };
+
+    let place = (app.session.active().unwrap().uid, 0);
+    app.grid.wheel_zoom = Some(WheelZoom { place, notches: 0.0, time: 0.0, glide: Some((200, 100)), anchor: None });
+    for _ in 0..2 {
+        grid_frame_with(&mut app, vec![egui::Event::PointerMoved(at)]);
+    }
+    assert_eq!(app.session.active().unwrap().wb.sheet(0).unwrap().zoom, 200);
+    let (Some(now_x), Some(now_y)) = under(&app) else { panic!("the pointer is over cells") };
+    assert!((now_x - x).abs() < 0.05 && (now_y - y).abs() < 0.05, "({now_x}, {now_y}) vs ({x}, {y})");
+    assert_eq!(app.grid.wheel_zoom.and_then(|w| w.anchor), None, "the anchor is used once");
 }
 
 /// The line positions, used range and conditional formatting statistics the grid keeps between
