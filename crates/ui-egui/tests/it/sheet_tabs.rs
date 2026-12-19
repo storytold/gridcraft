@@ -43,6 +43,23 @@ fn tab(h: &Harness, name: &str) -> Option<(Rect, Rect)> {
     })
 }
 
+#[test]
+fn inactive_tab_color_fills_the_label_area_and_keeps_text_readable() {
+    use egui::Color32;
+    let mut h = harness_with(900.0, 3, 0);
+    for (sheet, hex, fill, ink) in [(1, "#0000FF", Color32::BLUE, Color32::WHITE), (2, "#FFFF00", Color32::YELLOW, Color32::BLACK)] {
+        h.state_mut().run("sheet.tabColor", json!({"sheet":sheet,"color":hex})).unwrap();
+        h.run_steps(3);
+        let name = format!("Tab{sheet:02}");
+        let center = tab(&h, &name).unwrap().0.center();
+        let shapes = &h.output().shapes;
+        assert!(shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == fill && r.rect.contains(center))));
+        assert!(
+            shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.job.text == name && t.galley.job.sections[0].format.color == ink))
+        );
+    }
+}
+
 fn assert_visible(h: &Harness, name: &str) {
     let (text, clip) = tab(h, name).unwrap_or_else(|| panic!("{name} was not painted in the tab viewport"));
     assert!(clip.contains_rect(text), "{name} is clipped: text={text:?}, viewport={clip:?}");

@@ -320,7 +320,25 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     } else if resp.hovered() {
                                         ui.painter().rect_filled(r, 4.0, t.hover);
                                     }
-                                    if let Some(c) = color {
+                                    let mut label_color = if active { t.accent } else { t.text };
+                                    if let Some(rgb) = color
+                                        && !active
+                                        && !renaming
+                                    {
+                                        let fill = theme::color32(rgb);
+                                        let linear = egui::Rgba::from(fill);
+                                        let luminance = 0.2126 * linear.r() + 0.7152 * linear.g() + 0.0722 * linear.b();
+                                        // Pick the larger contrast ratio against the tab fill.
+                                        label_color = if (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) {
+                                            egui::Color32::BLACK
+                                        } else {
+                                            egui::Color32::WHITE
+                                        };
+                                        ui.painter().rect_filled(r.shrink2(vec2(1.0, 0.0)), 4.0, fill);
+                                        if resp.hovered() {
+                                            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, t.text), StrokeKind::Inside);
+                                        }
+                                    } else if let Some(c) = color {
                                         let band = Rect::from_min_size(pos2(r.left() + 6.0, r.bottom() - 4.0), vec2(r.width() - 12.0, 3.0));
                                         ui.painter().rect_filled(band, 1.0, theme::color32(c));
                                     } else if active {
@@ -344,7 +362,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                             app.grid.renaming_tab = None;
                                         }
                                     } else {
-                                        ui.painter().text(r.center(), Align2::CENTER_CENTER, &name, font, if active { t.accent } else { t.text });
+                                        ui.painter().text(r.center(), Align2::CENTER_CENTER, &name, font, label_color);
                                     }
                                     // A right-click activates the tab too, as in Excel, so the menu's sheet commands (Protect
                                     // Sheet, Select All Sheets) act on the sheet that was clicked rather than the one that was active.
