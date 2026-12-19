@@ -321,8 +321,13 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
     if advanced && (str_param(p, "path").is_none() || !p["text"].is_null()) {
         return Err(bad("data.getData", "Choose a file to preview, transform or connect."));
     }
-    if !query && p["connectionOnly"] == true {
-        return Err(bad("queryName", "A connection needs a query name."));
+    let destinations = ["connectionOnly", "pivotTable", "dataModel"];
+    let selected = destinations.iter().filter(|key| p[**key] == true).count();
+    if selected > 1 || (selected > 0 && (!p["at"].is_null() || !p["replaceRange"].is_null())) {
+        return Err(bad("data.getData", "Choose only one load destination."));
+    }
+    if selected > 0 && !query {
+        return Err(bad("queryName", "This destination needs a query name."));
     }
     if !p["preview"].is_null() && !p["preview"].is_boolean() {
         return Err(bad("preview", "Expected a boolean."));
@@ -422,7 +427,7 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
         let pivot = (p["pivotTable"] == true).then(|| pivot_fields(&wb, &source));
         let mut loaded = connections::load(s, p, &wb, &source)?;
         if let Some(fields) = pivot {
-            let sheet = loaded["sheet"].as_str().unwrap_or_default().to_owned();
+            let sheet = loaded["sheet"].as_str().unwrap_or_default().replace('\'', "''");
             let range = loaded["range"].as_str().unwrap_or_default().to_owned();
             let mut params = fields;
             params["source"] = json!(format!("'{sheet}'!{range}"));
@@ -433,9 +438,11 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
             // Register the loaded range as a model table under the query's
             // name, so reports can build from it by name. A failed
             // registration warns instead of undoing the import.
-            let sheet = loaded["sheet"].as_str().unwrap_or_default().to_owned();
+            let sheet = loaded["sheet"].as_str().unwrap_or_default().replace('\'', "''");
             let range = loaded["range"].as_str().unwrap_or_default().to_owned();
-            if let Err(e) = s.execute("data.modelAdd", json!({"name": p["queryName"], "source": format!("'{sheet}'!{range}")})) {
+            if let Err(e) =
+                s.execute("data.modelAdd", json!({"name": p["queryName"], "query": p["queryName"], "source": format!("'{sheet}'!{range}")}))
+            {
                 warnings.push(format!("The data was imported, but the model table could not be registered: {e}"));
             }
         }
@@ -924,7 +931,7 @@ mod tests {
         dest.execute("data.getData", json!({"path": path, "queryName": "Second", "sourceRange": "A1:B3"})).unwrap();
         dest.execute("data.getData", json!({"path": path, "queryName": "Base", "sourceRange": "A1:B3"})).unwrap();
         // Give Second an append step reading Base's sheet; refreshing it now works.
-        dest.execute("data.getData", json!({"path": path, "refreshQuery": "Second", "steps": [{"op": "append", "sheet": "Base"}]})).unwrap();
+        dest.execute("data.getData", json!({"path": path, "refreshQuery": "Second", "steps": [{"op": "append", "sheet": "BASE"}]})).unwrap();
         let listed = dest.execute("data.queries", json!({})).unwrap();
         let names: Vec<_> = listed["queries"].as_array().unwrap().iter().filter_map(|q| q["name"].as_str()).collect();
         assert_eq!(names, ["Base", "Second"], "{listed}");
@@ -943,16 +950,25 @@ mod tests {
         .unwrap();
         std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
         let mut dest = s();
-        let loaded = dest.execute("data.getData", json!({"path": path, "queryName": "Sales", "sourceRange": "A1:C4", "pivotTable": true})).unwrap();
-        assert_eq!(loaded["sheet"], json!("Sales"));
-        assert_eq!(loaded["pivot"]["source"], json!("'Sales'!A1:C4"));
+        for options in [
+            json!({"path":path,"pivotTable":true}),
+            json!({"path":path,"queryName":"May's Sales","pivotTable":true,"dataModel":true}),
+            json!({"path":path,"queryName":"May's Sales","connectionOnly":true,"pivotTable":true}),
+        ] {
+            assert!(dest.execute("data.getData", options).is_err());
+            assert_eq!(dest.doc().unwrap().wb.sheets.len(), 1);
+        }
+        let loaded =
+            dest.execute("data.getData", json!({"path": path, "queryName": "May's Sales", "sourceRange": "A1:C4", "pivotTable": true})).unwrap();
+        assert_eq!(loaded["sheet"], json!("May's Sales"));
+        assert_eq!(loaded["pivot"]["source"], json!("'May''s Sales'!A1:C4"));
         assert_eq!(dest.doc().unwrap().wb.sheets.len(), 3, "data sheet plus pivot sheet");
         let pivot_sheet = dest.doc().unwrap().wb.active().unwrap();
         assert_eq!(pivot_sheet.pivots.len(), 1);
         assert_eq!(pivot_sheet.pivots[0].rows.len(), 1, "first column in Rows");
         assert_eq!(pivot_sheet.pivots[0].values.len(), 2, "numeric columns in Values");
         // Refreshing the query reloads its data without inserting another pivot.
-        dest.execute("data.getData", json!({"path": path, "refreshQuery": "Sales"})).unwrap();
+        dest.execute("data.getData", json!({"path": path, "refreshQuery": "May's Sales"})).unwrap();
         assert_eq!(dest.doc().unwrap().wb.sheets.len(), 3);
     }
 
@@ -965,15 +981,19 @@ mod tests {
         src.execute("range.setValues", json!({"range": "A1", "values": [["Region", "Qty"], ["East", 3], ["West", 4]]})).unwrap();
         std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
         let mut dest = s();
-        let loaded = dest.execute("data.getData", json!({"path": path, "queryName": "Sales", "sourceRange": "A1:B3", "dataModel": true})).unwrap();
+        let loaded = dest.execute("data.getData", json!({"path": path, "queryName": "Sales", "dataModel": true})).unwrap();
         assert_eq!(loaded["sheet"], json!("Sales"));
         let tables = dest.execute("data.modelList", json!({})).unwrap()["tables"].clone();
         assert_eq!(tables.as_array().map(Vec::len), Some(1));
         assert_eq!(tables[0]["name"], json!("Sales"));
         assert_eq!(tables[0]["source"], json!("'Sales'!A1:B3"));
-        // Refreshing the query reloads its sheet without duplicating the model table.
+        // A new row must join the model without registering a second table.
+        src.execute("range.setValues", json!({"range":"A4", "values":[["South", 8]]})).unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
         dest.execute("data.getData", json!({"path": path, "refreshQuery": "Sales"})).unwrap();
-        assert_eq!(dest.execute("data.modelList", json!({})).unwrap()["tables"].as_array().map(Vec::len), Some(1));
+        let tables = dest.execute("data.modelList", json!({})).unwrap()["tables"].clone();
+        assert_eq!(tables.as_array().map(Vec::len), Some(1));
+        assert_eq!(tables[0]["source"], json!("'Sales'!A1:B4"));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
