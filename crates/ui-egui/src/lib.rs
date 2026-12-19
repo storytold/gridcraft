@@ -335,6 +335,12 @@ pub struct SheetApp {
     /// Han face order the installed fonts were built with; a language switch rebuilds the fonts
     /// only when it changes this (see `theme::HanOrder`).
     fonts_han: Option<theme::HanOrder>,
+    /// Non-Latin script fallbacks included in the current font set; grows lazily as scripts are
+    /// needed by the interface language, open workbooks or painted text.
+    fonts_scripts: theme::FallbackScripts,
+    /// The open workbooks' (uid, revision), folded, that `workbook_scripts` was last scanned for.
+    #[cfg(not(target_arch = "wasm32"))]
+    fonts_scripts_seen: (u64, u64),
     effective_dark: bool,
     /// The desktop's light/dark choice, watched while the app runs (Linux has no winit answer).
     desktop_theme: desktop_theme::DesktopTheme,

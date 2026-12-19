@@ -5,15 +5,122 @@ use super::font_setup::HanOrder;
 #[cfg(not(target_arch = "wasm32"))]
 use super::font_setup::{in_dirs, try_load};
 
-/// Loads the system non-Latin fallback faces (one file per script family) and returns their keys so
-/// every family can carry them as fallback. egui's bundled fonts have no coverage beyond Latin, so
-/// without this a Thai, Hebrew, Japanese or Chinese workbook shows tofu boxes even though the text
-/// was read correctly. With a face installed those scripts get real glyphs instead of tofu; nothing
-/// is bundled, and a machine without the face keeps the old behaviour.
+/// Non-Latin script families whose system fallback faces are loaded on demand.
+///
+/// Symbols (`sys-symbols`, `sys-symbols-2`) are excluded because interface chrome draws arrows,
+/// check marks and geometric shapes from startup; they stay loaded whenever system fonts are used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FallbackScripts(u16);
+
+impl FallbackScripts {
+    pub const EMPTY: Self = Self(0);
+    pub const HAN: Self = Self(1 << 0);
+    pub const HANGUL: Self = Self(1 << 1);
+    pub const THAI: Self = Self(1 << 2);
+    pub const LAO: Self = Self(1 << 3);
+    pub const HEBREW: Self = Self(1 << 4);
+    pub const ARABIC: Self = Self(1 << 5);
+    pub const DEVANAGARI: Self = Self(1 << 6);
+    pub const BENGALI: Self = Self(1 << 7);
+    pub const GURMUKHI: Self = Self(1 << 8);
+    pub const GUJARATI: Self = Self(1 << 9);
+    pub const ODIA: Self = Self(1 << 10);
+    pub const TAMIL: Self = Self(1 << 11);
+    pub const TELUGU: Self = Self(1 << 12);
+    pub const KANNADA: Self = Self(1 << 13);
+    pub const MALAYALAM: Self = Self(1 << 14);
+    pub const ALL: Self = Self((1 << 15) - 1);
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Scripts required by the interface chrome for `language`.
+    pub const fn of_language(language: crate::i18n::Language) -> Self {
+        match language {
+            crate::i18n::Language::Zh | crate::i18n::Language::Ja => Self::HAN,
+            crate::i18n::Language::Ko => Self::HANGUL,
+            _ => Self::EMPTY,
+        }
+    }
+
+    /// The fallback script needed to draw `c`, or [`Self::EMPTY`] for ASCII, Latin, Greek,
+    /// Cyrillic and symbols already covered by the UI/cell/symbol faces.
+    pub const fn of_char(c: char) -> Self {
+        let cp = c as u32;
+        if cp < 0x0590 {
+            return Self::EMPTY;
+        }
+        match cp {
+            0x0590..=0x05FF | 0xFB1D..=0xFB4F => Self::HEBREW,
+            0x0600..=0x06FF | 0x0750..=0x077F | 0x0870..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC => Self::ARABIC,
+            0x0900..=0x097F | 0xA8E0..=0xA8FF | 0x11B00..=0x11B5F => Self::DEVANAGARI,
+            0x0980..=0x09FF => Self::BENGALI,
+            0x0A00..=0x0A7F => Self::GURMUKHI,
+            0x0A80..=0x0AFF => Self::GUJARATI,
+            0x0B00..=0x0B7F => Self::ODIA,
+            0x0B80..=0x0BFF => Self::TAMIL,
+            0x0C00..=0x0C7F => Self::TELUGU,
+            0x0C80..=0x0CFF => Self::KANNADA,
+            0x0D00..=0x0D7F => Self::MALAYALAM,
+            0x0E00..=0x0E7F => Self::THAI,
+            0x0E80..=0x0EFF => Self::LAO,
+            0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xFFA0..=0xFFDC => Self::HANGUL,
+            0x2E80..=0x312F
+            | 0x3190..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF9F
+            | 0xFFE0..=0xFFEF
+            | 0x1B000..=0x1B16F
+            | 0x20000..=0x3FFFF => Self::HAN,
+            _ => Self::EMPTY,
+        }
+    }
+
+    /// Scans `text` for needed fallback scripts; zero-allocation and O(1)-fast on pure ASCII.
+    pub fn of_text(text: &str) -> Self {
+        if text.is_ascii() {
+            return Self::EMPTY;
+        }
+        let mut scripts = Self::EMPTY;
+        for c in text.chars() {
+            scripts |= Self::of_char(c);
+            if scripts == Self::ALL {
+                break;
+            }
+        }
+        scripts
+    }
+}
+
+impl std::ops::BitOr for FallbackScripts {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl std::ops::BitOrAssign for FallbackScripts {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+/// Loads the requested system non-Latin fallback faces (one file per script family, plus the UI
+/// symbol faces) and returns their keys so every family can carry them as fallback. egui's bundled
+/// fonts have no coverage beyond Latin, so without this a Thai, Hebrew, Japanese or Chinese
+/// workbook shows tofu boxes even though the text was read correctly. Script faces load only once
+/// `scripts` includes them, avoiding tens of MB of unused system fonts at startup.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn load_fallback(fonts: &mut FontDefinitions, han: HanOrder) -> Vec<String> {
-    let loaded = preferred_file(fonts, fontconfig_arabic());
-    load_faces(fonts, fallback_faces(han), loaded)
+pub(super) fn load_fallback(fonts: &mut FontDefinitions, han: HanOrder, scripts: FallbackScripts) -> Vec<String> {
+    let loaded = if scripts.contains(FallbackScripts::ARABIC) { preferred_file(fonts, fontconfig_arabic()) } else { Vec::new() };
+    load_faces(fonts, fallback_faces_for(han, scripts), loaded)
 }
 
 /// The preferred Arabic file, once [`load_preferred_arabic`] has loaded it: a file that failed to
@@ -49,7 +156,7 @@ pub(super) fn load_faces(fonts: &mut FontDefinitions, faces: Vec<(&'static str, 
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn load_fallback(_fonts: &mut FontDefinitions, _han: HanOrder) -> Vec<String> {
+pub(super) fn load_fallback(_fonts: &mut FontDefinitions, _han: HanOrder, _scripts: FallbackScripts) -> Vec<String> {
     Vec::new()
 }
 
@@ -70,6 +177,31 @@ pub(super) fn load_preferred_arabic(_fonts: &mut FontDefinitions) -> Vec<String>
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const PREFERRED_ARABIC: &str = "sys-arabic-preferred";
+
+/// Every system fallback key managed by [`load_fallback`] and [`load_preferred_arabic`], including
+/// the UI symbol faces.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const FALLBACK_KEYS: &[&str] = &[
+    PREFERRED_ARABIC,
+    "sys-cjk-han-ja",
+    "sys-cjk-han-zh",
+    "sys-cjk-hangul",
+    "sys-thai",
+    "sys-lao",
+    "sys-hebrew",
+    "sys-arabic",
+    "sys-devanagari",
+    "sys-bengali",
+    "sys-gurmukhi",
+    "sys-gujarati",
+    "sys-odia",
+    "sys-tamil",
+    "sys-telugu",
+    "sys-kannada",
+    "sys-malayalam",
+    "sys-symbols",
+    "sys-symbols-2",
+];
 
 /// The face fontconfig prefers for Arabic, such as a Vazirmatn the user set as their Arabic font
 /// (#229), kept only when it has Arabic letters. Asked once per process.
@@ -111,34 +243,58 @@ pub(super) fn covers_arabic(bytes: &[u8], index: u32) -> bool {
 /// family is enough — epaint picks the first face with the glyph, and a script's glyphs live in one
 /// file. Order only matters between faces that both cover a glyph (Japanese vs Chinese kanji), so
 /// the interface language reorders the two Han entries and nothing else.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u32)>)> {
-    let ja = ("sys-cjk-han-ja", cjk_han_japanese());
-    let zh = ("sys-cjk-han-zh", cjk_han_simplified());
-    let (first, second) = match han {
-        HanOrder::Japanese => (ja, zh),
-        HanOrder::Chinese => (zh, ja),
-    };
-    vec![
-        first,
-        second,
-        ("sys-cjk-hangul", cjk_hangul()),
-        ("sys-thai", thai()),
-        ("sys-lao", lao()),
-        ("sys-hebrew", hebrew()),
-        ("sys-arabic", arabic()),
-        ("sys-devanagari", indic(Indic::Devanagari)),
-        ("sys-bengali", indic(Indic::Bengali)),
-        ("sys-gurmukhi", indic(Indic::Gurmukhi)),
-        ("sys-gujarati", indic(Indic::Gujarati)),
-        ("sys-odia", indic(Indic::Odia)),
-        ("sys-tamil", indic(Indic::Tamil)),
-        ("sys-telugu", indic(Indic::Telugu)),
-        ("sys-kannada", indic(Indic::Kannada)),
-        ("sys-malayalam", indic(Indic::Malayalam)),
-        ("sys-symbols", symbols()),
-        ("sys-symbols-2", symbols_more()),
-    ]
+    fallback_faces_for(han, FallbackScripts::ALL)
+}
+
+/// The fallback faces for `scripts` plus the UI symbol faces, in chain order.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn fallback_faces_for(han: HanOrder, scripts: FallbackScripts) -> Vec<(&'static str, Vec<(String, u32)>)> {
+    let mut faces = Vec::new();
+    if scripts.contains(FallbackScripts::HAN) {
+        let ja = ("sys-cjk-han-ja", cjk_han_japanese());
+        let zh = ("sys-cjk-han-zh", cjk_han_simplified());
+        let (first, second) = match han {
+            HanOrder::Japanese => (ja, zh),
+            HanOrder::Chinese => (zh, ja),
+        };
+        faces.push(first);
+        faces.push(second);
+    }
+    if scripts.contains(FallbackScripts::HANGUL) {
+        faces.push(("sys-cjk-hangul", cjk_hangul()));
+    }
+    if scripts.contains(FallbackScripts::THAI) {
+        faces.push(("sys-thai", thai()));
+    }
+    if scripts.contains(FallbackScripts::LAO) {
+        faces.push(("sys-lao", lao()));
+    }
+    if scripts.contains(FallbackScripts::HEBREW) {
+        faces.push(("sys-hebrew", hebrew()));
+    }
+    if scripts.contains(FallbackScripts::ARABIC) {
+        faces.push(("sys-arabic", arabic()));
+    }
+    for (flag, key, script) in [
+        (FallbackScripts::DEVANAGARI, "sys-devanagari", Indic::Devanagari),
+        (FallbackScripts::BENGALI, "sys-bengali", Indic::Bengali),
+        (FallbackScripts::GURMUKHI, "sys-gurmukhi", Indic::Gurmukhi),
+        (FallbackScripts::GUJARATI, "sys-gujarati", Indic::Gujarati),
+        (FallbackScripts::ODIA, "sys-odia", Indic::Odia),
+        (FallbackScripts::TAMIL, "sys-tamil", Indic::Tamil),
+        (FallbackScripts::TELUGU, "sys-telugu", Indic::Telugu),
+        (FallbackScripts::KANNADA, "sys-kannada", Indic::Kannada),
+        (FallbackScripts::MALAYALAM, "sys-malayalam", Indic::Malayalam),
+    ] {
+        if scripts.contains(flag) {
+            faces.push((key, indic(script)));
+        }
+    }
+    faces.push(("sys-symbols", symbols()));
+    faces.push(("sys-symbols-2", symbols_more()));
+    faces
 }
 
 /// Linux directories that hold CJK fonts across distributions: Debian/Ubuntu (`opentype/noto`,
