@@ -45,8 +45,10 @@ impl crate::DocState {
             return;
         }
         let cur = self.wb.active_sheet();
-        if self.sheet_selections.len() < self.wb.sheets.len() {
-            self.sheet_selections.resize(self.wb.sheets.len(), crate::Selection::default());
+        // A sheet not visited yet opens as saved with the file, as Excel shows it.
+        while self.sheet_selections.len() < self.wb.sheets.len() {
+            let opening = crate::Selection::opening(self.wb.sheet(self.sheet_selections.len()));
+            self.sheet_selections.push(opening);
         }
         if let Some(slot) = self.sheet_selections.get_mut(cur) {
             *slot = self.selection.clone();
@@ -57,12 +59,11 @@ impl crate::DocState {
     }
 
     fn remembered_sheet_selection(&self, sheet: usize) -> crate::Selection {
-        let mut selection = self.sheet_selections.get(sheet).cloned().unwrap_or_default();
-        // A first visit starts at A1 and selects the whole merged cell it belongs to (#1348).
-        if selection == crate::Selection::default()
-            && let Some(sh) = self.wb.sheet(sheet)
-        {
-            selection.expand_merges(sh);
+        let selection = self.sheet_selections.get(sheet).cloned().unwrap_or_default();
+        // A first visit starts at the cell saved with the sheet and selects the whole merged cell
+        // it belongs to (#1348).
+        if selection == crate::Selection::default() {
+            return crate::Selection::opening(self.wb.sheet(sheet));
         }
         selection
     }
