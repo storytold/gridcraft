@@ -793,7 +793,7 @@ pub(super) const ARGUMENTS: &[(&str, &str)] = &[
     ("lookup_vector", "вектор_просмотра"),
     ("lower_limit", "нижний_предел"),
     ("m", "m"),
-    ("match_end", "точность_совпадения"),
+    ("match_end", "конец_как_разделитель"),
     ("match_mode", "режим_совпадения"),
     ("match_type", "тип_совпадения"),
     ("maturity", "дата_погашения"),

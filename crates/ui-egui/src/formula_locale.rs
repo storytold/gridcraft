@@ -57,11 +57,18 @@ pub(crate) fn canonical(
         // The stored formula is canonical — its argument commas hold in every locale — so it is
         // parsed here rather than read through the locale lexer, and the renamed entry is the
         // word `parse_input` would fold.
-        let stored_conflict = wb.sheet(sheet).and_then(|sh| sh.cell(cell)).and_then(|c| c.formula.as_ref()).is_some_and(|f| {
-            locale != FormulaLocale::En
-                && formula::parse(&f.text).ok().is_some_and(|expr| formula::expr_holds_unbound_boolean_alias(&expr, locale, known))
+        let stored_alias = wb.sheet(sheet).and_then(|sh| sh.cell(cell)).and_then(|c| c.formula.as_ref()).and_then(|f| {
+            if locale == FormulaLocale::En {
+                return None;
+            }
+            formula::parse(&f.text).ok().and_then(|expr| formula::expr_holds_unbound_boolean_alias(&expr, locale, known))
         });
-        if stored_conflict && formula::folds_unbound_boolean_alias(body, locale, known) {
+        // Only an edit that would fold the *same* boolean alias the stored formula references is
+        // the conflict: replacing a stored `=ИСТИНА+1` with a different boolean spelling
+        // (`=ЛОЖЬ+2`) is a fresh reference, not a fold of the stored one.
+        if let Some(alias) = stored_alias
+            && formula::folds_unbound_boolean_alias(body, locale, known) == Some(alias)
+        {
             return Err(formula::ParseError { msg: BOOLEAN_CONFLICT_MSG.into(), pos: 1 });
         }
 
@@ -355,6 +362,10 @@ mod tests {
         let plus = canonical("+ИСТИНА+2", FormulaLocale::Ru, &wb, 0, at);
         assert!(plus.is_err(), "{plus:?}");
         assert!(plus.unwrap_err().msg.contains("not bound"));
+        // Only a fold of the *same* stored alias is the conflict: replacing the stored `=ИСТИНА+1`
+        // with the other boolean spelling (`=ЛОЖЬ+2`) is a fresh reference, not a fold of `ИСТИНА`.
+        let other = canonical("=ЛОЖЬ+2", FormulaLocale::Ru, &wb, 0, at);
+        assert_eq!(other.ok().as_deref(), Some("=FALSE+2"));
         // The workbook defining the name keeps the spelling a safe reference.
         let mut wb_defined = wb.clone();
         wb_defined.names.push(DefinedName { name: "ИСТИНА".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
