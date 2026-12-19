@@ -815,7 +815,7 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod region_tests {
-    use super::desktop_args;
+    use super::{desktop_args, grid_region};
 
     /// Build owned startup arguments for synthetic parser tests.
     fn args(values: &[&str]) -> Vec<String> {
@@ -835,6 +835,28 @@ mod region_tests {
         let region = grid_region(&os);
         assert_eq!(region.grouping, Grouping::None);
         assert_eq!(parse_input_in("1,234", DateSystem::D1900, &region).value, Value::Number(1.234));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_numeric_locale_survives_into_grid_formatting() {
+        // Run the same test in a clean process: never change the parent test runner's locale.
+        const CHILD: &str = "GRIDCRAFT_TEST_NUMERIC_LOCALE";
+        if std::env::var_os(CHILD).is_some() {
+            let region = super::system_grid_region();
+            assert_eq!(region.decimal, ',');
+            assert!(region.is_group('\u{202f}'));
+        } else {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "region_tests::linux_numeric_locale_survives_into_grid_formatting"])
+                .env(CHILD, "1")
+                .env_remove("LC_ALL")
+                .env("LC_NUMERIC", "fr_FR.UTF-8")
+                .env("LANG", "en_US.UTF-8")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
     }
 
     #[test]
