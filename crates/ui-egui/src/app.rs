@@ -103,6 +103,7 @@ impl SheetApp {
             bring_forward: false,
             open_switch_windows: false,
             ui_window: None,
+            formula_bar_live_lines: None,
             parked: HashMap::new(),
             native_windows: false,
             arrange_windows: None,

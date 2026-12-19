@@ -281,12 +281,17 @@ impl SheetApp {
                 if let Some(lines) = p.get("lines").and_then(Json::as_u64) {
                     let lines = usize::try_from(lines).unwrap_or(usize::MAX).clamp(1, crate::formula_bar::MAX_DRAG_LINES);
                     self.ui.formula_bar_expanded = lines > 1;
+                    self.formula_bar_live_lines = (lines > 1).then_some(lines);
                     if lines > 1 {
                         self.ui.formula_bar_lines = lines;
                     }
                     Ok(json!({"on": self.ui.formula_bar_expanded, "lines": self.ui.formula_bar_lines}))
                 } else {
-                    self.ui.formula_bar_expanded = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.formula_bar_expanded);
+                    let on = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.formula_bar_expanded);
+                    if on != self.ui.formula_bar_expanded {
+                        self.ui.formula_bar_expanded = on;
+                        self.formula_bar_live_lines = on.then_some(self.ui.formula_bar_lines);
+                    }
                     Ok(json!({"on": self.ui.formula_bar_expanded}))
                 }
             }
