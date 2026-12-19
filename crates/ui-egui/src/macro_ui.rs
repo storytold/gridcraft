@@ -146,7 +146,7 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
             (
                 format!("{what}. Overwrite them, or move the data out of the way?"),
                 vec![
-                    ("Overwrite".to_string(), json!({"onConflict": "overwrite"})),
+                    ("Overwrite".to_string(), json!({"onConflict": "overwrite", "confirmReply": true})),
                     ("Shift Down".to_string(), json!({"onConflict": "shiftDown"})),
                     ("Shift Right".to_string(), json!({"onConflict": "shiftRight"})),
                 ],
@@ -236,6 +236,13 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
             }
         });
     });
+    // A newer ask for the same macro replaces the engine's entry, so this
+    // prompt's handle is stale and its answer must not run against it.
+    // Check before the dismissal below removes a current entry.
+    let stale_overwrite = q
+        .overwrite
+        .as_ref()
+        .is_some_and(|question| q.params["name"].as_str().is_none_or(|name| !app.session.overwrite_question_matches(q.doc, name, question)));
     if let Some(choice) = &answer
         && let Some(question) = &q.overwrite
         && (app.session.active().is_none_or(|d| d.uid != q.doc) || choice.as_ref().is_none_or(|p| p["onConflict"] != "overwrite"))
@@ -249,6 +256,10 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
             let book = app.session.documents().iter().find(|d| d.uid == q.doc).map(|d| d.display_title()).unwrap_or_default();
             app.message =
                 Some((q.title.clone(), format!("The question was about “{book}”, which is no longer the active workbook, so nothing was done.")));
+        }
+        Some(Some(_)) if stale_overwrite => {
+            app.macros.question = None;
+            app.message = Some((q.title.clone(), "This prompt is out of date; run the macro again to answer the current question.".into()));
         }
         Some(Some(extra)) => {
             app.macros.question = None;

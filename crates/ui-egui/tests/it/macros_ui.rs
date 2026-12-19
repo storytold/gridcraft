@@ -385,3 +385,29 @@ fn cancelling_overwrite_leaves_no_question_for_a_later_run() {
     h.state_mut().run("macro.run", json!({"name":"Put","onConflict":"overwrite"})).unwrap();
     assert_eq!(value(&h, "B1"), Value::text("new"));
 }
+
+#[test]
+fn answering_a_stale_overwrite_prompt_runs_nothing() {
+    let mut h = harness("Automate");
+    h.state_mut().run("cell.set", json!({"cell": "B1", "input": "old"})).unwrap();
+    save(&mut h, json!({"name": "Put", "steps": [{"command": "cell.set", "params": {"cell": "B1", "input": "new"}}]}));
+    gridcraft_ui_egui::macro_ui::run_macro(h.state_mut(), "Put");
+    h.run_steps(2);
+    let stale = h.state().macros.question.clone().expect("a question");
+    assert_eq!(stale.choices[0], ("Overwrite".to_string(), json!({"onConflict": "overwrite", "confirmReply": true})));
+    // The data changes and the macro is asked about again, replacing the
+    // engine's entry while the first prompt is still showing.
+    h.state_mut().run("cell.set", json!({"cell": "B1", "input": "edited"})).unwrap();
+    assert!(h.state_mut().run("macro.run", json!({"name": "Put"})).is_err());
+    h.state_mut().macros.question = Some(stale);
+    h.run_steps(2);
+    h.get_by_label("Overwrite").click();
+    h.run_steps(3);
+    assert!(h.state().macros.question.is_none());
+    assert_eq!(value(&h, "B1"), Value::text("edited"), "the stale answer did not run");
+    assert!(
+        h.state().message.as_ref().is_some_and(|(_, m)| m.contains("out of date") && m.contains("run the macro again")),
+        "{:?}",
+        h.state().message
+    );
+}

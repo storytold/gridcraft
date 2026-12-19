@@ -74,6 +74,7 @@ On desktop, `data.getData` can import saved values from a workbook such as an
 ```json
 {
   "name": "RefreshStock",
+  "v": 2,
   "permissions": ["data.getData"],
   "steps": [
     {
@@ -337,9 +338,11 @@ limits), which other spreadsheet applications keep but do not run. A visible nam
 is someone's own name: opening a file leaves it alone, and saving stores the macros under indices
 it does not use.
 
-Each macro carries its format version, `v` (1 in this version; a missing `v` reads as 1). When a
-file is opened, a macro in a newer format (a `v` above 1) is kept unread, with a warning: this
-version can't show or run it, and saving writes it back unchanged, so the newer
+Each macro carries its format version, `v` (2 in this version; a missing `v` reads as 1). This
+build writes format 2. A macro that uses `replaceRange` needs a format-2 runner: saving one
+stamps it with `v` 2, so an older build refuses it instead of reading the refresh as a plain
+import. When a file is opened, a macro in a newer format (a `v` above 2) is kept unread, with
+a warning: this version can't show or run it, and saving writes it back unchanged, so the newer
 version gets it back whole. It is never read in part. Kept macros count toward the 1,000-macro
 limit after the readable ones, and one too large for an xlsx file is left out. They count when a
 macro is added too (saving, or stopping a recording, is refused once readable and kept macros
