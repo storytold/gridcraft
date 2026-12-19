@@ -627,9 +627,35 @@ static ZH_TW: Region = Region {
     currency_format_int: "\"NT$\"#,##0",
 };
 
-static ALL: [&Region; 20] = [
+static TH_TH: Region = Region {
+    tag: "th-TH",
+    name: "ไทย (ไทย)",
+    lcid: 0x041E,
+    decimal: '.',
+    group: ',',
+    grouping: Grouping::Thousands,
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "d/m/yyyy",
+    long_date: "dddd\"ที่\" d mmmm yyyy",
+    short_time: "h:mm",
+    long_time: "h:mm:ss",
+    datetime: "d/m/yyyy h:mm",
+    months: ["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"],
+    months_abbr: ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."],
+    months_genitive: None,
+    weekdays: ["วันอาทิตย์", "วันจันทร์", "วันอังคาร", "วันพุธ", "วันพฤหัสบดี", "วันศุกร์", "วันเสาร์"],
+    weekdays_abbr: ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."],
+    am_pm: ["ก่อนเที่ยง", "หลังเที่ยง"],
+    currency: "฿",
+    currency_format: "\"฿\"#,##0.00",
+    currency_format_int: "\"฿\"#,##0",
+};
+
+static ALL: [&Region; 21] = [
     &EN_US, &EN_GB, &EN_IN, &EN_CH, &ES_ES, &DE_DE, &DE_CH, &FR_FR, &FR_CH, &IT_IT, &IT_CH, &NL_NL, &PT_BR, &PT_PT, &RU_RU, &CS_CZ, &JA_JP, &KO_KR,
-    &ZH_CN, &ZH_TW,
+    &ZH_CN, &ZH_TW, &TH_TH,
 ];
 
 /// Every region, English (United States) first.
@@ -712,6 +738,7 @@ pub fn lookup(tag: &str) -> &'static Region {
         "cs" => "cs-CZ",
         "ja" => "ja-JP",
         "ko" => "ko-KR",
+        "th" => "th-TH",
         _ => "en-US",
     };
     find(tag).unwrap_or(&EN_US)
@@ -879,5 +906,24 @@ mod tests {
         let ch = find("de-CH").unwrap();
         assert!(ch.is_group('\'') && ch.is_group('\u{2019}'));
         assert!(!ch.is_group(' ') && !find("de-DE").unwrap().is_group('\''));
+    }
+
+    #[test]
+    fn thailand_region_and_month_names() {
+        for tag in ["th", "th-TH", "th_TH.UTF-8", "th-TH-u-ca-buddhist"] {
+            assert_eq!(lookup(tag).tag, "th-TH", "{tag}");
+        }
+        let th = find("TH_th").unwrap();
+        assert_eq!(th.tag, "th-TH");
+        assert_eq!(th.lcid, 0x041E);
+        assert_eq!(th.currency, "฿");
+        assert!(th.currency_first());
+        assert!(!th.is_12_hour());
+        assert_eq!(th.month_from_name("มกราคม"), Some(1));
+        assert_eq!(th.month_from_name("ม.ค."), Some(1));
+        assert_eq!(th.month_from_name("ม.ค"), Some(1));
+        assert_eq!(th.month_from_name("มกรา"), Some(1));
+        assert_eq!(th.month_from_name("ธันวาคม"), Some(12));
+        assert_eq!(th.month_from_name("ธ.ค."), Some(12));
     }
 }
