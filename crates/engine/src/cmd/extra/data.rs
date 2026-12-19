@@ -404,8 +404,12 @@ pub(super) fn get_data(s: &mut Session, p: &Json) -> Result<Json> {
     // refresh must never replace a report with a download error page. Plain
     // imports keep the former behavior: a delimited file under a workbook
     // suffix goes to the text reader instead of being refused.
-    let selected = replace.is_some() || navigate || ["sourceSheet", "sourceTable", "sourceRange"].iter().any(|key| !p[*key].is_null());
-    if supplied.is_none() && workbook {
+    let selected = advanced
+        || supplied.is_some()
+        || replace.is_some()
+        || navigate
+        || ["sourceSheet", "sourceTable", "sourceRange"].iter().any(|key| !p[*key].is_null());
+    if workbook {
         // `sniff` reports SYLK as `Csv` (it is text), so a genuine SYLK file is told apart
         // from HTML or delimited text under a `.slk` name by the `ID` record its reader
         // requires. The shared opener tries HTML before SYLK, so this check must gate
@@ -1028,6 +1032,24 @@ mod tests {
         dest.execute("data.removeQuery", json!({"name": "Sales"})).unwrap();
         assert_eq!(dest.doc().unwrap().wb.sheets.len(), sheets);
         assert_eq!(dest.execute("data.queries", json!({})).unwrap()["queries"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_changed_workbook_format_cannot_turn_refresh_or_preview_into_a_plain_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sales.xlsx");
+        let mut src = s();
+        src.execute("range.setValues", json!({"range":"A1","values":[["Qty"],[3]]})).unwrap();
+        std::fs::write(&path, gridcraft_xlsx::write_xlsx(&src.doc().unwrap().wb).unwrap()).unwrap();
+        let mut dest = s();
+        dest.execute("data.getData", json!({"path":path,"queryName":"Sales"})).unwrap();
+        let before = dest.doc().unwrap().wb.clone();
+        std::fs::write(&path, "Qty,Price\n9,10").unwrap();
+        for params in [json!({"path":path,"preview":true}), json!({"path":path,"refreshQuery":"Sales"})] {
+            assert!(dest.execute("data.getData", params).is_err());
+            assert_eq!(before, dest.doc().unwrap().wb);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

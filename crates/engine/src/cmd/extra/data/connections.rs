@@ -260,6 +260,12 @@ pub(super) fn load(s: &mut Session, p: &Json, read: &Workbook, src: &Source) -> 
         check_area(sh, area, previous)?;
     }
     let new_sheet = index == wb.sheets.len();
+    // Pivots on the complete output of a PivotTable query follow it as it resizes.
+    // A user who selects a smaller range keeps that explicit selection.
+    let linked = prior.map_or(p["pivotTable"] == true, |i| saved[i]["pivotTable"] == true);
+    if linked {
+        q["pivotTable"] = json!(true);
+    }
     q["sheet"] = json!(sheet_name);
     q["range"] = json!(area.a1());
     let from = read.sheet(src.sheet).ok_or(EngineError::NoDocument)?;
@@ -269,6 +275,22 @@ pub(super) fn load(s: &mut Session, p: &Json, read: &Workbook, src: &Source) -> 
             cx.structural = true;
         }
         if let Some(old) = previous {
+            if linked && old != area {
+                // XLSX round trips normalize quotes and absolute references.
+                let follows = |source: &str| {
+                    let (name, address) = crate::cmd::split_sheet(source);
+                    name.as_deref() == Some(sheet_name.as_str()) && RangeRef::parse(address) == Some(old)
+                };
+                let new_source = crate::pivot::range_text(&sheet_name, area);
+                for sheet in &mut cx.wb.sheets {
+                    if sheet.pivots.iter().any(|pt| follows(&pt.source)) {
+                        for pt in Arc::make_mut(sheet).pivots.iter_mut().filter(|pt| follows(&pt.source)) {
+                            pt.source.clone_from(&new_source);
+                        }
+                        cx.structural = true;
+                    }
+                }
+            }
             for c in old.iter().filter(|&c| !area.contains(c)) {
                 cx.sheet_mut(index)?.set_value(c, super::Value::Empty);
                 cx.changed.push((index, c));

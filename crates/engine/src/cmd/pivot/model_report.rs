@@ -495,7 +495,7 @@ pub(super) fn run(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Re-render every linked model report from its stored definition and rewrite
 /// its sheet in place. Unlinked reports stay snapshots, as before.
-pub(super) fn refresh_linked(s: &mut Session) -> Result<Json> {
+pub(super) fn refresh_linked(s: &mut Session, stale: &[usize]) -> Result<Json> {
     let mut saved = definitions(&s.doc()?.wb)?;
     if !saved.is_empty() && s.doc()?.wb.protected_structure {
         return Err(other("The workbook is protected and cannot be changed."));
@@ -527,6 +527,12 @@ pub(super) fn refresh_linked(s: &mut Session) -> Result<Json> {
                 continue;
             }
         };
+        let wb = &s.doc()?.wb;
+        let blocked = |source: &str| super::layout::stale_source(wb, source, wb.active_sheet(), stale);
+        if blocked(&source) || report.lookup.as_ref().is_some_and(|l| blocked(&l.source)) {
+            errors.push(json!({"report":sheet_name,"error":format!("{sheet_name}: source did not refresh.")}));
+            continue;
+        }
         let (headers, rows) = match render(s, &report, &source) {
             Ok(rendered) => rendered,
             Err(e) => {

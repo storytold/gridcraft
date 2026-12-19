@@ -231,8 +231,14 @@ pub(super) fn refresh(s: &mut Session, p: &Json) -> Result<Json> {
     update(s, p, |_, src, _| Ok(json!({"records": src.rows.len()})))
 }
 
+pub(super) fn stale_source(wb: &super::Workbook, source: &str, default: usize, stale: &[usize]) -> bool {
+    !stale.is_empty() && pv::resolve_source(wb, source, default).is_ok_and(|(sheet, _)| stale.contains(&sheet))
+}
+
 pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
     let replace = bool_param(p, "replace").unwrap_or(false);
+    let wb = &s.doc()?.wb;
+    let stale: Vec<_> = p["staleSheets"].as_array().into_iter().flatten().filter_map(|name| wb.sheet_index(name.as_str()?)).collect();
     let mut result = edit(s, |cx| {
         let mut n = 0;
         let mut errors = vec![];
@@ -240,6 +246,10 @@ pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
             let count = cx.wb.sheet(si).map(|sh| sh.pivots.len()).unwrap_or(0);
             for pi in 0..count {
                 let name = cx.wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).map(|p| p.name.clone()).unwrap_or_default();
+                if cx.wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).is_some_and(|pt| stale_source(&cx.wb, &pt.source, si, &stale)) {
+                    errors.push(json!({"pivot":name,"error":format!("{name}: source did not refresh.")}));
+                    continue;
+                }
                 match pv::refresh(&mut cx.wb, si, pi, replace) {
                     Ok(_) => n += 1,
                     Err(e) => errors.push(json!({"pivot": name, "error": e})),
@@ -250,7 +260,7 @@ pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
         Ok(json!({"refreshed": n, "errors": errors}))
     })?;
     // Linked model reports are re-rendered from their stored definitions.
-    match super::model_report::refresh_linked(s) {
+    match super::model_report::refresh_linked(s, &stale) {
         Err(error) => {
             if let Some(errors) = result["errors"].as_array_mut() {
                 errors.push(json!({"error":error.to_string()}));

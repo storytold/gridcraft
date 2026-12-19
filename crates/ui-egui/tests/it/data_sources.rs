@@ -121,3 +121,43 @@ fn workbook_transform_survives_reopen_and_keyboard_refresh() {
     std::fs::remove_file(output).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn refresh_all_resizes_a_reopened_pivot_and_skips_stale_dependencies() {
+    let mut h = crate::support::blank_harness(6);
+    let app = h.state_mut();
+    let dir = std::env::temp_dir().join(format!("gridcraft-pivot-refresh-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let base = dir.join("base.csv");
+    let other = dir.join("other.csv");
+    std::fs::write(&base, "Region,Qty\nEast,3\nWest,6\nEast,4\nWest,2\nEast,5\n").unwrap();
+    std::fs::write(&other, "Region,Qty\nSouth,1\n").unwrap();
+    let loaded = app.run("data.getData", json!({"path":base,"queryName":"Sales","pivotTable":true})).unwrap();
+    let report = loaded["pivot"]["sheet"].as_str().unwrap();
+    app.run("data.getData", json!({"path":other,"queryName":"Combined","steps":[{"op":"append","sheet":"Sales"}]})).unwrap();
+    app.run("data.getData", json!({"path":other,"queryName":"Independent"})).unwrap();
+    let book = gridcraft_engine::io::save_bytes(&app.session.active().unwrap().wb, "test.xlsx").unwrap();
+    let output = dir.join("test.xlsx");
+    std::fs::write(&output, book).unwrap();
+    let mut session = gridcraft_engine::Session::new();
+    session.execute("file.open", json!({"path":output})).unwrap();
+    let mut reopened = crate::support::harness(session, 6);
+    let app = reopened.state_mut();
+    let value = |app: &gridcraft_ui_egui::SheetApp, name: &str, row| {
+        let wb = &app.session.active().unwrap().wb;
+        wb.sheet(wb.sheet_index(name).unwrap()).unwrap().value(CellRef::new(row, 1))
+    };
+    assert_eq!(value(app, report, 5), Value::Number(20.));
+    std::fs::write(&base, "Region,Qty\nEast,3\nWest,6\nEast,4\nWest,2\nEast,5\nNorth,10\n").unwrap();
+    app.run_or_alert("data.refreshAll", json!({}));
+    assert_eq!(value(app, report, 6), Value::Number(30.), "{:?}", app.message);
+    std::fs::remove_file(&base).unwrap();
+    std::fs::write(&other, "Region,Qty\nSouth,99\n").unwrap();
+    app.run("cell.set", json!({"cell":"Sales!B2","input":"100"})).unwrap();
+    app.run_or_alert("data.refreshAll", json!({}));
+    assert_eq!(value(app, report, 6), Value::Number(30.));
+    assert_eq!(value(app, "Combined", 1), Value::Number(1.));
+    assert_eq!(value(app, "Independent", 1), Value::Number(99.));
+    assert!(app.message.as_ref().unwrap().1.contains("Combined"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

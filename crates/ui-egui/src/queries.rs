@@ -30,23 +30,37 @@ fn refresh_all(app: &mut SheetApp) {
     let mut ok = 0usize;
     let mut remote = 0usize;
     let mut failed: Vec<String> = Vec::new();
+    let mut stale = Vec::<String>::new();
     for query in queries.as_array().into_iter().flatten() {
         let Some(name) = query.get("name").and_then(Json::as_str) else { continue };
+        let sheet = query["sheet"].as_str().map(str::to_owned);
+        let blocked = query["steps"].as_array().into_iter().flatten().find_map(|step| {
+            let related = step["sheet"].as_str()?;
+            stale.iter().find(|name| name.eq_ignore_ascii_case(related))
+        });
+        if let Some(source) = blocked {
+            failed.push(format!("{name}: {} {source}", app.ui.language.tr("Skipped because a source did not refresh.")));
+            stale.extend(sheet);
+            continue;
+        }
         if query["remote"].is_object() && query.get("path").and_then(Json::as_str).is_none() {
             // A remote refresh needs fresh bytes from the desktop host;
             // the engine refuses it until then, so don't count it failed.
+            stale.extend(sheet);
             remote += 1;
             continue;
         }
         let Some(path) = query.get("path").and_then(Json::as_str) else { continue };
         match app.run("data.getData", json!({"path": path, "refreshQuery": name})) {
             Ok(_) => ok += 1,
-            Err(e) => failed.push(format!("{name}: {e}")),
+            Err(e) => {
+                stale.extend(sheet);
+                failed.push(format!("{name}: {e}"));
+            }
         }
     }
-    // Pivot reports refresh through the same command id; the `queries` flag is
-    // ignored by the pivot handler, which only reads `replace`.
-    let pivots = app.run("data.refreshAll", json!({"queries": true}));
+    // Avoid rebuilding reports from a mixture of old and fresh values.
+    let pivots = app.run("data.refreshAll", json!({"staleSheets": stale}));
     let mut summary = format!("Refreshed {ok} quer{}", if ok == 1 { "y" } else { "ies" });
     if remote > 0 {
         summary.push_str(&format!(" ({} remote quer{} need the desktop host)", remote, if remote == 1 { "y" } else { "ies" }));
