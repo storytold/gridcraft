@@ -409,6 +409,10 @@ pub struct GridState {
     pub place_start: Option<Pos2>,
     /// The horizontal scrollbar's track in the sheet tab bar (hit-testing for tests).
     pub hscroll: Option<Rect>,
+    /// The horizontal scrollbar's track between its arrows (hit-testing for tests).
+    pub hscroll_track: Option<Rect>,
+    /// The vertical scrollbar's track, between its arrows (hit-testing for tests).
+    pub vscroll: Option<Rect>,
     /// The handle between the sheet tabs and the horizontal scrollbar (hit-testing for tests).
     pub tab_split: Option<Rect>,
     /// The live layout inputs shared by pointer dragging and Control.
