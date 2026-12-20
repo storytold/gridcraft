@@ -772,6 +772,35 @@ fn format_cells_preserves_each_selected_cells_hidden_font_effects_through_xlsx()
 }
 
 #[test]
+fn format_cells_keeps_each_selected_cells_reading_setting() {
+    let mut session = blank();
+    session.execute("range.setValues", json!({"range": "A1:B1", "values": [[1, 3]]})).unwrap();
+    // A1 shows its phonetic reading (XLSX `<c ph="1">`), B1 doesn't.
+    let mut book = (*session.active().unwrap().wb).clone();
+    let a1 = CellRef::new(0, 0);
+    let style = book.active().unwrap().style_id(a1);
+    let shown = book.styles.derive(style, |s| s.phonetic = true);
+    book.sheet_mut(0).unwrap().cells.get_mut(a1).unwrap().style = shown;
+    let original = gridcraft_xlsx::write_xlsx(&book).unwrap();
+    let mut h = harness(blank());
+    h.state_mut().run("file.open", json!({"name": "readings.xlsx", "base64": gridcraft_engine::io::base64_encode(&original)})).unwrap();
+    h.state_mut().run("selection.set", json!({"range": "A1:B1"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(3);
+    h.get_by_label("0.00").click();
+    h.run_steps(2);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+
+    let book = &h.state().session.active().unwrap().wb;
+    let sheet = book.active().unwrap();
+    let style = |col| book.styles.get(sheet.style_id(CellRef::new(0, col)));
+    assert_eq!((style(0).num_fmt.as_str(), style(1).num_fmt.as_str()), ("0.00", "0.00"));
+    assert_eq!((style(0).phonetic, style(1).phonetic), (true, false), "each cell keeps its own setting");
+}
+
+#[test]
 fn name_manager_new_and_edit_open_the_name_dialog_and_come_back() {
     // #238: New… in the Name Manager did nothing (the manager put itself back over the dialog it
     // had just opened).

@@ -258,5 +258,9 @@ fn dialog_style_patch(mut style: serde_json::Value) -> serde_json::Value {
             font.remove(effect);
         }
     }
+    // Nor has whether a cell shows its phonetic reading, which is the cell's own.
+    if let Some(fields) = style.as_object_mut() {
+        fields.remove("phonetic");
+    }
     style
 }
