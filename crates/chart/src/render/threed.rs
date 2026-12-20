@@ -669,11 +669,9 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
         for j in 0..n {
             let value = s.values.get(j).copied().flatten();
             if value.is_none() {
-                if points.len() >= 2 {
-                    if !no_line {
-                        let pts = points.iter().map(|&(u, v)| projection.project(u, v, depth)).collect();
-                        mesh.push(render::Face::Polyline { points: pts, color: s.color, width: line_width, depth: face_depth });
-                    }
+                if points.len() >= 2 && !no_line {
+                    let pts = points.iter().map(|&(u, v)| projection.project(u, v, depth)).collect();
+                    mesh.push(render::Face::Polyline { points: pts, color: s.color, width: line_width, depth: face_depth });
                 }
                 points.clear();
                 continue;
