@@ -205,6 +205,27 @@ impl FilterContext {
         self.filters.insert((table, column), values.into_iter().collect());
     }
 
+    /// Projects tuple proofs onto a replaced column's new key set, preserving the untouched
+    /// coordinates instead of discarding the whole proof.
+    fn restrict_tuple_proofs(&mut self, table: usize, column: usize, keys: &BTreeSet<ScalarKey>) {
+        let allowed: BTreeSet<ScalarKey> = keys.iter().map(folded_key).collect();
+        for tuple_filter in &mut self.tuple_filters {
+            if tuple_filter.table != table {
+                continue;
+            }
+            if let Some(position) = tuple_filter.columns.iter().position(|candidate| *candidate == column) {
+                tuple_filter.tuples = tuple_filter
+                    .tuples
+                    .iter()
+                    .filter(|tuple| tuple.get(position).is_some_and(|key| allowed.contains(&folded_key(key))))
+                    .cloned()
+                    .collect();
+            }
+        }
+        self.tuple_filters
+            .retain(|tuple_filter| tuple_filter.table != table || !tuple_filter.columns.contains(&column) || !tuple_filter.tuples.is_empty());
+    }
+
     pub fn remove_table(&mut self, table: usize) {
         self.filters.retain(|(t, _), _| *t != table);
         self.tuple_filters.retain(|tuple| tuple.table != table);
@@ -1926,11 +1947,9 @@ impl<'a> Evaluator<'a> {
                     })
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                filters.set(table, column, keys);
-                // Only inherited proofs are superseded here; a same-CALCULATE proof still guards
-                // against a later sibling argument widening the selection.
-                let scope = filters.tuple_scope;
-                filters.tuple_filters.retain(|tuple| tuple.scope >= scope || tuple.table != table || !tuple.columns.contains(&column));
+                filters.set(table, column, keys.clone());
+                // Project the proof onto the replacing key set, preserving untouched coordinates.
+                filters.restrict_tuple_proofs(table, column, &keys);
                 Ok(())
             }
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
@@ -1952,9 +1971,8 @@ impl<'a> Evaluator<'a> {
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                filters.set(*table, *column, keys);
-                let scope = filters.tuple_scope;
-                filters.tuple_filters.retain(|tuple| tuple.scope >= scope || tuple.table != *table || !tuple.columns.contains(column));
+                filters.set(*table, *column, keys.clone());
+                filters.restrict_tuple_proofs(*table, *column, &keys);
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "USERELATIONSHIP" || spec.name == "CROSSFILTER" => {
@@ -1991,18 +2009,50 @@ impl<'a> Evaluator<'a> {
                         None => groups.push((*target_table, vec![(position, *target_column)])),
                     }
                 }
+                let direct_scan = table.rows.len() <= 16;
+                let domains: Vec<Option<BTreeSet<Vec<ScalarKey>>>> = groups
+                    .iter()
+                    .map(|(target_table, columns)| {
+                        if direct_scan {
+                            return None;
+                        }
+                        self.model.tables.get(*target_table).map(|model_table| {
+                            model_table
+                                .rows
+                                .iter()
+                                .map(|target| {
+                                    columns
+                                        .iter()
+                                        .map(|(_, column)| folded_key(&ScalarKey::from(target.get(*column).unwrap_or(&Scalar::Blank))))
+                                        .collect()
+                                })
+                                .collect()
+                        })
+                    })
+                    .collect();
                 let kept: Vec<Vec<Scalar>> = table
                     .rows
                     .iter()
                     .filter(|row| {
-                        groups.iter().all(|(target_table, columns)| {
-                            let Some(model_table) = self.model.tables.get(*target_table) else { return false };
-                            model_table.rows.iter().any(|target| {
-                                columns.iter().all(|(position, column)| {
-                                    folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))
-                                        == folded_key(&ScalarKey::from(target.get(*column).unwrap_or(&Scalar::Blank)))
-                                })
-                            })
+                        groups.iter().zip(&domains).all(|((target_table, columns), domain)| {
+                            let tuple: Vec<ScalarKey> = columns
+                                .iter()
+                                .map(|(position, _)| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank))))
+                                .collect();
+                            if tuple.iter().any(crate::value::is_nan_key) {
+                                return false;
+                            }
+                            match domain {
+                                Some(domain) => domain.contains(&tuple),
+                                None => {
+                                    let Some(model_table) = self.model.tables.get(*target_table) else { return false };
+                                    model_table.rows.iter().any(|target| {
+                                        columns.iter().zip(&tuple).all(|((_, column), wanted)| {
+                                            folded_key(&ScalarKey::from(target.get(*column).unwrap_or(&Scalar::Blank))) == *wanted
+                                        })
+                                    })
+                                }
+                            }
                         })
                     })
                     .cloned()
