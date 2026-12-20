@@ -299,6 +299,31 @@ pub(crate) fn objects_hidden(wb: &Workbook) -> bool {
     wb.show_objects == gridcraft_engine::model::ShowObjects::None
 }
 
+/// Paints the sheet background picture behind the cells (Page Layout › Background). It repeats at
+/// the picture's own size across the visible cells, as Excel shows it, and is not an object: the
+/// grid can neither select it nor hit-test it.
+pub(crate) fn paint_sheet_background(app: &SheetApp, p: &Painter, sh: &Sheet) {
+    let Some(bg) = sh.background.and_then(|id| sh.images.iter().find(|i| i.id == id)) else { return };
+    let doc = app.session.active().map_or(0, |d| d.uid);
+    let area = p.clip_rect();
+    let Some(tex) = crate::floating_pictures::texture(p.ctx(), doc, bg, area) else { return };
+    let native = tex.size_vec2();
+    let (tw, th) = if bg.anchor.width > 1.0 && bg.anchor.height > 1.0 { (bg.anchor.width, bg.anchor.height) } else { (native.x, native.y) };
+    let (tw, th) = (tw.max(1.0), th.max(1.0));
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let mut tiles = 0;
+    let mut y = area.top();
+    while y < area.bottom() && tiles < 256 {
+        let mut x = area.left();
+        while x < area.right() && tiles < 256 {
+            p.image(tex.id(), Rect::from_min_size(pos2(x, y), vec2(tw, th)), uv, Color32::WHITE);
+            tiles += 1;
+            x += tw;
+        }
+        y += th;
+    }
+}
+
 pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Workbook>, si: usize, sh: &Sheet) -> Vec<PaintedObject> {
     let mut painted = Vec::new();
     if objects_hidden(wb) {
@@ -407,7 +432,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         }
         done(start, r);
     }
-    for im in &sh.images {
+    for im in sh.images.iter().filter(|i| Some(i.id) != sh.background) {
         let r = anchor_rect(geo, sh, &im.anchor);
         if !r.intersects(p.clip_rect()) {
             continue;
@@ -711,7 +736,7 @@ pub fn hit(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Option<(ObjRef, Re
             return Some((ObjRef::new(ObjKind::Chart, ch.id), r));
         }
     }
-    for im in sh.images.iter().rev() {
+    for im in sh.images.iter().rev().filter(|i| Some(i.id) != sh.background) {
         let r = anchor_rect(geo, sh, &im.anchor);
         if r.contains(p) {
             return Some((ObjRef::new(ObjKind::Image, im.id), r));

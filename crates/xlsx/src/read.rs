@@ -36,6 +36,9 @@ pub struct Ctx<'a> {
     /// Threaded-comment person id → display name.
     pub persons: std::collections::HashMap<String, String>,
     pub next_id: u32,
+    /// The sheet being read had a worksheet `<picture>`: its sheet background was adopted into the
+    /// model, so the kept `<picture>` XML must not be written a second time.
+    pub sheet_background: bool,
     /// Custom number formats from the styles part, by id.
     pub num_fmts: std::collections::HashMap<u32, String>,
     /// Value metadata blocks, indexed by the worksheet's one-based `vm` attribute.
@@ -447,6 +450,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         styles: StyleTable::default(),
         persons: Default::default(),
         next_id: 1,
+        sheet_background: false,
         num_fmts: Default::default(),
         cell_pictures: vec![],
         cf_ext_ids: vec![],
@@ -548,6 +552,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             continue;
         }
         let name = names.unique(&name, i);
+        cx.sheet_background = false;
         cx.legacy_formulas.clear();
         let (mut sheet, read_controls) = match crate::sheet_read::read_sheet(&mut cx, &rel.target, &name) {
             Ok(s) => s,

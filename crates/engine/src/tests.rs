@@ -5853,6 +5853,20 @@ fn background_stores_a_marked_picture_at_a1_and_clear_removes_it() {
     assert!(s.doc().unwrap().wb.active().unwrap().images.is_empty(), "clear removes the sheet background");
 }
 
+/// A sheet background is written as the worksheet's own `<picture>` and read back as the
+/// background, not as a floating picture in the drawing.
+#[test]
+fn a_sheet_background_round_trips_as_the_worksheet_picture() {
+    let mut s = s();
+    s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap();
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "book.xlsx").unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    let id = sh.background.expect("the background comes back");
+    assert!(sh.images.iter().any(|i| i.id == id && !i.data.is_empty()), "the picture comes back whole");
+    assert!(sh.charts.is_empty());
+}
+
 /// Deleting the background picture clears the sheet's reference to it, so nothing names a picture
 /// that is no longer in the sheet.
 #[test]

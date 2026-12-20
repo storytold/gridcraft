@@ -198,6 +198,15 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);
     part.features.drawing = write_sheet_drawing_rel(wb, si, sheet, &mut rels, out);
+    // Excel stores a sheet background as the worksheet's own `<picture>`, not as a drawing: the
+    // image belongs behind the cells and must survive the round trip there.
+    if let Some(bg) = sheet.background.and_then(|id| sheet.images.iter().find(|i| i.id == id)).filter(|i| !i.data.is_empty()) {
+        let ext = image_ext(&bg.mime, &bg.data);
+        out.default_type(ext, image_content_type(ext));
+        let file = out.image_part(ext, &bg.data);
+        let rid = rels.add("image", &format!("../media/{file}"));
+        push_fragment_kids(&mut part.root, &format!("<picture r:id=\"{rid}\"/>"));
+    }
     let (legacy_rid, notes_frag) = write_sheet_notes_frag(sheet, si, &kept, &mut rels, out);
     part.features.legacy_drawing = legacy_rid;
 
@@ -508,14 +517,16 @@ fn write_sheet_notes_frag(
 }
 
 fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut Rels, out: &mut Out) -> Option<String> {
-    if sheet.images.is_empty() && sheet.charts.is_empty() && sheet.shapes.is_empty() {
+    // The sheet background is written as the worksheet's `<picture>`, not in the drawing.
+    let floating = |s: &Sheet| s.images.iter().any(|i| Some(i.id) != s.background);
+    if !floating(sheet) && sheet.charts.is_empty() && sheet.shapes.is_empty() {
         return None;
     }
     out.drawings += 1;
     let dn = out.drawings;
     let mut drels = Rels::default();
     let mut objs: Vec<Obj<'_>> = vec![];
-    for img in &sheet.images {
+    for img in sheet.images.iter().filter(|i| Some(i.id) != sheet.background) {
         if img.data.is_empty() {
             continue;
         }
