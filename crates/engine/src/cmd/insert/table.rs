@@ -360,6 +360,9 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
 /// keeps the criteria and the hidden rows; Data › Filter removes the filter. It needs a header row.
 pub(super) fn table_filter_button(s: &mut Session, p: &Json, on: Option<bool>) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
+    // The dropdowns are the table filter's control: changing them is Filtering, as Data › Filter
+    // is, and a protected sheet without that grant must not be able to clear the header guard.
+    crate::cmd::refuse_unless_allowed(s, si, "Filtering", |p| p.autofilter)?;
     edit(s, |cx| {
         let want = on.unwrap_or(!cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)).is_some_and(|t| t.filter_button));
         set_table_filter_button(cx, si, ti, want)?;

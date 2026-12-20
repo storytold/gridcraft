@@ -7871,6 +7871,19 @@ fn table_header_off_needs_the_filtering_permission_when_the_filter_buttons_are_o
     assert!(s.doc().unwrap().wb.active().unwrap().tables[0].header_row, "the header row stays");
 }
 
+/// The Filter Button dropdowns are the table filter's control: changing them is Filtering, and
+/// turning them off must not be a way around the Header Row guard on a protected sheet.
+#[test]
+fn table_filter_button_needs_filtering_on_a_protected_sheet() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A2", "header": true, "name": "T"})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let err = s.execute("table.filterButton", json!({"table": "T", "on": false})).unwrap_err().to_string();
+    assert!(err.contains("Filtering") && err.contains("protected sheet"), "{err}");
+    assert!(s.doc().unwrap().wb.active().unwrap().tables[0].filter_button, "the dropdowns stay on");
+}
+
 /// Turning Header Row off removes the table's filter and can reveal the rows it hid, so a
 /// protected sheet that disallows Filtering refuses it as Data › Filter does.
 #[test]
