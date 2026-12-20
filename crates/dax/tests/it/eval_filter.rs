@@ -954,6 +954,34 @@ mod inner {
     }
 
     #[test]
+    fn topn_ties_signed_zeros_and_blank_whatever_the_input_order() {
+        // `-Z[Amount]` yields -0.0 for `0.0`, `0.0` for `-0.0` and a whole zero for BLANK: all three
+        // tie, so the cutoff keeps all of them and does not depend on where each row sits.
+        let amounts = [Scalar::Decimal(-0.0), Scalar::Decimal(0.0), Scalar::Blank, Scalar::Decimal(5.0)];
+        let orders: [[usize; 4]; 4] = [[0, 1, 2, 3], [2, 1, 0, 3], [1, 2, 0, 3], [3, 2, 1, 0]];
+        for order in orders {
+            let rows = order.iter().map(|&index| vec![Scalar::Integer(index as i64), amounts[index].clone()]).collect();
+            let mut model = DataModel {
+                tables: vec![ModelTable {
+                    name: "Z".into(),
+                    columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }, number_column("Amount")],
+                    rows,
+                }],
+                relationships: Vec::new(),
+                measures: Vec::new(),
+            };
+            model.parse_formulas().expect("model parses");
+            let evaluator = evaluator(&model);
+            let expr = parse_expression("TOPN(2, Z, -Z[Amount], DESC)").expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let table = evaluator.evaluate_table(&bound).expect("TOPN");
+            let mut ids = column(&table, "Id");
+            ids.sort_by_key(|id| format!("{id:?}"));
+            assert_eq!(ids, vec![Scalar::Integer(0), Scalar::Integer(1), Scalar::Integer(2)], "input order {order:?}");
+        }
+    }
+
+    #[test]
     fn allcrossfiltered_removes_filters_from_cross_filtering_tables() {
         // Products[Category] = "A" restricts Sales to ProductKey 1, 1 and 2: three rows.
         let model = model();

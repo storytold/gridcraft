@@ -288,6 +288,11 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
         if negative { magnitude.reverse() } else { magnitude }
     }
 
+    /// Maps `-0.0` to `0.0`; every other value, NaN included, keeps its bits.
+    fn unsigned_zero(value: f64) -> f64 {
+        if value == 0.0 { 0.0 } else { value }
+    }
+
     match class(left).cmp(&class(right)) {
         Ordering::Equal => match (left, right) {
             (Scalar::String(a), Scalar::String(b)) => a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)),
@@ -296,7 +301,9 @@ pub(crate) fn total_order(left: &Scalar, right: &Scalar) -> Ordering {
                 (Some(ExactNumber::Scaled(a)), Some(ExactNumber::Scaled(b))) => a.cmp(&b),
                 (Some(ExactNumber::Scaled(a)), Some(ExactNumber::Float(b))) => compare_scaled_with_float(a, b),
                 (Some(ExactNumber::Float(a)), Some(ExactNumber::Scaled(b))) => compare_scaled_with_float(b, a).reverse(),
-                (Some(ExactNumber::Float(a)), Some(ExactNumber::Float(b))) => a.total_cmp(&b),
+                // A signed zero is the same number as the scaled zero above, so -0.0 ties with 0.0
+                // too; `total_cmp` alone would order -0.0 first and break transitivity.
+                (Some(ExactNumber::Float(a)), Some(ExactNumber::Float(b))) => unsigned_zero(a).total_cmp(&unsigned_zero(b)),
                 _ => Ordering::Equal,
             },
         },
@@ -965,6 +972,19 @@ mod tests {
         assert_eq!(lcm(0, 7), Some(0));
         // Coprime operands above 2^32 overflow the product, which Excel answers with `#NUM!`.
         assert_eq!(lcm(1 << 40, (1 << 40) + 1), None);
+    }
+
+    #[test]
+    fn total_order_ties_every_kind_of_zero() {
+        let zeros = [Scalar::Decimal(-0.0), Scalar::Decimal(0.0), Scalar::Integer(0), Scalar::Currency(0), Scalar::Blank, Scalar::DateTime(-0.0)];
+        for left in &zeros {
+            for right in &zeros {
+                assert_eq!(total_order(left, right), Ordering::Equal, "{left:?} against {right:?}");
+            }
+        }
+        // The tie must not hide the real order around zero.
+        assert_eq!(total_order(&Scalar::Decimal(-0.0), &Scalar::Decimal(f64::MIN_POSITIVE)), Ordering::Less);
+        assert_eq!(total_order(&Scalar::Decimal(-f64::MIN_POSITIVE), &Scalar::Decimal(0.0)), Ordering::Less);
     }
 
     #[test]
