@@ -387,7 +387,7 @@ mod crop_tests {
         let rgba = vec![7u8; 4 * 4 * 4];
         let (pixels, w, h, (_, _, dw, dh)) = crop_picture_to_page(rgba.clone(), (4, 4), (50.0, 0.0, 40.0, 40.0), (60.0, 100.0)).unwrap();
         assert_eq!((w, h), (1, 4));
-        assert_eq!(pixels.len(), 1 * 4 * 4);
+        assert_eq!(pixels.len(), 4 * 4);
         assert!((dw - 10.0).abs() < 1e-4 && (dh - 40.0).abs() < 1e-4);
         // Fully inside the page: untouched.
         let (same, w, h, _) = crop_picture_to_page(rgba.clone(), (4, 4), (10.0, 10.0, 20.0, 20.0), (60.0, 100.0)).unwrap();
