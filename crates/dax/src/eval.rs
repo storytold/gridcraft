@@ -73,6 +73,10 @@ use support::*;
 pub(crate) const MAX_RENDER_SCRATCH_RETRIES: usize = 4;
 /// Memo tag for the per-measure intrinsic PATH scratch states reused across render cells.
 const RENDER_INTRINSIC_SCRATCH_TAG: &str = "render_intrinsic_scratch";
+/// Aggregate ID budget for saved per-measure intrinsic scratch states. A single oversized first
+/// map may occupy it alone, matching the scratch/retained-cache exception.
+const MAX_PARKED_SCRATCH_ENTRIES: usize = 2_000_000;
+type IntrinsicScratchStates = Arc<std::sync::Mutex<BTreeMap<String, parent_child::ParentScratchState>>>;
 
 /// A family's scalar dispatch: `None` means "not my function", so the next family is asked.
 type ScalarDispatch = fn(&Evaluator<'_>, &str, &[BoundExpr], &mut Context) -> Option<Result<Scalar, EvalError>>;
@@ -887,18 +891,21 @@ impl<'a> Evaluator<'a> {
         }
         let (result, established_intrinsic) = 'eval: {
             for attempt in 0..2 {
-                let (hits_before, clean, refused_before) = self.parent_scratch_attempt_snapshot();
+                self.begin_parent_scratch_attempt();
+                let before = self.parent_scratch_attempt_snapshot();
                 let outcome = self.evaluate_measure_in_scope(name, filters.clone(), scope.clone());
-                let (hits_after, _, refused_after) = self.parent_scratch_attempt_snapshot();
-                if hits_after <= hits_before {
+                let after = self.parent_scratch_attempt_snapshot();
+                if after.hits <= before.hits {
                     break 'eval (outcome, false);
                 }
-                if attempt == 0 && had_saved && refused_after == refused_before && outcome.is_ok() {
-                    // The saved intrinsic state was reused without refusing a new hierarchy; the
-                    // handled outcome is equivalent and the scratch state remains reusable.
+                // Only a cell that served every cached hierarchy from the saved state and
+                // refused the same keys has the same working set; a lazy branch can request a
+                // different hierarchy from the same measure and must be retried fresh.
+                let same_working_set = !before.entries.is_empty() && before.entries.is_subset(&after.entry_hits) && after.refused == before.refused;
+                if attempt == 0 && had_saved && same_working_set && outcome.is_ok() {
                     break 'eval (outcome, true);
                 }
-                if clean {
+                if before.clean {
                     // Fresh scratch reproduces the refusal, so it is intrinsic to this formula.
                     let established = outcome.is_ok();
                     break 'eval (outcome, established);
@@ -915,19 +922,18 @@ impl<'a> Evaluator<'a> {
             }
             (Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget")), false)
         };
+        let mut result = result;
+        let mut parked = true;
         if had_saved {
             let scratch = self.parent_scratch_for_thread();
             let current = {
                 let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
                 guard.take_state()
             };
-            {
-                let mut map = states.lock().unwrap_or_else(|poison| poison.into_inner());
-                if established_intrinsic {
-                    map.insert(name.to_string(), current);
-                } else if let Some(original) = original_saved {
-                    map.insert(name.to_string(), original);
-                }
+            if established_intrinsic {
+                parked = self.park_intrinsic_state(&states, name, current);
+            } else if let Some(original) = original_saved {
+                states.lock().unwrap_or_else(|poison| poison.into_inner()).insert(name.to_string(), original);
             }
             let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
             guard.put_state(previous_active.unwrap_or_default());
@@ -937,13 +943,32 @@ impl<'a> Evaluator<'a> {
                 let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
                 guard.take_state()
             };
-            let mut map = states.lock().unwrap_or_else(|poison| poison.into_inner());
-            map.insert(name.to_string(), current);
+            parked = self.park_intrinsic_state(&states, name, current);
+        }
+        if established_intrinsic && !parked {
+            if *retries < limit {
+                *retries += 1;
+            } else {
+                result = Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
+            }
         }
         result
     }
 
-    fn intrinsic_scratch_states(&self) -> Result<Arc<std::sync::Mutex<BTreeMap<String, parent_child::ParentScratchState>>>, EvalError> {
+    /// Parks one intrinsic measure state when it fits the render-wide aggregate hierarchy budget.
+    fn park_intrinsic_state(&self, states: &IntrinsicScratchStates, name: &str, state: parent_child::ParentScratchState) -> bool {
+        let weight = state.weight();
+        let mut map = states.lock().unwrap_or_else(|poison| poison.into_inner());
+        let total: usize = map.values().map(parent_child::ParentScratchState::weight).sum();
+        let fits = if weight > MAX_PARKED_SCRATCH_ENTRIES { total == 0 } else { total.saturating_add(weight) <= MAX_PARKED_SCRATCH_ENTRIES };
+        if !fits {
+            return false;
+        }
+        map.insert(name.to_string(), state);
+        true
+    }
+
+    fn intrinsic_scratch_states(&self) -> Result<IntrinsicScratchStates, EvalError> {
         self.memoized(
             RENDER_INTRINSIC_SCRATCH_TAG,
             || Arc::new(std::sync::Mutex::new(BTreeMap::new())),
@@ -951,13 +976,31 @@ impl<'a> Evaluator<'a> {
         )
     }
 
-    /// This thread's PATH refusal count, clean flag, and refused keys for one attempt.
-    fn parent_scratch_attempt_snapshot(&self) -> (u64, bool, BTreeSet<parent_child::ParentKey>) {
+    /// Clears the cached-entry hit record for the next render attempt.
+    fn begin_parent_scratch_attempt(&self) {
         let memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG) else { return (0, true, BTreeSet::new()) };
-        let Some(map) = slot.downcast_ref::<parent_child::ParentScratchMap>() else { return (0, true, BTreeSet::new()) };
+        let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG) else { return };
+        let Some(map) = slot.downcast_ref::<parent_child::ParentScratchMap>() else { return };
         let guard = map.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(scratch) = guard.get(&std::thread::current().id()) else { return (0, true, BTreeSet::new()) };
+        let Some(scratch) = guard.get(&std::thread::current().id()) else { return };
+        let mut scratch = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        scratch.begin_attempt();
+    }
+
+    /// This thread's PATH refusal count, clean flag, cached entries, refused keys, and hits.
+    fn parent_scratch_attempt_snapshot(&self) -> parent_child::ParentScratchSnapshot {
+        let empty = || parent_child::ParentScratchSnapshot {
+            hits: 0,
+            clean: true,
+            refused: BTreeSet::new(),
+            entries: BTreeSet::new(),
+            entry_hits: BTreeSet::new(),
+        };
+        let memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG) else { return empty() };
+        let Some(map) = slot.downcast_ref::<parent_child::ParentScratchMap>() else { return empty() };
+        let guard = map.lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(scratch) = guard.get(&std::thread::current().id()) else { return empty() };
         let scratch = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
         scratch.attempt_snapshot()
     }
@@ -1367,8 +1410,16 @@ impl<'a> Evaluator<'a> {
                 if !blank_member {
                     blank_passes = false;
                 }
-            } else if !keys.contains(&ScalarKey::Blank) {
-                blank_passes = false;
+            } else {
+                let domain: BTreeSet<ScalarKey> = (0..storage.table(table).map_or(0, TableStorage::row_count))
+                    .filter_map(|row| storage.value(table, self_column, row))
+                    .map(|value| relationship_key(&value))
+                    .filter(|key| !crate::value::is_nan_key(key))
+                    .collect();
+                let orphan_selected = keys.iter().any(|key| !domain.contains(key));
+                if !keys.contains(&ScalarKey::Blank) && !orphan_selected {
+                    blank_passes = false;
+                }
             }
             // Every key the related table holds tells an orphan from a filtered-out member.
             let related_keys: BTreeSet<ScalarKey> = if blank_member {
@@ -1531,8 +1582,18 @@ impl<'a> Evaluator<'a> {
                 if !blank_member {
                     blank_passes = false;
                 }
-            } else if !keys.contains(&ScalarKey::Blank) {
-                blank_passes = false;
+            } else {
+                let domain: BTreeSet<ScalarKey> = model_table
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.get(self_col))
+                    .map(relationship_key)
+                    .filter(|key| !crate::value::is_nan_key(key))
+                    .collect();
+                let orphan_selected = keys.iter().any(|key| !domain.contains(key));
+                if !keys.contains(&ScalarKey::Blank) && !orphan_selected {
+                    blank_passes = false;
+                }
             }
             let related_keys: BTreeSet<ScalarKey> = if blank_member {
                 self.model

@@ -763,7 +763,7 @@ fn an_incoming_many_to_one_filter_excludes_the_virtual_blank_row() {
                     columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
                     rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
                 },
-                ModelTable { name: "Bridge".into(), columns: bridge_columns, rows: vec![vec![Scalar::Integer(1)]] },
+                ModelTable { name: "Bridge".into(), columns: bridge_columns, rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(99)]] },
             ],
             relationships: vec![
                 Relationship {
@@ -800,6 +800,13 @@ fn an_incoming_many_to_one_filter_excludes_the_virtual_blank_row() {
             evaluator.evaluate_with(&bound, filters).expect("evaluate"),
             Scalar::Integer(1),
             "Bridge[K]=1 must exclude the virtual Dim row and its orphan Fact key (ragged={ragged})"
+        );
+        let mut orphan_filter = FilterContext::default();
+        orphan_filter.set(2, 0, [gridcraft_dax::ScalarKey::Integer(99)]);
+        assert_eq!(
+            evaluator.evaluate_with(&bound, orphan_filter).expect("evaluate"),
+            Scalar::Integer(1),
+            "Bridge[K]=99 is absent from Dim, so it selects the virtual Dim row and keeps Fact[99] (ragged={ragged})"
         );
         if ragged {
             assert!(evaluator.storage_stats().row_scan_fallbacks > 0, "{:?}", evaluator.storage_stats());

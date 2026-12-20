@@ -149,6 +149,9 @@ pub(crate) struct ParentScratchCache {
     /// by `IFERROR`/`ISERROR`. Renderers compare this counter around one evaluation to detect a
     /// masked refusal without being fooled by refusals remembered from an earlier cell.
     pub(crate) refusal_hits: u64,
+    /// Successful scratch entries served during the current render attempt, used to verify that
+    /// a saved intrinsic refusal matches the working set this cell actually requested.
+    entry_hits: BTreeSet<ParentKey>,
 }
 
 /// A movable snapshot of one thread's PATH scratch cache, used by the render helper to keep a
@@ -162,6 +165,22 @@ pub(crate) struct ParentScratchState {
     refusal_hits: u64,
 }
 
+impl ParentScratchState {
+    /// The ID weight of the hierarchy maps parked in this state.
+    pub(crate) fn weight(&self) -> usize {
+        self.entries.iter().map(|(_, outcome)| outcome_weight(outcome)).sum()
+    }
+}
+
+/// One render-attempt observation of the scratch cache.
+pub(crate) struct ParentScratchSnapshot {
+    pub(crate) hits: u64,
+    pub(crate) clean: bool,
+    pub(crate) refused: BTreeSet<ParentKey>,
+    pub(crate) entries: BTreeSet<ParentKey>,
+    pub(crate) entry_hits: BTreeSet<ParentKey>,
+}
+
 impl ParentScratchCache {
     /// Whether the scratch cache has no state from any hierarchy lookup yet.
     pub(crate) fn is_clean(&self) -> bool {
@@ -169,6 +188,7 @@ impl ParentScratchCache {
     }
 
     pub(crate) fn take_state(&mut self) -> ParentScratchState {
+        self.entry_hits.clear();
         ParentScratchState {
             entries: std::mem::take(&mut self.entries),
             refused: std::mem::take(&mut self.refused),
@@ -182,11 +202,23 @@ impl ParentScratchCache {
         self.refused = state.refused;
         self.capacity_refused = state.capacity_refused;
         self.refusal_hits = state.refusal_hits;
+        self.entry_hits.clear();
     }
 
-    /// The current refusal-hit count, clean flag, and refused keys for one render attempt.
-    pub(crate) fn attempt_snapshot(&self) -> (u64, bool, BTreeSet<ParentKey>) {
-        (self.refusal_hits, self.is_clean(), self.refused.clone())
+    pub(crate) fn begin_attempt(&mut self) {
+        self.entry_hits.clear();
+    }
+
+    /// The current refusal-hit count, clean flag, cached-entry keys, refused keys, and served
+    /// entry keys for one render attempt.
+    pub(crate) fn attempt_snapshot(&self) -> ParentScratchSnapshot {
+        ParentScratchSnapshot {
+            hits: self.refusal_hits,
+            clean: self.is_clean(),
+            refused: self.refused.clone(),
+            entries: self.entries.iter().map(|(key, _)| *key).collect(),
+            entry_hits: self.entry_hits.clone(),
+        }
     }
 }
 pub(crate) type ParentScratch = Arc<Mutex<ParentScratchCache>>;
@@ -240,6 +272,7 @@ fn parent_map_for(
             && let Some((_, outcome)) = guard.entries.remove(position)
         {
             guard.entries.push_back((key, outcome.clone()));
+            guard.entry_hits.insert(key);
             return outcome;
         }
     }

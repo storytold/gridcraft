@@ -486,27 +486,53 @@ fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
     // a fresh evaluation; the formula handles that intrinsic refusal with IFERROR.
     let rows: Vec<Vec<Scalar>> = (0..=1_000_000).map(|id| vec![Scalar::Integer(id), Scalar::Blank, Scalar::Blank]).collect();
     let mut model = DataModel {
-        tables: vec![ModelTable {
-            name: "Node".into(),
-            columns: vec![
-                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
-                ModelColumn { name: "P1".into(), data_type: Some("Int64".into()) },
-                ModelColumn { name: "P2".into(), data_type: Some("Int64".into()) },
-            ],
-            rows,
-        }],
+        tables: vec![
+            ModelTable {
+                name: "Node".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P1".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P2".into(), data_type: Some("Int64".into()) },
+                ],
+                rows,
+            },
+            ModelTable {
+                name: "S".into(),
+                columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+        ],
         relationships: Vec::new(),
-        measures: vec![Measure {
-            name: "Handled Path".into(),
-            formula: "IFERROR(SUMX(Node, LEN(PATH(Node[Id], Node[P1])) + LEN(PATH(Node[Id], Node[P2]))), 0)".into(),
-            table: Some("Node".into()),
-            format: None,
-            expr: None,
-        }],
+        measures: vec![
+            Measure {
+                name: "Handled Path".into(),
+                formula: "IFERROR(SUMX(Node, LEN(PATH(Node[Id], Node[P1])) + LEN(PATH(Node[Id], Node[P2]))), 0)".into(),
+                table: Some("Node".into()),
+                format: None,
+                expr: None,
+            },
+            Measure {
+                name: "Lazy Path".into(),
+                formula: "IFERROR(SUMX(Node, IF(SELECTEDVALUE(S[K]) = 1, LEN(PATH(Node[Id], Node[P1])), 0) + LEN(PATH(Node[Id], Node[P2]))), -1)"
+                    .into(),
+                table: Some("S".into()),
+                format: None,
+                expr: None,
+            },
+        ],
     };
     model.parse_formulas().expect("model parses");
     let table = pivot_cross(&model, "Handled Path", &[], &[]).expect("the handled fallback is preserved");
     assert_eq!(table.rows, vec![vec![Scalar::Integer(0)]]);
+
+    // K=1 uses P1 then refuses P2 and returns -1; K=2 requests only P2, which must be retried on
+    // fresh scratch instead of reusing the earlier group's refused key.
+    let rows = pivot_fields(&model, &["S[K]".into()]).expect("row fields");
+    let lazy = pivot_cross(&model, "Lazy Path", &rows, &[]).expect("lazy branch retries");
+    assert_eq!(lazy.rows[0][0], Scalar::Integer(1));
+    assert_eq!(lazy.rows[0][1], Scalar::Integer(-1));
+    assert_eq!(lazy.rows[1][0], Scalar::Integer(2));
+    assert_ne!(lazy.rows[1][1], Scalar::Integer(-1), "P2 alone fits on fresh scratch");
 }
 
 #[test]
