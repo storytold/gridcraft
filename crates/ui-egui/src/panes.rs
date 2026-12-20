@@ -233,7 +233,9 @@ fn chart_point_text(ui: &mut Ui, id: egui::Id, current: &str, hint: &str, label:
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, ui.is_enabled(), label));
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(draft));
-        return (!crate::framework::escape_pressed(ui.ctx())).then_some(text);
+        // Leaving the field without changing it commits nothing, so an inherited value is not
+        // turned into an explicit point override that would unlink the source-cell format.
+        return (!crate::framework::escape_pressed(ui.ctx()) && text != current).then_some(text);
     }
     if r.has_focus() {
         ui.data_mut(|d| d.insert_temp(draft, text));
