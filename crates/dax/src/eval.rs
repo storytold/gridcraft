@@ -71,6 +71,8 @@ use support::*;
 /// Maximum fresh-scratch retries a pivot render spends when a shared PATH budget refusal masks
 /// or fails a cell; bounds rebuild work across all cells of one render.
 pub(crate) const MAX_RENDER_SCRATCH_RETRIES: usize = 4;
+/// Memo tag for the per-measure intrinsic PATH scratch states reused across render cells.
+const RENDER_INTRINSIC_SCRATCH_TAG: &str = "render_intrinsic_scratch";
 
 /// A family's scalar dispatch: `None` means "not my function", so the next family is asked.
 type ScalarDispatch = fn(&Evaluator<'_>, &str, &[BoundExpr], &mut Context) -> Option<Result<Scalar, EvalError>>;
@@ -531,6 +533,12 @@ impl FilterContext {
 
 type RelationshipModifier = (Vec<(usize, RelationshipFlow)>, Option<((usize, usize), usize)>);
 
+/// One filtered model table: its rows and whether its virtual all-BLANK row passes the filters.
+struct FilteredRows {
+    rows: Vec<usize>,
+    blank_passes: bool,
+}
+
 /// One evaluated `CALCULATE` filter argument. Evaluation happens once; the resulting
 /// restrictions and relationship overrides then apply to both the effective context and the
 /// saved window selection.
@@ -853,7 +861,8 @@ impl<'a> Evaluator<'a> {
     /// (including one masked by `IFERROR`), the cell is retried once on fresh scratch; `retries`
     /// and `limit` bound the total number of resets across one render. A refusal that already
     /// happens on fresh scratch is intrinsic to the formula: its handled value (for example an
-    /// `IFERROR` fallback) is preserved, and its error propagates unchanged.
+    /// `IFERROR` fallback) is preserved, and the scratch state that produced it is retained per
+    /// measure so later cells reuse its cached maps and remembered refusals instead of rebuilding.
     pub(crate) fn evaluate_measure_with_scratch_retry(
         &self,
         name: &str,
@@ -862,46 +871,95 @@ impl<'a> Evaluator<'a> {
         retries: &mut usize,
         limit: usize,
     ) -> Result<Scalar, EvalError> {
-        for attempt in 0..2 {
-            let (hits_before, clean) = self.parent_scratch_state();
-            let outcome = self.evaluate_measure_in_scope(name, filters.clone(), scope.clone());
-            let refused = match &outcome {
-                Ok(_) => self.parent_scratch_state().0 > hits_before,
-                Err(error) => error.is_path_budget_refusal(),
-            };
-            if !refused {
-                return outcome;
-            }
-            if clean || attempt == 1 {
-                // Fresh scratch reproduces the refusal, so it is intrinsic to this formula. Keep
-                // a handled value or propagate the error, and clear the scratch state so the
-                // remembered refusal cannot affect later cells.
-                if outcome.is_ok() {
-                    self.reset_parent_scratch();
-                }
-                return outcome;
-            }
-            if *retries >= limit {
-                return match outcome {
-                    Ok(_) => Err(EvalError::path_budget_refusal()),
-                    Err(error) => Err(error),
-                };
-            }
-            *retries += 1;
-            self.reset_parent_scratch();
+        let states = self.intrinsic_scratch_states()?;
+        let saved = {
+            let mut map = states.lock().unwrap_or_else(|poison| poison.into_inner());
+            map.remove(name)
+        };
+        let original_saved = saved.clone();
+        let had_saved = saved.is_some();
+        let mut previous_active = None;
+        if let Some(state) = saved {
+            let scratch = self.parent_scratch_for_thread();
+            let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+            previous_active = Some(guard.take_state());
+            guard.put_state(state);
         }
-        Err(EvalError::path_budget_refusal())
+        let (result, established_intrinsic) = 'eval: {
+            for attempt in 0..2 {
+                let (hits_before, clean, refused_before) = self.parent_scratch_attempt_snapshot();
+                let outcome = self.evaluate_measure_in_scope(name, filters.clone(), scope.clone());
+                let (hits_after, _, refused_after) = self.parent_scratch_attempt_snapshot();
+                if hits_after <= hits_before {
+                    break 'eval (outcome, false);
+                }
+                if attempt == 0 && had_saved && refused_after == refused_before && outcome.is_ok() {
+                    // The saved intrinsic state was reused without refusing a new hierarchy; the
+                    // handled outcome is equivalent and the scratch state remains reusable.
+                    break 'eval (outcome, true);
+                }
+                if clean {
+                    // Fresh scratch reproduces the refusal, so it is intrinsic to this formula.
+                    let established = outcome.is_ok();
+                    break 'eval (outcome, established);
+                }
+                if *retries >= limit {
+                    let result = match outcome {
+                        Ok(_) => Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget")),
+                        Err(error) => Err(error),
+                    };
+                    break 'eval (result, false);
+                }
+                *retries += 1;
+                self.reset_parent_scratch();
+            }
+            (Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget")), false)
+        };
+        if had_saved {
+            let scratch = self.parent_scratch_for_thread();
+            let current = {
+                let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+                guard.take_state()
+            };
+            {
+                let mut map = states.lock().unwrap_or_else(|poison| poison.into_inner());
+                if established_intrinsic {
+                    map.insert(name.to_string(), current);
+                } else if let Some(original) = original_saved {
+                    map.insert(name.to_string(), original);
+                }
+            }
+            let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+            guard.put_state(previous_active.unwrap_or_default());
+        } else if established_intrinsic {
+            let scratch = self.parent_scratch_for_thread();
+            let current = {
+                let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+                guard.take_state()
+            };
+            let mut map = states.lock().unwrap_or_else(|poison| poison.into_inner());
+            map.insert(name.to_string(), current);
+        }
+        result
     }
 
-    /// This thread's PATH refusal count and whether its scratch cache has no state yet.
-    fn parent_scratch_state(&self) -> (u64, bool) {
+    fn intrinsic_scratch_states(&self) -> Result<Arc<std::sync::Mutex<BTreeMap<String, parent_child::ParentScratchState>>>, EvalError> {
+        self.memoized(
+            RENDER_INTRINSIC_SCRATCH_TAG,
+            || Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            |states| Ok::<_, EvalError>(Arc::clone(states)),
+        )
+    }
+
+    /// This thread's PATH refusal count, clean flag, and refused keys for one attempt.
+    fn parent_scratch_attempt_snapshot(&self) -> (u64, bool, BTreeSet<parent_child::ParentKey>) {
         let memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG) else { return (0, true) };
-        let Some(map) = slot.downcast_ref::<parent_child::ParentScratchMap>() else { return (0, true) };
+        let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG) else { return (0, true, BTreeSet::new()) };
+        let Some(map) = slot.downcast_ref::<parent_child::ParentScratchMap>() else { return (0, true, BTreeSet::new()) };
         let guard = map.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(scratch) = guard.get(&std::thread::current().id()) else { return (0, true) };
+        let Some(scratch) = guard.get(&std::thread::current().id()) else { return (0, true, BTreeSet::new()) };
         let scratch = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        (scratch.refusal_hits, scratch.is_clean())
+        scratch.attempt_snapshot()
     }
 
     /// Evaluates a measure with an explicit grouping scope. A caller that renders a shaped table (a
@@ -1203,18 +1261,24 @@ impl<'a> Evaluator<'a> {
     /// `visited` mirrors the recursion of the row-based filter: a chain that leads back to a table
     /// already being filtered contributes no rows, exactly like the scan path.
     fn filtered_row_ids_inner(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> Option<Vec<usize>> {
+        self.filtered_rows_inner(table, filters, visited).map(|filtered| filtered.rows)
+    }
+
+    /// One storage-filtered table: its row ids and whether its virtual all-BLANK row passes the
+    /// filters. Returning both together avoids a second walk of the same downstream chain.
+    fn filtered_rows_inner(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> Option<FilteredRows> {
         let storage = self.substrate()?;
         let table_storage = storage.table(table)?;
         if !visited.insert(table) {
-            return Some(Vec::new());
+            return Some(FilteredRows { rows: Vec::new(), blank_passes: false });
         }
-        let rows = self.collect_filtered_rows(storage, table_storage, table, filters, visited);
+        let filtered = self.collect_filtered_rows(storage, table_storage, table, filters, visited);
         visited.remove(&table);
-        rows
+        filtered
     }
 
     /// Applies direct filters and relationship propagation to `table`. Split out of
-    /// [`Self::filtered_row_ids_inner`] so the `visited` bookkeeping happens on every exit.
+    /// [`Self::filtered_rows_inner`] so the `visited` bookkeeping happens on every exit.
     fn collect_filtered_rows(
         &self,
         storage: &ModelStorage,
@@ -1222,13 +1286,14 @@ impl<'a> Evaluator<'a> {
         table: usize,
         filters: &FilterContext,
         visited: &mut BTreeSet<usize>,
-    ) -> Option<Vec<usize>> {
+    ) -> Option<FilteredRows> {
         // Tuple filters are not expressible as per-column scans, so the row path applies them.
         if filters.tuples.contains_key(&table) {
             return None;
         }
         let column_count = self.model.tables.get(table).map_or(0, |model_table| model_table.columns.len());
         let mut rows: Option<Vec<usize>> = None;
+        let mut blank_passes = true;
         for ((filter_table, column), keys) in &filters.filters {
             if *filter_table != table {
                 continue;
@@ -1237,6 +1302,9 @@ impl<'a> Evaluator<'a> {
             // express that, so hand the call back.
             if *column >= column_count {
                 return None;
+            }
+            if !filters.matches(table, *column, &Scalar::Blank) {
+                blank_passes = false;
             }
             let wanted: Vec<ScalarKey> = keys.iter().cloned().collect();
             let matched = match table_storage.filter_rows(*column, &wanted) {
@@ -1276,12 +1344,13 @@ impl<'a> Evaluator<'a> {
             if visited.contains(&other) || !self.table_has_filter(other, filters, &mut probe) {
                 continue;
             }
-            let other_rows = self.filtered_row_ids_inner(other, filters, visited)?;
+            let other_filtered = self.filtered_rows_inner(other, filters, visited)?;
             self.bump(|counters| &counters.relationship_lookups);
             // Relationship identity: numbers compare by value across variants and text folds, the
             // same key the join itself uses, so an `Integer(2)` fact key finds a `Decimal(2.0)`
             // member and an exact large integer stays distinct.
-            let keys: BTreeSet<ScalarKey> = other_rows
+            let keys: BTreeSet<ScalarKey> = other_filtered
+                .rows
                 .iter()
                 .filter_map(|row| storage.value(other, other_column, *row))
                 .map(|value| relationship_key(&value))
@@ -1290,9 +1359,17 @@ impl<'a> Evaluator<'a> {
             // The BLANK member is the virtual member of the unmatched fact rows, but only while the
             // filter flows from the one side to the many side; reverse propagation keeps members by
             // selected membership. It is selected when a filtered physical BLANK-key row survives
-            // or when the virtual all-BLANK related row itself passes the relevant filters.
+            // or when the virtual all-BLANK related row passes the filters; reverse propagation
+            // keeps the virtual row only while its own key is selected.
             let many_side = relationship.from_table == table;
-            let blank_member = many_side && (keys.contains(&ScalarKey::Blank) || self.blank_row_passes_filters(other, filters, visited));
+            let blank_member = many_side && (keys.contains(&ScalarKey::Blank) || other_filtered.blank_passes);
+            if many_side {
+                if !blank_member {
+                    blank_passes = false;
+                }
+            } else if !keys.contains(&ScalarKey::Blank) {
+                blank_passes = false;
+            }
             // Every key the related table holds tells an orphan from a filtered-out member.
             let related_keys: BTreeSet<ScalarKey> = if blank_member {
                 (0..storage.table(other).map_or(0, TableStorage::row_count))
@@ -1327,36 +1404,55 @@ impl<'a> Evaluator<'a> {
             }
             rows = retained;
         }
-        Some(rows)
+        Some(FilteredRows { rows, blank_passes })
     }
 
     pub(crate) fn table(&self, table: usize, filters: &FilterContext) -> TableValue {
-        self.table_inner(table, filters, &mut BTreeSet::new())
+        self.table_with_blank(table, filters, &mut BTreeSet::new()).0
     }
 
-    fn table_inner(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> TableValue {
+    fn table_with_blank(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> (TableValue, bool) {
         let Some(model_table) = self.model.tables.get(table) else {
-            return TableValue::new(Vec::new(), Vec::new());
+            return (TableValue::new(Vec::new(), Vec::new()), false);
         };
         // Row ids keep the filtered set in storage hands; rows are only materialized here because
         // this method's contract is a row slice.
         if let Some(storage) = self.substrate()
-            && let Some(ids) = self.filtered_row_ids_inner(table, filters, visited)
+            && let Some(filtered) = self.filtered_rows_inner(table, filters, visited)
         {
-            let rows: Vec<Vec<Scalar>> = ids
+            let rows: Vec<Vec<Scalar>> = filtered
+                .rows
                 .iter()
                 .map(|row| (0..model_table.columns.len()).map(|column| storage.value(table, column, *row).unwrap_or(Scalar::Blank)).collect())
                 .collect();
-            self.note_rows(ids.len());
-            return TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), rows)
-                .with_lineage(table);
+            self.note_rows(filtered.rows.len());
+            return (
+                TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), rows)
+                    .with_lineage(table),
+                filtered.blank_passes,
+            );
         }
         // A relationship chain can lead back to a table already being filtered (bidirectional
         // pairs, or a cycle of single-direction relationships). Stop at the cycle: the direct
         // filters on the other table still apply to it, but re-entering here adds nothing.
         if !visited.insert(table) {
-            return TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), Vec::new())
-                .with_lineage(table);
+            return (
+                TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), Vec::new())
+                    .with_lineage(table),
+                false,
+            );
+        }
+        let columns = model_table.columns.len();
+        let mut blank_passes = true;
+        for (filtered, column) in filters.filters.keys() {
+            if *filtered == table && *column < columns && !filters.matches(table, *column, &Scalar::Blank) {
+                blank_passes = false;
+                break;
+            }
+        }
+        if blank_passes {
+            let blank_row = vec![Scalar::Blank; columns];
+            blank_passes = filters.matches_tuples(table, &blank_row);
         }
         let mut rows: Vec<Vec<Scalar>> = model_table
             .rows
@@ -1415,9 +1511,9 @@ impl<'a> Evaluator<'a> {
             else {
                 continue;
             };
+            let (other_rows, other_blank) = self.table_with_blank(other, filters, visited);
             // Relationship identity, the same key the join itself uses.
-            let keys: BTreeSet<ScalarKey> = self
-                .table_inner(other, filters, visited)
+            let keys: BTreeSet<ScalarKey> = other_rows
                 .rows
                 .iter()
                 .filter_map(|row| row.get(other_col))
@@ -1427,9 +1523,17 @@ impl<'a> Evaluator<'a> {
             // The related BLANK member is the virtual member of the unmatched fact rows only while
             // the filter flows from the one side to the many side; reverse propagation keeps the
             // members the filter selected. It is selected when a filtered physical BLANK-key row
-            // survives or when the virtual all-BLANK related row itself passes the relevant filters.
+            // survives or when the virtual all-BLANK related row passes the filters; reverse
+            // propagation keeps the virtual row only while its own key is selected.
             let many_side = from == table;
-            let blank_member = many_side && (keys.contains(&ScalarKey::Blank) || self.blank_row_passes_filters(other, filters, visited));
+            let blank_member = many_side && (keys.contains(&ScalarKey::Blank) || other_blank);
+            if many_side {
+                if !blank_member {
+                    blank_passes = false;
+                }
+            } else if !keys.contains(&ScalarKey::Blank) {
+                blank_passes = false;
+            }
             let related_keys: BTreeSet<ScalarKey> = if blank_member {
                 self.model
                     .tables
@@ -1468,7 +1572,10 @@ impl<'a> Evaluator<'a> {
         }
 
         visited.remove(&table);
-        TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), rows).with_lineage(table)
+        (
+            TableValue::new(model_table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect(), rows).with_lineage(table),
+            blank_passes,
+        )
     }
 
     /// Whether `table`, or any table reachable from it over active relationships, has a filter.
@@ -1504,90 +1611,6 @@ impl<'a> Evaluator<'a> {
             }
         }
         false
-    }
-
-    /// Whether the virtual all-BLANK row of `table` survives `filters`: every direct column and
-    /// tuple filter on the table admits BLANK, and every filtered related dimension of which the
-    /// table is the many side selects its own BLANK member. A one-side BLANK member represents
-    /// the unmatched fact rows, so this decides whether an orphan key survives propagation.
-    fn blank_row_passes_filters(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> bool {
-        let Some(model_table) = self.model.tables.get(table) else { return false };
-        let columns = model_table.columns.len();
-        for (filtered, column) in filters.filters.keys() {
-            if *filtered == table && *column < columns && !filters.matches(table, *column, &Scalar::Blank) {
-                return false;
-            }
-        }
-        let blank_row = vec![Scalar::Blank; columns];
-        if !filters.matches_tuples(table, &blank_row) {
-            return false;
-        }
-        if !visited.insert(table) {
-            return false;
-        }
-        let mut passes = true;
-        for (index, relationship) in self.model.relationships.iter().enumerate() {
-            let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) else {
-                continue;
-            };
-            if from != table || to == table {
-                continue;
-            }
-            let flow = filters
-                .relationships
-                .get(&index)
-                .copied()
-                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
-            if !flow.one_to_many {
-                continue;
-            }
-            let mut probe = visited.clone();
-            if !self.table_has_filter(to, filters, &mut probe) {
-                continue;
-            }
-            let keys = self.filtered_values_for_blank_check(to, &relationship.to_column, filters, visited);
-            if !keys.contains(&ScalarKey::Blank) && !self.blank_row_passes_filters(to, filters, visited) {
-                passes = false;
-                break;
-            }
-        }
-        visited.remove(&table);
-        passes
-    }
-
-    /// Reads the relationship key values of the rows `table` keeps under `filters`, using the
-    /// storage indexes when they answer and the row scan otherwise.
-    fn filtered_values_for_blank_check(
-        &self,
-        table: usize,
-        column: &str,
-        filters: &FilterContext,
-        visited: &mut BTreeSet<usize>,
-    ) -> BTreeSet<ScalarKey> {
-        let Some(column) = self.model.column_index(table, column) else { return BTreeSet::new() };
-        let mut values = BTreeSet::new();
-        if let Some(ids) = self.filtered_row_ids_inner(table, filters, visited)
-            && let Some(storage) = self.substrate()
-        {
-            for row in ids {
-                if let Some(value) = storage.value(table, column, row) {
-                    let key = relationship_key(&value);
-                    if !crate::value::is_nan_key(&key) {
-                        values.insert(key);
-                    }
-                }
-            }
-            return values;
-        }
-        for row in self.table_inner(table, filters, visited).rows {
-            if let Some(value) = row.get(column) {
-                let key = relationship_key(value);
-                if !crate::value::is_nan_key(&key) {
-                    values.insert(key);
-                }
-            }
-        }
-        values
     }
 
     /// Evaluates a table expression and returns the filter context that produced its result when

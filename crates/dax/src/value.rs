@@ -583,46 +583,20 @@ impl TableValue {
     }
 }
 
-/// The typed recovery role of an evaluation error. Renderers use this instead of matching
-/// message text, so a DAX `ERROR` message or a validation message quoting model values cannot
-/// select the PATH budget recovery path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(crate) enum EvalErrorKind {
-    #[default]
-    Other,
-    PathBudget,
-    PathValidationCapacity,
-}
-
 /// A runtime evaluation error.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 #[error("{message}")]
 pub struct EvalError {
     pub message: String,
-    pub(crate) kind: EvalErrorKind,
 }
 
 impl EvalError {
     pub fn new(message: impl Into<String>) -> Self {
-        EvalError { message: message.into(), kind: EvalErrorKind::Other }
+        EvalError { message: message.into() }
     }
 
     pub fn not_implemented(name: &str) -> Self {
         EvalError::new(format!("DAX function `{name}` is not implemented by this evaluator"))
-    }
-
-    /// A PATH hierarchy scratch-budget refusal.
-    pub(crate) fn path_budget_refusal() -> Self {
-        EvalError { message: "PATH hierarchies exceeded the evaluation memory budget".into(), kind: EvalErrorKind::PathBudget }
-    }
-
-    /// A PATH validation failure refused because the failure cache is full.
-    pub(crate) fn path_validation_capacity() -> Self {
-        EvalError { message: "PATH hierarchy validation cache is full".into(), kind: EvalErrorKind::PathValidationCapacity }
-    }
-
-    pub(crate) fn is_path_budget_refusal(&self) -> bool {
-        self.kind == EvalErrorKind::PathBudget
     }
 }
 

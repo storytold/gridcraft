@@ -745,6 +745,103 @@ fn distinct_count_folds_text_case() {
 }
 
 #[test]
+fn an_incoming_many_to_one_filter_excludes_the_virtual_blank_row() {
+    for ragged in [false, true] {
+        let mut bridge_columns = vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }];
+        if ragged {
+            bridge_columns.push(ModelColumn { name: "Extra".into(), data_type: Some("Int64".into()) });
+        }
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Fact".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(99)]],
+                },
+                ModelTable {
+                    name: "Dim".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                },
+                ModelTable { name: "Bridge".into(), columns: bridge_columns, rows: vec![vec![Scalar::Integer(1)]] },
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "Fact".into(),
+                    from_column: "K".into(),
+                    to_table: "Dim".into(),
+                    to_column: "K".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "Bridge".into(),
+                    from_column: "K".into(),
+                    to_table: "Dim".into(),
+                    to_column: "K".into(),
+                    bidirectional: true,
+                    inactive: false,
+                },
+            ],
+            measures: vec![Measure {
+                name: "Fact Rows".into(),
+                formula: "COUNTROWS(Fact)".into(),
+                table: Some("Fact".into()),
+                format: None,
+                expr: None,
+            }],
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let bound = Binder::new(&model).bind_expression(&parse_expression("[Fact Rows]").expect("parse")).expect("bind");
+        let mut filters = FilterContext::default();
+        filters.set(2, 0, [gridcraft_dax::ScalarKey::Integer(1)]);
+        assert_eq!(
+            evaluator.evaluate_with(&bound, filters).expect("evaluate"),
+            Scalar::Integer(1),
+            "Bridge[K]=1 must exclude the virtual Dim row and its orphan Fact key (ragged={ragged})"
+        );
+        if ragged {
+            assert!(evaluator.storage_stats().row_scan_fallbacks > 0, "{:?}", evaluator.storage_stats());
+        }
+    }
+}
+
+#[test]
+fn a_long_filter_chain_evaluates_each_downstream_table_once() {
+    for ragged in [false, true] {
+        let tables: Vec<ModelTable> = (0..=24)
+            .map(|index| {
+                let mut columns = vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }];
+                if ragged && index == 0 {
+                    columns.push(ModelColumn { name: "Extra".into(), data_type: Some("Int64".into()) });
+                }
+                ModelTable { name: format!("T{index}"), columns, rows: vec![vec![Scalar::Integer(1)]] }
+            })
+            .collect();
+        let relationships = (0..24)
+            .map(|index| Relationship {
+                from_table: format!("T{index}"),
+                from_column: "K".into(),
+                to_table: format!("T{}", index + 1),
+                to_column: "K".into(),
+                bidirectional: false,
+                inactive: false,
+            })
+            .collect();
+        let mut model = DataModel { tables, relationships, measures: Vec::new() };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("CALCULATE(COUNTROWS(T0), TREATAS({BLANK()}, T24[K]))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        assert_eq!(evaluator.evaluate(&bound).expect("evaluate"), Scalar::Blank, "the empty filtered chain keeps COUNTROWS blank (ragged={ragged})");
+        if ragged {
+            assert!(evaluator.storage_stats().row_scan_fallbacks > 0, "{:?}", evaluator.storage_stats());
+        }
+    }
+}
+
+#[test]
 fn a_blank_dimension_member_keeps_orphan_fact_rows() {
     let mut model = DataModel {
         tables: vec![

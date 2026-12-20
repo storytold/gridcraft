@@ -415,7 +415,8 @@ Relationship propagation follows the DAX BLANK-member rule: a fact row whose for
 or has no one-side row is an orphan. A related-field group shows those rows under its `(Blank)`
 label. Filtering that label (or the one-side BLANK member) selects the related table's virtual
 all-BLANK row when that row passes the table's own column and tuple filters, and the unmatched fact
-rows then belong to that member; a concrete related value still excludes them. The rule is pinned
+rows then belong to that member; a concrete related value excludes them unless it selects a physical
+row whose relationship key is BLANK, which is the BLANK member itself. The rule is pinned
 by `a_blank_dimension_member_keeps_orphan_fact_rows` (`tests/evaluator.rs`),
 `a_blank_foreign_key_and_an_orphan_key_group_with_the_virtual_blank_member` and
 `a_blank_dimension_filter_keeps_orphans_on_the_row_scan_path`
