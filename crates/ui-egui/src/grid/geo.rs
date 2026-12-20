@@ -50,8 +50,10 @@ pub struct SheetLines {
 impl SheetLines {
     pub fn of(sh: &Sheet) -> SheetLines {
         SheetLines {
-            ri: Arc::new(LineIndex::new(&sh.rows, sh.default_row_height, MAX_ROWS)),
-            ci: Arc::new(LineIndex::new(&sh.cols, sh.default_col_width, MAX_COLS)),
+            // The effective defaults, as every other geometry helper uses: a stored zero (a
+            // sub-1e-100 width that became 0.0 as f32) must not move column C to zero.
+            ri: Arc::new(LineIndex::new(&sh.rows, sh.effective_row_height(), MAX_ROWS)),
+            ci: Arc::new(LineIndex::new(&sh.cols, sh.effective_col_width(), MAX_COLS)),
             row_outline: Arc::new(crate::outline::Axis::of(sh, true)),
             col_outline: Arc::new(crate::outline::Axis::of(sh, false)),
             used: sh.used_range(),

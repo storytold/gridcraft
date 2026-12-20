@@ -575,15 +575,12 @@ fn scene3d_xml(s: &Scene3d) -> String {
     }
     x.push_str("</a:lightRig>");
     if let Some(backdrop) = &s.backdrop {
-        match sanitize_backdrop(backdrop) {
-            Some(inner) if !inner.is_empty() => {
-                x.push_str("<a:backdrop>");
-                x.push_str(&inner);
-                x.push_str("</a:backdrop>");
-            }
-            // Present but empty (or not markup the parser accepts): keep the presence flag the
-            // old writer emitted, never the raw string.
-            _ => x.push_str("<a:backdrop/>"),
+        // The schema requires `anchor`, `norm` and `up` inside a backdrop, so an empty or
+        // unsanitizable value is omitted rather than written as `<a:backdrop/>`.
+        if let Some(inner) = sanitize_backdrop(backdrop).filter(|inner| !inner.is_empty()) {
+            x.push_str("<a:backdrop>");
+            x.push_str(&inner);
+            x.push_str("</a:backdrop>");
         }
     }
     x.push_str("</a:scene3d>");
