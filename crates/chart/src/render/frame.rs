@@ -394,18 +394,23 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
     };
     let maxw = |ctx: &Ctx, l: &[(f64, String)]| l.iter().map(|(_, t)| ctx.tw(t, ls)).fold(0.0f32, f32::max);
     if !horizontal {
-        let left = (maxw(ctx, &ylabels) + 6.0).min(area.w * 0.4).max(stub);
+        let primary_unit = y.unit.name().map(|name| ctx.tw(name, lsy)).unwrap_or(0.0);
+        let left = (maxw(ctx, &ylabels).max(primary_unit) + 6.0).min(area.w * 0.4).max(stub);
         let y2labels = y2.map(ValAxis::labels);
+        let y2_unit = y2.and_then(|a| a.unit.name()).map(|name| ctx.tw(name, lsy)).unwrap_or(0.0);
         let right = match (&y2labels, &cat) {
-            (Some(l), _) => (maxw(ctx, l) + 6.0).min(area.w * 0.3),
+            (Some(l), _) => (maxw(ctx, l).max(y2_unit) + 6.0).min(area.w * 0.3),
             (None, CatAxis::Numeric(s, f, u)) => (ctx.tw(&tick_text(f, s, *u, s.max), ls) / 2.0).min(area.w * 0.2),
             _ => 4.0,
         };
+        // Unit names sit above the plot's top edge; reserve that band before laying it out.
+        let unit_pad = if primary_unit > 0.0 || y2_unit > 0.0 { lh * 0.5 } else { 0.0 };
         let levels = match &cat {
             CatAxis::Labels(_, o) => o.len() as f32,
             CatAxis::Numeric(..) | CatAxis::Table(..) => 0.0,
         };
-        let plot = Bx { x: area.x + left, y: area.y + lh * 0.5, w: area.w - left - right, h: area.h - lh * 1.5 - 4.0 - lh * levels };
+        let plot =
+            Bx { x: area.x + left, y: area.y + lh * 0.5 + unit_pad, w: area.w - left - right, h: area.h - lh * 1.5 - 4.0 - lh * levels - unit_pad };
         if !plot.ok() {
             return plot;
         }

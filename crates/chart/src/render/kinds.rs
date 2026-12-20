@@ -693,6 +693,8 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                 } else {
                     wedge_gradient(points::point(chart, *si, j).and_then(|p| p.gradient.as_ref()), &mut band_budget)
                 };
+                // Past the band budget the slice keeps the gradient's midpoint colour, as pie does.
+                let fill = gradient.map(fill::mid_color).unwrap_or(fill);
                 let label_fill = pattern.and_then(pattern::mid_color).or_else(|| gradient.map(fill::mid_color)).unwrap_or(fill);
                 wedge(ctx, &Ring { stroke, ..ring }, a, sweep, fill, picture, gradient, pattern, fx);
                 if chart.data_labels
