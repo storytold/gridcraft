@@ -424,6 +424,23 @@ fn number_fit_span(value: &Value, alignment: &gridcraft_engine::model::Alignment
     }
 }
 
+/// Masks the gridlines under text that overflows into empty neighbours. With a sheet background the
+/// mask must not paint over the picture, so there only the gridlines are covered.
+fn mask_overflow(q: &mut QuadrantPaint<'_>, left: Rect, right: Rect) {
+    let p = q.painter;
+    let background = q.sheet.background.is_some();
+    let grid_bg = q.tokens.grid_bg;
+    for r in [left, right] {
+        if r.width() <= 0.0 {
+            continue;
+        }
+        if !background {
+            p.rect_filled(r, 0.0, grid_bg);
+        }
+        paint_active_row(q, Some(r));
+    }
+}
+
 /// Paint one worksheet cell using its computed appearance and visible geometry.
 ///
 /// Handles text layout, wrapping, alignment, overflow into neighbouring cells,
@@ -607,20 +624,7 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
             let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
             let extra_l = Rect::from_min_max(inner.min, pos2(rect.left() + 1.0, inner.bottom()));
             let extra_r = Rect::from_min_max(pos2(rect.right() - 1.0, inner.top()), inner.max);
-            // The mask hides the gridlines the text crosses; with a sheet background it must not
-            // paint over the picture, so only the gridlines are suppressed.
-            if extra_l.width() > 0.0 {
-                if sh.background.is_none() {
-                    p.rect_filled(extra_l, 0.0, t.grid_bg);
-                }
-                paint_active_row(q, Some(extra_l));
-            }
-            if extra_r.width() > 0.0 {
-                if sh.background.is_none() {
-                    p.rect_filled(extra_r, 0.0, t.grid_bg);
-                }
-                paint_active_row(q, Some(extra_r));
-            }
+            mask_overflow(q, extra_l, extra_r);
         }
     }
     let x = match halign {
