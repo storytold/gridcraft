@@ -152,11 +152,7 @@ pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)
 pub(super) fn table_filter(sheet: &Sheet, t: &Table) -> Vec<(u32, FilterCriterion)> {
     let mut criteria = t.filter.clone();
     let Some(af) = sheet.autofilter.as_ref().filter(|af| {
-        // With the arrows off, a narrower sheet filter cannot be written without showing buttons
-        // on columns it never covered, so only a full-width one merges into the table criteria.
-        let full_width = t.filter_button || (af.range.start.col == t.range.start.col && af.range.end.col == t.range.end.col);
         t.header_row
-            && full_width
             && af.range.start.row == t.range.start.row
             && af.range.intersects(&t.range)
             && t.data_range().is_some_and(|d| af.range.end.row >= d.end.row)

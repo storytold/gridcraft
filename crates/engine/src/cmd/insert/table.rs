@@ -463,7 +463,7 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
             continue;
         }
         if let Some(info) = sh.rows.get_mut(row) {
-            if info.manual {
+            if info.manual || info.advanced {
                 continue;
             }
             info.hidden = false;

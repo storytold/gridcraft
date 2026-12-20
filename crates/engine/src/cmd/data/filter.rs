@@ -73,7 +73,8 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
                 .map(|a| {
                     (a.range.start.row.saturating_add(1)..=a.range.end.row)
                         .filter(|r| {
-                            cx.wb.sheet(sheet).is_some_and(|sh| sh.rows.get(r).is_some_and(|i| i.hidden && !i.manual)) && !excluded.contains(r)
+                            cx.wb.sheet(sheet).is_some_and(|sh| sh.rows.get(r).is_some_and(|i| i.hidden && !i.manual && !i.advanced))
+                                && !excluded.contains(r)
                         })
                         .collect()
                 })
@@ -694,7 +695,7 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
             for row in unhide {
                 if let Some(info) = shm.rows.get_mut(&row) {
                     // A row the user hid by hand stays hidden.
-                    if !info.manual {
+                    if !info.manual && !info.advanced {
                         info.hidden = false;
                     }
                 }
@@ -761,10 +762,11 @@ pub(crate) fn reapply_moved_sheet_filters(wb: &mut Workbook, sheet: usize, c0: u
     let Some((hide, covered)) = wb.sheet(sheet).map(|sh| {
         // The row above a moved data range was its header before the shift; reconsider it too so
         // an obsolete hide there does not survive the move.
-        let covered: Vec<u32> = moved.iter().flat_map(|(r, _)| r.start.row.saturating_sub(1)..=r.end.row).collect();
+        let covered: HashSet<u32> = moved.iter().flat_map(|(r, _)| r.start.row.saturating_sub(1)..=r.end.row).collect();
+        let candidates: Vec<u32> = covered.iter().copied().collect();
         // Every retained filter decides, but only for the rows the moved filters cover.
-        let hide: HashSet<u32> = all.iter().flat_map(|(r, c)| criteria_hide_candidate_rows(wb, sh, *r, c, &covered)).collect();
-        (hide, covered.into_iter().collect::<HashSet<u32>>())
+        let hide: HashSet<u32> = all.iter().flat_map(|(r, c)| criteria_hide_candidate_rows(wb, sh, *r, c, &candidates)).collect();
+        (hide, covered)
     }) else {
         return;
     };
@@ -774,7 +776,7 @@ pub(crate) fn reapply_moved_sheet_filters(wb: &mut Workbook, sheet: usize, c0: u
             // An excluded row with no entry yet still needs one to stay hidden.
             sh.rows.entry(row).or_default().hidden = true;
         } else if let Some(info) = sh.rows.get_mut(&row) {
-            if info.manual {
+            if info.manual || info.advanced {
                 continue;
             }
             info.hidden = false;
@@ -796,7 +798,7 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
             shm.rows.entry(row).or_default().hidden = true;
         } else if let Some(e) = shm.rows.get_mut(&row) {
             // A row the user hid by hand stays hidden: the filter only owns the rows it hides.
-            if !e.manual {
+            if !e.manual && !e.advanced {
                 e.hidden = false;
             }
         }

@@ -274,6 +274,10 @@ pub struct LineInfo {
     /// clears its own criteria: the user hid it, so only the user unhides it.
     #[serde(default)]
     pub manual: bool,
+    /// An in-place Advanced Filter hid the row. It stores no criteria to reapply, so a table
+    /// filter must not reveal it; a later Advanced Filter run releases it when the row matches.
+    #[serde(default)]
+    pub advanced: bool,
 }
 
 #[cfg(test)]

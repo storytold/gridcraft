@@ -222,8 +222,11 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
         for (row, k) in &keep {
             if *k {
                 if let Some(e) = shm.rows.get_mut(row) {
-                    // A row the user hid by hand stays hidden.
-                    if !e.manual {
+                    // This filter's own hide is released; a row the user hid by hand stays hidden.
+                    if e.advanced {
+                        e.hidden = false;
+                        e.advanced = false;
+                    } else if !e.manual {
                         e.hidden = false;
                     }
                     if *e == gridcraft_model::LineInfo::default() {
@@ -231,11 +234,11 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
                     }
                 }
             } else {
-                // Advanced Filter records no criteria to clear or reapply, so the hide carries the
-                // manual owner: a later table-filter clear does not reveal a row it cannot attribute.
+                // Advanced Filter records no criteria to clear or reapply, so the hide carries its
+                // own owner: a later table-filter clear does not reveal a row it cannot attribute.
                 let e = shm.rows.entry(*row).or_default();
                 e.hidden = true;
-                e.manual = true;
+                e.advanced = true;
             }
         }
         cx.structural = true;
