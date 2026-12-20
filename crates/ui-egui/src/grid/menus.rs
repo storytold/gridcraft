@@ -434,25 +434,25 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
             items.push(("Delete", "object.delete"));
             if kind == "chart" {
                 close |= crate::chart_tools::context_menu(app, ui, id);
-                return;
-            }
-            let lang = crate::i18n::current(ui.ctx());
-            for (label, action) in items {
-                if label == "-" {
-                    ui.separator();
-                    continue;
-                }
-                if ui.add(egui::Button::new(lang.tr(label)).frame(false).min_size(vec2(190.0, 20.0))).clicked() {
-                    close = true;
-                    match action {
-                        "ui:selectData" => app.open_dialog("selectData", json!({"chart": id})),
-                        "ui:formatChart" => app.grid.pane = Some("formatChart".into()),
-                        "ui:editText" => app.open_dialog("formatControl", json!({"id": id, "textOnly": true})),
-                        "ui:assignAction" => app.open_dialog("assignAction", json!({"id": id})),
-                        "ui:formatControl" => app.open_dialog("formatControl", json!({"id": id})),
-                        _ => {
-                            app.run_or_alert("object.delete", json!({"kind": kind, "id": id}));
-                            app.selected_object = None;
+            } else {
+                let lang = crate::i18n::current(ui.ctx());
+                for (label, action) in items {
+                    if label == "-" {
+                        ui.separator();
+                        continue;
+                    }
+                    if ui.add(egui::Button::new(lang.tr(label)).frame(false).min_size(vec2(190.0, 20.0))).clicked() {
+                        close = true;
+                        match action {
+                            "ui:selectData" => app.open_dialog("selectData", json!({"chart": id})),
+                            "ui:formatChart" => app.grid.pane = Some("formatChart".into()),
+                            "ui:editText" => app.open_dialog("formatControl", json!({"id": id, "textOnly": true})),
+                            "ui:assignAction" => app.open_dialog("assignAction", json!({"id": id})),
+                            "ui:formatControl" => app.open_dialog("formatControl", json!({"id": id})),
+                            _ => {
+                                app.run_or_alert("object.delete", json!({"kind": kind, "id": id}));
+                                app.selected_object = None;
+                            }
                         }
                     }
                 }
