@@ -1813,6 +1813,12 @@ impl<'a> Evaluator<'a> {
                 }
                 allowed.insert(tuple);
             }
+            // One distinct tuple, or a projection whose independent value sets enumerate exactly
+            // its tuples, cannot widen the row set; skip the target-table scan entirely.
+            let product: usize = value_sets.iter().map(BTreeSet::len).product();
+            if allowed.len() <= 1 || product == allowed.len() {
+                continue;
+            }
             let Some(model_table) = self.model.tables.get(*table) else { continue };
             let mut loose = 0usize;
             let mut exact = 0usize;
