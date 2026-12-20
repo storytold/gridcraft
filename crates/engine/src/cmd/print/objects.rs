@@ -150,6 +150,18 @@ fn anchor_rect(sh: &Sheet, a: &Anchor) -> (f64, f64, f64, f64) {
     (sh.col_left(a.cell.col) + a.dx as f64, sh.row_top(a.cell.row) + a.dy as f64, a.width.max(0.0) as f64, a.height.max(0.0) as f64)
 }
 
+/// The bounds of a box turned by `rotation` degrees: a rotated shape reaches past its unrotated
+/// frame, so print layout and culling must see the wider box as well.
+pub(super) fn rotated_bounds(r: (f64, f64, f64, f64), rotation: f32) -> (f64, f64, f64, f64) {
+    if rotation == 0.0 {
+        return r;
+    }
+    let (sin, cos) = ((rotation as f64).to_radians().sin().abs(), (rotation as f64).to_radians().cos().abs());
+    let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+    let (w, h) = (r.2 * cos + r.3 * sin, r.2 * sin + r.3 * cos);
+    (cx - w / 2.0, cy - h / 2.0, w, h)
+}
+
 /// Decodes an embedded picture to RGBA, downscaled to at most `max_w`×`max_h` pixels, unless the
 /// PDF has no `room` left for it.
 fn decode_image(data: &[u8], max_w: u32, max_h: u32, room: u64) -> Option<Decoded> {
@@ -196,7 +208,9 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     }
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
-        if !visible(r) {
+        // A turned shape covers the box its rotation sweeps out: keep it when either meets the page,
+        // and draw it in its frame.
+        if !visible(rotated_bounds(r, shp.rotation)) {
             continue;
         }
         let (x, y, w, h) = place(r);

@@ -5853,6 +5853,30 @@ fn background_stores_a_marked_picture_at_a1_and_clear_removes_it() {
     assert!(s.doc().unwrap().wb.active().unwrap().images.is_empty(), "clear removes the sheet background");
 }
 
+/// Deleting the background picture clears the sheet's reference to it, so nothing names a picture
+/// that is no longer in the sheet.
+#[test]
+fn deleting_the_background_picture_clears_the_reference() {
+    let mut s = s();
+    let id = s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap()["image"].clone();
+    s.execute("object.delete", json!({"kind": "image", "id": id})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.background.is_none(), "no reference to a deleted picture");
+    assert!(sh.images.is_empty());
+}
+
+/// A background picture the grid cannot decode is refused before it replaces the working one.
+#[test]
+fn an_unreadable_background_keeps_the_previous_one() {
+    let mut s = s();
+    let id = s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap()["image"].as_u64();
+    let r = s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(b"not a picture")}));
+    assert!(r.is_err(), "{r:?}");
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.background.map(u64::from), id, "the working background stays");
+    assert_eq!(sh.images.len(), 1);
+}
+
 /// Clearing a background removes only the picture the sheet names as its background: an ordinary
 /// picture whose description happens to read "Sheet background" is untouched.
 #[test]

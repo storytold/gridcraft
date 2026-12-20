@@ -77,13 +77,13 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
         .map(str::to_string)
         .unwrap_or_else(|| if data.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png".into() } else { "image/jpeg".into() });
     let background = bool_param(p, "background").unwrap_or(false);
-    let size = crate::io::image_size(&data);
     // A background with bytes the renderer cannot decode would leave the sheet with no usable
-    // background at all: keep the previous one and refuse the file.
-    if background && size.is_none() {
+    // background at all: decode it here, before the sheet's old background is replaced, and keep
+    // that one when the picture does not decode.
+    if background && image::load_from_memory(&data).is_err() {
         return Err(bad("insert.picture", "the background picture is not a valid image"));
     }
-    let (w, h) = size.unwrap_or((320, 240));
+    let (w, h) = crate::io::image_size(&data).unwrap_or((320, 240));
     let d = s.doc()?;
     // Sheet protection locks drawing objects, as for a text box's text.
     if d.wb.active().is_some_and(|sh| sh.is_protected()) {
@@ -253,7 +253,12 @@ fn object_param(s: &Session, p: &Json, cmd: &str) -> Result<(usize, ObjRef)> {
 pub(super) fn delete_object(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, o) = object_param(s, p, "object.delete")?;
     edit(s, |cx| {
-        cx.sheet_mut(sheet)?.remove_object(o);
+        let sh = cx.sheet_mut(sheet)?;
+        sh.remove_object(o);
+        // The sheet must not keep naming a picture that is gone as its background.
+        if o.kind == ObjKind::Image && sh.background == Some(o.id) {
+            sh.background = None;
+        }
         Ok(json!({"deleted": o}))
     })
 }
