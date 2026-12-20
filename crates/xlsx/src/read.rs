@@ -497,15 +497,14 @@ fn keep_table_queries(
         let Some(t) = sheet.tables.get_mut(i) else { continue };
         let graph = kept.table(cx, part, *numbered);
         let info = graph.as_ref().and_then(|(p, _, _)| kept_query_info(p));
-        if let (Some((graph, spent, spent_parts)), Some((text, query_names_connection))) = (graph, info) {
-            if (t.connection_id.is_some() || query_names_connection) && !connections_kept {
-                cx.warn(format!("table \"{}\": its data connections were not kept; the table was kept as a plain table", t.name));
-                make_table_plain(t);
-            } else {
-                kept.accept_table(spent, spent_parts);
-                t.preserved = Some(graph);
-                t.query_table = Some(text);
-            }
+        let query_names_connection = info.as_ref().is_some_and(|(_, names)| *names);
+        if (t.connection_id.is_some() || query_names_connection) && !connections_kept {
+            cx.warn(format!("table \"{}\": its data connections were not kept; the table was kept as a plain table", t.name));
+            make_table_plain(t);
+        } else if let (Some((graph, spent, spent_parts)), Some((text, _))) = (graph, info) {
+            kept.accept_table(spent, spent_parts);
+            t.preserved = Some(graph);
+            t.query_table = Some(text);
         } else if t.table_type.as_deref() == Some("queryTable") {
             cx.warn(format!("table \"{}\": its query table could not be kept; the table was kept as a plain table", t.name));
             make_table_plain(t);
@@ -515,7 +514,7 @@ fn keep_table_queries(
 
 /// Whether a kept query table part names a data connection.
 fn query_names_connection(query: &str) -> bool {
-    xml::parse(query.as_bytes()).ok().and_then(|root| root.attr_u32("connectionId")).is_some()
+    xml::parse(query.as_bytes()).ok().is_some_and(|root| root.attr("connectionId").is_some())
 }
 
 /// Converts a table to a plain one, clearing the table and column bindings as `table.unlink`
