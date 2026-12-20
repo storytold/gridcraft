@@ -60,18 +60,28 @@ pub(crate) enum Tok {
 }
 
 impl Tok {
+    /// Appends the text this token shows when it has no special meaning in its section.
+    pub(crate) fn push_literal(&self, out: &mut String) {
+        match self {
+            Tok::Lit(s) | Tok::FixedDenom(s) => out.push_str(s),
+            Tok::Digit(c) => out.push(*c),
+            Tok::Point => out.push('.'),
+            Tok::Comma => out.push(','),
+            Tok::Percent => out.push('%'),
+            Tok::Exp { upper, plus } => {
+                out.push(if *upper { 'E' } else { 'e' });
+                out.push(if *plus { '+' } else { '-' });
+            }
+            Tok::Slash => out.push('/'),
+            Tok::Fill(_) | Tok::At | Tok::General | Tok::Date(_) => {}
+        }
+    }
+
     /// The text this token shows when it has no special meaning in its section.
     pub(crate) fn literal_text(&self) -> String {
-        match self {
-            Tok::Lit(s) | Tok::FixedDenom(s) => s.clone(),
-            Tok::Digit(c) => c.to_string(),
-            Tok::Point => ".".into(),
-            Tok::Comma => ",".into(),
-            Tok::Percent => "%".into(),
-            Tok::Exp { upper, plus } => format!("{}{}", if *upper { 'E' } else { 'e' }, if *plus { '+' } else { '-' }),
-            Tok::Slash => "/".into(),
-            Tok::Fill(_) | Tok::At | Tok::General | Tok::Date(_) => String::new(),
-        }
+        let mut s = String::new();
+        self.push_literal(&mut s);
+        s
     }
 }
 
@@ -104,6 +114,14 @@ impl Cond {
     }
 }
 
+/// A `[$-F800]` / `[$-F400]` tag: the system long date or long time, which the region decides
+/// (the tokens that follow the tag in the code are only the fallback).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum System {
+    LongDate,
+    LongTime,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SecKind {
     Number,
@@ -128,6 +146,14 @@ pub(crate) struct Section {
     pub fraction: bool,
     pub currency: bool,
     pub fill: bool,
+    pub system: Option<System>,
+    /// Date sections: the most digits of any `.0`/`.00`/`.000` part (at most 3), which decides how
+    /// the time of day is rounded.
+    pub sub_digits: u8,
+    /// Date sections: has a year, month or day part, so the serial's date is needed.
+    pub needs_date: bool,
+    /// Date sections: has `AM/PM` or `A/P`, so hours show on the 12-hour clock.
+    pub ampm: bool,
     pub calendar: Calendar,
     /// Excel rejects the whole code because of this section: a `B` and digit that is not a
     /// calendar prefix, or a prefix before a number format (`B20.00`).
@@ -261,6 +287,7 @@ struct Raw {
     color: Option<FormatColor>,
     cond: Option<Cond>,
     currency: bool,
+    system: Option<System>,
     calendar: Calendar,
     /// The section's calendar prefix as written, `'1'` or `'2'` (whether or not a locale tag
     /// cancels it).
@@ -288,7 +315,8 @@ fn after_leading_brackets(cs: &[char]) -> (usize, bool) {
 
 fn tokenize(src: &str) -> Raw {
     let cs: Vec<char> = src.chars().collect();
-    let mut raw = Raw { toks: Vec::new(), color: None, cond: None, currency: false, calendar: Calendar::Gregorian, prefix: None, invalid: false };
+    let mut raw =
+        Raw { toks: Vec::new(), color: None, cond: None, currency: false, system: None, calendar: Calendar::Gregorian, prefix: None, invalid: false };
     let toks = &mut raw.toks;
     // With no `]` at or after a `[`, that `[` is a literal; checking this once keeps the scan linear.
     let last_close = cs.iter().rposition(|&c| c == ']');
@@ -361,7 +389,7 @@ fn tokenize(src: &str) -> Raw {
                 let close = if last_close.is_some_and(|l| l > i) { cs.get(i + 1..).and_then(|r| r.iter().position(|&d| d == ']')) } else { None };
                 if let Some(p) = close {
                     let content: String = cs.get(i + 1..i + 1 + p).unwrap_or(&[]).iter().collect();
-                    bracket(&mut raw_parts(toks, &mut raw.color, &mut raw.cond, &mut raw.currency), &content);
+                    bracket(&mut raw_parts(toks, &mut raw.color, &mut raw.cond, &mut raw.currency, &mut raw.system), &content);
                     i += p + 2;
                 } else {
                     push_lit(toks, "[");
@@ -451,10 +479,18 @@ struct RawParts<'a> {
     color: &'a mut Option<FormatColor>,
     cond: &'a mut Option<Cond>,
     currency: &'a mut bool,
+    system: &'a mut Option<System>,
 }
 
-fn raw_parts<'a>(toks: &'a mut Vec<Tok>, color: &'a mut Option<FormatColor>, cond: &'a mut Option<Cond>, currency: &'a mut bool) -> RawParts<'a> {
-    RawParts { toks, color, cond, currency }
+/// Bundles the section fields a `[...]` tag can set, so [`bracket`] takes one argument.
+fn raw_parts<'a>(
+    toks: &'a mut Vec<Tok>,
+    color: &'a mut Option<FormatColor>,
+    cond: &'a mut Option<Cond>,
+    currency: &'a mut bool,
+    system: &'a mut Option<System>,
+) -> RawParts<'a> {
+    RawParts { toks, color, cond, currency, system }
 }
 
 /// Handles the content of a `[...]` tag.
@@ -469,6 +505,18 @@ fn bracket(p: &mut RawParts<'_>, content: &str) {
             *p.cond = Some(c);
         }
         return;
+    }
+    // The system long date and time: `[$-F800]`, `[$-F400]`, or the newer `[$-x-sysdate]`.
+    match lc.as_str() {
+        "$-f800" | "$-x-sysdate" => {
+            *p.system = Some(System::LongDate);
+            return;
+        }
+        "$-f400" | "$-x-systime" => {
+            *p.system = Some(System::LongTime);
+            return;
+        }
+        _ => {}
     }
     if let Some(body) = content.strip_prefix('$') {
         let sym = body.split('-').next().unwrap_or("");
@@ -498,8 +546,8 @@ fn date_part(t: &Tok) -> Option<DatePart> {
 }
 
 fn analyze(raw: Raw) -> Section {
-    let Raw { toks, color, cond, currency, calendar, prefix, invalid } = raw;
-    let is_date = toks.iter().any(|t| matches!(t, Tok::Date(_)));
+    let Raw { toks, color, cond, currency, system, calendar, prefix, invalid } = raw;
+    let is_date = system.is_some() || toks.iter().any(|t| matches!(t, Tok::Date(_)));
     let has_general = toks.iter().any(|t| matches!(t, Tok::General));
     let mut sec = Section {
         toks: Vec::new(),
@@ -515,6 +563,10 @@ fn analyze(raw: Raw) -> Section {
         fraction: false,
         currency,
         fill: toks.iter().any(|t| matches!(t, Tok::Fill(_))),
+        system,
+        sub_digits: 0,
+        needs_date: false,
+        ampm: false,
         calendar,
         invalid,
     };
@@ -573,6 +625,9 @@ fn analyze_date(mut toks: Vec<Tok>, mut sec: Section) -> Section {
         }
         i += 1;
     }
+    sec.sub_digits = out.iter().filter_map(|t| if let Tok::Date(DatePart::SubSec(n)) = t { Some(*n) } else { None }).max().unwrap_or(0).min(3);
+    sec.needs_date = out.iter().any(|t| matches!(t, Tok::Date(d) if d.is_calendar()));
+    sec.ampm = out.iter().any(|t| matches!(t, Tok::Date(DatePart::AmPm | DatePart::AP(..))));
     sec.toks = out;
     sec
 }

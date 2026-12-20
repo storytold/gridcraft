@@ -9,10 +9,11 @@ use crate::PathPick;
 pub(crate) enum AfterPick {
     Open,
     SaveAs,
-    /// Save As for the Save Changes question's Save button on a workbook that has no file yet:
-    /// once saved, the workbook closes, and while quitting the next unsaved one is asked about.
-    SaveAsAndClose {
-        quitting: bool,
+    /// Resume the close or save-loss question only once a destination is known.
+    SaveThen {
+        after: super::AfterSave,
+        extension: &'static str,
+        ctx: egui::Context,
     },
     /// `file.exportPdf` with the caller's other params (range, sheets, fitToPage).
     ExportPdf(Json),
@@ -58,11 +59,7 @@ impl SheetApp {
         match rx.try_recv() {
             Ok(path) => {
                 if let Some((then, uid, _)) = self.pending_pick.take() {
-                    let quitting = matches!(then, AfterPick::SaveAsAndClose { quitting: true });
-                    // Saved and closed: go on to the next unsaved workbook. Cancelled: the quit stops.
-                    if self.after_pick_for(uid, then, path) && quitting {
-                        self.continue_quit(ctx);
-                    }
+                    self.after_pick_for(uid, then, path);
                 }
             }
             // The host gave up on the picker without answering: nothing to do.
@@ -110,12 +107,9 @@ impl SheetApp {
                 self.save_to(path);
                 true
             }
-            AfterPick::SaveAsAndClose { .. } => {
-                self.save_to(path);
-                if self.session.active().is_some_and(|d| d.is_dirty()) {
-                    return false;
-                }
-                self.run_or_alert("file.close", json!({"force": true, "document": true}));
+            AfterPick::SaveThen { after, extension, ctx } => {
+                let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.{extension}") } else { path };
+                self.save_then(super::SaveRequest::Command { id: "file.save".into(), params: json!({"path": path}) }, after, &ctx);
                 true
             }
             AfterPick::ExportPdf(mut params) => {
