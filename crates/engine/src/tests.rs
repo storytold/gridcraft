@@ -1949,7 +1949,7 @@ fn shape_set3d_is_refused_on_a_protected_sheet() {
 fn shape_set3d_refuses_an_equation() {
     // An equation saves through `write_equation`, which has no `a:sp3d`; success would lose it.
     let mut s = s();
-    s.execute("insert.equation", json!({"at": "C3", "text": "x=1"})).unwrap();
+    s.execute("insert.equation", json!({"at": "C3", "latex": "x=1"})).unwrap();
     let id = s.doc().unwrap().wb.active().unwrap().shapes[0].id;
     let before = s.doc().unwrap().wb.clone();
     let e = s.execute("shape.set3D", json!({"id": id, "threeD": {"format": {"extrusionHeight": 10.0}}})).expect_err("equation").to_string();

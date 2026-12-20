@@ -537,7 +537,9 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
     let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
     let wrap_width = if fm.no_wrap { 1_000_000.0 } else { (w - 4.0 * k).max(size) };
     let lines = wrap_lines(&shp.text, font, size, wrap_width, TextDirection::Auto);
-    let copies = 1 + usize::from(fm.text_shadow.is_some()) + 8 * usize::from(fm.text_outline.is_some());
+    // A 3-D shape always draws the effective outline copies, even when none is stored.
+    let outlined = fm.text_outline.is_some() || shp.format.three_d.is_some();
+    let copies = 1 + usize::from(fm.text_shadow.is_some()) + 8 * usize::from(outlined);
     lines.iter().take(500).map(|l| text_room(&l.text).saturating_mul(copies)).sum()
 }
 
