@@ -182,37 +182,6 @@ pub(crate) fn set_text_color(format: &mut ChartFormat, element: ChartElement, co
     true
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn set_line_after_clear_line_restores_a_visible_stroke() {
-        for element in [
-            ChartElement::ChartArea,
-            ChartElement::PlotArea,
-            ChartElement::Series(0),
-            ChartElement::XAxis,
-            ChartElement::YAxis,
-            ChartElement::Gridlines,
-        ] {
-            let mut format = ChartFormat::default();
-            assert!(clear_line(&mut format, element), "{element:?}");
-            assert!(set_line(&mut format, element, [255, 0, 0, 255]), "{element:?}");
-            let widths = match element {
-                ChartElement::ChartArea => vec![format.chart_area.border_width],
-                ChartElement::PlotArea => vec![format.plot_area.border_width],
-                ChartElement::Series(i) => vec![format.series.get(&i).and_then(|s| s.line_width)],
-                ChartElement::XAxis => vec![format.x_axis.line.width],
-                ChartElement::YAxis => vec![format.y_axis.line.width],
-                ChartElement::Gridlines => vec![format.horizontal_gridline.width, format.vertical_gridline.width],
-                _ => vec![],
-            };
-            assert!(!widths.is_empty() && widths.iter().all(|w| w.is_some_and(|w| w > 0.0)), "{element:?}: {widths:?}");
-        }
-    }
-}
-
 /// Chart elements offered by Current Selection, in the keyboard-navigation order.
 pub(crate) fn element_choices(chart: &Chart, names: &[String], translate: impl Fn(&str) -> String) -> Vec<(ChartElement, String)> {
     let mut choices = vec![
@@ -255,4 +224,35 @@ pub(crate) fn element_choices(chart: &Chart, names: &[String], translate: impl F
         choices.push((ChartElement::Series(i), label));
     }
     choices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_line_after_clear_line_restores_a_visible_stroke() {
+        for element in [
+            ChartElement::ChartArea,
+            ChartElement::PlotArea,
+            ChartElement::Series(0),
+            ChartElement::XAxis,
+            ChartElement::YAxis,
+            ChartElement::Gridlines,
+        ] {
+            let mut format = ChartFormat::default();
+            assert!(clear_line(&mut format, element), "{element:?}");
+            assert!(set_line(&mut format, element, [255, 0, 0, 255]), "{element:?}");
+            let widths = match element {
+                ChartElement::ChartArea => vec![format.chart_area.border_width],
+                ChartElement::PlotArea => vec![format.plot_area.border_width],
+                ChartElement::Series(i) => vec![format.series.get(&i).and_then(|s| s.line_width)],
+                ChartElement::XAxis => vec![format.x_axis.line.width],
+                ChartElement::YAxis => vec![format.y_axis.line.width],
+                ChartElement::Gridlines => vec![format.horizontal_gridline.width, format.vertical_gridline.width],
+                _ => vec![],
+            };
+            assert!(!widths.is_empty() && widths.iter().all(|w| w.is_some_and(|w| w > 0.0)), "{element:?}: {widths:?}");
+        }
+    }
 }
