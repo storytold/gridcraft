@@ -380,6 +380,50 @@ fn range_filters_override_other_filters_on_the_date_table() {
 }
 
 #[test]
+fn untyped_date_columns_still_override_other_date_filters() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Date".into(),
+                columns: vec![
+                    ModelColumn { name: "Date".into(), data_type: None },
+                    ModelColumn { name: "Month".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::DateTime(serial(2024, 1, 1)), Scalar::Integer(1)],
+                    vec![Scalar::DateTime(serial(2024, 2, 1)), Scalar::Integer(2)],
+                ],
+            },
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "Date".into(), data_type: None },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::DateTime(serial(2024, 1, 1)), Scalar::Decimal(10.0)],
+                    vec![Scalar::DateTime(serial(2024, 2, 1)), Scalar::Decimal(20.0)],
+                ],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "Date".into(),
+            to_table: "Date".into(),
+            to_column: "Date".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let mut filters = FilterContext::default();
+    filters.set(0, 1, [ScalarKey::from(&Scalar::Integer(2))]);
+    let value = evaluate_in(&model, "CALCULATE(SUM(Sales[Amount]), PREVIOUSMONTH('Date'[Date]))", filters).expect("evaluates");
+    assert_eq!(value, Scalar::Decimal(10.0));
+}
+
+#[test]
 fn total_window_optional_filters_replace_tuple_restrictions() {
     let mut model = DataModel {
         tables: vec![ModelTable {

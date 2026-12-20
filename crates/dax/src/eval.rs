@@ -2615,15 +2615,27 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Whether `column` of `table` is a date column and the key on the one side of a model
-    /// relationship (`Date[Date]`): the date-dimension rule for whole-table replacement.
+    /// relationship (`Date[Date]`): the date-dimension rule for whole-table replacement. An
+    /// undeclared type is judged by the column's first non-blank cell, as an untyped date table is
+    /// still a calendar.
     fn is_dimension_key(&self, table: usize, column: usize) -> bool {
-        let is_date = self
+        let is_date = match self
             .model
             .tables
             .get(table)
-            .and_then(|table| table.columns.get(column))
-            .and_then(|column| column.data_type.as_deref())
-            .is_some_and(|kind| matches!(kind.trim().to_ascii_lowercase().as_str(), "datetime" | "date"));
+            .and_then(|model_table| model_table.columns.get(column).map(|model_column| (model_table, model_column)))
+        {
+            Some((model_table, model_column)) => match model_column.data_type.as_deref() {
+                Some(kind) => time_intelligence::is_date_type(kind),
+                None => model_table
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.get(column))
+                    .find(|value| !value.is_blank())
+                    .is_some_and(|value| matches!(value, Scalar::DateTime(_))),
+            },
+            None => false,
+        };
         is_date
             && self.model.relationships.iter().any(|relationship| {
                 self.model.table_index(&relationship.to_table) == Some(table)

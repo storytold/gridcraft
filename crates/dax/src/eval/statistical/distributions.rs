@@ -534,8 +534,9 @@ fn t_inv_2t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     let value = if freedom == 1.0 {
         let half = probability / 2.0;
         if half > 0.0 {
-            // Closed-form Cauchy quantile: cot(pi*p/2) works down to a subnormal half-probability.
-            1.0 / (PI * half).tan()
+            // `t_inv_upper` uses cot(pi*q) in the tail (including subnormal q) and the
+            // complementary angle near p = 1, where cot(pi*p/2) loses the small result's digits.
+            t_inv_upper(half, 1.0)
         } else {
             // Halving underflowed: log-space cot(pi*p/2) ~ 2/(pi*p).
             let log_q = probability.ln() - std::f64::consts::LN_2;
@@ -876,7 +877,7 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
                 .map(|ratio| ratio * degrees / fitted as f64)
                 .and_then(|value| value.is_finite().then_some(value))
         } else {
-            None
+            Some(0.0)
         }
     } else {
         None

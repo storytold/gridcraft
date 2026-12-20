@@ -561,6 +561,8 @@ mod inner {
         // The Cauchy closed form keeps a finite subnormal quantile above the log search cap.
         let cauchy = number("T.INV.2T(1e-308, 1)");
         assert!((cauchy / 6.366_197_7e307 - 1.0).abs() < 1e-3, "T.INV.2T(1e-308, 1) = {cauchy:e}");
+        // Near p = 1 the Cauchy quantile is tiny; the complementary angle keeps its precision.
+        close(number("T.INV.2T(1 - 1e-10, 1)"), 1.570_796_326_794_896_6e-10);
     }
 
     #[test]
@@ -597,5 +599,31 @@ mod inner {
         assert!(r2.is_finite() && (r2 - 27.0 / 28.0).abs() < 1e-6, "r2 = {r2}");
         let f = cell(&table, "FStatistic");
         assert!(f.is_finite() && (f - 27.0).abs() < 1e-6, "F = {f}");
+    }
+
+    #[test]
+    fn linest_reports_zero_f_when_the_regression_explains_nothing() {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Flat".into(),
+                columns: vec![
+                    ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Decimal(1.0), Scalar::Decimal(1.0)],
+                    vec![Scalar::Decimal(2.0), Scalar::Decimal(0.0)],
+                    vec![Scalar::Decimal(3.0), Scalar::Decimal(1.0)],
+                ],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("LINEST(Flat[Y], Flat[X])").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("LINEST evaluates");
+        assert_eq!(cell(&table, "FStatistic"), 0.0);
     }
 }
