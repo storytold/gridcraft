@@ -325,54 +325,38 @@ fn system_font_dirs() -> Vec<PathBuf> {
 }
 
 fn find_face(script: Script, bundled: &[(&str, &'static [u8])], dirs: &[PathBuf], is_bold: bool) -> Result<Option<Face>, Error> {
-    if let Some(bytes) = bundled_match(bundled, is_bold) {
+    // Bundled faces are held to the same licence check as installed ones.
+    let bundled: Vec<(&str, &'static [u8])> = bundled.iter().copied().filter(|&(_, bytes)| embedding_allowed(bytes, 0)).collect();
+    if let Some(bytes) = bundled_match(&bundled, is_bold) {
         return Face::new(Cow::Borrowed(bytes), 0, script, is_bold).map(Some);
     }
-    // An installed font that can't be read only matters when no other face is found.
-    let mut error = match system_face(script, dirs, is_bold) {
-        Ok(Some(face)) => return Ok(Some(face)),
-        Ok(None) => None,
-        Err(error) => Some(error),
-    };
-    if let Some((name, bytes)) = bundled_fallback(bundled, is_bold) {
+    if let Some(face) = system_face(script, dirs, is_bold) {
+        return Ok(Some(face));
+    }
+    if let Some((name, bytes)) = bundled_fallback(&bundled, is_bold) {
         let mut face = Face::new(Cow::Borrowed(bytes), 0, script, is_bold)?;
         face.synthetic_bold = needs_synthetic_bold(name, bytes, is_bold);
         return Ok(Some(face));
     }
     // Bold text in a script with only a regular face installed is that face, emboldened.
-    if is_bold {
-        match system_face(script, dirs, false) {
-            Ok(Some(mut face)) => {
-                face.synthetic_bold = true;
-                return Ok(Some(face));
-            }
-            Ok(None) => {}
-            Err(regular) => {
-                error.get_or_insert(regular);
-            }
-        }
+    if is_bold && let Some(mut face) = system_face(script, dirs, false) {
+        face.synthetic_bold = true;
+        return Ok(Some(face));
     }
-    error.map_or(Ok(None), Err)
+    Ok(None)
 }
 
-/// The first installed face of the weight that draws the script and may be embedded. A file
-/// that can't be read is passed over; its error is returned only when no face is found.
-fn system_face(script: Script, dirs: &[PathBuf], is_bold: bool) -> Result<Option<Face>, Error> {
-    let mut first_error = None;
+/// The first installed face of the weight that draws the script and may be embedded. A file that
+/// can't be read, parsed or embedded is passed over like a missing one: with no usable face, the
+/// text is drawn as missing glyphs and the export warns, rather than the whole export failing.
+fn system_face(script: Script, dirs: &[PathBuf], is_bold: bool) -> Option<Face> {
     for dir in dirs {
         for file in script.files() {
             let wanted = if is_bold { Weight::Bold } else { Weight::Regular };
             if file.weight != wanted && file.weight != Weight::Variable {
                 continue;
             }
-            let bytes = match read_font_file(&dir.join(file.name)) {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => continue,
-                Err(error) => {
-                    first_error.get_or_insert(error);
-                    continue;
-                }
-            };
+            let Ok(Some(bytes)) = read_font_file(&dir.join(file.name)) else { continue };
             if is_bold && file.weight == Weight::Variable && !has_weight_axis(bytes) {
                 continue;
             }
@@ -381,11 +365,11 @@ fn system_face(script: Script, dirs: &[PathBuf], is_bold: bool) -> Result<Option
             }
             // A file that does not draw the script (an older collection, say) is passed over.
             if let Ok(face) = Face::new(Cow::Borrowed(bytes), file.index, script, is_bold) {
-                return Ok(Some(face));
+                return Some(face);
             }
         }
     }
-    first_error.map_or(Ok(None), Err)
+    None
 }
 
 /// Reads an installed font file once per process: Devanagari and Gujarati, regular and bold,
@@ -420,16 +404,17 @@ fn embedding_allowed(bytes: &[u8], index: u32) -> bool {
 /// Whether an OS/2 table of `version` with this `fsType` allows embedding a subset of the face's
 /// outlines, which is what the Type3 fonts here are. Restricted-licence faces can't be embedded at
 /// all; faces marked "no subsetting" or "bitmap embedding only" can't be embedded as outline
-/// subsets. From version 3 the usage permission (bits 0–3) must be exactly one value, and any
-/// other combination is refused; in versions 0–2 several may be set and the least restrictive
-/// applies, as the OpenType specification says. Bit 0 is reserved and grants nothing.
+/// subsets; those two flags exist from version 2, and versions 0 and 1 ignore bits 4–15. From
+/// version 3 the usage permission (bits 0–3) must be exactly one value, and any other combination
+/// is refused; in versions 0–2 several may be set and the least restrictive applies, as the
+/// OpenType specification says. Bit 0 is reserved and grants nothing.
 fn outline_subset_allowed(version: u16, fs_type: u16) -> bool {
     const RESTRICTED: u16 = 0x0002;
     const PREVIEW_AND_PRINT: u16 = 0x0004;
     const EDITABLE: u16 = 0x0008;
     const NO_SUBSETTING: u16 = 0x0100;
     const BITMAP_ONLY: u16 = 0x0200;
-    if fs_type & (NO_SUBSETTING | BITMAP_ONLY) != 0 {
+    if version >= 2 && fs_type & (NO_SUBSETTING | BITMAP_ONLY) != 0 {
         return false;
     }
     let usage = fs_type & 0x000f;
@@ -1026,10 +1011,13 @@ mod tests {
             (0x0006, true, "restricted and preview: preview wins"),
             (0x0002, false, "restricted licence"),
             (0x0003, false, "restricted with the reserved bit: nothing permissive"),
-            (0x0108, false, "no subsetting"),
-            (0x0204, false, "bitmap embedding only"),
         ] {
             assert_eq!(super::outline_subset_allowed(1, fs_type), allowed, "version 1, {fs_type:#06x}: {what}");
+        }
+        // The subsetting and bitmap flags exist from version 2; versions 0 and 1 ignore bits 4–15.
+        for fs_type in [0x0108, 0x0204] {
+            assert!(super::outline_subset_allowed(1, fs_type), "version 1 ignores {fs_type:#06x}'s high bits");
+            assert!(!super::outline_subset_allowed(2, fs_type), "version 2 honours {fs_type:#06x}'s high bits");
         }
     }
 
@@ -1042,8 +1030,8 @@ mod tests {
         std::fs::create_dir_all(unreadable.join("Nirmala.ttc")).unwrap();
         std::fs::create_dir_all(unreadable.join("NotoSansDevanagari-Regular.ttf")).unwrap();
         assert!(
-            super::find_face(Script::Devanagari, &[], std::slice::from_ref(&unreadable), false).is_err(),
-            "with no other face, the error is reported"
+            matches!(super::find_face(Script::Devanagari, &[], std::slice::from_ref(&unreadable), false), Ok(None)),
+            "with no other face, the text is reported missing rather than failing the export"
         );
         if matches!(super::find_face(Script::Devanagari, &[], &installed, false), Ok(Some(_))) {
             let dirs: Vec<_> = std::iter::once(unreadable.clone()).chain(installed).collect();
