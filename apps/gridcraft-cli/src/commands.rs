@@ -203,6 +203,9 @@ fn convert(a: &ConvertArgs, io: &mut Io) -> Result<(), CliError> {
     activate_sheet(io, &mut s, a.sheet.as_deref())?;
     if pdf {
         let result = exec(io, &mut s, "file.exportPdf", json!({"path": out}))?;
+        if let Some(warning) = result["warning"].as_str() {
+            errln!(io, "Warning: {warning}");
+        }
         errln!(io, "wrote {out} ({} bytes, {} pages)", result["bytes"], result["pages"]);
         return Ok(());
     }

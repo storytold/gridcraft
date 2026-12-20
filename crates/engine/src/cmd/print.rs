@@ -130,6 +130,18 @@ pub struct RenderedPdf {
 
 const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this PDF because no Noto Sans Arabic face was found for it.";
 const MISSING_INDIC_FONT: &str = "Some Devanagari or Gujarati text could not be drawn in this PDF because no font for its script was found.";
+const MISSING_SCRIPT_FONTS: &str =
+    "Some Arabic, Devanagari or Gujarati text could not be drawn in this PDF because no font for its script was found.";
+
+/// The warning for text a PDF could not draw, if any. One message, because the window shows one.
+fn missing_font_warning(pdf: &RenderedPdf) -> Option<&'static str> {
+    match (pdf.missing_arabic_font, pdf.missing_indic_font) {
+        (true, true) => Some(MISSING_SCRIPT_FONTS),
+        (true, false) => Some(MISSING_ARABIC_FONT),
+        (false, true) => Some(MISSING_INDIC_FONT),
+        (false, false) => None,
+    }
+}
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
@@ -238,35 +250,42 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
 
 // ---------------------------------------------------------------- commands
 
-fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
+/// The PDF's bytes and page count, and the warning (also shown in the window) for text it could
+/// not draw, which headless callers get in the command's result.
+fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Option<&'static str>)> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
-    if pdf.missing_arabic_font {
-        s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
+    let warning = missing_font_warning(&pdf);
+    if let Some(warning) = warning {
+        s.ui_requests.push(crate::UiRequest::Message(warning.into()));
     }
-    if pdf.missing_indic_font {
-        s.ui_requests.push(crate::UiRequest::Message(MISSING_INDIC_FONT.into()));
-    }
-    Ok((pdf.bytes, pdf.pages))
+    Ok((pdf.bytes, pdf.pages, warning))
 }
 
 pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.exportPdf")?;
-    match str_param(p, "path").filter(|x| !x.is_empty()) {
+    let (bytes, pages, warning) = build_pdf(s, p, "file.exportPdf")?;
+    let mut out = match str_param(p, "path").filter(|x| !x.is_empty()) {
         Some(path) => {
             crate::io::write_file(path, &bytes)?;
-            Ok(json!({"pages": pages, "bytes": bytes.len(), "path": path}))
+            json!({"pages": pages, "bytes": bytes.len(), "path": path})
         }
-        None => Ok(json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)})),
+        None => json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)}),
+    };
+    if let Some(warning) = warning {
+        out["warning"] = json!(warning);
     }
+    Ok(out)
 }
 
 fn print(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.print")?;
+    let (bytes, pages, warning) = build_pdf(s, p, "file.print")?;
     let mut out = json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
+    if let Some(warning) = warning {
+        out["warning"] = json!(warning);
+    }
     if let Some(path) = str_param(p, "path").filter(|x| !x.is_empty()) {
         crate::io::write_file(path, &bytes)?;
         out["path"] = json!(path);
