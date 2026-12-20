@@ -1237,6 +1237,7 @@ fn the_policy_keeps_macros_away_from_files_and_the_app() {
     assert!(s.ui_requests.is_empty());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_confined_file_refusal_does_not_leave_a_new_macro_approval() {
     let mut s = s();

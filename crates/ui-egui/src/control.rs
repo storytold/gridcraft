@@ -193,6 +193,9 @@ fn editor_json(app: &SheetApp, e: &crate::editor::EditState) -> Json {
 /// `ui.dialog.cancel`: closes the open dialog as its Cancel button does, going back to the sheet
 /// and selection from before a reference box picked.
 fn dialog_cancel(app: &mut SheetApp) -> Outcome {
+    if app.control_request && app.dialog.as_ref().is_some_and(|d| d.name == "fromPicture") {
+        return err("From Picture's preview is closed by the person, not by a controller");
+    }
     // The macro step editor's draft, overlays and debug run go with its own close.
     if app.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
         return match crate::macro_editor::close_now(app) {
@@ -511,7 +514,12 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             ok(Json::Null)
         }
-        "ui.screenshot" => return Outcome::Screenshot { path: s("path").map(str::to_string) },
+        "ui.screenshot" => {
+            if app.dialog.as_ref().is_some_and(|d| d.name == "fromPicture") {
+                return err("From Picture's preview is not captured by a controller while its cells are uncommitted");
+            }
+            return Outcome::Screenshot { path: s("path").map(str::to_string) };
+        }
         "app.open" => {
             let Some(path) = s("path") else { return err("missing `path`") };
             // Not `open_path`: that asks for a missing password in a dialog, and programmatic

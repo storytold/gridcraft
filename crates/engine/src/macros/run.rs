@@ -1411,8 +1411,24 @@ pub fn begin(s: &mut Session, name: &str, p: &Json) -> Result<Begun> {
     let asks = gate(&m, trust)?;
     let new_approval = approve(s, &m, doc, &asks, p.get("approve").and_then(Json::as_bool).unwrap_or(false))?;
     let m = with_output(m, p);
-    let prepared = prepare(s, &m, p.get("inputs"))?;
-    let rule = conflict_rule(p, &m)?;
+    let prepared = match prepare(s, &m, p.get("inputs")) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            if let Some(key) = &new_approval {
+                s.macro_approvals.remove(key);
+            }
+            return Err(error);
+        }
+    };
+    let rule = match conflict_rule(p, &m) {
+        Ok(rule) => rule,
+        Err(error) => {
+            if let Some(key) = &new_approval {
+                s.macro_approvals.remove(key);
+            }
+            return Err(error);
+        }
+    };
     let time_limit_ms = time_limit(p);
     let inputs = prepared.inputs_json(&s.doc()?.wb);
     Ok(Begun { mac: m, prepared, rule, time_limit_ms, inputs, new_approval })

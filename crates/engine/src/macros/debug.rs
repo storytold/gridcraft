@@ -298,6 +298,14 @@ fn start(s: &mut Session, p: &Json, only_listed: bool) -> Result<Json> {
     }
     let name = p.get("name").and_then(Json::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad("missing `name`"))?;
     let b = super::run::begin(s, name, p)?;
+    if crate::file_access::current().is_some() && crate::macros::command_steps(&b.mac.steps).iter().any(|(id, _, _)| *id == "data.fromPicture") {
+        if let Some(key) = &b.new_approval {
+            s.macro_approvals.remove(key);
+        }
+        return Err(EngineError::Other(
+            "From Picture's debugger must be started by the person, because a resumed step sends the picture outside the caller's file scope.".into(),
+        ));
+    }
     let paths = all_paths(&b.mac.steps, "");
     let breakpoints = match p.get("breakpoints").filter(|v| !v.is_null()) {
         Some(v) => paths_param(v, &paths, &b.mac.name)?,
