@@ -498,7 +498,7 @@ fn keep_table_queries(
         let graph = kept.table(cx, part, *numbered);
         let info = graph.as_ref().and_then(|(p, _, _)| kept_query_info(p));
         let query_names_connection = info.as_ref().is_some_and(|(_, names)| *names);
-        if (t.connection_id.is_some() || query_names_connection) && !connections_kept {
+        if (t.connection_id.is_some_and(|c| c != 0) || query_names_connection) && !connections_kept {
             cx.warn(format!("table \"{}\": its data connections were not kept; the table was kept as a plain table", t.name));
             make_table_plain(t);
         } else if let (Some((graph, spent, spent_parts)), Some((text, _))) = (graph, info) {
@@ -512,9 +512,12 @@ fn keep_table_queries(
     }
 }
 
-/// Whether a kept query table part names a data connection.
+/// Whether a kept query table part names a data connection. `connectionId="0"` names none; any
+/// other value, including a malformed one, requires the connections part.
 fn query_names_connection(query: &str) -> bool {
-    xml::parse(query.as_bytes()).ok().is_some_and(|root| root.attr("connectionId").is_some())
+    xml::parse(query.as_bytes())
+        .ok()
+        .is_some_and(|root| root.attr("connectionId").is_some_and(|id| id.trim().parse::<u32>().map_or(true, |id| id != 0)))
 }
 
 /// Converts a table to a plain one, clearing the table and column bindings as `table.unlink`
