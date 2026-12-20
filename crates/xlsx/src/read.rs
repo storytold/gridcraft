@@ -421,7 +421,7 @@ fn selected_workbook_view(workbook: &El) -> Option<&El> {
 
 /// Whether a part's root is `queryTable` in the SpreadsheetML namespace. `El` drops namespaces, so
 /// this reads the root start tag itself, for a default or a prefixed namespace binding.
-fn is_query_table_root(text: &str) -> bool {
+pub(crate) fn is_query_table_root(text: &str) -> bool {
     use quick_xml::Reader;
     use quick_xml::events::Event;
     let mut reader = Reader::from_reader(text.as_bytes());
