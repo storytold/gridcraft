@@ -12,7 +12,7 @@ pub(crate) enum AfterPick {
     /// Resume the close or save-loss question only once a destination is known.
     SaveThen {
         after: super::AfterSave,
-        extension: &'static str,
+        loss: Option<Box<super::PendingSave>>,
         ctx: egui::Context,
     },
     /// `file.exportPdf` with the caller's other params (range, sheets, fitToPage).
@@ -97,7 +97,16 @@ impl SheetApp {
 
     /// Runs what a path was picked for. `false` when the picker was cancelled or the command failed.
     pub(crate) fn after_pick(&mut self, then: AfterPick, path: Option<String>) -> bool {
-        let Some(path) = path else { return false };
+        let Some(path) = path else {
+            // Cancelling Save as GridCraft Workbook leaves the original question open, as a blocking picker does.
+            if let AfterPick::SaveThen { loss: Some(pending), .. } = then
+                && self.dialog.is_none()
+                && self.session.active().is_some_and(|doc| doc.uid == pending.doc)
+            {
+                self.replace_dialog(|_| Some(crate::dialogs::Dialog::save_loss(*pending)));
+            }
+            return false;
+        };
         match then {
             AfterPick::Open => {
                 self.open_path(&path);
@@ -107,7 +116,8 @@ impl SheetApp {
                 self.save_to(path);
                 true
             }
-            AfterPick::SaveThen { after, extension, ctx } => {
+            AfterPick::SaveThen { after, loss, ctx } => {
+                let extension = if loss.is_some() { "json" } else { "xlsx" };
                 let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.{extension}") } else { path };
                 self.save_then(super::SaveRequest::Command { id: "file.save".into(), params: json!({"path": path}) }, after, &ctx);
                 true

@@ -86,7 +86,7 @@ impl SheetApp {
                     // answered once that sheet is.
                     return self.pick_path(
                         crate::PathPick::Save(suggested),
-                        super::AfterPick::SaveThen { after: AfterSave { close: true, quit: quitting }, extension: "xlsx", ctx: ctx.clone() },
+                        super::AfterPick::SaveThen { after: AfterSave { close: true, quit: quitting }, loss: None, ctx: ctx.clone() },
                     ) != Some(false);
                 }
                 let request = SaveRequest::Command { id: "file.save".into(), params: json!({}) };
@@ -188,7 +188,7 @@ impl SheetApp {
                 if self.services.pick_async.is_some() {
                     return self.pick_path(
                         crate::PathPick::Save(name),
-                        super::AfterPick::SaveThen { after: pending.after, extension: "json", ctx: ctx.clone() },
+                        super::AfterPick::SaveThen { after: pending.after, loss: Some(Box::new(pending)), ctx: ctx.clone() },
                     ) != Some(false);
                 }
                 if let Some(pick) = &self.services.pick_save {

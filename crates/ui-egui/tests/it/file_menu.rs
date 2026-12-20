@@ -1589,6 +1589,12 @@ fn a_save_loss_sheet_waits_for_the_gridcraft_path() {
     let (pick, answer) = asked.lock().unwrap().remove(0);
     assert!(matches!(pick, gridcraft_ui_egui::PathPick::Save(s) if s.ends_with(".json")));
     assert!(h.state().session.active().unwrap().is_dirty());
+    answer.send(None).unwrap();
+    h.run_steps(3);
+    assert_eq!(dialog(&h).as_deref(), Some("saveLoss"));
+    assert!(h.state().session.active().unwrap().is_dirty());
+    click(&mut h, "Save as GridCraft Workbook…");
+    let (_, answer) = asked.lock().unwrap().remove(0);
     answer.send(Some(dir.join("Kept").to_string_lossy().into_owned())).unwrap();
     h.run_steps(3);
     assert!(dir.join("Kept.json").exists());
