@@ -2033,6 +2033,26 @@ fn a_gradient_stop_just_past_a_centre_keeps_its_colour() {
     assert!(fill_colours(&pdf).contains(&[0.0, 0.0, 0.0]), "the 0.51 black band is painted");
 }
 
+/// A diagonal or path gradient has no single ramp axis; its interior stops must still be
+/// projected onto both axes so a 0.51 black band is not lost between tile centres.
+#[test]
+fn diagonal_and_path_gradients_keep_an_interior_black_band() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let stops = vec![
+        GradientStop { position: 0.0, color: Color::Rgb(0xFFFFFF) },
+        GradientStop { position: 0.50, color: Color::Rgb(0xFFFFFF) },
+        GradientStop { position: 0.51, color: Color::Rgb(0x000000) },
+        GradientStop { position: 0.52, color: Color::Rgb(0xFFFFFF) },
+        GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
+    ];
+    for kind in [GradientKind::Linear { degree: 45.0 }, GradientKind::Path { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0 }] {
+        let mut s = s();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": Fill::gradient(kind, stops.clone())}})).unwrap();
+        let (pdf, _) = pdf_of(&mut s, json!({"range": "A1"}));
+        assert!(fill_colours(&pdf).contains(&[0.0, 0.0, 0.0]), "{kind:?}: the 0.51 black band is painted");
+    }
+}
+
 /// An interior stop's extra sample must be mirrored with the colours it belongs to: adding it at
 /// the unmirrored position samples `1 - position`, so the stop's own colour never paints on RTL
 /// sheets. A four-tile white → black → white gradient puts the black band at 1/4 on LTR and 3/4

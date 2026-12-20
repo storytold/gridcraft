@@ -272,7 +272,15 @@ fn fill_gradient(pg: &mut Page, b: &Block, x: f32, y: f32, w: f32, h: f32, g: &G
     // Resolve theme colours once per cell, not once per tile (`sample` would allocate per tile).
     let stops = g.resolved_stops(&b.wb.theme);
     let along = gradient_axis(g);
-    let knots = |axis: GradientAxis| if matches!(along, Some((a, _)) if a == axis) { g.stops.as_slice() } else { &[] };
+    // A diagonal or path gradient has no single ramp axis: project every interior stop onto
+    // both axes so a narrow band (e.g. black at 0.51) still gets its own sample instead of
+    // falling between the uniform tile centres. The sample cap in `gradient_axis_samples`
+    // keeps the total bounded.
+    let knots = |axis: GradientAxis| match along {
+        Some((a, _)) if a == axis => g.stops.as_slice(),
+        None => g.stops.as_slice(),
+        _ => &[],
+    };
     let reversed = |axis: GradientAxis| matches!(along, Some((a, true)) if a == axis);
     let us = gradient_axis_samples(gradient_tiles(w), knots(GradientAxis::Horizontal), reversed(GradientAxis::Horizontal), b.sh.right_to_left);
     let vs = gradient_axis_samples(gradient_tiles(h), knots(GradientAxis::Vertical), reversed(GradientAxis::Vertical), false);
