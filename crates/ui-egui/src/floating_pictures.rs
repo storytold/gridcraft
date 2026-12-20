@@ -186,7 +186,7 @@ mod tests {
     }
 
     fn key(doc: u64, id: u32, data: &[u8]) -> Key {
-        Key { doc, id, len: data.len() }
+        Key { doc, id, len: data.len(), head: content_head(data) }
     }
 
     /// Runs one frame, so the frame number moves on as it does when the app paints.
