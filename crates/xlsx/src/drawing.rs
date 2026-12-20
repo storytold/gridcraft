@@ -13,6 +13,7 @@ use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
 use gridcraft_model::{Anchor, AnchorMode, Color, Image, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
 
 use crate::IoError;
+use crate::package::Rel;
 use crate::read::Ctx;
 use crate::tables::EMU_PER_PX;
 use crate::xml::{El, esc, esc_attr};
@@ -149,6 +150,43 @@ fn mime_for(name: &str) -> &'static str {
         "webp" => "image/webp",
         _ => "application/octet-stream",
     }
+}
+
+/// Reserves the ink part GUIDs of every worksheet drawing before any sheet is read, so an unkeyed
+/// trace in an earlier drawing cannot mint a key that a later drawing's stroke already carries.
+pub(crate) fn reserve_workbook_ink_guids(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError> {
+    let mut parts = Vec::new();
+    for rel in wb_rels.iter().filter(|r| r.kind == "worksheet" && !r.external) {
+        let Ok(sheet_rels) = cx.pkg.rels(&rel.target) else { continue };
+        for drawing in sheet_rels.into_iter().filter(|r| r.kind == "drawing" && !r.external) {
+            parts.push(drawing.target);
+        }
+    }
+    for part in parts {
+        let Some(bytes) = cx.pkg.read(&part)? else { continue };
+        let opts = craft_xml::Options::canonical(&craft_xlsx::ns::CANONICAL).with_limits(craft_xml::Limits {
+            max_input: crate::package::MAX_PART as usize,
+            max_depth: crate::xml::MAX_DEPTH,
+            max_nodes: crate::xml::MAX_XML_NODES,
+            ..craft_xml::Limits::DEFAULT
+        });
+        let Ok(root) = opts.parse(&bytes) else { continue };
+        let dr = CraftDrawing::read(&root);
+        let mut anchors: Vec<&CraftAnchor> = Vec::new();
+        let mut alt_anchors: Vec<CraftAnchor> = Vec::new();
+        for item in &dr.items {
+            match item {
+                CraftItem::Anchor(a) => anchors.push(a),
+                CraftItem::Other(e) if e.name == "mc:AlternateContent" => {
+                    alt_anchors.extend(CraftDrawing::alternate_anchors(e));
+                }
+                CraftItem::Other(_) => {}
+            }
+        }
+        let objects: Vec<El> = anchors.iter().copied().chain(alt_anchors.iter()).map(|a| from_craft_el(&a.object)).collect();
+        inkml::reserve_part_guids(&objects, &mut cx.ink_reserved);
+    }
+    Ok(())
 }
 
 /// Reads a sheet's drawing part into the sheet: pictures, charts, shapes, equations and native ink.

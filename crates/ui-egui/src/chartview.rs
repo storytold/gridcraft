@@ -1027,12 +1027,9 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<us
     essential.sort_unstable();
     essential.dedup();
     if essential.len() > max {
-        let mut trimmed = vec![0];
-        trimmed.extend(essential.iter().copied().filter(|&i| i != 0 && i != len - 1).take(max.saturating_sub(2)));
-        trimmed.push(len - 1);
-        trimmed.sort_unstable();
-        trimmed.dedup();
-        return trimmed;
+        // The sampler's own essential geometry is already significant; when the expanded
+        // shoulders do not fit, keep that selection rather than truncating hooks by position.
+        return kept;
     }
     let mut out = kept;
     out.extend(essential.iter().copied());

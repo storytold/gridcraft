@@ -662,6 +662,45 @@ fn fresh_shape_key(used: &mut std::collections::HashSet<String>, reserved: impl 
 
 /// The bytes one recovered fallback picture clones from its trace and extras: the stroke's point
 /// text, the brush's texture id and pressure list, and the extra pressure row when present.
+fn recovered_record_bytes(trace: &InkTrace, extras: Option<&InkExtras>, key: &str) -> usize {
+    let mut style = trace.style.clone();
+    if let Some(extras) = extras {
+        if let Some(id) = &extras.texture {
+            style.texture = Some(id.clone());
+        }
+        if let Some(scale) = extras.scale {
+            style.texture_scale = scale;
+        }
+        if let Some(tool) = extras.tool.as_deref().and_then(tool_from_name) {
+            style.tool = tool;
+        }
+        if let Some(order) = extras.order {
+            style.order = order;
+        }
+        if let Some(pressure) = &extras.pressure {
+            style.pressure = pressure.clone();
+        }
+    }
+    style.key = Some(key.to_string());
+    let trace = InkTrace { anchor: trace.anchor, fill: trace.fill, line: trace.line, rotation: trace.rotation, text: trace.text.clone(), style };
+    let mut bytes = serde_json::to_vec(&trace).map_or(usize::MAX, |v| v.len());
+    let ink = &trace.style;
+    let points = trace.text.split(';').filter(|p| !p.trim().is_empty()).count();
+    let extras = InkExtras {
+        texture: ink.texture.clone().filter(|id| InkTexture::is_valid_id(id)),
+        scale: ink.texture.as_ref().and_then(|_| clamp_scale(ink.texture_scale)),
+        tool: tool_needs_extension(ink).then(|| tool_name(ink.tool).to_string()),
+        order: (ink.order > 0).then_some(ink.order),
+        pressure: (!ink.pressure.is_empty() && ink.pressure.len() < points).then(|| ink.pressure.clone()),
+    };
+    if !extras.is_empty() {
+        bytes = bytes
+            .saturating_add(serde_json::to_string(&extras).map_or(usize::MAX, |s| s.len()))
+            .saturating_add(extras.pressure.as_ref().map_or(0, |p| p.len().saturating_mul(2)));
+    }
+    bytes
+}
+
 fn recovery_bytes(trace: &InkTrace, extras: Option<&InkExtras>) -> usize {
     let style = &trace.style;
     let mut bytes = trace
@@ -747,6 +786,9 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             }
         }
     }
+    let mut output_records = from_workbook(wb).map_or(0, |data| records_bytes(&data));
+    let mut deferred_output = 0usize;
+    let mut over_serialized = false;
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
         if traces.is_empty() || sheet.images.is_empty() {
@@ -762,11 +804,21 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             };
             let extras = ink.get(&key);
             let cost = recovery_bytes(trace, extras);
+            let output_cost = recovered_record_bytes(trace, extras, &key);
             let too_many_bytes = recovered.saturating_add(cost) > limit;
             let too_many_traces = trace_keys.len() >= max_trace_rows;
-            if too_many_bytes || too_many_traces {
+            let too_many_output = output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
+            if too_many_bytes || too_many_traces || too_many_output {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
-                deferred_keys.insert(key);
+                if deferred_keys.insert(key.clone()) {
+                    deferred_output = deferred_output.saturating_add(output_cost);
+                }
+                if too_many_output && !over_serialized {
+                    over_serialized = true;
+                    outcome.warnings.push(format!(
+                        "the GridCraft ink sheet's traced fallback pictures would exceed the {MAX_INK_SHEET_BYTES}-byte record budget; the pictures past it were kept as pictures"
+                    ));
+                }
                 if too_many_bytes && !over_budget {
                     over_budget = true;
                     outcome.warnings.push(format!(
@@ -783,6 +835,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 continue;
             }
             recovered = recovered.saturating_add(cost);
+            output_records = output_records.saturating_add(output_cost);
             let mut shape = Shape {
                 id: image.id,
                 kind: ShapeKind::Ink,
