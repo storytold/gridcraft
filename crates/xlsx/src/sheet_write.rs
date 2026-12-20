@@ -336,7 +336,9 @@ fn find_picture(xml: &str) -> Option<usize> {
         let i = at + p;
         // A commented-out picture is not an element: skip to the end of the comment, tracking where
         // the next one starts instead of rescanning the prefix.
-        if let Some(c) = comment.filter(|c| *c < i) {
+        // Only a comment that is still open at `i` hides the picture; one that closed earlier does
+        // not.
+        if let Some(c) = comment.filter(|c| *c < i && xml[*c..i].find("-->").is_none()) {
             at = xml[c..].find("-->").map(|e| c + e + 3).unwrap_or(xml.len());
             comment = xml[at..].find("<!--").map(|e| at + e);
             continue;

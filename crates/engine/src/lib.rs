@@ -910,9 +910,9 @@ impl Session {
             self.journal_sizes.drain(..n);
             self.journal_bytes = kept;
             if let Some(start) = self.recording {
-                // Only entries at or after the start belong to the recording; the ones before it
-                // were already outside it.
-                self.recording_lost = self.recording_lost.saturating_add(n.min(start) as u32);
+                // The dropped range is [0, n): the recorded part of it is what lies at or after the
+                // start. A recording begun on an empty journal (start 0) loses all n.
+                self.recording_lost = self.recording_lost.saturating_add(n.saturating_sub(start) as u32);
             }
             self.recording = self.recording.map(|r| r.saturating_sub(n));
         }

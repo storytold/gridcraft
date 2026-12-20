@@ -30,9 +30,10 @@ struct Key {
     doc: u64,
     id: u32,
     len: usize,
-    /// The first bytes of the picture: a replacement can reuse an object id and length, and the
-    /// cache must not show the old picture then.
+    /// The first bytes of the picture and its buffer's address: a replacement reuses the object id
+    /// and can share the length, but it is a new buffer, and the cache must not show the old image.
     head: u64,
+    ptr: usize,
 }
 
 /// The first eight bytes as a `u64`, zero-padded: cheap to read on every lookup.
@@ -170,7 +171,7 @@ pub(crate) fn forget_closed(ctx: &egui::Context, open: &[u64]) {
 pub(crate) fn texture(ctx: &egui::Context, doc: u64, image: &Image, rect: egui::Rect) -> Option<TextureHandle> {
     let px = (rect.width().max(rect.height()) * ctx.pixels_per_point()).ceil();
     let want = if px.is_finite() && px > 0.0 { px.min(u32::MAX as f32) as u32 } else { 1 };
-    let key = Key { doc, id: image.id, len: image.data.len(), head: content_head(&image.data) };
+    let key = Key { doc, id: image.id, len: image.data.len(), head: content_head(&image.data), ptr: image.data.as_ptr() as usize };
     cache(ctx).lock().unwrap_or_else(std::sync::PoisonError::into_inner).texture(ctx, key, &image.data, want)
 }
 
@@ -186,7 +187,7 @@ mod tests {
     }
 
     fn key(doc: u64, id: u32, data: &[u8]) -> Key {
-        Key { doc, id, len: data.len(), head: content_head(data) }
+        Key { doc, id, len: data.len(), head: content_head(data), ptr: data.as_ptr() as usize }
     }
 
     /// Runs one frame, so the frame number moves on as it does when the app paints.
