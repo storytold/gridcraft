@@ -189,7 +189,6 @@ impl ScriptStore {
             }
             Folder::Absent => Err(StoreError::NoFolder),
             Folder::Path => {
-                std::fs::create_dir_all(&self.root)?;
                 let path = self.root.join(name);
                 if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
                     return Err(StoreError::Invalid(format!("the save lock `{name}` is a symlink")));
@@ -373,7 +372,12 @@ impl ScriptStore {
         // Same-name saves from the desktop and the CLI target one folder: serialize the name
         // lookup and creation across processes so two saves cannot pick two ids for one name.
         #[cfg(not(target_arch = "wasm32"))]
-        let _lock = self.lock()?;
+        let _lock = {
+            if matches!(self.folder, Folder::Path) {
+                std::fs::create_dir_all(&self.root)?;
+            }
+            self.lock()?
+        };
         let name = syntax::check_name(name).map_err(StoreError::Invalid)?;
         syntax::check(code)?;
         let mut records = self.list()?;
@@ -447,6 +451,14 @@ impl ScriptStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), StoreError> {
+        // A save holds this same lock while it resolves identity and publishes; a delete that did
+        // not take it could remove the record between Save's check and write, undoing the delete.
+        #[cfg(not(target_arch = "wasm32"))]
+        let _lock = match self.lock() {
+            Ok(lock) => Some(lock),
+            Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
         let name = Self::name_for(id)?;
         // `list`/`load` select the `.osts` record when it shadows a rejected JSON file; removing
         // that rejected JSON would report success while the listed script remains.

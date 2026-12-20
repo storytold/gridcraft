@@ -1312,6 +1312,15 @@ fn validation_range(params: &Json, cell: CellRef) -> String {
 
 fn validation_rule(s: &mut Session, sheet: String, cell: CellRef, range: &str) -> Result<Map<String, Json>, BridgeError> {
     let rule = command(s, "script.validation", json!({"sheet": sheet, "cell": cell.a1()}))?;
+    // A setter copies the rule's criterion, written for the rule's top-left cell. Applying it to
+    // part of the rule without rebasing would move the relative formula, so only the whole rule
+    // may be updated through these setters.
+    if let Some(existing) = rule.get("range").and_then(Json::as_str)
+        && !existing.is_empty()
+        && existing != range
+    {
+        return Err(BridgeError::invalid_argument("changing part of a validation rule would move its formula; select the whole rule"));
+    }
     let mut p = Map::new();
     p.insert("sheet".into(), Json::String(sheet));
     p.insert("range".into(), Json::String(range.to_string()));

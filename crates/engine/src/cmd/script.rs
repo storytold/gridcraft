@@ -737,6 +737,7 @@ fn validation_info(s: &mut Session, p: &Json) -> Result<Json> {
         "operator": validation_operator_name(dv.op),
         "formula1": dv.f1,
         "formula2": dv.f2,
+        "range": dv.ranges.first().map(|r| r.a1()).unwrap_or_default(),
         "allowBlank": dv.allow_blank,
         "inCellDropdown": dv.in_cell_dropdown,
         "errorStyle": format!("{:?}", dv.error_style),
@@ -1014,6 +1015,21 @@ mod tests {
         }
         let validation = s.doc().unwrap().wb.sheet(0).and_then(|sh| sh.validations.first().cloned()).expect("the rule was created");
         assert!(validation.ranges.iter().any(|r| r.a1() == "A1:A3"), "{:?}", validation.ranges);
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let part = BridgeCall::new(
+                "DataValidation.setPrompt",
+                json!({"cell": "A2", "range": "A2:A3", "prompt": {"message": "x", "title": "x", "showPrompt": true}}),
+            );
+            let error = gridcraft_script::BridgeExecutor::execute(&mut bridge, &part).unwrap_err();
+            assert_eq!(error.code, gridcraft_script::ErrorCode::InvalidArgument);
+            assert!(error.message.contains("whole rule"), "{}", error.message);
+            let whole = BridgeCall::new(
+                "DataValidation.setPrompt",
+                json!({"cell": "A1", "range": "A1:A3", "prompt": {"message": "x", "title": "x", "showPrompt": true}}),
+            );
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &whole).unwrap();
+        }
         {
             let mut bridge = crate::script::SessionBridge { session: &mut s };
             let clear = BridgeCall::new("DataValidation.clear", json!({"cell": "A1", "range": "A1:A3"}));
