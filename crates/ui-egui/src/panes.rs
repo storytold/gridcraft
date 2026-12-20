@@ -1403,7 +1403,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                             .changed();
                     });
                 }
-                ChartElement::Series(i) if supported && i < chart.series.len() => {
+                ChartElement::Series(i) if i < chart.series.len() => {
                     changed |= chart_series_controls(app, ui, chart, i, page, &mut format);
                 }
                 ChartElement::ChartArea if page == 0 => {
