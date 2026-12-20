@@ -652,13 +652,9 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     // DAX serial 60 is 1900-02-28; the worksheet D1900 calendar has a fictitious 1900-02-29 at 60.
     // Shift the early serials only when the selected section actually renders a calendar date, so
     // numeric/conditional/elapsed sections keep the original serial.
-    if number_format.is_date()
-        && let Scalar::DateTime(serial) = value
+    if let Scalar::DateTime(serial) = value
         && *serial < 61.0
-        && !format.to_ascii_lowercase().contains("[h]")
-        && !format.to_ascii_lowercase().contains("[m]")
-        && !format.to_ascii_lowercase().contains("[s]")
-        && (text.contains('-') || text.contains('/'))
+        && number_format.date_shape(*serial).is_some_and(|(calendar, _)| calendar)
     {
         return format_value(&CoreValue::Number(*serial - 1.0), &number_format, DateSystem::D1900).text;
     }
@@ -972,6 +968,9 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
                 return Err(EngineError::Other(format!("no implicit measure `{measure}` for that table and column")));
             };
             return implicit_result(model, &evaluator, &implicit);
+        }
+        if selector.is_some() && !s.dax_view.show_implicit_measures {
+            return Err(EngineError::Other(format!("no implicit measure `{measure}`: Show Implicit Measures is off")));
         }
         if let Some(index) = model.measure_index(measure) {
             let value =

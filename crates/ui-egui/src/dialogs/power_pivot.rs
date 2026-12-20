@@ -736,8 +736,24 @@ fn power_pivot_connected_tables(d: &Dialog, table: &str) -> Vec<String> {
     out
 }
 
-/// The related table's key column of the relationship that joins two tables.
+/// The sorted table's key column of the relationship that joins two tables.
 fn power_pivot_relationship_key(d: &Dialog, table: &str, by_table: &str) -> Option<String> {
+    let model = d.values.get("model").cloned().unwrap_or(Json::Null);
+    for relationship in model.get("relationships").and_then(Json::as_array).into_iter().flatten() {
+        let from = relationship.get("from_table").and_then(Json::as_str).unwrap_or("");
+        let to = relationship.get("to_table").and_then(Json::as_str).unwrap_or("");
+        if from.eq_ignore_ascii_case(table) && to.eq_ignore_ascii_case(by_table) {
+            return relationship.get("from_column").and_then(Json::as_str).map(str::to_string);
+        }
+        if to.eq_ignore_ascii_case(table) && from.eq_ignore_ascii_case(by_table) {
+            return relationship.get("to_column").and_then(Json::as_str).map(str::to_string);
+        }
+    }
+    None
+}
+
+/// The related table's key column of the relationship that joins two tables.
+fn power_pivot_related_key(d: &Dialog, table: &str, by_table: &str) -> Option<String> {
     let model = d.values.get("model").cloned().unwrap_or(Json::Null);
     for relationship in model.get("relationships").and_then(Json::as_array).into_iter().flatten() {
         let from = relationship.get("from_table").and_then(Json::as_str).unwrap_or("");
@@ -1009,10 +1025,10 @@ fn power_pivot_home_ribbon(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 d.values.insert("sortKeyColumn".into(), json!(column));
                 let connected_tables = power_pivot_connected_tables(d, &table);
                 let by_table = connected_tables.first().cloned().unwrap_or_default();
-                let key = power_pivot_relationship_key(d, &table, &by_table);
+                let related_key = power_pivot_related_key(d, &table, &by_table);
                 let by_column = power_pivot_table_columns(d, &by_table)
                     .into_iter()
-                    .find(|column| key.as_deref().is_none_or(|key| !column.eq_ignore_ascii_case(key)))
+                    .find(|column| related_key.as_deref().is_none_or(|key| !column.eq_ignore_ascii_case(key)))
                     .unwrap_or_default();
                 d.values.insert("sortByTable".into(), json!(by_table));
                 d.values.insert("sortByColumn".into(), json!(by_column));
@@ -3159,6 +3175,10 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
             d.values.insert("implicitMeasure".into(), json!(""));
             d.values.insert("implicitTable".into(), json!(""));
             d.values.insert("implicitColumn".into(), json!(""));
+            d.values.insert("formula".into(), json!(""));
+            d.values.insert("resultKind".into(), json!(""));
+            d.values.insert("resultText".into(), json!(""));
+            d.result = None;
             d.values.insert("findRow".into(), json!(row));
             d.values.insert("findColumnIndex".into(), json!(column_index));
             d.values.insert("findScroll".into(), json!(true));
@@ -3208,9 +3228,9 @@ fn power_pivot_sort_by_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
     let by_columns = power_pivot_table_columns(d, &by_table);
     let mut by_column = d.values.get("sortByColumn").and_then(Json::as_str).unwrap_or("").to_string();
     if !by_columns.contains(&by_column) {
-        let key_column = power_pivot_relationship_key(d, &table, &by_table);
+        let related_key = power_pivot_related_key(d, &table, &by_table);
         by_column =
-            by_columns.iter().find(|column| key_column.as_deref().is_none_or(|key| !column.eq_ignore_ascii_case(key))).cloned().unwrap_or_default();
+            by_columns.iter().find(|column| related_key.as_deref().is_none_or(|key| !column.eq_ignore_ascii_case(key))).cloned().unwrap_or_default();
     }
     let mut descending = d.values.get("sortDescending").and_then(Json::as_bool).unwrap_or(false);
     ui.label(egui::RichText::new(format!("Sort {table}, then choose the related column whose order to follow.")).color(t.text));
