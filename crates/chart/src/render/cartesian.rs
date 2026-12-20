@@ -778,17 +778,20 @@ fn draw_line_series(
         }
     }
     let mut budget = MarkerBudget::new(chart, opts.series, &pts, Some(g.plot));
-    if opts.markers && g.cw >= 3.0 {
+    let spec = chart.format.series.get(&opts.series);
+    // A hidden connecting line leaves markers as the only geometry: keep them even when the
+    // per-category slot is too narrow for the default dense-line marker guard.
+    let dense_markers = spec.is_some_and(|s| s.no_line);
+    if opts.markers && (g.cw >= 3.0 || dense_markers) {
         draw_base_markers(ctx, chart, opts.series, &pts, MarkerStyle { r: 3.5, color: s.color, plot: Some(g.plot) }, &budget);
     }
-    let spec = chart.format.series.get(&opts.series);
     style_series(ctx, start, spec, s.color);
     // A smoothed curve has no straight segment to recolour, so its points keep the series line.
     let width = spec.and_then(|s| s.line_width).unwrap_or(opts.width);
     if !opts.smooth && !spec.is_some_and(|s| s.no_line) {
         draw_point_segments(ctx, chart, opts.series, &pts, s.color, width, Some(g.plot), start);
     }
-    if g.cw >= 3.0 {
+    if g.cw >= 3.0 || dense_markers {
         draw_point_markers(ctx, chart, opts.series, &pts, MarkerStyle { r: 3.5, color: s.color, plot: Some(g.plot) }, &mut budget);
     }
     if g.labels_on {
