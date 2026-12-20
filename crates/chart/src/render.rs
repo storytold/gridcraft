@@ -353,6 +353,14 @@ impl Ctx<'_> {
         style
     }
 
+    /// Width of a resolved label in its effective text style.
+    fn label_width(&self, label: &PointLabel) -> f32 {
+        let style = self.label_style(Some(label));
+        let size = style.size.unwrap_or(LABEL_SIZE);
+        let text = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
+        self.tw_weight(&text, size, style.bold.unwrap_or(false))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn data_label_over(&mut self, x: f32, y: f32, s: &str, size: f32, color: Rgba, align: HAlign, valign: VAlign, point: Option<&PointLabel>) {
         if s.is_empty() {
