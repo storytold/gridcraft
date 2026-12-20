@@ -32,6 +32,14 @@ fn check_tiled_size(tiles_r: u32, tiles_c: u32, per_tile: u64, cleared: u64) -> 
     }
 }
 
+/// The destination coordinates inside `pasted` that hold something — a stored cell or a cell
+/// picture. The tiled-paste bound counts these as the cells a blank source cell would clear.
+/// A coordinate holding both a cell and a picture appears once: it is one destination, however
+/// many maps hold it.
+pub(super) fn held_coords<'a>(sh: &'a gridcraft_model::Sheet, pasted: RangeRef) -> impl Iterator<Item = CellRef> + 'a {
+    sh.cells.iter_range(pasted).map(|(c, _)| c).chain(sh.cell_pictures.keys().copied().filter(move |c| pasted.contains(*c) && sh.cell(*c).is_none()))
+}
+
 #[cfg(test)]
 thread_local! {
     /// Destination cells the tile loop of [`paste_special`] visited on this thread: tests count
@@ -366,8 +374,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     }
                 };
                 let limit = usize::try_from(MAX_TILED_PASTE_CELLS).unwrap_or(usize::MAX).saturating_add(1);
-                let held = sh.cells.iter_range(pasted).map(|(c, _)| c).chain(sh.cell_pictures.keys().copied().filter(|c| pasted.contains(*c)));
-                held.filter(|d| !under_used(*d) && !leaves_unchanged(*d)).take(limit).count() as u64
+                held_coords(sh, pasted).filter(|d| !under_used(*d) && !leaves_unchanged(*d)).take(limit).count() as u64
             }
             _ => 0,
         };

@@ -1322,6 +1322,27 @@ fn paste_writing_more_than_the_bound_is_refused_and_writes_nothing() {
 }
 
 #[test]
+fn tiled_paste_bound_counts_a_destination_holding_a_cell_and_a_picture_once() {
+    // A cell picture lives on a stored cell (`set_picture` writes both), so the destination
+    // scan behind the tiled-paste bound must list that coordinate once, not once per map:
+    // charged twice, a paste at the bound would be refused for cells it changes once.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["x"]]})).unwrap();
+    let d = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut d.wb);
+    wb.sheet_mut(0).unwrap().set_picture(
+        CellRef::new(0, 2),
+        std::sync::Arc::new(gridcraft_model::CellPicture { data: vec![1, 2, 3], mime: "image/png".into(), alt: String::new() }),
+    );
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    let held: Vec<CellRef> = super::paste_special::held_coords(sh, RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 2))).collect();
+    assert_eq!(held.len(), 2, "A1's value cell and C1's cell+picture, each listed once: {held:?}");
+    assert_eq!(held.iter().filter(|c| **c == CellRef::new(0, 2)).count(), 1, "C1 holds a cell and a picture but is one destination");
+}
+
+#[test]
 fn tiled_paste_replicates_merged_areas_at_every_tile() {
     // #3370 review: the copied block's merged areas travel with the cells, tile by tile.
     let mut s = Session::new();
