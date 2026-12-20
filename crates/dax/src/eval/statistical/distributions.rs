@@ -11,8 +11,6 @@
 //! example the intercept standard error when `const` is FALSE) is returned as BLANK, which is the
 //! closest representable value: the evaluator's scalar model has no error-cell variant.
 
-#![allow(unused_imports)]
-
 use std::f64::consts::{PI, SQRT_2};
 
 use crate::ast::Literal;
@@ -846,7 +844,6 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
 }
 
 /// Gauss-Jordan inverse of a symmetric positive semi-definite matrix, zeroing collinear columns.
-#[allow(clippy::needless_range_loop)]
 fn inverse_symmetric(matrix: &[Vec<f64>]) -> (Vec<Vec<f64>>, Vec<bool>) {
     let size = matrix.len();
     let mut work = matrix.to_vec();

@@ -1,5 +1,4 @@
 //! Statistical functions.
-#![allow(unused_imports)]
 
 mod aggregates;
 mod distributions;

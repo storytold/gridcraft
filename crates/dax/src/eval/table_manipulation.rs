@@ -1,5 +1,4 @@
 //! Table-manipulation functions.
-#![allow(unused_imports)]
 
 mod joins;
 mod summarizes;
