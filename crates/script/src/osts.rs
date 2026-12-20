@@ -262,6 +262,9 @@ fn string_field(object: &mut Map<String, Json>, key: &str) -> Result<Option<Stri
 fn has_main(body: &str) -> bool {
     let mut compact = String::with_capacity(body.len());
     let mut chars = body.chars().peekable();
+    let mut previous: Option<char> = None;
+    let mut word = String::new();
+    let mut gap = false;
     while let Some(c) = chars.next() {
         match c {
             '/' if chars.peek() == Some(&'/') => {
@@ -270,6 +273,7 @@ fn has_main(body: &str) -> bool {
                         break;
                     }
                 }
+                gap = true;
             }
             '/' if chars.peek() == Some(&'*') => {
                 chars.next();
@@ -280,6 +284,31 @@ fn has_main(body: &str) -> bool {
                     }
                     prev = c;
                 }
+                gap = true;
+            }
+            // A regex literal is not a string: keep it whole so a quote inside it does not hide
+            // the function after it.
+            '/' if regex_starts(previous, &word) => {
+                compact.push('/');
+                let mut class = false;
+                while let Some(n) = chars.next() {
+                    compact.push(n);
+                    match n {
+                        '\\' => {
+                            if let Some(escaped) = chars.next() {
+                                compact.push(escaped);
+                            }
+                        }
+                        '[' => class = true,
+                        ']' => class = false,
+                        '/' if !class => break,
+                        '\n' => break,
+                        _ => {}
+                    }
+                }
+                previous = Some('/');
+                word.clear();
+                gap = false;
             }
             // A comment marker inside a literal is text, not a comment: keep the literal whole.
             quote @ ('"' | '\'' | '`') => {
@@ -296,12 +325,56 @@ fn has_main(body: &str) -> bool {
                         break;
                     }
                 }
+                previous = Some(quote);
+                word.clear();
+                gap = false;
             }
-            c if c.is_whitespace() => {}
-            c => compact.push(c),
+            c if c.is_whitespace() => gap = true,
+            c => {
+                compact.push(c);
+                if c.is_alphanumeric() || c == '_' || c == '$' {
+                    if gap {
+                        word.clear();
+                        gap = false;
+                    }
+                    word.push(c);
+                } else {
+                    word.clear();
+                    gap = false;
+                }
+                previous = Some(c);
+            }
         }
     }
     compact.contains("functionmain(") || compact.contains("main=(") || compact.contains("main=function")
+}
+
+/// Whether a `/` after this token starts a regex literal (the places JavaScript allows an
+/// expression), used only to keep literals whole while looking for `main`.
+fn regex_starts(previous: Option<char>, word: &str) -> bool {
+    match previous {
+        None => true,
+        Some(c) => {
+            "([{=,:;!&|?+-*%<>~^".contains(c)
+                || matches!(
+                    word,
+                    "return"
+                        | "typeof"
+                        | "case"
+                        | "delete"
+                        | "void"
+                        | "in"
+                        | "of"
+                        | "new"
+                        | "throw"
+                        | "else"
+                        | "do"
+                        | "instanceof"
+                        | "yield"
+                        | "await"
+                )
+        }
+    }
 }
 
 /// Validates a user-visible name (the description) for a file; empty falls back to the file stem.
@@ -380,6 +453,12 @@ mod tests {
     fn a_comment_marker_inside_a_literal_does_not_hide_main() {
         let body = "const marker = \"/*\";\nfunction main() {}\n";
         assert!(has_main(body), "the literal's comment marker must not consume the function");
+    }
+
+    #[test]
+    fn a_regex_literal_does_not_hide_main() {
+        let body = "const pattern = /\"/;\nfunction main() {}\n";
+        assert!(has_main(body), "a quote inside a regex literal must not swallow the function");
     }
 
     #[test]
