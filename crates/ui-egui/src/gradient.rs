@@ -84,6 +84,40 @@ fn capped_lines_keeping(lines: Vec<f64>, keep: &[f64], max: usize) -> Vec<f64> {
     chosen
 }
 
+/// Like [`capped_lines_keeping`], but every retained position travels with its group: a hard
+/// step's contour and both side samples are kept or dropped together, never split by the cap.
+fn capped_lines_keeping_groups(lines: Vec<f64>, groups: &[Vec<f64>], max: usize) -> Vec<f64> {
+    let lines = sorted_unique(lines);
+    if lines.len() <= max {
+        return lines;
+    }
+    let mut chosen: Vec<f64> = vec![0.0];
+    for group in groups {
+        let inside: Vec<f64> = group.iter().copied().filter(|t| *t > 0.0 && *t < 1.0).collect();
+        if inside.is_empty() || chosen.len() + inside.len() >= max {
+            continue;
+        }
+        chosen.extend(inside);
+    }
+    if chosen.len() < max {
+        let need = max.saturating_sub(chosen.len() + 1);
+        let step = (lines.len() - 1) as f64 / (need.max(1)) as f64;
+        for i in 0..need {
+            chosen.push(lines[(i as f64 * step).round() as usize]);
+        }
+    }
+    chosen.push(1.0);
+    chosen.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    chosen.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+    if chosen.len() > max {
+        chosen.truncate(max);
+        if chosen.last() != Some(&1.0) {
+            chosen[max - 1] = 1.0;
+        }
+    }
+    chosen
+}
+
 /// Evenly reduces `columns` to at most `max`, keeping the ends and every column where the colour
 /// changes, so a cap cannot average a lone black band away.
 fn capped_columns(columns: Vec<(f64, [u8; 3])>, max: usize) -> Vec<(f64, [u8; 3])> {
@@ -237,19 +271,12 @@ fn path_mesh(
     // on each side of the vertex, or the mesh draws one colour at the vertex and transitions to
     // the next uniform line instead of stepping.
     let steps: Vec<f64> = stops.windows(2).filter(|w| (w[0].0 - w[1].0).abs() < 1e-12 && w[0].1 != w[1].1).map(|w| w[0].0).collect();
-    let colour_changes: Vec<f64> = stops
-        .iter()
-        .enumerate()
-        .filter(|(i, (_, colour))| {
-            i.checked_sub(1).and_then(|p| stops.get(p)).is_some_and(|(_, prev)| *prev != *colour)
-                || stops.get(i + 1).is_some_and(|(_, next)| *next != *colour)
-        })
-        .map(|(_, &(position, _))| position.clamp(0.0, 1.0))
-        .collect();
     let split = 1e-5;
     let path_lines = |base: usize, lo: f64, hi: f64| -> Vec<f64> {
         let mut transitions = vec![0.0, 1.0, lo, hi];
-        let mut keep: Vec<f64> = Vec::new();
+        // Each retained contour is a group: a hard step keeps its two side samples with it, so a
+        // tight cap can drop the whole step but can never keep one side without the other.
+        let mut groups: Vec<Vec<f64>> = Vec::new();
         for &(position, _) in stops {
             let p = position.clamp(0.0, 1.0);
             if p > 0.0 && p < 1.0 {
@@ -259,26 +286,20 @@ fn path_mesh(
                 // keeps the per-stop work logarithmic, so a long imported stop list stays linear
                 // overall before the mesh cap applies.
                 let is_step = steps.binary_search_by(|s| s.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
-                // `colour_changes` is in stop order (sorted): binary search keeps the per-stop
-                // work logarithmic, so a long imported stop list stays linear before the cap.
-                let changes_colour = colour_changes.binary_search_by(|c| c.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
                 for t in [left, right] {
                     if t > 0.0 && t < 1.0 {
                         transitions.push(t);
-                        if changes_colour {
-                            keep.push(t);
-                        }
+                        let mut retained = vec![t];
                         if is_step {
                             for side in [-split, split] {
                                 let near = t + side;
                                 if near > 0.0 && near < 1.0 {
                                     transitions.push(near);
-                                    // The cap must keep the hair of each side that makes the step
-                                    // hard, or a dropped sample turns it back into a gradient.
-                                    keep.push(near);
+                                    retained.push(near);
                                 }
                             }
                         }
+                        groups.push(retained);
                     }
                 }
             }
@@ -288,7 +309,7 @@ fn path_mesh(
         if lines.len() > MAX_PATH_LINES {
             // Many stops: spend the budget on the transition lines, always keeping the contour
             // positions where the colour changes (and both ends).
-            lines = capped_lines_keeping(transitions, &keep, MAX_PATH_LINES);
+            lines = capped_lines_keeping_groups(transitions, &groups, MAX_PATH_LINES);
         }
         lines
     };
