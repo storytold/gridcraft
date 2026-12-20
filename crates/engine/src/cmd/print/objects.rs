@@ -507,52 +507,6 @@ fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], dep
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_room_covers_a_font_run_per_character() {
-        // Alternating WinAnsi and CID characters make the writer start a font run for every
-        // character, so the old `4 * len + 160` bound (a whole encoded copy) was far too small.
-        let text = "aЖ".repeat(20);
-        let mut doc = gridcraft_pdf::PdfDoc::new();
-        let page = doc.add_page(200.0, 200.0);
-        let before = page.content_room();
-        page.text_transformed_artifact(
-            Affine { linear: [1.0, 0.0, 0.0, 1.0], origin: Point::new(10.0, 100.0) },
-            12.0,
-            Font::Helvetica,
-            [0, 0, 0],
-            &text,
-            TextDirection::Auto,
-        );
-        let used = before - page.content_room();
-        assert!(used > text.len() * 4 + 160, "the per-character runs exceed a single encoded copy: {used}");
-        assert!(used <= text_room(&text), "the budget bound covers the encoded run: {used} <= {}", text_room(&text));
-    }
-
-    #[test]
-    fn required_text_room_counts_the_shadow_and_outline_copies() {
-        let mut shp = gridcraft_model::Shape {
-            id: 1,
-            kind: ShapeKind::WordArt,
-            anchor: gridcraft_model::Anchor::default(),
-            fill: gridcraft_model::Color::Auto,
-            line: gridcraft_model::Color::Auto,
-            text: "AB".into(),
-            format: gridcraft_model::ShapeFormat::default(),
-            rotation: 0.0,
-            math: Default::default(),
-        };
-        let plain = required_text_room(&shp, 200.0, 1.0, 1.0);
-        shp.format.text_shadow = Some(gridcraft_model::Color::Rgb(0));
-        shp.format.text_outline = Some((gridcraft_model::Color::Rgb(0), 1.0));
-        let decorated = required_text_room(&shp, 200.0, 1.0, 1.0);
-        assert_eq!(decorated, plain * 10, "the shadow and eight outline copies hold their page room");
-    }
-}
-
 /// Upper bound on the content-stream bytes a text run can add: every character may start its own
 /// font run (font selection, text matrix, string and `Tj`), plus the fill colour and `BT`/`ET`.
 fn text_room(text: &str) -> usize {
@@ -664,4 +618,50 @@ fn drawing_3d(td: &gridcraft_model::Shape3d) -> (craft_drawingml::chart3d::Shape
         backdrop: scene.backdrop.clone(),
     });
     (shape, scene)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_room_covers_a_font_run_per_character() {
+        // Alternating WinAnsi and CID characters make the writer start a font run for every
+        // character, so the old `4 * len + 160` bound (a whole encoded copy) was far too small.
+        let text = "aЖ".repeat(20);
+        let mut doc = gridcraft_pdf::PdfDoc::new();
+        let page = doc.add_page(200.0, 200.0);
+        let before = page.content_room();
+        page.text_transformed_artifact(
+            Affine { linear: [1.0, 0.0, 0.0, 1.0], origin: Point::new(10.0, 100.0) },
+            12.0,
+            Font::Helvetica,
+            [0, 0, 0],
+            &text,
+            TextDirection::Auto,
+        );
+        let used = before - page.content_room();
+        assert!(used > text.len() * 4 + 160, "the per-character runs exceed a single encoded copy: {used}");
+        assert!(used <= text_room(&text), "the budget bound covers the encoded run: {used} <= {}", text_room(&text));
+    }
+
+    #[test]
+    fn required_text_room_counts_the_shadow_and_outline_copies() {
+        let mut shp = gridcraft_model::Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: gridcraft_model::Anchor::default(),
+            fill: gridcraft_model::Color::Auto,
+            line: gridcraft_model::Color::Auto,
+            text: "AB".into(),
+            format: gridcraft_model::ShapeFormat::default(),
+            rotation: 0.0,
+            math: Default::default(),
+        };
+        let plain = required_text_room(&shp, 200.0, 1.0, 1.0);
+        shp.format.text_shadow = Some(gridcraft_model::Color::Rgb(0));
+        shp.format.text_outline = Some((gridcraft_model::Color::Rgb(0), 1.0));
+        let decorated = required_text_room(&shp, 200.0, 1.0, 1.0);
+        assert_eq!(decorated, plain * 10, "the shadow and eight outline copies hold their page room");
+    }
 }
