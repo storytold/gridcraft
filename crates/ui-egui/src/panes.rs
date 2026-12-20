@@ -75,6 +75,11 @@ fn chart_series_controls(
         });
     }
 
+    // Radar and histogram renderers use the series colour but not the Cartesian fill controls.
+    if matches!(chart.kind, ChartKind::Radar | ChartKind::Histogram) {
+        return changed;
+    }
+
     // Format the series as the renderer draws it: in a combo chart the column series take fill
     // controls while the line series keep line controls.
     let kind = chart.series_kind(i);
@@ -1403,7 +1408,10 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                             .changed();
                     });
                 }
-                ChartElement::Series(i) if i < chart.series.len() && (supported || matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut)) => {
+                ChartElement::Series(i)
+                    if i < chart.series.len()
+                        && (supported || matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Radar | ChartKind::Histogram)) =>
+                {
                     changed |= chart_series_controls(app, ui, chart, i, page, &mut format);
                 }
                 ChartElement::ChartArea if page == 0 => {
