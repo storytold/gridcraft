@@ -190,7 +190,9 @@ fn parent_map_for(
     if let Some(outcome) = reused {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
         // A retained map adds no new memory; reuse it even if the scratch budget is already full.
-        let _ = admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &outcome);
+        // It must not be recorded as refused: the next row would otherwise fail instead of reusing
+        // the retained map again.
+        let _ = push_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &outcome);
         return outcome;
     }
     let built = build();
@@ -210,6 +212,15 @@ fn parent_map_for(
 /// several hierarchies that exceeds the budget returns a clear error and records the refusal for
 /// this evaluation instead of evicting and rebuilding every map on every row.
 fn admit_parent_scratch(cache: &mut ParentScratchCache, budget: usize, key: ParentKey, outcome: &ParentOutcome) -> Result<(), EvalError> {
+    if let Err(error) = push_parent_scratch(cache, budget, key, outcome) {
+        cache.refused.insert(key);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Inserts or renews one hierarchy in the scratch cache without recording a budget refusal.
+fn push_parent_scratch(cache: &mut ParentScratchCache, budget: usize, key: ParentKey, outcome: &ParentOutcome) -> Result<(), EvalError> {
     if let Some(position) = cache.entries.iter().position(|(known, _)| *known == key) {
         cache.entries.remove(position);
     }
@@ -218,7 +229,6 @@ fn admit_parent_scratch(cache: &mut ParentScratchCache, budget: usize, key: Pare
     // An empty cache always accepts the first map, even one larger than the budget (evaluating a
     // single huge hierarchy still needs its map); a second map that would overflow the budget errors.
     if !cache.entries.is_empty() && retained.saturating_add(incoming) > budget {
-        cache.refused.insert(key);
         return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
     }
     cache.entries.push_back((key, outcome.clone()));
@@ -404,6 +414,15 @@ mod tests {
         admit_parent_scratch(&mut oversized, 2, (0, 0, 3), &map_of(3)).expect("one oversized map is kept alone");
         assert_eq!(oversized.entries.len(), 1, "one oversized map is kept alone");
         assert_eq!(oversized.entries[0].0, (0, 0, 3));
+    }
+
+    #[test]
+    fn scratch_budget_refusal_and_reuse_do_not_mark_retained_maps_refused() {
+        let mut cache = ParentScratchCache::default();
+        push_parent_scratch(&mut cache, 2, (0, 0, 1), &map_of(2)).expect("first fits");
+        let error = push_parent_scratch(&mut cache, 2, (0, 0, 2), &map_of(2)).expect_err("full budget");
+        assert!(error.message.contains("memory budget"), "{error}");
+        assert!(cache.refused.is_empty(), "reusing a retained map must not record a refusal");
     }
 
     #[test]
