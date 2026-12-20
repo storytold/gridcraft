@@ -134,6 +134,7 @@ fn visit(root: &El, supported_prefix: &str, each: &mut impl FnMut(&El)) {
 mod tests {
     use std::io::{Cursor, Read, Write};
 
+    use super::super::package::{RELATIONSHIP_BUDGET, relationship_kinds};
     use super::*;
 
     const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -285,7 +286,7 @@ mod tests {
             let report = compare_pair(&wrapped, &output);
             assert_eq!(report.diffs, 1, "{report:?}");
             assert!(report.examples[0].contains("lost hidden DrawingML link for form control 1025"), "{report:?}");
-            assert_eq!(super::super::package::relationship_kinds(&wrapped).unwrap(), super::super::package::relationship_kinds(&output).unwrap());
+            assert_eq!(relationship_kinds(&wrapped, RELATIONSHIP_BUDGET).unwrap(), relationship_kinds(&output, RELATIONSHIP_BUDGET).unwrap());
         }
     }
 }

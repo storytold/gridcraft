@@ -389,6 +389,31 @@ fn package_reports_relationship_kinds_the_output_lost() {
     assert!(check_bytes("t.xlsx", &plain(), &Options::default()).round_trip.is_clean());
 }
 
+#[test]
+fn package_reports_incomplete_relationship_inspection_on_either_side() {
+    let rels = format!("<Relationships>{MADE_UP}</Relationships>");
+    let target = format!("<madeUp><item/>{}</madeUp>", " ".repeat(2048));
+    let large = zip_of(&[("_rels/.rels", &rels), ("madeUp.xml", &target), ("xl/_rels/late.xml.rels", "<Relationships/>")]);
+    let empty = zip_of(&[]);
+    for (source, output, label) in [(large.as_slice(), empty.as_slice(), "source"), (empty.as_slice(), large.as_slice(), "saved")] {
+        let mut package = Diffs::new("package", 2);
+        fidelity::compare_relationships(source, output, 1024, &mut package);
+        assert_eq!(
+            package.done().examples,
+            [format!(
+                "could not check {label} workbook relationships: xl/_rels/late.xml.rels: relationship check stopped at its decompression limit"
+            )],
+        );
+    }
+}
+
+#[test]
+fn package_inspection_accepts_csv_input_without_a_zip() {
+    let report = check_bytes("input.csv", b"7\n", &Options::default());
+    assert_eq!(report.error, None);
+    assert!(report.round_trip.is_clean(), "{:?}", report.round_trip);
+}
+
 // In the three tests below the made-up kind stays lost, so the comparison is known to run.
 
 #[test]

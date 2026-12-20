@@ -135,6 +135,9 @@ enum PartError {
 /// Reads a part like [`read_zip_part`], charging the decompressed bytes to `budget`.
 fn read_zip_part_within(zip: &mut Zip<'_>, index: usize, budget: &mut u64) -> Result<Vec<u8>, PartError> {
     let f = zip.by_index(index).map_err(|_| PartError::Unreadable)?;
+    if f.size() > MAX_XML_PART.min(*budget) {
+        return Err(PartError::OverBudget);
+    }
     // One byte past what is left shows that the part doesn't fit.
     let limit = MAX_XML_PART.min(budget.saturating_add(1));
     let mut buf = Vec::new();
@@ -263,15 +266,10 @@ pub fn validate_package(bytes: &[u8]) -> Result<Vec<String>, String> {
 /// Every relationship kind (last segment of the type, the same in the transitional and strict
 /// namespaces) in the package's relationship parts, keyed in lower case. Relationships that carry
 /// nothing are left out, as a save may rightly drop them: a link to a place in the workbook
-/// (`#Sheet1!A1`, written as a cell's `location`) and a target part with nothing in it.
-pub(super) fn relationship_kinds(bytes: &[u8]) -> Result<BTreeMap<String, String>, String> {
-    relationship_kinds_within(bytes, RELATIONSHIP_BUDGET)
-}
-
-/// [`relationship_kinds`] reading at most `budget` decompressed bytes. `Err` once the relationship
-/// parts alone need more: their kinds can't be listed completely.
-fn relationship_kinds_within(bytes: &[u8], mut budget: u64) -> Result<BTreeMap<String, String>, String> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("not a zip package: {e}"))?;
+/// (`#Sheet1!A1`, written as a cell's `location`) and a target part with nothing in it. Returns
+/// `None` for non-ZIP inputs such as CSV, and an error if a relationship part exceeds a read limit.
+pub(super) fn relationship_kinds(bytes: &[u8], mut budget: u64) -> Result<Option<BTreeMap<String, String>>, String> {
+    let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else { return Ok(None) };
     let names = zip_names(&mut zip);
     let by_key: HashMap<String, &(usize, String)> = names.iter().map(|e| (part_key(&e.1), e)).collect();
     // Several relationships name the same part; each fresh check decompressed it again, so
@@ -305,7 +303,7 @@ fn relationship_kinds_within(bytes: &[u8], mut budget: u64) -> Result<BTreeMap<S
             kinds.entry(kind.to_ascii_lowercase()).or_insert_with(|| kind.to_string());
         }
     }
-    Ok(kinds)
+    Ok(Some(kinds))
 }
 
 /// The directory of the part a rels part describes: `xl` for `xl/_rels/workbook.xml.rels`, the
@@ -451,7 +449,7 @@ mod tests {
     #[test]
     fn relationship_kinds_read_parts_with_the_same_decoded_name() {
         let bytes = same_name_rels(&rels_xml(&[("rId1", "custom")]), &rels_xml(&[("rId1", "audio")]));
-        let kinds = relationship_kinds(&bytes).unwrap();
+        let kinds = relationship_kinds(&bytes, RELATIONSHIP_BUDGET).unwrap().unwrap();
         assert!(kinds.contains_key("custom"), "{kinds:?}");
         assert!(kinds.contains_key("audio"), "{kinds:?}");
     }
@@ -461,7 +459,7 @@ mod tests {
         let properties = r#"<x14:formControlPr xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="CheckBox" checked="Checked"/>"#;
         for (xml, expected) in [(properties, true), ("<unrelated/>", false)] {
             let (bytes, _) = package_with_relationship_target("ctrlProp", xml);
-            let kinds = relationship_kinds(&bytes).unwrap();
+            let kinds = relationship_kinds(&bytes, RELATIONSHIP_BUDGET).unwrap().unwrap();
             assert_eq!(kinds.contains_key("ctrlprop"), expected, "{kinds:?}");
         }
     }
@@ -479,9 +477,9 @@ mod tests {
             let xml = format!("{prolog}{root}");
             let (bytes, rels_size) = package_with_relationship_target(kind, &xml);
             let key = kind.to_ascii_lowercase();
-            let partly_scanned = relationship_kinds_within(&bytes, rels_size + prolog.len() as u64).unwrap();
+            let partly_scanned = relationship_kinds(&bytes, rels_size + prolog.len() as u64).unwrap().unwrap();
             assert!(partly_scanned.contains_key(&key), "{kind}: {partly_scanned:?}");
-            let fully_scanned = relationship_kinds_within(&bytes, rels_size + xml.len() as u64).unwrap();
+            let fully_scanned = relationship_kinds(&bytes, rels_size + xml.len() as u64).unwrap().unwrap();
             assert_eq!(fully_scanned.contains_key(&key), has_content, "{kind}: {fully_scanned:?}");
         }
     }
@@ -490,8 +488,8 @@ mod tests {
     fn relationship_parts_count_against_the_decompression_budget() {
         // Each part fits the per-part allowance, but together they need more than the budget.
         let bytes = many_rels(8, 64 * 1024);
-        assert!(relationship_kinds_within(&bytes, 256 * 1024).is_err());
-        let kinds = relationship_kinds_within(&bytes, 1024 * 1024).unwrap();
+        assert!(relationship_kinds(&bytes, 256 * 1024).is_err());
+        let kinds = relationship_kinds(&bytes, 1024 * 1024).unwrap().unwrap();
         assert_eq!(kinds.get("custom").map(String::as_str), Some("custom"));
     }
 }
