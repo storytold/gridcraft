@@ -387,6 +387,9 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                     for arg in args {
                         let (table, column) = column_reference(ev, arg)?;
                         filters.filters.remove(&(table, column));
+                        // Removal broadens the selection; an inherited proof on that column no
+                        // longer describes the rows the window hands to the measure.
+                        filters.tuple_filters.retain(|tuple| tuple.table != table || !tuple.columns.contains(&column));
                     }
                 }
                 Some(BoundExpr::Table(table)) => filters.remove_table(*table),

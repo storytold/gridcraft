@@ -2174,10 +2174,17 @@ impl<'a> Evaluator<'a> {
                 // filter on the date table (a Month slicer); other table filters replace only the
                 // model columns they actually emit, keeping sibling restrictions.
                 let dimension_key = ordered_targets.iter().any(|(target_table, target_column)| {
-                    self.model.relationships.iter().any(|relationship| {
-                        self.model.table_index(&relationship.to_table) == Some(*target_table)
-                            && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
-                    })
+                    let is_date_column = self
+                        .model
+                        .tables
+                        .get(*target_table)
+                        .and_then(|model_table| model_table.columns.get(*target_column))
+                        .is_some_and(|column| matches!(column.data_type.as_deref(), Some("DateTime" | "Date")));
+                    is_date_column
+                        && self.model.relationships.iter().any(|relationship| {
+                            self.model.table_index(&relationship.to_table) == Some(*target_table)
+                                && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
+                        })
                 });
                 if dimension_key {
                     filters.remove_table(table_index);
