@@ -45,7 +45,7 @@ pub fn groups(tab: &str) -> Vec<(String, Vec<Item>)> {
     let mut out = Vec::new();
     for p in plugin::list().into_iter().filter(|p| p.active()) {
         let m = &p.manifest;
-        for g in m.ui.ribbon.iter().filter(|g| g.tab == tab) {
+        for g in m.ui.ribbon.iter().filter(|g| g.tab.eq_ignore_ascii_case(tab)) {
             let buttons = g
                 .buttons
                 .iter()

@@ -196,7 +196,8 @@ impl P {
         self.ctx.borrow_mut().load(&self.path, &load_props(&from_js(arg)));
     }
     fn call(&self, name: &str, args: Vec<Json>) {
-        let path = self.ctx.borrow().with_current_names(&self.path);
+        // Keep the proxy path (with its table-lookup epoch); `Ctx::call` normalizes the wire path.
+        let path = self.path.clone();
         self.ctx.borrow_mut().call(&path, name, args);
     }
 }
@@ -1204,7 +1205,7 @@ fn settings() -> Object {
             },
         }
     };
-    let get = Closure::<dyn Fn(String) -> JsValue>::new(move |name: String| value(&name).map(to_js).unwrap_or(JsValue::NULL));
+    let get = Closure::<dyn Fn(String) -> JsValue>::new(move |name: String| value(&name).as_ref().map(to_js).unwrap_or(JsValue::NULL));
     let set = Closure::<dyn Fn(String, JsValue)>::new(|name: String, v: JsValue| {
         SETTINGS_PENDING.with(|p| p.borrow_mut().insert(name, Some(from_js(&v))));
     });
@@ -1621,10 +1622,7 @@ fn office() -> Object {
         ("diagnostics", obj(&[("host", "Excel".into()), ("platform", platform.as_str().into()), ("version", "16.0 (GridCraft)".into())]).into()),
         ("requirements", obj(&[("isSetSupported", is_set.into_js_value())]).into()),
         ("document", document().into()),
-        (
-            "ui",
-            obj(&[("displayDialogAsync", dialog.into_js_value()), ("messageParent", rejecting("Office.ui.messageParent").into_js_value())]).into(),
-        ),
+        ("ui", obj(&[("displayDialogAsync", dialog.into_js_value()), ("messageParent", rejecting("Office.ui.messageParent"))]).into()),
         ("displayLanguage", "en-US".into()),
         ("contentLanguage", "en-US".into()),
         ("platform", platform.as_str().into()),

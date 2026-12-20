@@ -470,7 +470,7 @@ impl Ctx {
             if renamed && let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) {
                 let mut current = name.clone();
                 for op in self.rename_history.iter().chain(self.rename_log.iter()).filter(|o| !o.rejected && o.id >= epoch) {
-                    if op.from == current {
+                    if op.from.eq_ignore_ascii_case(&current) {
                         current = op.to.clone();
                     }
                 }
@@ -489,7 +489,7 @@ impl Ctx {
 
     /// Queues a method called for its effect.
     pub fn call(&mut self, path: &[Json], method: &str, args: Vec<Json>) {
-        self.queue.push(json!({"op": "call", "path": path, "method": method, "args": args, "_path_raw": path}));
+        self.queue.push(json!({"op": "call", "path": self.with_current_names(path), "method": method, "args": args, "_path_raw": path}));
     }
 
     /// A property known so far (loaded, or set since).
