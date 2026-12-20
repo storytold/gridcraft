@@ -290,6 +290,14 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                     if (c0..=c1).any(|c| sh.spill_anchor(CellRef::new(start, c)).is_some()) {
                         return Err(EngineError::Other("A spilled formula covers the row the header would take.".into()));
                     }
+                    // A merge that only partly overlaps the inserted cells would be split: its
+                    // text moves while part of the merged area stays behind.
+                    let split = sh.merges.iter().any(|m| {
+                        m.end.row >= start && m.start.col <= c1 && m.end.col >= c0 && !(m.start.row >= start && m.start.col >= c0 && m.end.col <= c1)
+                    });
+                    if split {
+                        return Err(EngineError::Other("A merged area would be split by the inserted header row.".into()));
+                    }
                     sh.name.clone()
                 };
                 let sh = cx.sheet_mut(si)?;

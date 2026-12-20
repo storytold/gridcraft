@@ -102,9 +102,9 @@ fn sheet_autofilter_not_on_the_header_row_is_not_folded() {
 }
 
 #[test]
-fn a_sheet_filter_narrower_than_the_table_is_not_folded() {
-    // A filter over part of the table's columns has no table AutoFilter that covers the same
-    // columns: folding it would show buttons over columns the sheet filter never covered.
+fn a_narrower_sheet_filter_keeps_its_criteria_with_the_buttons_off() {
+    // With the arrows off the criteria can be kept without showing buttons on columns the sheet
+    // filter never covered: every column is written with `hiddenButton="1"`.
     let mut wb = filtered("B2:B6", 0);
     {
         let s = wb.sheet_mut(0).unwrap();
@@ -112,7 +112,9 @@ fn a_sheet_filter_narrower_than_the_table_is_not_folded() {
         s.tables[0].filter_button = false;
     }
     let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
-    assert!(back.sheet(0).unwrap().tables[0].filter.is_empty(), "the narrower filter is not folded");
+    let t = &back.sheet(0).unwrap().tables[0];
+    assert!(!t.filter_button, "the arrows stay off");
+    assert_eq!(t.filter.len(), 1, "the narrower filter's criteria are kept: {:?}", t.filter);
 }
 
 #[test]

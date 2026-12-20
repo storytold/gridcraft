@@ -117,7 +117,10 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
                     && af.range.start.row == t.range.start.row
                     && t.range.contains_range(&af.range)
                     && t.range.start.col == af.range.start.col
-                    && t.range.end.col == af.range.end.col
+                    // With the arrows off the table filter is written with `hiddenButton="1"` on
+                    // every column, so a narrower filter's criteria can still be kept without
+                    // showing buttons on the columns it never covered.
+                    && (t.range.end.col == af.range.end.col || !t.filter_button)
                     && t.data_range().is_none_or(|data| af.range.end.row >= data.end.row)
                 {
                     t.filter = af.criteria.clone();

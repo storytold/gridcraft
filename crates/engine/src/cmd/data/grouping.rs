@@ -48,6 +48,7 @@ pub(super) fn group(s: &mut Session, p: &Json, on: bool) -> Result<Json> {
             e.outline = if on { (e.outline + 1).min(outline::MAX_LEVEL) } else { e.outline.saturating_sub(1) };
             if !on && e.outline == 0 {
                 e.hidden = false;
+                e.manual = false;
             }
         }
         // A summary line whose group is gone has nothing left to collapse.

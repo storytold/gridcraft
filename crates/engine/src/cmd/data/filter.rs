@@ -750,25 +750,31 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
 /// Exclusions are combined before any row changes, so a later filter cannot reveal a row an
 /// earlier one excludes; manually hidden rows stay hidden.
 pub(crate) fn reapply_moved_sheet_filters(wb: &mut Workbook, sheet: usize, c0: u32, c1: u32, start: u32) {
-    let Some(mut specs) = wb.sheet(sheet).map(collect_sheet_filters) else { return };
-    specs.retain(|(r, _)| r.start.col <= c1 && r.end.col >= c0 && r.end.row >= start);
-    if specs.is_empty() {
+    let Some(all) = wb.sheet(sheet).map(collect_sheet_filters) else { return };
+    // The moved filters say which rows to reconsider; every retained filter says whether they may
+    // become visible.
+    let moved: Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> =
+        all.iter().filter(|(r, _)| r.start.col <= c1 && r.end.col >= c0 && r.end.row >= start).cloned().collect();
+    if moved.is_empty() {
         return;
     }
     let Some((hide, covered)) = wb.sheet(sheet).map(|sh| {
-        let hide: HashSet<u32> = specs.iter().flat_map(|(r, c)| criteria_hide_rows(wb, sh, *r, c)).collect();
-        let covered: HashSet<u32> = specs.iter().flat_map(|(r, _)| r.start.row.saturating_add(1)..=r.end.row).collect();
+        let hide: HashSet<u32> = all.iter().flat_map(|(r, c)| criteria_hide_rows(wb, sh, *r, c)).collect();
+        let covered: HashSet<u32> = moved.iter().flat_map(|(r, _)| r.start.row.saturating_add(1)..=r.end.row).collect();
         (hide, covered)
     }) else {
         return;
     };
     let Some(sh) = wb.sheet_mut(sheet) else { return };
     for row in covered {
-        if let Some(info) = sh.rows.get_mut(&row) {
+        if hide.contains(&row) {
+            // An excluded row with no entry yet still needs one to stay hidden.
+            sh.rows.entry(row).or_default().hidden = true;
+        } else if let Some(info) = sh.rows.get_mut(&row) {
             if info.manual {
                 continue;
             }
-            info.hidden = hide.contains(&row);
+            info.hidden = false;
         }
     }
 }
