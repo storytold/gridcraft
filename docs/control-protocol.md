@@ -67,7 +67,7 @@ connection; nothing sent after it runs. Blank lines are skipped.
 | `engine.execute` | `{command, params, window?, doc?}` | Runs any engine command (see `engine.commands` or `gridcraft-cli commands`) in the active window, or in the window named by `window` (a window id) or `doc` (a workbook id: its most recent window). The active window stays in front afterwards unless the command itself switches windows. `edit.goTo`, `edit.goToSpecial`, `selection.set` and `selection.move` scroll the active cell into view, as Go To does in the window |
 | `window.list` | | The open windows: `[{window, doc, index, title, dirty, active, hidden}]`. `title` is the workbook name, or "Book1:1", "Book1:2"… when a workbook has several windows; `index` is the workbook's position among the open workbooks |
 | `engine.commands` | `{search?}` | Every command: id, label, ribbon path, shortcut, params doc, enabled; `search` keeps those whose id, label or ribbon path contains it (case-insensitive) |
-| `engine.journal` | | Commands run so far (replayable). Passwords (`password`, `…Password` params) are left out, so a replayed Protect Sheet has no password. Capped at 10,000 entries and 64 MB (serialized); past either cap the oldest entries go |
+| `engine.journal` | | Commands run so far (replayable; a command that runs other commands, like Subtotal, is one entry; a Run Script entry carries its steps inline as `commands`). Passwords (`password`, `…Password` params) are left out, so a replayed Protect Sheet has no password. Capped at 10,000 entries and 64 MB (serialized); past either cap the oldest entries go |
 | `document.inspect` | | Workbook summary: sheets, used ranges, tables, charts, names, selection, undo labels |
 | `sheet.read` | `{range?, sheet?, formulas?, formatted?}` | Values (or formulas / displayed text) of a range |
 | `cell.get` | `{cell?}` | One cell: value, formula, displayed text, style, merge, comment, link |
@@ -159,6 +159,31 @@ the password, and never replaces the encrypted original.
 
 For a headless equivalent (no window), use `gridcraft-cli mcp` or `gridcraft-cli run`;
 see [`mcp.md`](mcp.md) and [`cli.md`](cli.md).
+
+### Region and date-text recalculation
+
+Start with `gridcraft --region it-IT --control 7979 book.xlsx` to select the region
+before the first recalculation for this launch, without overwriting the saved preference.
+`app.region` queries the effective region or deliberately replaces it and updates the saved choice:
+
+```json
+{"id": 2, "method": "engine.execute", "params": {"command": "app.region", "params": {"region": "it-IT"}}}
+```
+
+Empty params or `{"region":null}` query it. The result contains `region`, `name`,
+`decimal`, `group`, `dateOrder` (`MDY`, `DMY`, `YMD`), `shortDate`, `longDate` and
+`available` tags. Unknown tags or non-string values return an error without changing it.
+
+Changing it recalculates `DATEVALUE`, `TIMEVALUE` and their dependents in every open
+document. It preserves each document's clean/dirty state and is not an undoable edit;
+undo/redo and undo-group rollback retain the current session region. Region-only changes
+inside a group create no undo step. Rollback restores the original clean/dirty state unless
+a workbook save inside the group established a different save point. It does not refresh PivotTables: execute
+`data.refreshAll` separately to rebuild reports from the recalculated source formulas.
+
+This bridge uses the shared Region/parser from #1524 and `region-typed-input`. It does
+not enable regional display or change programmatic `cell.set`/`range.setValues` input,
+which remains canonical en-US. The default region is en-US, independent of UI language.
 
 ### Native printing
 

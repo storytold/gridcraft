@@ -5,8 +5,9 @@ function is in the catalog with arity/parameter validation and round-trips throu
 and printer. **Evaluated** means the evaluator has a dispatch path for it.
 
 - Catalogued (parsed and validated): **484**
-- Evaluated by the scalar core in this crate: **the aggregations, the logical spine and the
-  relationship/table helpers listed in `crates/dax/README.md`**
+- Evaluated by the scalar core in this crate: **the aggregations, the logical spine, the
+  relationship/table helpers and the built-in scalar helpers (`ABS`, `DATE`, `LEN`,
+  `PATHLENGTH`, ...) listed under Evaluated functions below and in `crates/dax/README.md`**
 - Every other catalogued function, including the ones named below that the scalar core does
   not carry: **not implemented until its evaluator family is linked**
 
