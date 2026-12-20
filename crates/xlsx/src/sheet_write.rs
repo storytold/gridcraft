@@ -256,8 +256,13 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     if !bg_frag.is_empty() {
         // Schema order: the background comes after the legacy drawings and before OLE objects,
         // controls, tables and extensions.
-        let pos =
-            ["<oleObjects", "<controls", "<tableParts", "<extLst", "</worksheet>"].iter().filter_map(|tag| xml.find(tag)).min().unwrap_or(xml.len());
+        // `mc:AlternateContent` wraps a controls block when the file uses extension markup, so the
+        // picture must come before the wrapper to stay a worksheet child.
+        let pos = ["<mc:AlternateContent", "<oleObjects", "<controls", "<tableParts", "<extLst", "</worksheet>"]
+            .iter()
+            .filter_map(|tag| xml.find(tag))
+            .min()
+            .unwrap_or(xml.len());
         xml.insert_str(pos, &bg_frag);
     }
     (xml, rels)

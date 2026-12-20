@@ -137,7 +137,16 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         grow(&i.anchor);
     }
     for s in &sh.shapes {
-        grow(&s.anchor);
+        // A turned shape reaches past its anchor: print the frame and the box its rotation sweeps
+        // out, so the rotated part is not clipped away.
+        let x = sh.col_left(s.anchor.cell.col) + s.anchor.dx as f64;
+        let y = sh.row_top(s.anchor.cell.row) + s.anchor.dy as f64;
+        let frame = (x, y, s.anchor.width.max(0.0) as f64, s.anchor.height.max(0.0) as f64);
+        let turned = super::objects::rotated_bounds(frame, s.rotation);
+        let (x0, y0) = (frame.0.min(turned.0), frame.1.min(turned.1));
+        let (x1, y1) = ((frame.0 + frame.2).max(turned.0 + turned.2), (frame.1 + frame.3).max(turned.1 + turned.3));
+        let ar = RangeRef::new(CellRef::new(sh.row_at(y0), sh.col_at(x0)), CellRef::new(sh.row_at(y1), sh.col_at(x1)));
+        r = Some(r.map_or(ar, |u| u.union(&ar)));
     }
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.

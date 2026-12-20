@@ -207,17 +207,51 @@ fn paint_gridlines(q: &QuadrantPaint<'_>) {
         let bottom = geo.y_end(sh, r1);
         let left = geo.x(sh, c0);
         let right = geo.x_end(sh, c1);
-        let xs = geo.shown_cols(c0, c1).map(|c| geo.x(sh, c)).chain([right]);
-        for x in xs {
-            let x = x.round() - 0.5;
-            p.line_segment([pos2(x, top), pos2(x, bottom)], stroke);
+        // A merge hides the gridlines inside it; the background picture shows there instead.
+        let merges: Vec<RangeRef> = sh.merges.iter().copied().filter(|m| m.start != m.end).collect();
+        for c in geo.shown_cols(c0, c1) {
+            let x = geo.x(sh, c).round() - 0.5;
+            let spans: Vec<(f32, f32)> =
+                merges.iter().filter(|m| c > m.start.col && c <= m.end.col).map(|m| (geo.y(sh, m.start.row), geo.y_end(sh, m.end.row))).collect();
+            for (a, b) in line_gaps(spans, top, bottom) {
+                p.line_segment([pos2(x, a), pos2(x, b)], stroke);
+            }
         }
-        let ys = geo.shown_rows(r0, r1).map(|r| geo.y(sh, r)).chain([bottom]);
-        for y in ys {
-            let y = y.round() - 0.5;
-            p.line_segment([pos2(left, y), pos2(right, y)], stroke);
+        let x = right.round() - 0.5;
+        p.line_segment([pos2(x, top), pos2(x, bottom)], stroke);
+        for r in geo.shown_rows(r0, r1) {
+            let y = geo.y(sh, r).round() - 0.5;
+            let spans: Vec<(f32, f32)> =
+                merges.iter().filter(|m| r > m.start.row && r <= m.end.row).map(|m| (geo.x(sh, m.start.col), geo.x_end(sh, m.end.col))).collect();
+            for (a, b) in line_gaps(spans, left, right) {
+                p.line_segment([pos2(a, y), pos2(b, y)], stroke);
+            }
         }
+        let y = bottom.round() - 0.5;
+        p.line_segment([pos2(left, y), pos2(right, y)], stroke);
     }
+}
+
+/// The parts of `[lo, hi]` that `spans` do not cover: a gridline is drawn only where no merge hides
+/// it.
+fn line_gaps(mut spans: Vec<(f32, f32)>, lo: f32, hi: f32) -> Vec<(f32, f32)> {
+    spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out = Vec::new();
+    let mut cur = lo;
+    for (a, b) in spans {
+        let (a, b) = (a.max(lo), b.min(hi));
+        if b <= cur {
+            continue;
+        }
+        if a > cur {
+            out.push((cur, a));
+        }
+        cur = cur.max(b);
+    }
+    if cur < hi {
+        out.push((cur, hi));
+    }
+    out
 }
 
 fn visible_cells(q: &QuadrantPaint<'_>) -> Vec<CellRef> {
@@ -573,12 +607,18 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
             let inner = Rect::from_min_max(pos2(clip.left() + 1.0, clip.top() + 0.5), pos2(clip.right() - 1.0, clip.bottom() - 1.0));
             let extra_l = Rect::from_min_max(inner.min, pos2(rect.left() + 1.0, inner.bottom()));
             let extra_r = Rect::from_min_max(pos2(rect.right() - 1.0, inner.top()), inner.max);
+            // The mask hides the gridlines the text crosses; with a sheet background it must not
+            // paint over the picture, so only the gridlines are suppressed.
             if extra_l.width() > 0.0 {
-                p.rect_filled(extra_l, 0.0, t.grid_bg);
+                if sh.background.is_none() {
+                    p.rect_filled(extra_l, 0.0, t.grid_bg);
+                }
                 paint_active_row(q, Some(extra_l));
             }
             if extra_r.width() > 0.0 {
-                p.rect_filled(extra_r, 0.0, t.grid_bg);
+                if sh.background.is_none() {
+                    p.rect_filled(extra_r, 0.0, t.grid_bg);
+                }
                 paint_active_row(q, Some(extra_r));
             }
         }
