@@ -350,11 +350,41 @@ fn caller_set_tuple_constraints_are_validated_on_entry() {
         ]
         .into_iter()
         .collect(),
+        scope: 0,
     });
     let expr = parse_expression("COUNTROWS(Sales)").expect("parse");
     let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
     let error = evaluator.evaluate_with(&bound, filters).expect_err("caller-set constraint is validated");
     assert!(error.message.contains("tuple membership"), "{}", error.message);
+}
+
+#[test]
+fn measure_transition_and_calculate_agree_after_a_row_replaces_the_tuple_columns() {
+    // An outer TREATAS accepts (1,10); iterating ALL(Sales) replaces ProductId/Amount with each
+    // row, which supersedes the proof on both the implicit measure and explicit CALCULATE paths.
+    let model = relationship_model();
+    let implicit = eval_scalar_in(
+        &model,
+        r#"CALCULATE(SUMX(ALL(Sales), COUNTROWS(Sales)), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("implicit transition");
+    let explicit = eval_scalar_in(
+        &model,
+        r#"CALCULATE(SUMX(ALL(Sales), CALCULATE(COUNTROWS(Sales))), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("explicit transition");
+    assert_eq!(implicit.to_number(), explicit.to_number());
+}
+
+#[test]
+fn allexcept_keeps_a_proof_whose_columns_all_survive() {
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]), ALLEXCEPT(Sales, Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("ALLEXCEPT retains the tuple columns");
+    assert_eq!(count.to_number(), Some(2.0));
 }
 
 #[test]

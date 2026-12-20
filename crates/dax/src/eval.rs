@@ -173,6 +173,9 @@ pub struct TupleFilter {
     pub table: usize,
     pub columns: Vec<usize>,
     pub tuples: BTreeSet<Vec<ScalarKey>>,
+    /// CALCULATE/CALCULATETABLE scope that installed the proof; inherited proofs are retired by
+    /// a replacement, sibling proofs from the same scope are not.
+    pub scope: usize,
 }
 
 /// A set of column-value filters. A column with several keys is an OR; different columns are
@@ -185,6 +188,8 @@ pub struct FilterContext {
     pub relationships: BTreeMap<usize, RelationshipFlow>,
     /// Same-table tuple constraints that per-column sets cannot represent exactly.
     pub tuple_filters: Vec<TupleFilter>,
+    /// Monotonic CALCULATE scope used to distinguish inherited and sibling tuple proofs.
+    pub tuple_scope: usize,
 }
 
 impl FilterContext {
@@ -543,6 +548,9 @@ impl<'a> Evaluator<'a> {
                     && self.model.tables.get(*table).is_some()
                 {
                     filters.set(*table, *column, [ScalarKey::from(value)]);
+                    // A row replacement supersedes inherited proofs touching that column; they no
+                    // longer describe the selection the result will see.
+                    filters.tuple_filters.retain(|tuple| tuple.table != *table || !tuple.columns.contains(column));
                 }
             }
         }
@@ -581,7 +589,9 @@ impl<'a> Evaluator<'a> {
         if depth >= MAX_MEASURE_DEPTH {
             return Err(EvalError::new("measure chain is too deep to evaluate"));
         }
-        let filters = self.transitioned_filters(ctx);
+        let mut filters = self.transitioned_filters(ctx);
+        filters.tuple_scope += 1;
+        self.validate_tuple_filters(&filters)?;
         // A measure keeps the grouping scope it is called from.
         let mut inner = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: ctx.grouping_scope.clone(), measure_depth: depth + 1 };
         self.eval(expr, &mut inner)
@@ -994,6 +1004,7 @@ impl<'a> Evaluator<'a> {
                 // reports that row, the way a measure reference does; the filter arguments then
                 // override the transitioned filters, and the row frames are gone.
                 let mut filters = self.transitioned_filters(ctx);
+                filters.tuple_scope += 1;
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
@@ -1127,6 +1138,7 @@ impl<'a> Evaluator<'a> {
             }
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
+                filters.tuple_scope += 1;
                 // DAX applies the removal modifiers to the outer context before it intersects the
                 // other filters, so the answer never depends on the order of the arguments.
                 for arg in &args[1..] {
@@ -1841,7 +1853,12 @@ impl<'a> Evaluator<'a> {
                 tuples
                     .insert(columns.iter().map(|(position, _)| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect());
             }
-            filters.tuple_filters.push(TupleFilter { table, columns: columns.iter().map(|(_, column)| *column).collect(), tuples });
+            filters.tuple_filters.push(TupleFilter {
+                table,
+                columns: columns.iter().map(|(_, column)| *column).collect(),
+                tuples,
+                scope: filters.tuple_scope,
+            });
         }
     }
 
@@ -1852,10 +1869,13 @@ impl<'a> Evaluator<'a> {
             // Use the same filtered-table evaluation as the result path: it applies relationship
             // propagation and BLANK padding whether or not storage serves the scan.
             let table = self.table(tuple_filter.table, filters);
+            // Caller-provided keys may use another ScalarKey representation; fold them with the
+            // same rule as the row side before testing membership.
+            let allowed: BTreeSet<Vec<ScalarKey>> = tuple_filter.tuples.iter().map(|tuple| tuple.iter().map(folded_key).collect()).collect();
             for row in &table.rows {
                 let tuple: Vec<ScalarKey> =
                     tuple_filter.columns.iter().map(|column| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect();
-                if !tuple_filter.tuples.contains(&tuple) {
+                if !allowed.contains(&tuple) {
                     return Err(EvalError::new(
                         "CALCULATE table filter over multiple columns of one table needs tuple membership and is not supported",
                     ));
@@ -1941,7 +1961,8 @@ impl<'a> Evaluator<'a> {
                 // Plain TREATAS replaces its target columns; inherited proofs that touch them no
                 // longer describe the selection. KEEPFILTERS re-adds the outer proofs on merge.
                 filters.tuple_filters.retain(|tuple| {
-                    !resolved.iter().any(|(target_table, target_column)| tuple.table == *target_table && tuple.columns.contains(target_column))
+                    tuple.scope >= filters.tuple_scope
+                        || !resolved.iter().any(|(target_table, target_column)| tuple.table == *target_table && tuple.columns.contains(target_column))
                 });
                 self.record_tuple_filter(&resolved, &table.rows, filters);
                 for (index, column_expr) in targets.iter().enumerate() {
@@ -1982,7 +2003,8 @@ impl<'a> Evaluator<'a> {
                     })
                     .collect();
                 filters.filters.retain(|(filter_table, column), _| filter_table != table || keep.contains(column));
-                filters.tuple_filters.retain(|tuple| tuple.table != *table);
+                // Keep a proof when every column it constrains survives the modifier.
+                filters.tuple_filters.retain(|tuple| tuple.table != *table || tuple.columns.iter().all(|column| keep.contains(column)));
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "KEEPFILTERS" => {
