@@ -321,6 +321,33 @@ fn calculate_rejects_multi_column_same_table_tuple_filters() {
 }
 
 #[test]
+fn removefilters_retires_an_inherited_tuple_constraint() {
+    // The outer TREATAS accepts (1,10)/(1,30); the inner REMOVEFILTERS(Sales) clears the
+    // table's filters and its tuple record, so the unfiltered count is 3, not an error.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(CALCULATE(COUNTROWS(Sales), REMOVEFILTERS(Sales)), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {1, 30}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("REMOVEFILTERS retires the tuple record");
+    assert_eq!(count.to_number(), Some(3.0));
+}
+
+#[test]
+fn tuple_fallback_pads_a_short_row_with_blank() {
+    // The second Sales row has no Amount cell; it must be read as BLANK and excluded, not
+    // admitted as a tuple outside the projection.
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1)]);
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {1, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("short rows are BLANK-padded");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+#[test]
 fn calculate_allows_a_full_table_filter() {
     // FILTER(Products, TRUE()) selects every row; the per-column sets admit no extra target
     // row, so the tuple guard must not reject the filter.

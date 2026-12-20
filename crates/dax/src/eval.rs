@@ -169,10 +169,10 @@ impl RelationshipFlow {
 /// stores per-column key sets, which can admit cross-combinations; the constraint is validated
 /// against the final context after every CALCULATE/CALCULATETABLE argument has been applied.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct TupleFilter {
-    pub(crate) table: usize,
-    pub(crate) columns: Vec<usize>,
-    pub(crate) tuples: BTreeSet<Vec<ScalarKey>>,
+pub struct TupleFilter {
+    pub table: usize,
+    pub columns: Vec<usize>,
+    pub tuples: BTreeSet<Vec<ScalarKey>>,
 }
 
 /// A set of column-value filters. A column with several keys is an OR; different columns are
@@ -184,7 +184,7 @@ pub struct FilterContext {
     /// relationship index -> [`RelationshipFlow`].
     pub relationships: BTreeMap<usize, RelationshipFlow>,
     /// Same-table tuple constraints that per-column sets cannot represent exactly.
-    pub(crate) tuple_filters: Vec<TupleFilter>,
+    pub tuple_filters: Vec<TupleFilter>,
 }
 
 impl FilterContext {
@@ -202,13 +202,15 @@ impl FilterContext {
 
     pub fn remove_table(&mut self, table: usize) {
         self.filters.retain(|(t, _), _| *t != table);
+        self.tuple_filters.retain(|tuple| tuple.table != table);
     }
 
     /// Whether a model row survives every direct filter this context holds on `table`.
     fn rows_keep(&self, table: usize, row: &[Scalar]) -> bool {
         self.filters.iter().filter(|((filter_table, _), _)| *filter_table == table).all(|((_, column), values)| {
-            let Some(value) = row.get(*column) else { return true };
-            let exact = ScalarKey::from(value);
+            // A short caller-built row reads a missing cell as BLANK, matching table evaluation.
+            let value = row.get(*column).cloned().unwrap_or(Scalar::Blank);
+            let exact = ScalarKey::from(&value);
             values.contains(&exact) || {
                 let wanted = folded_key(&exact);
                 values.iter().any(|allowed| folded_key(allowed) == wanted)
@@ -1968,6 +1970,7 @@ impl<'a> Evaluator<'a> {
                     for arg in args {
                         if let BoundExpr::Column { table, column } = arg {
                             filters.filters.remove(&(*table, *column));
+                            filters.tuple_filters.retain(|tuple| tuple.table != *table || !tuple.columns.contains(column));
                         }
                     }
                 } else if let Some(BoundExpr::Table(table)) = args.first() {
@@ -1989,6 +1992,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .collect();
                 filters.filters.retain(|(filter_table, column), _| filter_table != table || keep.contains(column));
+                filters.tuple_filters.retain(|tuple| tuple.table != *table);
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "KEEPFILTERS" => {
