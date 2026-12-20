@@ -326,7 +326,72 @@ fn draw_chart_picture(
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
         mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
     }
+    // A chart can straddle the page edge. Crop the embedded pixels to the page itself, so the
+    // file does not carry the part of the picture that lies outside the printed area.
+    let Some((rgba, pw, ph, (px, py, dw, dh))) = crop_picture_to_page(rgba, (pw, ph), (px, py, dw, dh), (pg.width(), pg.height())) else {
+        return;
+    };
     pg.image_rgba(Rect::new(px, py, dw, dh), &rgba, [pw, ph]);
+}
+
+/// Crops a picture's pixels to the page rectangle. Returns the cropped RGBA, its pixel size and
+/// the destination rectangle that keeps the remaining pixels at the same scale, or `None` when
+/// nothing of the picture falls on the page.
+fn crop_picture_to_page(
+    rgba: Vec<u8>,
+    (pw, ph): (u32, u32),
+    (px, py, dw, dh): (f32, f32, f32, f32),
+    (page_w, page_h): (f32, f32),
+) -> Option<(Vec<u8>, u32, u32, (f32, f32, f32, f32))> {
+    if pw == 0 || ph == 0 || !(dw > 0.0 && dh > 0.0) {
+        return None;
+    }
+    let x0 = px.max(0.0);
+    let y0 = py.max(0.0);
+    let x1 = (px + dw).min(page_w);
+    let y1 = (py + dh).min(page_h);
+    if !(x1 > x0 && y1 > y0) {
+        return None;
+    }
+    if x0 == px && y0 == py && x1 == px + dw && y1 == py + dh {
+        return Some((rgba, pw, ph, (px, py, dw, dh)));
+    }
+    let col = |edge: f32| (((edge - px) / dw) * pw as f32).clamp(0.0, pw as f32) as u32;
+    let row = |edge: f32| (((edge - py) / dh) * ph as f32).clamp(0.0, ph as f32) as u32;
+    let (col0, col1) = (col(x0), col(x1).max(col(x0) + 1).min(pw));
+    let (row0, row1) = (row(y0), row(y1).max(row(y0) + 1).min(ph));
+    if col1 <= col0 || row1 <= row0 {
+        return None;
+    }
+    let (nw, nh) = (col1 - col0, row1 - row0);
+    let mut out = Vec::with_capacity((nw as usize) * (nh as usize) * 4);
+    for line in row0..row1 {
+        let start = ((line * pw + col0) * 4) as usize;
+        let end = ((line * pw + col1) * 4) as usize;
+        out.extend_from_slice(rgba.get(start..end)?);
+    }
+    let scale_x = dw / pw as f32;
+    let scale_y = dh / ph as f32;
+    Some((out, nw, nh, (px + col0 as f32 * scale_x, py + row0 as f32 * scale_y, nw as f32 * scale_x, nh as f32 * scale_y)))
+}
+
+#[cfg(test)]
+mod crop_tests {
+    use super::crop_picture_to_page;
+
+    #[test]
+    fn a_picture_crossing_the_page_edge_is_cropped_to_the_page() {
+        let rgba = vec![7u8; 4 * 4 * 4];
+        let (pixels, w, h, (_, _, dw, dh)) = crop_picture_to_page(rgba.clone(), (4, 4), (50.0, 0.0, 40.0, 40.0), (60.0, 100.0)).unwrap();
+        assert_eq!((w, h), (1, 4));
+        assert_eq!(pixels.len(), 1 * 4 * 4);
+        assert!((dw - 10.0).abs() < 1e-4 && (dh - 40.0).abs() < 1e-4);
+        // Fully inside the page: untouched.
+        let (same, w, h, _) = crop_picture_to_page(rgba.clone(), (4, 4), (10.0, 10.0, 20.0, 20.0), (60.0, 100.0)).unwrap();
+        assert!(same == rgba && (w, h) == (4, 4));
+        // Entirely off the page: nothing to embed.
+        assert!(crop_picture_to_page(rgba, (4, 4), (100.0, 0.0, 20.0, 20.0), (60.0, 100.0)).is_none());
+    }
 }
 
 /// Zeroes the alpha of every pixel of a `pw`×`ph` picture whose centre, mapped back onto the
