@@ -38,8 +38,11 @@ pub(super) fn strip(ui: &mut Ui, tiles: &[Tile], glyph_size: f32, enabled: bool,
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             for (index, tile) in tiles.iter().enumerate() {
                 let (rect, response) = ui.allocate_exact_size(vec2(TILE, TILE), Sense::click());
-                if response.hovered() && enabled {
+                if (response.hovered() || response.has_focus()) && enabled {
                     ui.painter().rect_filled(rect, 4.0, t.hover);
+                }
+                if response.has_focus() {
+                    ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
                 }
                 let face = rect.shrink(2.0);
                 ui.painter().rect_filled(face, 3.0, tile.fill);

@@ -5,7 +5,7 @@
 //! Each tile paints the preset's own [`gridcraft_shapes::geometry`] — the same paths the sheet and
 //! PDF output use — filled with a translucent accent and stroked with the accent. The grid carries
 //! no text labels; the preset's English label is its accessible name and hover text.
-use egui::{Color32, Layout, Rect, Response, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Color32, Layout, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use gridcraft_engine::model::{Chart, ObjKind, ObjRef};
 use gridcraft_shapes::{Category, ShapePreset, geometry};
 use serde_json::json;
@@ -125,8 +125,11 @@ fn section(ui: &mut Ui, label: &str, presets: &[ShapePreset], picked: &mut Optio
 fn preset_tile(ui: &mut Ui, preset: ShapePreset, size: f32) -> Response {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    if response.hovered() {
+    if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, 3.0, t.hover);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect.shrink(1.0), 3.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
     }
     paint_preset(ui, rect, preset, t.accent);
     let enabled = ui.is_enabled();
@@ -159,7 +162,10 @@ fn paint_preset(ui: &Ui, rect: Rect, preset: ShapePreset, accent: Color32) {
             // Already cut out of the contour before it: only its boundary shows.
             ui.painter().add(egui::Shape::Path(outline));
         } else if holes.is_empty() {
-            ui.painter().add(egui::Shape::Path(egui::epaint::PathShape { fill, ..outline }));
+            // A closed concave preset must be ear-clipped, not handed to epaint's convex path fill.
+            let contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
+            crate::chartview::fill_preset(ui.painter(), &contours, |point| origin + vec2(point[0], point[1]), fill);
+            ui.painter().add(egui::Shape::Path(outline));
         } else {
             let mut contours: Vec<&[[f32; 2]]> = vec![path.points.as_slice()];
             contours.extend(holes.iter().map(|&j| paths[j].points.as_slice()));

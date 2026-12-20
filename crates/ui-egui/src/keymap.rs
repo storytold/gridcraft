@@ -341,7 +341,7 @@ fn chart_selection_elements(chart: &gridcraft_engine::model::Chart) -> Vec<crate
     use crate::chartview::ChartElement;
     use gridcraft_engine::model::{ChartKind, LegendPos};
     let mut elements = vec![ChartElement::ChartArea, ChartElement::PlotArea];
-    if chart.title.is_some() {
+    if chart.title.as_deref().is_some_and(|title| !title.is_empty()) {
         elements.push(ChartElement::Title);
     }
     let has_axes = !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst);
