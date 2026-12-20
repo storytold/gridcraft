@@ -1766,7 +1766,7 @@ fn stage_model_pivot(
     let built = &built;
     // A reapplied pivot can shrink: clear the cells the previous definition owned before writing
     // the new report, or an old row would survive below it (CodeRabbit, #3412).
-    if reused.is_some() {
+    if updating {
         clear_previous_report(wb, &table_part, sheet_index);
     }
 
