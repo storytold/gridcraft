@@ -304,8 +304,8 @@ impl EditState {
     pub fn is_formula(&self) -> bool {
         !self.python
             && (self.text.starts_with('=')
-                || (self.text.starts_with('+') && self.text.len() > 1)
-                || (self.text.starts_with('-') && self.text.len() > 1 && !self.text[1..].starts_with(|c: char| c.is_ascii_digit())))
+                || self.text.starts_with('+')
+                || (self.text.starts_with('-') && !self.text[1..].starts_with(|c: char| c.is_ascii_digit())))
     }
 
     fn byte_caret(&self) -> usize {
@@ -644,6 +644,21 @@ mod tests {
         assert!(e.can_point());
         let e2 = EditState::new(1, 0, CellRef::new(0, 0), "hello".into(), true, false);
         assert!(!e2.can_point());
+    }
+
+    #[test]
+    fn lone_plus_or_minus_starts_point_mode() {
+        // #5598: Excel inserts a reference when an arrow key follows a lone + or -.
+        for (lead, want) in [("+", "+A1"), ("-", "-A1")] {
+            let mut e = EditState::new(1, 0, CellRef::new(1, 0), lead.into(), true, false);
+            assert!(e.is_formula());
+            assert!(e.can_point());
+            e.insert_ref("A1");
+            assert_eq!(e.text, want);
+        }
+        let e = EditState::new(1, 0, CellRef::new(1, 0), "-5".into(), true, false);
+        assert!(!e.is_formula());
+        assert!(!e.can_point());
     }
 
     #[test]

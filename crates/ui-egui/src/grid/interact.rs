@@ -5,7 +5,7 @@ use super::geo::Geo;
 use super::keyboard::keyboard;
 use super::menus::set_fill_tag;
 use super::selection::{add_mode_base, select_ranges};
-use super::tables::{is_filter_button, table_headings};
+use super::tables::{column_selection_edge, is_filter_button, table_headings};
 use super::{
     CellRef, Color32, CursorIcon, Drag, EditState, MAX_COLS, MAX_ROWS, Painter, Pos2, RangeRef, Rect, SelectionMode, Sheet, SheetApp, Stroke, Tokens,
     Workbook, json, pos2, vec2,
@@ -26,6 +26,7 @@ struct InteractionInput<'a> {
     selection_modifiers: egui::Modifiers,
     position: Option<Pos2>,
     primary_clicked: bool,
+    label_hit: Option<CellRef>,
     in_cells: bool,
     in_column_header: bool,
     in_row_header: bool,
@@ -49,7 +50,15 @@ impl InteractionInput<'_> {
     }
 }
 
-pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Response, geo: &Geo, sh: &Sheet, wb: &Workbook) {
+pub(super) fn interact(
+    app: &mut SheetApp,
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    geo: &Geo,
+    sh: &Sheet,
+    wb: &Workbook,
+    label_hit: Option<CellRef>,
+) {
     // Text selection and editing must not also move the object or edit worksheet cells.
     if app.text_box_editor.is_some() || app.grid.hf_edit.is_some() {
         return;
@@ -101,6 +110,7 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
         selection_modifiers,
         position: pos,
         primary_clicked,
+        label_hit,
         in_cells,
         in_column_header: in_col_header,
         in_row_header,
@@ -472,6 +482,9 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.filter_menu = Some((c.col, c.row, geo.mirror_pos(p)));
         return;
     }
+    if handle_table_column_click(app, input, p) {
+        return;
+    }
     // A dialog's formula box in point mode (New Formatting Rule) takes the reference; the
     // selection, which the dialog acts on, stays.
     if let Some(d) = app.dialog.as_mut().filter(|d| d.picks_references()) {
@@ -532,7 +545,7 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.drag = Drag::Move { grab: c, to: None };
         return;
     }
-    let now = crate::now_ms();
+    let now = input.context.input(|i| i.time);
     // While a reference box picks, a click only picks: a second click on a cell does not edit it,
     // and a link is not followed nor a checkbox toggled.
     let ref_box_picks = app.dialog.as_ref().is_some_and(|d| d.ref_box_picks());
@@ -563,10 +576,10 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         }
     } else if mods.command || sel_mods.command {
         // Ctrl+click (without Alt) on a hyperlink's text follows it instead of adding the cell to the selection.
-        if let Some(h) = current_cell_link(app, c)
-            && acts
+        if acts
             && !mods.alt
-            && p.x < geo.cell_rect(sh, c).left() + geo.cell_rect(sh, c).width() * 0.8
+            && input.label_hit == Some(c)
+            && let Some(h) = current_cell_link(app, c)
         {
             follow_link(app, &h.target);
         } else {
@@ -580,14 +593,12 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
             let _ = app.run("cell.toggleCheckbox", json!({"cell": c.a1()}));
         }
         // A click on a hyperlink's text follows it (like Excel); elsewhere in the cell selects.
-        if let Some(h) = current_cell_link(app, c)
-            && acts
+        if acts
             && !mods.any()
+            && input.label_hit == Some(c)
+            && let Some(h) = current_cell_link(app, c)
         {
-            let r = geo.cell_rect(sh, c);
-            if p.x < r.left() + r.width() * 0.8 {
-                follow_link(app, &h.target);
-            }
+            follow_link(app, &h.target);
         }
     }
     app.grid.drag = Drag::Select;
@@ -598,6 +609,25 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         // The first recognised drag already includes movement away from the press.
         select_to_pointer(app, geo, sh, wb, p);
     }
+}
+
+fn handle_table_column_click(app: &mut SheetApp, input: &InteractionInput<'_>, p: Pos2) -> bool {
+    // The table edge yields to the selection's fill handle and border, as in hover.
+    if !input.primary_clicked || input.on_handle(p) || input.on_current_border(p) {
+        return false;
+    }
+    let Some((data, whole)) = column_selection_edge(app, &input.context, input.geo, input.sheet, p) else { return false };
+    let range = match input.selection.ranges.as_slice() {
+        [current] if *current == data || *current == whole => whole,
+        _ => data,
+    };
+    if app.session.run("selection.set", json!({"range": range.a1()})).is_ok() {
+        // The edge click selects an exact range, even when a table has only one data row.
+        format_painter_apply(app, true);
+    }
+    app.grid.last_click = None;
+    input.response.request_focus();
+    true
 }
 
 /// Tells the open dialog that a press on the grid selects: the reference box being picked into
@@ -613,12 +643,13 @@ fn handle_cell_double_click(app: &mut SheetApp, input: &InteractionInput<'_>, c:
     let (sh, mods) = (input.sheet, input.modifiers);
     if let Some((last, at)) = app.grid.last_click
         && last == c
-        && now - at < 450.0
+        && (0.0..0.45).contains(&(now - at))
         && !mods.shift
     {
         app.grid.last_click = None;
         // A PivotTable's value cell shows its source records on a new sheet (Excel's Show
-        // Details); its labels and headers still edit.
+        // Details). Its labels and headers edit when Edit cells on double-click is on; when it is
+        // off they follow precedents like any other cell, so a label with none opens no editor.
         if sh.pivots.iter().any(|pt| pt.last_range.is_some_and(|r| r.contains(c))) {
             let not_a_value_cell =
                 gridcraft_engine::EngineError::Disabled("pivot.showDetails".into(), gridcraft_engine::pivot::NOT_A_VALUE_CELL.into()).to_string();
@@ -631,8 +662,16 @@ fn handle_cell_double_click(app: &mut SheetApp, input: &InteractionInput<'_>, c:
                 }
             }
         }
-        // Following a hyperlink requires a single click in Excel; double-click edits.
-        app.begin_edit(None, false);
+        if app.ui.edit_directly_in_cells {
+            app.begin_edit(None, false);
+        } else {
+            let anchor = sh.merge_at(c).map_or(c, |range| range.start);
+            match app.run("formulas.selectPrecedents", json!({"cell": anchor.a1(), "allowEmpty": true})) {
+                Ok(serde_json::Value::Null) => {}
+                Ok(_) => app.grid.ensure_visible = true,
+                Err(e) => app.message = Some(("GridCraft".into(), crate::clean_error(&e))),
+            }
+        }
         return true;
     }
     false
@@ -833,10 +872,10 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
                 {
                     select_to_pointer(app, geo, sh, wb, p);
                 }
-                format_painter_apply(app);
+                format_painter_apply(app, false);
             }
             // Whole rows or columns clicked or dragged over by their headers.
-            Drag::Rows(_) | Drag::Cols(_) => format_painter_apply(app),
+            Drag::Rows(_) | Drag::Cols(_) => format_painter_apply(app, false),
             // The release may be the first frame to report the pointer's last position.
             drag @ (Drag::PointRows(_) | Drag::PointCols(_)) => {
                 if resp.drag_stopped()
@@ -926,14 +965,14 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
 
 /// An armed Format Painter pastes onto the cells just clicked or dragged over (not while
 /// pointing a formula reference, which also drags a Select).
-fn format_painter_apply(app: &mut SheetApp) {
+fn format_painter_apply(app: &mut SheetApp, exact: bool) {
     if app.session.format_painter.is_some()
         && !app.editor.as_ref().is_some_and(|ed| ed.can_point())
         && !app.dialog.as_ref().is_some_and(|d| d.picks_references())
     {
         let dest = app.session.active().map(|d| d.selection.current().a1());
         if let Some(dest) = dest
-            && let Err(e) = app.run("edit.formatPainter", json!({"apply": dest}))
+            && let Err(e) = app.run("edit.formatPainter", json!({"apply": dest, "exact": exact}))
         {
             app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
         }
@@ -1383,10 +1422,23 @@ fn chart_data_target(geo: &Geo, sh: &Sheet, orig: RangeRef, corner: crate::objec
     let (sx, sy) = corner.sides();
     let (x, y) = (p.x.clamp(geo.cells.left() + 1.0, geo.cells.right() - 1.0), p.y.clamp(geo.cells.top() + 1.0, geo.cells.bottom() - 1.0));
     // Gridline `k` is the top (left) edge of row (column) `k`; the last one closes the sheet.
-    let row = geo.row_at(sh, y);
-    let row_line = nearest_line(geo.y(sh, row), sh.row_height(row) * geo.z, row, y, MAX_ROWS);
-    let col = geo.col_at(sh, x);
-    let col_line = nearest_line(geo.x(sh, col), sh.col_width(col) * geo.z, col, x, MAX_COLS);
+    // A frozen corner can sit exactly on the split. Hit-testing assigns that pixel to the
+    // scrolling pane, but the grabbed frozen edge still represents the frozen gridline.
+    let seam = |point: f32, split: f32| (point - split).abs() <= 0.01;
+    let grabbed_row = if sy < 0 { orig.start.row } else { orig.end.row };
+    let row_line = if grabbed_row < geo.fr && seam(y, geo.cells.top() + geo.frozen_h) {
+        geo.fr
+    } else {
+        let row = geo.row_at(sh, y);
+        nearest_line(geo.y(sh, row), sh.row_height(row) * geo.z, row, y, MAX_ROWS)
+    };
+    let grabbed_col = if sx < 0 { orig.start.col } else { orig.end.col };
+    let col_line = if grabbed_col < geo.fc && seam(x, geo.cells.left() + geo.frozen_w) {
+        geo.fc
+    } else {
+        let col = geo.col_at(sh, x);
+        nearest_line(geo.x(sh, col), sh.col_width(col) * geo.z, col, x, MAX_COLS)
+    };
     let (r0, r1) = between_lines(if sy < 0 { orig.end.row.saturating_add(1) } else { orig.start.row }, row_line, sy);
     let (c0, c1) = between_lines(if sx < 0 { orig.end.col.saturating_add(1) } else { orig.start.col }, col_line, sx);
     RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1))

@@ -40,6 +40,8 @@ pub struct Services {
     pub paste_image: Option<Box<dyn FnMut() -> Option<image::RgbaImage>>>,
     /// Web: deliver a file to the user (name, bytes).
     pub download: Option<Download>,
+    /// Hosted web: deliver a workbook from an explicit Save As. Otherwise use `download`.
+    pub host_save_as: Option<Download>,
     /// macOS: ask "Save changes?" as a sheet on the window titled `window` (id, window,
     /// question, detail); the answer ("save", "dontSave" or anything else for Cancel) arrives on the
     /// receiver. `None` asks in GridCraft's own Save Changes dialog.
