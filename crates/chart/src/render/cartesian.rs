@@ -544,6 +544,7 @@ fn draw_area_series<'a>(
     for (j, sp) in row.iter().enumerate() {
         let (b, t) = sp.unwrap_or((0.0, 0.0));
         if sc.logarithmic && !(t.is_finite() && t > 0.0) {
+            let from = ctx.out.len();
             draw_area_run_pattern(
                 ctx,
                 std::mem::take(&mut top),
@@ -557,6 +558,8 @@ fn draw_area_series<'a>(
                 gradient,
                 fx,
             );
+            // A run flushed at a logarithmic gap needs the same protection as the final run.
+            ctx.pattern_ranges.push((from, ctx.out.len()));
             continue;
         }
         let c = cat_center(g, j);
