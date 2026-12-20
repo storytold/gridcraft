@@ -953,11 +953,16 @@ fn read_format(
             let series_gradient =
                 if series_picture.is_some() || series_pattern.is_some() { None } else { ser.path(&["spPr", "gradFill"]).and_then(read_gradient) };
             let series_fill_color = series_fill.and_then(dml_color);
-            let fill_color = series_fill.and_then(read_rgba).filter(|fill| {
-                series_picture.is_none()
-                    && series_pattern.is_none()
-                    && (custom.is_some_and(|style| style.fill_color.is_some()) || fill[3] != 255 || series_fill_color.as_ref() != series_color)
-            });
+            let no_fill = ser.path(&["spPr"]).is_some_and(|sp| sp.child("noFill").is_some());
+            let fill_color = if no_fill {
+                Some([0, 0, 0, 0])
+            } else {
+                series_fill.and_then(read_rgba).filter(|fill| {
+                    series_picture.is_none()
+                        && series_pattern.is_none()
+                        && (custom.is_some_and(|style| style.fill_color.is_some()) || fill[3] != 255 || series_fill_color.as_ref() != series_color)
+                })
+            };
             let line_fill = ln.and_then(|line| line.child("solidFill"));
             let line_color = line_fill.and_then(read_rgba).filter(|fill| {
                 bar_area

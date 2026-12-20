@@ -215,3 +215,14 @@ fn a_restored_explicit_accent_base_is_not_filtered_as_a_generated_accent() {
     ));
     assert_eq!(generated.series[0].color, None, "a generated accent without a base marker stays automatic");
 }
+
+#[test]
+fn an_explicit_native_series_no_fill_is_preserved() {
+    let series = r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:spPr><a:noFill/></c:spPr><c:val><c:numRef><c:f>Data!$B$2:$B$3</c:f></c:numRef></c:val></c:ser>"#;
+    let chart = read(&chart_xml("", series, None));
+    assert_eq!(
+        chart.format.series.get(&0).and_then(|style| style.fill_color),
+        Some([0, 0, 0, 0]),
+        "a native noFill becomes an explicit transparent override instead of being dropped"
+    );
+}
