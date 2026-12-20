@@ -465,15 +465,17 @@ impl ScriptStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), StoreError> {
+        let name = Self::name_for(id)?;
         // A save holds this same lock while it resolves identity and publishes; a delete that did
         // not take it could remove the record between Save's check and write, undoing the delete.
+        // If the store folder is absent there is nothing to delete, and continuing without the
+        // lock could reach a record a concurrent creator just wrote.
         #[cfg(not(target_arch = "wasm32"))]
         let _lock = match self.lock() {
             Ok(lock) => Some(lock),
-            Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::NotFound(id.to_string())),
             Err(e) => return Err(e),
         };
-        let name = Self::name_for(id)?;
         // `list`/`load` select the `.osts` record when it shadows a rejected JSON file; removing
         // that rejected JSON would report success while the listed script remains.
         if self.list()?.iter().any(|r| r.id == id && r.osts_file) {
@@ -890,6 +892,12 @@ mod tests {
         assert!(valid_id("a"));
         assert!(valid_id("a-1"));
         assert!(valid_id("2"));
+    }
+
+    #[test]
+    fn delete_on_a_missing_store_is_not_found() {
+        let s = store("delete-missing");
+        assert!(matches!(s.delete("band"), Err(StoreError::NotFound(_))));
     }
 
     #[test]
