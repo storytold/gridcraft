@@ -18,7 +18,7 @@ impl SheetApp {
 pub(crate) fn series_names(_app: &SheetApp, chart: &Chart) -> Vec<String> {
     // The names live on the chart itself: resolving the data would evaluate every series value on
     // every Format-tab frame just to show the combo.
-    chart.series.iter().map(|s| s.name.clone()).collect()
+    chart.series.iter().map(|s| s.name.clone().unwrap_or_default()).collect()
 }
 
 /// The chart-format text role of an element, when the element carries editable text.
@@ -51,12 +51,10 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
         ChartElement::XAxis => {
             format.x_axis.line = Default::default();
             format.text.remove("x_axis");
-            format.text.remove("x_axis_title");
         }
         ChartElement::YAxis => {
             format.y_axis.line = Default::default();
             format.text.remove("y_axis");
-            format.text.remove("y_axis_title");
         }
         ChartElement::Legend => format.legend = Default::default(),
         ChartElement::Gridlines => {
