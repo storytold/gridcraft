@@ -216,7 +216,7 @@ pub fn check_rewrite_preservation(original: &[u8], rewritten: &[u8]) -> Result<(
 /// The names of every part and unmodelled feature the reader kept for `wb`: its package/workbook
 /// and sheet preserved parts, chart sheets and embedded-chart parts. Comparing this set before and
 /// after a rewrite catches content a larger model pushed past the keep budget.
-fn preserved_names(wb: &Workbook) -> std::collections::BTreeSet<String> {
+pub(crate) fn preserved_names(wb: &Workbook) -> std::collections::BTreeSet<String> {
     let mut names = std::collections::BTreeSet::new();
     let mut collect = |p: &gridcraft_model::Preserved| {
         names.extend(p.parts.iter().map(|part| part.name.to_ascii_lowercase()));

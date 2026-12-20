@@ -302,6 +302,25 @@ fn open_destination_nofollow(target: &std::path::Path) -> std::io::Result<Option
     }
 }
 
+/// Refuses publication when the destination's access policy changed since it was sampled, so an
+/// access revocation made while the temporary file is being written cannot be undone.
+#[cfg(unix)]
+fn verify_destination_policy(target: &std::path::Path, existing: Option<&ExistingAccess>) -> std::io::Result<()> {
+    let now = existing_access(target)?;
+    let same = match (existing, now.as_ref()) {
+        (None, None) => true,
+        (Some(before), Some(after)) => before.uid == after.uid && before.gid == after.gid && before.mode == after.mode && before.acl == after.acl,
+        _ => false,
+    };
+    if !same {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the destination's access policy changed during publication; refusing in-place publication",
+        ));
+    }
+    Ok(())
+}
+
 /// Reads the existing destination's owner, group, mode and (on Linux) POSIX access ACL from one
 /// descriptor, or `None` when the destination does not exist. A non-regular destination
 /// (including a symlink) is refused: replacing it would not preserve the file it named.
@@ -408,11 +427,91 @@ fn apply_existing_access(file: &std::fs::File, existing: Option<&ExistingAccess>
     Ok(())
 }
 
+/// Creates a private 0700 directory beside the output for the temporary file, so another user
+/// with write access to the output directory cannot replace the temporary file's name.
+#[cfg(target_os = "linux")]
+fn private_temp_directory(directory: &std::path::Path, file_name: &std::ffi::OsStr) -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    for attempt in 0..32u64 {
+        let candidate =
+            directory.join(format!(".{}.{}.{}.{:x}.tmpdir", file_name.to_string_lossy(), std::process::id(), attempt, unpredictable_bits()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "could not create a private temporary directory"))
+}
+
 /// Writes `bytes` to a temporary file beside `path`, then renames it over `path`.
 ///
 /// `--out` may name the workbook `--file` read, and an interrupted or full-disk write would then
 /// leave no complete copy: the temporary file is flushed to disk before the rename, so the rename
 /// never publishes bytes the filesystem has not stored.
+#[cfg(target_os = "linux")]
+fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let target = std::path::Path::new(path);
+    let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = target.file_name().ok_or_else(|| format!("can't write {path}: no file name"))?;
+    let existing = existing_access(target).map_err(|e| format!("can't write {path}: {e}"))?;
+    let private_dir = private_temp_directory(directory, file_name).map_err(|e| format!("can't write {path}: {e}"))?;
+    let temporary = private_dir.join("out.tmp");
+    let mut file = match create_temporary(&temporary) {
+        Ok(Some(file)) => file,
+        Ok(None) => {
+            let _ = std::fs::remove_dir(&private_dir);
+            return Err(format!("can't write {path}: temporary file already exists"));
+        }
+        Err(error) => {
+            let _ = std::fs::remove_dir(&private_dir);
+            return Err(format!("can't write {path}: {error}"));
+        }
+    };
+    let written = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        apply_existing_access(&file, existing.as_ref())?;
+        file.sync_all()
+    })();
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_dir(&private_dir);
+        return Err(format!("can't write {path}: {error}"));
+    }
+    if let Err(error) = ensure_still_ours(&temporary, &file) {
+        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_dir(&private_dir);
+        return Err(format!("can't write {path}: {error}"));
+    }
+    // The open directory pins our private temporary directory: this source path resolves to our
+    // verified file even if another user renames or replaces the directory's name in the output
+    // directory before the rename.
+    let dir_file = match std::fs::File::open(&private_dir) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = std::fs::remove_file(&temporary);
+            let _ = std::fs::remove_dir(&private_dir);
+            return Err(format!("can't write {path}: {error}"));
+        }
+    };
+    let source = format!("/proc/self/fd/{}/out.tmp", dir_file.as_raw_fd());
+    if let Err(error) = verify_destination_policy(target, existing.as_ref()) {
+        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_dir(&private_dir);
+        return Err(format!("can't write {path}: {error}"));
+    }
+    let renamed = std::fs::rename(&source, target);
+    let _ = std::fs::remove_dir(&private_dir);
+    renamed.map_err(|e| format!("can't write {path}: {e}"))
+}
+
+/// Writes `bytes` to a temporary file beside `path`, then renames it over `path`.
+///
+/// `--out` may name the workbook `--file` read, and an interrupted or full-disk write would then
+/// leave no complete copy: the temporary file is flushed to disk before the rename, so the rename
+/// never publishes bytes the filesystem has not stored.
+#[cfg(not(target_os = "linux"))]
 fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
     let target = std::path::Path::new(path);
     let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
@@ -449,6 +548,11 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
     // A user who can write to this directory could have replaced the temporary with a link after
     // it was created; publishing that name would rename their target over the workbook.
     ensure_still_ours(&temporary, &file).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("can't write {path}: {e}")
+    })?;
+    #[cfg(unix)]
+    verify_destination_policy(target, existing.as_ref()).map_err(|e| {
         let _ = std::fs::remove_file(&temporary);
         format!("can't write {path}: {e}")
     })?;
@@ -853,6 +957,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_changed_destination_policy_is_refused_before_publication() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-stale-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&directory)?;
+        let path = directory.join("book.xlsx");
+        std::fs::write(&path, b"old")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let existing = existing_access(&path)?.ok_or("destination exists")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        let error = verify_destination_policy(&path, Some(&existing)).expect_err("a changed destination policy is refused");
+        assert!(error.to_string().contains("access policy changed"), "{error}");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        verify_destination_policy(&path, Some(&existing))?;
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn rewriting_in_place_keeps_the_workbook_permissions() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
 
@@ -894,10 +1017,8 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("gridcraft-cli-fifo-output-{}", std::process::id()));
         std::fs::create_dir_all(&directory)?;
         let fifo = directory.join("pipe.xlsx");
-        if !std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|status| status.success()) {
-            let _ = std::fs::remove_dir_all(&directory);
-            return Ok(());
-        }
+        let status = std::process::Command::new("mkfifo").arg(&fifo).status()?;
+        assert!(status.success(), "mkfifo failed to create the FIFO fixture");
         let error = write_atomically(fifo.to_str().ok_or("FIFO path is not UTF-8")?, b"new").expect_err("a FIFO output is refused");
         assert!(error.contains("not a regular file"), "{error}");
         assert!(std::fs::symlink_metadata(&fifo)?.file_type().is_fifo(), "the FIFO is untouched");

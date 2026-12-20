@@ -768,6 +768,46 @@ fn combined_writer_leaves_the_workbook_unchanged_when_serialization_refuses() {
 }
 
 #[test]
+fn attaching_a_model_that_evicts_retained_content_refuses_before_changing_the_workbook() {
+    let mut wb = workbook();
+    let preserved = wb.preserved.get_or_insert_with(|| Arc::new(Preserved::default()));
+    let model_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData";
+    let custom_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
+    Arc::make_mut(preserved).rels.push(PreservedRel {
+        id: "rId7".into(),
+        rel_type: model_rel.into(),
+        target: crate::pivot_model::MODEL_DATA_PART.into(),
+        external: false,
+    });
+    Arc::make_mut(preserved).rels.push(PreservedRel {
+        id: "rId8".into(),
+        rel_type: custom_rel.into(),
+        target: "customXml/item1.xml".into(),
+        external: false,
+    });
+    Arc::make_mut(preserved).parts.push(PreservedPart {
+        name: crate::pivot_model::MODEL_DATA_PART.into(),
+        content_type: crate::pivot_model::CT_MODEL_DATA.into(),
+        data: Arc::from(vec![b'o'; 100]),
+        ..Default::default()
+    });
+    Arc::make_mut(preserved).parts.push(PreservedPart {
+        name: "customXml/item1.xml".into(),
+        content_type: "application/xml".into(),
+        data: Arc::from(vec![b'x'; 200]),
+        ..Default::default()
+    });
+    let before = wb.preserved.clone();
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(350));
+    let model = vec![b'm'; 250];
+    let result = attach_model_pivot(&mut wb, "Data", at("A3"), &spec(), &report(), Some(&model));
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
+    let error = result.expect_err("a model that evicts retained content must be refused");
+    assert!(error.to_string().contains("customxml/item1.xml"), "{error}");
+    assert_eq!(wb.preserved, before, "a refused attachment leaves the workbook untouched");
+}
+
+#[test]
 fn attaching_a_model_that_breaks_the_keep_budget_refuses_before_changing_the_workbook() {
     let mut wb = workbook();
     let preserved = wb.preserved.get_or_insert_with(|| Arc::new(Preserved::default()));

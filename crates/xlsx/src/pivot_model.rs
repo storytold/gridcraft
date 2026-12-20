@@ -2089,11 +2089,24 @@ fn attach_model_pivot_view(
     // A replacement model can fit MAX_KEPT_PART and still exceed the reader's whole keep budget
     // once the workbook's other retained content is counted. Build on a copy and reopen the exact
     // serialized output before making it the caller's workbook, so a package that would lose its
-    // model on the next open is refused here instead of after attachment.
+    // model or other kept content on the next open is refused here instead of after attachment.
+    let before = crate::preserved_names(wb);
     let mut candidate = wb.clone();
     attach_model_pivot_inner(&mut candidate, sheet, location, spec, report, Some(model_data))?;
+    let expected = crate::preserved_names(&candidate);
+    // Only PivotTable parts may disappear as an intentional replacement of a stale pivot.
+    if let Some(lost) = before.difference(&expected).find(|name| !(name.starts_with("xl/pivottables/") || name.starts_with("xl/pivotcache/"))) {
+        return Err(IoError::Format(format!("attaching the pivot would drop retained content {lost}")));
+    }
     let bytes = crate::write_xlsx(&candidate)?;
-    crate::check_model_preservation(&bytes)?;
+    let (reopened, _) = crate::read_xlsx(&bytes)?;
+    if let Some(model) = reopened.dropped_model {
+        return Err(IoError::DroppedPart { part: model.name, reason: model.reason.to_string() });
+    }
+    let kept = crate::preserved_names(&reopened);
+    if let Some(missing) = expected.iter().find(|name| !kept.contains(*name)) {
+        return Err(IoError::Format(format!("the rewritten workbook would no longer keep {missing}")));
+    }
     *wb = candidate;
     Ok(())
 }
