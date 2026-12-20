@@ -174,3 +174,55 @@ fn options_editing_sets_it_and_the_status_bar_shows_it() {
     h.run_steps(3);
     assert!(h.query_by_label("Fixed Decimal").is_none(), "gone when it is off");
 }
+
+/// Opens the active cell for editing without typing and commits it with Enter and `modifiers`.
+fn edit_untouched(h: &mut Harness, range: &str, modifiers: Modifiers) {
+    select(h, range);
+    h.key_press(Key::F2);
+    h.run_steps(2);
+    assert!(h.state().editor.is_some(), "F2 opens {range}");
+    h.key_press_modifiers(modifiers, Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().editor.is_none(), "{range} is committed");
+}
+
+#[test]
+fn an_entry_left_as_it_was_keeps_its_number_on_every_commit() {
+    let mut h = crate::support::blank_harness(4);
+    h.state_mut().run("range.setValues", json!({"range": "A1:C1", "values": [[2834, 2834, 2834]]})).unwrap();
+    h.state_mut().run("options.fixedDecimal", json!({"on": true})).unwrap();
+    let kept = Value::Number(2834.0);
+
+    edit_untouched(&mut h, "A1", Modifiers::NONE);
+    assert_eq!(value(&h, "A1"), kept, "Enter");
+    edit_untouched(&mut h, "B1:B2", Modifiers::COMMAND);
+    assert_eq!((value(&h, "B1"), value(&h, "B2")), (kept.clone(), kept.clone()), "Ctrl+Enter fills the selection with the number as it is");
+    edit_untouched(&mut h, "C1:C2", Modifiers::COMMAND | Modifiers::SHIFT);
+    assert_eq!((value(&h, "C1"), value(&h, "C2")), (kept.clone(), kept), "Ctrl+Shift+Enter");
+}
+
+#[test]
+fn an_array_commit_of_a_typed_number_lets_each_cell_decide_by_its_format() {
+    // A constant forms no array: it goes into every cell of the selection, as Ctrl+Enter's does.
+    let mut h = crate::support::blank_harness(4);
+    h.state_mut().run("options.fixedDecimal", json!({"on": true})).unwrap();
+    h.state_mut().run("home.numberFormat", json!({"range": "A2", "format": "Text"})).unwrap();
+    select(&mut h, "A1:A2");
+    h.input_mut().events.push(Event::Text("2834".into()));
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Enter);
+    h.run_steps(2);
+    assert_eq!((value(&h, "A1"), value(&h, "A2")), (Value::Number(28.34), Value::from("2834")));
+}
+
+#[test]
+fn an_entry_picked_from_the_validation_list_is_not_shifted() {
+    // Enter takes the list's highlighted entry, which is the list's number, not a typed one.
+    let mut h = crate::support::blank_harness(4);
+    h.state_mut().run("data.validation", json!({"range": "A1", "type": "list", "formula1": "\"2834,5000\""})).unwrap();
+    h.state_mut().run("options.fixedDecimal", json!({"on": true})).unwrap();
+    select(&mut h, "A1");
+    type_and_enter(&mut h, "28");
+    assert!(h.state().message.is_none() && h.state().editor.is_none(), "the list's own entry is valid");
+    assert_eq!(value(&h, "A1"), Value::Number(2834.0));
+}

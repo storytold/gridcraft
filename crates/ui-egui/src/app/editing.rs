@@ -161,6 +161,7 @@ impl SheetApp {
         }
         // Only an explicit acceptance takes the list's entry; a failed commit asks again.
         let accepted = std::mem::take(&mut ed.list_accept);
+        let from_list = accepted && ed.list_choice().is_some();
         let text = match (ed.list_choice().filter(|_| accepted), &ed.completion) {
             // The searched validation list's highlighted entry, as the list spells it.
             (Some(choice), _) => choice.to_string(),
@@ -168,8 +169,9 @@ impl SheetApp {
             (None, Some(full)) if !ed.python && full.to_lowercase().starts_with(&ed.text.to_lowercase()) => full.clone(),
             _ => ed.text.clone(),
         };
+        let untouched = ed.original.as_ref() == Some(&text);
         // F2 then Enter (or a file command) on an untouched draft: nothing to write.
-        if !fill_selection && !array && ed.original.as_ref() == Some(&text) {
+        if !fill_selection && !array && untouched {
             if dr != 0 || dc != 0 {
                 self.move_after_enter(dr, dc);
             }
@@ -193,11 +195,15 @@ impl SheetApp {
             None => text,
         };
         // Automatically insert a decimal point (File › Options › Editing): a whole number typed
-        // here gets its decimal point, before validation sees the value. Ctrl+Enter fills the
-        // selection with the entry as typed and lets each cell take the decimal point as its own
-        // format allows, so a cell formatted as Text keeps the digits.
-        let fixed = self.session.active().and_then(|d| edit::fixed_decimal_entry(&self.session.prefs, &d.wb, ed.sheet, ed.cell, &text));
-        let typed = fill_selection.then(|| text.clone());
+        // here gets its decimal point, before validation sees the value. A cell's own number left
+        // as it was, and an entry picked from the validation list, weren't typed and keep theirs.
+        // Ctrl+Enter and Ctrl+Shift+Enter pass the entry as typed and let each cell of the
+        // selection take the decimal point as its own format allows, so a Text cell keeps the digits.
+        let prefs = &self.session.prefs;
+        let places = (prefs.fixed_decimal && !untouched && !from_list).then_some(prefs.fixed_decimal_places);
+        let typed = (fill_selection || array).then(|| text.clone());
+        let fixed =
+            places.and_then(|_| self.session.active()).and_then(|d| edit::fixed_decimal_entry(&self.session.prefs, &d.wb, ed.sheet, ed.cell, &text));
         let text = fixed.unwrap_or(text);
         // Data validation.
         if let Some(d) = self.session.active()
@@ -232,10 +238,15 @@ impl SheetApp {
         let r = if unchanged {
             Ok(json!({}))
         } else if let Some(typed) = typed {
-            let prefs = &self.session.prefs;
-            let params =
-                if prefs.fixed_decimal { json!({"input": typed, "fixedDecimal": prefs.fixed_decimal_places}) } else { json!({"input": typed}) };
-            self.session.run("range.fill", params)
+            let (id, mut params) = if fill_selection {
+                ("range.fill", json!({"input": typed}))
+            } else {
+                ("cell.set", json!({"cell": ed.cell.a1(), "input": typed, "array": true}))
+            };
+            if let (Some(places), Some(params)) = (places, params.as_object_mut()) {
+                params.insert("fixedDecimal".into(), json!(places));
+            }
+            self.session.run(id, params)
         } else {
             self.session.run("cell.set", json!({"cell": ed.cell.a1(), "input": text, "array": array}))
         };

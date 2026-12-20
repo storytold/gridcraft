@@ -100,15 +100,38 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
 /// `input` typed into cell `at` of `sheet`: the entry with its decimal point
 /// ([`gridcraft_core::parse::fixed_decimal`]), or `None` to enter it as typed. The cell editor and
 /// the formula bar ask before they commit; `cell.set`, paste, fill and the other commands enter
-/// what they're given, except `range.fill` asked with `fixedDecimal` (Ctrl+Enter), which decides
-/// it cell by cell. A cell formatted as Text keeps the digits typed, and so does one formatted
-/// as a percentage, where automatic percent entry already reads a whole number (3 → 3%).
+/// what they're given, except `range.fill` and `cell.set` asked with `fixedDecimal` (Ctrl+Enter,
+/// Ctrl+Shift+Enter), which decide it cell by cell. A cell formatted as Text keeps the digits
+/// typed, and so does one formatted as a percentage, where automatic percent entry already reads
+/// a whole number (3 → 3%).
 pub fn fixed_decimal_entry(prefs: &crate::Prefs, wb: &gridcraft_model::Workbook, sheet: usize, at: CellRef, input: &str) -> Option<String> {
     if !prefs.fixed_decimal {
         return None;
     }
     let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
     fixed_decimal_for_style(wb, style, input, prefs.fixed_decimal_places)
+}
+
+/// The `fixedDecimal` places of `range.fill` and `cell.set`, which the cell editor's Ctrl+Enter and
+/// Ctrl+Shift+Enter pass while the option is on: like typing, each cell then takes the decimal
+/// point as its own format allows. `None` enters the input as given.
+fn fixed_places_param(cmd: &str, p: &Json) -> Result<Option<i32>> {
+    let Some(v) = p.get("fixedDecimal").filter(|v| !v.is_null()) else { return Ok(None) };
+    let max = gridcraft_core::parse::MAX_FIXED_DECIMAL_PLACES;
+    crate::cmd::file::places_value(v).map(Some).ok_or_else(|| bad(cmd, format!("`fixedDecimal` must be a whole number from -{max} to {max}")))
+}
+
+/// [`input_to_cell`] for a cell of `style`, with the decimal point `places` gives there.
+fn fixed_input_to_cell(
+    input: &str,
+    places: Option<i32>,
+    style: StyleId,
+    sheet: usize,
+    at: CellRef,
+    wb: &mut gridcraft_model::Workbook,
+) -> Result<Option<Cell>> {
+    let fixed = places.and_then(|places| fixed_decimal_for_style(wb, style, input, places));
+    input_to_cell(fixed.as_deref().unwrap_or(input), sheet, at, wb)
 }
 
 /// [`fixed_decimal_entry`] for a cell of `style`: `None` where the style's number format is Text
@@ -160,6 +183,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     // Both spellings take a string, number or boolean, as typed (#697).
     let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
+    let fixed_places = fixed_places_param("cell.set", p)?;
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
         && sh.is_protected()
@@ -176,7 +200,8 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             // the cell; a cell elsewhere (or on another sheet) gets a one-cell array.
             let selected = cx.sel.current();
             let range = if sheet == active_sheet && selected.contains(at) { selected } else { RangeRef::cell(at) };
-            let mut cell = input_to_cell(&input, sheet, range.start, &mut cx.wb)?.unwrap_or_default();
+            let style = cx.wb.sheet(sheet).map(|sh| sh.style_id(range.start)).unwrap_or_default();
+            let mut cell = fixed_input_to_cell(&input, fixed_places, style, sheet, range.start, &mut cx.wb)?.unwrap_or_default();
             // Excel forms no array from a constant: every cell of the selection takes the value.
             if cell.formula.is_none() && !range.is_single() {
                 if range.count() > crate::fill::MAX_FILL_CELLS {
@@ -188,7 +213,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                     let filled = match by_style.get(&style) {
                         Some(filled) => filled.clone(),
                         None => {
-                            let filled = input_to_cell(&input, sheet, c, &mut cx.wb)?;
+                            let filled = fixed_input_to_cell(&input, fixed_places, style, sheet, c, &mut cx.wb)?;
                             by_style.insert(style, filled.clone());
                             filled
                         }
@@ -238,7 +263,8 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             return Ok(Json::Null);
         }
-        let cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+        let style = cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+        let cell = fixed_input_to_cell(&input, fixed_places, style, sheet, at, &mut cx.wb)?;
         let sh = cx.sheet_mut(sheet)?;
         match cell {
             Some(c) => sh.set_cell(at, c),
@@ -394,15 +420,7 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
     let input = str_param(p, "input").unwrap_or("").to_string();
-    // Automatically insert a decimal point, which the cell editor's Ctrl+Enter passes while the
-    // option is on: like typing, it applies in each cell as that cell's format allows.
-    let fixed_places = match p.get("fixedDecimal").filter(|v| !v.is_null()) {
-        Some(v) => Some(crate::cmd::file::places_value(v).ok_or_else(|| {
-            let max = gridcraft_core::parse::MAX_FIXED_DECIMAL_PLACES;
-            bad("range.fill", format!("`fixedDecimal` must be a whole number from -{max} to {max}"))
-        })?),
-        None => None,
-    };
+    let fixed_places = fixed_places_param("range.fill", p)?;
     let origin = s.doc()?.selection.active;
     edit(s, |cx| {
         cx.entry = true;
@@ -424,8 +442,7 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
                 let base = match by_style.get(&style) {
                     Some(c) => c.clone(),
                     None => {
-                        let fixed = fixed_places.and_then(|places| fixed_decimal_for_style(&cx.wb, style, &input, places));
-                        let c = input_to_cell(fixed.as_deref().unwrap_or(&input), sheet, at, &mut cx.wb)?;
+                        let c = fixed_input_to_cell(&input, fixed_places, style, sheet, at, &mut cx.wb)?;
                         by_style.insert(style, c.clone());
                         c
                     }
