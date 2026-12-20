@@ -355,6 +355,18 @@ pub(super) fn draw_point_segments(
             continue;
         }
         let same = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).abs() < 0.01 && (p[1] - q[1]).abs() < 0.01;
+        // Repeated edges (scatter `A, B, A`) need the occurrence that belongs to this source
+        // segment, not the first equal pair in the emitted primitives.
+        let occurrence = (1..j)
+            .filter(|&k| {
+                pts.get(k - 1)
+                    .copied()
+                    .flatten()
+                    .zip(pts.get(k).copied().flatten())
+                    .is_some_and(|(p, q)| (same(p, a) && same(q, b)) || (same(p, b) && same(q, a)))
+            })
+            .count();
+        let mut wanted = occurrence;
         let mut replaced = false;
         let mut idx = from;
         while idx < ctx.out.len() {
@@ -365,7 +377,14 @@ pub(super) fn draw_point_segments(
                     continue;
                 }
             };
-            let Some(k) = line_pts.windows(2).position(|w| (same(w[0], a) && same(w[1], b)) || (same(w[0], b) && same(w[1], a))) else {
+            let matches: Vec<usize> = line_pts
+                .windows(2)
+                .enumerate()
+                .filter(|(_, w)| (same(w[0], a) && same(w[1], b)) || (same(w[0], b) && same(w[1], a)))
+                .map(|(k, _)| k)
+                .collect();
+            let Some(&k) = matches.get(wanted) else {
+                wanted -= matches.len();
                 idx += 1;
                 continue;
             };
