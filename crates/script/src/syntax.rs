@@ -60,6 +60,8 @@ struct Open {
     function_decl: Option<bool>,
     /// A `=` appeared inside this `for` header, so `of` there is an identifier, not the separator.
     for_assign: bool,
+    /// The `in`/`of` separator has already been seen in this `for` header.
+    for_separator: bool,
 }
 
 struct Scan {
@@ -103,6 +105,13 @@ struct Scan {
     after_function: Option<bool>,
     /// A `function` keyword is waiting for its parameter list.
     pending_function: Option<bool>,
+    /// A newline has been seen since the last significant character (automatic semicolon).
+    newline: bool,
+    /// The current word started after a newline, and whether the token before it ended an value.
+    word_newline: bool,
+    word_ends_expression: bool,
+    /// How many `for` headers are open.
+    for_headers: usize,
     /// The next word starts a statement (start of input, or after `;`/a block).
     statement_start: bool,
     saw_code: bool,
@@ -139,6 +148,10 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         after_statement: false,
         after_function: None,
         pending_function: None,
+        newline: false,
+        word_newline: false,
+        word_ends_expression: false,
+        for_headers: 0,
         statement_start: true,
         saw_code: false,
     };
@@ -167,7 +180,12 @@ impl Scan {
         }
         let word = std::mem::take(&mut self.word);
         if word == "function" && !self.word_property {
-            self.pending_function = Some(self.statement_start);
+            self.pending_function = Some(self.statement_start || (self.word_newline && self.word_ends_expression));
+        }
+        if word == "in"
+            && let Some(open) = self.open.last_mut().filter(|o| o.for_header && !o.for_assign)
+        {
+            open.for_separator = true;
         }
         if !matches!(word.as_str(), "export" | "default" | "async") {
             self.statement_start = false;
@@ -178,6 +196,7 @@ impl Scan {
         if c != ')' {
             self.after_function = None;
         }
+        let newline = std::mem::replace(&mut self.newline, false);
         let starts_word = (self.word.is_empty() || self.word_gap) && (c.is_alphanumeric() || c == '_' || c == '$');
         let property = starts_word && self.previous == Some('.');
         // `++`/`--` is postfix when it follows something that ends an expression (`a++`): the pair
@@ -205,6 +224,8 @@ impl Scan {
                 self.end_word();
                 self.word_gap = false;
                 self.word_property = property;
+                self.word_newline = newline;
+                self.word_ends_expression = self.ends_expression;
             }
             self.word.push(c);
         } else {
@@ -213,7 +234,8 @@ impl Scan {
             self.word_gap = false;
         }
         if c == '='
-            && let Some(open) = self.open.iter_mut().rev().find(|o| o.for_header)
+            && self.for_headers > 0
+            && let Some(open) = self.open.last_mut().filter(|o| o.for_header)
         {
             open.for_assign = true;
         }
@@ -229,6 +251,7 @@ impl Scan {
         let c = self.peek()?;
         self.at = self.at.saturating_add(1);
         if c == '\n' {
+            self.newline = true;
             self.line = self.line.saturating_add(1);
             self.column = 1;
         } else {
@@ -296,6 +319,7 @@ impl Scan {
                             block: false,
                             function_decl: None,
                             for_assign: false,
+                            for_separator: false,
                         });
                         self.mode = Mode::Normal;
                         self.note('{');
@@ -361,7 +385,7 @@ impl Scan {
                 self.postfix,
                 self.after_control || self.after_statement,
                 self.word_property,
-                self.word == "of" && self.open.iter().any(|o| o.for_header && !o.for_assign),
+                self.word == "of" && self.for_headers > 0 && self.open.iter().any(|o| o.for_header && !o.for_assign && !o.for_separator),
             ) =>
             {
                 self.bump();
@@ -393,6 +417,9 @@ impl Scan {
                     && self.after_function != Some(false)
                     && (self.previous.is_none_or(|p| matches!(p, ')' | ';' | '{' | '}'))
                         || matches!(self.word.as_str(), "else" | "do" | "try" | "finally"));
+                if for_header {
+                    self.for_headers += 1;
+                }
                 self.open.push(Open {
                     ch: c,
                     line,
@@ -404,6 +431,7 @@ impl Scan {
                     block,
                     function_decl,
                     for_assign: false,
+                    for_separator: false,
                 });
                 self.saw_code = true;
                 self.note(c);
@@ -449,6 +477,9 @@ impl Scan {
         if top.template {
             self.mode = top.return_mode;
             self.note('}');
+        }
+        if top.for_header {
+            self.for_headers = self.for_headers.saturating_sub(1);
         }
         self.after_function = if c == ')' { top.function_decl } else { None };
         if c == '}' {
@@ -558,6 +589,12 @@ mod tests {
         assert!(check("function main() {} const url = \"https://example.com\"; export default function() {}\n/\"/.test(\"x\");").is_ok());
         // An identifier named `of` in a for initializer divides.
         assert!(check("function main(){ for (let i = of / 2; i < 3; i++) {} }").is_ok());
+        // A separator inside `in`'s iterable is an identifier, and a binding default is not a
+        // classic-for assignment.
+        assert!(check("function main(){ for (const [x = 1] of /\"/.exec(\"x\") || []) {} }").is_ok());
+        assert!(check("function main(){ for (x in of / 2) {} }").is_ok());
+        // Automatic semicolon insertion keeps a following `function` a declaration.
+        assert!(check("const x = 1\nfunction main() {}\n/\"/.test(\"x\");").is_ok());
     }
 
     #[test]
