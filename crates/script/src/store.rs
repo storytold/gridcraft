@@ -356,6 +356,17 @@ impl ScriptStore {
         self.save_with(name, code, None, None)
     }
 
+    /// Like [`save_imported`], with the create-only/selected-id guard of [`save_checked`].
+    pub fn save_imported_checked(
+        &self,
+        name: &str,
+        code: &str,
+        meta: crate::osts::OstsMeta,
+        expected_id: Option<&str>,
+    ) -> Result<ScriptRecord, StoreError> {
+        self.save_with(name, code, Some(meta), expected_id)
+    }
+
     /// Saves with the record the caller had selected (`Some("")` for a new draft): the save fails
     /// when another window's script now owns that name or the selected record disappeared.
     pub fn save_checked(&self, name: &str, code: &str, expected_id: Option<&str>) -> Result<ScriptRecord, StoreError> {

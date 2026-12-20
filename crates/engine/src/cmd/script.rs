@@ -365,8 +365,20 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         .collect();
     let recording = gridcraft_script::recorder::record(&steps);
     let base = str_param(p, "name").unwrap_or("Recorded Script");
-    let name = store.free_name(base).map_err(|e| store_error("script.record", e))?;
-    let saved = store.save(&name, &recording.code).map_err(|e| store_error("script.record", e))?;
+    let mut base = base.to_string();
+    let saved = loop {
+        let name = store.free_name(&base).map_err(|e| store_error("script.record", e))?;
+        match store.save_checked(&name, &recording.code, Some("")) {
+            Ok(saved) => break saved,
+            // Another process took the name between the lookup and the save: pick the next
+            // free name instead of replacing that script.
+            Err(StoreError::Invalid(message)) if message.contains("already exists") => {
+                base = name;
+                continue;
+            }
+            Err(e) => return Err(store_error("script.record", e)),
+        }
+    };
     let skipped: Vec<Json> = recording.skipped.iter().map(|s| json!({"id": s.id, "reason": s.reason})).collect();
     Ok(json!({
         "recording": false,
@@ -846,9 +858,19 @@ fn import(s: &mut Session, p: &Json) -> Result<Json> {
         .unwrap_or_else(|| if file.description.trim().is_empty() { stem.to_string() } else { file.description.clone() });
     let name = gridcraft_script::osts::check_description(&name).map_err(|e| bad("script.import", e.to_string()))?;
     let store = write_store(s)?;
-    let name = store.free_name(&name).map_err(|e| store_error("script.import", e))?;
-    let record =
-        store.save_imported(&name, &file.code(), gridcraft_script::OstsMeta::from_file(&file)).map_err(|e| store_error("script.import", e))?;
+    let meta = gridcraft_script::OstsMeta::from_file(&file);
+    let mut base = name;
+    let record = loop {
+        let name = store.free_name(&base).map_err(|e| store_error("script.import", e))?;
+        match store.save_imported_checked(&name, &file.code(), meta.clone(), Some("")) {
+            Ok(record) => break record,
+            Err(StoreError::Invalid(message)) if message.contains("already exists") => {
+                base = name;
+                continue;
+            }
+            Err(e) => return Err(store_error("script.import", e)),
+        }
+    };
     serde_json::to_value(record).map_err(|e| EngineError::Other(e.to_string()))
 }
 
