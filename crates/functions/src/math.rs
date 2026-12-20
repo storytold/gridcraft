@@ -99,7 +99,8 @@ fn round_dir(x: f64, digits: i32, up: bool) -> f64 {
 // Sums and products
 
 fn sum(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    num_val(numbers(a)?.iter().sum())
+    // Left to right, each addition rounded; Excel snaps only the last one to zero.
+    num_val(gridcraft_core::arith::sum_snapped(&numbers(a)?))
 }
 
 /// PERCENTOF(data_subset, data_all) = SUM(data_subset) / SUM(data_all).
@@ -520,7 +521,7 @@ fn integer_args(a: &[Arg]) -> R<Vec<u64>> {
     v.iter()
         .map(|x| {
             let t = x.trunc();
-            if !(0.0..9.007_199_254_740_992e15).contains(&t) { Err(CellError::Num) } else { Ok(t as u64) }
+            if !(0.0..9.007_199_254_740_992e15).contains(x) { Err(CellError::Num) } else { Ok(t as u64) }
         })
         .collect()
 }

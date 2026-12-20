@@ -91,6 +91,7 @@ constructed, which failures must preserve history, and what each regression veri
 
 | Date | Change |
 |---|---|
+| 2026-12-20 | Preserve the upstream spelling of headers with spaces and reject collisions with calculated-field names when repairing a source |
 | 2026-11-04 | Generate XLSX imports with direct and indirect calculated-field cycles; assert cycle-specific rejection, cached/source data, saved identity and usable undo/redo for both source parameters and clean/dirty workbooks |
 | 2026-11-03 | Complete old headers and assert validator-specific errors in the calculated-field rejection test; retain separate incomplete-header identity regressions |
 | 2026-11-03 | Reject selected calculated values when old headers are incomplete; cover renamed-then-cleared headers and preserve report/saved/redo state |
@@ -107,7 +108,7 @@ constructed, which failures must preserve history, and what each regression veri
 
 A valid calculated value and its calculated-field dependencies remain in the report when
 its source is repaired and the old headers are complete. The replacement is rejected atomically if one of its headers
-collides with a calculated-field name (case-insensitive), or if a calculated formula
+collides with a calculated-field name after ignoring outer spaces and case, or if a calculated formula
 loses a required field or becomes cyclic. This avoids replacing a formula result with
 an unrelated source column or silently deleting a still-valid value. Rejected edits
 preserve the source, rendered values, workbook identity and undo/redo history.
@@ -118,7 +119,7 @@ and refresh, plus collisions and missing dependencies. Both fail before the corr
 
 Source and calculated values share a name-based storage representation. Repair also
 checks the previous source's canonical headers, including generated duplicate-name
-suffixes, before retaining a calculated value. If its identity is ambiguous, or the
+suffixes and the lookup that ignores outer spaces, before retaining a calculated value. If its identity is ambiguous, or the
 old source can no longer be resolved and a calculated value is selected, repair fails
 without editing anything. Restore the old source reference/headers first so identity
 can be verified; the command never substitutes a formula for an absent source field.

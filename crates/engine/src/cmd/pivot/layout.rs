@@ -1,5 +1,5 @@
 use super::create::source_param;
-use super::fields::{canonical, in_axes, shift_values, update, update_with_source};
+use super::fields::{canonical, in_axes, shift_values, stored_name, update, update_with_source};
 use super::params::{group_param, layout_name};
 use super::{
     Chart, Json, PivotDateGroup, PivotField, PivotFilter, PivotLayout, PivotSort, PivotTable, Result, Session, bad, bool_param, edit, find_pivot,
@@ -71,8 +71,25 @@ pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
         "none" | "manual" | "source" => PivotSort::None,
         o => return Err(bad(C, format!("unknown order `{o}` (asc|desc|none)"))),
     };
+    // Sort by a value field (its caption or source field) instead of by the item labels.
+    let by = str_param(p, "by").map(str::to_string);
     update(s, p, |pt, _, _| {
-        axis_field(C, pt, &field)?.sort = order;
+        let by = match by {
+            Some(b) => Some(
+                pt.values
+                    .iter()
+                    .find(|v| v.name.eq_ignore_ascii_case(&b))
+                    .or_else(|| pt.values.iter().find(|v| v.source_col.eq_ignore_ascii_case(&b)))
+                    .map(|v| v.name.clone())
+                    .ok_or_else(|| bad(C, format!("`{b}` isn't in the values area")))?,
+            ),
+            None => None,
+        };
+        let field = stored_name(pt, &field, "axes");
+        let f = axis_field(C, pt, &field)?;
+        f.sort = order;
+        f.sort_by = by;
+        f.sort_scope.clear();
         Ok(json!({}))
     })
 }
@@ -83,6 +100,7 @@ pub(super) fn group(s: &mut Session, p: &Json) -> Result<Json> {
     let raw = str_param(p, "by").unwrap_or("months");
     let by = group_param(Some(raw)).ok_or_else(|| bad(C, format!("unknown grouping `{raw}` (years|quarters|months|days|none)")))?;
     update(s, p, |pt, src, _| {
+        let field = stored_name(pt, &field, "axes");
         if by != PivotDateGroup::None {
             let c = src.col(&field).ok_or_else(|| bad(C, format!("no field `{field}` in the source data")))?;
             if !src.numeric.get(c).copied().unwrap_or(false) {
@@ -103,6 +121,7 @@ pub(super) fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
     let items: Option<Vec<String>> =
         p.get("items").and_then(Json::as_array).map(|a| a.iter().take(100_000).filter_map(|x| x.as_str().map(str::to_string)).collect());
     update(s, p, |pt, src, wb| {
+        let field = stored_name(pt, &field, "axes");
         let all = match &items {
             Some(v) => v.clone(),
             None => {
@@ -164,7 +183,11 @@ pub(super) fn layout(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         if let Some((on, top)) = subtotals {
+            // Design › Subtotals applies to every field, replacing per-field settings.
             pt.subtotals = on;
+            for f in pt.rows.iter_mut().chain(pt.columns.iter_mut()) {
+                f.subtotal = None;
+            }
             if let Some(t) = top {
                 pt.subtotals_top = t;
             }
@@ -228,6 +251,13 @@ pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// A header can shadow a calculated field through its space-insensitive lookup, even
+/// when several source headers would make the normal source lookup ambiguous.
+fn contains_source_header(headers: &[String], name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    headers.iter().any(|header| header.trim().to_lowercase() == name)
+}
+
 /// Validates calculated-field identities and formulas before accepting a replacement source.
 ///
 /// A colliding source header would otherwise shadow a calculated value during refresh.
@@ -237,7 +267,7 @@ fn validate_replacement_calculated_fields(pt: &PivotTable, src: &pv::Source) -> 
     const C: &str = "pivot.changeSource";
     let set = crate::pivot_calc::CalcSet::new(pt, &src.headers);
     for field in &pt.calculated_fields {
-        if src.col(&field.name).is_some() {
+        if contains_source_header(&src.headers, &field.name) {
             return Err(bad(C, format!("source header conflicts with calculated field `{}`", field.name)));
         }
         let i = set.index(&field.name).ok_or_else(|| bad(C, "too many calculated fields"))?;
@@ -273,7 +303,7 @@ pub(super) fn change_source(s: &mut Session, p: &Json) -> Result<Json> {
             if calculated.index(&value.source_col).is_some()
                 && previous_headers
                     .as_ref()
-                    .is_none_or(|headers| headers.iter().any(String::is_empty) || headers.iter().any(|h| h.eq_ignore_ascii_case(&value.source_col)))
+                    .is_none_or(|headers| headers.iter().any(String::is_empty) || contains_source_header(headers, &value.source_col))
             {
                 return Err(bad(C, format!("cannot identify calculated field `{}` separately from the previous source", value.source_col)));
             }

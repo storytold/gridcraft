@@ -266,20 +266,20 @@ fn repair_preserves_calculated_values_and_their_dependencies() {
 /// Reject replacement headers that shadow calculated fields, or break their dependencies.
 #[test]
 fn repair_rejects_calculated_field_collisions_and_invalid_dependencies_atomically() {
-    for (header, message) in [
-        ("Margin", "source header conflicts with calculated field"),
-        ("mArGiN", "source header conflicts with calculated field"),
-        ("Other", "is invalid with this source"),
+    for (headers, message) in [
+        (["Month", "Amount", "Margin", "Unused"], "source header conflicts with calculated field"),
+        (["Month", "Amount", "mArGiN", "Unused"], "source header conflicts with calculated field"),
+        (["Month", "Amount", " Margin", "Margin "], "source header conflicts with calculated field"),
+        (["Month", "Status", "Other", "Unused"], "is invalid with this source"),
     ] {
         let mut s = broken_report_with_calculated_values();
         // Complete the old headers so the identity guard cannot satisfy these assertions.
         s.execute("cell.set", json!({"cell": "D1", "input": "Unused"})).unwrap();
-        let headers = if header == "Other" { vec!["Month", "Status", "Other"] } else { vec!["Month", "Amount", header] };
-        s.execute("range.setValues", json!({"range": "Q1", "values": [headers, vec!["2026-01", "17", "999"], vec!["2026-02", "23", "999"]]}))
+        s.execute("range.setValues", json!({"range": "Q1", "values": [headers, ["2026-01", "17", "999", "1000"], ["2026-02", "23", "999", "1000"]]}))
             .unwrap();
         s.execute("cell.set", json!({"cell": "Z20", "input": "temporary"})).unwrap();
         s.execute("edit.undo", json!({})).unwrap();
-        rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot": "Repair1", "source": "Sheet1!$Q$1:$S$3"}), message);
+        rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot": "Repair1", "source": "Sheet1!$Q$1:$T$3"}), message);
         assert_eq!(pivot_source(&s, "Repair1"), OLD_SOURCE);
         assert_eq!(value(&s, "H6"), Value::Number(20.0));
         assert_eq!(value(&s, "I6"), Value::Number(40.0));
@@ -311,6 +311,23 @@ fn repair_rejects_ambiguous_previous_source_value_identity() {
         assert_eq!(pivot_source(&s, "Repair1"), old_source);
         assert_eq!(value(&s, "I13"), Value::Number(30.0));
     }
+}
+
+/// A stored name can still refer to the former source column after spaces are added to its header.
+#[test]
+fn repair_rejects_calculated_identity_when_previous_source_header_has_spaces() {
+    let mut s = source();
+    add_report(&mut s, OLD_SOURCE, "Repair1", "G10");
+    s.execute("pivot.calculatedField", json!({"pivot":"Repair1","name":"Margin","formula":"=Amount*0.5","values":false})).unwrap();
+    s.execute("range.setValues", json!({"range":"D1","values":[["Margin"],[10],[20]]})).unwrap();
+    s.execute("pivot.addField", json!({"pivot":"Repair1","field":"Margin","area":"values"})).unwrap();
+    s.execute("range.setValues", json!({"range":"D1","values":[[" Margin "]]})).unwrap();
+    s.execute("pivot.refresh", json!({"pivot":"Repair1"})).unwrap();
+    assert_eq!(value(&s, "I13"), Value::Number(30.0));
+
+    rejects_without_edit(&mut s, "pivot.changeSource", json!({"pivot":"Repair1","source":REPAIRED_SOURCE}), "cannot identify calculated field");
+    assert_eq!(pivot_source(&s, "Repair1"), OLD_SOURCE);
+    assert_eq!(value(&s, "I13"), Value::Number(30.0));
 }
 
 /// Missing source metadata must not make the repair guess whether a value is calculated.

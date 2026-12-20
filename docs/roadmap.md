@@ -1,6 +1,6 @@
 # Roadmap detail
 
-> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-10-28 · **Change:** trivial (clarify the source-repair compatibility scope; protections unchanged) · **Target:** Microsoft Excel (Microsoft 365)
+> **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-20 · **Change:** minor (preserve spaced source headers when repairing PivotTables) · **Target:** Microsoft Excel (Microsoft 365)
 
 Forward-looking plan. The one-page summary is [`ROADMAP.md`](../ROADMAP.md); the ranked work
 list is [`gaps.md`](gaps.md); numbers and method are in
@@ -41,7 +41,7 @@ workflow, would make GridCraft pre-alpha.
 | Open a colleague's XLSX, edit, save, hand it back | partial, not blocking | Typical workbooks open and save with cells, styles, CF, validation, tables, names and pivots; unmodelled parts are dropped with a warning (gap #3); Excel-side repair prompts unverified (gap #1); ~100 MB files fail (#175) | 0 for alpha (gaps #1–#3 are beta gates) |
 | Format and present: number formats, styles, conditional formatting, print or PDF | yes | Full number-format language, 47 cell styles, all CF kinds, Page Break Preview, PDF export and printing. PDF can't carry non-Latin text (gap #5) | 0 |
 | Analyze: sort, filter, tables, PivotTable | yes | Multi-level sort, AutoFilter, tables with totals, PivotTables with field list, layouts, grouping, refresh and XLSX round-trip. Calculated fields done; slicers missing (gap #8) | 0 |
-| Chart the data | partial, not blocking | Column, bar, line, pie, area, scatter, combo, histogram, box, waterfall, funnel, treemap, sunburst and stock charts are created, edited and survive save and reopen; trendlines are drawn; no axis options (gap #4) | 0 for alpha |
+| Chart the data | partial, not blocking | Column, bar, line, pie, area, scatter, combo, histogram, Pareto, box, waterfall, funnel, treemap, sunburst and stock charts are created, edited and survive save and reopen; doughnut charts draw every series as a ring (first series innermost) with editable hole size and first slice angle; trendlines are drawn; no axis options (gap #4) | 0 for alpha |
 | Import and export CSV | yes | Encoding and delimiter detection on read, CSV/TSV write; exports raw rather than displayed values (gap #19) | 0 |
 
 **Passes:** every core workflow works end to end on macOS with save and reopen; the two partial
@@ -120,14 +120,17 @@ to check our files, and Windows machines with the reported GPU drivers.
 - Function coverage: the script method in [function-parity.md](function-parity.md). A
   `cargo xtask functions` that diffs the registry against a checked-in Excel name list would make
   it a CI number (1–2 h).
-- No `cargo xtask scorecard` or `bench` yet.
+- `cargo xtask bench`: recalc, entry, sort and XLSX timings on fixed in-code workbooks, compared
+  with a local baseline (`--save`). No `cargo xtask scorecard` yet.
 
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-20 | minor | Preserve the current pivot refresh behavior and spaced header identities when repairing a source |
 | 2026-10-28 | trivial | Clarify that blank-header source rejection is current GridCraft validation; preserve repair protections and distinguish reported Excel COM behavior |
 | 2026-10-27 | minor | Align PivotTable source repair with the upstream command modules; retain validation, protection and atomic undo/redo |
+| 2026-10-26 | minor | Measuring: `cargo xtask bench` |
 | 2026-10-24 | minor | Reject blank PivotTable source replacements and cover source and undo/redo preservation with a valid active selection |
 | 2026-10-24 | minor | Align PivotTable source repair with current main and the consolidated engine integration-test binary |
 | 2026-10-23 | minor | Measuring: tests run through `cargo xtask test` |
