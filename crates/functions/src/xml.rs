@@ -43,6 +43,9 @@ impl Dom {
 /// Parses `src` as one well-formed XML document; `None` when it isn't or is too big.
 pub(crate) fn parse(src: &str) -> Option<Dom> {
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    if !src.chars().all(is_xml_char) {
+        return None;
+    }
     // XML reads CRLF and a lone CR as one line feed, before any character reference is expanded.
     let normalized;
     let src = if src.contains('\r') {
@@ -82,6 +85,11 @@ fn is_name_start(c: char) -> bool {
 
 fn is_name_char(c: char) -> bool {
     is_name_start(c) || c.is_ascii_digit() || c == '-' || c == '.' || c == '\u{b7}' || c.is_alphanumeric()
+}
+
+/// XML 1.0 `Char`: what a document may contain at all, literally or as a character reference.
+fn is_xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | ' '..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
 }
 
 impl<'a> Parser<'a> {
@@ -126,7 +134,11 @@ impl<'a> Parser<'a> {
     fn document(&mut self) -> Option<()> {
         // An XML declaration is only allowed first.
         if self.rest().starts_with("<?xml") && self.rest().get(5..).is_some_and(|r| r.starts_with([' ', '\t', '\r', '\n', '?'])) {
-            self.until("?>")?;
+            self.pos += "<?xml".len();
+            let body = self.until("?>")?;
+            if !body.trim_start_matches([' ', '\t', '\r', '\n']).starts_with("version") || !body.starts_with([' ', '\t', '\r', '\n']) {
+                return None;
+            }
         }
         loop {
             if self.pos >= self.src.len() {
@@ -143,13 +155,24 @@ impl<'a> Parser<'a> {
 
     fn markup(&mut self) -> Option<()> {
         if self.eat("<!--") {
-            self.until("-->")?;
+            // A comment may not contain `--` or end in `-`.
+            let body = self.until("-->")?;
+            if body.contains("--") || body.ends_with('-') {
+                return None;
+            }
             self.split = true;
         } else if self.eat("<![CDATA[") {
             let data = self.until("]]>")?.to_string();
             self.add_text(&data, true)?;
         } else if self.eat("<?") {
-            self.until("?>")?;
+            // A processing instruction names a target; `xml` is reserved for the declaration, which
+            // is only allowed first.
+            let body = self.until("?>")?;
+            let target = body.split([' ', '\t', '\r', '\n']).next().unwrap_or("");
+            let mut chars = target.chars();
+            if !chars.next().is_some_and(is_name_start) || !chars.all(is_name_char) || target.eq_ignore_ascii_case("xml") {
+                return None;
+            }
             self.split = true;
         } else if self.rest().starts_with("<!") {
             // DOCTYPE (and with it, entity declarations) is not accepted.
@@ -231,6 +254,10 @@ impl<'a> Parser<'a> {
         let rest = self.rest();
         let end = rest.find('<').unwrap_or(rest.len());
         let raw = rest.get(..end)?;
+        // `]]>` may only end a CDATA section.
+        if raw.contains("]]>") {
+            return None;
+        }
         self.pos += end;
         let decoded = decode(raw, false)?;
         self.add_text(&decoded, false)
@@ -292,7 +319,7 @@ fn decode(raw: &str, attribute: bool) -> Option<String> {
                     Some(hex) => u32::from_str_radix(hex, 16).ok()?,
                     None => digits.parse::<u32>().ok()?,
                 };
-                let c = char::from_u32(code).filter(|&c| c == '\t' || c == '\n' || c == '\r' || c >= ' ')?;
+                let c = char::from_u32(code).filter(|&c| is_xml_char(c))?;
                 out.push(c);
             }
         }
@@ -359,6 +386,20 @@ mod tests {
             "<!DOCTYPE a [<!ENTITY e 'x'>]><a>&e;</a>",
             "<a>&#0;</a>",
             "<a>&#xD800;</a>",
+            // A comment holding `--` or ending in `-`.
+            "<a>x<!--a--b--></a>",
+            "<a>x<!-- a ---></a>",
+            // An XML declaration without a version, or anywhere but first; a target-less instruction.
+            "<?xml?><a/>",
+            "<a>x<?xml version='1.0'?></a>",
+            "<a><? x?></a>",
+            // `]]>` outside CDATA.
+            "<r><v>a]]>b</v></r>",
+            // Characters XML excludes, literal or referenced.
+            "<a>&#xFFFE;</a>",
+            "<a>\u{FFFF}</a>",
+            "<a><![CDATA[\u{FFFE}]]></a>",
+            "<a b='\u{FFFE}'/>",
         ] {
             assert!(parse(bad).is_none(), "{bad:?} should not parse");
         }
