@@ -163,7 +163,7 @@ impl ScriptStore {
             Folder::Absent => return Err(StoreError::NoFolder),
             Folder::Path => {
                 std::fs::create_dir_all(&self.root)?;
-                std::fs::OpenOptions::new().read(true).write(true).create(true).open(self.root.join(NAME))?
+                std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(self.root.join(NAME))?
             }
         };
         loop {
