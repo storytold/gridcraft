@@ -792,15 +792,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let (preserved, custom_properties) =
         kept.workbook(&mut cx, &wb_part, data_model.as_deref(), &wb_xml, &file_to_model, libreoffice_ref_syntax.is_some());
     wb.preserved = preserved;
-    let connections_kept = wb
-        .preserved
-        .as_deref()
-        .is_some_and(|p| p.rels.iter().any(|r| r.rel_type.ends_with("/connections") && p.parts.iter().any(|q| q.name == r.target)));
-    for (si, parts) in pending_table_parts {
-        if let Some(sheet) = wb.sheet_mut(si) {
-            keep_table_queries(&mut kept, &mut cx, sheet, &parts, connections_kept);
-        }
-    }
+    restore_table_queries(&mut kept, &mut cx, &mut wb, pending_table_parts);
     // A model part too large to keep makes saving refuse: losing it silently is never acceptable.
     wb.dropped_model = kept.dropped_model();
     crate::document_properties::promote(&mut wb, custom_properties);
