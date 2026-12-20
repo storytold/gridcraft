@@ -66,19 +66,11 @@ pub fn default_palette(theme: &Theme, n: usize) -> Vec<Rgba> {
     (0..n.min(4096)).map(|i| series_color(theme, i)).collect()
 }
 
-/// Splits `Sheet!A1:B2` / `'My Sheet'!$A$1` / `A1:B2` into a sheet index and range.
+/// The sheet and range of a single-area reference or reference-valued name.
 fn parse_ref(wb: &Workbook, sheet: usize, formula: &str) -> Option<(usize, RangeRef)> {
-    let f = formula.trim().trim_start_matches('=').trim();
-    let (sh, addr) = match f.rfind('!') {
-        Some(i) => {
-            let name = f.get(..i)?.trim();
-            let name = gridcraft_core::unquote_sheet(name);
-            (wb.sheet_index(&name)?, f.get(i + 1..)?)
-        }
-        None => (sheet, f),
-    };
-    let r = RangeRef::parse(addr)?;
-    Some((sh, r))
+    let areas = wb.reference_areas(sheet, formula)?;
+    let [area] = areas.as_slice() else { return None };
+    Some(*area)
 }
 
 /// The parts of a union reference `(Sheet1!$A$1:$A$3,Sheet1!$A$5)`, or `None`.
@@ -157,6 +149,17 @@ fn eval_list_in(wb: &Workbook, sheet: usize, formula: &str, limit: usize, depth:
     if f.is_empty() {
         return vec![];
     }
+    if let Some(areas) = wb.reference_areas(sheet, f) {
+        let mut out = Vec::new();
+        for (at, range) in areas {
+            let rest = limit.saturating_sub(out.len());
+            if rest == 0 {
+                break;
+            }
+            out.extend(eval_values(wb, at, &range.to_string(), rest));
+        }
+        return out;
+    }
     if depth < 4
         && let Some(parts) = union_parts(f)
     {
@@ -170,6 +173,11 @@ fn eval_list_in(wb: &Workbook, sheet: usize, formula: &str, limit: usize, depth:
         }
         return out;
     }
+    eval_values(wb, sheet, f, limit)
+}
+
+/// Existing calculation and clipping rules, applied to each resolved reference area.
+fn eval_values(wb: &Workbook, sheet: usize, f: &str, limit: usize) -> Vec<Value> {
     let clipped = clipped_reference(wb, sheet, f, limit);
     match evaluate(wb, sheet, CellRef::default(), clipped.as_deref().unwrap_or(f)) {
         Value::Array(a) => a.iter().take(limit).cloned().collect(),
@@ -183,15 +191,38 @@ fn eval_list_in(wb: &Workbook, sheet: usize, formula: &str, limit: usize, depth:
 /// are followed into their own formulas, the way the evaluator looks them up; each name once per
 /// chart, so a cycle ends. Names nested deeper than [`MAX_NAME_DEPTH`], or more than
 /// [`MAX_NAMES_FOLLOWED`] distinct names, count as volatile: a chart whose stability isn't
-/// established is not cached.
+/// established is not cached. An `INDIRECT` whose target is computed counts as volatile only when
+/// the workbook has a defined name that is volatile, as such a target can reach volatility only
+/// through a name.
 pub fn has_volatile_series(wb: &Workbook, sheet: usize, ch: &Chart) -> bool {
-    let mut seen = Seen::new();
+    has_volatile_series_with(wb, sheet, ch, &mut || has_volatile_name(wb))
+}
+
+/// [`has_volatile_series`] with the answer to "does the workbook have a volatile defined name"
+/// supplied by `names` (see [`has_volatile_name`]), so a caller that checks many formulas of one
+/// workbook can work it out once. `names` is called at most once, and only when a computed
+/// `INDIRECT` target makes it matter.
+pub fn has_volatile_series_with(wb: &Workbook, sheet: usize, ch: &Chart, names: &mut dyn FnMut() -> bool) -> bool {
+    let mut scan = Scan::new(true, names);
     ch.series.iter().any(|s| {
         [s.name.as_deref(), s.categories.as_deref(), Some(s.values.as_str()), s.bubble_sizes.as_deref()]
             .into_iter()
             .flatten()
-            .any(|f| formula_volatile(wb, sheet, f, 0, &mut seen))
+            .any(|f| formula_volatile(wb, sheet, f, 0, &mut scan))
     })
+}
+
+/// Whether formula text `f`, read on `sheet`, calls a volatile function (`NOW`, `TODAY`, `RAND`,
+/// `RANDBETWEEN`, `RANDARRAY`), directly or through the defined names it uses, with the same
+/// rules as [`has_volatile_series`]: a result evaluated from it earlier may be stale.
+pub fn formula_is_volatile(wb: &Workbook, sheet: usize, f: &str) -> bool {
+    formula_is_volatile_with(wb, sheet, f, &mut || has_volatile_name(wb))
+}
+
+/// [`formula_is_volatile`] with the answer of [`has_volatile_name`] supplied by `names`, as for
+/// [`has_volatile_series_with`].
+pub fn formula_is_volatile_with(wb: &Workbook, sheet: usize, f: &str, names: &mut dyn FnMut() -> bool) -> bool {
+    formula_volatile(wb, sheet, f, 0, &mut Scan::new(true, names))
 }
 
 /// Names followed inside names before a formula counts as volatile.
@@ -202,22 +233,98 @@ const MAX_NAMES_FOLLOWED: usize = 64;
 /// Defined names already followed for one chart, each with the sheet its formula is read on.
 type Seen<'a> = Vec<(&'a gridcraft_model::DefinedName, usize)>;
 
-fn formula_volatile<'a>(wb: &'a Workbook, sheet: usize, f: &str, depth: u32, seen: &mut Seen<'a>) -> bool {
+/// State of one volatility check.
+struct Scan<'a, 'n> {
+    seen: Seen<'a>,
+    /// Whether a computed `INDIRECT` target counts (when the workbook has a volatile name). Off
+    /// while the names themselves are checked: a name over `INDIRECT(cell)` is not volatile of
+    /// itself, only what its target can reach.
+    computed_counts: bool,
+    /// Whether the workbook has a volatile name, once worked out.
+    name_volatile: Option<bool>,
+    /// Works out whether the workbook has a volatile name.
+    names: &'n mut dyn FnMut() -> bool,
+}
+
+impl<'n> Scan<'_, 'n> {
+    fn new(computed_counts: bool, names: &'n mut dyn FnMut() -> bool) -> Self {
+        Scan { seen: Vec::new(), computed_counts, name_volatile: None, names }
+    }
+}
+
+/// Whether any defined name of `wb` is volatile or cannot be shown stable, leaving out the
+/// computed `INDIRECT` targets inside names. The answer holds for the workbook as it is: a caller
+/// that keeps it must drop it when the workbook is written.
+pub fn has_volatile_name(wb: &Workbook) -> bool {
+    wb.names.iter().any(|n| {
+        let at = n.scope.unwrap_or(0);
+        let mut unused = || false;
+        let mut scan = Scan::new(false, &mut unused);
+        scan.seen.push((n, at));
+        formula_volatile(wb, at, &n.formula, 1, &mut scan)
+    })
+}
+
+fn formula_volatile<'a>(wb: &'a Workbook, sheet: usize, f: &str, depth: u32, scan: &mut Scan<'a, '_>) -> bool {
     if calls_volatile(f) {
         return true;
     }
-    name_tokens(f).into_iter().any(|t| {
+    // `INDIRECT("Clock")` evaluates the defined name written in its text, so the names in a
+    // literal text argument are followed like the ones written directly.
+    let (literals, computed) = indirect_literals(f);
+    // A computed reference can resolve to a volatile name without mentioning it in the formula.
+    if computed && scan.computed_counts && *scan.name_volatile.get_or_insert_with(&mut *scan.names) {
+        return true;
+    }
+    name_tokens(f).into_iter().chain(literals.iter().flat_map(|l| name_tokens(l))).any(|t| {
         let Some((n, at)) = defined_name(wb, sheet, t) else { return false };
         // Followed already, or being followed (a cycle): a volatile call in it is found there.
-        if seen.iter().any(|&(m, s)| std::ptr::eq(m, n) && s == at) {
+        if scan.seen.iter().any(|&(m, s)| std::ptr::eq(m, n) && s == at) {
             return false;
         }
-        if depth >= MAX_NAME_DEPTH || seen.len() >= MAX_NAMES_FOLLOWED {
+        if depth >= MAX_NAME_DEPTH || scan.seen.len() >= MAX_NAMES_FOLLOWED {
             return true;
         }
-        seen.push((n, at));
-        formula_volatile(wb, at, &n.formula, depth + 1, seen)
+        scan.seen.push((n, at));
+        formula_volatile(wb, at, &n.formula, depth + 1, scan)
     })
+}
+
+/// Literal first arguments of the `INDIRECT` calls in `f`, and whether any call has a target that
+/// needs evaluation. Text with a quote that is never closed (`Bob's sales`) ends the scan.
+fn indirect_literals(f: &str) -> (Vec<String>, bool) {
+    const NAMES: [&str; 4] = ["INDIRECT", "_xlfn.INDIRECT", "_xlws.INDIRECT", "_xlfn._xlws.INDIRECT"];
+    let mut literals = Vec::new();
+    let mut i = 0;
+    while let Some(c) = f[i..].chars().next() {
+        if matches!(c, '"' | '\'') {
+            let Some(end) = quoted_end(f, i, c) else { break };
+            i = end;
+            continue;
+        }
+        if !is_ident_char(c) {
+            i += c.len_utf8();
+            continue;
+        }
+        let start = i;
+        i = ident_end(f, i);
+        if !NAMES.iter().any(|name| f[start..i].eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        let Some(args) = f[i..].trim_start().strip_prefix('(') else { continue };
+        let first = args.trim_start();
+        if !first.starts_with('"') {
+            return (literals, true);
+        }
+        let open = f.len() - first.len();
+        let Some(end) = quoted_end(f, open, '"') else { return (literals, true) };
+        i = end;
+        if !f[i..].trim_start().starts_with([',', ')']) {
+            return (literals, true);
+        }
+        literals.push(f[open + 1..i - 1].replace("\"\"", "\""));
+    }
+    (literals, false)
 }
 
 /// Whether formula text `f` calls one of the volatile functions by name.
@@ -235,7 +342,7 @@ fn calls_volatile(f: &str) -> bool {
 }
 
 fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '.' || c == '\\'
+    c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?')
 }
 
 /// End of the identifier starting at byte `from` of `f`.
@@ -271,6 +378,9 @@ fn name_tokens(f: &str) -> Vec<&str> {
                 continue;
             }
             '\'' => quoted_end(f, i, '\'').unwrap_or(f.len()),
+            '[' if f[start..].starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX) => {
+                ident_end(f, start + gridcraft_formula::WORKBOOK_NAME_PREFIX.len())
+            }
             c if is_ident_char(c) => ident_end(f, i),
             c => {
                 i += c.len_utf8();
@@ -294,6 +404,10 @@ fn name_tokens(f: &str) -> Vec<&str> {
 /// The defined name `t` (`Name` or `Sheet1!Name`) seen from `sheet`, and the sheet its own
 /// formula is read on.
 fn defined_name<'a>(wb: &'a Workbook, sheet: usize, t: &str) -> Option<(&'a gridcraft_model::DefinedName, usize)> {
+    if t.starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+        let (_, _, definition) = wb.parsed_name_reference(sheet, t)?;
+        return Some((definition?, sheet));
+    }
     // `'Bob''s'!Name`: the sheet is unquoted as everywhere else (#2012).
     let (at, bare) = match gridcraft_core::split_sheet(t) {
         (Some(s), bare) => (wb.sheet_index(&s)?, bare),
@@ -316,7 +430,7 @@ fn nums(wb: &Workbook, sheet: usize, formula: &str, limit: usize) -> Vec<Option<
 /// Number format code of the first cell of a reference ("General" when not a reference).
 fn ref_format(wb: &Workbook, sheet: usize, formula: &str) -> String {
     parse_ref(wb, sheet, formula)
-        .and_then(|(sh, r)| wb.sheet(sh).map(|s| wb.styles.get(s.style_id(r.start)).num_fmt.0.to_string()))
+        .and_then(|(sh, r)| wb.sheet(sh).map(|s| wb.styles.get(s.style_id(r.start)).num_fmt.as_str().to_string()))
         .unwrap_or_else(|| "General".into())
 }
 
@@ -361,7 +475,7 @@ fn category_label(wb: &Workbook, src: Option<(&gridcraft_model::Sheet, RangeRef)
         let w = r.width().max(1) as usize;
         let at = r.start.offset((i / w) as i64, (i % w) as i64);
         if let Some(c) = at {
-            let code = &wb.styles.get(s.style_id(c)).num_fmt.0;
+            let code = wb.styles.get(s.style_id(c)).num_fmt.as_str();
             if !code.eq_ignore_ascii_case("general") {
                 return clip_label(&format_value(v, &NumberFormat::parse_cached(code), wb.date_system).text, room);
             }
@@ -404,14 +518,13 @@ fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str, limi
                 CellRef::new(r.start.row.max(end.row.saturating_sub(outer)), r.start.col)
             };
             let r = RangeRef::new(start, end);
-            let prefix = formula.rfind('!').and_then(|i| formula.get(..=i)).unwrap_or("");
             let cap = (r.width() as usize).saturating_mul(r.height() as usize);
-            (Some((sh, r)), Some((format!("{prefix}{r}"), cap)))
+            (Some((sh, r)), Some((sh, r.to_string(), cap)))
         }
         (c, _) => (c, None),
     };
     let vals = match &read {
-        Some((f, cap)) => eval_list_in(wb, sheet, f, *cap, 0),
+        Some((sh, f, cap)) => eval_list_in(wb, *sh, f, *cap, 0),
         None => eval_list_in(wb, sheet, formula, limit, 0),
     };
     let src = cells.and_then(|(sh, r)| wb.sheet(sh).map(|s| (s, r)));
@@ -461,7 +574,7 @@ fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str, limi
 /// Whether `t` names a defined name seen from `sheet` (`Name`, or `Sheet1!Name` looked up on
 /// that sheet), the way the evaluator looks names up.
 fn is_defined_name(wb: &Workbook, sheet: usize, t: &str) -> bool {
-    defined_name(wb, sheet, t).is_some()
+    wb.name_reference(sheet, t).is_some_and(|(_, _, definition)| definition.is_some())
 }
 
 /// A series name: a reference/formula or a defined name (`[0]!Title` in a file) is evaluated,
