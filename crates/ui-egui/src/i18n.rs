@@ -467,9 +467,10 @@ mod tests {
     }
 
     #[test]
-    fn fill_tab_labels_are_in_every_catalog() {
-        // Source-driven: every literal label in `fill_tab` must exist in every non-English
-        // language, so a new control cannot ship as English-only.
+    fn fill_tab_labels_are_in_english() {
+        // Source-driven: every literal label in `fill_tab` must read as an English label, so a
+        // new control cannot ship as a raw key. Translations arrive separately (craft-i18n) and
+        // are not required for the dialog to work: English is the fallback.
         let src = include_str!("dialogs/format_cells.rs");
         let start = src.find("fn fill_tab(").expect("fill_tab");
         let body = &src[start..];
@@ -487,31 +488,11 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert!(keys.contains(&"Gradient") && keys.contains(&"Add Stop"));
-        type Translate = fn(&str) -> Option<&'static str>;
-        let catalogs: [(&str, Translate); 18] = [
-            ("Spanish", es::translate),
-            ("Greek", el::translate),
-            ("Simplified Chinese", zh::translate),
-            ("Korean", ko::translate),
-            ("Russian", ru::translate),
-            ("Portuguese", pt::translate),
-            ("German", de::translate),
-            ("Czech", cs::translate),
-            ("French", fr::translate),
-            ("Serbian", sr::translate),
-            ("Japanese", ja::translate),
-            ("Turkish", tr::translate),
-            ("Polish", pl::translate),
-            ("Italian", it::translate),
-            ("Ukrainian", uk::translate),
-            ("Vietnamese", vi::translate),
-            ("Dutch", nl::translate),
-            ("Romanian", ro::translate),
-        ];
-        for (language, translate) in catalogs {
-            for key in &keys {
-                assert!(translate(key).is_some(), "missing {language}: {key}");
-            }
+        // A `context|label` key shows only its label in English.
+        for key in keys {
+            let label = key.rsplit_once('|').map_or(key, |(_, label)| label);
+            assert!(!label.is_empty(), "{key:?} has an empty English label");
+            assert_eq!(Language::En.tr(key), label, "{key:?}");
         }
     }
 

@@ -85,7 +85,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Cells…",
             ["Home", "Cells", "Format"],
             Some("Cmd+1"),
-            "{range?, style: {font?, fill?: {pattern?, fg?, bg?, gradient?: {kind: {Linear|Path}, stops: [{position, color}]}}, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, protection?}} (partial Style JSON merged in; a fill that names pattern or gradient replaces the old fill)",
+            "{range?, style: {font?, fill?: {pattern?, fg?, bg?, gradient?: {kind: {Linear|Path}, stops: [{position, color}]}}, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, protection?}} (partial Style JSON merged in; a fill that names gradient replaces the old fill, and one that names pattern clears an old gradient but keeps the solid/pattern colours it does not name)",
             has_doc,
             format_cells
         ),
