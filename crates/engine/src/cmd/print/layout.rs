@@ -183,8 +183,12 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
     ));
     let card = s.format.three_d.is_some() && (!matches!(s.fill, gridcraft_model::Color::Auto) || !frame);
     let replaced = camera.is_some() && card && matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
+    // An equation prints in its unrotated anchor rectangle (`draw_shape` is bypassed).
+    let equation = s.kind == gridcraft_model::ShapeKind::Equation;
     let mut pts: Vec<[f64; 2]> = Vec::new();
-    if camera.is_some() {
+    if equation {
+        pts.extend(flat);
+    } else if camera.is_some() {
         pts.extend(flat.into_iter().map(&project));
         if !replaced {
             pts.extend(flat.into_iter().map(&spin));
@@ -192,7 +196,9 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
     } else {
         pts.extend(flat.into_iter().map(&spin));
     }
-    if let Some(td) = &s.format.three_d {
+    if let Some(td) = &s.format.three_d
+        && !equation
+    {
         let depth = (f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0).max(0.0);
         if depth > 0.0 {
             // View-space offset (0.35, 1) x depth, rotated with the shape's own rotation.
