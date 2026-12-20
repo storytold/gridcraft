@@ -213,7 +213,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         .map(|shp| {
             let r = anchor_rect(sh, &shp.anchor);
             let thin = matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow);
-            if !projected_bounds(shp, r, b.scale, b.k).map_or_else(|| visible(r, thin), |p| visible(p, false)) {
+            if !visible(print_bounds(shp, r, b.scale, b.k), thin) {
                 return 0;
             }
             required_text_room(shp, place(r).2, b.scale, b.k)
@@ -224,7 +224,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         // A rotated camera projects the card and letters outside the anchor, so judge the shape
         // by its projected bounds; a shape whose projection cannot reach the page still skips.
         let thin = matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow);
-        let shown = projected_bounds(shp, r, b.scale, b.k).map_or_else(|| visible(r, thin), |p| visible(p, false));
+        let shown = visible(print_bounds(shp, r, b.scale, b.k), thin);
         if !shown {
             continue;
         }
@@ -599,7 +599,7 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
 }
 
 /// The sheet-space AABB of a 3-D shape's projected card, or `None` without a camera rotation.
-fn projected_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64), scale: f32, k: f32) -> Option<(f64, f64, f64, f64)> {
+fn projected_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64)) -> Option<(f64, f64, f64, f64)> {
     let rot = shp.format.three_d.as_ref()?.scene.as_ref()?.camera.rotation.as_ref()?;
     if rot.x == 0.0 && rot.y == 0.0 && rot.z == 0.0 {
         return None;
@@ -615,11 +615,20 @@ fn projected_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, 
         (min_x, min_y) = (min_x.min(p[0]), min_y.min(p[1]));
         (max_x, max_y) = (max_x.max(p[0]), max_y.max(p[1]));
     }
-    // The extrusion copies travel up to `depth` beyond the front in view space, rotated with the
-    // shape; inflate the bounds by that reach so a shape whose sides reach the band is kept.
-    let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);
-    let reach = depth.abs() * 1.1;
-    Some((f64::from(min_x - reach), f64::from(min_y - reach), f64::from(max_x - min_x + reach * 2.0), f64::from(max_y - min_y + reach * 2.0)))
+    Some((f64::from(min_x), f64::from(min_y), f64::from(max_x - min_x), f64::from(max_y - min_y)))
+}
+
+/// The bounds a shape can paint into: its camera-projected card (or anchor) grown by the
+/// extrusion reach, which exists with or without a camera rotation.
+fn print_bounds(shp: &gridcraft_model::Shape, r: (f64, f64, f64, f64), scale: f32, k: f32) -> (f64, f64, f64, f64) {
+    let (x, y, w, h) = projected_bounds(shp, r).unwrap_or(r);
+    let reach = if shp.format.three_d.is_some() {
+        let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);
+        f64::from(depth.abs() * 1.1)
+    } else {
+        0.0
+    };
+    (x - reach, y - reach, w + reach * 2.0, h + reach * 2.0)
 }
 
 /// Rotates a card corner around `center` by the camera rotation, foreshortening the axes the
@@ -766,6 +775,28 @@ mod tests {
         hollow.fill = gridcraft_model::Color::Auto;
         let stroked = required_text_room(&hollow, 200.0, 1.0, 1.0);
         assert!(stroked < decorated, "a stroked outline reserves less than eight filled copies");
+    }
+
+    #[test]
+    fn unrotated_3d_bounds_include_the_extrusion_reach() {
+        let mut shp = gridcraft_model::Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: gridcraft_model::Anchor::default(),
+            fill: gridcraft_model::Color::Auto,
+            line: gridcraft_model::Color::Auto,
+            text: "A".into(),
+            format: gridcraft_model::ShapeFormat::default(),
+            rotation: 0.0,
+            math: Default::default(),
+        };
+        let r = (0.0, 0.0, 10.0, 10.0);
+        assert_eq!(print_bounds(&shp, r, 1.0, 1.0), r, "no 3-D, no reach");
+        shp.format.three_d =
+            Some(gridcraft_model::Shape3d { format: gridcraft_model::Sp3d { extrusion_height: Some(100.0), ..Default::default() }, scene: None });
+        let b = print_bounds(&shp, r, 1.0, 1.0);
+        assert_eq!((b.0, b.1), (-110.0, -110.0), "an unrotated extrusion still reaches 110 units");
+        assert_eq!((b.2, b.3), (230.0, 230.0), "both sides of the anchor grow by the reach");
     }
 
     #[test]
