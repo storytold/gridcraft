@@ -373,7 +373,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Ingrandisci",
         "Restore Down" => "Ripristina",
         "Close" => "Chiudi",
-        "Exit" => "Esci",
         "Options" => "Opzioni",
         "Blank workbook" => "Cartella di lavoro vuota",
         "Recent" => "Recenti",

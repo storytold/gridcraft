@@ -15,18 +15,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Cursor, Read as _};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use gridcraft_engine::calc::{Calc, Key};
 use gridcraft_engine::cmd::inspect::value_json;
-use gridcraft_engine::core::{CellError, CellRef, Region, Value};
+use gridcraft_engine::core::{CellError, CellRef, Value};
 use gridcraft_engine::formula::{Expr, quote_sheet};
 use gridcraft_engine::model::{Cell, Sheet, Workbook};
 use serde_json::{Value as Json, json};
 
-use crate::args::CheckArgs;
-use crate::commands::{number_text, pretty};
-use crate::error::{CliError, unicode};
-use crate::{Io, outln};
+use super::{Args, USAGE, number_text, pretty};
 
 mod calc;
 mod fidelity;
@@ -60,14 +58,11 @@ pub struct Options {
     pub tolerance: f64,
     /// Most examples listed per file and category.
     pub max_report: usize,
-    /// The runtime regional format, applied before formula recalculation and round-trip comparison.
-    pub region: &'static Region,
 }
 
 impl Default for Options {
-    /// Use the standard comparison tolerance, report limit and canonical formula region.
     fn default() -> Self {
-        Options { tolerance: 1e-9, max_report: 20, region: gridcraft_engine::core::region::default_region() }
+        Options { tolerance: 1e-9, max_report: 20 }
     }
 }
 
@@ -192,19 +187,34 @@ impl Diffs {
 
 // ---------------------------------------------------------------- entry point
 
-/// `check <file-or-dir>... [--json] [--tolerance X] [--max-report N] [--region TAG]`.
-/// Exit 0 when every file opens,
+/// `check <file-or-dir>... [--json] [--tolerance X] [--max-report N]`. Exit 0 when every file opens,
 /// every checked formula matches and every round trip is clean; 1 otherwise; 2 on a usage error.
-pub(crate) fn run(a: &CheckArgs, io: &mut Io) -> Result<i32, CliError> {
-    let mut opts = Options { region: a.region.unwrap_or_else(gridcraft_engine::core::region::default_region), ..Options::default() };
-    if let Some(t) = a.tolerance {
-        opts.tolerance = t;
+pub fn main(args: &[String]) -> ExitCode {
+    let usage = |e: String| {
+        eprintln!("gridcraft-cli: {e}\n{USAGE}");
+        ExitCode::from(2)
+    };
+    let a = match Args::parse(args, &["tolerance", "max-report"], &["json"]) {
+        Ok(a) => a,
+        Err(e) => return usage(e),
+    };
+    if a.positional.is_empty() {
+        return usage("missing <file-or-dir>".into());
     }
-    if let Some(n) = a.max_report {
-        opts.max_report = n;
+    let mut opts = Options::default();
+    if let Some(t) = a.opt("tolerance") {
+        match t.parse::<f64>() {
+            Ok(t) if t.is_finite() && t >= 0.0 => opts.tolerance = t,
+            _ => return usage(format!("--tolerance needs a number ≥ 0, not `{t}`")),
+        }
     }
-    let inputs: Vec<String> = a.inputs.iter().map(|p| unicode(p).map(str::to_owned)).collect::<Result<_, _>>()?;
-    let Discovery { files, failures: mut reports, .. } = collect_inputs(&inputs);
+    if let Some(n) = a.opt("max-report") {
+        match n.parse::<usize>() {
+            Ok(n) => opts.max_report = n,
+            Err(_) => return usage(format!("--max-report needs a whole number, not `{n}`")),
+        }
+    }
+    let Discovery { files, failures: mut reports, .. } = collect_inputs(&a.positional);
     reports.extend(files.iter().map(|p| {
         let path = p.to_string_lossy().into_owned();
         match gridcraft_engine::io::read_file(&path) {
@@ -212,12 +222,12 @@ pub(crate) fn run(a: &CheckArgs, io: &mut Io) -> Result<i32, CliError> {
             Err(e) => FileReport { path, error: Some(e.to_string()), ..Default::default() },
         }
     }));
-    if a.json {
-        outln!(io, "{}", pretty(&report_json(&reports, &opts)));
+    if a.has("json") {
+        outln!("{}", pretty(&report_json(&reports, &opts)));
     } else {
-        print_human(io, &reports, &opts)?;
+        print_human(&reports, &opts);
     }
-    Ok(if !files.is_empty() && reports.iter().all(FileReport::is_clean) { 0 } else { 1 })
+    if !files.is_empty() && reports.iter().all(FileReport::is_clean) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 #[derive(Default)]
@@ -226,9 +236,6 @@ struct Discovery {
     /// Identity (dev+inode) of each collected file, so a rescan reached by a shallower path doesn't add it twice.
     #[cfg(unix)]
     file_ids: std::collections::HashSet<(u64, u64)>,
-    /// Shallowest depth at which each directory identity was scanned.
-    #[cfg(unix)]
-    directory_depths: std::collections::HashMap<(u64, u64), usize>,
     failures: Vec<FileReport>,
 }
 
@@ -253,16 +260,11 @@ impl Discovery {
 /// (`~$…`) are skipped.
 fn collect_inputs(inputs: &[String]) -> Discovery {
     let mut out = Discovery::default();
+    let mut seen = std::collections::HashMap::new();
     for i in inputs {
         let p = PathBuf::from(i);
         if p.is_dir() {
-            if !walk(
-                &p,
-                0,
-                &mut out,
-                #[cfg(unix)]
-                false,
-            ) {
+            if !walk(&p, 0, false, &mut out, &mut seen) {
                 break;
             }
         } else if !out.add_file(p) {
@@ -278,9 +280,11 @@ fn collect_inputs(inputs: &[String]) -> Discovery {
     out
 }
 
-/// Returns false only when the global file budget stops traversal. On Unix, `rescan` is set below
-/// a directory reached again from a shallower path, where already collected files are skipped.
-fn walk(dir: &Path, depth: usize, out: &mut Discovery, #[cfg(unix)] mut rescan: bool) -> bool {
+/// Returns false only when the global file budget stops traversal. `seen` holds the shallowest
+/// depth each directory was scanned from; `rescan` is set below a directory reached again from a
+/// shallower path (its depth-limited subtree may now fit), where already collected files are skipped.
+#[cfg_attr(not(unix), allow(unused_mut))]
+fn walk(dir: &Path, depth: usize, mut rescan: bool, out: &mut Discovery, seen: &mut std::collections::HashMap<(u64, u64), usize>) -> bool {
     // A directory is visited once by identity (dev+inode on unix) unless reached from a shallower
     // path: several links to the same directory are aliases, not exponential branches of the scan
     // (each directory is scanned at most MAX_DEPTH + 1 times). Other platforms keep the depth cap only.
@@ -291,13 +295,13 @@ fn walk(dir: &Path, depth: usize, out: &mut Discovery, #[cfg(unix)] mut rescan: 
             let identity = (m.dev(), m.ino());
             // A directory past the depth limit is not scanned, so it is not recorded: asked for
             // by name later, it is walked from depth 0.
-            match out.directory_depths.get(&identity) {
+            match seen.get(&identity) {
                 Some(&shallowest) if shallowest <= depth => return true,
                 Some(_) => rescan = true,
                 None => {}
             }
             if depth <= MAX_DEPTH {
-                out.directory_depths.insert(identity, depth);
+                seen.insert(identity, depth);
             }
         }
     }
@@ -333,13 +337,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Discovery, #[cfg(unix)] mut rescan: 
             }
         };
         if metadata.is_dir() {
-            if !walk(
-                &p,
-                depth + 1,
-                out,
-                #[cfg(unix)]
-                rescan,
-            ) {
+            if !walk(&p, depth + 1, rescan, out, seen) {
                 return false;
             }
         } else if p.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("xlsx") || e.eq_ignore_ascii_case("xlsm")) {
@@ -369,19 +367,17 @@ pub fn check_bytes(path: &str, bytes: &[u8], opts: &Options) -> FileReport {
     })
 }
 
-/// Open and recalculate a workbook in the selected region before comparing caches and round trips.
 fn check_inner(path: &str, bytes: &[u8], opts: &Options) -> FileReport {
     // GETPIVOTDATA needs the engine's pivot indexer; without it every such cell reads #REF!.
     let _ = gridcraft_engine::model::PIVOT_INDEXER.set(gridcraft_engine::pivot::index_cells);
     let mut report = FileReport { path: path.to_string(), ..Default::default() };
-    let (mut cached, warnings) = match gridcraft_engine::io::open_bytes(path, bytes) {
+    let (cached, warnings) = match gridcraft_engine::io::open_bytes(path, bytes) {
         Ok(x) => x,
         Err(e) => {
             report.error = Some(e.to_string());
             return report;
         }
     };
-    cached.region = opts.region;
     report.warnings = warnings;
     let mut fresh = cached.clone();
     let mut calc = Calc::new();

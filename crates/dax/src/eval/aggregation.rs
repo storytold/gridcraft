@@ -10,6 +10,7 @@
 //! BLANK to 0 (Microsoft's DAX example averages 1, 20, "n/a", BLANK, TRUE as 22/5), so only a
 //! column with no rows at all is BLANK; `DISTINCTCOUNTNOBLANK` drops BLANK before counting
 //! distinct values.
+#![allow(unused_imports)]
 
 use super::*;
 

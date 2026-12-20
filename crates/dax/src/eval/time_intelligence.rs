@@ -1,4 +1,5 @@
 //! Time-intelligence functions.
+#![allow(unused_imports)]
 
 mod ranges;
 mod totals;

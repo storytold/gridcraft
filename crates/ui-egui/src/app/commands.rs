@@ -6,16 +6,7 @@ use super::{
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
-        // All UI entry points share this boundary: remember a border preset only
-        // after the engine accepts it. Without a preset, the engine uses "bottom".
-        let border_preset =
-            if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
         let r = self.run_command(id, params);
-        if r.is_ok()
-            && let Some(preset) = border_preset
-        {
-            self.grid.last_border = preset;
-        }
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that GridCraft's copy is newer while that text is still there.
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {
@@ -135,21 +126,6 @@ impl SheetApp {
                 None => self.notice = Some(Notice { text: scan.into(), kind: NoticeKind::Warning, action: None }),
             }
         }
-        // Formatting that is kept but not drawn would otherwise look like it did nothing.
-        if id == "home.formatCells"
-            && let Ok(r) = &r
-            && let Some(warning) = r.get("warnings").and_then(|w| w.get(0)).and_then(Json::as_str)
-        {
-            let text = self.ui.language.tr(warning).to_string();
-            match self.notice.as_mut() {
-                Some(n) if n.text.contains(&text) => {}
-                Some(n) => {
-                    n.text = format!("{} {text}", n.text);
-                    n.kind = NoticeKind::Warning;
-                }
-                None => self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: None }),
-            }
-        }
         r
     }
 
@@ -187,12 +163,6 @@ impl SheetApp {
             self.ui.ribbon_tab = "View".into();
             self.ui.ribbon_collapsed = false;
             self.open_switch_windows = true;
-            return;
-        }
-        // Default Zoom for New Workbooks with no percent (command search) opens the Options page,
-        // where it is chosen; programmatic callers of `run` get the current value back.
-        if id == "view.defaultZoom" && params.get("percent").is_none() {
-            self.open_backstage(backstage::Page::Options);
             return;
         }
         // A menu-style save that would lose something asks first; programmatic callers of `run`
@@ -315,10 +285,6 @@ impl SheetApp {
                 self.ui.autocomplete = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.autocomplete);
                 Ok(json!({"on": self.ui.autocomplete}))
             }
-            "options.editDirectlyInCells" => {
-                self.ui.edit_directly_in_cells = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.edit_directly_in_cells);
-                Ok(json!({"on": self.ui.edit_directly_in_cells}))
-            }
             "options.agents" => self.agents_option(p),
             "options.highlightActiveRow" => {
                 self.ui.highlight_active_row = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.highlight_active_row);
@@ -378,11 +344,6 @@ impl SheetApp {
                     None => self.open_backstage(backstage::Page::Home),
                 }
                 Ok(json!({"page": self.backstage.as_ref().map(|b| b.page.id())}))
-            }
-            "ui.clearRecentFiles" => {
-                self.ui.recent.clear();
-                self.clear_recent_backstage_metadata();
-                Ok(Json::Null)
             }
             "ui.dialog" => {
                 let name = p.get("name").and_then(Json::as_str).unwrap_or("");
@@ -527,11 +488,8 @@ impl SheetApp {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
                         self.run_or_alert("file.save", json!({"path": path}));
                     }
-                } else if self.services.download.is_some() {
-                    let save_as = params.get("saveAs").and_then(Json::as_bool).unwrap_or(true);
-                    if !self.hold_save(SaveRequest::Download { save_as }) {
-                        self.download_workbook("xlsx", save_as);
-                    }
+                } else if self.services.download.is_some() && !self.hold_save(SaveRequest::Download) {
+                    self.download_workbook("xlsx");
                 }
             }
             // The notice AutoSave holds back with: Save asks what the notice says.
@@ -577,7 +535,7 @@ impl SheetApp {
             return;
         }
         match &mut self.backstage {
-            Some(b) => b.select_page(page, true),
+            Some(b) => b.page = page,
             None => self.backstage = Some(backstage::Backstage::new(page)),
         }
     }

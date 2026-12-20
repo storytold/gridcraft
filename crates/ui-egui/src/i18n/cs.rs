@@ -284,7 +284,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Maximalizovat",
         "Restore Down" => "Obnovit dolů",
         "Close" => "Zavřít",
-        "Exit" => "Ukončit",
         "Options" => "Možnosti",
         "Account" => "Účet",
         "Product Information" => "Informace o produktu",

@@ -64,7 +64,6 @@ const EXCLUDED: &[(&str, &str)] = &[
     ("insert.picture", "reads files"),
     ("pageLayout.background", "reads files"),
     ("formulas.calculationOptions", "manual and iterative calculation differ from a full recalc by design"),
-    ("app.region", "runtime formula interpretation changes values outside undo and is not saved in XLSX; covered by regional date tests"),
 ];
 
 // ---------------------------------------------------------------- deterministic randomness
@@ -536,7 +535,7 @@ fn watch_list(wb: &Workbook) -> Option<&str> {
 fn canonical(wb: &Workbook) -> Workbook {
     let mut wb = wb.clone();
     wb.set_active_sheet(0);
-    wb.names_mut().retain(|n| n.name != WATCH_NAME);
+    wb.names.retain(|n| n.name != WATCH_NAME);
     for sh in wb.sheets.iter_mut() {
         let sh = Arc::make_mut(sh);
         sh.view_active = CellRef::default();

@@ -283,7 +283,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Ekranı kapla",
         "Restore Down" => "Önceki boyuta getir",
         "Close" => "Kapat",
-        "Exit" => "Çıkış",
         "Options" => "Seçenekler",
         "Blank workbook" => "Boş çalışma kitabı",
         "Recent" => "Son Kullanılanlar",

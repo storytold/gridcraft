@@ -604,8 +604,6 @@ pub struct FieldOptions<'a> {
     pub keep_escape: bool,
     /// Puts the caret here (a char index) before the pass's input: the caller changed the text.
     pub caret: Option<usize>,
-    /// The other end of the selection when setting the caret; defaults to the caret itself.
-    pub anchor: Option<usize>,
     /// The field's name for screen readers.
     pub name: &'a str,
     /// A byte range underlined in the error colour (see [`underline`]).
@@ -622,7 +620,6 @@ impl FieldOptions<'_> {
             stop: &|_| false,
             keep_escape: false,
             caret: None,
-            anchor: None,
             // The editor is a generic code field, so the name is not part of the UI's translated
             // strings unless the caller gives one.
             name: "Code Editor",
@@ -661,10 +658,9 @@ pub fn code_field(ui: &mut Ui, id: egui::Id, text: &mut String, options: &FieldO
     if let Some(caret) = options.caret {
         let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
         let caret = caret.min(count);
-        let anchor = options.anchor.unwrap_or(caret).min(count);
-        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(anchor), CCursor::new(caret))));
+        state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(caret))));
         state.store(ui.ctx(), id);
-        edited = Some(Edit { anchor, caret });
+        edited = Some(Edit { anchor: caret, caret });
     }
     if focused {
         let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();

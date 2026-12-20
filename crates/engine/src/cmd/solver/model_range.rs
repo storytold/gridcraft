@@ -279,19 +279,18 @@ pub(super) fn reset_model(s: &mut Session, _p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let active = d.wb.active_sheet();
     let removed = d.wb.names.iter().filter(|n| is_sheet_model_name(n, active)).count();
-    let mut after = d.wb.names.to_vec();
+    let mut after = d.wb.names.clone();
     after.retain(|n| !is_sheet_model_name(n, active));
     let masked = {
         let mut probe = (*d.wb).clone();
-        *probe.names_mut() = after;
+        probe.names = after;
         saved_model(&probe, active).is_some()
     };
     if removed > 0 || masked {
         edit(s, |cx| {
-            let mut names = cx.wb.names_mut();
-            names.retain(|n| !is_sheet_model_name(n, active));
+            cx.wb.names.retain(|n| !is_sheet_model_name(n, active));
             if masked {
-                names.push(DefinedName {
+                cx.wb.names.push(DefinedName {
                     name: "solver_opt".into(),
                     scope: Some(active),
                     formula: "\"\"".into(),

@@ -4,35 +4,9 @@ use super::controls::{
 };
 use super::galleries::{cell_style_gallery, table_gallery};
 use super::{
-    HAlign, Icon, Key, Modifiers, Rect, SheetApp, Style, Tokens, Ui, VAlign, big_button, big_split_button, color_palette, icon_button, json,
-    keytip_table, small_button, small_split_button, split_button, theme, toggle_button, vec2,
+    HAlign, Icon, Key, Modifiers, Rect, SheetApp, Style, Tokens, Ui, VAlign, big_button, color_palette, icon_button, json, keytip_table,
+    small_button, small_split_button, split_button, theme, toggle_button, vec2,
 };
-
-/// The Borders menu: label and the preset the item applies.
-const BORDER_MENU: [(&str, &str); 14] = [
-    ("Bottom Border", "bottom"),
-    ("Top Border", "top"),
-    ("Left Border", "left"),
-    ("Right Border", "right"),
-    ("No Border", "none"),
-    ("All Borders", "all"),
-    ("Outside Borders", "outside"),
-    ("Thick Outside Borders", "thickOutside"),
-    ("Bottom Double Border", "doubleBottom"),
-    ("Thick Bottom Border", "thickBottom"),
-    ("Top and Bottom Border", "topBottom"),
-    ("Top and Thick Bottom Border", "topThickBottom"),
-    ("Top and Double Bottom Border", "topDoubleBottom"),
-    ("Inside Borders", "inside"),
-];
-
-/// Labels of the presets the menu does not list but commands can apply, for the button's name.
-const BORDER_EXTRA_LABELS: [(&str, &str); 4] = [
-    ("Inside Horizontal Border", "insideHorizontal"),
-    ("Inside Vertical Border", "insideVertical"),
-    ("Diagonal Down Border", "diagonalDown"),
-    ("Diagonal Up Border", "diagonalUp"),
-];
 
 /// The Accounting Number Format dropdown: label and the code Excel applies for that symbol.
 const ACCOUNTING_SYMBOLS: &[(&str, &str)] = &[
@@ -49,25 +23,47 @@ const ACCOUNTING_SYMBOLS: &[(&str, &str)] = &[
     ("₽ Russian", "_-[$₽-419]* #,##0.00_-;-[$₽-419]* #,##0.00_-;_-[$₽-419]* \"-\"??_-;_-@_-"),
 ];
 
-fn paste_menu(app: &mut SheetApp, ui: &mut Ui) {
-    let (paste, paste_arrow) = big_split_button(ui, Icon::Paste, "Paste", "Paste");
+/// Draws the Home tab: clipboard/paste menu, font, alignment, number, style, cell and editing commands with keytips.
+pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    let st = active_style(app);
+    // Clipboard
+    let paste = big_button(ui, Icon::Paste, "Paste", "Paste", true);
+    paste.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Paste"));
     for sequence in
         keytip_table::group_extension(app.keytips.prefix().unwrap_or_default(), &["edit.paste", "edit.pasteSpecial", "dialog:pasteSpecial"])
     {
-        keytip(app, ui, sequence, paste_arrow.rect.center_bottom());
+        keytip(app, ui, sequence, paste.rect.center_bottom());
     }
     if paste.clicked() {
         app.paste_from_clipboard();
     }
     let paste_keys = matches!(app.keytips.prefix(), Some("HV" | "E"));
-    let context_click = paste.secondary_clicked() || paste_arrow.secondary_clicked();
-    let arrow_clicked = paste_arrow.clicked();
-    let focus_id = paste_arrow.id.with("return_focus_to_arrow");
-    if paste_keys || context_click || arrow_clicked {
-        let keyboard_opened = arrow_clicked && !paste_keys && !context_click && !paste_arrow.clicked_by(egui::PointerButton::Primary);
-        ui.ctx().data_mut(|data| data.insert_temp(focus_id, keyboard_opened));
+    // Keep a keyboard-opened menu anchored to the button when a pointer click
+    // cancels keytips, so its items remain in place and can still be clicked.
+    let anchor_id = paste.id.with("keytip_anchor");
+    // Query response state before taking the egui context write lock.
+    // Calling secondary_clicked() inside data_mut can deadlock.
+    let paste_secondary_clicked = paste.secondary_clicked();
+    let anchored = ui.ctx().data_mut(|data| {
+        let anchored = if paste_keys {
+            true
+        } else if paste_secondary_clicked {
+            false
+        } else {
+            data.get_temp::<bool>(anchor_id).unwrap_or(false)
+        };
+        data.insert_temp(anchor_id, anchored);
+        anchored
+    });
+    let mut paste_popup = egui::Popup::context_menu(&paste);
+    if anchored {
+        paste_popup = paste_popup.anchor(&paste);
     }
-    let menu = egui::Popup::menu(&paste_arrow).open_memory(popup_command(paste_keys || context_click, arrow_clicked)).show(|ui| {
+    if paste_keys {
+        paste_popup = paste_popup.open_memory(egui::SetOpenCommand::Bool(true));
+    }
+    paste_popup.show(|ui| {
         menu_items(
             app,
             ui,
@@ -83,34 +79,6 @@ fn paste_menu(app: &mut SheetApp, ui: &mut Ui) {
             ],
         );
     });
-    let menu_open = menu.is_some_and(|menu| {
-        if ui.input(|input| input.key_pressed(Key::Escape)) && app.keytips.prefix().is_none() {
-            if ui.ctx().data(|data| data.get_temp::<bool>(focus_id)).unwrap_or(false) {
-                paste_arrow.request_focus();
-            } else {
-                // The grid takes over when there is no other focused widget.
-                ui.memory_mut(|memory| {
-                    if let Some(focused) = memory.focused() {
-                        memory.surrender_focus(focused);
-                    }
-                });
-                let _ = crate::framework::consume_escape(ui.ctx());
-            }
-        }
-        !menu.response.should_close()
-    });
-    ui.ctx().accesskit_node_builder(paste_arrow.id, |node| {
-        node.set_has_popup(egui::accesskit::HasPopup::Menu);
-        node.set_expanded(menu_open);
-    });
-}
-
-/// Draws the Home tab: clipboard/paste menu, font, alignment, number, style, cell and editing commands with keytips.
-pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
-    let st = active_style(app);
-    // Clipboard
-    paste_menu(app, ui);
     ui.vertical(|ui| {
         let __k = icon_button(ui, Icon::Cut, t.text, "Cut", vec2(26.0, 23.0));
         control_keytip(app, ui, &__k, "edit.cut");
@@ -184,16 +152,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             if __k.clicked() {
                 act(app, "home.strikethrough", json!({}));
             }
-            // The face shows the preset a click applies, so its name is part of the control's state.
-            let border_state = BORDER_MENU
-                .iter()
-                .chain(&BORDER_EXTRA_LABELS)
-                .find(|(_, preset)| *preset == app.grid.last_border)
-                .map_or(app.grid.last_border.as_str(), |(label, _)| *label);
-            let border_state = app.ui.language.tr(border_state).to_owned();
-            let (b, ba) = crate::widgets::split_button_with_icon(ui, None, "Borders", Some(&border_state), |painter, rect, color| {
-                crate::border_preview::paint_preset_icon(painter, rect, &app.grid.last_border, color);
-            });
+            let (b, ba) = split_button(ui, Icon::Borders, None, "Borders");
             control_keytip(app, ui, &ba, "home.borders");
             if b {
                 act(app, "home.borders", json!({"preset": app.grid.last_border.clone()}));
@@ -204,12 +163,28 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             let prefix = app.keytips.prefix().unwrap_or_default().to_owned();
             let keyed = keytip_table::opens_menu(&prefix, "home.borders");
             egui::Popup::menu(&ba).open_memory(popup_command(keyed, ba.clicked())).show(|ui| {
-                for (label, preset) in BORDER_MENU {
+                for (label, preset) in [
+                    ("Bottom Border", "bottom"),
+                    ("Top Border", "top"),
+                    ("Left Border", "left"),
+                    ("Right Border", "right"),
+                    ("No Border", "none"),
+                    ("All Borders", "all"),
+                    ("Outside Borders", "outside"),
+                    ("Thick Outside Borders", "thickOutside"),
+                    ("Bottom Double Border", "doubleBottom"),
+                    ("Thick Bottom Border", "thickBottom"),
+                    ("Top and Bottom Border", "topBottom"),
+                    ("Top and Thick Bottom Border", "topThickBottom"),
+                    ("Top and Double Bottom Border", "topDoubleBottom"),
+                    ("Inside Borders", "inside"),
+                ] {
                     let item = crate::border_preview::preset_button(ui, label, preset);
                     if let Some(sequence) = keytip_table::item_letter_with(&prefix, "home.borders", &json!({"preset": preset})) {
                         keytip(app, ui, sequence, egui::pos2(item.rect.right() - 10.0, item.rect.center().y));
                     }
                     if item.clicked() {
+                        app.grid.last_border = preset.to_string();
                         act(app, "home.borders", json!({"preset": preset}));
                     }
                 }
@@ -699,8 +674,6 @@ fn size_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     }
 }
 
-/// Shows the Home ribbon's number-format choices with previews.
-/// Accounting previews use the saved currency and symbol position to match the applied format.
 fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let code = st.num_fmt.as_str().to_string();
     let kind = gridcraft_engine::display::number_format(&code).kind();
@@ -714,12 +687,8 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let items: Vec<(&str, String)> = names
         .iter()
         .map(|n| {
-            let code = if *n == "Accounting" {
-                gridcraft_engine::cmd::format::preferred_accounting_format(&app.session.prefs)
-            } else {
-                gridcraft_engine::cmd::format::format_code_for(n).to_string()
-            };
-            let preview = app.session.active().map(|d| gridcraft_engine::display::format(&sample, &code, &d.wb).text).unwrap_or_default();
+            let code = gridcraft_engine::cmd::format::format_code_for(n);
+            let preview = app.session.active().map(|d| gridcraft_engine::display::format(&sample, code, &d.wb).text).unwrap_or_default();
             (*n, format!("{:<12}   {preview}", lang.tr(n)))
         })
         .chain(std::iter::once(("__more", format!("{:>12}", lang.tr("More Number Formats…")))))

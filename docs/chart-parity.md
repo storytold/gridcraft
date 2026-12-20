@@ -53,7 +53,7 @@ Sources: `crates/model/src/features.rs` (`ChartKind`, `Chart`, `Series`), `crate
 | Up/down bars, high-low lines, drop lines, series lines | yes | **missing** |
 | Data table under the chart | yes | yes for column, bar, line, area and compatible combo charts: live formatted values, blank cells, grouped category headers, optional legend keys, horizontal/vertical borders and outline; native `c:dTable` XLSX round-trip; shared UI/print/PDF rendering |
 | Per-series / per-point fill, line, marker, effects | Format pane for every element | series colour only; Format Chart pane covers chart-level options |
-| Chart styles and colour palettes | ~16 styles × colour sets | new charts use Excel style 2; chart.set preserves requested legacy style IDs 1–48 and loaded XLSX styles are preserved; GridCraft does not offer or render the full Excel style catalogue, and uses its own palettes |
+| Chart styles and colour palettes | ~16 styles × colour sets | style number stored, own palettes |
 | Chart sheets | yes | **kept, not editable**: not shown, and written back unchanged in their place on save (#727); left out when a sheet they plot is deleted or renamed. No F11 / Move Chart > New sheet |
 | Chart templates (`.crtx`) | yes | **missing** |
 | Recommended Charts | yes | dialog with recommendations from the data's shape (own heuristic) and an All Charts list, live previews (#215) |
@@ -94,11 +94,11 @@ refreshed when cells change (#1677). That is the main reason charts are **~30% r
 edits a chart from an Excel workbook still gets a simpler chart back (#1675).
 
 Series data, categories and names may refer to defined names, as dynamic (OFFSET) ranges do:
-Excel writes a workbook-scoped name as `[0]!Name` in `<c:f>`. GridCraft keeps that qualifier
-when loading and saving so sheet-scoped names cannot shadow it. Sheet-scoped names are written
-as `Sheet!Name`. With a bare name in `<c:f>`, Excel draws the whole chart blank without a
-repair prompt (observed in Excel for Windows, Microsoft 365). External books (`[1]Sheet1!…`)
-are kept as they are (#1686). Such series get no `numCache`/`strCache` on save (#1690).
+Excel writes a workbook-scoped name as `[0]!Name` in `<c:f>`. GridCraft reads it as the bare
+name and writes it back with `[0]!`; a sheet-scoped name is written `Sheet!Name`. Excel needs the
+qualifier: with a bare name in `<c:f>` it draws the whole chart blank, without a repair prompt
+(observed in Excel for Windows, Microsoft 365). External books (`[1]Sheet1!…`) are kept as they
+are (#1686). Such series get no `numCache`/`strCache` on save (#1690).
 
 Each series is drawn and saved as the kind `Chart::series_kind` gives it: in a combo chart its
 own kind (by default the first a column and the rest lines), elsewhere the chart's kind, with a
@@ -144,14 +144,12 @@ column chart draws and saves its forecast series as columns, not lines.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-18 | minor | `chart.set` preserves explicitly requested legacy XLSX chart style IDs 1–48. This preserves the stored ID through save/reload; it does not add rendering for Excel's full style catalogue (#5623). |
 | 2026-11-16 | minor | A selected chart outlines its series names (red), category labels (purple) and values (one blue block), and the values outline has corner handles: dragging one changes the block the series plot through the new `chart.setValuesRange` command, keeping each series' formatting (#4389, #4390). Engine and real-input UI tests cover growing, shrinking, adding series, undo and Esc. No readiness score change. |
 | 2026-11-14 | minor | Combo series drawn and saved by their own kind (`Chart::series_kind`): areas, stacked columns and marker lines in combos round-trip XLSX; the series of one type on one pair of axes share the first one's grouping on screen and in the file (as Excel keeps them); combo charts are drawn and saved on category axes (pies, doughnuts, bubbles and chartex kinds as columns, scatter and radar as lines); one-kind charts keep secondary-axis series (pie and doughnut charts stay one group); changing the type applies it to every series; charts without series survive XLSX. No readiness score change. |
 | 2026-11-07 | minor | Chart-data-table keys use the shared plot-kind helper with their series index after #1150. A focused regression checks the first combo series uses a column key and later series use line keys. No readiness score change. |
 | 2026-11-02 | minor | Charts move and resize from eight handles, each moving only its own edges (#190); resizing leaves the work list (1–2 h, within the 40–60 h rounding) |
 | 2026-11-01 | minor | Chart data tables for column, bar, line, area and compatible combo charts: command/UI controls, formatted source values, blanks, grouped category headers, legend keys, independent borders, shared print/PDF rendering and native c:dTable import/export. Dense tables show a space notice; no readiness score change. |
 | 2026-10-29 | minor | Selected charts highlight their source cells beneath floating objects, so the blue outline no longer crosses the chart; uncovered source cells remain highlighted (#2861) |
-| 2026-10-28 | minor | New charts, PivotCharts and Forecast Sheet charts default to Excel style 2 instead of grey style 1; styles set with chart.set (1–16) and styles in loaded XLSX files are preserved (#2763) |
 | 2026-10-25 | minor | 100% Stacked Line and 100% Stacked Line with Markers: inserted from the ribbon and All Charts, drawn as shares of each category's total, read and written as `percentStacked` |
 | 2026-10-24 | minor | 100% Stacked Area: inserted from the ribbon and All Charts, drawn as shares of each category's total, read and written as `percentStacked` |
 | 2026-10-24 | minor | An unedited embedded chart keeps its original chart part, with its style, colour and user-shape parts, on save (#1668) |

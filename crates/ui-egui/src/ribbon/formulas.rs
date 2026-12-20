@@ -143,9 +143,9 @@ pub(super) fn formulas(app: &mut SheetApp, ui: &mut Ui) {
             }
         });
         let __k = small_button(ui, Icon::Table, "Create from Selection", "Create from Selection", false);
-        control_keytip(app, ui, &__k, "dialog:createFromSelection");
+        control_keytip(app, ui, &__k, "formulas.createFromSelection");
         if __k.clicked() {
-            app.open_dialog("createFromSelection", json!({}));
+            act(app, "formulas.createFromSelection", json!({}));
         }
     });
     sep(ui);
