@@ -367,7 +367,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             if replaced {
                 if let (Some(stroke), Some(rot)) = (line, rotation) {
                     let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| turn(rotate_card(p, [cx, cy], (rot.x, rot.y, rot.z))));
-                    projected_stroke = Some((pts, stroke));
+                    projected_stroke = Some((pts.to_vec(), stroke));
                 }
             } else {
                 let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(turn);
