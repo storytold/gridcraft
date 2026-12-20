@@ -2237,15 +2237,19 @@ impl<'a> Evaluator<'a> {
                 // filter on the date table (a Month slicer); other table filters replace only the
                 // model columns they actually emit, keeping sibling restrictions.
                 let dimension_key = ordered_targets.iter().any(|(target_table, target_column)| {
-                    let is_date_column =
-                        self.model.tables.get(*target_table).and_then(|model_table| model_table.columns.get(*target_column)).is_some_and(|column| {
-                            column.data_type.as_deref().is_none_or(|ty| ty.eq_ignore_ascii_case("date") || ty.eq_ignore_ascii_case("datetime"))
-                        });
-                    is_date_column
+                    let column_type = self
+                        .model
+                        .tables
+                        .get(*target_table)
+                        .and_then(|model_table| model_table.columns.get(*target_column))
+                        .and_then(|column| column.data_type.as_deref());
+                    let typed_date = column_type.is_some_and(|ty| ty.eq_ignore_ascii_case("date") || ty.eq_ignore_ascii_case("datetime"));
+                    let untyped_relationship_key = column_type.is_none()
                         && self.model.relationships.iter().any(|relationship| {
                             self.model.table_index(&relationship.to_table) == Some(*target_table)
                                 && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
-                        })
+                        });
+                    typed_date || untyped_relationship_key
                 });
                 if dimension_key {
                     filters.remove_table(table_index);

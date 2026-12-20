@@ -364,6 +364,16 @@ fn previous_month_overrides_the_month_slicer_through_a_filter_wrapper() {
 }
 
 #[test]
+fn previous_month_overrides_a_month_slicer_on_a_standalone_calendar() {
+    let mut model = model();
+    model.relationships.clear();
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = evaluate_in(&model, "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))", filters).expect("standalone calendar is supported");
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "standalone calendar must override the Month slicer, got {count:?}");
+}
+
+#[test]
 fn nonblank_scan_uses_the_value_expression() {
     assert_eq!(eval_with("FIRSTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 1, 10)));
     assert_eq!(eval_with("LASTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 12, 31)));
