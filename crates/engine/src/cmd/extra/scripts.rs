@@ -3,13 +3,16 @@ use super::{EngineError, Json, Result, SCRIPTS_NAME, Session, Workbook, bad, boo
 pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "stop").unwrap_or(false) || s.recording.is_some() {
         let Some(start) = s.recording.take() else { return Ok(json!({"recording": false})) };
-        let cmds: Vec<Json> = s
-            .journal
-            .iter()
-            .skip(start)
-            .filter(|(id, _)| !id.starts_with("automate.") && !crate::record::NOT_RECORDED.contains(&id.as_str()))
-            .map(|(id, p)| json!({"command": id, "params": p}))
-            .collect();
+        let mut cmds = Vec::new();
+        for (id, params) in s.journal.iter().skip(start) {
+            if id == "automate.runScript"
+                && let Some(steps) = params.get("commands").and_then(Json::as_array)
+            {
+                cmds.extend(steps.iter().cloned());
+            } else if !id.starts_with("automate.") && !crate::record::NOT_RECORDED.contains(&id.as_str()) {
+                cmds.push(json!({"command": id, "params": params}));
+            }
+        }
         let name = str_param(p, "name").map(str::to_string).unwrap_or_else(|| format!("Script {}", start));
         s.execute("automate.newScript", json!({"name": name, "commands": cmds}))?;
         return Ok(json!({"recording": false, "saved": name, "steps": cmds.len()}));
@@ -53,6 +56,23 @@ pub(crate) fn has_scripts(wb: &Workbook) -> bool {
     stash_map(wb, SCRIPTS_NAME).as_object().is_some_and(|o| !o.is_empty())
 }
 
+fn journal_script_steps(s: &mut Session, p: &Json, commands: Vec<Json>, parent_nesting: u32) {
+    if parent_nesting != 0 || s.journal_paused != 0 || commands.is_empty() {
+        return;
+    }
+    let mut replay = crate::cmd::journal_params(p);
+    if !replay.is_object() {
+        replay = Json::Object(Default::default());
+    }
+    if let Some(params) = replay.as_object_mut() {
+        params.insert("commands".into(), Json::Array(commands));
+        // The entry holds no consent: replaying it in a workbook whose scripts are not trusted
+        // is refused, as running the script by name would be.
+        params.remove("trusted");
+    }
+    s.push_journal("automate.runScript", replay);
+}
+
 /// Why a script step is refused, whatever the workbook's trust: scripts stay inside the
 /// workbook. Anything that reads or writes files (`file.*`, or any `path` parameter: Get Data,
 /// From Text/CSV, Insert Picture) or leaves the app (`link.*` opens URLs) is the caller's to run
@@ -86,14 +106,27 @@ pub(super) fn trust_scripts(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"trusted": trusted}))
 }
 
-/// Runs a stored script. Scripts in a workbook opened from a file run only once the workbook is
-/// trusted for this session (`automate.trustScripts`, or `trusted: true` on this call); steps that
-/// reach outside the workbook ([`denied_script_step`]) are refused before any step runs.
+/// Runs a script: the steps of an inline `commands` array, or else the stored script `name`.
+/// Scripts in a workbook opened from a file run only once the workbook is trusted for this
+/// session (`automate.trustScripts`, or `trusted: true` on this call); steps that reach outside
+/// the workbook ([`denied_script_step`]) are refused before any step runs. When a step fails, the
+/// workbook and its history are left as they were and nothing is journaled.
 pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
-    let name = str_param(p, "name").ok_or_else(|| bad("automate.runScript", "missing `name`"))?;
     let d = s.doc()?;
-    let all = stash_get(&d.wb, SCRIPTS_NAME);
-    let steps = all.get(name).and_then(Json::as_array).cloned().ok_or_else(|| bad("automate.runScript", "no such script"))?;
+    let inline = match p.get("commands") {
+        None | Some(Json::Null) => None,
+        Some(Json::Array(commands)) => Some(commands.clone()),
+        Some(_) => return Err(bad("automate.runScript", "`commands` must be an array")),
+    };
+    // An empty `commands` names no steps, so `name` still counts; without a name it runs none.
+    let steps = match inline {
+        Some(commands) if !commands.is_empty() || str_param(p, "name").is_none() => commands,
+        _ => {
+            let name = str_param(p, "name").ok_or_else(|| bad("automate.runScript", "missing `name`"))?;
+            let all = stash_get(&d.wb, SCRIPTS_NAME);
+            all.get(name).and_then(Json::as_array).cloned().ok_or_else(|| bad("automate.runScript", "no such script"))?
+        }
+    };
     if !d.scripts_trusted && !bool_param(p, "trusted").unwrap_or(false) {
         return Err(bad(
             "automate.runScript",
@@ -108,11 +141,47 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     let _sandbox = crate::io::ScriptSandbox::enter();
+    let journal_parent = s.journal_nesting;
+    s.journal_nesting = s.journal_nesting.saturating_add(1);
+    let saved = s.doc().ok().map(|d| (d.uid, d.wb.clone(), d.saved.clone(), d.selection.clone(), d.undo.clone(), d.redo.clone()));
+    let run = run_steps(s, &steps);
+    s.journal_nesting = journal_parent;
+    if run.is_err()
+        && let Some((uid, wb, saved_mark, selection, undo, redo)) = saved
+        && let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid)
+    {
+        // A step failed: the steps before it are taken back, with the history they made.
+        // (An undo group would do the same, but a step may be Undo or Redo, which a group
+        // refuses.)
+        // The saved mark goes back too: a view step on a clean workbook moves it along.
+        d.wb = wb;
+        d.saved = saved_mark;
+        d.selection = selection;
+        d.undo = undo;
+        d.redo = redo;
+        d.calc.rebuild(&d.wb);
+        d.revision += 1;
+    }
+    let (n, ran_steps, journal_steps) = run?;
+    if s.recorder.is_some() {
+        s.script_ran = Some(ran_steps);
+    }
+    journal_script_steps(s, p, journal_steps, journal_parent);
+    Ok(json!({"ran": n}))
+}
+
+/// What [`run_steps`] ran: the number of steps, the steps a recorder in progress keeps with the
+/// run (so editing or deleting the script before the recording stops does not change what it
+/// saved), and the steps the journal entry carries.
+type RanSteps = (usize, Vec<(String, Json)>, Vec<Json>);
+
+/// Runs a script's steps in order; the first step that fails, or asks to open a link, ends the
+/// run with its error.
+fn run_steps(s: &mut Session, steps: &[Json]) -> Result<RanSteps> {
     let mut n = 0;
-    // What ran, for a recorder in progress: the recording keeps these steps with the run, so
-    // editing or deleting the script before the recording stops does not change what it saved.
     let mut ran_steps: Vec<(String, Json)> = Vec::new();
-    for st in &steps {
+    let mut journal_steps: Vec<Json> = Vec::new();
+    for st in steps {
         let id = st["command"].as_str().unwrap_or("");
         if id.starts_with("automate.") {
             continue;
@@ -131,6 +200,11 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
         }
         let result = ran?;
         n += 1;
+        let journaled = crate::cmd::find_command(id).is_some_and(|spec| spec.journal);
+        // A journaled step is journaled as it would be on its own, whatever dialogs it opened.
+        if journaled {
+            journal_steps.push(json!({"command": id, "params": crate::cmd::journal_params(&st["params"])}));
+        }
         if s.recorder.is_some() {
             // The recorder's rule for each step, as for a command run on its own: a menu-style
             // step that only opened a dialog is left out (playing it back would stop at the
@@ -142,10 +216,7 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
     }
-    if s.recorder.is_some() {
-        s.script_ran = Some(ran_steps);
-    }
-    Ok(json!({"ran": n}))
+    Ok((n, ran_steps, journal_steps))
 }
 
 /// Redo work there again. A macro being debugged on that workbook is stopped with them.
