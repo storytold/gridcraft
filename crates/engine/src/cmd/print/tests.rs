@@ -1699,9 +1699,9 @@ fn automatic_print_range_covers_a_3d_shapes_extrusion() {
     let range = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
     assert!(range.end.row > 2, "the downward extrusion grows the automatic range: {range:?}");
     // An explicit print area still bounds the page.
-    wb.sheet_mut(0).unwrap().print.print_area = Some(RangeRef::parse("A1:B2"));
+    wb.sheet_mut(0).unwrap().print.print_area = RangeRef::parse("A1:B2");
     let area = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
-    assert_eq!(area, RangeRef::parse("A1:B2"));
+    assert_eq!(Some(area), RangeRef::parse("A1:B2"));
 }
 
 #[test]
