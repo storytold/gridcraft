@@ -1675,20 +1675,20 @@ pub fn attach_model_pivot(
 }
 
 /// Clears the cells a kept PivotTable definition previously wrote, on the sheet that relates it.
-fn clear_previous_report(wb: &mut Workbook, table_part: &str, fallback_sheet: usize) {
-    let Some(part) = kept_part(wb, table_part) else { return };
+fn clear_previous_report(wb: &mut Workbook, table_part: &str, fallback_sheet: usize) -> Result<(), IoError> {
+    let Some(part) = kept_part(wb, table_part) else { return Ok(()) };
     let Some(range) = crate::xml::parse(&part.data)
         .ok()
         .and_then(|root| root.child("location").and_then(|location| location.attr("ref")).and_then(|text| RangeRef::parse(&text.replace('$', ""))))
     else {
-        return;
+        return Ok(());
     };
     // A malicious or corrupted definition could claim the whole grid; only a plausible report
     // footprint is cleared (CodeRabbit, #3412).
     let rows = u64::from(range.end.row.saturating_sub(range.start.row)) + 1;
     let columns = u64::from(range.end.col.saturating_sub(range.start.col)) + 1;
     if rows.saturating_mul(columns) > MAX_REPORT_CELLS {
-        return;
+        return Err(IoError::TooLarge(format!("the previous PivotTable report has more than {MAX_REPORT_CELLS} cells")));
     }
     let owner = wb
         .sheets
@@ -1699,12 +1699,13 @@ fn clear_previous_report(wb: &mut Workbook, table_part: &str, fallback_sheet: us
             })
         })
         .unwrap_or(fallback_sheet);
-    let Some(sheet) = wb.sheet_mut(owner) else { return };
+    let Some(sheet) = wb.sheet_mut(owner) else { return Ok(()) };
     for row in range.start.row..=range.end.row {
         for column in range.start.col..=range.end.col {
             sheet.set_value(CellRef::new(row, column), Value::Empty);
         }
     }
+    Ok(())
 }
 
 /// [`attach_model_pivot`] working on a staging copy of the workbook, which it may mutate freely:
@@ -1756,7 +1757,7 @@ fn stage_model_pivot(
     if let Some(ExistingPivot::Stale { table_part }) = &existing {
         // The recreated pivot writes a new report; the stale definition's cells must not stay
         // behind (CodeRabbit, #3412).
-        clear_previous_report(wb, table_part, sheet_index);
+        clear_previous_report(wb, table_part, sheet_index)?;
         drop_stale_pivot(wb, table_part);
     }
     let reused = match existing {
@@ -1782,7 +1783,7 @@ fn stage_model_pivot(
     // A reapplied pivot can shrink: clear the cells the previous definition owned before writing
     // the new report, or an old row would survive below it (CodeRabbit, #3412).
     if updating {
-        clear_previous_report(wb, &table_part, sheet_index);
+        clear_previous_report(wb, &table_part, sheet_index)?;
     }
 
     // What can still be refused is built before a single cell or part is touched. A kept

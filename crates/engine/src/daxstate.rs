@@ -382,6 +382,9 @@ impl Writes {
 
     /// Whether restoring a table's before snapshot would make a surviving date mark invalid.
     fn table_breaks_date_mark(&self, change: &Change, model: &Option<DataModel>, metadata: &ModelMetadata) -> bool {
+        if !metadata.tables.iter().any(|table| table.date_column.is_some()) {
+            return false;
+        }
         let (Key::Table(name), Entity::Table(Some(candidate))) = (&change.key, &change.before) else { return false };
         let Some(mut probe) = model.clone() else { return false };
         let Some(index) = probe.table_index(name) else { return false };

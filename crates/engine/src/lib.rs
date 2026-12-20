@@ -1133,9 +1133,12 @@ impl Session {
         // layout independently of the metadata inverse could leave metadata and model disagreeing.
         // A layout-changing load is restored as a whole model, and records that whole-model write
         // even when equal so a following equal load owns it (CodeRabbit, #3412).
-        let mut changes =
-            if same_model_layout(&before, self.dax_model.as_ref()) { daxstate::model_changes(&before, self.dax_model.as_ref()) } else { Vec::new() };
-        changes.push(daxstate::load_model_change(&before, self.dax_model.as_ref()));
+        // The whole-model marker is recorded first: entity inverses then carry higher write ids,
+        // so their parent check does not mistake their own load's marker for a later replacement.
+        let mut changes = vec![daxstate::load_model_change(&before, self.dax_model.as_ref())];
+        if same_model_layout(&before, self.dax_model.as_ref()) {
+            changes.extend(daxstate::model_changes(&before, self.dax_model.as_ref()));
+        }
         self.record_dax(changes);
     }
 
@@ -1144,10 +1147,12 @@ impl Session {
     fn same_model_layout(before: &Option<gridcraft_dax::DataModel>, after: Option<&gridcraft_dax::DataModel>) -> bool {
         let (Some(before), Some(after)) = (before.as_ref(), after) else { return false };
         before.tables.len() == after.tables.len()
-            && before.tables.iter().zip(&after.tables).all(|(was, is)| {
-                was.name.eq_ignore_ascii_case(&is.name)
-                    && was.columns.len() == is.columns.len()
-                    && was.columns.iter().zip(&is.columns).all(|(was, is)| was.name.eq_ignore_ascii_case(&is.name))
+            && before.tables.iter().all(|was| {
+                after.table_index(&was.name).is_some_and(|index| {
+                    let is = &after.tables[index];
+                    was.columns.len() == is.columns.len()
+                        && was.columns.iter().all(|column| is.columns.iter().any(|other| other.name.eq_ignore_ascii_case(&column.name)))
+                })
             })
     }
 
