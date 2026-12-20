@@ -370,6 +370,16 @@ fn range_tables_drive_calculate() {
 }
 
 #[test]
+fn range_filters_override_other_filters_on_the_date_table() {
+    // A table filter on the date key replaces every inherited filter of the date table, so a Year
+    // slicer does not intersect the shifted window and hide it.
+    assert_eq!(eval_with("CALCULATE([Sales Amount], SAMEPERIODLASTYEAR('Date'[Date]))", year(2024)), Scalar::Decimal(150.0));
+    assert_eq!(eval_with("CALCULATE([Sales Amount], PREVIOUSYEAR('Date'[Date]))", year(2024)), Scalar::Decimal(150.0));
+    // The replacement clears only inherited filters: a sibling argument of the same call stays.
+    assert_eq!(eval_with("CALCULATE([Sales Amount], SAMEPERIODLASTYEAR('Date'[Date]), 'Date'[Quarter] = 1)", year(2024)), Scalar::Decimal(30.0));
+}
+
+#[test]
 fn multi_row_results_are_not_scalars() {
     let error = eval_error("DATESMTD('Date'[Date])", dates((2024, 3, 1), (2024, 3, 31)));
     assert!(error.contains("rows"), "{error}");
