@@ -434,8 +434,9 @@ pub(crate) fn picture_prims_within(
         let v1 = ((y1 - ty) / th).clamp(0.0, 1.0);
         for k in k0..k1 {
             if out.len() >= cap {
-                *remaining -= out.len();
-                return Some(out);
+                // A slice's picture fill is one unit: a partial tile set would leave the rest of
+                // the slice blank, so the caller keeps its solid fill instead.
+                return None;
             }
             let tx = ox + k as f32 * tw;
             let x0 = tx.max(rect.x);
@@ -463,6 +464,11 @@ pub(crate) fn picture_prims_within(
                 poly = clip(&poly, [0.0, -1.0], -y1, true);
                 poly
             });
+            // A tile outside the shape clips to nothing; emitting it would paint outside the
+            // slice once finalisation drops the empty clip.
+            if tile_clip.as_ref().is_some_and(|poly| poly.len() < 3) {
+                continue;
+            }
             out.push(image(x0, y0, x1 - x0, y1 - y0, cropped.then_some(source), tile_clip));
         }
     }

@@ -324,6 +324,8 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat) -> Result<()> {
                 || v.marker
                     .as_deref()
                     .is_some_and(|m| !matches!(m, "none" | "circle" | "square" | "diamond" | "triangle" | "cross" | "plus" | "star" | "dash"))
+                // Series point labels reach the same renderer and XLSX writer as the group's.
+                || v.label_points.values().any(|label| !text_ok(&label.text) || !width_ok(label.fill.border_width))
         })
     {
         return Err(bad(cmd, "Invalid line width, marker size or marker type."));

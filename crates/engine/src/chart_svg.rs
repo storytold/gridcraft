@@ -291,7 +291,11 @@ fn text_gradients(prims: &[Prim]) -> Vec<(usize, gridcraft_chart::ChartGradient,
         let Some(gradient) = fill.gradient().filter(|gradient| LinearTextGradient::renderable(gradient)).cloned() else { continue };
         let width = gridcraft_pdf::text_width(if *bold { gridcraft_pdf::Font::HelveticaBold } else { gridcraft_pdf::Font::Helvetica }, *size, text);
         let box_ = gridcraft_chart::glyph_fill_box(*x, *y, width, *size, *align, *valign);
-        out.push((index, gradient, box_));
+        // A run the gradient cannot cover keeps its solid colour, so the `<text>` never
+        // references a `<linearGradient>` that `text_gradient_defs` would skip.
+        if LinearTextGradient::new(&gradient, box_[2], box_[3]).is_some() {
+            out.push((index, gradient, box_));
+        }
     }
     out
 }

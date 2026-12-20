@@ -149,13 +149,15 @@ pub fn dml_color(e: &El) -> Option<Color> {
             "folHlink" => 11,
             _ => return None,
         };
-        // Colour transforms: `a:tint` lightens, `a:shade` darkens; stored in the theme tint
-        // slot (permille in the source, 1000ths in the model).
+        // Colour transforms: `a:tint` lightens toward white, `a:shade` darkens toward black.
+        // Both are retained-colour fractions (100000 = unchanged, 0 = pure white/black), while
+        // the model stores the adjustment in 1000ths (+1000 = white, -1000 = black).
         let ce = e.child("schemeClr")?;
-        let tint = if let Some(v) = ce.child("tint").and_then(|t| t.attr("val")).and_then(|v| v.parse::<i32>().ok()) {
-            (v / 100) as i16
-        } else if let Some(v) = ce.child("shade").and_then(|sh| sh.attr("val")).and_then(|v| v.parse::<i32>().ok()) {
-            -(v / 100) as i16
+        let fraction = |name: &str| ce.child(name).and_then(|t| t.attr("val")).and_then(|v| v.parse::<i32>().ok());
+        let tint = if let Some(v) = fraction("tint") {
+            (1000 - v.clamp(0, 100_000) / 100) as i16
+        } else if let Some(v) = fraction("shade") {
+            -((1000 - v.clamp(0, 100_000) / 100) as i16)
         } else {
             0
         };

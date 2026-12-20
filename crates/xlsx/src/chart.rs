@@ -1061,11 +1061,12 @@ fn read_format(
     // series at the same point index.
     for (ordinal, ser) in xml_series.iter().enumerate() {
         let Some(dl) = ser.child("dLbls") else { continue };
-        let mut points = std::collections::BTreeMap::new();
-        read_point_labels(&mut points, dl, pictures);
-        if !points.is_empty() {
-            format.series.entry(model_index(ordinal)).or_default().label_points = points;
+        if !dl.children.iter().any(|e| e.name == "dLbl") {
+            continue;
         }
+        // Merge into the stored map: a native label that only carries a deletion flag must keep
+        // the extension's formatting for a later "show label" to restore.
+        read_point_labels(&mut format.series.entry(model_index(ordinal)).or_default().label_points, dl, pictures);
     }
     let bar_chart = plot.children.iter().find(|g| g.name == "barChart");
     format.gap_width = bar_chart.and_then(|group| group.child_val("gapWidth")).and_then(|s| s.parse::<f32>().ok()).filter(|v| *v != 150.0);
@@ -1138,24 +1139,24 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
     for d in dl.children.iter().filter(|e| e.name == "dLbl") {
         let Some(index) = d.child_val("idx").and_then(|v| v.parse::<u16>().ok()) else { continue };
         let flag = |name: &str| d.child(name).map(|e| e.flag("val", true));
-        let mut label = gridcraft_model::ChartPointLabels {
-            delete: d.child("delete").is_some_and(|e| e.flag("val", true)),
-            show_value: flag("showVal"),
-            show_series_name: flag("showSerName"),
-            show_category_name: flag("showCatName"),
-            show_percentage: flag("showPercent"),
-            show_legend_key: flag("showLegendKey"),
-            position: d.child_val("dLblPos").and_then(label_position_to_model).map(str::to_string),
-            number_format: None,
-            fill: Default::default(),
-            text: Default::default(),
-        };
+        let label = points.entry(index).or_default();
+        if let Some(delete) = d.child("delete") {
+            label.delete = delete.flag("val", true);
+        }
+        label.show_value = flag("showVal").or(label.show_value);
+        label.show_series_name = flag("showSerName").or(label.show_series_name);
+        label.show_category_name = flag("showCatName").or(label.show_category_name);
+        label.show_percentage = flag("showPercent").or(label.show_percentage);
+        label.show_legend_key = flag("showLegendKey").or(label.show_legend_key);
+        if let Some(position) = d.child_val("dLblPos").and_then(label_position_to_model) {
+            label.position = Some(position.to_string());
+        }
         if let Some(num_fmt) = d.child("numFmt") {
             label.number_format = unlinked_number_format(num_fmt).map(str::to_string);
         }
         merge_native_surface_with(&mut label.fill, d.child("spPr"), pictures);
-        label.text = text_props_from_part_with(d, pictures);
-        points.insert(index, label);
+        let native = text_props_from_part_with(d, pictures);
+        merge_text_props(&mut label.text, &native);
     }
 }
 
@@ -2315,6 +2316,9 @@ fn sanitize_point_label(label: &mut gridcraft_model::ChartPointLabels) {
     label.text.gradient = label.text.gradient.take().and_then(|gradient| gradient.sanitized());
     label.text.pattern = label.text.pattern.take().and_then(|pattern| pattern.sanitized());
     label.text.picture = label.text.picture.take().and_then(|picture| picture.sanitized());
+    label.text.size = label.text.size.filter(|size| size.is_finite() && (1.0..=144.0).contains(size));
+    label.text.name = label.text.name.take().filter(|name| name.len() <= 256);
+    label.fill.border_width = label.fill.border_width.filter(|width| width.is_finite() && (0.0..=20.0).contains(width));
     sanitize_effects(&mut label.text.effects);
 }
 

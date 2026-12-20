@@ -543,7 +543,9 @@ fn chartex_axes_legend_area(s: &mut String, ch: &Chart, pareto: bool) {
         );
     } else {
         let mut chart_area = ch.format.chart_area.clone();
-        if chart_area.fill.is_none() {
+        // Never add a competing white fill for an extension-only picture: import treats the
+        // native solid fill as authoritative and would clear the picture.
+        if chart_area.fill.is_none() && chart_area.picture.is_none() {
             chart_area.fill = Some([255, 255, 255, 255]);
         }
         s.push_str(&crate::chart::surface_xml(&chart_area, "cx"));
