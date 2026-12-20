@@ -233,8 +233,7 @@ impl SheetApp {
         if e.contains("is not available right now") {
             self.toast = Some((e, now_ms()));
         } else {
-            let error = self.ui.language.tr(&clean_error(&e)).to_string();
-            self.message = Some(("GridCraft".into(), error));
+            self.message = Some(("GridCraft".into(), clean_error(&e)));
         }
     }
 
@@ -522,11 +521,7 @@ impl SheetApp {
                 }
             }
             "saveAs" => {
-                let suggested = self
-                    .session
-                    .active()
-                    .map(|d| self.ui.language.document_title(&d.display_title(), d.path.is_none()))
-                    .unwrap_or_else(|| self.ui.language.document_title("Book1", true));
+                let suggested = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
                 if let Some(pick) = &self.services.pick_save {
                     if let Some(path) = pick(&suggested) {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
