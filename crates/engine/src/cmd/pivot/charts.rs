@@ -169,7 +169,10 @@ pub(super) fn recommended(s: &mut Session, p: &Json) -> Result<Json> {
         // A pinned suggestion must still be one the list shows: falling back to the index would
         // insert a recipe the caller never saw.
         Some(sug) if sug.is_object() => {
-            if list.iter().any(|s| s == sug) {
+            // The list embeds each suggestion's display index, which changes with the data but not
+            // the recipe: compare the fields that define the PivotTable.
+            let same = |a: &Json, b: &Json| ["rows", "columns", "values"].iter().all(|k| a.get(*k) == b.get(*k));
+            if list.iter().any(|s| same(s, sug)) {
                 sug.clone()
             } else {
                 return Err(bad("insert.recommendedPivotTables", "the suggestion is no longer available; open Recommended PivotTables again"));
