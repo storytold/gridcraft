@@ -218,7 +218,9 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
     let clears_filter = s.doc()?.wb.sheet(si).is_some_and(|sh| {
         sh.tables.get(ti).is_some_and(|t| {
             let want = on.unwrap_or(!t.header_row);
-            !want && t.header_row && table_has_filter(sh, ti)
+            // The Filter Button arrows are the table's filter too: turning the header off removes
+            // them even when no criteria are active.
+            !want && t.header_row && (t.filter_button || table_has_filter(sh, ti))
         })
     });
     if clears_filter {

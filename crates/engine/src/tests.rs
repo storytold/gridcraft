@@ -1682,6 +1682,22 @@ fn filter_top10_two_criteria_on_one_column() {
     assert_eq!(hidden, vec![1, 2, 5]);
 }
 
+/// A Top10 or AboveAverage sample is the requested column's numbers only: a spill in another
+/// column is not one of them.
+#[test]
+fn filter_top10_on_a_column_ignores_spilled_values_in_other_columns() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], [1], [null], [2], [3]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "C2", "input": "=SEQUENCE(3,1,100)"})).unwrap();
+    assert_eq!(v(&s, "C3"), Value::Number(101.0), "the spill is there");
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:A5"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "top": {"count": 1}})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(4), "the top item, 3 on row 5, stays visible");
+    assert!(sh.is_row_hidden(1) && sh.is_row_hidden(3), "the other numbers are hidden");
+}
+
 /// Turning the filter on with only the header row selected filters the data below it (#201).
 #[test]
 fn filter_on_a_selected_header_row_covers_the_data_below() {
@@ -7730,6 +7746,21 @@ fn a_protected_sheet_allows_sorting_and_filtering_only_when_it_says_so() {
     allow(&mut s, |p| p.sort = true);
     assert!(s.execute("data.sortAscending", json!({})).is_err(), "locked cells cannot be sorted");
     assert_eq!(order(&s), (Value::Number(2.0), Value::Number(1.0)));
+}
+
+/// The Filter Button arrows are a table filter even with no criteria, so a protected sheet that
+/// disallows Filtering refuses Header Row off for a table whose buttons are on.
+#[test]
+fn table_header_off_needs_the_filtering_permission_when_the_filter_buttons_are_on() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A2", "header": true, "name": "T"})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().tables[0].filter_button, "the buttons are on");
+    s.execute("home.lockCell", json!({"range": "A1:A2", "on": false})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let err = s.execute("table.headerRow", json!({"table": "T", "on": false})).unwrap_err().to_string();
+    assert!(err.contains("Filtering") && err.contains("protected sheet"), "{err}");
+    assert!(s.doc().unwrap().wb.active().unwrap().tables[0].header_row, "the header row stays");
 }
 
 /// Turning Header Row off removes the table's filter and can reveal the rows it hid, so a

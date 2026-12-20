@@ -426,7 +426,7 @@ fn filter_column_numbers(sh: &Sheet, col: u32, first: u32, last: u32) -> Vec<f64
             by_row.insert(c.row, n);
         }
     }
-    for (&c, v) in sh.spill.range(range.start..=range.end) {
+    for (&c, v) in sh.spill.range(range.start..=range.end).filter(|(c, _)| c.col == col) {
         let shadowed = sh.cells.get(c).is_some_and(|cell| !cell.value.is_empty() || cell.formula.is_some());
         if !shadowed && let Some(n) = v.as_f64() {
             by_row.entry(c.row).or_insert(n);

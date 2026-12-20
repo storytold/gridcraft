@@ -114,6 +114,31 @@ fn a_manual_hide_inside_a_filter_span_keeps_its_owner() {
 }
 
 #[test]
+fn a_table_filter_over_the_full_range_including_totals_is_saved_with_the_table() {
+    // A filter range that also covers the totals row is not exactly `filter_range()`, but its
+    // criteria still belong to the table: dropping them would save hidden rows without the filter
+    // that explains them.
+    for filter_button in [true, false] {
+        let mut wb = filtered("B2:C6", 0);
+        {
+            let s = wb.sheet_mut(0).unwrap();
+            let t = &mut s.tables[0];
+            t.totals_row = true;
+            t.filter.clear();
+            t.filter_button = filter_button;
+        }
+        let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+        let t = &back.sheet(0).unwrap().tables[0];
+        assert_eq!(t.filter.len(), 1, "filter button {filter_button}: {:?}", t.filter);
+        assert!(
+            matches!(&t.filter[0].1, FilterCriterion::Values { values, .. } if values == &["a".to_string(), "c".to_string()]),
+            "filter button {filter_button}: {:?}",
+            t.filter
+        );
+    }
+}
+
+#[test]
 fn disabled_table_filter_saves_its_criteria_with_hidden_buttons() {
     // Table Design's Filter Button box only hides the dropdowns: the criteria stay applied, Excel's
     // rows stay hidden, and the autoFilter is saved with `hiddenButton="1"` on every column so it
