@@ -436,6 +436,27 @@ impl Writes {
         wait.map(Blocker::Wait)
     }
 
+    /// Keeps a restored measure out when its formula would close a cycle with a later write.
+    fn restored_measure_cycle_blocker(&self, change: &Change, name: &str, model: &Option<DataModel>) -> Option<Blocker> {
+        let (Entity::Measure(Some(measure)), Entity::Measure(None)) = (&change.before, &change.after) else { return None };
+        let model = model.as_ref()?;
+        let mut candidate = model.clone();
+        candidate.measures.insert(change.at.min(candidate.measures.len()), measure.clone());
+        if !crate::cmd::dax::introduces_measure_cycle(&candidate, name) {
+            return None;
+        }
+        let mut wait: Option<u64> = None;
+        for (key, id) in &self.current {
+            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_)) {
+                continue;
+            }
+            if self.is_live(*id) {
+                wait = Some(wait.map_or(*id, |current| current.max(*id)));
+            }
+        }
+        Some(wait.map_or(Blocker::Superseded, Blocker::Wait))
+    }
+
     /// Keeps a removed measure while a surviving dependent formula still refers to it.
     fn measure_dependency_blocker(&self, change: &Change, name: &str, model: &Option<DataModel>) -> Option<Blocker> {
         if !matches!(change.before, Entity::Measure(None)) || !matches!(change.after, Entity::Measure(Some(_))) {
@@ -529,8 +550,25 @@ impl Writes {
                     && let Some(model) = model.as_ref()
                 {
                     let Some(table) = model.table_index(name) else { return Some(Blocker::Superseded) };
+                    let mut probe = model.clone();
+                    probe.tables[table].rows = rows.clone();
+                    if crate::cmd::dax::validate_loaded_date_tables(&probe, metadata).is_err() {
+                        return Some(self.date_mark_blocker(change));
+                    }
                     if rows.iter().any(|row| row.len() != model.tables[table].columns.len()) {
                         return Some(Blocker::Superseded);
+                    }
+                    for row in rows {
+                        for (index, value) in row.iter().enumerate() {
+                            let column = &model.tables[table].columns[index];
+                            if column.data_type.as_deref().is_some_and(|kind| !crate::cmd::dax::model_value_fits(kind, value)) {
+                                let key = Key::ColumnType(name.clone(), column.name.to_ascii_lowercase());
+                                return Some(match self.current.get(&key).copied() {
+                                    Some(id) if id > change.write && self.is_live(id) => Blocker::Wait(id),
+                                    _ => Blocker::Superseded,
+                                });
+                            }
+                        }
                     }
                 }
                 None
@@ -657,6 +695,9 @@ impl Writes {
             }
             Key::Measure(name) => {
                 if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
+                    return Some(blocker);
+                }
+                if let Some(blocker) = self.restored_measure_cycle_blocker(change, name, model) {
                     return Some(blocker);
                 }
                 self.measure_dependency_blocker(change, name, model)

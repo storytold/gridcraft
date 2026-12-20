@@ -1117,6 +1117,11 @@ fn known_table(model: &DataModel, cmd: &str, table: &str) -> Result<String> {
     Ok(model.tables[index].name.clone())
 }
 
+/// Whether a value can be stored under a declared model type name.
+pub(crate) fn model_value_fits(name: &str, value: &Scalar) -> bool {
+    ModelType::parse(name).is_none_or(|kind| kind.accepts(value))
+}
+
 /// The model's own spelling of a column, rejecting an unknown table or column.
 fn known_column(model: &DataModel, cmd: &str, table: &str, column: &str) -> Result<String> {
     let table_index = model.table_index(table).ok_or_else(|| bad(cmd, format!("unknown table `{table}`")))?;
@@ -1220,7 +1225,9 @@ fn references_measure(expr: &Expr, name: &str, home: Option<&str>, model: &DataM
             if home.is_some_and(|home| model.table_index(home) == Some(table_index)) {
                 found = true;
             }
-        } else if reference.name.text.eq_ignore_ascii_case(name) {
+        } else if reference.name.text.eq_ignore_ascii_case(name)
+            && (reference.name.style == NameStyle::Bracketed || model.table_index(&reference.name.text).is_none())
+        {
             found = true;
         }
     });
