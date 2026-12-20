@@ -253,11 +253,11 @@ impl Cache {
         }
         // A known-size upload that the hard byte ceiling cannot admit is denied before the
         // decode, so a frame of many denied textures never pays a repeated decode each repaint.
-        if let Some(bytes) = decoded_bytes(ink.width, ink.height, MAX_SIDE) {
-            if self.strokes.is_full_for(Some(bytes)) {
-                self.strokes.note_overflow(&ink.id, Some(bytes));
-                return self.strokes.fallback(ctx);
-            }
+        if let Some(bytes) = decoded_bytes(ink.width, ink.height, MAX_SIDE)
+            && self.strokes.is_full_for(Some(bytes))
+        {
+            self.strokes.note_overflow(&ink.id, Some(bytes));
+            return self.strokes.fallback(ctx);
         }
         let image = decode(&ink.data, MAX_SIDE, Some((ink.width, ink.height)));
         if !self.thumbs.entries.contains_key(&ink.id) {

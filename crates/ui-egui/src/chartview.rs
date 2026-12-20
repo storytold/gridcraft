@@ -1186,7 +1186,7 @@ fn paint_tapered_texture(
             continue;
         }
         let len = travel.get(i + 1).copied().unwrap_or(0.0) - travel.get(i).copied().unwrap_or(0.0);
-        if !(len > 0.0) {
+        if !len.is_finite() || len <= 0.0 {
             continue;
         }
         let (w0, w1) = (press(i), press(i + 1));
@@ -1229,7 +1229,7 @@ fn paint_ink_texture(p: &Painter, pts: &[Pos2], width: f32, effect: gridcraft_en
             continue;
         }
         let len = travel.get(i + 1).copied().unwrap_or(0.0) - travel.get(i).copied().unwrap_or(0.0);
-        if !(len > 0.0) {
+        if !len.is_finite() || len <= 0.0 {
             continue;
         }
         walk_effect_segment(phase + travel[i], len, period, bands.len(), &mut budget, |u, v, band| {

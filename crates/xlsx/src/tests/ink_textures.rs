@@ -975,7 +975,7 @@ fn promoted_and_deferred_pressure_stays_within_the_sample_total() {
         line: Color::rgb(0x1F, 0x5F, 0xC9),
         rotation: 0.0,
         text: "0,0;1,0;2,0;3,0;4,0;5,0;6,0;7,0;8,0;9,0".into(),
-        style: InkStyle { key: Some(key.into()), ..Default::default() },
+        style: InkStyle { key: Some(key.into()), pressure: vec![7; 6], ..Default::default() },
     };
     let extras = || InkExtras { texture: None, scale: None, tool: None, order: None, pressure: Some(vec![100; 6]) };
 
@@ -1018,6 +1018,11 @@ fn promoted_and_deferred_pressure_stays_within_the_sample_total() {
     let pending: serde_json::Value = serde_json::from_str(wb.ink_pending.as_deref().expect("deferred records")).expect("JSON");
     assert_eq!(pending.get("pressure").and_then(|p| p.as_object()).map_or(0, |m| m.len()), 1, "only one deferred list fits");
     assert_eq!(pending.get("traces").and_then(|t| t.as_object()).map_or(0, |m| m.len()), 2, "both traces stay");
+    assert_eq!(
+        pending["traces"][keys[1]]["style"]["pressure"].as_array().map_or(0, |a| a.len()),
+        0,
+        "the refused key's deferred trace pressure copy is cleared too"
+    );
 
     // An existing stroke receives its pressure extras before the total is charged, so a promoted
     // picture cannot push the combined pressure past the limit.
@@ -1042,6 +1047,28 @@ fn promoted_and_deferred_pressure_stays_within_the_sample_total() {
     assert_eq!(wb.sheets[0].shapes[0].ink.as_ref().map(|i| i.pressure.len()), Some(6), "existing stroke keeps its list");
     assert_eq!(wb.sheets[0].shapes[1].ink.as_ref().map(|i| i.pressure.len()), Some(0), "promoted stroke drops the list past the total");
     assert!(outcome.warnings.iter().any(|w| w.contains("pressure")), "{:?}", outcome.warnings);
+}
+
+/// A trace whose point text is not `x,y;x,y` stays out of the parsed data, so its fallback picture
+/// remains a usable picture instead of being replaced by an undrawable stroke.
+#[test]
+fn a_malformed_trace_point_text_is_dropped() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let anchor = Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute };
+    let make = |text: &str| InkTrace {
+        anchor,
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        rotation: 0.0,
+        text: text.into(),
+        style: InkStyle { key: Some(key.into()), ..Default::default() },
+    };
+    let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), make("broken"))].into() };
+    let parsed = parse(&build(INK_SHEET_NAME, &data)).expect("the sheet parses");
+    assert!(parsed.data.traces.is_empty(), "malformed trace text is dropped");
+    let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), make("0,0;10,10"))].into() };
+    let parsed = parse(&build(INK_SHEET_NAME, &data)).expect("the sheet parses");
+    assert_eq!(parsed.data.traces.get(key).map(|t| t.text.as_str()), Some("0,0;10,10"));
 }
 
 /// The deferred budget is checked against the serialized JSON length, not only the raw estimate:

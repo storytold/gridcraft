@@ -103,30 +103,34 @@ pub(super) fn read(
 /// `<traceGroup>`s, to a bounded depth. Each entry carries the `contextRef` in force at that
 /// trace: the group's when the trace names none, as InkML defines by inheritance. False when the
 /// part holds too many traces or nests too deeply to be a mark.
-fn collect_traces<'a>(el: &'a El, context: Option<&'a str>, depth: u8, out: &mut Vec<(&'a El, Option<&'a str>)>) -> bool {
+type TraceRefs<'a> = (&'a El, Option<&'a str>, Option<&'a str>);
+
+fn collect_traces<'a>(el: &'a El, context: Option<&'a str>, brush: Option<&'a str>, depth: u8, out: &mut Vec<TraceRefs<'a>>) -> bool {
     if depth > MAX_TRACE_DEPTH {
         return false;
     }
     for child in &el.children {
         match child.name.as_str() {
             "trace" => {
-                out.push((child, child.attr("contextRef").or(context)));
+                out.push((child, child.attr("contextRef").or(context), child.attr("brushRef").or(brush)));
                 if out.len() > MAX_TRACES {
                     return false;
                 }
             }
-            "traceGroup" if !collect_traces(child, child.attr("contextRef").or(context), depth + 1, out) => return false,
+            "traceGroup" if !collect_traces(child, child.attr("contextRef").or(context), child.attr("brushRef").or(brush), depth + 1, out) => {
+                return false;
+            }
             _ => {}
         }
     }
     true
 }
 
-/// The traces of a part in document order, each with its effective `contextRef`. A part with more
-/// than [`MAX_TRACES`] strokes is refused: it is a drawing, not a mark.
-fn traces(root: &El) -> Option<Vec<(&El, Option<&str>)>> {
+/// The traces of a part in document order, each with its effective `contextRef` and `brushRef`.
+/// A part with more than [`MAX_TRACES`] strokes is refused: it is a drawing, not a mark.
+fn traces(root: &El) -> Option<Vec<TraceRefs<'_>>> {
     let mut out = Vec::new();
-    if !collect_traces(root, None, 0, &mut out) || out.is_empty() {
+    if !collect_traces(root, None, None, 0, &mut out) || out.is_empty() {
         return None;
     }
     Some(out)
@@ -158,10 +162,7 @@ fn read_traces(
         return None;
     }
     let definitions = root.child("definitions")?;
-    let (style, color) = brush(definitions);
     let anchor = anchor_for(content_part, anchor, sheet)?;
-    let width_px = (style.width_cm * PX_PER_CM as f32).clamp(1.0, 255.0).round();
-    let fill = Color::Rgb((width_px as u32) << 16);
     // The part's GUID names the first stroke. Later traces mint ids no earlier stroke holds
     // (`cx.ink_keys`), and past the GUIDs of parts not yet read (`cx.ink_reserved`), so two
     // parts never hand out the same new id. Reservations live apart from assignments: claiming
@@ -172,20 +173,23 @@ fn read_traces(
     // trace is discarded for its picture, and must not keep the id a readable part carries.
     let mut total = 0usize;
     let mut decoded = Vec::new();
-    for (trace, context) in traces(&root)? {
+    for (trace, context, brush_ref) in traces(&root)? {
+        let (style, color) = brush(definitions, brush_ref)?;
         let (points, pressure) = decode(trace, context, definitions)?;
         total = total.checked_add(points.len())?;
         if total > MAX_POINTS {
             return None;
         }
-        decoded.push((points, pressure));
+        decoded.push((points, pressure, style, color));
     }
     let part_key = creation_id_of(content_part).filter(|key| {
         cx.ink_reserved.remove(key);
         cx.ink_keys.insert(key.clone())
     });
     let mut shapes = Vec::new();
-    for (i, (points, pressure)) in decoded.into_iter().enumerate() {
+    for (i, (points, pressure, style, color)) in decoded.into_iter().enumerate() {
+        let width_px = (style.width_cm * PX_PER_CM as f32).clamp(1.0, 255.0).round();
+        let fill = Color::Rgb((width_px as u32) << 16);
         let mut image = style.clone();
         // The part's GUID names the first stroke and is kept for the hidden sheet's extras lookup;
         // a part without a valid GUID, and every later trace in one part, gets a free key past
@@ -297,6 +301,7 @@ fn decode(trace: &El, context: Option<&str>, definitions: &El) -> Option<(Vec<[f
     }
     let mut names = Vec::with_capacity(channels.len());
     let mut res = Vec::with_capacity(channels.len());
+    let mut units_cm = Vec::with_capacity(channels.len());
     let props = context.child("inkSource").and_then(|s| s.child("channelProperties"));
     for ch in &channels {
         let name = ch.attr("name")?;
@@ -304,15 +309,19 @@ fn decode(trace: &El, context: Option<&str>, definitions: &El) -> Option<(Vec<[f
             return None;
         }
         names.push(name);
-        let resolution = props
-            .and_then(|p| {
-                p.kids("channelProperty")
-                    .find(|c| c.attr("channel") == Some(name) && c.attr("name") == Some("resolution"))
-                    .and_then(|c| c.attr_f64("value"))
-            })
-            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1e9)
-            .unwrap_or(1000.0);
+        let prop = props.and_then(|p| p.kids("channelProperty").find(|c| c.attr("channel") == Some(name) && c.attr("name") == Some("resolution")));
+        let resolution = prop.and_then(|c| c.attr_f64("value")).filter(|v| v.is_finite() && *v > 0.0 && *v <= 1e9).unwrap_or(1000.0);
+        let unit = match prop.and_then(|c| c.attr("units")) {
+            None => 1.0,
+            Some(u) => match u.trim() {
+                "1/cm" | "cm^-1" | "cm-1" | "/cm" => 1.0,
+                "1/in" | "in^-1" | "in-1" | "/in" => 2.54,
+                "1/mm" | "mm^-1" | "mm-1" | "/mm" => 0.1,
+                _ => return None,
+            },
+        };
         res.push(resolution);
+        units_cm.push(unit);
     }
     let (xi, yi) = (names.iter().position(|n| *n == "X")?, names.iter().position(|n| *n == "Y")?);
     let fi = names.iter().position(|n| *n == "F");
@@ -378,8 +387,12 @@ fn decode(trace: &El, context: Option<&str>, definitions: &El) -> Option<(Vec<[f
         if !rest.bytes().all(is_wsp) || points.len() == MAX_POINTS {
             return None;
         }
-        let x = values.get(xi).copied().unwrap_or(0) as f64 / res.get(xi).copied().unwrap_or(1000.0) * PX_PER_CM;
-        let y = values.get(yi).copied().unwrap_or(0) as f64 / res.get(yi).copied().unwrap_or(1000.0) * PX_PER_CM;
+        let x = values.get(xi).copied().unwrap_or(0) as f64 / res.get(xi).copied().unwrap_or(1000.0)
+            * units_cm.get(xi).copied().unwrap_or(1.0)
+            * PX_PER_CM;
+        let y = values.get(yi).copied().unwrap_or(0) as f64 / res.get(yi).copied().unwrap_or(1000.0)
+            * units_cm.get(yi).copied().unwrap_or(1.0)
+            * PX_PER_CM;
         if !x.is_finite() || !y.is_finite() || x.abs() > MAX_SHEET || y.abs() > MAX_SHEET {
             return None;
         }
@@ -458,9 +471,10 @@ fn referenced<'a>(definitions: &'a El, name: &'a str, reference: Option<&str>) -
     definitions.kids(name).find(|e| e.attr("id") == Some(id))
 }
 
-/// The brush's style and colour. Excel writes one `brush` per part; missing properties take the
-/// defaults a plain Pen has.
-fn brush(definitions: &El) -> (InkStyle, Color) {
+/// The brush's style and colour for a trace's effective `brushRef` (or the first brush when none
+/// is named); missing properties take the defaults a plain Pen has. `None` for an unresolved
+/// reference or an unsupported length unit, so the part falls back to its picture.
+fn brush(definitions: &El, reference: Option<&str>) -> Option<(InkStyle, Color)> {
     let mut style = InkStyle::default();
     let mut color = Color::rgb(0, 0, 0);
     let mut gridcraft_tool = None;
@@ -470,12 +484,15 @@ fn brush(definitions: &El) -> (InkStyle, Color) {
     // `height` must not look like a stated one.
     let mut width = None;
     let mut height = None;
-    let Some(brush) = definitions.child("brush") else { return (style, color) };
+    let brush = match reference {
+        Some(_) => referenced(definitions, "brush", reference)?,
+        None => definitions.child("brush")?,
+    };
     for p in brush.kids("brushProperty") {
         let (Some(name), Some(value)) = (p.attr("name"), p.attr("value")) else { continue };
         match name {
-            "width" => width = brush_cm(value).or(width),
-            "height" => height = brush_cm(value).or(height),
+            "width" => width = Some(brush_cm(value, p.attr("units"))?),
+            "height" => height = Some(brush_cm(value, p.attr("units"))?),
             "color" => color = Color::from_hex(value).unwrap_or(color),
             "tip" => mask_pen |= value.trim() == "rectangle",
             "rasterOp" => mask_pen |= value.trim() == "maskPen",
@@ -508,13 +525,19 @@ fn brush(definitions: &El) -> (InkStyle, Color) {
         None if mask_pen => InkTool::Highlighter,
         _ => InkTool::Pen,
     };
-    (style, color)
+    Some((style, color))
 }
 
-/// A brush dimension in cm, clamped to the range Excel accepts; a value that is not a finite
-/// number leaves the default in place.
-fn brush_cm(v: &str) -> Option<f32> {
-    finite(v).map(|v| v.clamp(gridcraft_model::MIN_INK_CM, gridcraft_model::MAX_INK_CM))
+/// A brush dimension in cm, converted from its declared length unit and clamped to the range
+/// Excel accepts; an unsupported unit or non-finite value rejects the part.
+fn brush_cm(v: &str, units: Option<&str>) -> Option<f32> {
+    let unit = match units.map(str::trim) {
+        None | Some("cm") => 1.0,
+        Some("mm") => 0.1,
+        Some("in") => 2.54,
+        Some(_) => return None,
+    };
+    finite(v).map(|v| (f64::from(v) * unit) as f32).map(|v| v.clamp(gridcraft_model::MIN_INK_CM, gridcraft_model::MAX_INK_CM))
 }
 
 /// The first finite `f32` in `v`, ignoring surrounding whitespace.

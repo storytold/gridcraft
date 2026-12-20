@@ -33,6 +33,7 @@
 //! Base64 is split under the 32,767-character cell limit. Everything read back is hostile input:
 //! sizes, counts and ids are capped and re-checked through [`InkTexture::from_parts`].
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use gridcraft_core::{CellRef, Value};
@@ -77,6 +78,9 @@ std::thread_local! {
 /// The most bytes one `trace` row's JSON may decode to: enough for the model's longest stroke
 /// (20,000 points) with its full brush, without letting a hostile sheet allocate without bound.
 const MAX_INK_TRACE_BYTES: usize = 4 * 1024 * 1024;
+/// The most decoded trace/extras bytes one ink sheet may retain, so many valid rows cannot make
+/// the reader keep an unbounded set of records.
+const MAX_INK_SHEET_BYTES: usize = 64 * 1024 * 1024;
 /// The most bytes of stroke text, brush and pressure the fallback-picture recovery may clone
 /// across one workbook. Many pictures can name the same trace in their `descr`, so charging each
 /// recovered copy against this workbook-wide budget keeps one trace's text from being cloned once
@@ -313,34 +317,42 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
     if !is_ink_sheet(sheet) || sheet.cells.get(CellRef::new(0, 1)).and_then(|c| c.value.as_f64()) != Some(INK_SHEET_VERSION) {
         return None;
     }
-    let mut rows: BTreeMap<u32, BTreeMap<u32, String>> = BTreeMap::new();
+    let mut rows: BTreeMap<u32, BTreeMap<u32, Value>> = BTreeMap::new();
     let all = gridcraft_core::RangeRef::new(CellRef::new(0, 0), CellRef::new(gridcraft_core::MAX_ROWS - 1, gridcraft_core::MAX_COLS - 1));
     for (at, cell) in sheet.cells.iter_range(all) {
-        if let Ok(text) = cell.value.to_text() {
-            rows.entry(at.row).or_default().insert(at.col, text);
-        }
+        rows.entry(at.row).or_default().insert(at.col, cell.value.clone());
     }
     let mut data = InkSheetData::default();
     let mut warnings = Vec::new();
     // The store's total byte budget is spent as the sheet is read, so a sheet of many small
     // textures cannot grow the workbook past it any more than one huge texture can.
     let mut store_bytes = 0usize;
+    let mut records_bytes = 0usize;
+    let mut records_warned = false;
     let pressure_limit = pressure_total_limit();
     let mut pressure_samples = 0usize;
     for row in rows.values() {
-        let text = |col: u32| row.get(&col).map(String::as_str).unwrap_or("");
-        match text(0) {
+        let text = |col: u32| -> Cow<'_, str> { row.get(&col).map(value_text).unwrap_or(Cow::Borrowed("")) };
+        let chunks = |start: u32| -> Vec<Cow<'_, str>> { row.range(start..).map(|(_, v)| value_text(v)).filter(|t| !t.is_empty()).collect() };
+        match text(0).as_ref() {
             "texture" if data.textures.len() < gridcraft_model::MAX_INK_TEXTURES => {
-                let Some(width) = text(4).parse::<u32>().ok() else { continue };
-                let Some(height) = text(5).parse::<u32>().ok() else { continue };
+                let Some(width) = text(4).trim().parse::<u32>().ok() else { continue };
+                let Some(height) = text(5).trim().parse::<u32>().ok() else { continue };
+                let id = text(1);
+                let mime = text(3);
+                if id.len() != 32 || mime.len() > 1024 {
+                    continue;
+                }
                 // Collect the base64 chunks while counting, so an over-long payload is refused
                 // before its string is ever built rather than after.
-                let Some(encoded) = join_base64(row.range(6..).map(|(_, chunk)| chunk.as_str()), MAX_INK_TEXTURE_BYTES) else { continue };
+                let parts = chunks(6);
+                let Some(encoded) = join_base64(parts.iter().map(|c| c.as_ref()), MAX_INK_TEXTURE_BYTES) else { continue };
                 let Some(bytes) = gridcraft_model::b64::decode(&encoded) else { continue };
                 if !gridcraft_model::ink::fits_store(store_bytes, bytes.len()) {
                     continue;
                 }
-                let Some(texture) = InkTexture::from_parts(text(1).to_string(), text(2), text(3), std::sync::Arc::new(bytes), width, height) else {
+                let name = text(2);
+                let Some(texture) = InkTexture::from_parts(id.to_string(), &name, &mime, std::sync::Arc::new(bytes), width, height) else {
                     continue;
                 };
                 if !data.textures.iter().any(|t| t.id == texture.id) {
@@ -353,15 +365,19 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 if key.is_empty() || key.chars().count() > MAX_KEY_CHARS {
                     continue;
                 }
-                let Ok(extras) = serde_json::from_str::<InkExtras>(text(2)) else { continue };
-                let chunks: Vec<&str> = row.range(3..).map(|(_, chunk)| chunk.as_str()).filter(|chunk| !chunk.is_empty()).collect();
+                let extras_text = text(2);
+                if extras_text.len() > 64 * 1024 || records_bytes.saturating_add(extras_text.len()) > MAX_INK_SHEET_BYTES {
+                    continue;
+                }
+                let Ok(extras) = serde_json::from_str::<InkExtras>(&extras_text) else { continue };
+                let parts = chunks(3);
                 let mut pressure_dropped = false;
-                let pressure = if chunks.is_empty() {
+                let pressure = if parts.is_empty() {
                     None
                 } else {
                     // A damaged or over-limit pressure list costs only the pressure: the stroke's
                     // texture, scale, tool and order still stand and are kept below.
-                    let samples = join_base64(chunks.into_iter(), gridcraft_model::MAX_INK_PRESSURE * 2)
+                    let samples = join_base64(parts.iter().map(|c| c.as_ref()), gridcraft_model::MAX_INK_PRESSURE * 2)
                         .and_then(|encoded| gridcraft_model::b64::decode(&encoded))
                         .filter(|bytes| !bytes.is_empty() && bytes.len() % 2 == 0)
                         .map(|bytes| {
@@ -392,6 +408,7 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                         "the GridCraft ink sheet's pressure data for stroke {key} was malformed or past the {pressure_limit}-sample limit; it was skipped and the stroke's other ink data was kept"
                     ));
                 }
+                records_bytes = records_bytes.saturating_add(extras_text.len()).saturating_add(pressure.as_ref().map_or(0, |p| p.len() * 2));
                 let extras = InkExtras {
                     texture: extras.texture.filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
                     scale: extras
@@ -407,9 +424,18 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 }
             }
             "trace" if data.traces.len() < MAX_INK_ENTRIES => {
-                let Some(key) = gridcraft_model::ink_guid(text(1)) else { continue };
-                let chunks: Vec<&str> = row.range(2..).map(|(_, chunk)| chunk.as_str()).filter(|chunk| !chunk.is_empty()).collect();
-                let Some(encoded) = join_base64(chunks.into_iter(), MAX_INK_TRACE_BYTES) else { continue };
+                let Some(key) = gridcraft_model::ink_guid(&text(1)) else { continue };
+                let parts = chunks(2);
+                let Some(encoded) = join_base64(parts.iter().map(|c| c.as_ref()), MAX_INK_TRACE_BYTES) else { continue };
+                if records_bytes.saturating_add(encoded.len()) > MAX_INK_SHEET_BYTES {
+                    if !records_warned {
+                        records_warned = true;
+                        warnings.push(format!(
+                            "the GridCraft ink sheet's records exceed the {MAX_INK_SHEET_BYTES}-byte budget; the later traces were skipped"
+                        ));
+                    }
+                    continue;
+                }
                 let Some(bytes) = gridcraft_model::b64::decode(&encoded) else { continue };
                 if bytes.len() > MAX_INK_TRACE_BYTES {
                     continue;
@@ -418,6 +444,7 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 if !valid_trace(&trace) {
                     continue;
                 }
+                records_bytes = records_bytes.saturating_add(bytes.len());
                 trace.style.key = Some(key.clone());
                 trace.style.texture = trace.style.texture.filter(|id| InkTexture::is_valid_id(id));
                 trace.style.texture_scale = clamp_scale(trace.style.texture_scale).unwrap_or(1.0);
@@ -427,6 +454,40 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
         }
     }
     Some(ParsedInkSheet { data, warnings })
+}
+
+/// The cell's text without copying a shared string; numbers and booleans format small strings.
+fn value_text(v: &Value) -> Cow<'_, str> {
+    match v {
+        Value::Empty => Cow::Borrowed(""),
+        Value::Text(t) => Cow::Borrowed(t.as_ref()),
+        Value::Array(a) => a.data.first().map(value_text).unwrap_or(Cow::Borrowed("")),
+        other => other.to_text().map(Cow::Owned).unwrap_or(Cow::Borrowed("")),
+    }
+}
+
+/// Whether the trace's point text is the `x,y;x,y` form the writer parses: every non-empty
+/// segment has two finite coordinates within the sheet bound and at most [`MAX_TRACE_POINTS`].
+fn valid_trace_points(text: &str) -> bool {
+    const MAX_TRACE_POINTS: usize = 20_000;
+    const MAX_TRACE_COORD: f64 = 1e7;
+    let mut count = 0usize;
+    for part in text.split(';') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        count += 1;
+        if count > MAX_TRACE_POINTS {
+            return false;
+        }
+        let Some((x, y)) = part.split_once(',') else { return false };
+        let (Ok(x), Ok(y)) = (x.trim().parse::<f64>(), y.trim().parse::<f64>()) else { return false };
+        if !x.is_finite() || !y.is_finite() || x.abs() > MAX_TRACE_COORD || y.abs() > MAX_TRACE_COORD {
+            return false;
+        }
+    }
+    count > 0
 }
 
 /// Whether a trace read from a hostile sheet has a usable anchor, rotation and point text. The
@@ -443,6 +504,7 @@ fn valid_trace(trace: &InkTrace) -> bool {
         && trace.rotation.is_finite()
         && !trace.text.is_empty()
         && trace.text.len() <= MAX_INK_TRACE_BYTES
+        && valid_trace_points(&trace.text)
 }
 
 /// Joins the base64 chunks of one texture row, stopping as soon as they could carry more than
@@ -799,11 +861,16 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 if pressure_samples.saturating_add(list.len()) <= pressure_limit {
                     pressure_samples = pressure_samples.saturating_add(list.len());
                     deferred.pressure.insert(key.clone(), list);
-                } else if !over_pressure {
-                    over_pressure = true;
-                    outcome.warnings.push(format!(
-                        "the GridCraft ink sheet's deferred pressure data past the {pressure_limit}-sample limit was dropped; the trace and other extras were kept"
-                    ));
+                } else {
+                    if let Some(trace) = deferred.traces.get_mut(&key) {
+                        trace.style.pressure.clear();
+                    }
+                    if !over_pressure {
+                        over_pressure = true;
+                        outcome.warnings.push(format!(
+                            "the GridCraft ink sheet's deferred pressure data past the {pressure_limit}-sample limit was dropped; the trace and other extras were kept"
+                        ));
+                    }
                 }
             }
             deferred.ink.insert(key, extras);
