@@ -28,6 +28,12 @@ impl SheetApp {
             let preview = self.run("data.fromPicture", json!({"path": path}))?;
             return self.show_picture_dialog(preview);
         } else if let Some(start) = self.services.pick_picture_async.as_ref() {
+            // An async picker is the web host's only file path, and the web build has no vision
+            // recognizer: refuse before opening the picker rather than after the person chooses.
+            if self.session.vision.is_none() {
+                let where_to = self.session.vision_model_dir.clone().unwrap_or_else(|| "the model folder".into());
+                return Err(format!("From Picture needs a vision model. Install Qwen3-VL 2B in '{where_to}' from the model panel, then try again."));
+            }
             // The web host can only pick through a frame-driven inbox. Start it here and let
             // `poll_picture_picker` finish the import when the bytes arrive.
             let inbox = crate::Inbox::default();

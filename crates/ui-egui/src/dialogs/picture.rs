@@ -204,7 +204,12 @@ fn bytes_label(bytes: u64) -> String {
 /// `$`, `%`, `&` and `|` literal, and a doubled `'` is a literal quote. POSIX shells use the same
 /// single-quote form, with the POSIX escape for an embedded quote.
 fn shell_quote(path: &str) -> String {
-    if cfg!(windows) { format!("'{}'", path.replace('\'', "''")) } else { format!("'{}'", path.replace('\'', "'\\''")) }
+    if cfg!(windows) {
+        // PowerShell treats ASCII and typographic single quotes as quote characters.
+        format!("'{}'", path.replace('\'', "''").replace('\u{2018}', "\u{2018}\u{2018}").replace('\u{2019}', "\u{2019}\u{2019}"))
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
 }
 
 #[cfg(test)]
@@ -223,5 +228,6 @@ mod tests {
     fn model_paths_are_quoted_for_powershell() {
         assert_eq!(shell_quote(r"C:\Users\a b\model.gguf"), r"'C:\Users\a b\model.gguf'");
         assert_eq!(shell_quote("C:\\a'b\\model.gguf"), r"'C:\a''b\model.gguf'");
+        assert_eq!(shell_quote("C:\\a\u{2018}b\\model.gguf"), "'C:\\a\u{2018}\u{2018}b\\model.gguf'");
     }
 }
