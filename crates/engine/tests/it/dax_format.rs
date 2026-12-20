@@ -55,9 +55,30 @@ fn the_format_field_accepts_excel_format_codes() {
     let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": null})).expect("clear");
     assert!(measure(&status, "Total Sales")["format"].is_null());
     assert_eq!(evaluate(&mut s)["display"], json!("60"));
-    // A blank format string clears, like the measure dialog's empty Format field.
+    // A blank format string clears from a nonempty format, like the measure dialog's empty
+    // Format field.
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "#,##0.00"})).expect("nonempty format");
     let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "   "})).expect("blank clears");
     assert!(measure(&status, "Total Sales")["format"].is_null());
+}
+
+/// Decimal-place changes touch only the mantissa placeholders: quoted literals and exponent
+/// padding stay as the caller wrote them (CodeRabbit, #3412). `decimals: 0` is a no-op.
+#[test]
+fn decimal_changes_preserve_quoted_literals_and_exponent_padding() {
+    let mut s = load();
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0.0\" v0\""})).expect("quoted suffix");
+    let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": -1})).expect("decrease");
+    assert_eq!(measure(&status, "Total Sales")["format"], json!("0\" v0\""), "the quoted 0 is a literal, not a decimal place");
+
+    s.execute("dataModel.setFormat", json!({"name": "Total Sales", "format": "0.00E+00"})).expect("exponent");
+    let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 1})).expect("increase mantissa");
+    assert_eq!(measure(&status, "Total Sales")["format"], json!("0.000E+00"), "exponent padding is unchanged");
+    let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "preset": "currency"})).expect("currency");
+    assert_eq!(measure(&status, "Total Sales")["format"], json!("$#,##0.00"));
+    let before = measure(&status, "Total Sales")["format"].clone();
+    let status = s.execute("dataModel.setFormat", json!({"name": "Total Sales", "decimals": 0})).expect("zero is a no-op");
+    assert_eq!(measure(&status, "Total Sales")["format"], before);
 }
 
 #[test]

@@ -20,13 +20,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use gridcraft_core::date::{datetime_from_serial, serial_from_ymd};
 use gridcraft_core::{DateSystem, Value as CoreValue};
 use gridcraft_dax::model::{ColumnMetadata, ModelMetadata, summarize_by_name};
+use gridcraft_dax::value::{compare_scalars, relationship_key_of};
 use gridcraft_dax::{
     Binder, DataModel, Evaluator, Expr, ExprKind, Measure, Relationship, Scalar, ScalarKey, parse_expression, pivot_cross, pivot_fields,
 };
 use gridcraft_numfmt::{NumberFormat, format_value};
 use serde_json::{Value as Json, json};
 
-use crate::daxstate::{ExplicitMeta, ExplicitView};
+use crate::daxstate::{ExplicitMeta, ExplicitModel, ExplicitView};
 
 use super::{CommandSpec, EngineError, Result, Session, always, bad, bool_param, cmd, str_param};
 
@@ -350,11 +351,30 @@ fn scalar_text(value: &Scalar) -> String {
         Scalar::Blank => String::new(),
         Scalar::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.to_string(),
         Scalar::Integer(value) => value.to_string(),
-        Scalar::Currency(value) => number_text(*value as f64 / 10_000.0),
+        Scalar::Currency(value) => currency_text(*value),
         Scalar::Decimal(value) => number_text(*value),
         Scalar::DateTime(value) => number_text(*value),
         Scalar::String(value) => value.clone(),
     }
+}
+
+/// A Currency amount printed from its scaled integer, so two amounts that differ by 0.0001 stay
+/// distinguishable even past the range where `f64` rounds them together (CodeRabbit, #3412).
+fn currency_text(value: i64) -> String {
+    let negative = value < 0;
+    let abs = value.unsigned_abs();
+    let whole = abs / 10_000;
+    let fraction = abs % 10_000;
+    let mut text = whole.to_string();
+    if fraction != 0 {
+        let digits = format!("{fraction:04}");
+        text.push('.');
+        text.push_str(digits.trim_end_matches('0'));
+    }
+    if negative {
+        text.insert(0, '-');
+    }
+    text
 }
 
 /// A number the way the Data View prints it: integers without `.0`, everything else as Rust's
@@ -543,23 +563,71 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }
 
-/// Byte positions of the decimal placeholders after the decimal point (format codes are ASCII).
+/// The characters of a format code's first section that are not inside a quoted literal, an
+/// escaped/fill character, a bracket section or the exponent part. The returned positions are byte
+/// offsets into `head`.
+fn mantissa_chars(head: &str) -> Vec<(usize, char)> {
+    let mut out = Vec::new();
+    let mut quote = false;
+    let mut bracket = false;
+    let mut chars = head.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        if quote {
+            if c == '"' {
+                quote = false;
+            }
+            continue;
+        }
+        if bracket {
+            if c == ']' {
+                bracket = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => quote = true,
+            '[' => bracket = true,
+            // Excel's escape, skip-width and fill markers consume the next literal character.
+            '\\' | '_' | '*' => {
+                let _ = chars.next();
+            }
+            'E' | 'e' if matches!(chars.peek(), Some((_, '+' | '-'))) => break,
+            _ => out.push((index, c)),
+        }
+    }
+    out
+}
+
+/// Byte positions of the decimal placeholders after `dot` in the mantissa (quoted literals and the
+/// exponent excluded, so `0.0" v0"` and `0.00E+00` keep their literals and exponent padding).
 fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
-    head.get(dot + 1..)
-        .map(|rest| rest.char_indices().filter(|(_, c)| matches!(c, '0' | '#' | '?')).map(|(index, _)| dot + 1 + index).collect())
-        .unwrap_or_default()
+    mantissa_chars(head)
+        .into_iter()
+        .filter(|(index, c)| *index > dot && matches!(c, '0' | '#' | '?'))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The byte position of the mantissa's decimal point, when it has one.
+fn mantissa_dot(head: &str) -> Option<usize> {
+    mantissa_chars(head).into_iter().find(|(_, c)| *c == '.').map(|(index, _)| index)
 }
 
 /// One more decimal place in the first format section.
 fn increase_decimal(head: &mut String) {
-    match head.find('.') {
+    match mantissa_dot(head) {
         Some(dot) => {
             let digits = decimal_digits(head, dot);
             let at = digits.last().map(|index| index + 1).unwrap_or(dot + 1);
             head.insert(at, '0');
         }
         None => {
-            let at = head.rfind(['0', '#', '?']).map(|index| index + 1).unwrap_or(head.len());
+            let at = mantissa_chars(head)
+                .into_iter()
+                .filter(|(_, c)| matches!(c, '0' | '#' | '?'))
+                .map(|(index, _)| index + 1)
+                .last()
+                .unwrap_or(head.len());
             head.insert_str(at, ".0");
         }
     }
@@ -568,7 +636,7 @@ fn increase_decimal(head: &mut String) {
 /// One fewer decimal place in the first format section; at zero places the decimal point goes too,
 /// as Excel does.
 fn decrease_decimal(head: &mut String) {
-    let Some(dot) = head.find('.') else { return };
+    let Some(dot) = mantissa_dot(head) else { return };
     let digits = decimal_digits(head, dot);
     let Some(&last) = digits.last() else { return };
     head.remove(last);
@@ -577,11 +645,42 @@ fn decrease_decimal(head: &mut String) {
     }
 }
 
+/// Byte position of the first top-level `;` separating format sections.
+fn first_section_end(code: &str) -> usize {
+    let mut quote = false;
+    let mut bracket = false;
+    let mut chars = code.char_indices().peekable();
+    while let Some((index, c)) = chars.next() {
+        if quote {
+            if c == '"' {
+                quote = false;
+            }
+            continue;
+        }
+        if bracket {
+            if c == ']' {
+                bracket = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => quote = true,
+            '[' => bracket = true,
+            '\\' | '_' | '*' => {
+                let _ = chars.next();
+            }
+            ';' => return index,
+            _ => {}
+        }
+    }
+    code.len()
+}
+
 /// Excel's Increase/Decrease Decimal on a format code: `delta` places more (or fewer), the rest of
 /// the format (currency sign, thousands separator, percent sign) unchanged.
 fn adjust_decimals(format: &str, delta: i32) -> String {
     let code = preset_code(format).unwrap_or(format).to_string();
-    let first_end = code.find(';').unwrap_or(code.len());
+    let first_end = first_section_end(&code);
     let (head, tail) = code.split_at(first_end);
     let mut head = head.to_string();
     for _ in 0..delta.unsigned_abs().min(10) {
@@ -775,11 +874,12 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     // The same document carries the model metadata the binder does not use. A document written
     // before those keys existed yields defaults, so it loads exactly as it did.
     let metadata = ModelMetadata::from_model_json(&text).map_err(|error| EngineError::Other(error.to_string()))?;
-    s.set_dax_model(Some(model));
+    validate_loaded_date_tables(&model, &metadata)?;
+    s.set_dax_model_load(Some(model));
     // A new model starts with a fresh window: old sorts and filters name tables that may be gone.
     // The whole view is replaced, so every table's explicit write is recorded (CodeRabbit, #3412).
     s.edit_dax_view_explicit(&[ExplicitView::ShowHidden, ExplicitView::ShowImplicitMeasures], |view| *view = ModelView::default());
-    s.set_dax_metadata(metadata);
+    s.set_dax_metadata_load(metadata);
     status(s, &Json::Null)
 }
 
@@ -940,15 +1040,15 @@ fn commit(s: &mut Session, cmd: &str, model: DataModel) -> Result<Json> {
     store_model(s, cmd, model)?;
     status(s, &Json::Null)
 }
-fn commit_explicit(s: &mut Session, cmd: &str, model: DataModel, measures: &[String]) -> Result<Json> {
-    store_model_explicit(s, cmd, model, measures)?;
+fn commit_explicit(s: &mut Session, cmd: &str, model: DataModel, explicit: &[ExplicitModel]) -> Result<Json> {
+    store_model_explicit(s, cmd, model, explicit)?;
     status(s, &Json::Null)
 }
 
-/// [`store_model`] with explicit measure writes recorded even when the value stayed the same.
-fn store_model_explicit(s: &mut Session, cmd: &str, mut model: DataModel, measures: &[String]) -> Result<()> {
+/// [`store_model`] with explicit writes recorded even when their values stayed the same.
+fn store_model_explicit(s: &mut Session, cmd: &str, mut model: DataModel, explicit: &[ExplicitModel]) -> Result<()> {
     model.parse_formulas().map_err(|error| bad(cmd, error.to_string()))?;
-    s.set_dax_model_explicit(Some(model), measures);
+    s.set_dax_model_explicit(Some(model), explicit);
     Ok(())
 }
 
@@ -964,7 +1064,7 @@ fn store_model(s: &mut Session, cmd: &str, mut model: DataModel) -> Result<()> {
 /// #3412).
 fn store_model_column_type(s: &mut Session, cmd: &str, mut model: DataModel, table: &str, column: &str) -> Result<()> {
     model.parse_formulas().map_err(|error| bad(cmd, error.to_string()))?;
-    s.set_dax_column_type_explicit(Some(model), table, column);
+    s.set_dax_model_explicit(Some(model), &[ExplicitModel::ColumnType { table: table.to_string(), column: column.to_string() }]);
     Ok(())
 }
 
@@ -1030,6 +1130,7 @@ fn measure_or_error(model: &DataModel, cmd: &str, name: &str) -> Result<usize> {
 fn dependents(model: &DataModel, cmd: &str, target: &str) -> Result<BTreeSet<String>> {
     let binder = Binder::new(model);
     let mut found = BTreeSet::new();
+    let home = model.measure_index(target).and_then(|index| model.measures[index].table.clone());
     for measure in &model.measures {
         if measure.name.eq_ignore_ascii_case(target) {
             continue;
@@ -1043,8 +1144,11 @@ fn dependents(model: &DataModel, cmd: &str, target: &str) -> Result<BTreeSet<Str
             Err(_) => {
                 // A broken formula can still contain `[Target]` after the error point. Scan the
                 // parsed AST so a rename/delete cannot leave a dangling reference behind, while
-                // an unrelated broken measure does not block the edit.
-                if measure.expr.as_ref().is_some_and(|expr| references_measure(expr, target)) {
+                // an unrelated broken measure does not block the edit. A table-qualified
+                // reference counts when the binder would select the measure: the table must have
+                // no column of the same name, and the measure must be homed on that table
+                // (CodeRabbit, #3412).
+                if measure.expr.as_ref().is_some_and(|expr| references_measure(expr, target, home.as_deref(), model)) {
                     found.insert(measure.name.clone());
                 }
             }
@@ -1054,18 +1158,87 @@ fn dependents(model: &DataModel, cmd: &str, target: &str) -> Result<BTreeSet<Str
     Ok(found)
 }
 
-/// Whether a parsed expression contains `[name]` as an unqualified measure reference.
-fn references_measure(expr: &Expr, name: &str) -> bool {
+/// Whether a parsed expression references measure `name` the way the binder would resolve it.
+fn references_measure(expr: &Expr, name: &str, home: Option<&str>, model: &DataModel) -> bool {
     let mut found = false;
     expr.walk(&mut |node| {
-        if let ExprKind::Name(reference) = &node.kind
-            && reference.table.is_none()
-            && reference.name.text.eq_ignore_ascii_case(name)
-        {
-            found = true;
+        if let ExprKind::Name(reference) = &node.kind {
+            if let Some(table) = &reference.table {
+                if !reference.name.text.eq_ignore_ascii_case(name) {
+                    return;
+                }
+                let Some(table_index) = model.table_index(&table.text) else { return };
+                if model.column_index(table_index, &reference.name.text).is_some() {
+                    return;
+                }
+                if home.is_some_and(|home| model.table_index(home) == Some(table_index)) {
+                    found = true;
+                }
+            } else if reference.name.text.eq_ignore_ascii_case(name) {
+                found = true;
+            }
         }
     });
     found
+}
+
+/// The measure indices an expression references, following the binder's rules: a table-qualified
+/// name is a column when the table has one, and otherwise a measure homed on that table.
+fn referenced_measures(model: &DataModel, expr: &Expr) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    expr.walk(&mut |node| {
+        if let ExprKind::Name(reference) = &node.kind {
+            if let Some(table) = &reference.table {
+                let Some(table_index) = model.table_index(&table.text) else { return };
+                if model.column_index(table_index, &reference.name.text).is_some() {
+                    return;
+                }
+                if let Some(index) = model.measure_index(&reference.name.text)
+                    && model.measures[index].table.as_deref().and_then(|home| model.table_index(home)) == Some(table_index)
+                {
+                    found.insert(index);
+                }
+            } else if let Some(index) = model.measure_index(&reference.name.text)
+                && (reference.name.style == gridcraft_dax::NameStyle::Bracketed || model.table_index(&reference.name.text).is_none())
+            {
+                found.insert(index);
+            }
+        }
+    });
+    found
+}
+
+/// Whether the measure `name`'s formula can reach itself through measure references: a cycle this
+/// edit introduces (or leaves) makes every later evaluation fail when the graph is validated.
+fn introduces_measure_cycle(model: &DataModel, name: &str) -> bool {
+    let Some(candidate) = model.measure_index(name) else { return false };
+    let Some(expr) = model.measures[candidate].expr.as_ref() else { return false };
+    let mut stack: Vec<usize> = referenced_measures(model, expr).into_iter().collect();
+    let mut seen = BTreeSet::new();
+    while let Some(index) = stack.pop() {
+        if index == candidate {
+            return true;
+        }
+        if !seen.insert(index) {
+            continue;
+        }
+        if let Some(expr) = model.measures.get(index).and_then(|measure| measure.expr.as_ref()) {
+            stack.extend(referenced_measures(model, expr));
+        }
+    }
+    false
+}
+
+/// Whether a declared model type name is a date type (used when restoring a date-table mark).
+pub(crate) fn model_type_is_date(name: &str) -> bool {
+    ModelType::parse(name) == Some(ModelType::DateTime)
+}
+
+/// Whether `expr` references measure `target` by a table-qualified or unqualified name, using
+/// the binder's column-precedence rule (used when a rollback would remove the measure).
+pub(crate) fn measure_references_target(model: &DataModel, expr: &Expr, target: &str) -> bool {
+    let home = model.measure_index(target).and_then(|index| model.measures[index].table.clone());
+    references_measure(expr, target, home.as_deref(), model)
 }
 
 /// The error a rename or delete of `target` reports: `action` names what was refused and the
@@ -1099,6 +1272,9 @@ fn add_measure(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{name}`: {error}")))?;
     model.measures.push(Measure { name: name.to_string(), formula: formula.to_string(), table, format: format_param(p, CMD)?, expr: Some(expr) });
+    if introduces_measure_cycle(&model, name) {
+        return Err(bad(CMD, format!("measure `{name}` has a circular dependency through its formula")));
+    }
     commit(s, CMD, model)
 }
 
@@ -1132,7 +1308,18 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
     if p.get("format").is_some() {
         model.measures[index].format = format_param(p, CMD)?;
     }
-    commit_explicit(s, CMD, model, &[old_name])
+    let final_name = model.measures[index].name.clone();
+    if p.get("formula").is_some() && introduces_measure_cycle(&model, &final_name) {
+        return Err(bad(CMD, format!("measure `{final_name}` has a circular dependency through its formula")));
+    }
+    let mut explicit = Vec::new();
+    if p.get("formula").is_some() {
+        explicit.push(ExplicitModel::MeasureFormula(final_name.clone()));
+    }
+    if p.get("format").is_some() {
+        explicit.push(ExplicitModel::MeasureFormat(final_name.clone()));
+    }
+    commit_explicit(s, CMD, model, &explicit)
 }
 
 /// `dataModel.deleteMeasure`: removes a measure, refusing while another measure's formula still
@@ -1233,32 +1420,24 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
     let mut order: Vec<usize> = (0..rows.len())
         .filter(|row| active.iter().all(|(column, values)| values.contains(scalar_text(&cell(rows, *row, *column)).as_str())))
         .collect();
-    let sort = state.and_then(|state| state.sort.as_ref());
     // The map of a sort that follows a relationship: `Some(None)` when the relationship (or the
     // column it names) is gone. Such a sort drops instead of falling back to the sorted table's
     // own key column — `dataModel.deleteRelationship` leaves the view state as it was, and the
     // key column's own order is the wrong column to sort by (eliets2, #3412).
-    let related: Option<Option<BTreeMap<ScalarKey, ScalarKey>>> =
-        sort.filter(|sort| sort.by_table.is_some() && sort.by_column.is_some()).and_then(|sort| {
-            let column = model.column_index(index, &sort.column)?;
-            let by_table = sort.by_table.as_deref().unwrap_or_default();
-            let by_column = sort.by_column.as_deref().unwrap_or_default();
-            Some(related_sort_map(model, index, column, by_table, by_column, sort.by_key_column.as_deref()))
-        });
-    let sort = sort.filter(|_| !matches!(related, Some(None)));
-    if let Some(sort) = sort
+    let (sort, related) = effective_sort(model, view, &model_table.name);
+    if let Some(sort) = sort.as_ref()
         && let Some(column) = model.column_index(index, &sort.column)
     {
         let key_of = |row: usize| -> Option<ScalarKey> {
             let key = rows.get(row)?.get(column).map(ScalarKey::from);
             match &related {
-                Some(Some(map)) => key.and_then(|key| map.get(&key).cloned()),
+                Some(Some(map)) => key.map(|key| relationship_key_of(&key)).and_then(|key| map.get(&key).cloned()),
                 _ => key,
             }
         };
         order.sort_by(|left, right| {
             let ordering = match (key_of(*left), key_of(*right)) {
-                (Some(left), Some(right)) => left.cmp(&right),
+                (Some(left), Some(right)) => compare_scalars(&left.to_scalar(), &right.to_scalar()),
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Less,
                 (Some(_), None) => Ordering::Greater,
@@ -1292,7 +1471,7 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
         "text_rows": texts,
         "row_numbers": row_numbers,
         "hidden": hidden,
-        "sort": sort_json(sort),
+        "sort": sort_json(sort.as_ref()),
         "filters": filters_json(filters),
         "total_rows": total_rows,
         "visible_rows": order.len(),
@@ -1317,7 +1496,9 @@ fn related_sort_map(
     let mut map = BTreeMap::new();
     for row in &model.tables[by_index].rows {
         if let (Some(key), Some(value)) = (row.get(by_key), row.get(by_column)) {
-            map.insert(ScalarKey::from(key), ScalarKey::from(value));
+            // Join keys follow DAX's relationship-key equality, so Integer(2) joins Decimal(2.0)
+            // exactly as the evaluator does (CodeRabbit, #3412).
+            map.insert(relationship_key_of(&ScalarKey::from(key)), ScalarKey::from(value));
         }
     }
     Some(map)
@@ -1396,15 +1577,42 @@ fn find(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// The view settings in force for one table: the small reply of a view-state command. It is
-/// session view state, not model data, so the reply says so.
-fn view_state_json(view: &ModelView, table: &str) -> Json {
+/// session view state, not model data, so the reply says so. The sort uses the same validity
+/// check as `dataModel.view`, so a related sort whose relationship was deleted is reported as
+/// inactive here too (CodeRabbit, #3412).
+fn view_state_json(model: Option<&DataModel>, view: &ModelView, table: &str) -> Json {
     let state = view.tables.get(&table.to_ascii_lowercase());
+    let sort = match model {
+        Some(model) => effective_sort(model, view, table).0,
+        None => state.and_then(|state| state.sort.clone()),
+    };
     json!({
         "table": table,
-        "sort": sort_json(state.and_then(|state| state.sort.as_ref())),
+        "sort": sort_json(sort.as_ref()),
         "filters": filters_json(state.map(|state| state.filters.as_slice()).unwrap_or(&[])),
         "view_state": true,
     })
+}
+
+/// The sort in force for `table` and, when it follows a related table, the map from the table's
+/// key values to the related sort-key values. A sort whose relationship or column is gone returns
+/// as inactive (`None`) instead of falling back to the table's own key column.
+fn effective_sort(
+    model: &DataModel,
+    view: &ModelView,
+    table: &str,
+) -> (Option<TableSort>, Option<Option<BTreeMap<ScalarKey, ScalarKey>>>) {
+    let Some(index) = model.table_index(table) else { return (None, None) };
+    let state = view.tables.get(&table.to_ascii_lowercase());
+    let sort = state.and_then(|state| state.sort.clone());
+    let related = sort.as_ref().filter(|sort| sort.by_table.is_some() && sort.by_column.is_some()).and_then(|sort| {
+        let column = model.column_index(index, &sort.column)?;
+        let by_table = sort.by_table.as_deref().unwrap_or_default();
+        let by_column = sort.by_column.as_deref().unwrap_or_default();
+        Some(related_sort_map(model, index, column, by_table, by_column, sort.by_key_column.as_deref()))
+    });
+    let sort = sort.filter(|_| !matches!(related, Some(None)));
+    (sort, related)
 }
 
 /// `dataModel.sortTable`: sets a table's view sort to one of its columns. The model is untouched.
@@ -1419,11 +1627,11 @@ fn sort_table(s: &mut Session, p: &Json) -> Result<Json> {
         let column = known_column(model, CMD, &table, column_name)?;
         (table, column)
     };
-    s.edit_dax_view_explicit(&[ExplicitView::Table(table.clone())], |view| {
+    s.edit_dax_view_explicit(&[ExplicitView::TableSort(table.clone())], |view| {
         view.tables.entry(table.to_ascii_lowercase()).or_default().sort =
             Some(TableSort { column, by_table: None, by_column: None, by_key_column: None, descending });
     });
-    Ok(view_state_json(&s.dax_view, &table))
+    Ok(view_state_json(s.dax_model.as_ref(), &s.dax_view, &table))
 }
 
 /// `dataModel.clearSort`: drops a table's view sort, leaving its filters in place.
@@ -1433,12 +1641,12 @@ fn clear_sort(s: &mut Session, p: &Json) -> Result<Json> {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         known_table(model, CMD, required_str(p, CMD, "table")?)?
     };
-    s.edit_dax_view_explicit(&[ExplicitView::Table(table.clone())], |view| {
+    s.edit_dax_view_explicit(&[ExplicitView::TableSort(table.clone())], |view| {
         if let Some(state) = view.tables.get_mut(&table.to_ascii_lowercase()) {
             state.sort = None;
         }
     });
-    Ok(view_state_json(&s.dax_view, &table))
+    Ok(view_state_json(s.dax_model.as_ref(), &s.dax_view, &table))
 }
 
 /// `dataModel.setFilter`: keeps only the rows whose value in a column is one of `values`, replacing
@@ -1454,14 +1662,15 @@ fn set_filter(s: &mut Session, p: &Json) -> Result<Json> {
         let column = known_column(model, CMD, &table, column_name)?;
         (table, column)
     };
-    s.edit_dax_view_explicit(&[ExplicitView::Table(table.clone())], |view| {
+    let target = ExplicitView::TableFilter(table.clone(), column.clone());
+    s.edit_dax_view_explicit(&[target], |view| {
         let state = view.tables.entry(table.to_ascii_lowercase()).or_default();
         state.filters.retain(|filter| !filter.column.eq_ignore_ascii_case(&column));
         if !values.is_empty() {
             state.filters.push(ColumnFilter { column, values });
         }
     });
-    Ok(view_state_json(&s.dax_view, &table))
+    Ok(view_state_json(s.dax_model.as_ref(), &s.dax_view, &table))
 }
 
 /// `dataModel.clearFilters`: drops every column filter a table has, leaving its sort in place.
@@ -1471,12 +1680,18 @@ fn clear_filters(s: &mut Session, p: &Json) -> Result<Json> {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         known_table(model, CMD, required_str(p, CMD, "table")?)?
     };
-    s.edit_dax_view_explicit(&[ExplicitView::Table(table.clone())], |view| {
+    let targets: Vec<ExplicitView> = s
+        .dax_view
+        .tables
+        .get(&table.to_ascii_lowercase())
+        .map(|state| state.filters.iter().map(|filter| ExplicitView::TableFilter(table.clone(), filter.column.clone())).collect())
+        .unwrap_or_default();
+    s.edit_dax_view_explicit(&targets, |view| {
         if let Some(state) = view.tables.get_mut(&table.to_ascii_lowercase()) {
             state.filters.clear();
         }
     });
-    Ok(view_state_json(&s.dax_view, &table))
+    Ok(view_state_json(s.dax_model.as_ref(), &s.dax_view, &table))
 }
 
 /// The `values` parameter of `dataModel.setFilter`: an array of strings, or null/absent for "clear
@@ -1519,11 +1734,17 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
             Some(name) => {
                 let column = known_column(model, CMD, &table, name)?;
                 let index = model.column_index(table_index, &column).ok_or_else(|| bad(CMD, format!("unknown column `{column}`")))?;
-                candidates
-                    .iter()
-                    .copied()
-                    .find(|(table_column, _)| *table_column == index)
-                    .ok_or_else(|| bad(CMD, format!("no relationship joins `{table}` and `{by_table}` on `{column}`")))?
+                let matching: Vec<(usize, usize)> = candidates.iter().copied().filter(|(table_column, _)| *table_column == index).collect();
+                match matching.as_slice() {
+                    [] => return Err(bad(CMD, format!("no relationship joins `{table}` and `{by_table}` on `{column}`"))),
+                    [only] => *only,
+                    _ => {
+                        return Err(bad(
+                            CMD,
+                            format!("more than one relationship joins `{table}` and `{by_table}` on `{column}`; pass a column that selects one relationship"),
+                        ));
+                    }
+                }
             }
             None => candidates.first().copied().ok_or_else(|| bad(CMD, "no relationship to sort by"))?,
         };
@@ -1535,11 +1756,11 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
         let by_key_column = model.tables[by_index].columns.get(chosen.1).map(|column| column.name.clone());
         (table, by_table, by_column, key_column, by_key_column)
     };
-    s.edit_dax_view_explicit(&[ExplicitView::Table(table.clone())], |view| {
+    s.edit_dax_view_explicit(&[ExplicitView::TableSort(table.clone())], |view| {
         view.tables.entry(table.to_ascii_lowercase()).or_default().sort =
             Some(TableSort { column: key_column, by_table: Some(by_table), by_column: Some(by_column), by_key_column, descending });
     });
-    Ok(view_state_json(&s.dax_view, &table))
+    Ok(view_state_json(s.dax_model.as_ref(), &s.dax_view, &table))
 }
 
 /// The `(table key column, other table's key column)` pairs of relationships connecting two
@@ -1603,7 +1824,16 @@ fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad(CMD, "setFormat needs `format`, `preset` or `decimals`"));
     };
     model.measures[index].format = next;
-    commit(s, CMD, model)
+    // `decimals: 0` changes nothing and records no write; every other assignment owns the
+    // format write even when it stores the same code, so an older group's rollback cannot undo
+    // a later command's explicit format (CodeRabbit, #3412).
+    let explicit = !(p.get("format").is_none() && p.get("preset").is_none() && p.get("decimals").is_some_and(|value| value.as_i64() == Some(0)));
+    let measure_name = model.measures[index].name.clone();
+    if explicit {
+        commit_explicit(s, CMD, model, &[ExplicitModel::MeasureFormat(measure_name)])
+    } else {
+        commit(s, CMD, model)
+    }
 }
 
 /// `dataModel.setColumnHidden`: hides a column in the Data View (metadata, saved with the model
@@ -1622,7 +1852,7 @@ fn set_column_hidden(s: &mut Session, p: &Json) -> Result<Json> {
     let mut metadata = s.dax_metadata.clone();
     let entry = metadata.column_mut(&table, &column).ok_or_else(|| bad(CMD, format!("no metadata for `{table}[{column}]`")))?;
     entry.hidden = hidden;
-    s.set_dax_metadata_explicit(metadata, &[ExplicitMeta::ColumnMeta(table.clone(), column.clone())]);
+    s.set_dax_metadata_explicit(metadata, &[ExplicitMeta::ColumnHidden(table.clone(), column.clone())]);
     status(s, &Json::Null)
 }
 
@@ -1684,12 +1914,81 @@ fn set_summarize_by(s: &mut Session, p: &Json) -> Result<Json> {
     let mut metadata = s.dax_metadata.clone();
     let entry = metadata.column_mut(&table, &column).ok_or_else(|| bad(CMD, format!("no metadata for `{table}[{column}]`")))?;
     entry.summarize_by = summarize;
-    s.set_dax_metadata_explicit(metadata, &[ExplicitMeta::ColumnMeta(table.clone(), column.clone())]);
+    s.set_dax_metadata_explicit(metadata, &[ExplicitMeta::ColumnSummarize(table.clone(), column.clone())]);
     status(s, &Json::Null)
 }
 
 /// `dataModel.markDateTable`: marks a column as the table's date table after proving it is a
 /// contiguous run of unique dates, in any row order. Time-of-day and gaps both reject the command.
+/// The error a measured date column fails with: it must hold a contiguous, unique run of midnight
+/// dates. Shared by `dataModel.markDateTable` and the model load so an imported mark is judged by
+/// the same rule the command enforces (CodeRabbit, #3412).
+fn validate_date_column(model: &DataModel, cmd: &str, table_index: usize, column_index: usize) -> Result<()> {
+    let table = model.tables[table_index].name.clone();
+    let column = model.tables[table_index].columns.get(column_index).map(|column| column.name.clone()).unwrap_or_default();
+    let rows = &model.tables[table_index].rows;
+    if rows.is_empty() {
+        return Err(bad(cmd, format!("`{table}[{column}]` has no rows to validate")));
+    }
+    // Excel does not care about the row order: the column is a date table's date key whatever
+    // order the rows arrived in. Collect each serial with its row so a rejection still names rows.
+    let mut serials: Vec<(f64, usize)> = Vec::with_capacity(rows.len());
+    for (row, values) in rows.iter().enumerate() {
+        let value = values.get(column_index).cloned().unwrap_or(Scalar::Blank);
+        match value {
+            Scalar::DateTime(serial) if serial.is_finite() && serial.fract() == 0.0 => serials.push((serial, row)),
+            Scalar::DateTime(serial) if serial.is_finite() => {
+                return Err(bad(cmd, format!("row {} of `{table}[{column}]` holds a time of day ({serial}), not a midnight date", row + 1)));
+            }
+            Scalar::String(text) => match iso_date_serial(&text) {
+                Some(serial) => serials.push((serial, row)),
+                None => return Err(bad(cmd, format!("row {} of `{table}[{column}]` holds `{text}`, which is not a date", row + 1))),
+            },
+            other => {
+                return Err(bad(cmd, format!("row {} of `{table}[{column}]` holds `{}`, which is not a date", row + 1, scalar_text(&other))));
+            }
+        }
+    }
+    serials.sort_by(|left, right| left.0.total_cmp(&right.0));
+    for pair in serials.windows(2) {
+        let (Some(first), Some(second)) = (pair.first(), pair.get(1)) else { continue };
+        let step = second.0 - first.0;
+        if step == 0.0 {
+            return Err(bad(
+                cmd,
+                format!("`{table}[{column}]` repeats the date at rows {} and {}; a date table needs one row per date", first.1 + 1, second.1 + 1),
+            ));
+        }
+        if (step - 1.0).abs() > 1e-9 {
+            return Err(bad(
+                cmd,
+                format!("`{table}[{column}]` is not contiguous between rows {} and {}; a date table needs every date", first.1 + 1, second.1 + 1),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validates every date-table mark an imported model carries before the load commits it: a mark
+/// the metadata parser accepted because the column exists must still name a valid contiguous run
+/// of midnight dates (CodeRabbit, #3412).
+fn validate_loaded_date_tables(model: &DataModel, metadata: &ModelMetadata) -> Result<()> {
+    const CMD: &str = "dataModel.load";
+    for table in &metadata.tables {
+        let Some(date) = table.date_column.as_deref() else { continue };
+        let table_index = model.table_index(&table.name).ok_or_else(|| bad(CMD, format!("date table `{}` is not in the model", table.name)))?;
+        let column = known_column(model, CMD, &table.name, date)?;
+        let column_index = model.column_index(table_index, &column).ok_or_else(|| bad(CMD, format!("unknown column `{column}` in table `{}`", table.name)))?;
+        if let Some(declared) = model.tables[table_index].columns[column_index].data_type.clone()
+            && ModelType::parse(&declared) != Some(ModelType::DateTime)
+        {
+            return Err(bad(CMD, format!("date table `{}` marks `{date}`, which is `{declared}`, not a date column", table.name)));
+        }
+        validate_date_column(model, CMD, table_index, column_index)?;
+    }
+    Ok(())
+}
+
 fn mark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "dataModel.markDateTable";
     let table_name = required_str(p, CMD, "table")?;
@@ -1704,43 +2003,7 @@ fn mark_date_table(s: &mut Session, p: &Json) -> Result<Json> {
     {
         return Err(bad(CMD, format!("`{table}[{column}]` is `{declared}`, not a date column; set its data type to DateTime first")));
     }
-    let rows = &model.tables[table_index].rows;
-    if rows.is_empty() {
-        return Err(bad(CMD, format!("`{table}[{column}]` has no rows to validate")));
-    }
-    // Excel does not care about the row order: the column is a date table's date key whatever
-    // order the rows arrived in. Collect each serial with its row so a rejection still names rows.
-    let mut serials: Vec<(f64, usize)> = Vec::with_capacity(rows.len());
-    for (row, values) in rows.iter().enumerate() {
-        let value = values.get(column_index).cloned().unwrap_or(Scalar::Blank);
-        match value {
-            Scalar::DateTime(serial) if serial.is_finite() => serials.push((serial, row)),
-            Scalar::String(text) => match iso_date_serial(&text) {
-                Some(serial) => serials.push((serial, row)),
-                None => return Err(bad(CMD, format!("row {} of `{table}[{column}]` holds `{text}`, which is not a date", row + 1))),
-            },
-            other => {
-                return Err(bad(CMD, format!("row {} of `{table}[{column}]` holds `{}`, which is not a date", row + 1, scalar_text(&other))));
-            }
-        }
-    }
-    serials.sort_by(|left, right| left.0.total_cmp(&right.0));
-    for pair in serials.windows(2) {
-        let (Some(first), Some(second)) = (pair.first(), pair.get(1)) else { continue };
-        let step = second.0 - first.0;
-        if step == 0.0 {
-            return Err(bad(
-                CMD,
-                format!("`{table}[{column}]` repeats the date at rows {} and {}; a date table needs one row per date", first.1 + 1, second.1 + 1),
-            ));
-        }
-        if (step - 1.0).abs() > 1e-9 {
-            return Err(bad(
-                CMD,
-                format!("`{table}[{column}]` is not contiguous between rows {} and {}; a date table needs every date", first.1 + 1, second.1 + 1),
-            ));
-        }
-    }
+    validate_date_column(&model, CMD, table_index, column_index)?;
     if model.tables[table_index].columns[column_index].data_type.is_none() {
         model.tables[table_index].columns[column_index].data_type = Some("DateTime".to_string());
     }
@@ -2308,9 +2571,7 @@ mod tests {
             "`to_column` is required"
         );
         assert_eq!(s.execute("dataModel.status", json!({})).expect("status")["relationships"].as_array().expect("relationships").len(), 1);
-        // Evaluate while the only relationship is one-directional: the evaluator's filter
-        // propagation recurses forever on a bidirectional relationship (see `dax::eval::table`),
-        // which is a pre-existing dax-crate bug, not something this command introduces.
+        // The default flags are one-directional and active.
         assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Total Sales"})).expect("eval")["value"], 30.0);
 
         let status = s
@@ -2321,6 +2582,9 @@ mod tests {
             .expect("second relationship");
         assert!(status["relationships"][1]["bidirectional"].as_bool().expect("bool"));
         assert!(status["relationships"][1]["inactive"].as_bool().expect("bool"));
+        // A bidirectional relationship no longer makes filter propagation recurse forever: the
+        // evaluator stops when propagation revisits a table on the current path.
+        assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Total Sales"})).expect("bidirectional eval")["value"], 30.0);
 
         let status = s
             .execute(
@@ -2412,15 +2676,25 @@ mod tests {
         s.new_workbook();
         s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
         let original = measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["formula"].clone();
+        let formula = |s: &Session| {
+            s.dax_model.as_ref().expect("model").measures.iter().find(|measure| measure.name == "Total Sales").expect("measure").formula.clone()
+        };
 
         let first = s.group_begin("First").expect("group A");
         s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "formula": "1"})).expect("A sets 1");
-        let second = s.group_begin("Second").expect("group B");
+        s.new_workbook();
+        let second = s.group_begin("Second").expect("group B on another document");
         s.execute("dataModel.updateMeasure", json!({"name": "Total Sales", "formula": "1"})).expect("B sets 1 again");
 
-        s.group_rollback(second).expect("roll back B");
+        // Roll back A while B's equal assignment is still open: B's write must survive.
         s.group_rollback(first).expect("roll back A");
-        assert_eq!(measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["formula"], original, "both writes went back");
+        assert_eq!(formula(&s), "1", "B's equal later assignment survives A's rollback");
+        s.group_rollback(second).expect("roll back B");
+        assert_eq!(
+            measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["formula"],
+            original,
+            "both writes went back"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

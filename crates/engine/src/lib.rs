@@ -714,10 +714,19 @@ impl Session {
             // because the call still has to take back the data-model edits they made before
             // closing the document.
             let running = self.groups.iter().filter(|g| g.doc == d.uid && g.keep_on_close).map(|g| g.id).min();
+            // The groups this close discards can never roll their data-model writes back: retire
+            // their writes (CodeRabbit, #3412), keeping those of a surviving `grouped` closure.
+            let mut retired = Vec::new();
             for g in self.groups.iter_mut().filter(|g| g.doc == d.uid) {
                 g.doc_state = None;
+                if !running.is_some_and(|first| g.id >= first) {
+                    retired.extend(std::mem::take(&mut g.dax));
+                }
             }
             self.groups.retain(|g| g.doc != d.uid || running.is_some_and(|first| g.id >= first));
+            if !retired.is_empty() {
+                self.dax_writes.mark_permanent(&retired);
+            }
             // A macro being debugged in this workbook ends with it; its group just went.
             if self.macro_debug.as_ref().is_some_and(|m| m.doc == d.uid) {
                 self.macro_debug = None;
@@ -822,6 +831,7 @@ impl Session {
         let paused_before = self.journal_paused;
         let params = if params.is_null() { Json::Object(Default::default()) } else { params };
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
+        let dax_recorded_before = self.dax_writes.recorded();
         // Whether a group was open on the document before the command, and how long its history was.
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
         // A command that panics leaves the history as it found it: the steps commands nested in it
@@ -945,19 +955,27 @@ impl Session {
                     Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(&params), r),
                     _ => cmd::journal_params(&params),
                 };
-                let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
-                if kept {
-                    // A group owns the step even when its document closed while it was running:
-                    // its rollback must take the step out of the recording (CodeRabbit, #3412).
-                    let owner = self
-                        .groups
-                        .iter()
-                        .rposition(|g| g.doc == doc)
-                        .or_else(|| self.groups.iter().rposition(|g| g.doc_state.is_none()))
-                        .map(|index| self.groups[index].doc)
-                        .unwrap_or(doc);
-                    rec.set_owner(rec.steps.len() - 1, owner);
-                }
+                    let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
+                    if kept {
+                        // A group owns the step even when its document closed while it was running:
+                        // its rollback must take the step out of the recording (CodeRabbit, #3412).
+                        // The closed-group fallback applies only to a step that actually edited
+                        // DAX state (the closed group is the one that recorded the change), not
+                        // to a step another workbook's command made (CodeRabbit, #3412).
+                        let closed = if self.dax_writes.recorded() > dax_recorded_before {
+                            self.groups.iter().rposition(|g| g.doc_state.is_none())
+                        } else {
+                            None
+                        };
+                        let owner = self
+                            .groups
+                            .iter()
+                            .rposition(|g| g.doc == doc)
+                            .or(closed)
+                            .map(|index| self.groups[index].doc)
+                            .unwrap_or(doc);
+                        rec.set_owner(rec.steps.len() - 1, owner);
+                    }
                 // A script or macro run is kept with the steps it ran, so editing or deleting the
                 // script or macro before the recording stops does not change what was recorded.
                 if let Some(ran) = self.script_ran.take()
@@ -1083,17 +1101,23 @@ impl Session {
         self.record_dax(changes);
     }
 
-    /// Replaces the model with an explicit assignment to `measures` recorded even when the value
-    /// did not change, so a group rollback can restore the right write (CodeRabbit, #3412).
-    pub fn set_dax_model_explicit(&mut self, model: Option<gridcraft_dax::DataModel>, measures: &[String]) {
+    /// Replaces the model with explicit assignments recorded even when their values did not
+    /// change, so a group rollback can restore the right write (CodeRabbit, #3412).
+    pub fn set_dax_model_explicit(&mut self, model: Option<gridcraft_dax::DataModel>, explicit: &[daxstate::ExplicitModel]) {
         self.begin_dax_edit();
         let before = std::mem::replace(&mut self.dax_model, model);
         let mut changes = daxstate::model_changes(&before, self.dax_model.as_ref());
         if let Some(after) = self.dax_model.as_ref() {
-            for name in measures {
-                if !changes.iter().any(|change| change.is_measure(name))
-                    && let Some(change) = daxstate::explicit_measure_change(&before, after, name)
-                {
+            for target in explicit {
+                if changes.iter().any(|change| change.is_explicit_model(target)) {
+                    continue;
+                }
+                let extra = match target {
+                    daxstate::ExplicitModel::MeasureFormula(name) => daxstate::explicit_measure_formula_change(&before, after, name),
+                    daxstate::ExplicitModel::MeasureFormat(name) => daxstate::explicit_measure_format_change(&before, after, name),
+                    daxstate::ExplicitModel::ColumnType { table, column } => daxstate::explicit_column_type_change(&before, after, table, column),
+                };
+                if let Some(change) = extra {
                     changes.push(change);
                 }
             }
@@ -1101,20 +1125,23 @@ impl Session {
         self.record_dax(changes);
     }
 
-    /// Replaces the model with an explicit assignment to one column's declared type recorded even
-    /// when the value did not change, so a group rollback can restore the right write (CodeRabbit,
-    /// #3412).
-    pub(crate) fn set_dax_column_type_explicit(&mut self, model: Option<gridcraft_dax::DataModel>, table: &str, column: &str) {
+    /// Replaces the data model as `dataModel.load` does: the whole-model replacement is recorded
+    /// even when it equals the current model, so a later load in another document owns the write
+    /// and an earlier group's rollback does not unload it (CodeRabbit, #3412).
+    pub(crate) fn set_dax_model_load(&mut self, model: Option<gridcraft_dax::DataModel>) {
         self.begin_dax_edit();
         let before = std::mem::replace(&mut self.dax_model, model);
-        let mut changes = daxstate::model_changes(&before, self.dax_model.as_ref());
-        if let Some(after) = self.dax_model.as_ref()
-            && !changes.iter().any(|change| change.is_column_type(table, column))
-            && let Some(change) = daxstate::explicit_column_type_change(&before, after, table, column)
-        {
-            changes.push(change);
-        }
-        self.record_dax(changes);
+        let change = daxstate::load_model_change(&before, self.dax_model.as_ref());
+        self.record_dax(vec![change]);
+    }
+
+    /// Replaces the model metadata as `dataModel.load` does, recording the whole-metadata write
+    /// even when it equals the current metadata (CodeRabbit, #3412).
+    pub(crate) fn set_dax_metadata_load(&mut self, metadata: gridcraft_dax::model::ModelMetadata) {
+        self.begin_dax_edit();
+        let before = std::mem::replace(&mut self.dax_metadata, metadata);
+        let change = daxstate::load_metadata_change(&before, &self.dax_metadata);
+        self.record_dax(vec![change]);
     }
 
     /// Replaces the model metadata, recording the change as [`Session::set_dax_model`] does.
@@ -1281,8 +1308,16 @@ impl Session {
         // made: the outer group's rollback takes them back with its own. This runs before the
         // closed-document return below, because a group that closed its document has no undo step
         // to fold into but still has such changes (a nested `grouped` call, CodeRabbit, #3412).
+        let mut handed = false;
         if outer && let Some(parent) = self.groups.iter_mut().rev().find(|parent| parent.doc == g.doc) {
             parent.dax.append(&mut g.dax);
+            handed = true;
+        }
+        if !handed {
+            // The outermost group committed: no rollback can take its data-model writes back, so
+            // retire their inverse payloads and release entries that can never run (CodeRabbit,
+            // #3412).
+            self.dax_writes.mark_permanent(&g.dax);
         }
         // The document closed while the group was open: its edits (and its data-model changes)
         // stand, and there is no workbook left to make a step in.

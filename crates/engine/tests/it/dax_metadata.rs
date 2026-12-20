@@ -76,7 +76,14 @@ fn implicit_measures_follow_the_toggle_type_and_summarization() {
     assert!(names.contains(&"Sum of Amount".to_string()), "{names:?}");
     assert!(names.contains(&"Count of Region".to_string()), "text columns count rows: {names:?}");
     assert!(names.contains(&"Count of Date".to_string()), "date columns count rows: {names:?}");
-    assert!(!names.contains(&"Sum of Secret".to_string()), "a hidden column has no implicit measure");
+    assert!(
+        !status["implicit_measures"]
+            .as_array()
+            .expect("implicit measures")
+            .iter()
+            .any(|measure| measure["table"] == "Sales" && measure["column"] == "Secret"),
+        "a hidden column has no implicit measure (Secret is text, so its measure would be Count of Secret): {names:?}"
+    );
     assert_eq!(status["view"]["show_implicit_measures"], json!(true));
 
     let value = s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).expect("evaluate implicit");
@@ -99,9 +106,14 @@ fn implicit_measures_follow_the_toggle_type_and_summarization() {
     s.execute("dataModel.setSummarizeBy", json!({"table": "Sales", "column": "Amount", "summarize_by": null})).expect("reset summary");
     assert!(implicit_names(&current(&mut s)).contains(&"Count of Amount".to_string()));
 
+    let before_hide = s.execute("dataModel.evaluate", json!({"measure": "Count of Amount"})).expect("Count of Amount resolves while shown");
+    assert_eq!(before_hide["implicit"], json!(true));
     s.execute("dataModel.setShowImplicitMeasures", json!({"show": false})).expect("hide implicit");
     assert_eq!(current(&mut s)["implicit_measures"], json!([]), "hiding the implicit measures empties the list");
-    assert!(s.execute("dataModel.evaluate", json!({"measure": "Sum of Amount"})).is_err(), "hidden implicit measures do not resolve");
+    assert!(
+        s.execute("dataModel.evaluate", json!({"measure": "Count of Amount"})).is_err(),
+        "a measure that resolved while shown stops resolving when the toggle is off"
+    );
 }
 
 #[test]
@@ -213,6 +225,17 @@ fn mark_and_unmark_a_date_table_after_proving_the_column() {
     assert!(error.to_string().contains("not a date column"), "{error}");
     assert!(s.execute("dataModel.markDateTable", json!({"table": "Calendar", "column": "Missing"})).is_err());
 
+    // A column of noon values is not a date table's date key: every serial must be a midnight date.
+    let noon = r#"{
+        "tables": [{"name":"Noon","columns":[{"name":"Date","data_type":"DateTime"}],
+                    "rows":[[{"$dateTime":45292.5}],[{"$dateTime":45293.5}]]}],
+        "relationships": [], "measures": []
+    }"#;
+    let mut noon_session = Session::new();
+    noon_session.execute("dataModel.load", json!({"json": noon})).expect("load noon model");
+    let error = noon_session.execute("dataModel.markDateTable", json!({"table": "Noon", "column": "Date"})).expect_err("noon is not midnight");
+    assert!(error.to_string().contains("time of day"), "{error}");
+
     // A marked date column cannot silently change to a non-date type.
     s.execute("dataModel.markDateTable", json!({"table": "Calendar", "column": "Date"})).expect("mark again");
     let error =
@@ -220,6 +243,35 @@ fn mark_and_unmark_a_date_table_after_proving_the_column() {
     assert!(error.to_string().contains("unmark"), "{error}");
     s.execute("dataModel.unmarkDateTable", json!({"table": "Calendar"})).expect("unmark");
     s.execute("dataModel.setColumnType", json!({"table": "Calendar", "column": "Date", "data_type": "String"})).expect("now allowed");
+}
+
+/// Imported date-table marks are validated the way `dataModel.markDateTable` validates them before
+/// the load commits (CodeRabbit, #3412).
+#[test]
+fn load_validates_imported_date_table_marks() {
+    let gap = r#"{
+        "tables": [{"name":"Gap","columns":[{"name":"Date","data_type":"DateTime"}],"rows":[["2024-01-01"],["2024-01-03"]],"date_column":"Date"}],
+        "relationships": [], "measures": []
+    }"#;
+    let mut s = Session::new();
+    let error = s.execute("dataModel.load", json!({"json": gap})).expect_err("a non-contiguous date column cannot load marked");
+    assert!(error.to_string().contains("not contiguous"), "{error}");
+    assert_eq!(s.execute("dataModel.status", json!({})).expect("status")["loaded"], json!(false), "the rejected load committed nothing");
+
+    let noon = r#"{
+        "tables": [{"name":"Noon","columns":[{"name":"Date","data_type":"DateTime"}],"rows":[[{"$dateTime":45292.5}],[{"$dateTime":45293.5}]],"date_column":"Date"}],
+        "relationships": [], "measures": []
+    }"#;
+    let error = s.execute("dataModel.load", json!({"json": noon})).expect_err("a noon column cannot load marked");
+    assert!(error.to_string().contains("time of day"), "{error}");
+
+    let good = r#"{
+        "tables": [{"name":"Calendar","columns":[{"name":"Date","data_type":"DateTime"}],"rows":[["2024-01-01"],["2024-01-02"]],"date_column":"Date"}],
+        "relationships": [], "measures": []
+    }"#;
+    let mut s = Session::new();
+    let status = s.execute("dataModel.load", json!({"json": good})).expect("a valid imported mark loads");
+    assert_eq!(table(&status, "Calendar")["date_column"], json!("Date"));
 }
 
 #[test]

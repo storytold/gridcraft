@@ -15,6 +15,7 @@ mod custom_view_freeze;
 mod dax_find;
 mod dax_format;
 mod dax_metadata;
+mod dax_rollback;
 mod dax_validate;
 mod dax_view;
 mod dynamicmetadata;

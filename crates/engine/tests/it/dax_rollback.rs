@@ -1,0 +1,353 @@
+//! Data-model undo groups: rolling back one document's group keeps another document's edits, and
+//! the write log tracks each entity independently (CodeRabbit, #3412).
+
+use gridcraft_engine::Session;
+use serde_json::{Value as Json, json};
+
+const SALES: &str = r#"{
+    "tables": [{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],
+                "rows":[["East",10],["West",20]]}],
+    "relationships": [],
+    "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+}"#;
+
+fn load(s: &mut Session, model: &str) {
+    s.execute("dataModel.load", json!({"json": model})).expect("load model");
+}
+
+fn status(s: &mut Session) -> Json {
+    s.execute("dataModel.status", json!({})).expect("status")
+}
+
+fn measure(status: &Json, name: &str) -> Json {
+    status["measures"].as_array().expect("measures").iter().find(|entry| entry["name"] == name).cloned().unwrap_or(Json::Null)
+}
+
+fn column(status: &Json, table: &str, name: &str) -> Json {
+    status["tables"]
+        .as_array()
+        .expect("tables")
+        .iter()
+        .find(|entry| entry["name"] == table)
+        .and_then(|entry| entry["columns"].as_array())
+        .expect("columns")
+        .iter()
+        .find(|entry| entry["name"] == name)
+        .cloned()
+        .unwrap_or(Json::Null)
+}
+
+fn table_names(status: &Json) -> Vec<String> {
+    status["tables"].as_array().expect("tables").iter().map(|table| table["name"].as_str().expect("name").to_string()).collect()
+}
+
+/// A later format-only edit does not take ownership of an earlier group's formula edit, and a
+/// later explicit format assignment survives the older group's rollback (CodeRabbit, #3412).
+#[test]
+fn formula_and_format_roll_back_independently() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "1"})).expect("A edits the formula");
+    s.new_workbook();
+    s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.0"})).expect("B sets the format");
+    s.group_rollback(a).expect("roll back A");
+    let state = status(&mut s);
+    assert_eq!(measure(&state, "Total")["formula"], json!("SUM(Sales[Amount])"), "A's formula edit went back");
+    assert_eq!(measure(&state, "Total")["format"], json!("0.0"), "B's format-only edit stayed");
+
+    // An explicit setFormat that stores the same format as a later command is still that command's
+    // write: rolling back the earlier group must not clear it.
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.0"})).expect("A sets the format");
+    s.new_workbook();
+    s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.0"})).expect("B sets the same format");
+    s.group_rollback(a).expect("roll back A");
+    assert_eq!(measure(&status(&mut s), "Total")["format"], json!("0.0"), "B's equal explicit format assignment survived");
+}
+
+/// Hiding a column and changing its summarization are independent metadata writes (CodeRabbit,
+/// #3412).
+#[test]
+fn visibility_and_summarization_roll_back_independently() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.setColumnHidden", json!({"table": "Sales", "column": "Amount"})).expect("A hides Amount");
+    s.new_workbook();
+    s.execute("dataModel.setSummarizeBy", json!({"table": "Sales", "column": "Amount", "summarize_by": "Average"}))
+        .expect("B sets Average");
+    s.group_rollback(a).expect("roll back A");
+    let state = status(&mut s);
+    assert_eq!(column(&state, "Sales", "Amount")["hidden"], json!(false), "A's hidden flag went back");
+    assert_eq!(column(&state, "Sales", "Amount")["summarize_by"], json!("Average"), "B's summarization stayed");
+}
+
+/// A table's sort and its per-column filters are independent view writes (CodeRabbit, #3412).
+#[test]
+fn table_sort_and_filters_roll_back_independently() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.sortTable", json!({"table": "Sales", "column": "Amount", "descending": true})).expect("A sorts");
+    s.new_workbook();
+    s.execute("dataModel.setFilter", json!({"table": "Sales", "column": "Region", "values": ["East"]})).expect("B filters");
+    s.group_rollback(a).expect("roll back A");
+    let view = s.execute("dataModel.view", json!({"table": "Sales"})).expect("view");
+    assert_eq!(view["sort"], Json::Null, "A's sort went back");
+    assert_eq!(view["filters"], json!([{"column": "Region", "values": ["East"]}]), "B's filter stayed");
+}
+
+/// A later load that replaces a table keeps the earlier column-type rollback pending until the
+/// load is rolled back (CodeRabbit, #3412).
+#[test]
+fn a_column_type_rollback_waits_for_a_later_table_replacement() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "String"})).expect("A sets String");
+    s.new_workbook();
+    let b = s.group_begin("B").expect("group B");
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"String"}],"rows":[["new",1]]}],"relationships":[],"measures":[]}"#,
+    );
+    s.group_rollback(a).expect("roll back A while B is open");
+    let state = status(&mut s);
+    assert_eq!(column(&state, "Sales", "Amount")["type"], json!("String"), "B's replacement table kept its String column");
+    assert_eq!(state["tables"][0]["rows"], json!(1), "B's replacement rows survived A's rollback");
+    s.group_rollback(b).expect("roll back B");
+    let state = status(&mut s);
+    assert_eq!(column(&state, "Sales", "Amount")["type"], json!("Double"), "both rollbacks leave the original Double table");
+    assert_eq!(state["tables"][0]["rows"], json!(2), "the original rows returned");
+}
+
+/// A load's rollback does not delete a table a surviving relationship still references, and a
+/// later load of an equal model owns the model write (CodeRabbit, #3412).
+#[test]
+fn a_load_rollback_waits_for_relationships_and_equal_reloads() {
+    let base = r#"{"tables":[{"name":"S","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[]}"#;
+    let with_t = r#"{"tables":[{"name":"S","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]},{"name":"T","columns":[{"name":"K","data_type":"Int64"}],"rows":[[1]]}],"relationships":[],"measures":[]}"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, base);
+    let a = s.group_begin("A").expect("group A");
+    load(&mut s, with_t);
+    s.new_workbook();
+    let b = s.group_begin("B").expect("group B");
+    s.execute("dataModel.addRelationship", json!({"from_table": "S", "from_column": "K", "to_table": "T", "to_column": "K"}))
+        .expect("B adds a relationship to T");
+    s.group_rollback(a).expect("roll back A while B is open");
+    let state = status(&mut s);
+    assert!(table_names(&state).contains(&"T".to_string()), "T stays while B's relationship references it");
+    assert_eq!(state["relationships"].as_array().expect("relationships").len(), 1);
+    s.group_rollback(b).expect("roll back B");
+    let state = status(&mut s);
+    assert!(!table_names(&state).contains(&"T".to_string()), "T goes once the relationship is rolled back");
+
+    // With no surviving dependents the table is removed immediately.
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, base);
+    let a = s.group_begin("A").expect("group A");
+    load(&mut s, with_t);
+    s.group_rollback(a).expect("roll back A");
+    assert!(!table_names(&status(&mut s)).contains(&"T".to_string()), "an unreferenced table is removed by the rollback");
+}
+
+/// A later document's successful load of the same JSON owns the model and metadata writes, so an
+/// earlier group's rollback does not unload the model (CodeRabbit, #3412).
+#[test]
+fn an_equal_later_load_is_not_undone_by_an_earlier_rollback() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let a = s.group_begin("A").expect("group A");
+    load(&mut s, SALES);
+    s.new_workbook();
+    load(&mut s, SALES);
+    s.group_rollback(a).expect("roll back A");
+    let state = status(&mut s);
+    assert_eq!(state["loaded"], json!(true), "B's successful load remains available");
+    assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Total"})).expect("evaluate")["value"], json!(30.0));
+}
+
+/// Rolling back a group that added the model waits for later live child writes instead of
+/// removing the model out from under their inverses (CodeRabbit, #3412).
+#[test]
+fn a_model_rollback_waits_for_live_child_writes() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let a = s.group_begin("A").expect("group A");
+    load(&mut s, SALES);
+    s.new_workbook();
+    let b = s.group_begin("B").expect("group B");
+    s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1"})).expect("B adds Extra");
+    s.new_workbook();
+    let c = s.group_begin("C").expect("group C");
+    s.execute("dataModel.deleteMeasure", json!({"name": "Extra"})).expect("C deletes Extra");
+
+    s.group_rollback(a).expect("roll back A");
+    assert_eq!(status(&mut s)["loaded"], json!(true), "A's rollback waited for C's live inverse");
+    s.group_rollback(c).expect("roll back C");
+    let state = status(&mut s);
+    assert!(state["measures"].as_array().expect("measures").iter().any(|measure| measure["name"] == "Extra"), "C's rollback restores B's Extra");
+    s.group_rollback(b).expect("roll back B");
+    assert_eq!(status(&mut s)["loaded"], json!(false), "after every child write is gone the load rolls back too");
+}
+
+/// A measure another group's measure depends on is not removed by the older rollback until the
+/// dependent is gone; independent measures still roll back (CodeRabbit, #3412).
+#[test]
+fn a_measure_rollback_waits_for_a_dependent_measure() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.addMeasure", json!({"name": "Base", "formula": "1"})).expect("A adds Base");
+    s.new_workbook();
+    let b = s.group_begin("B").expect("group B");
+    s.execute("dataModel.addMeasure", json!({"name": "Derived", "formula": "[Base] + 1"})).expect("B adds Derived");
+    s.group_rollback(a).expect("roll back A while B is open");
+    let state = status(&mut s);
+    assert!(state["measures"].as_array().expect("measures").iter().any(|measure| measure["name"] == "Base"), "Base stays while Derived needs it");
+    assert!(state["measures"].as_array().expect("measures").iter().any(|measure| measure["name"] == "Derived"));
+    s.group_rollback(b).expect("roll back B");
+    let state = status(&mut s);
+    assert!(!state["measures"].as_array().expect("measures").iter().any(|measure| measure["name"] == "Base"), "Base goes once Derived is rolled back");
+
+    // A measure with no dependent rolls back immediately and leaves another group's measure alone.
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.addMeasure", json!({"name": "Base", "formula": "1"})).expect("A adds Base");
+    s.new_workbook();
+    let b = s.group_begin("B").expect("group B");
+    s.execute("dataModel.addMeasure", json!({"name": "Other", "formula": "1"})).expect("B adds Other");
+    s.group_rollback(a).expect("roll back A");
+    let state = status(&mut s);
+    assert!(!state["measures"].as_array().expect("measures").iter().any(|measure| measure["name"] == "Base"), "Base went back");
+    assert!(state["measures"].as_array().expect("measures").iter().any(|measure| measure["name"] == "Other"), "Other stayed");
+    s.group_rollback(b).expect("roll back B");
+}
+
+/// A date-table mark is not restored onto a column whose type became non-date; when the later
+/// type change rolls back, the pending mark is restored (CodeRabbit, #3412).
+#[test]
+fn a_date_mark_rollback_waits_for_a_compatible_column_type() {
+    let model = r#"{
+        "tables": [{"name":"Calendar","columns":[{"name":"Date","data_type":"DateTime"}],"rows":[["2024-01-01"],["2024-01-02"]],"date_column":"Date"}],
+        "relationships": [], "measures": []
+    }"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, model);
+    let a = s.group_begin("A").expect("group A");
+    s.execute("dataModel.unmarkDateTable", json!({"table": "Calendar"})).expect("A unmarks");
+    s.new_workbook();
+    let b = s.group_begin("B").expect("group B");
+    s.execute("dataModel.setColumnType", json!({"table": "Calendar", "column": "Date", "data_type": "String"})).expect("B sets String");
+    s.group_rollback(a).expect("roll back A while B is open");
+    let state = status(&mut s);
+    assert!(state["tables"][0]["date_column"].is_null(), "A's mark is not restored onto a String column");
+    s.group_rollback(b).expect("roll back B");
+    let state = status(&mut s);
+    assert_eq!(state["tables"][0]["date_column"], json!("Date"), "when the column is DateTime again the pending mark returns");
+}
+
+/// Loaded metadata waits with a deferred model rollback, so hidden columns are not exposed while
+/// the model another group keeps loaded stays (CodeRabbit, #3412).
+#[test]
+fn loaded_metadata_rolls_back_with_the_model() {
+    let model = r#"{
+        "tables": [{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Secret","data_type":"String","hidden":true}],"rows":[["East","x"]]}],
+        "relationships": [], "measures": []
+    }"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    let a = s.group_begin("A").expect("group A");
+    load(&mut s, model);
+    s.new_workbook();
+    let b = s.group_begin("B").expect("group B");
+    s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1"})).expect("B adds a measure");
+    s.group_rollback(a).expect("roll back A while B is open");
+    let state = status(&mut s);
+    assert_eq!(state["loaded"], json!(true), "B's measure kept the model loaded");
+    assert_eq!(column(&state, "Sales", "Secret")["hidden"], json!(true), "the loaded metadata stayed with the model");
+    s.group_rollback(b).expect("roll back B");
+    assert_eq!(status(&mut s)["loaded"], json!(false), "the model goes once B's measure is gone");
+}
+
+/// A measure formula that introduces a cycle is refused before it commits, while an imported
+/// cyclic model can still be repaired or have its measures removed (CodeRabbit, #3412).
+#[test]
+fn measure_cycles_are_rejected_and_imported_cycles_repaired() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let error = s.execute("dataModel.addMeasure", json!({"name": "Selfie", "formula": "[Selfie]"})).expect_err("self-reference is a cycle");
+    assert!(error.to_string().contains("circular"), "{error}");
+    assert!(status(&mut s)["measures"].as_array().expect("measures").iter().all(|measure| measure["name"] != "Selfie"), "the refused add left no measure");
+    let error = s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "[Total] + 1"})).expect_err("self-reference update");
+    assert!(error.to_string().contains("circular"), "{error}");
+    assert_eq!(measure(&status(&mut s), "Total")["formula"], json!("SUM(Sales[Amount])"), "the refused update left the formula");
+
+    // An imported cycle loads (the store validates syntax, not dependencies) and can be repaired.
+    let cyclic = r#"{
+        "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[1]]}],
+        "relationships": [],
+        "measures": [
+            {"name":"A","formula":"[B]","table":"Sales"},
+            {"name":"B","formula":"[A]","table":"Sales"}
+        ]
+    }"#;
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, cyclic);
+    s.execute("dataModel.updateMeasure", json!({"name": "A", "formula": "1"})).expect("repair A");
+    assert_eq!(measure(&status(&mut s), "A")["formula"], json!("1"));
+    s.execute("dataModel.deleteMeasure", json!({"name": "B"})).expect("remove the other half of the broken pair");
+}
+
+/// Closing a document discards its group and retires its steps, but a step another workbook ran
+/// inside the still-open closure is not that group's step; a post-close DAX edit with playback
+/// document 0 still is (CodeRabbit, #3412).
+#[test]
+fn a_closed_groups_recording_owner_is_only_the_steps_it_owns() {
+    let mut s = Session::new();
+    s.new_workbook(); // A
+    s.new_workbook(); // B, active
+    s.start_recording();
+    let failed: Result<(), gridcraft_engine::EngineError> = s.grouped("Doomed", |s| {
+        s.execute("file.close", json!({"force": true, "document": true}))?;
+        s.execute("cell.set", json!({"sheet": 0, "cell": "A1", "value": "other workbook"}))?;
+        Err(gridcraft_engine::EngineError::Other("the step after the edit failed".into()))
+    });
+    assert!(failed.is_err());
+    let recorded: Vec<String> = s.stop_recording().expect("recording").steps.iter().map(|step| step.id.clone()).collect();
+    assert!(recorded.iter().any(|id| id == "cell.set"), "the other workbook's step must stay in the recording: {recorded:?}");
+
+    // A post-close DAX edit has no playback document (0) and belongs to the closed group, so its
+    // step leaves the recording with the rollback.
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    s.start_recording();
+    let failed: Result<(), gridcraft_engine::EngineError> = s.grouped("Doomed", |s| {
+        s.execute("file.close", json!({"force": true, "document": true}))?;
+        s.execute("dataModel.addMeasure", json!({"name": "AfterClose", "formula": "1"}))?;
+        Err(gridcraft_engine::EngineError::Other("the step after the edit failed".into()))
+    });
+    assert!(failed.is_err());
+    let recorded: Vec<String> = s.stop_recording().expect("recording").steps.iter().map(|step| step.id.clone()).collect();
+    assert!(recorded.is_empty(), "the rolled-back group's post-close DAX step left the recording: {recorded:?}");
+    assert!(s.documents().is_empty());
+    assert!(!status(&mut s)["measures"].as_array().expect("measures").iter().any(|measure| measure["name"] == "AfterClose"));
+}

@@ -132,6 +132,8 @@ fn a_sort_by_column_drops_when_the_relationship_is_gone() {
     let view = rows_of(&mut s, json!({"table": "Sales"}));
     assert_eq!(view["sort"], Json::Null, "a sort that cannot be carried out is not in force");
     assert_eq!(row_numbers(&view), vec![0, 1, 2], "the stored row order — neither the related nor the key column's");
+    let reply = s.execute("dataModel.clearFilters", json!({"table": "Sales"})).expect("clear filters reply");
+    assert_eq!(reply["sort"], Json::Null, "a view-state reply reports the same inactive sort as dataModel.view");
 
     // A plain sort on a column of the table itself still holds without any relationship.
     s.execute("dataModel.sortTable", json!({"table": "Sales", "column": "Amount", "descending": true})).expect("plain sort");
@@ -154,11 +156,12 @@ fn sort_by_column_needs_a_relationship_and_disambiguates_its_key() {
     // With `column` omitted the single existing relationship is used in the other direction too.
     s.execute("dataModel.sortByColumn", json!({"table": "Regions", "by_table": "Sales", "by_column": "Amount"})).expect("reverse direction sort");
 
-    // Two relationships between the same tables need `column` to choose the key.
+    // Two relationships between the same tables need `column` to choose the key, and the chosen
+    // column must select exactly one relationship.
     let two_links = r#"{
         "tables": [
             {"name":"A","columns":[{"name":"K1"},{"name":"K2"}],"rows":[[1,10],[2,20]]},
-            {"name":"B","columns":[{"name":"K1"},{"name":"K2"},{"name":"Label"}],"rows":[[1,10,"a"],[2,20,"b"]]}
+            {"name":"B","columns":[{"name":"K1"},{"name":"K2"},{"name":"Label"}],"rows":[[1,20,"a"],[2,10,"b"]]}
         ],
         "relationships": [
             {"from_table":"A","from_column":"K1","to_table":"B","to_column":"K1"},
@@ -171,7 +174,55 @@ fn sort_by_column_needs_a_relationship_and_disambiguates_its_key() {
     let error = s.execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label"})).expect_err("ambiguous key");
     assert!(error.to_string().contains("more than one relationship"), "{error}");
     s.execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label", "column": "K2"})).expect("chosen key");
-    assert_eq!(row_numbers(&rows_of(&mut s, json!({"table": "A"}))), vec![0, 1]);
+    // K2 maps A's rows to B's rows in reverse, so the K2 sort is distinguishable from K1's order.
+    assert_eq!(row_numbers(&rows_of(&mut s, json!({"table": "A"}))), vec![1, 0]);
+
+    // A column shared by two relationships is still ambiguous when named.
+    let shared = r#"{
+        "tables": [
+            {"name":"A","columns":[{"name":"K1"}],"rows":[[1],[2]]},
+            {"name":"B","columns":[{"name":"K1"},{"name":"Label"}],"rows":[[1,"a"],[2,"b"]]}
+        ],
+        "relationships": [
+            {"from_table":"A","from_column":"K1","to_table":"B","to_column":"K1"},
+            {"from_table":"A","from_column":"K1","to_table":"B","to_column":"Label"}
+        ],
+        "measures": []
+    }"#;
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": shared})).expect("load shared key");
+    let error =
+        s.execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label", "column": "K1"})).expect_err("still ambiguous");
+    assert!(error.to_string().contains("more than one relationship"), "{error}");
+}
+
+/// Mixed numeric sort keys compare by value, and related sorts join with DAX's relationship key
+/// equality (CodeRabbit, #3412).
+#[test]
+fn sorting_compares_numeric_values_and_joins_related_keys_by_value() {
+    let mixed = r#"{
+        "tables": [{"name":"Numbers","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[2.5],[10]]}],
+        "relationships": [], "measures": []
+    }"#;
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": mixed})).expect("load mixed numbers");
+    s.execute("dataModel.sortTable", json!({"table": "Numbers", "column": "Amount", "descending": false})).expect("sort ascending");
+    let view = rows_of(&mut s, json!({"table": "Numbers"}));
+    let values: Vec<f64> = view["rows"].as_array().expect("rows").iter().map(|row| row[0].as_f64().expect("number")).collect();
+    assert_eq!(values, vec![2.5, 10.0], "2.5 sorts before 10 even though 2.5 is a Decimal and 10 an Integer");
+
+    let joined = r#"{
+        "tables": [
+            {"name":"Sales","columns":[{"name":"Key","data_type":"Int64"}],"rows":[[1],[2]]},
+            {"name":"Dim","columns":[{"name":"Key","data_type":"Double"},{"name":"Rank","data_type":"Int64"}],"rows":[[1.0,2],[2.0,1]]}
+        ],
+        "relationships": [{"from_table":"Sales","from_column":"Key","to_table":"Dim","to_column":"Key"}],
+        "measures": []
+    }"#;
+    let mut s = Session::new();
+    s.execute("dataModel.load", json!({"json": joined})).expect("load numeric join");
+    s.execute("dataModel.sortByColumn", json!({"table": "Sales", "by_table": "Dim", "by_column": "Rank"})).expect("sort by Rank");
+    assert_eq!(row_numbers(&rows_of(&mut s, json!({"table": "Sales"}))), vec![1, 0], "integer keys join decimal keys through the relationship");
 }
 
 #[test]

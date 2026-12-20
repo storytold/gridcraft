@@ -21,10 +21,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gridcraft_dax::model::{ColumnMetadata, ModelMetadata};
-use gridcraft_dax::{DataModel, Measure, ModelTable, Relationship};
+use gridcraft_dax::model::ModelMetadata;
+use gridcraft_dax::{DataModel, Expr, Measure, ModelTable, Relationship};
 
-use crate::cmd::dax::{ModelView, TableView};
+use crate::cmd::dax::{ColumnFilter, ModelView, TableSort, TableView};
 
 /// What identifies one entity of the data-model state. Names are lowercased: the model matches
 /// table, column, measure and relationship names case-insensitively.
@@ -35,23 +35,39 @@ enum Key {
     /// The whole metadata, for the same reason (a load adds or drops tables and columns).
     Metadata,
     Table(String),
+    /// The order of the model's tables (surviving tables moved by a load).
+    TableOrder,
+    /// The order of the model's measures.
+    MeasureOrder,
+    /// The order of the model's relationships.
+    RelationshipOrder,
     ColumnType(String, String),
+    /// A measure as a whole: added, removed or renamed.
     Measure(String),
+    /// One measure's formula (and parsed expression), independently of its format.
+    MeasureFormula(String),
+    /// One measure's format code, independently of its formula.
+    MeasureFormat(String),
     Relationship(RelKey),
     TableDate(String),
-    ColumnMeta(String, String),
-    TableView(String),
+    ColumnHidden(String, String),
+    ColumnSummarize(String, String),
+    TableSort(String),
+    TableFilter(String, String),
     ShowHidden,
     ShowImplicitMeasures,
 }
 
-/// A relationship, by its four names, lowercased.
+/// A relationship's identity: its four names, lowercased, plus the flags that distinguish two
+/// relationships sharing the same endpoints (active vs inactive, one-way vs bidirectional).
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct RelKey {
     from_table: String,
     from_column: String,
     to_table: String,
     to_column: String,
+    bidirectional: bool,
+    inactive: bool,
 }
 
 impl RelKey {
@@ -63,16 +79,20 @@ impl RelKey {
             from_column: relationship.from_column.to_ascii_lowercase(),
             to_table: relationship.to_table.to_ascii_lowercase(),
             to_column: relationship.to_column.to_ascii_lowercase(),
+            bidirectional: relationship.bidirectional,
+            inactive: relationship.inactive,
         }
     }
 
-    /// Whether `relationship` joins these four endpoints, matching names case-insensitively (as
-    /// the model does).
+    /// Whether `relationship` joins these endpoints with these flags, matching names
+    /// case-insensitively (as the model does).
     fn matches(&self, relationship: &Relationship) -> bool {
         self.from_table.eq_ignore_ascii_case(&relationship.from_table)
             && self.from_column.eq_ignore_ascii_case(&relationship.from_column)
             && self.to_table.eq_ignore_ascii_case(&relationship.to_table)
             && self.to_column.eq_ignore_ascii_case(&relationship.to_column)
+            && self.bidirectional == relationship.bidirectional
+            && self.inactive == relationship.inactive
     }
 }
 
@@ -82,12 +102,19 @@ enum Entity {
     Model(Option<DataModel>),
     Metadata(ModelMetadata),
     Table(Option<ModelTable>),
+    TableOrder(Vec<String>),
+    MeasureOrder(Vec<String>),
+    RelationshipOrder(Vec<RelKey>),
     ColumnType(Option<String>),
     Measure(Option<Measure>),
+    MeasureFormula(String, Option<Expr>),
+    MeasureFormat(Option<String>),
     Relationship(Option<Relationship>),
     TableDate(Option<String>),
-    ColumnMeta(Option<ColumnMetadata>),
-    TableView(Option<TableView>),
+    ColumnHidden(bool),
+    ColumnSummarize(Option<String>),
+    TableSort(Option<TableSort>),
+    TableFilter(Option<ColumnFilter>),
     ShowHidden(bool),
     ShowImplicitMeasures(bool),
 }
@@ -113,10 +140,18 @@ impl Change {
     fn new(key: Key, before: Entity, after: Entity, at: usize) -> Change {
         Change { key, before, after, at, write: 0, previous: 0 }
     }
-    /// Whether this change already records the named measure, so an explicit assignment is not
-    /// stamped twice.
+    /// Whether this change already records the named measure as a whole, so an explicit
+    /// assignment is not stamped twice.
     pub(crate) fn is_measure(&self, name: &str) -> bool {
         matches!(&self.key, Key::Measure(existing) if existing.eq_ignore_ascii_case(name))
+    }
+    /// Whether this change already records the named measure's formula.
+    pub(crate) fn is_measure_formula(&self, name: &str) -> bool {
+        matches!(&self.key, Key::MeasureFormula(existing) if existing.eq_ignore_ascii_case(name))
+    }
+    /// Whether this change already records the named measure's format.
+    pub(crate) fn is_measure_format(&self, name: &str) -> bool {
+        matches!(&self.key, Key::MeasureFormat(existing) if existing.eq_ignore_ascii_case(name))
     }
 }
 
@@ -137,16 +172,51 @@ pub(crate) struct Writes {
     deferred: HashMap<u64, Vec<Change>>,
 }
 
-/// The table name shared by table, column-type and column-metadata keys; view toggles have none.
+/// The table name shared by table, column-type, column-metadata and date-key keys; view state
+/// has none.
 fn table_of(key: &Key) -> Option<&str> {
     match key {
-        Key::Table(t) | Key::ColumnType(t, _) | Key::ColumnMeta(t, _) => Some(t),
+        Key::Table(t) | Key::ColumnType(t, _) | Key::ColumnHidden(t, _) | Key::ColumnSummarize(t, _) | Key::TableDate(t) => Some(t),
         _ => None,
     }
 }
 
+/// The measure name shared by a measure's whole, formula and format keys.
+fn measure_of(key: &Key) -> Option<&str> {
+    match key {
+        Key::Measure(name) | Key::MeasureFormula(name) | Key::MeasureFormat(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// Whether a key belongs to a model or metadata child entity (everything a whole-model or
+/// whole-metadata write can subsume).
+fn is_child_key(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Table(_)
+            | Key::TableOrder
+            | Key::MeasureOrder
+            | Key::RelationshipOrder
+            | Key::ColumnType(..)
+            | Key::Measure(_)
+            | Key::MeasureFormula(_)
+            | Key::MeasureFormat(_)
+            | Key::Relationship(_)
+            | Key::TableDate(_)
+            | Key::ColumnHidden(..)
+            | Key::ColumnSummarize(..)
+    )
+}
+
+/// Whether a key records one of the collection orders rather than an entity value.
+fn is_order_key(key: &Key) -> bool {
+    matches!(key, Key::TableOrder | Key::MeasureOrder | Key::RelationshipOrder)
+}
+
 /// Whether two keys refer to overlapping model entities, so a rollback of one may have to wait
-/// for a write to the other. View toggles and unrelated entities do not overlap.
+/// for a write to the other. View toggles and unrelated entities do not overlap; a table's sort
+/// and each per-column filter are independent keys (CodeRabbit, #3412).
 fn overlaps(a: &Key, b: &Key) -> bool {
     if matches!(a, Key::Model | Key::Metadata) || matches!(b, Key::Model | Key::Metadata) {
         return true;
@@ -154,10 +224,21 @@ fn overlaps(a: &Key, b: &Key) -> bool {
     if let (Some(x), Some(y)) = (table_of(a), table_of(b)) {
         return x == y;
     }
+    if let (Some(x), Some(y)) = (measure_of(a), measure_of(b)) {
+        return x == y;
+    }
     match (a, b) {
-        (Key::Table(x), Key::TableDate(y)) | (Key::TableDate(x), Key::Table(y)) | (Key::TableDate(x), Key::TableDate(y)) => x == y,
+        (Key::TableSort(x), Key::TableSort(y)) => x == y,
+        (Key::TableFilter(x, xc), Key::TableFilter(y, yc)) => x == y && xc == yc,
         _ => a == b,
     }
+}
+
+/// Why a change cannot be applied yet: a live write will release it when taken back, or a
+/// permanent write has superseded it so it can never be restored.
+enum Blocker {
+    Wait(u64),
+    Superseded,
 }
 
 impl Writes {
@@ -170,6 +251,7 @@ impl Writes {
             self.current.insert(change.key.clone(), change.write);
             self.history.insert(change.write, change.clone());
         }
+        self.prune_permanent();
     }
 
     /// The number of writes recorded so far: a change stamped above this was made after the point
@@ -178,12 +260,195 @@ impl Writes {
         self.next
     }
 
+    /// Whether write `id` is still held by a live group and can be taken back.
+    fn is_live(&self, id: u64) -> bool {
+        id != 0 && !self.permanent.contains(&id) && self.history.contains_key(&id)
+    }
+
+    /// Retires permanent IDs no rollback can reach: only the current write of a key and the
+    /// previous write a live change can restore to are kept, so repeated edits with no open group
+    /// do not grow the set the panic snapshot copies (CodeRabbit, #3412).
+    fn prune_permanent(&mut self) {
+        let mut keep: HashSet<u64> = self.current.values().copied().collect();
+        for change in self.history.values() {
+            if !self.permanent.contains(&change.write) {
+                keep.insert(change.previous);
+            }
+        }
+        self.permanent.retain(|id| keep.contains(id));
+    }
+
     /// Marks writes that no open group can take back, so blocked rollbacks do not keep them alive.
     pub(crate) fn mark_permanent(&mut self, writes: &[Change]) {
         for change in writes {
             self.permanent.insert(change.write);
             // Permanent writes can never be rolled back, so their payloads are no longer needed.
             self.history.remove(&change.write);
+            self.deferred.remove(&change.write);
+            self.blocked.remove(&change.previous);
+        }
+        self.prune_permanent();
+    }
+
+    /// Whether a later live child write of the model or metadata prevents a whole-state change:
+    /// a load's rollback must not remove the model or its metadata while a child edit another
+    /// group made is still live (CodeRabbit, #3412).
+    fn live_child_blocker(&self, change: &Change) -> Option<u64> {
+        let mut wait: Option<u64> = None;
+        for (key, id) in &self.current {
+            if *id <= change.write || !is_child_key(key) || !self.is_live(*id) {
+                continue;
+            }
+            wait = Some(wait.map_or(*id, |current| current.max(*id)));
+        }
+        wait
+    }
+
+    /// A later write to `parent` (a whole model, metadata or table) supersedes a child change that
+    /// still has the same value: wait for it when it is live, or report it superseded when a
+    /// permanent write replaced the parent (CodeRabbit, #3412).
+    fn parent_blocker(&self, change: &Change, parent: &Key) -> Option<Blocker> {
+        let id = self.current.get(parent).copied().unwrap_or(0);
+        if id <= change.write || id == change.write || id == 0 {
+            return None;
+        }
+        if self.is_live(id) {
+            Some(Blocker::Wait(id))
+        } else {
+            Some(Blocker::Superseded)
+        }
+    }
+
+    /// Dependencies the value-equality check alone would miss: a table removed while a surviving
+    /// relationship references it, a measure removed under a dependent formula, a date mark
+    /// restored on a non-date column, a column type restored into a replaced table, or a model
+    /// removed while a later child edit is live (CodeRabbit, #3412).
+    fn dependency_blocker(&self, change: &Change, model: &Option<DataModel>, _metadata: &ModelMetadata) -> Option<Blocker> {
+        match &change.key {
+            Key::Model | Key::Metadata => self.live_child_blocker(change).map(Blocker::Wait),
+            Key::Table(name) => {
+                // Reverting a table addition removes the table: keep it while a surviving
+                // relationship still references it.
+                if matches!(change.before, Entity::Table(None)) && matches!(change.after, Entity::Table(Some(_))) {
+                    let mut wait: Option<u64> = None;
+                    if let Some(model) = model.as_ref() {
+                        for relationship in &model.relationships {
+                            if relationship.from_table.eq_ignore_ascii_case(name) || relationship.to_table.eq_ignore_ascii_case(name) {
+                                let key = Key::Relationship(RelKey::of(relationship));
+                                if let Some(&id) = self.current.get(&key)
+                                    && id > change.write
+                                {
+                                    if self.is_live(id) {
+                                        wait = Some(wait.map_or(id, |current| current.max(id)));
+                                    } else {
+                                        return Some(Blocker::Superseded);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(id) = wait {
+                        return Some(Blocker::Wait(id));
+                    }
+                }
+                None
+            }
+            Key::ColumnType(table, _) => {
+                if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
+                    return Some(blocker);
+                }
+                self.parent_blocker(change, &Key::Table(table.clone()))
+            }
+            Key::ColumnHidden(table, _) | Key::ColumnSummarize(table, _) => {
+                if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
+                    return Some(blocker);
+                }
+                let _ = table;
+                self.parent_blocker(change, &Key::Metadata)
+            }
+            Key::TableDate(table) => {
+                if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
+                    return Some(blocker);
+                }
+                if let Some(blocker) = self.parent_blocker(change, &Key::Metadata) {
+                    return Some(blocker);
+                }
+                // Restoring a mark must not put it on a column whose current type is not a date.
+                if let Entity::TableDate(Some(column)) = &change.before
+                    && let Some(model) = model.as_ref()
+                    && let Some(table_index) = model.table_index(table)
+                    && let Some(column_index) = model.column_index(table_index, column)
+                {
+                    let declared = model.tables[table_index].columns[column_index].data_type.as_deref();
+                    let compatible = declared.is_none_or(crate::cmd::dax::model_type_is_date);
+                    if !compatible {
+                        if let Some(&id) = self.current.get(&Key::ColumnType(table.to_ascii_lowercase(), column.to_ascii_lowercase()))
+                            && id > change.write
+                        {
+                            if self.is_live(id) {
+                                return Some(Blocker::Wait(id));
+                            }
+                            return Some(Blocker::Superseded);
+                        }
+                        if let Some(blocker) = self.parent_blocker(change, &Key::Table(table.to_ascii_lowercase())) {
+                            return Some(blocker);
+                        }
+                        return Some(Blocker::Superseded);
+                    }
+                }
+                None
+            }
+            Key::MeasureFormula(name) | Key::MeasureFormat(name) => self.parent_blocker(change, &Key::Measure(name.to_ascii_lowercase())),
+            Key::Relationship(_) => {
+                // Restoring a relationship needs both endpoint tables and columns in the model.
+                if let Entity::Relationship(Some(relationship)) = &change.before
+                    && let Some(model) = model.as_ref()
+                {
+                    let present = |table: &str, column: &str| {
+                        model.table_index(table).and_then(|index| model.column_index(index, column)).is_some()
+                    };
+                    if !present(&relationship.from_table, &relationship.from_column) || !present(&relationship.to_table, &relationship.to_column) {
+                        return Some(Blocker::Superseded);
+                    }
+                }
+                None
+            }
+            Key::Measure(name) => {
+                // Removing a measure must not leave a surviving measure's formula referring to it.
+                if matches!(change.before, Entity::Measure(None)) && matches!(change.after, Entity::Measure(Some(_))) {
+                    if let Some(model) = model.as_ref() {
+                        let mut wait: Option<u64> = None;
+                        for measure in &model.measures {
+                            if measure.name.eq_ignore_ascii_case(name) {
+                                continue;
+                            }
+                            let Some(expr) = measure.expr.as_ref() else { continue };
+                            if !crate::cmd::dax::measure_references_target(model, expr, name) {
+                                continue;
+                            }
+                            for key in [
+                                Key::Measure(measure.name.to_ascii_lowercase()),
+                                Key::MeasureFormula(measure.name.to_ascii_lowercase()),
+                            ] {
+                                if let Some(&id) = self.current.get(&key)
+                                    && id > change.write
+                                {
+                                    if self.is_live(id) {
+                                        wait = Some(wait.map_or(id, |current| current.max(id)));
+                                    } else {
+                                        return Some(Blocker::Superseded);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(id) = wait {
+                            return Some(Blocker::Wait(id));
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
         }
     }
 
@@ -206,45 +471,86 @@ impl Writes {
             if current != change.write {
                 // A later write holds the entity: wait for it only when some live group can
                 // still take it back; a permanent write would never release this change.
-                if !self.permanent.contains(&current) {
+                if self.is_live(current) {
                     self.blocked.entry(change.write).or_insert_with(|| change.clone());
                 }
                 continue;
+            }
+            if is_order_key(&change.key) {
+                write(model, metadata, view, &change.key, change.before.clone(), change.at);
+                self.finish_reverted(&change, &mut done, &mut queue);
+                continue;
+            }
+            match self.dependency_blocker(&change, model, metadata) {
+                Some(Blocker::Wait(id)) => {
+                    self.deferred.entry(id).or_default().push(change);
+                    continue;
+                }
+                Some(Blocker::Superseded) => {
+                    self.supersede(&change, &mut done, &mut queue);
+                    continue;
+                }
+                None => {}
             }
             if read(model, metadata, view, &change.key).as_ref() != Some(&change.after) {
                 // A whole-model write whose value a child edit since replaced, or a target a
                 // later write removed, stays pending: retry it when that write is taken back
                 // (CodeRabbit, #3412).
-                self.defer(&change);
+                self.defer(&change, &mut done, &mut queue);
                 continue;
             }
             write(model, metadata, view, &change.key, change.before.clone(), change.at);
             if read(model, metadata, view, &change.key).as_ref() != Some(&change.before) {
                 // The restoration did not reach its target (the table or column it needs is
                 // gone): keep the write pending until the write that holds the target goes.
-                self.defer(&change);
+                self.defer(&change, &mut done, &mut queue);
                 continue;
             }
-            done.insert(change.write);
-            if change.previous == 0 {
-                self.current.remove(&change.key);
-            } else {
-                self.current.insert(change.key.clone(), change.previous);
-            }
-            if let Some(waiting) = self.blocked.remove(&change.previous) {
-                queue.push(waiting);
-            }
-            if let Some(waiting) = self.deferred.remove(&change.write) {
-                queue.extend(waiting);
-            }
-            // This write has been reverted, so its payload is no longer needed as a blocker.
-            self.history.remove(&change.write);
+            self.finish_reverted(&change, &mut done, &mut queue);
         }
     }
 
-    /// Parks `change` until the newest later write that still holds a target it overlaps is taken
-    /// back. A write with no such blocker stays pending: nothing can release it yet.
-    fn defer(&mut self, change: &Change) {
+    /// Completes a reverted change: advances the entity's current write to the previous one and
+    /// releases the changes waiting for this write or for the write it replaced.
+    fn finish_reverted(&mut self, change: &Change, done: &mut HashSet<u64>, queue: &mut Vec<Change>) {
+        done.insert(change.write);
+        if change.previous == 0 {
+            self.current.remove(&change.key);
+        } else {
+            self.current.insert(change.key.clone(), change.previous);
+        }
+        if let Some(waiting) = self.blocked.remove(&change.previous) {
+            queue.push(waiting);
+        }
+        if let Some(waiting) = self.deferred.remove(&change.write) {
+            queue.extend(waiting);
+        }
+        // This write has been reverted, so its payload is no longer needed as a blocker.
+        self.history.remove(&change.write);
+        self.prune_permanent();
+    }
+
+    /// Retires a change a permanent parent write superseded: it is never applied, and nothing
+    /// waits for it again.
+    fn supersede(&mut self, change: &Change, done: &mut HashSet<u64>, queue: &mut Vec<Change>) {
+        done.insert(change.write);
+        if self.current.get(&change.key) == Some(&change.write) {
+            self.current.remove(&change.key);
+        }
+        self.history.remove(&change.write);
+        if let Some(waiting) = self.deferred.remove(&change.write) {
+            queue.extend(waiting);
+        }
+        if let Some(waiting) = self.blocked.remove(&change.previous) {
+            queue.push(waiting);
+        }
+        self.prune_permanent();
+    }
+
+    /// Parks `change` until the newest later live write that still holds a target it overlaps is
+    /// taken back. A write with no such blocker is superseded by a permanent write: it is retired
+    /// without applying.
+    fn defer(&mut self, change: &Change, done: &mut HashSet<u64>, queue: &mut Vec<Change>) {
         let blocker = self
             .history
             .iter()
@@ -259,6 +565,8 @@ impl Writes {
             .map(|(id, _)| *id);
         if let Some(blocker) = blocker {
             self.deferred.entry(blocker).or_default().push(change.clone());
+        } else {
+            self.supersede(change, done, queue);
         }
     }
 }
@@ -285,13 +593,24 @@ pub(crate) fn model_changes(before: &Option<DataModel>, after: Option<&DataModel
     out
 }
 
-/// Records an explicitly assigned measure even when its value did not change: the write's identity
-/// is what lets a later rollback put back the right value (CodeRabbit, #3412).
-pub(crate) fn explicit_measure_change(before: &Option<DataModel>, after: &DataModel, name: &str) -> Option<Change> {
-    let at = before.as_ref()?.measure_index(name)?;
-    let before_measure = before.as_ref()?.measures.get(at).cloned();
-    let after_measure = after.measure_index(name).and_then(|index| after.measures.get(index).cloned());
-    Some(Change::new(Key::Measure(name.to_ascii_lowercase()), Entity::Measure(before_measure), Entity::Measure(after_measure), at))
+/// A whole-model replacement a load records even when the loaded model equals the current one: a
+/// later load in another document then owns the model write, so an earlier group's rollback does
+/// not unload it (CodeRabbit, #3412).
+pub(crate) fn load_model_change(before: &Option<DataModel>, after: Option<&DataModel>) -> Change {
+    Change::new(Key::Model, Entity::Model(before.clone()), Entity::Model(after.cloned()), 0)
+}
+
+/// A whole-metadata replacement a load records, alongside [`load_model_change`].
+pub(crate) fn load_metadata_change(before: &ModelMetadata, after: &ModelMetadata) -> Change {
+    Change::new(Key::Metadata, Entity::Metadata(before.clone()), Entity::Metadata(after.clone()), 0)
+}
+
+/// An explicit model field a command assigned, recorded even when the value did not change.
+#[derive(Clone, Debug)]
+pub(crate) enum ExplicitModel {
+    MeasureFormula(String),
+    MeasureFormat(String),
+    ColumnType { table: String, column: String },
 }
 
 /// A metadata entry a command assigned explicitly, so an unchanged value still records a write
@@ -299,70 +618,86 @@ pub(crate) fn explicit_measure_change(before: &Option<DataModel>, after: &DataMo
 #[derive(Clone, Debug)]
 pub(crate) enum ExplicitMeta {
     TableDate(String),
-    ColumnMeta(String, String),
+    ColumnHidden(String, String),
+    ColumnSummarize(String, String),
 }
 
 /// A Data View setting a command assigned explicitly, so an unchanged value still records a write
 /// (CodeRabbit, #3412).
 #[derive(Clone, Debug)]
 pub(crate) enum ExplicitView {
-    Table(String),
+    TableSort(String),
+    TableFilter(String, String),
     ShowHidden,
     ShowImplicitMeasures,
 }
 
 impl Change {
-    /// Whether this change is the named metadata entry's.
-    pub(crate) fn is_metadata(&self, target: &ExplicitMeta) -> bool {
+    /// Whether this change already records the named explicit model target.
+    pub(crate) fn is_explicit_model(&self, target: &ExplicitModel) -> bool {
         match (&self.key, target) {
-            (Key::TableDate(name), ExplicitMeta::TableDate(table)) => name.eq_ignore_ascii_case(table),
-            (Key::ColumnMeta(table, column), ExplicitMeta::ColumnMeta(target_table, target_column)) => {
+            (Key::MeasureFormula(name), ExplicitModel::MeasureFormula(target)) => name.eq_ignore_ascii_case(target),
+            (Key::MeasureFormat(name), ExplicitModel::MeasureFormat(target)) => name.eq_ignore_ascii_case(target),
+            (Key::ColumnType(table, column), ExplicitModel::ColumnType { table: target_table, column: target_column }) => {
                 table.eq_ignore_ascii_case(target_table) && column.eq_ignore_ascii_case(target_column)
             }
             _ => false,
         }
     }
 
-    /// Whether this change is the named column's declared type.
-    pub(crate) fn is_column_type(&self, table: &str, column: &str) -> bool {
-        matches!(&self.key, Key::ColumnType(entry_table, entry_column)
-            if entry_table.eq_ignore_ascii_case(table) && entry_column.eq_ignore_ascii_case(column))
+    /// Whether this change is the named metadata entry's.
+    pub(crate) fn is_metadata(&self, target: &ExplicitMeta) -> bool {
+        match (&self.key, target) {
+            (Key::TableDate(name), ExplicitMeta::TableDate(table)) => name.eq_ignore_ascii_case(table),
+            (Key::ColumnHidden(table, column), ExplicitMeta::ColumnHidden(target_table, target_column))
+            | (Key::ColumnSummarize(table, column), ExplicitMeta::ColumnSummarize(target_table, target_column)) => {
+                table.eq_ignore_ascii_case(target_table) && column.eq_ignore_ascii_case(target_column)
+            }
+            _ => false,
+        }
     }
 
     /// Whether this change is the named Data View setting.
     pub(crate) fn is_view(&self, target: &ExplicitView) -> bool {
         match (&self.key, target) {
-            (Key::TableView(name), ExplicitView::Table(table)) => name.eq_ignore_ascii_case(table),
+            (Key::TableSort(name), ExplicitView::TableSort(table)) => name.eq_ignore_ascii_case(table),
+            (Key::TableFilter(table, column), ExplicitView::TableFilter(target_table, target_column)) => {
+                table.eq_ignore_ascii_case(target_table) && column.eq_ignore_ascii_case(target_column)
+            }
             (Key::ShowHidden, ExplicitView::ShowHidden) | (Key::ShowImplicitMeasures, ExplicitView::ShowImplicitMeasures) => true,
             _ => false,
         }
     }
 }
 
-/// Records an explicitly assigned metadata entry even when its value did not change (CodeRabbit,
-/// #3412). `None` when either side has no such entry: the diff already records that difference.
-pub(crate) fn explicit_metadata_change(before: &ModelMetadata, after: &ModelMetadata, target: &ExplicitMeta) -> Option<Change> {
-    match target {
-        ExplicitMeta::TableDate(table) => {
-            let (was, is) = (before.table(table)?, after.table(table)?);
-            Some(Change::new(
-                Key::TableDate(table.to_ascii_lowercase()),
-                Entity::TableDate(was.date_column.clone()),
-                Entity::TableDate(is.date_column.clone()),
-                0,
-            ))
-        }
-        ExplicitMeta::ColumnMeta(table, column) => {
-            let was = before.column(table, column)?;
-            let is = after.column(table, column)?;
-            Some(Change::new(
-                Key::ColumnMeta(table.to_ascii_lowercase(), column.to_ascii_lowercase()),
-                Entity::ColumnMeta(Some(was.clone())),
-                Entity::ColumnMeta(Some(is.clone())),
-                0,
-            ))
-        }
-    }
+/// Records an explicitly assigned measure formula even when its value did not change: the write's
+/// identity is what lets a later rollback put back the right value (CodeRabbit, #3412).
+pub(crate) fn explicit_measure_formula_change(before: &Option<DataModel>, after: &DataModel, name: &str) -> Option<Change> {
+    let before = before.as_ref()?;
+    let at = before.measure_index(name)?;
+    let was = before.measures.get(at)?;
+    let is = after.measures.get(after.measure_index(name)?)?;
+    Some(Change::new(
+        Key::MeasureFormula(name.to_ascii_lowercase()),
+        Entity::MeasureFormula(was.formula.clone(), was.expr.clone()),
+        Entity::MeasureFormula(is.formula.clone(), is.expr.clone()),
+        at,
+    ))
+}
+
+/// Records an explicitly assigned measure format even when its value did not change (CodeRabbit,
+/// #3412).
+pub(crate) fn explicit_measure_format_change(before: &Option<DataModel>, after: &DataModel, name: &str) -> Option<Change> {
+    let before = before.as_ref()?;
+    let at = before.measure_index(name)?;
+    let was = before.measures.get(at)?;
+    let is = after.measures.get(after.measure_index(name)?)?;
+    Some(Change::new(
+        Key::MeasureFormat(name.to_ascii_lowercase()),
+        Entity::MeasureFormat(was.format.clone()),
+        Entity::MeasureFormat(is.format.clone()),
+        at,
+    ))
 }
 
 /// Records an explicitly assigned column type even when its value did not change (CodeRabbit,
@@ -378,18 +713,69 @@ pub(crate) fn explicit_column_type_change(before: &Option<DataModel>, after: &Da
     Some(Change::new(Key::ColumnType(table.to_ascii_lowercase(), column.to_ascii_lowercase()), Entity::ColumnType(was), Entity::ColumnType(is), at))
 }
 
-/// Records an explicitly assigned Data View setting even when its value did not change (CodeRabbit,
-/// #3412).
+/// Records an explicitly assigned metadata entry even when its value did not change (CodeRabbit,
+/// #3412). `None` when either side has no such entry: the diff already records that difference.
+pub(crate) fn explicit_metadata_change(before: &ModelMetadata, after: &ModelMetadata, target: &ExplicitMeta) -> Option<Change> {
+    match target {
+        ExplicitMeta::TableDate(table) => {
+            let (was, is) = (before.table(table)?, after.table(table)?);
+            Some(Change::new(
+                Key::TableDate(table.to_ascii_lowercase()),
+                Entity::TableDate(was.date_column.clone()),
+                Entity::TableDate(is.date_column.clone()),
+                0,
+            ))
+        }
+        ExplicitMeta::ColumnHidden(table, column) => {
+            let (was, is) = (before.column(table, column)?, after.column(table, column)?);
+            Some(Change::new(
+                Key::ColumnHidden(table.to_ascii_lowercase(), column.to_ascii_lowercase()),
+                Entity::ColumnHidden(was.hidden),
+                Entity::ColumnHidden(is.hidden),
+                0,
+            ))
+        }
+        ExplicitMeta::ColumnSummarize(table, column) => {
+            let (was, is) = (before.column(table, column)?, after.column(table, column)?);
+            Some(Change::new(
+                Key::ColumnSummarize(table.to_ascii_lowercase(), column.to_ascii_lowercase()),
+                Entity::ColumnSummarize(was.summarize_by.clone()),
+                Entity::ColumnSummarize(is.summarize_by.clone()),
+                0,
+            ))
+        }
+    }
+}
+
+/// Records an explicitly assigned Data View setting even when its value did not change
+/// (CodeRabbit, #3412).
 pub(crate) fn explicit_view_change(before: &ModelView, after: &ModelView, target: &ExplicitView) -> Change {
     match target {
-        ExplicitView::Table(table) => {
+        ExplicitView::TableSort(table) => {
             let name = table.to_ascii_lowercase();
             Change::new(
-                Key::TableView(name.clone()),
-                Entity::TableView(before.tables.get(&name).cloned()),
-                Entity::TableView(after.tables.get(&name).cloned()),
+                Key::TableSort(name.clone()),
+                Entity::TableSort(before.tables.get(&name).and_then(|state| state.sort.clone())),
+                Entity::TableSort(after.tables.get(&name).and_then(|state| state.sort.clone())),
                 0,
             )
+        }
+        ExplicitView::TableFilter(table, column) => {
+            let name = table.to_ascii_lowercase();
+            let column_key = column.to_ascii_lowercase();
+            let at = after
+                .tables
+                .get(&name)
+                .and_then(|state| state.filters.iter().position(|filter| filter.column.eq_ignore_ascii_case(column)))
+                .unwrap_or(0);
+            let find = |view: &ModelView| {
+                view.tables
+                    .get(&name)
+                    .and_then(|state| state.filters.iter().find(|filter| filter.column.eq_ignore_ascii_case(column)).cloned())
+            };
+            let was_filter = find(before);
+            let is_filter = find(after);
+            Change::new(Key::TableFilter(name, column_key), Entity::TableFilter(was_filter), Entity::TableFilter(is_filter), at)
         }
         ExplicitView::ShowHidden => Change::new(Key::ShowHidden, Entity::ShowHidden(before.show_hidden), Entity::ShowHidden(after.show_hidden), 0),
         ExplicitView::ShowImplicitMeasures => Change::new(
@@ -410,6 +796,14 @@ pub(crate) fn explicit_view_change(before: &ModelView, after: &ModelView, target
 /// the entities end up in their original order (CodeRabbit, #3412). Editing additions before the
 /// removals would instead insert each entity at an index the still-present addition shifted.
 fn model_entities(before: &DataModel, after: &DataModel, out: &mut Vec<Change>) {
+    // Tables: a load's reorder of surviving tables is its own change, so a content edit never
+    // moves an entity and a reorder rolls back with the content changes (CodeRabbit, #3412).
+    let before_tables: Vec<String> = before.tables.iter().map(|table| table.name.to_ascii_lowercase()).collect();
+    let after_tables: Vec<String> = after.tables.iter().map(|table| table.name.to_ascii_lowercase()).collect();
+    let mut collection: Vec<Change> = Vec::new();
+    if relative_order_changed(&before_tables, &after_tables) {
+        collection.push(Change::new(Key::TableOrder, Entity::TableOrder(before_tables.clone()), Entity::TableOrder(after_tables.clone()), 0));
+    }
     let mut removed: Vec<Change> = Vec::new();
     let mut changed: Vec<Change> = Vec::new();
     for name in names_union(before.tables.iter().map(|table| &table.name), after.tables.iter().map(|table| &table.name)) {
@@ -419,18 +813,6 @@ fn model_entities(before: &DataModel, after: &DataModel, out: &mut Vec<Change>) 
         match (was, is) {
             (Some(was), Some(is)) => {
                 if was == is {
-                    if found.0 != found.1 {
-                        // The entity survived unchanged but moved: a load that reorders tables
-                        // while adding a measure would otherwise leave the order wrong after the
-                        // rollback (CodeRabbit, #3412). The reorder rides on the entity's own
-                        // key, so an entity another group edited since keeps that group's edit.
-                        changed.push(Change::new(
-                            Key::Table(name),
-                            Entity::Table(Some(was.clone())),
-                            Entity::Table(Some(is.clone())),
-                            found.0.unwrap_or(0),
-                        ));
-                    }
                     continue;
                 }
                 if same_table_shape(was, is) {
@@ -444,28 +826,68 @@ fn model_entities(before: &DataModel, after: &DataModel, out: &mut Vec<Change>) 
             (None, None) => {}
         }
     }
-    out.extend(removed.drain(..).rev());
-    out.extend(changed);
+    collection.extend(removed.drain(..).rev());
+    collection.extend(changed);
+    out.extend(collection);
 
+    // Measures: formula and format are separate keys so one group's format edit cannot take
+    // ownership of another group's formula edit (CodeRabbit, #3412).
+    let before_measures: Vec<String> = before.measures.iter().map(|measure| measure.name.to_ascii_lowercase()).collect();
+    let after_measures: Vec<String> = after.measures.iter().map(|measure| measure.name.to_ascii_lowercase()).collect();
+    let mut collection: Vec<Change> = Vec::new();
+    if relative_order_changed(&before_measures, &after_measures) {
+        collection.push(Change::new(Key::MeasureOrder, Entity::MeasureOrder(before_measures.clone()), Entity::MeasureOrder(after_measures.clone()), 0));
+    }
     let mut removed: Vec<Change> = Vec::new();
     let mut changed: Vec<Change> = Vec::new();
     for name in names_union(before.measures.iter().map(|measure| &measure.name), after.measures.iter().map(|measure| &measure.name)) {
         let found = (before.measure_index(&name), after.measure_index(&name));
         let (was, is) = (found.0.map(|i| &before.measures[i]), found.1.map(|i| &after.measures[i]));
         if was == is {
-            if found.0.is_some_and(|was| Some(was) != found.1) {
-                // Same rule as tables: an unchanged measure that only moved is recorded so
-                // the rollback puts the order back (CodeRabbit, #3412).
-                changed.push(Change::new(Key::Measure(name), Entity::Measure(was.cloned()), Entity::Measure(is.cloned()), found.0.unwrap_or(0)));
-            }
             continue;
         }
-        let change = Change::new(Key::Measure(name), Entity::Measure(was.cloned()), Entity::Measure(is.cloned()), found.0.unwrap_or(0));
-        if is.is_none() { removed.push(change) } else { changed.push(change) }
+        match (was, is) {
+            (Some(was), Some(is)) if was.name == is.name && was.table == is.table => {
+                let at = found.0.unwrap_or(0);
+                if was.formula != is.formula || was.expr != is.expr {
+                    changed.push(Change::new(
+                        Key::MeasureFormula(name.clone()),
+                        Entity::MeasureFormula(was.formula.clone(), was.expr.clone()),
+                        Entity::MeasureFormula(is.formula.clone(), is.expr.clone()),
+                        at,
+                    ));
+                }
+                if was.format != is.format {
+                    changed.push(Change::new(
+                        Key::MeasureFormat(name.clone()),
+                        Entity::MeasureFormat(was.format.clone()),
+                        Entity::MeasureFormat(is.format.clone()),
+                        at,
+                    ));
+                }
+            }
+            _ => {
+                let at = found.0.unwrap_or(0);
+                let change = Change::new(Key::Measure(name), Entity::Measure(was.cloned()), Entity::Measure(is.cloned()), at);
+                if is.is_none() { removed.push(change) } else { changed.push(change) }
+            }
+        }
     }
-    out.extend(removed.drain(..).rev());
-    out.extend(changed);
+    collection.extend(removed.drain(..).rev());
+    collection.extend(changed);
+    out.extend(collection);
 
+    let before_relationships: Vec<RelKey> = before.relationships.iter().map(RelKey::of).collect();
+    let after_relationships: Vec<RelKey> = after.relationships.iter().map(RelKey::of).collect();
+    let mut collection: Vec<Change> = Vec::new();
+    if relative_order_changed(&before_relationships, &after_relationships) {
+        collection.push(Change::new(
+            Key::RelationshipOrder,
+            Entity::RelationshipOrder(before_relationships.clone()),
+            Entity::RelationshipOrder(after_relationships.clone()),
+            0,
+        ));
+    }
     let mut removed: Vec<Change> = Vec::new();
     let mut changed: Vec<Change> = Vec::new();
     for key in relationship_keys(before, after) {
@@ -475,22 +897,21 @@ fn model_entities(before: &DataModel, after: &DataModel, out: &mut Vec<Change>) 
         );
         let (was, is) = (found.0.map(|i| &before.relationships[i]), found.1.map(|i| &after.relationships[i]));
         if was == is {
-            if found.0.is_some_and(|was| Some(was) != found.1) {
-                // Same rule: an unchanged relationship that only moved is recorded.
-                changed.push(Change::new(
-                    Key::Relationship(key),
-                    Entity::Relationship(was.cloned()),
-                    Entity::Relationship(is.cloned()),
-                    found.0.unwrap_or(0),
-                ));
-            }
             continue;
         }
         let change = Change::new(Key::Relationship(key), Entity::Relationship(was.cloned()), Entity::Relationship(is.cloned()), found.0.unwrap_or(0));
         if is.is_none() { removed.push(change) } else { changed.push(change) }
     }
-    out.extend(removed.drain(..).rev());
-    out.extend(changed);
+    collection.extend(removed.drain(..).rev());
+    collection.extend(changed);
+    out.extend(collection);
+}
+
+/// Whether the items present on both sides appear in a different relative order.
+fn relative_order_changed<T: PartialEq>(before: &[T], after: &[T]) -> bool {
+    let before_common: Vec<&T> = before.iter().filter(|item| after.contains(item)).collect();
+    let after_common: Vec<&T> = after.iter().filter(|item| before.contains(item)).collect();
+    before_common != after_common
 }
 
 /// A table whose columns and rows are the same on both sides: only their declared types can have
@@ -540,19 +961,30 @@ pub(crate) fn metadata_changes(before: &ModelMetadata, after: &ModelMetadata) ->
             ));
         }
         for column in names_union(was.columns.iter().map(|column| &column.name), is.columns.iter().map(|column| &column.name)) {
-            let found = (
+            let (Some(was), Some(is)) = (
                 was.columns.iter().find(|entry| entry.name.eq_ignore_ascii_case(&column)),
                 is.columns.iter().find(|entry| entry.name.eq_ignore_ascii_case(&column)),
-            );
-            if found.0 == found.1 || found.0.is_none() || found.1.is_none() {
+            ) else {
                 continue;
+            };
+            // Visibility and summarization are independent keys, so one group's hide and another
+            // group's summarization change both roll back on their own (CodeRabbit, #3412).
+            if was.hidden != is.hidden {
+                out.push(Change::new(
+                    Key::ColumnHidden(name.clone(), column.to_ascii_lowercase()),
+                    Entity::ColumnHidden(was.hidden),
+                    Entity::ColumnHidden(is.hidden),
+                    0,
+                ));
             }
-            out.push(Change::new(
-                Key::ColumnMeta(name.clone(), column.to_ascii_lowercase()),
-                Entity::ColumnMeta(found.0.cloned()),
-                Entity::ColumnMeta(found.1.cloned()),
-                0,
-            ));
+            if was.summarize_by != is.summarize_by {
+                out.push(Change::new(
+                    Key::ColumnSummarize(name.clone(), column.to_ascii_lowercase()),
+                    Entity::ColumnSummarize(was.summarize_by.clone()),
+                    Entity::ColumnSummarize(is.summarize_by.clone()),
+                    0,
+                ));
+            }
         }
     }
     // The layout matched, so a change no entity explains is the metadata as a whole's.
@@ -592,11 +1024,37 @@ pub(crate) fn view_changes(before: &ModelView, after: &ModelView) -> Vec<Change>
         ));
     }
     for name in names_union(before.tables.keys(), after.tables.keys()) {
-        let found = (before.tables.get(&name), after.tables.get(&name));
-        if found.0 == found.1 {
-            continue;
+        let was = before.tables.get(&name);
+        let is = after.tables.get(&name);
+        let was_sort = was.and_then(|state| state.sort.clone());
+        let is_sort = is.and_then(|state| state.sort.clone());
+        if was_sort != is_sort {
+            out.push(Change::new(Key::TableSort(name.clone()), Entity::TableSort(was_sort), Entity::TableSort(is_sort), 0));
         }
-        out.push(Change::new(Key::TableView(name), Entity::TableView(found.0.cloned()), Entity::TableView(found.1.cloned()), 0));
+        // Each column's filter is its own key: a sort and a filter on another column, or two
+        // filters on different columns, are independent edits (CodeRabbit, #3412).
+        let mut columns: Vec<String> = Vec::new();
+        for filter in was.into_iter().flat_map(|state| state.filters.iter()).chain(is.into_iter().flat_map(|state| state.filters.iter())) {
+            let key = filter.column.to_ascii_lowercase();
+            if !columns.contains(&key) {
+                columns.push(key);
+            }
+        }
+        for column in columns {
+            let find = |state: Option<&TableView>| {
+                state.and_then(|state| state.filters.iter().find(|filter| filter.column.eq_ignore_ascii_case(&column)).cloned())
+            };
+            let was_filter = find(was);
+            let is_filter = find(is);
+            if was_filter == is_filter {
+                continue;
+            }
+            let at = was
+                .and_then(|state| state.filters.iter().position(|filter| filter.column.eq_ignore_ascii_case(&column)))
+                .or_else(|| is.and_then(|state| state.filters.iter().position(|filter| filter.column.eq_ignore_ascii_case(&column))))
+                .unwrap_or(0);
+            out.push(Change::new(Key::TableFilter(name.clone(), column), Entity::TableFilter(was_filter), Entity::TableFilter(is_filter), at));
+        }
     }
     out
 }
@@ -637,6 +1095,18 @@ fn read(model: &Option<DataModel>, metadata: &ModelMetadata, view: &ModelView, k
             let model = model.as_ref()?;
             Entity::Table(model.table_index(name).map(|index| model.tables[index].clone()))
         }
+        Key::TableOrder => {
+            let model = model.as_ref()?;
+            Entity::TableOrder(model.tables.iter().map(|table| table.name.clone()).collect())
+        }
+        Key::MeasureOrder => {
+            let model = model.as_ref()?;
+            Entity::MeasureOrder(model.measures.iter().map(|measure| measure.name.clone()).collect())
+        }
+        Key::RelationshipOrder => {
+            let model = model.as_ref()?;
+            Entity::RelationshipOrder(model.relationships.iter().map(RelKey::of).collect())
+        }
         Key::ColumnType(table, column) => {
             let model = model.as_ref()?;
             let table = model.table_index(table)?;
@@ -647,16 +1117,35 @@ fn read(model: &Option<DataModel>, metadata: &ModelMetadata, view: &ModelView, k
             let model = model.as_ref()?;
             Entity::Measure(model.measure_index(name).map(|index| model.measures[index].clone()))
         }
+        Key::MeasureFormula(name) => {
+            let model = model.as_ref()?;
+            let measure = model.measures.get(model.measure_index(name)?)?;
+            Entity::MeasureFormula(measure.formula.clone(), measure.expr.clone())
+        }
+        Key::MeasureFormat(name) => {
+            let model = model.as_ref()?;
+            let measure = model.measures.get(model.measure_index(name)?)?;
+            Entity::MeasureFormat(measure.format.clone())
+        }
         Key::Relationship(key) => {
             let model = model.as_ref()?;
             Entity::Relationship(model.relationships.iter().find(|entry| key.matches(entry)).cloned())
         }
         Key::TableDate(name) => Entity::TableDate(metadata.table(name)?.date_column.clone()),
-        Key::ColumnMeta(table, column) => {
+        Key::ColumnHidden(table, column) => {
             let table = metadata.table(table)?;
-            Entity::ColumnMeta(table.columns.iter().find(|entry| entry.name.eq_ignore_ascii_case(column)).cloned())
+            let entry = table.columns.iter().find(|entry| entry.name.eq_ignore_ascii_case(column))?;
+            Entity::ColumnHidden(entry.hidden)
         }
-        Key::TableView(name) => Entity::TableView(view.tables.get(name).cloned()),
+        Key::ColumnSummarize(table, column) => {
+            let table = metadata.table(table)?;
+            let entry = table.columns.iter().find(|entry| entry.name.eq_ignore_ascii_case(column))?;
+            Entity::ColumnSummarize(entry.summarize_by.clone())
+        }
+        Key::TableSort(name) => Entity::TableSort(view.tables.get(name).and_then(|state| state.sort.clone())),
+        Key::TableFilter(table, column) => Entity::TableFilter(
+            view.tables.get(table).and_then(|state| state.filters.iter().find(|filter| filter.column.eq_ignore_ascii_case(column)).cloned()),
+        ),
         Key::ShowHidden => Entity::ShowHidden(view.show_hidden),
         Key::ShowImplicitMeasures => Entity::ShowImplicitMeasures(view.show_implicit_measures),
     })
@@ -672,27 +1161,60 @@ fn write(model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut
             let Some(model) = model.as_mut() else { return };
             let found = model.table_index(name);
             match (state, found) {
-                // A surviving entity that only moved comes back to its recorded position:
-                // take it out where it sits, then put it back where it was, so a load that
-                // reordered tables while adding a measure rolls back to the original order
-                // (CodeRabbit, #3412). Another group's later edit of that entity keeps its
-                // edit: `revert` skips a change whose current value is no longer `after`.
-                // A content-only restore must not move the entity: only reposition when the
-                // entity already holds the restored value and just sits elsewhere (a group
-                // that inserted ahead of it shifted it, CodeRabbit #3412 follow-up).
-                (Some(table), Some(index)) if index != at && model.tables[index] == table => {
-                    model.tables.remove(index);
-                    // The recorded position counts the entity itself, so removing an entity
-                    // at or before it shifts the target down by one.
-                    let target = if index < at { at.saturating_sub(1) } else { at };
-                    model.tables.insert(target.min(model.tables.len()), table);
-                }
                 (Some(table), Some(index)) => model.tables[index] = table,
                 (Some(table), None) => model.tables.insert(at.min(model.tables.len()), table),
                 (None, Some(index)) => {
                     model.tables.remove(index);
                 }
                 (None, None) => {}
+            }
+        }
+        (Key::TableOrder, Entity::TableOrder(names)) => {
+            let Some(model) = model.as_mut() else { return };
+            let mut slots: Vec<usize> = model
+                .tables
+                .iter()
+                .enumerate()
+                .filter(|(_, table)| names.iter().any(|name| name.eq_ignore_ascii_case(&table.name)))
+                .map(|(slot, _)| slot)
+                .collect();
+            slots.sort_unstable();
+            let mut ordered: Vec<ModelTable> = slots.iter().map(|slot| model.tables[*slot].clone()).collect();
+            ordered.sort_by_key(|table| names.iter().position(|name| name.eq_ignore_ascii_case(&table.name)).unwrap_or(usize::MAX));
+            for (slot, table) in slots.into_iter().zip(ordered) {
+                model.tables[slot] = table;
+            }
+        }
+        (Key::MeasureOrder, Entity::MeasureOrder(names)) => {
+            let Some(model) = model.as_mut() else { return };
+            let mut slots: Vec<usize> = model
+                .measures
+                .iter()
+                .enumerate()
+                .filter(|(_, measure)| names.iter().any(|name| name.eq_ignore_ascii_case(&measure.name)))
+                .map(|(slot, _)| slot)
+                .collect();
+            slots.sort_unstable();
+            let mut ordered: Vec<Measure> = slots.iter().map(|slot| model.measures[*slot].clone()).collect();
+            ordered.sort_by_key(|measure| names.iter().position(|name| name.eq_ignore_ascii_case(&measure.name)).unwrap_or(usize::MAX));
+            for (slot, measure) in slots.into_iter().zip(ordered) {
+                model.measures[slot] = measure;
+            }
+        }
+        (Key::RelationshipOrder, Entity::RelationshipOrder(keys)) => {
+            let Some(model) = model.as_mut() else { return };
+            let mut slots: Vec<usize> = model
+                .relationships
+                .iter()
+                .enumerate()
+                .filter(|(_, relationship)| keys.iter().any(|key| key.matches(relationship)))
+                .map(|(slot, _)| slot)
+                .collect();
+            slots.sort_unstable();
+            let mut ordered: Vec<Relationship> = slots.iter().map(|slot| model.relationships[*slot].clone()).collect();
+            ordered.sort_by_key(|relationship| keys.iter().position(|key| key.matches(relationship)).unwrap_or(usize::MAX));
+            for (slot, relationship) in slots.into_iter().zip(ordered) {
+                model.relationships[slot] = relationship;
             }
         }
         (Key::ColumnType(table, column), Entity::ColumnType(data_type)) => {
@@ -705,11 +1227,6 @@ fn write(model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut
             let Some(model) = model.as_mut() else { return };
             let found = model.measure_index(name);
             match (state, found) {
-                (Some(measure), Some(index)) if index != at && model.measures[index] == measure => {
-                    model.measures.remove(index);
-                    let target = if index < at { at.saturating_sub(1) } else { at };
-                    model.measures.insert(target.min(model.measures.len()), measure);
-                }
                 (Some(measure), Some(index)) => model.measures[index] = measure,
                 (Some(measure), None) => model.measures.insert(at.min(model.measures.len()), measure),
                 (None, Some(index)) => {
@@ -718,15 +1235,21 @@ fn write(model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut
                 (None, None) => {}
             }
         }
+        (Key::MeasureFormula(name), Entity::MeasureFormula(formula, expr)) => {
+            let Some(model) = model.as_mut() else { return };
+            let Some(index) = model.measure_index(name) else { return };
+            model.measures[index].formula = formula;
+            model.measures[index].expr = expr;
+        }
+        (Key::MeasureFormat(name), Entity::MeasureFormat(format)) => {
+            let Some(model) = model.as_mut() else { return };
+            let Some(index) = model.measure_index(name) else { return };
+            model.measures[index].format = format;
+        }
         (Key::Relationship(key), Entity::Relationship(state)) => {
             let Some(model) = model.as_mut() else { return };
             let found = model.relationships.iter().position(|entry| key.matches(entry));
             match (state, found) {
-                (Some(relationship), Some(index)) if index != at && model.relationships[index] == relationship => {
-                    model.relationships.remove(index);
-                    let target = if index < at { at.saturating_sub(1) } else { at };
-                    model.relationships.insert(target.min(model.relationships.len()), relationship);
-                }
                 (Some(relationship), Some(index)) => model.relationships[index] = relationship,
                 (Some(relationship), None) => model.relationships.insert(at.min(model.relationships.len()), relationship),
                 (None, Some(index)) => {
@@ -740,24 +1263,45 @@ fn write(model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut
                 table.date_column = date;
             }
         }
-        (Key::ColumnMeta(table, column), Entity::ColumnMeta(state)) => {
+        (Key::ColumnHidden(table, column), Entity::ColumnHidden(hidden)) => {
             let Some(table) = metadata.table_mut(table) else { return };
-            let found = table.columns.iter().position(|entry| entry.name.eq_ignore_ascii_case(column));
-            match (state, found) {
-                (Some(entry), Some(index)) => table.columns[index] = entry,
-                (Some(entry), None) => table.columns.push(entry),
-                (None, Some(index)) => {
-                    table.columns.remove(index);
-                }
-                (None, None) => {}
-            }
+            let Some(entry) = table.columns.iter_mut().find(|entry| entry.name.eq_ignore_ascii_case(column)) else { return };
+            entry.hidden = hidden;
         }
-        (Key::TableView(name), Entity::TableView(state)) => match state {
-            Some(state) => {
-                view.tables.insert(name.clone(), state);
+        (Key::ColumnSummarize(table, column), Entity::ColumnSummarize(summarize)) => {
+            let Some(table) = metadata.table_mut(table) else { return };
+            let Some(entry) = table.columns.iter_mut().find(|entry| entry.name.eq_ignore_ascii_case(column)) else { return };
+            entry.summarize_by = summarize;
+        }
+        (Key::TableSort(name), Entity::TableSort(sort)) => match sort {
+            Some(sort) => {
+                view.tables.entry(name.clone()).or_default().sort = Some(sort);
             }
             None => {
-                view.tables.remove(name);
+                if let Some(state) = view.tables.get_mut(name) {
+                    state.sort = None;
+                    if state.filters.is_empty() {
+                        view.tables.remove(name);
+                    }
+                }
+            }
+        },
+        (Key::TableFilter(table, column), Entity::TableFilter(filter)) => match filter {
+            Some(filter) => {
+                let state = view.tables.entry(table.clone()).or_default();
+                if let Some(index) = state.filters.iter().position(|entry| entry.column.eq_ignore_ascii_case(&filter.column)) {
+                    state.filters[index] = filter;
+                } else {
+                    state.filters.insert(at.min(state.filters.len()), filter);
+                }
+            }
+            None => {
+                if let Some(state) = view.tables.get_mut(table) {
+                    state.filters.retain(|entry| !entry.column.eq_ignore_ascii_case(column));
+                    if state.sort.is_none() && state.filters.is_empty() {
+                        view.tables.remove(table);
+                    }
+                }
             }
         },
         (Key::ShowHidden, Entity::ShowHidden(show)) => {
@@ -939,10 +1483,9 @@ mod tests {
     /// A view edit reverts that table's sort and filters only: a toggle another edit set stays.
     #[test]
     fn a_view_edit_reverts_its_own_table_only() {
-        let mut before = ModelView::default();
-        before.tables.insert("sales".into(), TableView::default());
+        let before = ModelView::default();
         let mut after = before.clone();
-        after.tables.get_mut("sales").expect("table").sort =
+        after.tables.entry("sales".into()).or_default().sort =
             Some(crate::cmd::dax::TableSort { column: "Amount".into(), by_table: None, by_column: None, by_key_column: None, descending: true });
         let changes = view_changes(&before, &after);
         assert_eq!(changes.len(), 1, "one table's view changed");

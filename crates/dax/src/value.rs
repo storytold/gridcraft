@@ -349,12 +349,12 @@ fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
 
 /// [`relationship_key_of`] for a value: the key a relationship index stores for it under the
 /// numeric rule.
-pub(crate) fn relationship_key_of_value(value: &Scalar) -> ScalarKey {
+pub fn relationship_key_of_value(value: &Scalar) -> ScalarKey {
     relationship_key_of(&ScalarKey::from(value))
 }
 
 /// [`relationship_key`] for a key that is already normalized-except-for-variant.
-pub(crate) fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
+pub fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
     match key {
         ScalarKey::Integer(number) if number.unsigned_abs() <= (1 << 53) => ScalarKey::Decimal(order_bits(*number as f64)),
         ScalarKey::Currency(number) if number.unsigned_abs() <= (1 << 53) => {
@@ -457,6 +457,20 @@ impl ScalarKey {
             ScalarKey::String(value) => Scalar::String(value.clone()),
         }
     }
+}
+
+/// Value-aware ordering for Data View sorts: two numeric scalars compare by numeric value, so an
+/// `Integer(10)` sorts after a `Decimal(2.5)`. Large integers stay exact through [`numeric_compare`].
+/// Any other pair keeps the [`ScalarKey`] variant order.
+pub fn compare_scalars(left: &Scalar, right: &Scalar) -> Ordering {
+    let numeric = |value: &Scalar| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_));
+    if numeric(left)
+        && numeric(right)
+        && let Some(ordering) = numeric_compare(left, right)
+    {
+        return ordering;
+    }
+    ScalarKey::from(left).cmp(&ScalarKey::from(right))
 }
 
 /// A `DateTime` serial as DAX prints it: `M/D/YYYY H:MM:SS AM/PM`.
