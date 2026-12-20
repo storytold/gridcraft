@@ -184,6 +184,8 @@ mod tests {
         assert_eq!(run("<r><v>1</v></r>", "//v "), Value::from(1.0));
         assert_eq!(run("<r><vé>1</vé></r>", "//vé"), Value::from(1.0));
         assert_eq!(run("<r><v a=' x'>1</v></r>", "//v[@a = ' x']"), Value::from(1.0));
+        // A name with a combining mark after its first letter.
+        assert_eq!(run("<r><e\u{301}>1</e\u{301}></r>", "//e\u{301}"), Value::from(1.0));
     }
 
     #[test]

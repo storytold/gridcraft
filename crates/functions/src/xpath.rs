@@ -65,14 +65,13 @@ enum Tok {
 }
 
 fn is_ncname_start(c: char) -> bool {
-    c.is_alphabetic() || c == '_'
+    c != ':' && crate::xml::is_name_start(c)
 }
 
 fn is_ncname_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '\u{b7}')
+    c != ':' && crate::xml::is_name_char(c)
 }
 
-/// Splits the expression into tokens; `None` for a character or number that XPath doesn't have.
 fn lex(src: &str) -> Option<Vec<Tok>> {
     let chars: Vec<char> = src.chars().collect();
     let at = |i: usize| chars.get(i).copied();

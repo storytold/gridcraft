@@ -79,12 +79,18 @@ struct Parser<'a> {
     split: bool,
 }
 
-fn is_name_start(c: char) -> bool {
-    c.is_alphabetic() || c == '_' || c == ':'
+/// XML 1.0 `NameStartChar` (colon included).
+pub(crate) fn is_name_start(c: char) -> bool {
+    matches!(c,
+        ':' | 'A'..='Z' | '_' | 'a'..='z' | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
+        | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}' | '\u{2070}'..='\u{218F}'
+        | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}' | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}'
+        | '\u{10000}'..='\u{EFFFF}')
 }
 
-fn is_name_char(c: char) -> bool {
-    is_name_start(c) || c.is_ascii_digit() || c == '-' || c == '.' || c == '\u{b7}' || c.is_alphanumeric()
+/// XML 1.0 `NameChar`: a start character, digits, `-`, `.`, the middle dot and combining marks.
+pub(crate) fn is_name_char(c: char) -> bool {
+    is_name_start(c) || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
 }
 
 /// XML 1.0 `Char`: what a document may contain at all, literally or as a character reference.
@@ -402,6 +408,15 @@ mod tests {
             "<a b='\u{FFFE}'/>",
         ] {
             assert!(parse(bad).is_none(), "{bad:?} should not parse");
+        }
+    }
+
+    #[test]
+    fn accepts_comments_instructions_and_combining_marks_where_xml_allows() {
+        for ok in
+            ["<a><!-- - a - --><?pi some data?><?x?>x</a>", "<?xml version='1.0'?><a/>", "<e\u{301}>x</e\u{301}>", "<a>]]</a>", "<a>\u{10000}</a>"]
+        {
+            assert!(parse(ok).is_some(), "{ok:?} should parse");
         }
     }
 
