@@ -3,6 +3,18 @@ use super::geo::Geo;
 use super::tables::filter_table_range;
 use super::{Arc, Drag, FillTag, RangeRef, Rect, Sense, Sheet, SheetApp, Stroke, Tokens, col_to_letters, json, pos2, vec2};
 
+/// The parameters of a filter-menu sort. A menu opened from a table's header names its table
+/// (`tableRange`), so the engine sorts that table rather than the sheet's AutoFilter, which
+/// may cover a different block; a sheet-filter menu leaves the table out and keeps the
+/// AutoFilter path.
+fn filter_sort_params(col: u32, table_range: Option<RangeRef>) -> serde_json::Value {
+    let mut params = json!({"column": col_to_letters(col), "filter": true});
+    if let Some(r) = table_range {
+        params["tableRange"] = json!(r.a1());
+    }
+    params
+}
+
 /// Draws the filter-header popup: sort, search/select-all, apply/clear, a lazily installed table autofilter, new-open search focus and dismissal.
 pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool) {
     let Some((col, row, at)) = app.grid.filter_menu else { return };
@@ -44,12 +56,12 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             // does; without it the sort followed the cursor and guessed the header (#3544).
             let ascending = ui.button("↑  Sort Ascending");
             if ascending.clicked() {
-                let _ = app.run("data.sortAscending", json!({"column": col_to_letters(col), "filter": true}));
+                let _ = app.run("data.sortAscending", filter_sort_params(col, table_range));
                 close = true;
             }
             let descending = ui.button("↓  Sort Descending");
             if descending.clicked() {
-                let _ = app.run("data.sortDescending", json!({"column": col_to_letters(col), "filter": true}));
+                let _ = app.run("data.sortDescending", filter_sort_params(col, table_range));
                 close = true;
             }
             ui.separator();

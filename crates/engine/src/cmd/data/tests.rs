@@ -963,6 +963,34 @@ fn filter_menu_sort_on_a_table_keeps_the_totals_row_and_uses_the_tables_header_f
     assert_eq!(column_text(&s, "A", 5..=5), totals_row);
 }
 
+#[test]
+fn filter_menu_sort_from_a_second_table_sorts_that_table_not_the_sheet_filter() {
+    let mut s = Session::new();
+    s.new_workbook();
+    // A filtered block at the top of the sheet, and a separate table below it whose header
+    // cells carry their own filter buttons.
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name", "Qty"], ["z", 9], ["y", 8], ["x", 7]]})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:B4"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A7", "values": [["Item", "Qty"], ["b", 2], ["a", 1], ["c", 3]]})).unwrap();
+    let made = s.execute("home.formatAsTable", json!({"range": "A7:B10"})).unwrap();
+    let tname = made["table"].as_str().unwrap().to_string();
+    s.execute("table.totalRow", json!({"table": tname, "on": true})).unwrap();
+    // The table now spans A7:B11 with a totals row at the bottom; its filter menu names that
+    // range (`tableRange`), as the menu knows which table header opened it.
+    let totals_row = column_text(&s, "A", 11..=11);
+    s.execute("selection.set", json!({"range": "J16"})).unwrap();
+    s.execute("data.sortAscending", json!({"column": "A", "filter": true, "tableRange": "A7:B11"})).unwrap();
+    // The clicked table sorted — its header stays on top and its totals row at the bottom —
+    // and the sheet's filtered block is untouched.
+    assert_eq!(column_text(&s, "A", 7..=10), ["Item", "a", "b", "c"]);
+    assert_eq!(column_text(&s, "A", 11..=11), totals_row);
+    assert_eq!(column_text(&s, "A", 1..=4), ["Name", "z", "y", "x"]);
+    // A `tableRange` naming no table on the sheet is refused and changes nothing.
+    let undo_before = s.doc().unwrap().undo.len();
+    assert!(s.execute("data.sortAscending", json!({"column": "A", "filter": true, "tableRange": "A20:B22"})).is_err());
+    assert_eq!(s.doc().unwrap().undo.len(), undo_before);
+}
+
 fn finds(item: &str, typed: &str) -> bool {
     search_matches(&search_fold(item), &search_term(typed))
 }

@@ -50,6 +50,12 @@ pub fn sort_context(s: &Session, p: &Json) -> Result<(usize, RangeRef, bool)> {
 /// this here, rather than in `data_range`, keeps the other data commands' range rules unchanged,
 /// and taking the range from the engine's own `autofilter` (rather than a range the UI sends)
 /// means a row appended below the filter, which `grow_autofilter` already took in, is sorted too.
+///
+/// A table's own header buttons open the same drop-down, though, and a sheet can hold a table
+/// outside its AutoFilter: that menu names its table (`tableRange`), and the sort then targets
+/// the table — resolving to the sheet's AutoFilter there sorted a different block than the one
+/// whose menu was clicked. The named range is only a lookup key: the engine resolves and
+/// validates it against the sheet's tables, and a name that matches none is refused.
 fn filter_sort_target(s: &Session, p: &Json, cmd: &str) -> Result<(usize, RangeRef, bool)> {
     // The filter is the range; a second one would leave it unclear which the caller meant.
     if p.get("range").is_some() {
@@ -58,6 +64,14 @@ fn filter_sort_target(s: &Session, p: &Json, cmd: &str) -> Result<(usize, RangeR
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    if let Some(named) = str_param(p, "tableRange") {
+        let want = RangeRef::parse(named).ok_or_else(|| bad(cmd, format!("not a range: `{named}`")))?;
+        let Some(t) = sh.tables.iter().find(|t| t.range == want) else {
+            return Err(bad(cmd, format!("no table at `{named}` on this sheet")));
+        };
+        let r = t.data_range().map(|dr| RangeRef::new(t.range.start, dr.end)).unwrap_or(t.range);
+        return Ok((sheet, r, t.header_row));
+    }
     let Some(af) = &sh.autofilter else { return Err(bad(cmd, "the sheet has no AutoFilter to sort")) };
     // A table's filter covers the whole table: keep its totals row out and its own header flag,
     // as the table rule in `data_range` does.
