@@ -401,3 +401,74 @@ fn an_external_style_update_refreshes_the_format_cells_draft() {
     assert_eq!(style.fill.fg, Color::Rgb(255), "the external blue fill is kept, not overwritten by the stale red draft");
     assert!(style.font.bold, "the Bold toggle applies on top of the external style");
 }
+
+#[test]
+fn tab_to_delete_removes_the_stop_its_row_shows() {
+    let mut h = harness();
+    h.state_mut()
+        .run(
+            "home.formatCells",
+            json!({"range": "A1", "style": {"fill": {"gradient": {
+                "kind": {"Linear": {"degree": 90.0}},
+                "stops": [
+                    {"position": 0.0, "color": {"Rgb": 255}},
+                    {"position": 0.8, "color": {"Rgb": 65280}},
+                    {"position": 0.4, "color": {"Rgb": 16711680}}
+                ]
+            }}}}),
+        )
+        .unwrap();
+    h.run_steps(4);
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Fill"}));
+    h.run_steps(6);
+    let stops: Vec<_> = h.get_all_by_role(Role::Slider).filter(|n| stop_slider(n)).collect();
+    assert_eq!(stops.len(), 3);
+    let first = stops[0].rect();
+    drag(&mut h, pos2(first.left() + 5.0, first.center().y), pos2(first.left() + first.width() * 0.95, first.center().y));
+    tab_until(&mut h, 0);
+    h.key_press(Key::Tab);
+    h.step();
+    assert!(h.get_all_by_label("Delete Stop1").any(|n| n.accesskit_node().is_focused()), "Tab from the row's slider reaches its Delete");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(4);
+    let gradient = fill(&h, "A1").gradient.expect("gradient fill");
+    let positions: Vec<f64> = gradient.stops.iter().map(|s| s.position).collect();
+    assert_eq!(positions.len(), 2, "the focused row's Delete removes one stop: {positions:?}");
+    assert!(
+        positions.iter().all(|p| (*p - 0.4).abs() < 0.05 || (*p - 0.8).abs() < 0.05),
+        "the moved 0.9 stop was deleted, not a neighbour: {positions:?}"
+    );
+}
+
+#[test]
+fn enter_on_add_stop_leaves_the_dialog_open() {
+    fn add_stop_focused(h: &egui_kittest::Harness<'static, SheetApp>) -> bool {
+        h.get_all_by_label("Add Stop").any(|n| n.accesskit_node().is_focused())
+    }
+    let mut h = harness();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Fill"}));
+    h.run_steps(6);
+    h.get_by_label("Gradient").click();
+    h.run_steps(6);
+    for _ in 0..80 {
+        if add_stop_focused(&h) {
+            break;
+        }
+        h.key_press(Key::Tab);
+        h.step();
+    }
+    assert!(add_stop_focused(&h), "Tab reaches Add Stop");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(fill(&h, "A1"), Fill::default(), "Enter on Add Stop must not apply the draft");
+    assert!(h.state().dialog.is_some(), "the dialog stays open");
+    // A pointer click on Add Stop still adds a stop without confirming, so the dialog is usable.
+    h.get_by_label("Add Stop").click();
+    h.run_steps(2);
+    assert!(h.state().dialog.is_some());
+    h.get_by_label(" Cancel ").click();
+    h.run_steps(4);
+    assert_eq!(fill(&h, "A1"), Fill::default());
+}

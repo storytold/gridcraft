@@ -214,6 +214,8 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
                                 if let Some(color) = color {
                                     color_edits.push((i, color));
                                 }
+                                // A focused colour control keeps its row bound to this stop too.
+                                editing |= color_resp.has_focus();
                                 let color_id = color_resp.id;
                                 let mut pct = stop.position * 100.0;
                                 let resp = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"));
@@ -237,6 +239,9 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
                                     if remove_stop.clicked() {
                                         remove = Some(i);
                                     }
+                                    // Tab moves the delete button here; sorting now would point it
+                                    // at the stop that took this row's place.
+                                    editing |= remove_stop.has_focus();
                                     last_id = remove_stop.id;
                                 }
                                 if pending.is_some_and(|(target, _)| target == i) {

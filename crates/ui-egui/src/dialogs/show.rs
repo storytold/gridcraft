@@ -623,9 +623,14 @@ fn ok_cancel_row(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool, enabled
                 ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(format!("   {}   ", lang.tr("OK"))).color(t.on_accent)).fill(t.accent));
             // Consume Enter so a newly opened error message cannot dismiss itself (#2189).
             let consume_enter = |ui: &mut egui::Ui| enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+            let focus = ui.memory(|m| m.focused());
+            let edit_has_focus = ui.ctx().text_edit_focused();
             let early_enter = !button_priority && consume_enter(ui);
+            // Enter that activated the focused control (Add Stop, a mode/kind/preset button, the
+            // row's Delete) belongs to that control; only a plain dialog or OK confirms.
+            let early_confirms = early_enter && (focus.is_none() || focus == Some(ok.id) || edit_has_focus);
             let cancel = ui.button(format!(" {} ", lang.tr("Cancel"))).clicked();
-            let enter = early_enter || (button_priority && consume_enter(ui));
+            let enter = early_confirms || (button_priority && consume_enter(ui));
             if enabled && (ok.clicked() || enter) && !(button_priority && cancel) {
                 *confirm = true;
             }
