@@ -499,8 +499,12 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                     let horizontal_line = pts.first().zip(pts.last()).is_some_and(|(a, b)| (b[0] - a[0]).abs() > (b[1] - a[1]).abs());
                     let horizontal_bars = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
                     if is_tick {
-                        let x_tick = chart.format.x_axis.tick_line.color == Some(*color);
-                        let y_tick = chart.format.y_axis.tick_line.color == Some(*color);
+                        // The renderer's default fallback colour says nothing about the role: both
+                        // unset tick lines draw in it. Only a non-default explicit colour can name
+                        // its axis; otherwise the tick's stroke decides below.
+                        let default = [0xBF, 0xBF, 0xBF, 0xFF];
+                        let x_tick = chart.format.x_axis.tick_line.color.filter(|c| *c != default) == Some(*color);
+                        let y_tick = chart.format.y_axis.tick_line.color.filter(|c| *c != default) == Some(*color);
                         match (x_tick, y_tick) {
                             (true, false) => return remember(ChartElement::XAxis),
                             (false, true) => return remember(ChartElement::YAxis),
@@ -1960,10 +1964,10 @@ mod selection_tests {
                     chart.anchor.height,
                     &EguiMeasure { painter: ui.painter(), z: 1.0 },
                 );
-                drawing
+                let points: Vec<Pos2> = drawing
                     .prims
                     .iter()
-                    .find_map(|prim| match prim {
+                    .filter_map(|prim| match prim {
                         Prim::Line { pts, color: actual, .. } if *actual == color && pts.len() == 2 => {
                             let span_x = (pts[1][0] - pts[0][0]).abs();
                             let span_y = (pts[1][1] - pts[0][1]).abs();
@@ -1972,7 +1976,10 @@ mod selection_tests {
                         }
                         _ => None,
                     })
-                    .expect("the axis tick")
+                    .collect();
+                // A horizontal value tick at zero shares its row with the category baseline, so
+                // take the last one in draw order (the highest value) to click a clear mark.
+                if horizontal { points.into_iter().max_by(|a, b| a.x.total_cmp(&b.x)) } else { points.into_iter().next() }.expect("the axis tick")
             };
             // A tick whose colour collides with a gridline colour is still a tick, not a gridline.
             let grid_colour = [70, 80, 90, 255];

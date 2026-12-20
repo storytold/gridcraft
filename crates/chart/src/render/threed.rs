@@ -3,9 +3,7 @@
 
 use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, axis_titles, frame};
 use super::legend::cat_label;
-use super::{
-    AXIS, Chart, ChartData, ChartKind, Ctx, Fmt, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, Prim, Rgba, TEXT, VAlign, WHITE, nice_scale,
-};
+use super::{AXIS, Chart, ChartData, ChartKind, Ctx, Fmt, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, Prim, Rgba, TEXT, VAlign, WHITE};
 use crate::axis::{Scale, clean, fixed_scale, nice_step};
 use crate::resolve::MAX_POINTS;
 use craft_drawingml::chart3d::render;
@@ -131,7 +129,7 @@ fn is_100(kind: ChartKind) -> bool {
 }
 
 /// The ten-interval 3-D value scale: a nice step from the data span, zero-based for columns and
-/// bars, with the top rounded up to a whole step. Flat charts keep [`nice_scale`].
+/// bars, with the top rounded up to a whole step. Flat charts keep [`crate::nice_scale`].
 fn scale_3d(lo: f64, hi: f64, percent: bool) -> Scale {
     if percent {
         // A negative stack's normalized share can reach -1; keep it on-scale instead of
@@ -155,6 +153,32 @@ fn scale_3d(lo: f64, hi: f64, percent: bool) -> Scale {
         return fixed_scale(0.0, 1.0, 0.2);
     }
     Scale { min, max, step, logarithmic: false, reversed: false }
+}
+
+/// The 3-D value scale with the value-axis settings applied: the ten-interval 3-D bounds plus
+/// explicit minimum/maximum, major unit and reversed direction from `y_axis`.
+fn axis_scale(chart: &Chart, lo: f64, hi: f64) -> Scale {
+    let mut scale = scale_3d(lo, hi, is_100(chart.kind));
+    let axis = &chart.format.y_axis;
+    if let Some(min) = axis.minimum.filter(|v| v.is_finite()) {
+        scale.min = min;
+    }
+    if let Some(max) = axis.maximum.filter(|v| v.is_finite()) {
+        scale.max = max;
+    }
+    if scale.max <= scale.min {
+        scale.max = scale.min + scale.step.max(1.0);
+    }
+    if let Some(step) = axis.major_unit.filter(|v| v.is_finite() && *v > 0.0) {
+        scale.step = step;
+    }
+    scale.reversed = axis.reversed;
+    scale
+}
+
+/// The value-axis formatter: a 100%-stacked axis labels shares as percentages.
+fn value_format(data: &ChartData, chart: &Chart) -> Fmt {
+    if is_100(chart.kind) { Fmt::new("0%") } else { Fmt::new(data.series.first().map_or("General", |s| s.number_format.as_str())) }
 }
 
 /// Reserves the receding depth on the sides the back plane moves toward, so the walls and every
@@ -358,8 +382,8 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
     }
     let horizontal = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
     let (_, lo, hi) = spans(data, n, chart.kind);
-    let scale = scale_3d(lo, hi, is_100(chart.kind));
-    let fmt = Fmt::new(data.series.first().map_or("General", |s| s.number_format.as_str()));
+    let scale = axis_scale(chart, lo, hi);
+    let fmt = value_format(data, chart);
     let cats = labels(data, n);
     let Some((plot, projection)) = layout(ctx, chart, area, &cats, &scale, &fmt, td) else {
         return;
@@ -410,9 +434,10 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
     if chart.data_labels && n <= 200 {
         let depth = projection.depth_extent(&model_view);
         let slot = depth / nser as f64;
+        let pct = is_100(chart.kind);
         for si in 0..nser {
             let Some(row) = spans.get(si) else { continue };
-            for (j, &(_, top)) in row.iter().enumerate() {
+            for (j, &(base_span, top)) in row.iter().enumerate() {
                 let at = if reversed { n - 1 - j } else { j };
                 let (u0, u1) = ((at as f64 + 0.16) / n as f64, (at as f64 + 0.84) / n as f64);
                 let z0 = 0.08 + slot * si as f64;
@@ -422,7 +447,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
                     projection.project((u0 + u1) / 2.0, top, z0)
                 };
                 let Some(base) = data.series.get(si).and_then(|s| s.values.get(j)).copied().flatten() else { continue };
-                let label = fmt.format(clean(base), Some(scale.step));
+                let label = if pct { fmt.format(top - base_span, None) } else { fmt.format(clean(base), Some(scale.step)) };
                 ctx.text(x as f32, y as f32 - 2.0, &label, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
             }
         }
@@ -495,10 +520,10 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
         return;
     }
     let (_, lo, hi) = spans(data, n, chart.kind);
-    let scale = nice_scale(lo, hi, false);
+    let scale = axis_scale(chart, lo, hi);
     let stacked = is_stacked(chart.kind);
     let stacked_spans = stacked.then(|| normalized(data, chart, n, &scale));
-    let fmt = Fmt::new(data.series.first().map_or("General", |s| s.number_format.as_str()));
+    let fmt = value_format(data, chart);
     let cats = labels(data, n);
     let Some((plot, _)) = layout(ctx, chart, area, &cats, &scale, &fmt, td) else { return };
     let model_view = view(td);
@@ -510,6 +535,7 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     for (si, s) in data.series.iter().take(nser).enumerate() {
         let depth = if nser == 1 { 0.45 } else { 0.1 + 0.8 * si as f64 / (nser - 1) as f64 };
         let face_depth = projection.depth(0.0, 0.0, depth);
+        let markers = matches!(chart.kind, ChartKind::LineMarkers | ChartKind::LineStacked100Markers);
         let mut points = Vec::with_capacity(n);
         for j in 0..n {
             let value = s.values.get(j).copied().flatten();
@@ -527,6 +553,12 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 .unwrap_or_else(|| f64::from(scale.frac(clean(value.unwrap_or(0.0)))));
             let at = if chart.format.x_axis.reversed { n - 1 - j } else { j };
             points.push(((at as f64 + 0.5) / n as f64, v));
+            if markers {
+                // Marker-enabled lines keep a marker per present point, including an isolated
+                // point whose run is too short to emit a line.
+                let [x, y] = projection.project((at as f64 + 0.5) / n as f64, v, depth);
+                ctx.out.push(Prim::Circle { cx: x as f32, cy: y as f32, r: 3.0, fill: Some(s.color), stroke: None });
+            }
             if points.len() > MAX_POINTS {
                 points.remove(0);
             }
@@ -546,8 +578,8 @@ fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
         return;
     }
     let (_, lo, hi) = spans(data, n, chart.kind);
-    let scale = nice_scale(lo, hi, true);
-    let fmt = Fmt::new(data.series.first().map_or("General", |s| s.number_format.as_str()));
+    let scale = axis_scale(chart, lo, hi);
+    let fmt = value_format(data, chart);
     let cats = labels(data, n);
     let Some((plot, _)) = layout(ctx, chart, area, &cats, &scale, &fmt, td) else {
         return;
