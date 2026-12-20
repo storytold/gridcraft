@@ -61,9 +61,9 @@ pub(super) fn hides_marker(chart: &Chart, si: usize, j: usize) -> bool {
     point(chart, si, j).and_then(|p| p.marker.as_deref()) == Some("none")
 }
 
-/// Whether point `j` replaces its marker with its own shape or size.
+/// Whether point `j` replaces its marker with its own shape, size or colour.
 pub(super) fn replaces_marker(chart: &Chart, si: usize, j: usize) -> bool {
-    point(chart, si, j).is_some_and(|p| p.marker.is_some() || p.marker_size.is_some())
+    point(chart, si, j).is_some_and(|p| p.marker.is_some() || p.marker_size.is_some() || p.fill_color.is_some() || p.line_color.is_some())
 }
 
 /// A drawn marker: shape, radius, fill and outline.
@@ -77,7 +77,7 @@ pub(super) struct Mark<'a> {
 /// The marker point `j` asks for, `None` when it keeps the series' marker or hides it.
 pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgba) -> Option<Mark<'a>> {
     let p = point(chart, si, j)?;
-    if p.marker.is_none() && p.marker_size.is_none() {
+    if p.marker.is_none() && p.marker_size.is_none() && p.fill_color.is_none() && p.line_color.is_none() {
         return None;
     }
     let spec = chart.format.series.get(&si);

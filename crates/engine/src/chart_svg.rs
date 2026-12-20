@@ -310,10 +310,11 @@ fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation
         let (dx, dy) = text_shadow_xy(inner, text_rotation);
         let radius = inner.blur.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
         let color = inner.color.unwrap_or([0, 0, 0, 255]);
-        let alpha = inner.alpha.unwrap_or(100).min(100) as f32 / 100.0;
+        // The shadow's explicit opacity and its colour's own alpha both apply.
+        let alpha = (inner.alpha.unwrap_or(100).min(100) as f32 / 100.0) * (color[3] as f32 / 255.0);
         let _ = write!(
             out,
-            "<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{}\" result=\"ish-a\"/><feOffset in=\"ish-a\" dx=\"{}\" dy=\"{}\" result=\"ish-off\"/><feComposite in=\"ish-off\" in2=\"SourceAlpha\" operator=\"out\" result=\"ish-cut\"/><feFlood flood-color=\"{}\" flood-opacity=\"{:.2}\" result=\"ish-color\"/><feComposite in=\"ish-color\" in2=\"ish-cut\" operator=\"in\" result=\"ish\"/>",
+            "<feGaussianBlur in=\"SourceAlpha\" stdDeviation=\"{}\" result=\"ish-a\"/><feOffset in=\"ish-a\" dx=\"{}\" dy=\"{}\" result=\"ish-off\"/><feComposite in=\"SourceAlpha\" in2=\"ish-off\" operator=\"out\" result=\"ish-cut\"/><feFlood flood-color=\"{}\" flood-opacity=\"{:.2}\" result=\"ish-color\"/><feComposite in=\"ish-color\" in2=\"ish-cut\" operator=\"in\" result=\"ish\"/>",
             num(text_sigma(radius)),
             num(dx),
             num(dy),
@@ -717,6 +718,24 @@ mod tests {
             valign: VAlign::Top,
             rotation: 0.0,
         }
+    }
+
+    #[test]
+    fn inner_shadow_opacity_combines_with_the_colour_alpha_and_clips_the_glyph() {
+        let effects = ChartEffects {
+            inner_shadow: Some(ChartShadow {
+                color: Some([0, 0, 0, 128]),
+                alpha: Some(50),
+                distance: Some(1.0),
+                direction: Some(0.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        assert!(text_filter(&mut out, &effects, "fx", 0.0));
+        assert!(out.contains("flood-opacity=\"0.25\""), "50% × 50% colour alpha: {out}");
+        assert!(out.contains("in=\"SourceAlpha\" in2=\"ish-off\" operator=\"out\""), "the shifted copy is subtracted from the glyph: {out}");
     }
 
     #[test]

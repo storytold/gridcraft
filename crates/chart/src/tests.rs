@@ -4317,3 +4317,26 @@ fn legend_key_swatch_is_drawn_before_the_label_text() {
         Some(ChartDataLabels { show_legend_key: true, ..points([(2, ChartPointLabels { show_legend_key: Some(false), ..Default::default() })]) });
     assert_eq!(swatch(&render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure)), 2);
 }
+
+#[test]
+fn line_point_colour_override_keeps_the_inherited_marker() {
+    let mut c = chart(ChartKind::Line);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    let mut data = sample(ChartKind::Line);
+    data.series.truncate(1);
+    let red = [255, 0, 0, 255];
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            points: std::collections::BTreeMap::from([(0u16, gridcraft_model::ChartPointFormat { fill_color: Some(red), ..Default::default() })]),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Circle { fill: Some(fill), .. } if *fill == red)),
+        "a colour-only point override still draws its inherited marker with the new fill"
+    );
+}
