@@ -311,10 +311,13 @@ fn render_tests(entries: &[Entry], probe: &Probe) -> String {
             }
             // From Picture's UI handler acquires the picture before it runs the engine
             // command; this harness has no clipboard or picker, so it reports a missing picture.
-            "command" if e.target == "data.fromPicture" => format!(
-                "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().dialog.is_none(), \"{seq} must not open a preview\");\n    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains(\"picture\")), \"{seq} must report the missing picture\");",
-                seq = e.seq,
-            ),
+            "command" if e.target == "data.fromPicture" => {
+                let expected = if e.params.contains("\"clipboard\"") { "clipboard" } else { "cannot open a picture file" };
+                format!(
+                    "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().dialog.is_none(), \"{seq} must not open a preview\");\n    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains({expected:?})), \"{seq} must report the missing {expected}\");",
+                    seq = e.seq,
+                )
+            }
             "command" => match probe.get(&e.probe_key()).copied().unwrap_or(2) {
                 0 => format!(
                     "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().session.journal.iter().any(|(id, _)| id == {id:?}), \"{seq} must journal {id}\");",

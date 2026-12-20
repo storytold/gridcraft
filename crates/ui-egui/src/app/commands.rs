@@ -497,12 +497,19 @@ impl SheetApp {
         // These two entry points open a dialog without `replace_dialog`, so go through it here
         // too: the macro editor's draft and any reference pick stay intact.
         if name == "fromPicture" {
-            self.replace_dialog(|app| {
-                if let Err(error) = app.show_picture_dialog(params) {
-                    app.message = Some(("From Picture".into(), error));
-                }
-                app.dialog.take()
-            });
+            if self.refuse_macro_replacement().is_some() {
+                return;
+            }
+            // A cancelled or failed acquisition must not discard a preview the person has
+            // already edited: only a new preview replaces the previous one.
+            let mut previous = self.dialog.take();
+            if let Some(old) = previous.as_mut() {
+                let _ = old.end_pick(self);
+            }
+            if let Err(error) = self.show_picture_dialog(params) {
+                self.dialog = previous;
+                self.message = Some(("From Picture".into(), error));
+            }
             return;
         }
         if name == "modelPanel" {

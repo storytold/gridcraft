@@ -1947,7 +1947,7 @@ fn keytip_af1c_() {
     let mut h = harness(blank());
     sequence(&mut h, "AF1C", false);
     assert!(h.state().dialog.is_none(), "AF1C must not open a preview");
-    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains("picture")), "AF1C must report the missing picture");
+    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains("clipboard")), "AF1C must report the missing clipboard");
 }
 
 #[test]
@@ -1955,7 +1955,10 @@ fn keytip_af1p_() {
     let mut h = harness(blank());
     sequence(&mut h, "AF1P", false);
     assert!(h.state().dialog.is_none(), "AF1P must not open a preview");
-    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains("picture")), "AF1P must report the missing picture");
+    assert!(
+        h.state().message.as_ref().is_some_and(|(_, m)| m.contains("cannot open a picture file")),
+        "AF1P must report the missing cannot open a picture file"
+    );
 }
 
 #[test]

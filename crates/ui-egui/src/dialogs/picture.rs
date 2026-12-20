@@ -195,19 +195,28 @@ fn bytes_label(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
 }
 
-/// Quote one argument for a POSIX shell: literal `$`, spaces and quotes in a model folder must
-/// reach llama-server unchanged when the person pastes the copied command.
+/// Quote one argument for the shell the person runs: spaces and quotes in a model folder must
+/// reach llama-server unchanged. Windows uses cmd.exe double quotes (a literal quote is doubled);
+/// POSIX shells use single quotes.
 fn shell_quote(path: &str) -> String {
-    format!("'{}'", path.replace('\'', "'\\''"))
+    if cfg!(windows) { format!("\"{}\"", path.replace('"', "\"\"")) } else { format!("'{}'", path.replace('\'', "'\\''")) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::shell_quote;
 
+    #[cfg(not(windows))]
     #[test]
     fn model_paths_are_quoted_for_the_shell() {
         assert_eq!(shell_quote("/home/a $model/file.gguf"), "'/home/a $model/file.gguf'");
         assert_eq!(shell_quote("/home/a'b/file.gguf"), "'/home/a'\\''b/file.gguf'");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn model_paths_are_quoted_for_cmd() {
+        assert_eq!(shell_quote(r"C:\Users\a b\model.gguf"), "\"C:\\Users\\a b\\model.gguf\"");
+        assert_eq!(shell_quote("C:\\a\"b\\model.gguf"), "\"C:\\a\"\"b\\model.gguf\"");
     }
 }

@@ -106,6 +106,18 @@ fn a_confined_picker_reads_a_picture_inside_the_read_root() {
 }
 
 #[test]
+fn a_cancelled_menu_pick_keeps_the_open_preview() {
+    let mut h = blank_harness(4);
+    h.state_mut().open_dialog("fromPicture", json!({"rows": [["Item", "Qty"]], "at": "A1"}));
+    h.run_steps(4);
+    h.state_mut().dialog.as_mut().expect("preview").values.insert("rows".into(), json!([["Edited", "Qty"]]));
+    h.state_mut().open_dialog("fromPicture", json!({}));
+    let dialog = h.state().dialog.as_ref().expect("the open preview is kept");
+    assert_eq!(dialog.values["rows"], json!([["Edited", "Qty"]]), "its edits are kept");
+    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains("picture")), "the failure is reported");
+}
+
+#[test]
 fn added_rows_and_columns_survive_until_ok_and_have_accessible_names() {
     let mut h = blank_harness(4);
     h.state_mut().open_dialog("fromPicture", json!({"rows": [["Item", "Qty"], ["Pens", "4"]], "header": true, "at": "A1"}));

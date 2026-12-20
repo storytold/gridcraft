@@ -203,16 +203,17 @@ fn trim_edges(rows: &mut Vec<Vec<String>>) {
     while rows.last().is_some_and(|row| row.iter().all(String::is_empty)) {
         rows.pop();
     }
-    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut first_column = 0;
-    while first_column < width && rows.iter().all(|row| row.get(first_column).is_none_or(String::is_empty)) {
-        first_column += 1;
+    // Combine each row's own first and last nonempty cell: one pass over the supplied cells,
+    // rather than one pass over every row for every trailing column.
+    let mut first_column = usize::MAX;
+    let mut keep = 0;
+    for row in rows.iter() {
+        let Some(first) = row.iter().position(|text| !text.is_empty()) else { continue };
+        let last = row.iter().rposition(|text| !text.is_empty()).unwrap_or(first);
+        first_column = first_column.min(first);
+        keep = keep.max(last + 1);
     }
-    let mut keep = width;
-    while keep > first_column && rows.iter().all(|row| row.get(keep - 1).is_none_or(String::is_empty)) {
-        keep -= 1;
-    }
-    if first_column >= keep {
+    if first_column == usize::MAX || first_column >= keep {
         rows.clear();
         return;
     }
@@ -310,13 +311,6 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
     }
-    let original_sheet = s.doc()?.wb.active_sheet();
-    let original_selection = s.doc()?.selection.clone();
-    // Select the inserted range on the sheet that receives it, not on whichever sheet was
-    // active when the preview opened.
-    if sheet != original_sheet {
-        s.execute("sheet.activate", json!({"sheet": sheet}))?;
-    }
     let mut inserted = 0u64;
     // A protected sheet may allow content edits but not formatting: keep the values, drop only
     // the header's bold, as apply_style does for a protection that forbids format_cells.
@@ -347,18 +341,18 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
                 inserted += 1;
             }
         }
-        *cx.sel = crate::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, end)] };
         Ok(())
     });
     if let Err(error) = edited {
-        if sheet != original_sheet {
-            s.execute("sheet.activate", json!({"sheet": original_sheet}))?;
-            if let Ok(doc) = s.doc_mut() {
-                doc.selection = original_selection;
-            }
-        }
         return Err(error);
     }
+    // Switch only after the edit: `sheet.activate` changes the workbook's active-sheet cell in
+    // place, so doing it before the edit would change the undo snapshot too. Undo then returns
+    // to the sheet and selection the preview was opened with.
+    if sheet != s.doc()?.wb.active_sheet() {
+        s.execute("sheet.activate", json!({"sheet": sheet}))?;
+    }
+    s.doc_mut()?.selection = crate::Selection { active: at, anchor: at, ranges: vec![RangeRef::new(at, end)] };
     Ok(json!({"range": RangeRef::new(at, end).a1(), "cells": inserted, "header": header}))
 }
 
@@ -588,6 +582,19 @@ mod tests {
     fn s_path(path: &std::path::Path) -> Result<Json> {
         let mut s = session(Ok(TABLE.into()));
         s.execute("data.fromPicture", json!({"path": path.to_string_lossy()}))
+    }
+
+    #[test]
+    fn undo_after_a_cross_sheet_insertion_returns_to_the_original_sheet() {
+        let mut s = session(Ok(TABLE.into()));
+        s.execute("home.insertSheet", json!({"name": "Target"})).expect("sheet");
+        let original = s.active().expect("doc").wb.sheets[0].name.clone();
+        s.execute("sheet.activate", json!({"sheet": original})).expect("active");
+        s.execute("data.insertPictureTable", json!({"rows": [["x"]], "at": "B2", "sheet": "Target"})).expect("insert");
+        s.execute("edit.undo", json!({})).expect("undo");
+        let d = s.active().expect("doc");
+        assert_eq!(d.wb.active().map(|sh| sh.name.as_str()), Some(original.as_str()), "undo restores the original active sheet");
+        assert_eq!(d.selection.active.a1(), "A1", "with its original selection");
     }
 
     #[test]
