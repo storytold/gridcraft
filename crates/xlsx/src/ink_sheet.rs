@@ -637,21 +637,17 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
         .filter(|s| s.kind == ShapeKind::Ink && s.ink.is_some())
         .map(crate::drawing::creation_id)
         .collect();
-    let pressure_limit = pressure_total_limit();
-    let mut pressure_samples: usize = wb
-        .sheets
-        .iter()
-        .flat_map(|s| s.shapes.iter())
-        .filter_map(|s| s.ink.as_ref().map(|ink| (s, ink)))
-        .filter(|(s, ink)| !ink.pressure.is_empty() && ink.pressure.len() < stroke_point_count(s))
-        .fold(0usize, |total, (_, ink)| total.saturating_add(ink.pressure.len()));
     let mut outcome = RecoveryOutcome::default();
+    let pressure_limit = pressure_total_limit();
+    let mut pressure_samples = 0usize;
     let limit = recovered_bytes_limit();
     let mut recovered = 0usize;
     let mut over_budget = false;
     let mut over_trace_rows = false;
     let mut over_pressure = false;
     let mut deferred_keys = std::collections::BTreeSet::new();
+    // Apply the hidden sheet's extras to existing strokes first and charge their final partial
+    // pressure lists, so the recovery limit matches what the writer will count.
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
         for shape in &mut sheet.shapes {
@@ -659,7 +655,28 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             if let Some(extras) = key.as_deref().and_then(|k| ink.get(k)) {
                 apply_extras(shape, extras);
             }
+            let samples = shape
+                .ink
+                .as_ref()
+                .filter(|ink| !ink.pressure.is_empty() && ink.pressure.len() < stroke_point_count(shape))
+                .map_or(0, |ink| ink.pressure.len());
+            if pressure_samples.saturating_add(samples) > pressure_limit {
+                if let Some(ink) = shape.ink.as_mut() {
+                    ink.pressure.clear();
+                }
+                if !over_pressure {
+                    over_pressure = true;
+                    outcome.warnings.push(format!(
+                        "the GridCraft ink sheet's pressure data past the {pressure_limit}-sample limit was dropped; the stroke's trace and other extras were kept"
+                    ));
+                }
+            } else {
+                pressure_samples = pressure_samples.saturating_add(samples);
+            }
         }
+    }
+    for sheet in wb.sheets.iter_mut() {
+        let sheet = std::sync::Arc::make_mut(sheet);
         if traces.is_empty() || sheet.images.is_empty() {
             continue;
         }

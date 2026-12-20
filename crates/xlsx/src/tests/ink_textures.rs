@@ -1018,6 +1018,30 @@ fn promoted_and_deferred_pressure_stays_within_the_sample_total() {
     let pending: serde_json::Value = serde_json::from_str(wb.ink_pending.as_deref().expect("deferred records")).expect("JSON");
     assert_eq!(pending.get("pressure").and_then(|p| p.as_object()).map_or(0, |m| m.len()), 1, "only one deferred list fits");
     assert_eq!(pending.get("traces").and_then(|t| t.as_object()).map_or(0, |m| m.len()), 2, "both traces stay");
+
+    // An existing stroke receives its pressure extras before the total is charged, so a promoted
+    // picture cannot push the combined pressure past the limit.
+    let existing_key = "{33333333-2222-3333-4444-555555555555}";
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        let mut existing = ink_shape(1, existing_key);
+        existing.text = "0,0;1,0;2,0;3,0;4,0;5,0;6,0;7,0;8,0;9,0".into();
+        sheet.shapes.push(existing);
+        sheet.images.push(image(2, key));
+    }
+    let data = InkSheetData {
+        textures: Vec::new(),
+        ink: [(existing_key.to_string(), extras()), (key.to_string(), extras())].into(),
+        traces: [(key.to_string(), trace(key))].into(),
+    };
+    crate::ink_sheet::PRESSURE_LIMIT_FOR_TEST.with(|c| c.set(Some(10)));
+    let outcome = crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("applies");
+    crate::ink_sheet::PRESSURE_LIMIT_FOR_TEST.with(|c| c.set(None));
+    assert_eq!(wb.sheets[0].shapes.len(), 2);
+    assert_eq!(wb.sheets[0].shapes[0].ink.as_ref().map(|i| i.pressure.len()), Some(6), "existing stroke keeps its list");
+    assert_eq!(wb.sheets[0].shapes[1].ink.as_ref().map(|i| i.pressure.len()), Some(0), "promoted stroke drops the list past the total");
+    assert!(outcome.warnings.iter().any(|w| w.contains("pressure")), "{:?}", outcome.warnings);
 }
 
 /// The deferred budget is checked against the serialized JSON length, not only the raw estimate:
