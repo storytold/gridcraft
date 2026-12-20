@@ -118,26 +118,32 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
                     ui.add(egui::Slider::new(degree, 0.0..=360.0).text(lang.tr("Angle")));
                     ui.horizontal(|ui| {
                         for (label, value) in [("Vertical", 90.0), ("Diagonal up", 315.0), ("Horizontal", 0.0), ("Diagonal down", 45.0)] {
-                            if ui.small_button(lang.tr(label)).clicked() {
+                            let resp = ui.small_button(lang.tr(label));
+                            if resp.clicked() {
                                 *degree = value;
                             }
+                            super::show::enter_activated(ui, &resp);
                         }
                     });
                 }
                 GradientKind::Path { left, right, top, bottom } => {
                     ui.horizontal(|ui| {
-                        if ui.small_button(lang.tr("From center")).clicked() {
+                        let centre = ui.small_button(lang.tr("From center"));
+                        if centre.clicked() {
                             *left = 0.5;
                             *right = 0.5;
                             *top = 0.5;
                             *bottom = 0.5;
                         }
-                        if ui.small_button(lang.tr("From corner")).clicked() {
+                        super::show::enter_activated(ui, &centre);
+                        let corner = ui.small_button(lang.tr("From corner"));
+                        if corner.clicked() {
                             *left = 0.0;
                             *right = 0.0;
                             *top = 0.0;
                             *bottom = 0.0;
                         }
+                        super::show::enter_activated(ui, &corner);
                     });
                     ui.add(egui::Slider::new(left, 0.0..=1.0).text(lang.tr("Left")));
                     ui.add(egui::Slider::new(right, 0.0..=1.0).text(lang.tr("Right")));
@@ -239,6 +245,7 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
                                     if remove_stop.clicked() {
                                         remove = Some(i);
                                     }
+                                    super::show::enter_activated(ui, &remove_stop);
                                     // Tab moves the delete button here; sorting now would point it
                                     // at the stop that took this row's place.
                                     editing |= remove_stop.has_focus();
@@ -268,9 +275,11 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             );
             draft.pending_stop_focus = pending;
             draft.stop_edges = edges;
-            if ui.small_button(lang.tr("Add Stop")).clicked() {
+            let add_resp = ui.small_button(lang.tr("Add Stop"));
+            if add_resp.clicked() {
                 add_stop = true;
             }
+            super::show::enter_activated(ui, &add_resp);
             // Sorting while a stop is being dragged, keyboard-edited or has its colour popup open
             // would move a different stop under that control (the popup is bound to its row).
             editing |= ui.ctx().any_popup_open();

@@ -596,6 +596,18 @@ pub(super) fn open_confirmed_link(app: &mut SheetApp, d: &Dialog) -> Result<(), 
     r
 }
 
+/// Marks that Enter activated a push button in this dialog, so the footer's default confirmation
+/// does not also apply the draft.
+pub(super) fn enter_activated(ui: &egui::Ui, resp: &egui::Response) {
+    if resp.clicked() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        ui.ctx().data_mut(|d| d.insert_temp(enter_used_id(), true));
+    }
+}
+
+fn enter_used_id() -> egui::Id {
+    egui::Id::new("dialog.enter-used")
+}
+
 /// Draws the standard OK and Cancel button row, consuming unmodified Enter on confirmation (#2189).
 pub(super) fn ok_cancel(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool) {
     ok_cancel_enabled(ui, confirm, open, true);
@@ -623,14 +635,12 @@ fn ok_cancel_row(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool, enabled
                 ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(format!("   {}   ", lang.tr("OK"))).color(t.on_accent)).fill(t.accent));
             // Consume Enter so a newly opened error message cannot dismiss itself (#2189).
             let consume_enter = |ui: &mut egui::Ui| enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
-            let focus = ui.memory(|m| m.focused());
-            let edit_has_focus = ui.ctx().text_edit_focused();
             let early_enter = !button_priority && consume_enter(ui);
-            // Enter that activated the focused control (Add Stop, a mode/kind/preset button, the
-            // row's Delete) belongs to that control; only a plain dialog or OK confirms.
-            let early_confirms = early_enter && (focus.is_none() || focus == Some(ok.id) || edit_has_focus);
+            // A push button the Enter key activated already did its job (Add Stop, a preset, the
+            // row's Delete); the same Enter must not also apply the whole draft.
+            let enter_used = ui.ctx().data_mut(|d| d.remove_temp::<bool>(enter_used_id()).unwrap_or(false));
             let cancel = ui.button(format!(" {} ", lang.tr("Cancel"))).clicked();
-            let enter = early_confirms || (button_priority && consume_enter(ui));
+            let enter = (early_enter && !enter_used) || (button_priority && consume_enter(ui));
             if enabled && (ok.clicked() || enter) && !(button_priority && cancel) {
                 *confirm = true;
             }
