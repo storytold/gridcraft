@@ -6,7 +6,6 @@
 //! `PATHITEMREVERSE` is the mirror image of `PATHITEM`: it indexes the delimited path from the
 //! last item, so position 1 is the current item and position 2 its immediate parent. A position
 //! below 1 or past the end of the path is BLANK, exactly like an out-of-range `PATHITEM`.
-#![allow(unused_imports)]
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};

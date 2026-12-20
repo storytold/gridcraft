@@ -11,7 +11,6 @@
 //! Row order is not guaranteed by DAX. This implementation sorts detail rows by their group
 //! values and places each subtotal after the rows it summarizes (blanks sort last), so results
 //! are deterministic.
-#![allow(unused_imports)]
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -22,7 +21,7 @@ use super::super::FilterContext;
 use super::super::support::{SubtotalGuard, frame_for};
 use super::*;
 use crate::ast::{BinaryOp, Literal};
-use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fold_intersect, folded_key, relationship_key};
+use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, distinct_key, folded_key, relationship_key};
 
 /// Hard cap on the rows a grouping function materializes: group sets come from the model and the
 /// cartesian product of column domains is unbounded otherwise.
@@ -542,20 +541,16 @@ fn group_key(values: &[Scalar]) -> Vec<ScalarKey> {
     values.iter().map(|value| folded_key(&ScalarKey::from(value))).collect()
 }
 
+/// One group: its key values and the source rows that fall in it.
+type GroupDetail = (Vec<Scalar>, Vec<Vec<Scalar>>);
+
 /// Groups the rows of `table` by `columns`; each entry holds the group values and the source rows.
-#[allow(clippy::type_complexity)]
-// Each entry pairs the group's key values with the rows that fall in it.
-fn group_details(
-    ev: &Evaluator<'_>,
-    table: &TableValue,
-    columns: &[ColumnRef],
-    filters: &FilterContext,
-) -> Result<Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)>, EvalError> {
+fn group_details(ev: &Evaluator<'_>, table: &TableValue, columns: &[ColumnRef], filters: &FilterContext) -> Result<Vec<GroupDetail>, EvalError> {
     // Resolve every column and the related-table key maps once, then read them per row instead of
     // re-resolving relationships and scanning the related table for each row.
     let accesses: Vec<ColumnAccess> = columns.iter().map(|column| column_access(ev, table, column, filters)).collect();
     let mut related_keys: BTreeMap<usize, RelatedKeyMap> = BTreeMap::new();
-    let mut groups: BTreeMap<Vec<ScalarKey>, (Vec<Scalar>, Vec<Vec<Scalar>>)> = BTreeMap::new();
+    let mut groups: BTreeMap<Vec<ScalarKey>, GroupDetail> = BTreeMap::new();
     for row in &table.rows {
         let mut values = Vec::with_capacity(accesses.len());
         for access in &accesses {
@@ -567,14 +562,14 @@ fn group_details(
     if groups.len() > MAX_GROUP_ROWS {
         return Err(EvalError::new("grouping produced too many groups"));
     }
-    let mut details: Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)> = groups.into_values().collect();
+    let mut details: Vec<GroupDetail> = groups.into_values().collect();
     details.sort_by(|left, right| compare_values(&left.0, &right.0));
     Ok(details)
 }
 
 /// The subtotal rows of a rollup: for each level boundary from the finest to the coarsest, the
 /// rolled-up columns are blank and excluded from the measure filter context.
-fn subtotal_rows(details: &[(Vec<Scalar>, Vec<Vec<Scalar>>)], layout: &GroupLayout) -> Vec<SummaryRow> {
+fn subtotal_rows(details: &[GroupDetail], layout: &GroupLayout) -> Vec<SummaryRow> {
     let count = layout.levels.len();
     let mut rows: Vec<SummaryRow> = Vec::new();
     let mut seen: BTreeSet<(Vec<ScalarKey>, Vec<bool>)> = BTreeSet::new();
@@ -589,7 +584,7 @@ fn subtotal_rows(details: &[(Vec<Scalar>, Vec<Vec<Scalar>>)], layout: &GroupLayo
         // One pass over the details per depth: every group contributes its source rows to the
         // bucket of its own subtotal prefix, so no subtotal rescans the whole detail list.
         let mut buckets: BTreeMap<Vec<ScalarKey>, usize> = BTreeMap::new();
-        let mut collected: Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)> = Vec::new();
+        let mut collected: Vec<GroupDetail> = Vec::new();
         for (values, group_rows) in details {
             let mut subtotal = values.clone();
             for index in &rolled {
@@ -1434,7 +1429,390 @@ fn rolled_columns(dimensions: &[RollupDimension], selection: &[usize]) -> BTreeS
     rolled
 }
 
-#[allow(clippy::cognitive_complexity)]
+/// The existing value tuples of some group columns: the column indices (into the global group
+/// column list) and the folded tuples the table actually holds for them.
+type TupleProjection = (Vec<usize>, BTreeSet<Vec<ScalarKey>>);
+
+/// One candidate group: the value of each group column, `None` for a rolled-up column.
+type Candidate = Vec<Option<Scalar>>;
+
+/// The output columns of `SUMMARIZECOLUMNS`: group columns, subtotal flags, then expressions.
+fn summarize_output_columns(parsed: &SummarizeColumnsArgs<'_>) -> Vec<TableColumn> {
+    let mut columns: Vec<TableColumn> = parsed.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect();
+    for dimension in &parsed.dimensions {
+        for (_, name) in &dimension.flags {
+            columns.push(TableColumn { name: name.clone() });
+        }
+    }
+    for (name, _, _) in &parsed.expressions {
+        columns.push(TableColumn { name: name.clone() });
+    }
+    columns
+}
+
+/// The table every group column belongs to, when there is exactly one.
+fn single_group_table(parsed: &SummarizeColumnsArgs<'_>) -> Option<usize> {
+    let mut group_tables = parsed.columns.iter().map(|column| column.table);
+    match group_tables.next() {
+        Some(first) if group_tables.all(|table| table == first) => Some(first),
+        _ => None,
+    }
+}
+
+/// The measure and group filters of one rollup selection.
+///
+/// The filters attached to a level restrict that selection: the domain of the columns it
+/// retains and the rows its measures see. A `grandtotalFilter` restricts only the selection that
+/// rolls the whole dimension up; a `groupLevelFilter` only the selection that retains exactly the
+/// level it follows. Returns `(selection_filters, level_filters)`.
+fn selection_level_filters(
+    ev: &Evaluator<'_>,
+    parsed: &SummarizeColumnsArgs<'_>,
+    selection: &[usize],
+    base: (&FilterContext, &FilterContext),
+    inherited: &FilterContext,
+    ctx: &mut Context,
+) -> Result<(FilterContext, FilterContext), EvalError> {
+    let mut selection_filters = base.0.clone();
+    let mut level_filters = base.1.clone();
+    for (dimension, depth) in parsed.dimensions.iter().zip(selection) {
+        for expr in &dimension.grandtotal {
+            if *depth == dimension.levels.len() {
+                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, ctx)?;
+            }
+        }
+        for (level, expr) in &dimension.filters {
+            // `depth` counts rolled-up levels from the end and `level` counts levels from the
+            // start: a filter after level L applies exactly to the selection that retains L
+            // as its deepest level, and never to the grand total.
+            if *depth + *level + 1 == dimension.levels.len() {
+                apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, inherited, ctx)?;
+            }
+        }
+    }
+    Ok((selection_filters, level_filters))
+}
+
+/// The value domain of each group column under `filters` (a single `None` for a rolled-up column)
+/// and the product of the domain sizes.
+fn group_domains(
+    ev: &Evaluator<'_>,
+    parsed: &SummarizeColumnsArgs<'_>,
+    rolled: &BTreeSet<usize>,
+    filters: &FilterContext,
+) -> (Vec<Vec<Option<Scalar>>>, usize) {
+    let mut domains: Vec<Vec<Option<Scalar>>> = Vec::with_capacity(parsed.columns.len());
+    let mut combinations = 1usize;
+    for (index, column) in parsed.columns.iter().enumerate() {
+        if rolled.contains(&index) {
+            domains.push(vec![None]);
+        } else {
+            let values = column_domain(ev, column, filters);
+            combinations = combinations.saturating_mul(values.len().max(1));
+            domains.push(values.into_iter().map(Some).collect());
+        }
+    }
+    (domains, combinations)
+}
+
+/// The subtotal indicator values of one rollup selection.
+fn selection_flags(parsed: &SummarizeColumnsArgs<'_>, selection: &[usize]) -> Vec<Scalar> {
+    let mut flags = Vec::new();
+    for (dimension, depth) in parsed.dimensions.iter().zip(selection) {
+        let keep = dimension.levels.len().saturating_sub(*depth);
+        for (level, _) in &dimension.flags {
+            flags.push(Scalar::Boolean(*level >= keep));
+        }
+    }
+    flags
+}
+
+/// For a single-table layout this selection's existing group values, hashed once; the
+/// per-combination check then only looks a key up. The empty projection is the grand total, which
+/// exists whenever the table has a row under this selection's filters. The projection must be read
+/// under the same filters as the group domain: a selection's level filters can remove the row that
+/// holds a combination together even when its values still appear separately in the unfiltered
+/// table.
+fn single_table_projection(
+    ev: &Evaluator<'_>,
+    parsed: &SummarizeColumnsArgs<'_>,
+    rolled: &BTreeSet<usize>,
+    table: usize,
+    level_filters: &FilterContext,
+) -> Option<TupleProjection> {
+    let width = ev.model().tables.get(table).map_or(0, |model_table| model_table.columns.len());
+    let table_rows = ev.table(table, level_filters).rows;
+    // The row-scan filter treats a missing trailing cell as matching every filter, which a
+    // projection key cannot express; such (ragged) models keep the per-combination check.
+    if !table_rows.iter().all(|row| row.len() >= width) {
+        return None;
+    }
+    let varying: Vec<usize> = (0..parsed.columns.len()).filter(|index| !rolled.contains(index)).collect();
+    let mut projections: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+    if varying.is_empty() {
+        // The selection keeps no group column: it is the grand total, which is one candidate even
+        // when a level filter selects no row. The nonblank test of the expressions decides
+        // whether the row is emitted.
+        projections.insert(Vec::new());
+    }
+    for row in &table_rows {
+        // The domains keep the first spelling of a text value, and `FilterContext::set` folds
+        // filter keys to the model collation, so the projections must fold too: otherwise a
+        // candidate built from the kept spelling misses a projection stored under another
+        // spelling.
+        projections.insert(
+            varying
+                .iter()
+                .map(|&index| row.get(parsed.columns[index].column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank))
+                .collect(),
+        );
+    }
+    Some((varying, projections))
+}
+
+/// A multi-table layout has one projection per table: the tuples its group columns actually hold.
+/// The group domain is the cross of those projections, so a candidate that crosses values no table
+/// holds together is not a group. A constant extension must not be allowed to keep such a
+/// combination.
+fn per_table_projections(
+    ev: &Evaluator<'_>,
+    parsed: &SummarizeColumnsArgs<'_>,
+    rolled: &BTreeSet<usize>,
+    level_filters: &FilterContext,
+) -> Vec<TupleProjection> {
+    let mut by_table: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, column) in parsed.columns.iter().enumerate() {
+        if !rolled.contains(&index) {
+            by_table.entry(column.table).or_default().push(index);
+        }
+    }
+    let mut per_table = Vec::new();
+    for (table, indices) in by_table {
+        let tuples: BTreeSet<Vec<ScalarKey>> = ev
+            .table(table, level_filters)
+            .rows
+            .iter()
+            .filter_map(|row| {
+                indices
+                    .iter()
+                    .map(|index| row.get(parsed.columns[*index].column).map(|value| folded_key(&ScalarKey::from(value))))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .collect();
+        per_table.push((indices, tuples));
+    }
+    per_table
+}
+
+/// The first spelling each column's domain retained for every folded value.
+fn domain_representatives(domains: &[Vec<Option<Scalar>>]) -> Vec<BTreeMap<ScalarKey, Scalar>> {
+    domains.iter().map(|domain| domain.iter().flatten().map(|value| (folded_key(&ScalarKey::from(value)), value.clone())).collect()).collect()
+}
+
+/// Same-table candidates: each projection is one existing tuple, so it is the candidate row. The
+/// projection key folds text to the model collation, while the output row keeps the spelling the
+/// column's domain retained as the representative of that folded value.
+fn projection_products(width: usize, projection: &TupleProjection, domains: &[Vec<Option<Scalar>>]) -> Vec<Candidate> {
+    let (varying, projections) = projection;
+    let representatives = domain_representatives(domains);
+    let mut products = Vec::with_capacity(projections.len());
+    for key in projections {
+        let mut values = vec![None; width];
+        let mut resolved = true;
+        for (slot, &index) in varying.iter().enumerate() {
+            let Some(value) = key.get(slot).and_then(|component| representatives[index].get(component)) else {
+                // Every projection value comes from the same table and filters as the domain, so
+                // a miss means the row cannot be emitted.
+                resolved = false;
+                break;
+            };
+            values[index] = Some(value.clone());
+        }
+        if resolved {
+            products.push(values);
+        }
+    }
+    products
+}
+
+/// The candidates of each table, built directly from its existing projection tuples, never from
+/// the cross product of its individual column domains: a sparse same-table projection can pass
+/// the tuple cap while its column-domain cross product is far larger, and that staging allocation
+/// must not happen before pruning.
+fn table_tuple_candidates(per_table: &[TupleProjection], domains: &[Vec<Option<Scalar>>]) -> Vec<Vec<Vec<(usize, Scalar)>>> {
+    let representatives = domain_representatives(domains);
+    let mut table_candidates: Vec<Vec<Vec<(usize, Scalar)>>> = Vec::new();
+    for (indices, tuples) in per_table {
+        let mut candidates = Vec::with_capacity(tuples.len());
+        for tuple in tuples {
+            let mut values = Vec::with_capacity(indices.len());
+            let mut resolved = true;
+            for (slot, &index) in indices.iter().enumerate() {
+                let Some(value) = tuple.get(slot).and_then(|component| representatives[index].get(component)) else {
+                    resolved = false;
+                    break;
+                };
+                values.push((index, value.clone()));
+            }
+            if resolved {
+                candidates.push(values);
+            }
+        }
+        table_candidates.push(candidates);
+    }
+    table_candidates
+}
+
+/// Crosses the per-table candidates, then the domains of the group columns no table covers.
+fn per_table_products(width: usize, per_table: &[TupleProjection], domains: &[Vec<Option<Scalar>>]) -> Result<Vec<Candidate>, EvalError> {
+    let mut pending: Vec<usize> = (0..width).filter(|index| !per_table.iter().any(|(indices, _)| indices.contains(index))).collect();
+    pending.sort_unstable();
+    let mut products: Vec<Candidate> = vec![vec![None; width]];
+    for candidates in table_tuple_candidates(per_table, domains) {
+        if candidates.is_empty() || products.is_empty() {
+            return Ok(Vec::new());
+        }
+        let size = products.len().saturating_mul(candidates.len());
+        if size > MAX_GROUP_ROWS {
+            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+        }
+        let mut next = Vec::with_capacity(size);
+        for prefix in &products {
+            for values in &candidates {
+                let mut combination = prefix.clone();
+                for (index, value) in values {
+                    combination[*index] = Some(value.clone());
+                }
+                next.push(combination);
+            }
+        }
+        products = next;
+    }
+    for index in pending {
+        let domain = &domains[index];
+        if domain.is_empty() || products.is_empty() {
+            return Ok(Vec::new());
+        }
+        let size = products.len().saturating_mul(domain.len());
+        if size > MAX_GROUP_ROWS {
+            return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
+        }
+        let mut next = Vec::with_capacity(size);
+        for prefix in &products {
+            for value in domain {
+                let mut values = prefix.clone();
+                values[index] = value.clone();
+                next.push(values);
+            }
+        }
+        products = next;
+    }
+    Ok(products)
+}
+
+/// What one rollup selection shares between its candidate rows.
+struct SelectionScope<'a> {
+    parsed: &'a SummarizeColumnsArgs<'a>,
+    rolled: &'a BTreeSet<usize>,
+    level_filters: &'a FilterContext,
+    selection_filters: &'a FilterContext,
+    /// The snapshot an inferred `ALLSELECTED` window relation restores: this selection's visible
+    /// values. Shared by every candidate and only taken when expressions exist.
+    window_filters: Option<Rc<FilterContext>>,
+    per_table: &'a [TupleProjection],
+    /// Whether each candidate still needs a scan for the existence of its group.
+    scan_existence: bool,
+    /// Whether every expression carries an `IGNORE` marker.
+    auto_exist_only: bool,
+    flags: &'a [Scalar],
+}
+
+/// Whether a candidate is a group the data holds.
+///
+/// The projection of every table is checked before the expressions: a combination that crosses
+/// per-table values the data never held together is not a group. The existence check runs before
+/// the expressions so an expression over a group the data does not hold cannot abort the query
+/// (the group is rejected, its expression never runs). Same-table candidates already exist, so
+/// only the layouts that could not project scan here.
+fn candidate_exists(ev: &Evaluator<'_>, scope: &SelectionScope<'_>, combination: &[Option<Scalar>]) -> bool {
+    let crosses_tables = scope.per_table.iter().any(|(indices, tuples)| {
+        let tuple: Vec<ScalarKey> = indices
+            .iter()
+            .map(|index| {
+                combination.get(*index).and_then(Option::as_ref).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
+            })
+            .collect();
+        !tuples.contains(&tuple)
+    });
+    if crosses_tables {
+        return false;
+    }
+    if !scope.scan_existence {
+        return true;
+    }
+    let tables: BTreeSet<usize> = scope.parsed.columns.iter().map(|column| column.table).collect();
+    // Existence is a grouping question, so the check reads the level filters (a `NONVISUAL` level
+    // filter restricts the domain, not the measures).
+    let mut existence = scope.level_filters.clone();
+    for (column, value) in scope.parsed.columns.iter().zip(combination) {
+        if let Some(value) = value {
+            existence.set(column.table, column.column, [ScalarKey::from(value)]);
+        }
+    }
+    tables.iter().all(|table| !ev.table(*table, &existence).rows.is_empty())
+}
+
+/// The output row of one candidate group, or `None` when its expressions are all blank.
+fn candidate_row(
+    ev: &Evaluator<'_>,
+    scope: &SelectionScope<'_>,
+    combination: &[Option<Scalar>],
+    ctx: &Context,
+) -> Result<Option<Vec<Scalar>>, EvalError> {
+    let parsed = scope.parsed;
+    let mut filters = scope.selection_filters.clone();
+    for (column, value) in parsed.columns.iter().zip(combination) {
+        if let Some(value) = value {
+            filters.set(column.table, column.column, [ScalarKey::from(value)]);
+        }
+    }
+    // `SUMMARIZECOLUMNS` groups on its group-by columns for every expression of the row, except
+    // the columns this selection rolled up: `ISINSCOPE` must report a grand total even though the
+    // rollup mask, not a BLANK value, is what removed the column.
+    let grouping_scope: Vec<(usize, usize)> = parsed
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !scope.rolled.contains(index))
+        .map(|(_, column)| (column.table, column.column))
+        .collect();
+    let mut inner = Context {
+        filters,
+        rows: Vec::new(),
+        vars: ctx.vars.clone(),
+        grouping_scope: Some(grouping_scope),
+        window_filters: scope.window_filters.clone(),
+        depth: ctx.depth,
+    };
+    let mut expression_values = Vec::with_capacity(parsed.expressions.len());
+    for (_, expression, _) in &parsed.expressions {
+        expression_values.push(ev.eval(expression, &mut inner)?);
+    }
+    if !scope.auto_exist_only {
+        let mut judged = parsed.expressions.iter().zip(&expression_values).filter(|((_, _, ignore), _)| !*ignore).map(|(_, value)| value);
+        if judged.all(|value| value.is_blank()) {
+            return Ok(None);
+        }
+    }
+    let mut row = Vec::with_capacity(combination.len() + scope.flags.len() + expression_values.len());
+    for value in combination {
+        row.push(value.clone().unwrap_or(Scalar::Blank));
+    }
+    row.extend(scope.flags.iter().cloned());
+    row.extend(expression_values);
+    Ok(Some(row))
+}
+
 fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     let parsed = parse_summarize_columns(ev, args)?;
     if parsed.columns.is_empty() && parsed.expressions.is_empty() {
@@ -1452,15 +1830,7 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             apply_filter_arg(ev, expr, &mut measure_filters, &inherited, ctx)?;
         }
     }
-    let mut columns: Vec<TableColumn> = parsed.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect();
-    for dimension in &parsed.dimensions {
-        for (_, name) in &dimension.flags {
-            columns.push(TableColumn { name: name.clone() });
-        }
-    }
-    for (name, _, _) in &parsed.expressions {
-        columns.push(TableColumn { name: name.clone() });
-    }
+    let columns = summarize_output_columns(&parsed);
 
     // The auto-exist rule asks, for every candidate combination, whether the contributing table
     // still has a row. Scanning the table per combination is quadratic in the domain sizes, so
@@ -1471,124 +1841,18 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     // Same-table auto-exist applies to the group columns before any extension is evaluated; the
     // IGNORE markers only decide whether the nonblank test of the extensions runs afterwards.
     let auto_exist_only = parsed.expressions.iter().all(|(_, _, ignore)| *ignore);
-    let mut group_tables = parsed.columns.iter().map(|column| column.table);
-    let single_table = match group_tables.next() {
-        Some(first) if group_tables.all(|table| table == first) => Some(first),
-        _ => None,
-    };
-    let auto_exist_width = single_table.map(|table| ev.model().tables.get(table).map_or(0, |model_table| model_table.columns.len()));
+    let single_table = single_group_table(&parsed);
 
     let mut rows: Vec<Vec<Scalar>> = Vec::new();
     for selection in rollup_selections(&parsed.dimensions)? {
         let rolled = rolled_columns(&parsed.dimensions, &selection);
-        // The filters attached to a level restrict that selection: the domain of the columns it
-        // retains and the rows its measures see. A `grandtotalFilter` restricts only the
-        // selection that rolls the whole dimension up; a `groupLevelFilter` only the selection
-        // that retains exactly the level it follows.
-        let mut selection_filters = measure_filters.clone();
-        let mut level_filters = group_filters.clone();
-        for (dimension, depth) in parsed.dimensions.iter().zip(&selection) {
-            for expr in &dimension.grandtotal {
-                if *depth == dimension.levels.len() {
-                    apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, &inherited, ctx)?;
-                }
-            }
-            for (level, expr) in &dimension.filters {
-                // `depth` counts rolled-up levels from the end and `level` counts levels from the
-                // start: a filter after level L applies exactly to the selection that retains L
-                // as its deepest level, and never to the grand total.
-                if *depth + *level + 1 == dimension.levels.len() {
-                    apply_level_filter(ev, expr, &mut selection_filters, &mut level_filters, &inherited, ctx)?;
-                }
-            }
-        }
-        let mut domains: Vec<Vec<Option<Scalar>>> = Vec::with_capacity(parsed.columns.len());
-        let mut combinations = 1usize;
-        for (index, column) in parsed.columns.iter().enumerate() {
-            if rolled.contains(&index) {
-                domains.push(vec![None]);
-            } else {
-                let values = column_domain(ev, column, &level_filters);
-                combinations = combinations.saturating_mul(values.len().max(1));
-                domains.push(values.into_iter().map(Some).collect());
-            }
-        }
-        let mut flags = Vec::new();
-        for (dimension, depth) in parsed.dimensions.iter().zip(&selection) {
-            let keep = dimension.levels.len().saturating_sub(*depth);
-            for (level, _) in &dimension.flags {
-                flags.push(Scalar::Boolean(*level >= keep));
-            }
-        }
-        // For a single-table layout this selection's existing group values are hashed once; the
-        // per-combination check below then only looks a key up. The empty projection is the grand
-        // total, which exists whenever the table has a row under this selection's filters. The
-        // projection must be read under the same filters as the group domain: a selection's level
-        // filters can remove the row that holds a combination together even when its values still
-        // appear separately in the unfiltered table.
-        let auto_exist = match (auto_exist_width, single_table) {
-            (Some(width), Some(table)) => {
-                let table_rows = ev.table(table, &level_filters).rows;
-                // The row-scan filter treats a missing trailing cell as matching every filter,
-                // which a projection key cannot express; such (ragged) models keep the
-                // per-combination check.
-                if table_rows.iter().all(|row| row.len() >= width) {
-                    let varying: Vec<usize> = (0..parsed.columns.len()).filter(|index| !rolled.contains(index)).collect();
-                    let mut projections: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
-                    if varying.is_empty() {
-                        // The selection keeps no group column: it is the grand total, which is one
-                        // candidate even when a level filter selects no row. The nonblank test of
-                        // the expressions decides whether the row is emitted.
-                        projections.insert(Vec::new());
-                    }
-                    for row in &table_rows {
-                        // The domains above keep the first spelling of a text value, and
-                        // `FilterContext::set` folds filter keys to the model collation, so the
-                        // projections must fold too: otherwise a candidate built from the kept
-                        // spelling misses a projection stored under another spelling.
-                        projections.insert(
-                            varying
-                                .iter()
-                                .map(|&index| {
-                                    row.get(parsed.columns[index].column).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
-                                })
-                                .collect(),
-                        );
-                    }
-                    Some((varying, projections))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        // A multi-table layout has one projection per table: the tuples its group columns
-        // actually hold. The group domain is the cross of those projections, so a candidate that
-        // crosses values no table holds together is not a group. A constant extension must not
-        // be allowed to keep such a combination.
-        let mut per_table: Vec<(Vec<usize>, BTreeSet<Vec<ScalarKey>>)> = Vec::new();
-        if auto_exist.is_none() && single_table.is_none() {
-            let mut by_table: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-            for (index, column) in parsed.columns.iter().enumerate() {
-                if !rolled.contains(&index) {
-                    by_table.entry(column.table).or_default().push(index);
-                }
-            }
-            for (table, indices) in by_table {
-                let tuples: BTreeSet<Vec<ScalarKey>> = ev
-                    .table(table, &level_filters)
-                    .rows
-                    .iter()
-                    .filter_map(|row| {
-                        indices
-                            .iter()
-                            .map(|index| row.get(parsed.columns[*index].column).map(|value| folded_key(&ScalarKey::from(value))))
-                            .collect::<Option<Vec<_>>>()
-                    })
-                    .collect();
-                per_table.push((indices, tuples));
-            }
-        }
+        let (selection_filters, level_filters) =
+            selection_level_filters(ev, &parsed, &selection, (&measure_filters, &group_filters), &inherited, ctx)?;
+        let (domains, combinations) = group_domains(ev, &parsed, &rolled, &level_filters);
+        let flags = selection_flags(&parsed, &selection);
+        let auto_exist = single_table.and_then(|table| single_table_projection(ev, &parsed, &rolled, table, &level_filters));
+        let per_table =
+            if auto_exist.is_none() && single_table.is_none() { per_table_projections(ev, &parsed, &rolled, &level_filters) } else { Vec::new() };
         // The cap counts distinct tuples after same-table auto-exist: for a multi-table layout
         // that is the cross product of the per-table projections, not the raw domain product.
         let candidate_count = if let Some((_, projections)) = &auto_exist {
@@ -1601,184 +1865,30 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
         if candidate_count > MAX_GROUP_ROWS {
             return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
         }
-        let mut products: Vec<Vec<Option<Scalar>>> = Vec::new();
-        if let Some((varying, projections)) = &auto_exist {
-            // Each projection is one existing tuple, so it is the candidate row. The projection
-            // key folds text to the model collation, while the output row keeps the spelling the
-            // column's domain retained as the representative of that folded value.
-            let representatives: Vec<BTreeMap<ScalarKey, Scalar>> = domains
-                .iter()
-                .map(|domain| domain.iter().flatten().map(|value| (folded_key(&ScalarKey::from(value)), value.clone())).collect())
-                .collect();
-            products.reserve(projections.len());
-            for key in projections {
-                let mut values = vec![None; parsed.columns.len()];
-                let mut resolved = true;
-                for (slot, &index) in varying.iter().enumerate() {
-                    let Some(value) = key.get(slot).and_then(|component| representatives[index].get(component)) else {
-                        // Every projection value comes from the same table and filters as the
-                        // domain, so a miss means the row cannot be emitted.
-                        resolved = false;
-                        break;
-                    };
-                    values[index] = Some(value.clone());
-                }
-                if resolved {
-                    products.push(values);
-                }
-            }
-        } else {
-            // Build each table's candidates directly from its existing projection tuples, never
-            // from the cross product of its individual column domains: a sparse same-table
-            // projection can pass the tuple cap while its column-domain cross product is far
-            // larger, and that staging allocation must not happen before pruning.
-            let representatives: Vec<BTreeMap<ScalarKey, Scalar>> = domains
-                .iter()
-                .map(|domain| domain.iter().flatten().map(|value| (folded_key(&ScalarKey::from(value)), value.clone())).collect())
-                .collect();
-            let mut table_candidates: Vec<Vec<Vec<(usize, Scalar)>>> = Vec::new();
-            for (indices, tuples) in &per_table {
-                let mut candidates = Vec::with_capacity(tuples.len());
-                for tuple in tuples {
-                    let mut values = Vec::with_capacity(indices.len());
-                    let mut resolved = true;
-                    for (slot, &index) in indices.iter().enumerate() {
-                        let Some(value) = tuple.get(slot).and_then(|component| representatives[index].get(component)) else {
-                            resolved = false;
-                            break;
-                        };
-                        values.push((index, value.clone()));
-                    }
-                    if resolved {
-                        candidates.push(values);
-                    }
-                }
-                table_candidates.push(candidates);
-            }
-            let mut pending: Vec<usize> =
-                (0..parsed.columns.len()).filter(|index| !per_table.iter().any(|(indices, _)| indices.contains(index))).collect();
-            pending.sort_unstable();
-            products.push(vec![None; parsed.columns.len()]);
-            for candidates in table_candidates {
-                if candidates.is_empty() || products.is_empty() {
-                    products.clear();
-                    break;
-                }
-                let size = products.len().saturating_mul(candidates.len());
-                if size > MAX_GROUP_ROWS {
-                    return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
-                }
-                let mut next = Vec::with_capacity(size);
-                for prefix in &products {
-                    for values in &candidates {
-                        let mut combination = prefix.clone();
-                        for (index, value) in values {
-                            combination[*index] = Some(value.clone());
-                        }
-                        next.push(combination);
-                    }
-                }
-                products = next;
-            }
-            for index in pending {
-                let domain = &domains[index];
-                if domain.is_empty() || products.is_empty() {
-                    products.clear();
-                    break;
-                }
-                let size = products.len().saturating_mul(domain.len());
-                if size > MAX_GROUP_ROWS {
-                    return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
-                }
-                let mut next = Vec::with_capacity(size);
-                for prefix in &products {
-                    for value in domain {
-                        let mut values = prefix.clone();
-                        values[index] = value.clone();
-                        next.push(values);
-                    }
-                }
-                products = next;
-            }
-        }
-        let window_filters = (!parsed.expressions.is_empty()).then(|| Rc::new(selection_filters.clone()));
+        let products = match &auto_exist {
+            Some(projection) => projection_products(parsed.columns.len(), projection, &domains),
+            None => per_table_products(parsed.columns.len(), &per_table, &domains)?,
+        };
+        // A single-table layout always checks existence, whether or not an extension decides
+        // visibility.
+        let scope = SelectionScope {
+            parsed: &parsed,
+            rolled: &rolled,
+            level_filters: &level_filters,
+            selection_filters: &selection_filters,
+            window_filters: (!parsed.expressions.is_empty()).then(|| Rc::new(selection_filters.clone())),
+            per_table: &per_table,
+            scan_existence: auto_exist.is_none() && (single_table.is_some() || auto_exist_only),
+            auto_exist_only,
+            flags: &flags,
+        };
         for combination in products {
-            // Check the projection of every table before the expressions: a combination that
-            // crosses per-table values the data never held together is not a group.
-            if per_table.iter().any(|(indices, tuples)| {
-                let tuple: Vec<ScalarKey> = indices
-                    .iter()
-                    .map(|index| {
-                        combination.get(*index).and_then(Option::as_ref).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
-                    })
-                    .collect();
-                !tuples.contains(&tuple)
-            }) {
+            if !candidate_exists(ev, &scope, &combination) {
                 continue;
             }
-            // The existence check runs before the expressions so an expression over a group the
-            // data does not hold cannot abort the query (the group is rejected, its expression
-            // never runs). Same-table candidates already exist — they are the table's distinct
-            // projections — so only the layouts that could not project scan here; a single-table
-            // layout always checks, whether or not an extension decides visibility.
-            if auto_exist.is_none() && (single_table.is_some() || auto_exist_only) {
-                let tables: BTreeSet<usize> = parsed.columns.iter().map(|column| column.table).collect();
-                // Existence is a grouping question, so the check reads the level filters
-                // (a `NONVISUAL` level filter restricts the domain, not the measures).
-                let mut existence = level_filters.clone();
-                for (column, value) in parsed.columns.iter().zip(&combination) {
-                    if let Some(value) = value {
-                        existence.set(column.table, column.column, [ScalarKey::from(value)]);
-                    }
-                }
-                if !tables.iter().all(|table| !ev.table(*table, &existence).rows.is_empty()) {
-                    continue;
-                }
-            }
-            let mut filters = selection_filters.clone();
-            for (column, value) in parsed.columns.iter().zip(&combination) {
-                if let Some(value) = value {
-                    filters.set(column.table, column.column, [ScalarKey::from(value)]);
-                }
-            }
-            // `SUMMARIZECOLUMNS` groups on its group-by columns for every expression of the row,
-            // except the columns this selection rolled up: `ISINSCOPE` must report a grand total
-            // even though the rollup mask, not a BLANK value, is what removed the column.
-            let grouping_scope: Vec<(usize, usize)> = parsed
-                .columns
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| !rolled.contains(index))
-                .map(|(_, column)| (column.table, column.column))
-                .collect();
-            // An inferred `ALLSELECTED` window relation restores this selection's visible values:
-            // the outer and level filters without the current group's own column values. The
-            // snapshot is shared by every candidate and only taken when expressions exist.
-            let mut inner = Context {
-                filters,
-                rows: Vec::new(),
-                vars: ctx.vars.clone(),
-                grouping_scope: Some(grouping_scope),
-                window_filters: window_filters.clone(),
-                depth: ctx.depth,
+            let Some(row) = candidate_row(ev, &scope, &combination, ctx)? else {
+                continue;
             };
-            let mut expression_values = Vec::with_capacity(parsed.expressions.len());
-            for (_, expression, _) in &parsed.expressions {
-                expression_values.push(ev.eval(expression, &mut inner)?);
-            }
-            if !auto_exist_only {
-                let judged: Vec<&Scalar> =
-                    parsed.expressions.iter().zip(&expression_values).filter(|((_, _, ignore), _)| !*ignore).map(|(_, value)| value).collect();
-                if judged.iter().all(|value| value.is_blank()) {
-                    continue;
-                }
-            }
-            let mut row = Vec::with_capacity(columns.len());
-            for value in &combination {
-                row.push(value.clone().unwrap_or(Scalar::Blank));
-            }
-            row.extend(flags.iter().cloned());
-            row.extend(expression_values);
             if rows.len() >= MAX_GROUP_ROWS {
                 return Err(EvalError::new("SUMMARIZECOLUMNS produced too many rows"));
             }
@@ -1794,24 +1904,126 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     Ok(TableValue::new(columns, rows).with_column_origins(origins))
 }
 
-#[allow(clippy::cognitive_complexity)]
-// ADDMISSINGITEMS merges explicit rows, companion columns and the invisible-total filter, so the
-// shape it builds reads best in one place.
+/// The index of the table argument of `ADDMISSINGITEMS`: the first argument that is neither a
+/// column nor a companion marker.
+fn missing_items_table_index(args: &[BoundExpr]) -> Option<usize> {
+    args.iter().position(|arg| {
+        let column = matches!(arg, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. });
+        let companion = matches!(arg, BoundExpr::Call { spec, .. } if matches!(spec.name, "ROLLUPGROUP" | "ROLLUPISSUBTOTAL"));
+        !column && !companion
+    })
+}
+
+/// What follows the table argument of `ADDMISSINGITEMS`.
+struct MissingItemsTrailing<'a> {
+    /// Each `ROLLUPISSUBTOTAL` group-by column with its `IsSubtotal` column name.
+    subtotal: Vec<(ColumnRef, String)>,
+    filter_exprs: Vec<&'a BoundExpr>,
+    trailing_columns: Vec<ColumnRef>,
+}
+
+/// Reads one `ROLLUPISSUBTOTAL` marker: group-by columns each followed by their `IsSubtotal` name
+/// and an optional filter, plus filters standing on their own.
+fn parse_rollup_is_subtotal<'a>(ev: &Evaluator<'_>, inner: &'a [BoundExpr], parsed: &mut MissingItemsTrailing<'a>) -> Result<(), EvalError> {
+    let mut index = 0usize;
+    while index < inner.len() {
+        let column = match &inner[index] {
+            BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } => resolve_column(ev, &inner[index])?,
+            other => {
+                parsed.filter_exprs.push(other);
+                index += 1;
+                continue;
+            }
+        };
+        index += 1;
+        let Some(name) = inner.get(index).and_then(|arg| reference_name(ev, arg)) else {
+            return Err(EvalError::new("ROLLUPISSUBTOTAL needs an IsSubtotal column name after each group-by column"));
+        };
+        index += 1;
+        parsed.subtotal.push((column, name));
+        if let Some(next) = inner.get(index) {
+            let is_filter = !matches!(next, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } | BoundExpr::Literal(Literal::String(_)));
+            if is_filter {
+                parsed.filter_exprs.push(next);
+                index += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_missing_items_trailing<'a>(ev: &Evaluator<'_>, args: &'a [BoundExpr]) -> Result<MissingItemsTrailing<'a>, EvalError> {
+    let mut parsed = MissingItemsTrailing { subtotal: Vec::new(), filter_exprs: Vec::new(), trailing_columns: Vec::new() };
+    for arg in args {
+        match arg {
+            BoundExpr::Call { spec, args: inner } if spec.name == "ROLLUPISSUBTOTAL" => parse_rollup_is_subtotal(ev, inner, &mut parsed)?,
+            BoundExpr::Call { spec, .. } if spec.name == "ROLLUPGROUP" => {}
+            BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } => parsed.trailing_columns.push(resolve_column(ev, arg)?),
+            other => parsed.filter_exprs.push(other),
+        }
+    }
+    Ok(parsed)
+}
+
+/// With only a table argument, the summary itself says which columns group it: the ones that
+/// carry a model origin. An extension such as `Amount` has none and is not a grouping column, so
+/// it does not take part in restoring the missing members.
+fn grouping_columns_from_origins(table: &TableValue) -> Vec<ColumnRef> {
+    let mut show_all = Vec::new();
+    for (position, origin) in table.origins.iter().enumerate() {
+        let Some((origin_table, origin_column)) = origin else { continue };
+        let name = table.columns.get(position).map(|column| column.name.clone()).unwrap_or_default();
+        // The origin names the exact model column; use it rather than a name lookup that could
+        // land on another table's column of the same name.
+        show_all.push(ColumnRef { table: *origin_table, column: *origin_column, name, derived: Some(position) });
+    }
+    show_all
+}
+
+/// The output position of each restored column. A name lookup cannot tell two disconnected
+/// tables' same-named columns apart, so the output position recorded for an inferred column is
+/// kept.
+fn missing_item_positions(table: &TableValue, show_all: &[ColumnRef]) -> Vec<Option<usize>> {
+    show_all
+        .iter()
+        .map(|column| {
+            column
+                .derived
+                .or_else(|| {
+                    // An explicit reference names its model column: resolve its output position
+                    // through the recorded origin, so two same-named columns do not collapse.
+                    (0..table.origins.len()).find(|position| table.origins.get(*position).copied().flatten() == Some((column.table, column.column)))
+                })
+                .or_else(|| table.column_index(&column.name))
+        })
+        .collect()
+}
+
+/// The cross product of the column domains; empty when any domain is.
+fn cross_domains(domains: &[Vec<Scalar>]) -> Vec<Vec<Scalar>> {
+    let mut products: Vec<Vec<Scalar>> = vec![Vec::new()];
+    for domain in domains {
+        if domain.is_empty() {
+            return Vec::new();
+        }
+        let mut next = Vec::with_capacity(products.len() * domain.len());
+        for prefix in &products {
+            for value in domain {
+                let mut values = prefix.clone();
+                values.push(value.clone());
+                next.push(values);
+            }
+        }
+        products = next;
+    }
+    products
+}
+
 fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
     if args.is_empty() {
         return Err(EvalError::new("ADDMISSINGITEMS needs a table"));
     }
-    // The table argument is the first argument that is neither a column nor a companion marker.
-    let mut table_index = None;
-    for (index, arg) in args.iter().enumerate() {
-        let column = matches!(arg, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. });
-        let companion = matches!(arg, BoundExpr::Call { spec, .. } if matches!(spec.name, "ROLLUPGROUP" | "ROLLUPISSUBTOTAL"));
-        if !column && !companion {
-            table_index = Some(index);
-            break;
-        }
-    }
-    let Some(table_index) = table_index else {
+    let Some(table_index) = missing_items_table_index(args) else {
         return Err(EvalError::new("ADDMISSINGITEMS needs a table argument"));
     };
     let table = ev.eval_table(&args[table_index], ctx)?;
@@ -1826,59 +2038,14 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             other => show_all.push(resolve_column(ev, other)?),
         }
     }
-    let mut subtotal: Vec<(ColumnRef, String)> = Vec::new();
-    let mut filter_exprs: Vec<&BoundExpr> = Vec::new();
-    let mut trailing_columns: Vec<ColumnRef> = Vec::new();
-    for arg in &args[table_index + 1..] {
-        match arg {
-            BoundExpr::Call { spec, args: inner } if spec.name == "ROLLUPISSUBTOTAL" => {
-                let mut index = 0usize;
-                while index < inner.len() {
-                    let column = match &inner[index] {
-                        BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } => resolve_column(ev, &inner[index])?,
-                        other => {
-                            filter_exprs.push(other);
-                            index += 1;
-                            continue;
-                        }
-                    };
-                    index += 1;
-                    let Some(name) = inner.get(index).and_then(|arg| reference_name(ev, arg)) else {
-                        return Err(EvalError::new("ROLLUPISSUBTOTAL needs an IsSubtotal column name after each group-by column"));
-                    };
-                    index += 1;
-                    subtotal.push((column, name));
-                    if let Some(next) = inner.get(index) {
-                        let is_filter =
-                            !matches!(next, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } | BoundExpr::Literal(Literal::String(_)));
-                        if is_filter {
-                            filter_exprs.push(next);
-                            index += 1;
-                        }
-                    }
-                }
-            }
-            BoundExpr::Call { spec, .. } if spec.name == "ROLLUPGROUP" => {}
-            BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } => trailing_columns.push(resolve_column(ev, arg)?),
-            other => filter_exprs.push(other),
-        }
-    }
+    let MissingItemsTrailing { subtotal, filter_exprs, trailing_columns } = parse_missing_items_trailing(ev, &args[table_index + 1..])?;
     if show_all.is_empty() && !trailing_columns.is_empty() {
         // "If not specified, all columns are returned": the group-by columns named after the table
         // are the summary's grouping columns, so they drive the restore.
         show_all.extend(trailing_columns.into_iter().filter(|column| table.column_index(&column.name).is_some()));
     }
     if show_all.is_empty() {
-        // With only a table argument, the summary itself says which columns group it: the ones
-        // that carry a model origin. An extension such as `Amount` has none and is not a grouping
-        // column, so it does not take part in restoring the missing members.
-        for (position, origin) in table.origins.iter().enumerate() {
-            let Some((origin_table, origin_column)) = origin else { continue };
-            let name = table.columns.get(position).map(|column| column.name.clone()).unwrap_or_default();
-            // The origin names the exact model column; use it rather than a name lookup
-            // that could land on another table's column of the same name.
-            show_all.push(ColumnRef { table: *origin_table, column: *origin_column, name, derived: Some(position) });
-        }
+        show_all = grouping_columns_from_origins(&table);
     }
     if show_all.is_empty() {
         return Ok(table);
@@ -1900,21 +2067,7 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     if combinations > MAX_GROUP_ROWS {
         return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
     }
-    // A name lookup cannot tell two disconnected tables' same-named columns apart, so keep the
-    // output position recorded for an inferred column.
-    let positions: Vec<Option<usize>> = show_all
-        .iter()
-        .map(|column| {
-            column
-                .derived
-                .or_else(|| {
-                    // An explicit reference names its model column: resolve its output position
-                    // through the recorded origin, so two same-named columns do not collapse.
-                    (0..table.origins.len()).find(|position| table.origins.get(*position).copied().flatten() == Some((column.table, column.column)))
-                })
-                .or_else(|| table.column_index(&column.name))
-        })
-        .collect();
+    let positions = missing_item_positions(&table, &show_all);
     // The flag columns say which rows are subtotals; a subtotal blanks its rolled-up column, so
     // keying on the show-all values alone would hide a real blank member of that column.
     let flag_positions: Vec<usize> = subtotal.iter().filter_map(|(_, name)| table.column_index(name)).collect();
@@ -1932,24 +2085,8 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
                 .collect(),
         );
     }
-    let mut products: Vec<Vec<Scalar>> = vec![Vec::new()];
-    for domain in &domains {
-        if domain.is_empty() {
-            products.clear();
-            break;
-        }
-        let mut next = Vec::with_capacity(products.len() * domain.len());
-        for prefix in &products {
-            for value in domain {
-                let mut values = prefix.clone();
-                values.push(value.clone());
-                next.push(values);
-            }
-        }
-        products = next;
-    }
     let mut missing = Vec::new();
-    for values in products {
+    for values in cross_domains(&domains) {
         let key: Vec<ScalarKey> = group_key(&values);
         if existing.contains(&key) {
             continue;

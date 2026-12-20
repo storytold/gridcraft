@@ -1665,7 +1665,6 @@ impl<'a> Evaluator<'a> {
 
     // The table dispatcher is a flat switch over the catalog families; each branch delegates its
     // semantics to a helper rather than nesting further decisions here.
-    #[allow(clippy::cognitive_complexity)]
     fn call_table(&self, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
         match name.to_ascii_uppercase().as_str() {
             "FILTER" => {

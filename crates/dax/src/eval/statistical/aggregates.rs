@@ -5,7 +5,6 @@
 //! while the iterator (X) forms evaluate the expression in row context. MEDIANX and the
 //! PERCENTILEX forms include BLANK results (they sort before numbers and stay BLANK when the
 //! requested position lands on them); MEDIAN and PERCENTILE.EXC/INC ignore BLANK rows.
-#![allow(unused_imports)]
 
 use std::cmp::Ordering;
 
