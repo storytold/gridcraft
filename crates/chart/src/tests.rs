@@ -904,6 +904,12 @@ fn linear_ticks_keep_a_final_tick_for_tiny_steps() {
     assert_eq!(ticks.last(), Some(&1.0), "the final tick reaches the axis end");
 }
 #[test]
+fn logarithmic_ticks_fall_back_when_no_decade_is_inside() {
+    let scale = Scale { min: 2.0, max: 5.0, step: 1.0, logarithmic: true, reversed: false };
+    assert_eq!(scale.ticks(), vec![2.0, 5.0]);
+}
+
+#[test]
 fn logarithmic_ticks_cover_the_whole_bounded_range() {
     let wide = Scale { min: 1.0, max: 1e100, step: 1.0, logarithmic: true, reversed: false };
     let ticks = wide.ticks();

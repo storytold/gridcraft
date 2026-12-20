@@ -28,6 +28,9 @@ impl Scale {
         if self.logarithmic {
             let first = self.min.log10().ceil() as i32;
             let last = self.max.log10().floor() as i32;
+            if last < first {
+                return vec![self.min, self.max];
+            }
             let stride = (last.saturating_sub(first).max(0) as usize).div_ceil(50).max(1);
             let mut ticks: Vec<_> = (first..=last).step_by(stride).map(|e| 10f64.powf(e as f64)).collect();
             let upper = 10f64.powf(last as f64);

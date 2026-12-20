@@ -166,7 +166,8 @@ pub(super) fn draw_trend_labels(ctx: &mut Ctx, plot: Bx, labels: &[String]) {
         if y + lh > plot.bottom() {
             break;
         }
-        let t = ctx.fit(t, size, plot.w - 8.0);
+        let style = ctx.format.text_style("trendline");
+        let t = ctx.fit_styled(t, size, plot.w - 8.0, style.bold.unwrap_or(false), &style);
         ctx.text_role("trendline", plot.right() - 4.0, y, &t, size, TEXT, HAlign::Right, VAlign::Top);
     }
     if let Some(position) = ctx.format.trendline_label_position {

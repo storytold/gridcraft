@@ -64,13 +64,14 @@ pub(super) fn hides_marker(chart: &Chart, si: usize, j: usize) -> bool {
 
 /// Whether point `j` replaces its marker with its own shape or size.
 pub(super) fn replaces_marker(chart: &Chart, si: usize, j: usize) -> bool {
-    point(chart, si, j).is_some_and(|p| p.marker.is_some() || p.marker_size.is_some())
+    point(chart, si, j)
+        .is_some_and(|p| p.marker.is_some() || p.marker_size.is_some() || p.fill_color.is_some() || p.line_color.is_some() || p.line_width.is_some())
 }
 
 /// Whether point `j`'s override actually draws a marker (rather than replacing it with `none`).
 pub(super) fn draws_marker_override(chart: &Chart, si: usize, j: usize) -> bool {
     let Some(p) = point(chart, si, j) else { return false };
-    if p.marker.is_none() && p.marker_size.is_none() {
+    if p.marker.is_none() && p.marker_size.is_none() && p.fill_color.is_none() && p.line_color.is_none() && p.line_width.is_none() {
         return false;
     }
     let symbol = p.marker.as_deref().or_else(|| chart.format.series.get(&si).and_then(|s| s.marker.as_deref())).unwrap_or("circle");
@@ -88,7 +89,7 @@ pub(super) struct Mark<'a> {
 /// The marker point `j` asks for, `None` when it keeps the series' marker or hides it.
 pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgba) -> Option<Mark<'a>> {
     let p = point(chart, si, j)?;
-    if p.marker.is_none() && p.marker_size.is_none() {
+    if p.marker.is_none() && p.marker_size.is_none() && p.fill_color.is_none() && p.line_color.is_none() && p.line_width.is_none() {
         return None;
     }
     let spec = chart.format.series.get(&si);
@@ -103,7 +104,11 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgb
         None => Some(color),
     };
     let stroke = match p.line_color {
-        Some(c) => Some((c, 1.0)),
+        Some(c) => Some((c, p.line_width.unwrap_or(1.0))),
+        None if p.line_width.is_some() => {
+            let color = spec.and_then(|s| s.marker_border_color.or(s.line_color)).unwrap_or(DARK_TEXT);
+            Some((color, p.line_width.unwrap_or(1.0)))
+        }
         None => {
             let width = spec.and_then(|s| s.marker_border_width.or(s.border_width));
             let color = spec.and_then(|s| s.marker_border_color);
