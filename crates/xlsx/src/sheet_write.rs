@@ -331,13 +331,14 @@ fn worksheet_child_at(xml: &str, names: &[&str]) -> Option<usize> {
 /// it was read with.
 fn find_picture(xml: &str) -> Option<usize> {
     let mut at = 0;
+    let mut comment = xml.find("<!--");
     while let Some(p) = xml[at..].find("picture") {
         let i = at + p;
-        // A commented-out picture is not an element: skip to the end of the comment.
-        if let Some(c) = xml[..i].rfind("<!--")
-            && xml[c..i].find("-->").is_none()
-        {
-            at = xml[i..].find("-->").map(|e| i + e + 3).unwrap_or(xml.len());
+        // A commented-out picture is not an element: skip to the end of the comment, tracking where
+        // the next one starts instead of rescanning the prefix.
+        if let Some(c) = comment.filter(|c| *c < i) {
+            at = xml[c..].find("-->").map(|e| c + e + 3).unwrap_or(xml.len());
+            comment = xml[at..].find("<!--").map(|e| at + e);
             continue;
         }
         if let Some(lt) = xml[..i].rfind('<') {

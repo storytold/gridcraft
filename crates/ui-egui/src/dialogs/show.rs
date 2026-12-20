@@ -506,8 +506,10 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
             super::function_arguments::closed(app, &d);
         }
     }
-    if confirm && d.name == "insertPicture" && d.view_target != app.sheet_key() {
-        app.message = Some((d.title.clone(), "Return to the original worksheet to insert this picture, or cancel and choose another cell.".into()));
+    if confirm && d.targets_view().is_some() && d.targets_view() != app.sheet_key() {
+        // A dialog whose values name its worksheet (a picture, Consolidate's sources) must not be
+        // confirmed elsewhere.
+        app.message = Some((d.title.clone(), "Return to the original worksheet to confirm this dialog, or cancel it.".into()));
         confirm = false;
     }
     if confirm && d.name == "openLink" {

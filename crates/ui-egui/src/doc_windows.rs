@@ -216,6 +216,10 @@ impl DocWindows {
         // A script recorded across workbooks would mix their commands without identity: the switch
         // waits until recording stops.
         if app.session.recording.is_some() && focused.is_some_and(|f| Some(f) != target) {
+            // Drawing the children moved the engine's active window; put it back before saying no.
+            if let Some(previous) = focused.filter(|f| app.session.window(*f).is_some()) {
+                app.enter_window(previous);
+            }
             app.message = Some(("Record Actions".into(), "Stop recording before switching workbooks: a script belongs to one workbook.".into()));
             self.sync(app, &ctx);
             return;

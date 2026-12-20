@@ -30,6 +30,17 @@ struct Key {
     doc: u64,
     id: u32,
     len: usize,
+    /// The first bytes of the picture: a replacement can reuse an object id and length, and the
+    /// cache must not show the old picture then.
+    head: u64,
+}
+
+/// The first eight bytes as a `u64`, zero-padded: cheap to read on every lookup.
+fn content_head(data: &[u8]) -> u64 {
+    let mut head = [0u8; 8];
+    let n = data.len().min(8);
+    head[..n].copy_from_slice(&data[..n]);
+    u64::from_le_bytes(head)
 }
 
 #[derive(Default)]
@@ -159,7 +170,7 @@ pub(crate) fn forget_closed(ctx: &egui::Context, open: &[u64]) {
 pub(crate) fn texture(ctx: &egui::Context, doc: u64, image: &Image, rect: egui::Rect) -> Option<TextureHandle> {
     let px = (rect.width().max(rect.height()) * ctx.pixels_per_point()).ceil();
     let want = if px.is_finite() && px > 0.0 { px.min(u32::MAX as f32) as u32 } else { 1 };
-    let key = Key { doc, id: image.id, len: image.data.len() };
+    let key = Key { doc, id: image.id, len: image.data.len(), head: content_head(&image.data) };
     cache(ctx).lock().unwrap_or_else(std::sync::PoisonError::into_inner).texture(ctx, key, &image.data, want)
 }
 
