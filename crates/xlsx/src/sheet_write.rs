@@ -262,7 +262,9 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         // The picture is a worksheet child: it goes before the first child named here, whatever its
         // namespace prefix, and a same-named element nested inside one (an OLE object's wrapper, a
         // cell's text) is never considered.
-        let pos = worksheet_child_at(&xml, &["oleObjects", "controls", "tableParts", "extLst", "AlternateContent"]).unwrap_or(xml.len());
+        let pos = worksheet_child_at(&xml, &["oleObjects", "controls", "tableParts", "extLst", "AlternateContent"])
+            .or_else(|| xml.find("</worksheet>"))
+            .unwrap_or(xml.len());
         xml.insert_str(pos, &bg_frag);
     }
     (xml, rels)
