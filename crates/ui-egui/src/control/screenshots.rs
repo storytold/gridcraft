@@ -317,6 +317,16 @@ impl Shots {
         self.requests.iter().fold(0usize, |sum, r| sum.saturating_add(r.bytes))
     }
 
+    /// Reject every outstanding request, so none can capture a newly opened private dialog.
+    pub fn reject_all(&mut self, message: &str) {
+        for request in self.requests.drain(..) {
+            if let Some(slot) = request.slot {
+                slot.cancel();
+            }
+            reject_shot(request.reply, request.token, message);
+        }
+    }
+
     /// Drop every outstanding request without a reply (app shutdown): callbacks become inert.
     pub fn cancel_all(&mut self) {
         for request in self.requests.drain(..) {

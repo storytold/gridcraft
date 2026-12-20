@@ -130,6 +130,8 @@ impl SheetApp {
                 self.dialog = Some(previous);
                 return Err(error);
             }
+            // No capture admitted before the preview may return its uncommitted cells.
+            self.shots.reject_all("screenshot failed: the From Picture preview holds uncommitted cells");
             self.dialog = Some(crate::dialogs::Dialog::custom("fromPicture", "From Picture", params));
             Ok(())
         } else {
