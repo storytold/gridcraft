@@ -260,7 +260,11 @@ fn filter_commands(commands: Vec<Json>, search: Option<&str>) -> Vec<Json> {
 /// untouched, unsaved blank workbook; otherwise the engine appends a document.
 fn sole_blank_workbook(app: &SheetApp) -> bool {
     let docs = app.session.documents();
-    docs.len() == 1 && docs[0].path.is_none() && !docs[0].is_dirty()
+    docs.len() == 1
+        && docs[0].path.is_none()
+        && !docs[0].is_dirty()
+        && docs[0].undo.is_empty()
+        && docs[0].wb.sheets.iter().all(|sheet| sheet.cells.is_empty())
 }
 
 fn preview_refusal(app: &SheetApp, method: &str, p: &Json) -> Option<&'static str> {
