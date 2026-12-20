@@ -218,9 +218,14 @@ fn mark_visible_pixels(mask: &mut [bool], sw: usize, sh: usize, x: f32, y: f32, 
             }
         }
         xs.sort_by(f32::total_cmp);
+        let pairs = xs.as_chunks::<2>().0;
+        let mut span = 0;
         for px in x0..x1 {
             let xc = px as f32 + 0.5;
-            if xs.as_chunks::<2>().0.iter().any(|pair| pair[0] <= xc && xc < pair[1]) {
+            while span < pairs.len() && pairs[span][1] <= xc {
+                span += 1;
+            }
+            if span < pairs.len() && pairs[span][0] <= xc {
                 mask[py * sw + px] = true;
             }
         }
@@ -294,12 +299,17 @@ fn collect_picture_groups<'a>(prims: &'a [Prim]) -> Vec<PictureGroup<'a>> {
     groups
 }
 
+/// Whether an HTML renderer can display the payload without a decoder from this build.
+fn browser_image_mime(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/bmp")
+}
+
 /// Prepares one payload, charging the mask scan work, the mask, decoded RGBA and re-encoded PNG
 /// to the chart's preparation allowance so several large clipped fills cannot accumulate memory
 /// or scan work before the SVG size check runs. Masks and intermediate buffers are released
 /// before returning.
 fn prepare_picture<'a>(group: &PictureGroup<'a>, prep_used: &mut usize, budget: usize) -> PreparedPicture<'a> {
-    if group.full {
+    if group.full && browser_image_mime(group.mime) {
         return PreparedPicture::Ready(ExportBytes::Original(group.data, group.mime));
     }
     let Some((sw, sh)) = picture_dimensions(group.data) else { return PreparedPicture::Omit };
@@ -317,14 +327,16 @@ fn prepare_picture<'a>(group: &PictureGroup<'a>, prep_used: &mut usize, budget: 
         return PreparedPicture::Exceeded;
     }
     *prep_used = prep_used.saturating_add(cost);
-    let mut mask = vec![false; pixels];
-    for draw in &group.draws {
-        mark_visible_pixels(&mut mask, sw, sh, draw.x, draw.y, draw.w, draw.h, draw.crop, draw.clip);
+    let mut mask = if group.full { vec![true; pixels] } else { vec![false; pixels] };
+    if !group.full {
+        for draw in &group.draws {
+            mark_visible_pixels(&mut mask, sw, sh, draw.x, draw.y, draw.w, draw.h, draw.crop, draw.clip);
+        }
     }
     if !mask.iter().any(|&visible| visible) {
         return PreparedPicture::Omit;
     }
-    if mask.iter().all(|&visible| visible) {
+    if mask.iter().all(|&visible| visible) && browser_image_mime(group.mime) {
         return PreparedPicture::Ready(ExportBytes::Original(group.data, group.mime));
     }
     let Some(mut pixels) = decode_rgba(group.data, sw, sh) else { return PreparedPicture::Omit };
@@ -779,6 +791,30 @@ mod tests {
         assert!(!svg.contains("clipPath"), "an uncropped picture needs no clip: {svg}");
     }
 
+    #[test]
+    fn a_full_source_tiff_is_reencoded_as_png() {
+        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let mut tiff = Vec::new();
+        image::DynamicImage::ImageRgba8(image).write_to(&mut std::io::Cursor::new(&mut tiff), image::ImageFormat::Tiff).expect("tiff");
+        let prim = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            data: std::sync::Arc::new(tiff),
+            mime: "image/tiff".into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
+        };
+        let exported = export_pictures(std::slice::from_ref(&prim));
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].1, "image/png");
+        match &exported[0].2 {
+            ExportBytes::Sanitized(png) => assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n"),
+            ExportBytes::Original(..) => panic!("a TIFF cannot stay original"),
+        }
+    }
     #[test]
     fn a_cropped_picture_prim_is_scaled_and_clipped_to_its_box() {
         let prim = Prim::Image {
