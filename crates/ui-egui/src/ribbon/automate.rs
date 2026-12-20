@@ -79,7 +79,7 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
     if recording {
         ui.painter().rect_stroke(__k.rect, 5.0, egui::Stroke::new(1.0, Tokens::get(ui.ctx()).accent), egui::StrokeKind::Inside);
         let name = app.ui.language.tr("Record Actions, recording");
-        __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &name));
+        __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     }
     if __k.clicked() {
         act(app, "automate.recordActions", json!({}));
