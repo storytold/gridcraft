@@ -368,8 +368,12 @@ class Format {
   getFill(): Fill {
     return new Fill(this.rangeAddress);
   }
-  getBorders(): Borders {
-    return new Borders(this.rangeAddress);
+  getBorders(): Border[] {
+    // The official declaration returns `RangeBorder[]`; keep `getRangeBorder(side)` for a
+    // direct lookup and give array callers every side the bridge can address.
+    return ["EdgeTop", "EdgeBottom", "EdgeLeft", "EdgeRight", "InsideHorizontal", "InsideVertical", "DiagonalDown", "DiagonalUp"].map(
+      (side) => new Border(this.rangeAddress, side),
+    );
   }
   getRangeBorder(index: string): Border {
     return new Border(this.rangeAddress, index);

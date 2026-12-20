@@ -49,6 +49,9 @@ struct Open {
     template: bool,
     /// The string mode the `${…}` expression returns to.
     return_mode: Mode,
+    /// A `(` that follows `if`/`while`/`for`/`with`: its `)` can be followed by a statement,
+    /// so a `/` there starts a regular expression.
+    control: bool,
 }
 
 struct Scan {
@@ -79,8 +82,12 @@ struct Scan {
     previous_at: Option<usize>,
     /// The run of identifier characters ending at `previous`, so a keyword can be recognised.
     word: String,
+    /// `word` follows a `.`, so it is a property name and never an expression keyword.
+    word_property: bool,
     /// Whitespace was seen since the last identifier character: the next one starts a new word.
     word_gap: bool,
+    /// The last significant character closed a control condition's `)`.
+    after_control: bool,
     saw_code: bool,
 }
 
@@ -109,7 +116,9 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         postfix: false,
         previous_at: None,
         word: String::new(),
+        word_property: false,
         word_gap: false,
+        after_control: false,
         saw_code: false,
     };
     s.run()?;
@@ -130,6 +139,8 @@ impl Scan {
 
     /// Remembers the last significant character and the identifier it ends, for the `/` heuristic.
     fn note(&mut self, c: char) {
+        let starts_word = (self.word.is_empty() || self.word_gap) && (c.is_alphanumeric() || c == '_' || c == '$');
+        let property = starts_word && self.previous == Some('.');
         // `++`/`--` is postfix when it follows something that ends an expression (`a++`): the pair
         // then ends one too, so `a++ / b` divides. After an operator it is unary (`a + +b`), which
         // starts an expression.
@@ -144,14 +155,19 @@ impl Scan {
         self.ends_expression = c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '`' | '\'' | '"' | '/') || doubled;
         self.postfix = doubled;
         self.previous = Some(c);
+        if c != ')' {
+            self.after_control = false;
+        }
         if c.is_alphanumeric() || c == '_' || c == '$' {
-            if self.word_gap {
+            if self.word_gap || self.word.is_empty() {
                 self.word.clear();
                 self.word_gap = false;
+                self.word_property = property;
             }
             self.word.push(c);
         } else {
             self.word.clear();
+            self.word_property = false;
             self.word_gap = false;
         }
     }
@@ -209,7 +225,7 @@ impl Scan {
                         let (line, column) = (self.line, self.column);
                         self.bump();
                         self.bump();
-                        self.open.push(Open { ch: '{', line, column, template: true, return_mode: Mode::Template });
+                        self.open.push(Open { ch: '{', line, column, template: true, return_mode: Mode::Template, control: false });
                         self.mode = Mode::Normal;
                         self.note('{');
                     } else {
@@ -267,7 +283,7 @@ impl Scan {
                 self.opened_at = (line, column);
                 self.word.clear();
             }
-            '/' if regex_starts(self.previous, &self.word, self.postfix) => {
+            '/' if regex_starts(self.previous, &self.word, self.postfix, self.after_control, self.word_property) => {
                 self.bump();
                 self.mode = Mode::Regex;
                 self.opened_at = (line, column);
@@ -286,15 +302,17 @@ impl Scan {
             }
             '(' | '[' | '{' => {
                 self.bump();
-                self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal });
+                let control = c == '(' && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
+                self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal, control });
                 self.saw_code = true;
                 self.note(c);
             }
             ')' | ']' | '}' => {
                 self.bump();
                 self.saw_code = true;
-                self.close(c, line, column)?;
+                let control = self.close(c, line, column)?;
                 self.note(c);
+                self.after_control = c == ')' && control;
             }
             _ => {
                 self.bump();
@@ -311,7 +329,7 @@ impl Scan {
         Ok(())
     }
 
-    fn close(&mut self, c: char, line: u32, column: u32) -> Result<(), SyntaxError> {
+    fn close(&mut self, c: char, line: u32, column: u32) -> Result<bool, SyntaxError> {
         let Some(top) = self.open.pop() else {
             return Err(SyntaxError::new(format!("`{c}` closes nothing"), line, column));
         };
@@ -327,7 +345,7 @@ impl Scan {
             self.mode = top.return_mode;
             self.note('}');
         }
-        Ok(())
+        Ok(top.ch == '(' && top.control)
     }
 
     fn finish(&mut self) -> Result<(), SyntaxError> {
@@ -357,9 +375,12 @@ impl Scan {
 /// character list is the set of places JavaScript's grammar allows an expression; `postfix` says
 /// the `+`/`-` before the slash closed `a++`/`a--`, which ends an expression rather than starting
 /// one.
-fn regex_starts(previous: Option<char>, word: &str, postfix: bool) -> bool {
-    if postfix {
+fn regex_starts(previous: Option<char>, word: &str, postfix: bool, after_control: bool, word_property: bool) -> bool {
+    if postfix || word_property {
         return false;
+    }
+    if after_control {
+        return true;
     }
     match previous {
         None => true,
@@ -406,6 +427,15 @@ pub(crate) fn check_name(name: &str) -> Result<&str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_condition_and_a_property_keyword_still_divide_or_start_a_regex() {
+        // `if (...)` is followed by a statement, so `/"/` is a regex literal there.
+        assert!(check("function main() { if (true) /\"/.test(\"x\"); }").is_ok());
+        // An expression parenthesis is followed by division, and a property named like a keyword
+        // (`x.of`) is not an expression keyword.
+        assert!(check("function main() { const d = (1 + 2) / 2; const x = {of: 4}; const n = x.of / 2; }").is_ok());
+    }
 
     #[test]
     fn a_comment_separates_keyword_words() {
