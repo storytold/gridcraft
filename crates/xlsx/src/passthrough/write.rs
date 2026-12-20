@@ -244,7 +244,7 @@ pub fn remap_query_table_part(data: &[u8], columns: Option<&HashMap<u32, u32>>, 
     // A kept part can be written in UTF-16: quick-xml reads UTF-8 only, so the part is decoded
     // first, as the sibling rewrites do.
     let data = crate::xml::to_utf8(data);
-    let Some((_, counts)) = walk_query_fields(data.as_ref(), columns, field_ids, None) else { return None };
+    let (_, counts) = walk_query_fields(data.as_ref(), columns, field_ids, None)?;
     walk_query_fields(data.as_ref(), columns, field_ids, Some(&counts)).map(|(xml, _)| xml)
 }
 
