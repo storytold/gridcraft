@@ -445,11 +445,8 @@ impl ScriptStore {
     }
 
     fn unique_id(&self, name: &str, records: &[ScriptRecord], skipped: &[String]) -> String {
-        let taken = |id: &str| {
-            records.iter().any(|r| r.id == id)
-                || skipped.iter().any(|s| s == id)
-                || self.exists_at(&PathBuf::from(format!("{id}.json")))
-        };
+        let taken =
+            |id: &str| records.iter().any(|r| r.id == id) || skipped.iter().any(|s| s == id) || self.exists_at(&PathBuf::from(format!("{id}.json")));
         let base = slug(name);
         if !taken(&base) {
             return base;
