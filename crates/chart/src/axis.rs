@@ -27,8 +27,10 @@ impl Scale {
     pub fn ticks(&self) -> Vec<f64> {
         if self.logarithmic {
             let first = self.min.log10().ceil() as i32;
-            let last = (self.max.log10().floor() as i32).min(first.saturating_add(50));
-            let ticks: Vec<_> = (first..=last).map(|e| 10f64.powi(e)).collect();
+            let last = self.max.log10().floor() as i32;
+            let count = (i64::from(last) - i64::from(first) + 1).max(1);
+            let stride = ((count + 50) / 51).max(1) as i32;
+            let ticks: Vec<_> = (0..count).step_by(stride as usize).map(|i| 10f64.powi(first + i as i32)).collect();
             return if ticks.is_empty() { vec![self.min, self.max] } else { ticks };
         }
         let span = self.max - self.min;
@@ -275,6 +277,13 @@ mod override_tests {
         assert!(scale.frac(-1.0).is_nan());
     }
 
+    #[test]
+    fn logarithmic_ticks_thin_across_the_full_exponent_range() {
+        let scale = Scale { min: 1e-30, max: 1e30, step: 1.0, logarithmic: true, reversed: false };
+        let ticks = scale.ticks();
+        assert!(ticks.len() <= 51, "at most 51 ticks: {}", ticks.len());
+        assert!(ticks.iter().any(|tick| *tick > 1e20), "the upper decades are not truncated: {:?}", ticks);
+    }
     #[test]
     fn manual_major_units_thin_ticks_across_the_full_axis() {
         let scale = Scale { min: 0.0, max: 1000.0, step: 1.0, logarithmic: false, reversed: false };
