@@ -334,8 +334,11 @@ fn draw_chart_picture(
     let format = image::ImageFormat::from_mime_type(mime);
     let Some(image) = cache.get_or_decode(data, mime, format) else { return };
     let Some((mut rgba, pw, ph)) = picture_pixels(image, Some(source), tw, th, alpha) else { return };
+    // The pixels cover only the visible slice, so the mask maps them across that slice's chart
+    // coordinates, not the full picture box.
+    let visible_chart = ((vx0 - xf.ox) / xf.k, (vy0 - xf.oy) / xf.k, vw / xf.k, vh / xf.k);
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
-        mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
+        mask_picture_to_polygon(&mut rgba, pw, ph, visible_chart, poly);
     }
     pg.image_rgba(Rect::new(vx0, vy0, vw, vh), &rgba, [pw, ph]);
 }
@@ -343,7 +346,8 @@ fn draw_chart_picture(
 /// The crop (`[left, top, right, bottom]`, percent) covering the destination fractions
 /// `(u0, v0, u1, v1)` of a picture's box.
 fn visible_source(source: Option<[f32; 4]>, (u0, v0, u1, v1): (f32, f32, f32, f32)) -> [f32; 4] {
-    let [l, t, r, b] = source.unwrap_or([0.0, 0.0, 100.0, 100.0]);
+    // `Prim::Image.source` is fractional (0–1), like `picture_pixels` expects.
+    let [l, t, r, b] = source.unwrap_or([0.0, 0.0, 1.0, 1.0]);
     let x = |f: f32| l + (r - l) * f.clamp(0.0, 1.0);
     let y = |f: f32| t + (b - t) * f.clamp(0.0, 1.0);
     [x(u0), y(v0), x(u1), y(v1)]
@@ -355,9 +359,9 @@ mod visible_source_tests {
 
     #[test]
     fn the_visible_fraction_maps_into_the_pictures_crop() {
-        assert_eq!(visible_source(None, (0.0, 0.0, 1.0, 1.0)), [0.0, 0.0, 100.0, 100.0]);
-        assert_eq!(visible_source(None, (0.0, 0.0, 0.5, 1.0)), [0.0, 0.0, 50.0, 100.0]);
-        assert_eq!(visible_source(Some([10.0, 20.0, 90.0, 80.0]), (0.5, 0.0, 1.0, 1.0)), [50.0, 20.0, 90.0, 80.0]);
+        assert_eq!(visible_source(None, (0.0, 0.0, 1.0, 1.0)), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(visible_source(None, (0.0, 0.0, 0.5, 1.0)), [0.0, 0.0, 0.5, 1.0]);
+        assert_eq!(visible_source(Some([0.1, 0.2, 0.9, 0.8]), (0.5, 0.0, 1.0, 1.0)), [0.5, 0.2, 0.9, 0.8]);
     }
 }
 
