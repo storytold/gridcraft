@@ -259,22 +259,10 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         // An `AlternateContent` wrapper (any namespace prefix) holds a controls block when the file
         // uses extension markup, so the picture must come before the wrapper to stay a worksheet
         // child.
-        // Only an element start counts: a cell text `="AlternateContent"` must not move the
-        // picture inside a `<c>` element. The wrapper is a worksheet child, so its tag follows the
-        // previous element's `>` (or the root's start).
-        let wrapper = xml.match_indices("AlternateContent").find_map(|(i, _)| {
-            let lt = xml[..i].rfind('<')?;
-            let name = &xml[lt + 1..i];
-            // An unprefixed element has an empty name; a cell text leaves spaces or quotes here.
-            let element = name.chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_' || c == '-');
-            (element && xml[..lt].trim_end().ends_with('>')).then_some(lt)
-        });
-        let pos = ["<oleObjects", "<controls", "<tableParts", "<extLst", "</worksheet>"]
-            .iter()
-            .filter_map(|tag| xml.find(tag))
-            .chain(wrapper)
-            .min()
-            .unwrap_or(xml.len());
+        // The picture is a worksheet child: it goes before the first child named here, whatever its
+        // namespace prefix, and a same-named element nested inside one (an OLE object's wrapper, a
+        // cell's text) is never considered.
+        let pos = worksheet_child_at(&xml, &["oleObjects", "controls", "tableParts", "extLst", "AlternateContent"]).unwrap_or(xml.len());
         xml.insert_str(pos, &bg_frag);
     }
     (xml, rels)
@@ -299,6 +287,39 @@ fn strip_picture(xml: &str) -> String {
     out
 }
 
+/// The offset of the first worksheet child whose local name is in `names`, however the element and
+/// its namespaces are prefixed. Only elements directly inside `<worksheet>` count, so a wrapper
+/// nested in an OLE object or a cell's text cannot move the picture out of the worksheet.
+fn worksheet_child_at(xml: &str, names: &[&str]) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut i = 0;
+    while let Some(p) = xml[i..].find('<').map(|p| i + p) {
+        if xml.len() <= p + 1 {
+            return None;
+        }
+        if xml[p..].starts_with("</") {
+            depth -= 1;
+            if depth <= 0 {
+                return None;
+            }
+            i = p + 2;
+            continue;
+        }
+        let end = xml[p..].find('>').map(|e| p + e)?;
+        let tag = &xml[p + 1..end];
+        let self_closing = tag.ends_with('/');
+        let name = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
+        let local = name.rsplit(':').next().unwrap_or(name);
+        if depth == 1 && names.contains(&local) {
+            return Some(p);
+        }
+        if !self_closing {
+            depth += 1;
+        }
+        i = end + 1;
+    }
+    None
+}
 /// Start of a `<picture` element however its namespace is prefixed: a kept sheet writes the prefix
 /// it was read with.
 fn find_picture(xml: &str) -> Option<usize> {

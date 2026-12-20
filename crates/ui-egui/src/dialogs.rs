@@ -192,8 +192,14 @@ impl Dialog {
         // Recommended PivotTables applies the suggestion it shows: choosing another index re-pins
         // the suggestion from the list, so OK never applies the one that was first.
         if self.name == "recommendedPivotTables" && key == "apply" {
-            let apply = value.as_u64().unwrap_or(0) as usize;
-            let picked = self.result.as_ref().and_then(|r| r.get("suggestions")).and_then(Json::as_array).and_then(|l| l.get(apply)).cloned();
+            // A truncated index would pin suggestion 0 for a value the engine rejects: only an
+            // index that converts exactly is a choice.
+            let apply = value.as_u64().and_then(|v| usize::try_from(v).ok());
+            if let Some(i) = apply {
+                self.list_index = i;
+            }
+            let picked =
+                apply.and_then(|i| self.result.as_ref().and_then(|r| r.get("suggestions")).and_then(Json::as_array).and_then(|l| l.get(i)).cloned());
             match picked {
                 Some(sug) => {
                     self.values.insert("suggestion".into(), sug);
