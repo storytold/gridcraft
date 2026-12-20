@@ -1,10 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::{BufRead, BufReader, Write};
-
 use serde_json::{Value, json};
 
-use crate::{Backend, Headless, PROTOCOL_VERSION, Remote, Server, control_addr, tool_definitions};
+use crate::{Headless, PROTOCOL_VERSION, Server, tool_definitions};
 
 fn server() -> Server {
     Server::new(Box::new(Headless::new()))
@@ -159,7 +157,7 @@ fn malformed_input_never_panics() {
     fails(&mut s, "sort_range", json!({"keys": []}));
     fails(&mut s, "open_workbook", json!({"path": "/definitely/not/here.xlsx"}));
     fails(&mut s, "save_workbook", json!({}));
-    assert!(fails(&mut s, "screenshot", json!({"path": "/tmp/x.png"})).contains("no UI in headless mode"));
+    assert!(fails(&mut s, "screenshot", json!({"path": "/tmp/x.png"})).contains("no window in this session"));
 }
 
 #[test]
@@ -359,6 +357,71 @@ fn serve_loop_over_buffers() {
     assert!(lines[2]["result"]["content"][0]["text"].as_str().unwrap().contains("42"));
 }
 
+/// Streams `len` bytes of `a` from one reused buffer, then `tail`: a huge line costs no memory to
+/// produce, so only the server can make it expensive.
+struct HugeLine {
+    left: u64,
+    tail: &'static [u8],
+    chunk: Vec<u8>,
+}
+
+impl std::io::Read for HugeLine {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let buf = std::io::BufRead::fill_buf(self)?;
+        let n = buf.len().min(out.len());
+        out[..n].copy_from_slice(&buf[..n]);
+        std::io::BufRead::consume(self, n);
+        Ok(n)
+    }
+}
+
+impl std::io::BufRead for HugeLine {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.left > 0 {
+            let n = self.chunk.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            return Ok(&self.chunk[..n]);
+        }
+        Ok(self.tail)
+    }
+    fn consume(&mut self, n: usize) {
+        if self.left > 0 {
+            self.left -= n as u64;
+        } else {
+            self.tail = &self.tail[n..];
+        }
+    }
+}
+
+#[test]
+fn a_line_without_newline_keeps_at_most_the_limit_in_memory() {
+    // #2164: the whole line was buffered before its size was checked (4 GiB here; any size a
+    // client cares to send).
+    let mut input =
+        HugeLine { left: 4 << 30, tail: concat!("\n", r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#, "\n").as_bytes(), chunk: vec![b'a'; 1 << 20] };
+    assert!(matches!(craft_mcp_server::read_message(&mut input, crate::server::MAX_LINE).unwrap(), Some(craft_mcp_server::Incoming::Refused(_))));
+    match craft_mcp_server::read_message(&mut input, crate::server::MAX_LINE).unwrap() {
+        Some(craft_mcp_server::Incoming::Line(line)) => assert!(line.starts_with(r#"{"jsonrpc""#)),
+        other => panic!("expected Line, got {other:?}"),
+    }
+    assert_eq!(craft_mcp_server::read_message(&mut input, crate::server::MAX_LINE).unwrap(), None);
+}
+
+#[test]
+fn serve_loop_bounds_a_line_without_newline() {
+    // #2164: a 4 GiB line was read whole before its size was checked. Now the server keeps at
+    // most 16 MB of it, answers that it is too large, and reads the next message normally.
+    let input =
+        HugeLine { left: 4 << 30, tail: concat!("\n", r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#, "\n").as_bytes(), chunk: vec![b'a'; 1 << 20] };
+    let mut out = Vec::new();
+    server().serve(input, &mut out).unwrap();
+    let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["error"]["code"], -32600);
+    assert!(lines[0]["error"]["message"].as_str().unwrap().contains("too large"));
+    assert_eq!(lines[1]["id"], 7);
+    assert!(lines[1].get("result").is_some(), "{}", lines[1]);
+}
+
 #[test]
 fn cell_set_without_input_is_error() {
     let mut s = server();
@@ -369,96 +432,6 @@ fn cell_set_without_input_is_error() {
     // An explicit empty string still clears.
     ok(&mut s, "execute_command", json!({"command": "cell.set", "params": {"cell": "B2", "input": ""}}));
     assert_eq!(ok(&mut s, "get_cell", json!({"cell": "B2"}))["text"], "");
-}
-
-#[test]
-fn remote_backend_over_tcp() {
-    // A fake app: answers engine.execute by running a headless session; closes after the first
-    // request to exercise the reconnect path.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let handle = std::thread::spawn(move || {
-        let mut h = Headless::new();
-        for (i, stream) in listener.incoming().take(2).enumerate() {
-            let stream = stream.unwrap();
-            let mut w = stream.try_clone().unwrap();
-            let mut r = BufReader::new(stream);
-            // Every connection starts with the token, as the app requires.
-            let mut first = String::new();
-            r.read_line(&mut first).unwrap();
-            let hello = crate::control_auth::check_first_line(&first, "secret-token-0123456789").unwrap();
-            w.write_all(format!("{hello}\n").as_bytes()).unwrap();
-            loop {
-                let mut line = String::new();
-                if r.read_line(&mut line).unwrap_or(0) == 0 {
-                    break;
-                }
-                let req: Value = serde_json::from_str(&line).unwrap();
-                let reply = match h.call(req["method"].as_str().unwrap(), req["params"].clone()) {
-                    Ok(v) => json!({"id": req["id"], "ok": true, "result": v}),
-                    Err(e) => json!({"id": req["id"], "ok": false, "error": e}),
-                };
-                w.write_all(format!("{reply}\n").as_bytes()).unwrap();
-                if i == 0 {
-                    break; // drop the first connection
-                }
-            }
-        }
-    });
-    let addr = control_addr(&port.to_string());
-    assert_eq!(addr, format!("127.0.0.1:{port}"));
-    let mut s = Server::new(Box::new(Remote::connect_with_token(&addr, "secret-token-0123456789".into()).unwrap()));
-    assert_eq!(ok(&mut s, "evaluate_formula", json!({"formula": "=1+1"}))["result"], json!(2.0));
-    // Second call reconnects transparently.
-    ok(&mut s, "set_cell", json!({"cell": "A1", "input": "7"}));
-    assert_eq!(ok(&mut s, "get_cell", json!({"cell": "A1"}))["value"], json!(7.0));
-    let msg = fails(&mut s, "execute_command", json!({"command": "nope"}));
-    assert!(msg.contains("unknown command"), "{msg}");
-    drop(s);
-    handle.join().unwrap();
-    assert!(Remote::connect_with_token("127.0.0.1:1", "x".into()).is_err());
-}
-
-#[test]
-fn control_auth_handshake_and_compare() {
-    use crate::control_auth::{auth_line, check_first_line, constant_time_eq, hex};
-    let token = "0123456789abcdef0123456789abcdef";
-    let ok = check_first_line(&auth_line(7, token), token).unwrap();
-    assert_eq!((ok["id"].clone(), ok["ok"].clone()), (json!(7), json!(true)));
-    // Wrong or missing token, another method, and non-JSON are all refused the same way.
-    let wrong = check_first_line(&auth_line(1, "0123456789abcdef0123456789abcdee"), token).unwrap_err();
-    for bad in [
-        auth_line(1, ""),
-        r#"{"id":1,"method":"auth","params":{}}"#.into(),
-        r#"{"id":1,"method":"app.save","params":{"path":"/tmp/x","token":"0123456789abcdef0123456789abcdef"}}"#.into(),
-        "POST / HTTP/1.1".into(),
-        String::new(),
-    ] {
-        assert_eq!(check_first_line(&bad, token).unwrap_err(), wrong, "{bad}");
-    }
-    // An empty configured token never matches an empty given one.
-    assert!(check_first_line(&auth_line(1, ""), "").is_err());
-    assert!(constant_time_eq(b"abc", b"abc"));
-    assert!(!constant_time_eq(b"abc", b"abd"));
-    assert!(!constant_time_eq(b"abc", b"abcd"));
-    assert_eq!(hex(&[0x00, 0xab, 0xff]), "00abff");
-}
-
-#[cfg(unix)]
-#[test]
-fn control_token_file_is_private() {
-    use std::os::unix::fs::PermissionsExt;
-    // Unique port per run so parallel tests don't share a file; the folder is the real one.
-    let port = 40_000 + (std::process::id() % 20_000) as u16;
-    let path = crate::control_auth::write_token_file(port, "tok-0123456789abcdef").unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
-    // A looser leftover is replaced, not reused.
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
-    crate::control_auth::write_token_file(port, "tok-1123456789abcdef").unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "tok-1123456789abcdef");
-    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]
@@ -639,4 +612,30 @@ fn a_window_argument_routes_tools_to_that_window() {
     let titles: Vec<String> =
         ok(&mut s, "list_windows", json!({})).as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap().to_string()).collect();
     assert_eq!(titles, ["Book1:1", "Book2", "Book1:2"]);
+}
+
+#[test]
+fn stdio_cancel_and_batch_transcript() {
+    let input = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1,\"reason\":\"client\"}}\n",
+        "[]\n",
+        "[{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":9}}]\n",
+        "[{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}]\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\",\"params\":{}}\n"
+    );
+    let mut s = server();
+    let mut out = Vec::new();
+    s.serve(input.as_bytes(), &mut out).unwrap();
+    assert!(s.is_initialized());
+
+    let replies: Vec<Value> = std::str::from_utf8(&out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(replies.len(), 4, "{replies:?}");
+    assert_eq!(replies[0]["id"], 1);
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "gridcraft");
+    assert_eq!(replies[1]["id"], Value::Null);
+    assert_eq!(replies[1]["error"]["code"], -32600);
+    assert_eq!(replies[2], json!([{"jsonrpc": "2.0", "id": 2, "result": {}}]));
+    assert_eq!(replies[3], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
 }

@@ -94,3 +94,67 @@ fn hidden_objects_do_not_take_clicks() {
     assert_eq!(h.state().selected_object, None);
     assert_eq!(active_cell(&h), CellRef::parse("E4").unwrap(), "the click selects the cell under the hidden rectangle");
 }
+
+#[test]
+fn zero_width_shape_outlines_paint_a_device_pixel_at_each_zoom() {
+    let mut session = Session::new();
+    session.new_workbook();
+    let fixtures = [
+        ("rectangle", "B2", "1759BD", Some(0.0), false),
+        ("line", "B4", "2468AC", Some(0.0), false),
+        ("rectangle", "D2", "53A795", Some(0.0), true),
+        ("rectangle", "D4", "7A4125", Some(0.125), false),
+        ("rectangle", "F2", "9967E3", None, false),
+    ];
+    for (kind, at, line, _, _) in fixtures {
+        session.execute("insert.shape", json!({"kind": kind, "at": at, "width": 26, "height": 18, "line": line, "fill": "123456"})).unwrap();
+    }
+    let doc = session.doc_mut().unwrap();
+    let sheet = std::sync::Arc::make_mut(&mut doc.wb).sheet_mut(0).unwrap();
+    for (shape, (_, _, _, width, no_line)) in sheet.shapes.iter_mut().zip(fixtures) {
+        shape.format.line_width_pt = width;
+        shape.format.no_line = no_line;
+        if no_line {
+            shape.fill = gridcraft_engine::model::Color::Rgb(0x654321);
+        }
+    }
+    session.execute("selection.set", json!({"range": "A1"})).unwrap();
+    let builder = crate::common::builder().with_size(vec2(1200.0, 800.0)).with_pixels_per_point(2.0);
+    let mut h = crate::common::harness_with(builder, crate::common::app(session), 4);
+
+    let mut previous_thin_width = 0.0;
+    for zoom in [100, 200] {
+        h.state_mut().run("view.zoom", json!({"percent": zoom})).unwrap();
+        h.run_steps(3);
+        let output = h.output(); // The harness handles the frame's texture delta.
+        assert_eq!(output.pixels_per_point, 2.0);
+        let width = |color| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Rect(rect) if rect.stroke.color == color => Some(rect.stroke.width),
+                    Shape::LineSegment { stroke, .. } if stroke.color == color => Some(stroke.width),
+                    _ => None,
+                })
+                .expect("the shape emits its outline stroke")
+        };
+        for color in [Color32::from_rgb(0x17, 0x59, 0xBD), Color32::from_rgb(0x24, 0x68, 0xAC)] {
+            assert_eq!(width(color) * output.pixels_per_point, 1.0, "zero-width outline at {zoom}%");
+        }
+        let thin = width(Color32::from_rgb(0x7A, 0x41, 0x25));
+        assert!(thin > previous_thin_width && thin * output.pixels_per_point < 1.0, "positive subpixel width at {zoom}%");
+        previous_thin_width = thin;
+        assert_eq!(width(Color32::from_rgb(0x99, 0x67, 0xE3)), 1.0, "legacy default width at {zoom}%");
+
+        let hidden = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Rect(rect) if rect.fill == Color32::from_rgb(0x65, 0x43, 0x21) => Some(rect.rect),
+                _ => None,
+            })
+            .expect("the no-line shape keeps its fill");
+        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, Shape::Rect(rect) if rect.rect == hidden && !rect.stroke.is_empty())));
+    }
+}
