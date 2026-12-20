@@ -102,7 +102,7 @@ pub(super) struct Mark<'a> {
 }
 
 /// The marker point `j` asks for, `None` when it keeps the series' marker or hides it.
-pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgba) -> Option<Mark<'a>> {
+pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, series_color: Rgba) -> Option<Mark<'a>> {
     let p = point(chart, si, j)?;
     if p.marker.is_none() && p.marker_size.is_none() && !(paint_only(p) && marker_visible(chart, si, p)) {
         return None;
@@ -116,10 +116,11 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgb
     let fill = match p.fill_color.or_else(|| spec.and_then(|s| s.marker_fill)) {
         Some(c) => Some(c),
         None if spec.is_some_and(|s| s.marker_no_fill) => None,
-        None => Some(color),
+        None => Some(series_color),
     };
+    let inherited_width = spec.and_then(|s| s.marker_border_width.or(s.border_width)).unwrap_or(1.0);
     let stroke = match p.line_color {
-        Some(c) => Some((c, p.line_width.unwrap_or(1.0))),
+        Some(c) => Some((c, p.line_width.unwrap_or(inherited_width))),
         None if p.line_width.is_some() => {
             // Width-only overrides keep the marker border colour the base marker draws.
             let has_border_width = spec.and_then(|s| s.marker_border_width.or(s.border_width)).is_some();
@@ -135,6 +136,9 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgb
                 (Some(c), w) => Some((c, w.unwrap_or(1.0))),
                 (None, Some(w)) => Some((DARK_TEXT, w)),
                 (None, None) if spec.is_some_and(|s| s.marker_no_fill) => Some((DARK_TEXT, 1.0)),
+                (None, None) if matches!(symbol, "cross" | "plus" | "dash") => {
+                    Some((spec.map_or(series_color, |s| s.marker_fill.unwrap_or(series_color)), 0.75))
+                }
                 (None, None) => Some((WHITE, 0.75)),
             }
         }
