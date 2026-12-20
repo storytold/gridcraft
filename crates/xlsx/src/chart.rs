@@ -1171,12 +1171,19 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
                     // stop needs the stored workbook colour. RGB stops already carry their real
                     // (possibly edited) colour. Positions are matched after the model's stop
                     // normalization, so differing stop counts still line up.
-                    for stop in &mut gradient.stops {
+                    let same_count = gradient.stops.len() == stored.stops.len();
+                    for (index, stop) in gradient.stops.iter_mut().enumerate() {
                         if !scheme.iter().any(|(pos, is_scheme)| *is_scheme && *pos == stop.pos) {
                             continue;
                         }
-                        let nearest = stored.stops.iter().min_by_key(|old| (old.pos as i32 - stop.pos as i32).abs());
-                        if let Some(old) = nearest {
+                        // Equal stop counts keep their identity as the native list reorders or
+                        // moves positions; otherwise match by the nearest stored position.
+                        let old = if same_count {
+                            stored.stops.get(index)
+                        } else {
+                            stored.stops.iter().min_by_key(|old| (old.pos as i32 - stop.pos as i32).abs())
+                        };
+                        if let Some(old) = old {
                             stop.color = old.color;
                         }
                     }
@@ -1476,8 +1483,9 @@ fn read_gradient_stop(gs: &El) -> Option<ChartGradientStop> {
     let rgb = color.resolve(&Default::default())?;
     let color_el = gs.child("srgbClr").or_else(|| gs.child("schemeClr")).or_else(|| gs.child("sysClr"))?;
     let alpha = color_el.child_val("alpha").and_then(|value| value.parse::<f32>().ok()).map(|value| (value / 1000.0).round().clamp(0.0, 100.0) as u8);
-    // `a:gs@pos` is in 1000ths of a percent; the model keeps permille.
-    let pos = ((pos + 50) / 100).min(1000) as u16;
+    // `a:gs@pos` is in 1000ths of a percent; the model keeps permille. Clamped before the
+    // addition so a malformed large value cannot overflow.
+    let pos = ((pos.min(100_000) + 50) / 100).min(1000) as u16;
     Some(ChartGradientStop { pos, color: [rgb[0], rgb[1], rgb[2], 255], alpha })
 }
 
@@ -1757,7 +1765,8 @@ fn gradient_scheme_stops(part: &El) -> Vec<(u16, bool)> {
         list.kids("gs")
             .filter_map(|gs| {
                 let pos = gs.attr_u32("pos")?;
-                Some((((pos + 50) / 100).min(1000) as u16, gs.children.iter().any(|c| c.name == "schemeClr")))
+                let normalized = ((pos.min(100_000) + 50) / 100).min(1000) as u16;
+                Some((normalized, gs.children.iter().any(|c| c.name == "schemeClr")))
             })
             .collect()
     })
