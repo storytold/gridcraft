@@ -580,7 +580,9 @@ impl KeptReader {
     /// `columns_numbered` says the file gave every column of the table part an `id`, which lets
     /// saving rewrite the query fields' `tableColumnId` values onto the ids the table is written
     /// with (see [`crate::passthrough::write_table_rels`]).
-    pub fn table(&mut self, cx: &mut Ctx<'_>, part: &str, columns_numbered: bool) -> Option<Arc<Preserved>> {
+    /// Returns the validated graph with the bytes and part slots it used; the caller charges them
+    /// with [`Self::accept_table`] only when it keeps the binding.
+    pub fn table(&mut self, cx: &mut Ctx<'_>, part: &str, columns_numbered: bool) -> Option<(Arc<Preserved>, usize, usize)> {
         if !self.on {
             return None;
         }
@@ -616,13 +618,17 @@ impl KeptReader {
                 && p.parts.iter().find(|q| q.name == r.target).is_some_and(|q| crate::read::query_table_part_valid(&q.data))
         });
         if valid {
-            self.table_budget = self.table_budget.saturating_sub(spent);
-            self.table_parts_left = self.table_parts_left.saturating_sub(spent_parts);
             p.table_columns_numbered = columns_numbered;
         } else {
             p = Preserved::default();
         }
-        (!p.is_empty()).then(|| Arc::new(p))
+        (!p.is_empty()).then_some((Arc::new(p), spent, spent_parts))
+    }
+
+    /// Charges the workbook's table-query allowance for a graph the caller kept.
+    pub fn accept_table(&mut self, spent: usize, spent_parts: usize) {
+        self.table_budget = self.table_budget.saturating_sub(spent);
+        self.table_parts_left = self.table_parts_left.saturating_sub(spent_parts);
     }
 
     #[allow(clippy::too_many_arguments)]

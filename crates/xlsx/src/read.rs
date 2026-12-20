@@ -458,24 +458,28 @@ fn is_query_table_rel(r: &gridcraft_model::PreservedRel) -> bool {
     r.rel_type.rsplit('/').next().is_some_and(|kind| kind.eq_ignore_ascii_case("queryTable"))
 }
 
-/// The query text of a kept table graph when every direct `queryTable` target is valid, else None.
-fn kept_query_text(p: &gridcraft_model::Preserved) -> Option<String> {
+/// The round-tripped query text and whether any direct query table names a connection, when every
+/// direct target of the kept graph is valid; None otherwise.
+fn kept_query_info(p: &gridcraft_model::Preserved) -> Option<(String, bool)> {
     let direct: Vec<&gridcraft_model::PreservedRel> = p.rels.iter().filter(|r| !r.external && is_query_table_rel(r)).collect();
     if direct.is_empty() {
         return None;
     }
     let mut text = None;
+    let mut names_connection = false;
     for r in direct {
         let q = p.parts.iter().find(|q| q.name == r.target)?;
         if !query_table_part_valid(&q.data) {
             return None;
         }
+        let data = crate::xml::to_utf8(&q.data);
+        let part = std::str::from_utf8(&data).ok()?;
+        names_connection |= query_names_connection(part);
         if text.is_none() {
-            let data = crate::xml::to_utf8(&q.data);
-            text = std::str::from_utf8(&data).ok().map(str::to_string);
+            text = Some(part.to_string());
         }
     }
-    text
+    text.map(|text| (text, names_connection))
 }
 
 /// A table part owns the query table it defines, so it is kept with the table rather than with the
@@ -491,18 +495,17 @@ fn keep_table_queries(
 ) {
     for (i, (part, numbered)) in table_parts.iter().enumerate() {
         let Some(t) = sheet.tables.get_mut(i) else { continue };
-        let mut preserved = kept.table(cx, part, *numbered);
-        let query_text = preserved.as_deref().and_then(kept_query_text);
-        if query_text.is_none() {
-            preserved = None;
-        }
-        t.preserved = preserved;
-        let has_query_connection = query_text.as_deref().is_some_and(query_names_connection);
-        if (t.connection_id.is_some() || has_query_connection) && !connections_kept {
-            cx.warn(format!("table \"{}\": its data connections were not kept; the table was kept as a plain table", t.name));
-            make_table_plain(t);
-        } else if let Some(text) = query_text {
-            t.query_table = Some(text);
+        let graph = kept.table(cx, part, *numbered);
+        let info = graph.as_ref().and_then(|(p, _, _)| kept_query_info(p));
+        if let (Some((graph, spent, spent_parts)), Some((text, query_names_connection))) = (graph, info) {
+            if (t.connection_id.is_some() || query_names_connection) && !connections_kept {
+                cx.warn(format!("table \"{}\": its data connections were not kept; the table was kept as a plain table", t.name));
+                make_table_plain(t);
+            } else {
+                kept.accept_table(spent, spent_parts);
+                t.preserved = Some(graph);
+                t.query_table = Some(text);
+            }
         } else if t.table_type.as_deref() == Some("queryTable") {
             cx.warn(format!("table \"{}\": its query table could not be kept; the table was kept as a plain table", t.name));
             make_table_plain(t);
@@ -537,10 +540,11 @@ fn restore_table_queries(
     wb: &mut Workbook,
     pending: Vec<(usize, Vec<crate::sheet_read::TablePartInfo>)>,
 ) {
-    let connections_kept = wb
-        .preserved
-        .as_deref()
-        .is_some_and(|p| p.rels.iter().any(|r| r.rel_type.ends_with("/connections") && p.parts.iter().any(|q| q.name == r.target)));
+    let connections_kept = wb.preserved.as_deref().is_some_and(|p| {
+        p.rels.iter().any(|r| {
+            r.rel_type.rsplit('/').next().is_some_and(|kind| kind.eq_ignore_ascii_case("connections")) && p.parts.iter().any(|q| q.name == r.target)
+        })
+    });
     for (si, parts) in pending {
         if let Some(sheet) = wb.sheet_mut(si) {
             keep_table_queries(kept, cx, sheet, &parts, connections_kept);
