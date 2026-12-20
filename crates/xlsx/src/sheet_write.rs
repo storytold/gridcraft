@@ -858,7 +858,7 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
     let at = to_craft_cell_ref(c);
     if let Some(picture) = picture {
         let vm = out.cell_pictures.index(picture);
-        return CraftCell { at, style, value: CraftValue::Error(CraftCellError::Value), value_metadata: Some(vm), ..Default::default() };
+        return CraftCell { at, style, value: CraftValue::Error(CraftCellError::Value), value_metadata: Some(vm), phonetic, ..Default::default() };
     }
     let formula = if ov.is_some() { None } else { cell.and_then(|x| x.formula.as_ref()) };
     let py_text = if ov.is_some() || formula.is_some() {
