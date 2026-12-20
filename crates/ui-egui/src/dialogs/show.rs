@@ -605,7 +605,7 @@ pub(super) fn enter_activated(ui: &egui::Ui, resp: &egui::Response) {
 }
 
 fn enter_used_id() -> egui::Id {
-    egui::Id::new("dialog.enter-used")
+    egui::Id::unique("dialog.enter-used")
 }
 
 /// Draws the standard OK and Cancel button row, consuming unmodified Enter on confirmation (#2189).
