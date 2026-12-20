@@ -1131,6 +1131,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "(No suggestions)" => "(Nenhuma sugestão)",
         "Ignore Once" => "Ignorar uma vez",
         "Add to Dictionary" => "Adicionar ao dicionário",
+        "contains" => "contém",
+        "Run macro '{name}'? It {reason}." => "Executar macro '{name}'? Ela {reason}.",
         "Change" => "Alterar",
         "Change All" => "Alterar todas",
         "$ English (United States)" => "$ Inglês (Estados Unidos)",

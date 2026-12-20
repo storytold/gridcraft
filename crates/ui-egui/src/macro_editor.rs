@@ -320,7 +320,7 @@ pub fn summary(st: &Step, lang: Language) -> String {
                 CompareOp::Le => "≤",
                 CompareOp::Empty => return lang.tr("If {cell} is empty").replace("{cell}", cell),
                 CompareOp::NotEmpty => return lang.tr("If {cell} isn't empty").replace("{cell}", cell),
-                CompareOp::Contains => "contains",
+                CompareOp::Contains => lang.tr("contains"),
             };
             lang.tr_fill("If {cell} {op} {value}", &[("cell", cell), ("op", op), ("value", &short(value))])
         }
