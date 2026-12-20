@@ -103,7 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Calculation Options",
             ["Formulas", "Calculation"],
             None,
-            "{mode?: automatic|automaticExceptTables|manual, iterative?: bool (Enable iterative calculation), maxIterations?: 1–32767 (100), maxChange?: number (0.001), precisionAsDisplayed?: bool (Set precision as displayed: numbers are stored as their format shows them; turning it on rounds every number constant permanently), date1904?: bool (Use 1904 date system: dates count from 1 January 1904; stored numbers are kept, so a date constant shows a date 1462 days later, and formulas are recalculated in the new system)} → the settings. File › Options › Formulas › Calculation options; stored in the workbook.",
+            "{mode?: automatic|automaticExceptTables|manual, iterative?: bool (Enable iterative calculation), maxIterations?: 1–32767 (100), maxChange?: number (0.001), precisionAsDisplayed?: bool (Set precision as displayed: numbers are stored as their format shows them; turning it on rounds every number constant permanently), date1904?: bool (Use 1904 date system: dates count from 1 January 1904; stored numbers are kept, so a date constant shows a date 1462 days later, and formulas are recalculated in the new system; another value is refused)} → the settings. File › Options › Formulas › Calculation options; stored in the workbook.",
             has_doc,
             calc_options
         ),
@@ -1145,6 +1145,12 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
         Some("automatic" | "Automatic") => Some(CalcMode::Automatic),
         _ => None,
     };
+    // Use 1904 date system is checked before anything changes: a value that isn't true or false is
+    // refused, so a refused call leaves the workbook as it was (`null` is no change).
+    let date1904 = match p.get("date1904").filter(|v| !v.is_null()) {
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad("formulas.calculationOptions", "`date1904` must be true or false"))?),
+        None => None,
+    };
     edit(s, |cx| {
         let before = cx.wb.calc.clone();
         let date_system = cx.wb.date_system;
@@ -1169,7 +1175,7 @@ fn calc_options(s: &mut Session, p: &Json) -> Result<Json> {
         }
         // Use 1904 date system: stored numbers stay as they are, as in Excel, so the same serial
         // shows another date; formulas are recalculated in the new system below.
-        if let Some(v) = bool_param(p, "date1904") {
+        if let Some(v) = date1904 {
             cx.wb.date_system = if v { DateSystem::D1904 } else { DateSystem::D1900 };
         }
         let c = &cx.wb.calc;

@@ -133,14 +133,24 @@ fn other_open_workbooks_keep_their_own_system() {
 }
 
 #[test]
-fn empty_params_report_the_date_system_and_change_nothing() {
+fn empty_params_report_the_date_system_and_a_value_that_is_not_a_switch_is_refused() {
     let mut s = measured_book();
     let r = s.execute("formulas.calculationOptions", json!({})).unwrap();
     assert_eq!(r["date1904"], false);
     assert_eq!(s.execute("file.options", json!({})).unwrap()["calculation"]["date1904"], false);
-    // A value that isn't a boolean is ignored, like the other switches.
-    s.execute("formulas.calculationOptions", json!({"date1904": "yes"})).unwrap();
-    s.execute("formulas.calculationOptions", json!({"date1904": 1})).unwrap();
+    // A value that isn't true or false is refused by name, and nothing changes, not even the
+    // settings sent with it; `null` is no change.
+    for bad in [json!({"date1904": "yes"}), json!({"date1904": 1}), json!({"date1904": [true]}), json!({"date1904": "true", "iterative": true})] {
+        let e = s.execute("formulas.calculationOptions", bad.clone()).unwrap_err();
+        assert!(matches!(e, crate::EngineError::BadParams { .. }) && e.to_string().contains("date1904"), "{bad}: {e}");
+    }
+    s.execute("formulas.calculationOptions", json!({"date1904": null})).unwrap();
+    assert_eq!(s.execute("formulas.calculationOptions", json!({})).unwrap(), r, "nothing changed");
     assert_eq!(system(&s), DateSystem::D1900);
     assert_eq!(measured(&s), IN_1900);
+    // The settings the command reports go back in as they are, `date1904` among them.
+    s.execute("formulas.calculationOptions", json!({"date1904": true})).unwrap();
+    let on = s.execute("formulas.calculationOptions", json!({})).unwrap();
+    assert_eq!(s.execute("formulas.calculationOptions", on.clone()).unwrap(), on);
+    assert_eq!(system(&s), DateSystem::D1904);
 }
