@@ -171,6 +171,14 @@ fn crossjoin_allows_distinct_model_columns_with_the_same_name() {
                 columns: vec![ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) }],
                 rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
             },
+            ModelTable {
+                name: "Items".into(),
+                columns: vec![
+                    ModelColumn { name: "Item".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Rank".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("A".into()), Scalar::Integer(1)]],
+            },
         ],
         relationships: Vec::new(),
         measures: Vec::new(),
@@ -185,6 +193,12 @@ fn crossjoin_allows_distinct_model_columns_with_the_same_name() {
     assert_eq!(table.columns.len(), 2);
     assert_eq!(table.rows.len(), 4);
     assert!(run("CROSSJOIN(VALUES(Sales[ProductKey]), VALUES(Sales[ProductKey]))").is_err(), "the same model column twice stays ambiguous");
+    // A model table's columns keep resolving through its lineage, while an appended derived column
+    // named like a model column stays anonymous.
+    let model_table = run("CROSSJOIN(Items, ROW(\"X\", 1))").expect("model table crossjoin");
+    assert_eq!(model_table.column_origin(1), Some((2, 1)), "Items[Rank] keeps its model identity");
+    let appended = run("CROSSJOIN(ADDCOLUMNS(ALL(Items[Item]), \"Rank\", 99), ROW(\"X\", 1))").expect("appended rank crossjoin");
+    assert!(appended.column_origin(1).is_none(), "the appended Rank column must stay derived");
 }
 
 #[test]

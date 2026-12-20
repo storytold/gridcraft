@@ -419,11 +419,25 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
             let Some(index) = table.lineage else {
                 return Err(EvalError::new("a filter table needs a source table"));
             };
+            let mut columns: Vec<usize> = Vec::new();
+            let mut positions: Vec<usize> = Vec::new();
             for (position, column) in table.columns.iter().enumerate() {
                 let Some(model_column) = ev.model().column_index(index, &column.name) else { continue };
-                let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                filters.remove_column(index, model_column);
-                filters.set(index, model_column, keys);
+                columns.push(model_column);
+                positions.push(position);
+            }
+            for column in &columns {
+                filters.remove_column(index, *column);
+            }
+            if columns.len() > 1 {
+                let rows = table
+                    .rows
+                    .iter()
+                    .map(|row| positions.iter().map(|position| ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank))).collect());
+                filters.push_tuples(index, columns, rows)?;
+            } else if let Some((position, column)) = positions.first().zip(columns.first()) {
+                let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+                filters.set(index, *column, keys);
             }
             Ok(())
         }

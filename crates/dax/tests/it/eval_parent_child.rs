@@ -310,7 +310,9 @@ mod inner {
         assert!(error.contains("text or an integer"), "{error}");
         // A parent of a different type than its ID is rejected as well.
         let error = table(vec![vec![Scalar::Integer(1), Scalar::String("root".into())]], "Int64", "String").expect_err("mixed types");
-        assert!(error.contains("like the ID"), "{error}");
+        assert!(error.contains("integer like the ID"), "{error}");
+        let error = table(vec![vec![Scalar::String("1".into()), Scalar::Integer(1)]], "String", "Int64").expect_err("mixed types");
+        assert!(error.contains("text like the ID"), "{error}");
         // The declared column types must agree even when every parent is BLANK.
         let error = table(vec![vec![Scalar::Integer(1), Scalar::Blank]], "Int64", "String").expect_err("mismatched declared types");
         assert!(error.contains("like the ID"), "{error}");

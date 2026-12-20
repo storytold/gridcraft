@@ -14,7 +14,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use super::super::FilterContext;
@@ -301,7 +301,10 @@ fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef, fil
     } else {
         (0..table.columns.len()).find(|&index| table.column_origin(index) == Some((column.table, column.column)))
     };
-    ColumnAccess { name: column.name.clone(), direct, related: related_links(ev, table, column.table, column.column, filters), by_name }
+    // A locally resolved column never needs a relationship search (which would also explore the
+    // graph for a same-table target and can be expensive on dense models).
+    let related = if direct.is_some() || by_name.is_some() { Vec::new() } else { related_links(ev, table, column.table, column.column, filters) };
+    ColumnAccess { name: column.name.clone(), direct, related, by_name }
 }
 
 /// The active relationships that can supply `target_column` of `target` from a row of `table`,
@@ -309,88 +312,110 @@ fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef, fil
 /// both activation and direction instead of only the model's static flags.
 fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_column: usize, filters: &FilterContext) -> Vec<RelatedLink> {
     let Some(base) = table.lineage else { return Vec::new() };
+    if base == target {
+        return Vec::new();
+    }
     let model = ev.model();
+    let mut links = Vec::new();
+    // Direct relationships first, preserving model order and every eligible candidate.
+    for (index, relationship) in model.relationships.iter().enumerate() {
+        let Some((next, from_key_name, to_key_name, reverse)) = directed_hop(model, relationship, index, base, filters) else { continue };
+        if next != target {
+            continue;
+        }
+        let Some(from_key) = table.column_index(from_key_name) else { continue };
+        let Some(to_key) = model.column_index(target, to_key_name) else { continue };
+        links.push(RelatedLink { hops: vec![RelatedHop { from_key, target_table: target, target_key: to_key, reverse }], target_column });
+    }
+    // Multi-hop chains use one breadth-first walk over the table graph, so each table is reached
+    // once and shared suffixes cannot multiply the work exponentially.
     let mut visited = vec![false; model.tables.len()];
+    let mut parents: Vec<Option<(usize, RelatedHop)>> = vec![None; model.tables.len()];
+    let mut queue: VecDeque<usize> = VecDeque::new();
     if let Some(entry) = visited.get_mut(base) {
         *entry = true;
     }
-    let mut search = RelatedSearch { model, table, target, target_column, filters, visited, links: Vec::new() };
-    let mut hops = Vec::new();
-    search.walk(base, &mut hops);
-    search.links
-}
-
-/// The state of a depth-first walk over eligible relationship chains.
-struct RelatedSearch<'a> {
-    model: &'a crate::model::DataModel,
-    table: &'a TableValue,
-    target: usize,
-    target_column: usize,
-    filters: &'a FilterContext,
-    visited: Vec<bool>,
-    links: Vec<RelatedLink>,
-}
-
-impl RelatedSearch<'_> {
-    /// Walks eligible relationship chains from `current` (starting at the summarized table) to
-    /// `target`, preserving the selected relationship and direction at every hop.
-    fn walk(&mut self, current: usize, hops: &mut Vec<RelatedHop>) {
-        if !hops.is_empty() && current == self.target {
-            self.links.push(RelatedLink { hops: hops.clone(), target_column: self.target_column });
-            return;
+    for (index, relationship) in model.relationships.iter().enumerate() {
+        let Some((next, from_key_name, to_key_name, reverse)) = directed_hop(model, relationship, index, base, filters) else { continue };
+        if next == target || visited.get(next).copied().unwrap_or(true) {
+            continue;
         }
-        for (index, relationship) in self.model.relationships.iter().enumerate() {
-            let override_flow = self.filters.relationships.get(&index).copied();
-            let pair_key = match (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) {
-                (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
-                _ => None,
-            };
-            let selected = pair_key.and_then(|pair| self.filters.lookup_selection.get(&pair).copied());
-            // `CROSSFILTER(..., NONE)` stops filter propagation, not row lookup: an active model
-            // relationship still provides the lookup link. An inactive relationship needs a
-            // `USERELATIONSHIP` selection; when one relationship of the pair is selected, the
-            // others give way to it even after a nested `CROSSFILTER(..., NONE)` stops its
-            // filtering.
-            let eligible = match selected {
-                Some(chosen) => index == chosen,
-                None => !relationship.inactive,
-            };
-            if !eligible {
+        let Some(to_key) = model.column_index(next, to_key_name) else { continue };
+        let Some(from_key) = table.column_index(from_key_name) else { continue };
+        if let Some(entry) = visited.get_mut(next) {
+            *entry = true;
+        }
+        parents[next] = Some((base, RelatedHop { from_key, target_table: next, target_key: to_key, reverse }));
+        queue.push_back(next);
+    }
+    'search: while let Some(current) = queue.pop_front() {
+        for (index, relationship) in model.relationships.iter().enumerate() {
+            let Some((next, from_key_name, to_key_name, reverse)) = directed_hop(model, relationship, index, current, filters) else { continue };
+            if visited.get(next).copied().unwrap_or(true) {
                 continue;
             }
-            let Some(from) = self.model.table_index(&relationship.from_table) else { continue };
-            let Some(to) = self.model.table_index(&relationship.to_table) else { continue };
-            let reverse_allowed = relationship.bidirectional || override_flow.is_some_and(|flow| flow.many_to_one);
-            let (next, from_key_name, to_key_name, reverse) = if from == current && to != current {
-                (to, &relationship.from_column, &relationship.to_column, false)
-            } else if to == current && from != current && reverse_allowed {
-                (from, &relationship.to_column, &relationship.from_column, true)
-            } else {
-                continue;
-            };
-            if self.visited.get(next).copied().unwrap_or(true) {
-                continue;
+            let Some(to_key) = model.column_index(next, to_key_name) else { continue };
+            let Some(from_key) = model.column_index(current, from_key_name) else { continue };
+            let hop = RelatedHop { from_key, target_table: next, target_key: to_key, reverse };
+            if next == target {
+                let mut hops = vec![hop];
+                let mut node = current;
+                while let Some((previous, parent_hop)) = parents.get(node).and_then(Option::as_ref) {
+                    hops.push(parent_hop.clone());
+                    if *previous == base {
+                        break;
+                    }
+                    node = *previous;
+                }
+                hops.reverse();
+                links.push(RelatedLink { hops, target_column });
+                break 'search;
             }
-            let Some(to_key) = self.model.column_index(next, to_key_name) else { continue };
-            // The first hop may read a projection that keeps the lineage but not the model layout,
-            // so its key is read by name; later hops read model rows by model column index.
-            let from_key = if hops.is_empty() {
-                let Some(position) = self.table.column_index(from_key_name) else { continue };
-                position
-            } else {
-                let Some(position) = self.model.column_index(current, from_key_name) else { continue };
-                position
-            };
-            if let Some(entry) = self.visited.get_mut(next) {
+            if let Some(entry) = visited.get_mut(next) {
                 *entry = true;
             }
-            hops.push(RelatedHop { from_key, target_table: next, target_key: to_key, reverse });
-            self.walk(next, hops);
-            hops.pop();
-            if let Some(entry) = self.visited.get_mut(next) {
-                *entry = false;
-            }
+            parents[next] = Some((current, hop));
+            queue.push_back(next);
         }
+    }
+    links
+}
+
+/// One eligible directed relationship hop from `current`: `(next table, from key name, to key name,
+/// reverse)`.
+fn directed_hop<'a>(
+    model: &crate::model::DataModel,
+    relationship: &'a crate::model::Relationship,
+    index: usize,
+    current: usize,
+    filters: &FilterContext,
+) -> Option<(usize, &'a str, &'a str, bool)> {
+    let override_flow = filters.relationships.get(&index).copied();
+    let pair_key = match (model.table_index(&relationship.from_table), model.table_index(&relationship.to_table)) {
+        (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
+        _ => None,
+    };
+    let selected = pair_key.and_then(|pair| filters.lookup_selection.get(&pair).copied());
+    // `CROSSFILTER(..., NONE)` stops filter propagation, not row lookup: an active model
+    // relationship still provides the lookup link. An inactive relationship needs a
+    // `USERELATIONSHIP` selection; when one relationship of the pair is selected, the others
+    // give way to it even after a nested `CROSSFILTER(..., NONE)` stops its filtering.
+    let eligible = match selected {
+        Some(chosen) => index == chosen,
+        None => !relationship.inactive,
+    };
+    if !eligible {
+        return None;
+    }
+    let from = model.table_index(&relationship.from_table)?;
+    let to = model.table_index(&relationship.to_table)?;
+    let reverse_allowed = relationship.bidirectional || override_flow.is_some_and(|flow| flow.many_to_one);
+    if from == current && to != current {
+        Some((to, &relationship.from_column, &relationship.to_column, false))
+    } else if to == current && from != current && reverse_allowed {
+        Some((from, &relationship.to_column, &relationship.from_column, true))
+    } else {
+        None
     }
 }
 

@@ -810,7 +810,10 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn evaluate_measure(&self, name: &str, filters: FilterContext) -> Result<Scalar, EvalError> {
-        self.evaluate_measure_in_scope(name, filters, None)
+        self.reset_parent_scratch();
+        let result = self.evaluate_measure_in_scope(name, filters, None);
+        self.reset_parent_scratch();
+        result
     }
 
     /// Evaluates a measure with an explicit grouping scope. A caller that renders a shaped table (a
@@ -823,12 +826,13 @@ impl<'a> Evaluator<'a> {
         grouping_scope: Option<Vec<(usize, usize)>>,
     ) -> Result<Scalar, EvalError> {
         visual::reset_budget();
-        self.reset_parent_scratch();
+        // The scratch cache is intentionally kept across calls on an owned `Evaluator` (a PivotTable
+        // render evaluates every measure cell through this entry point): a hierarchy larger than
+        // the retained cache is built once per render instead of once per cell, and dropped with
+        // the evaluator when the render finishes.
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
         let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope, window_filters: None, depth: 0 };
-        let result = self.eval_measure(index, &mut ctx);
-        self.reset_parent_scratch();
-        result
+        self.eval_measure(index, &mut ctx)
     }
 
     /// Total expression depth on the current measure-reference path. The parser bounds a single
@@ -1932,9 +1936,28 @@ impl<'a> Evaluator<'a> {
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so SELECTCOLUMNS loses the source
-                // lineage; ADDCOLUMNS keeps it and the source column identities.
-                let mut origins = if select { vec![None; columns.len()] } else { table.origins.clone() };
-                origins.resize(columns.len(), None);
+                // lineage; ADDCOLUMNS keeps it and the source column identities. Resolve the
+                // source model columns once so a later name fallback cannot claim an appended
+                // derived column.
+                let origins = if select {
+                    vec![None; columns.len()]
+                } else {
+                    let recorded = table.origins.iter().any(Option::is_some);
+                    let mut base: Vec<Option<(usize, usize)>> = (0..table.columns.len())
+                        .map(|position| {
+                            table.column_origin(position).or_else(|| {
+                                if recorded {
+                                    return None;
+                                }
+                                let lineage = table.lineage?;
+                                let column = table.columns.get(position)?;
+                                self.model.column_index(lineage, &column.name).map(|index| (lineage, index))
+                            })
+                        })
+                        .collect();
+                    base.resize(columns.len(), None);
+                    base
+                };
                 Ok(TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }).with_column_origins(origins))
             }
             "UNION" => {
@@ -1968,9 +1991,13 @@ impl<'a> Evaluator<'a> {
                     return Ok(TableValue::new(Vec::new(), Vec::new()));
                 };
                 let origins_of = |table: &TableValue| -> Vec<Option<(usize, usize)>> {
+                    let recorded = table.origins.iter().any(Option::is_some);
                     (0..table.columns.len())
                         .map(|position| {
                             table.column_origin(position).or_else(|| {
+                                if recorded {
+                                    return None;
+                                }
                                 let lineage = table.lineage?;
                                 let column = table.columns.get(position)?;
                                 self.model.column_index(lineage, &column.name).map(|index| (lineage, index))
@@ -2593,6 +2620,7 @@ impl<'a> Evaluator<'a> {
                 // a returned column is the key of a relationship's one side (a date dimension's
                 // `Date`), the filter replaces every inherited filter of that table, which is what
                 // makes `CALCULATE(expr, PREVIOUSMONTH(Date[Date]))` override a Month slicer.
+                let date_filter = Self::is_time_intelligence_filter(expr);
                 let table = self.eval_table(expr, ctx)?;
                 // A table filter can carry a separate origin for each column (TREATAS across
                 // unrelated tables, FILTER over such a table). Group by those origins: a single
@@ -2613,7 +2641,10 @@ impl<'a> Evaluator<'a> {
                 let mut ops = Vec::new();
                 for (table_index, entries) in by_table {
                     let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
-                    if columns.iter().any(|column| self.is_dimension_key(table_index, *column)) {
+                    if columns
+                        .iter()
+                        .any(|column| (date_filter && self.is_relationship_key(table_index, *column)) || self.is_dimension_key(table_index, *column))
+                    {
                         ops.push(FilterOp::RemoveTable(table_index));
                     }
                     if columns.len() > 1 {
@@ -2637,6 +2668,13 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Whether `column` of `table` is the key on the one side of a model relationship.
+    fn is_relationship_key(&self, table: usize, column: usize) -> bool {
+        self.model.relationships.iter().any(|relationship| {
+            self.model.table_index(&relationship.to_table) == Some(table) && self.model.column_index(table, &relationship.to_column) == Some(column)
+        })
+    }
+
     /// Whether `column` of `table` is a date column and the key on the one side of a model
     /// relationship (`Date[Date]`): the date-dimension rule for whole-table replacement.
     ///
@@ -2655,11 +2693,20 @@ impl<'a> Evaluator<'a> {
                 .is_some_and(|value| matches!(value, Scalar::DateTime(_))),
             None => false,
         };
-        is_date
-            && self.model.relationships.iter().any(|relationship| {
-                self.model.table_index(&relationship.to_table) == Some(table)
-                    && self.model.column_index(table, &relationship.to_column) == Some(column)
-            })
+        is_date && self.is_relationship_key(table, column)
+    }
+
+    /// Whether a filter expression invokes a time-intelligence range function, which supplies a
+    /// date table even when its date column stores untyped numeric serials.
+    fn is_time_intelligence_filter(expr: &BoundExpr) -> bool {
+        match expr {
+            BoundExpr::Call { spec, args } => {
+                spec.category == crate::functions::FunctionCategory::TimeIntelligence || args.iter().any(Self::is_time_intelligence_filter)
+            }
+            BoundExpr::Unary { expr, .. } => Self::is_time_intelligence_filter(expr),
+            BoundExpr::Binary { left, right, .. } => Self::is_time_intelligence_filter(left) || Self::is_time_intelligence_filter(right),
+            _ => false,
+        }
     }
 
     /// Applies one evaluated filter operation to `filters` with the given sibling semantics.

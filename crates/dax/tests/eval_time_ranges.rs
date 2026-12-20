@@ -399,6 +399,77 @@ fn range_filters_override_other_date_filters_when_the_columns_have_no_declared_t
 }
 
 #[test]
+fn untyped_numeric_date_serials_still_override_other_date_filters() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Date".into(),
+                columns: vec![
+                    ModelColumn { name: "Date".into(), data_type: None },
+                    ModelColumn { name: "Month".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Decimal(serial(2024, 1, 1)), Scalar::Integer(1)],
+                    vec![Scalar::Decimal(serial(2024, 2, 1)), Scalar::Integer(2)],
+                ],
+            },
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "Date".into(), data_type: None },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Decimal(serial(2024, 1, 1)), Scalar::Decimal(10.0)],
+                    vec![Scalar::Decimal(serial(2024, 2, 1)), Scalar::Decimal(20.0)],
+                ],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "Date".into(),
+            to_table: "Date".into(),
+            to_column: "Date".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let mut filters = FilterContext::default();
+    filters.set(0, 1, [ScalarKey::from(&Scalar::Integer(2))]);
+    let value = evaluate_in(&model, "CALCULATE(SUM(Sales[Amount]), PREVIOUSMONTH('Date'[Date]))", filters).expect("evaluates");
+    assert_eq!(value, Scalar::Decimal(10.0));
+}
+
+#[test]
+fn total_window_keeps_optional_table_filter_row_combinations() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                ModelColumn { name: "Category".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(1), Scalar::Decimal(10.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(2), Scalar::Decimal(20.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(1), Scalar::Decimal(20.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(2), Scalar::Decimal(10.0)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let source = "CALCULATE(TOTALMTD(SUM(Sales[Amount]), Sales[Date], FILTER(Sales, TRUE())), \
+        TREATAS(UNION(ROW(\"C\", 1, \"A\", 10), ROW(\"C\", 2, \"A\", 20)), Sales[Category], Sales[Amount]))";
+    let value = evaluate_in(&model, source, FilterContext::default()).expect("evaluates");
+    assert_eq!(value, Scalar::Decimal(30.0));
+}
+
+#[test]
 fn total_window_optional_filters_replace_tuple_restrictions() {
     let mut model = DataModel {
         tables: vec![ModelTable {

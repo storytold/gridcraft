@@ -56,10 +56,10 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
             return Err(EvalError::new(format!("{name} columns must be declared text or an integer")));
         }
         (HierarchyType::Integer, HierarchyType::Text) => {
-            return Err(EvalError::new(format!("{name} parent column must be a text like the ID")));
+            return Err(EvalError::new(format!("{name} parent column must be an integer like the ID")));
         }
         (HierarchyType::Text, HierarchyType::Integer) => {
-            return Err(EvalError::new(format!("{name} parent column must be an integer like the ID")));
+            return Err(EvalError::new(format!("{name} parent column must be a text like the ID")));
         }
         _ => {}
     }
