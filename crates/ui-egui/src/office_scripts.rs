@@ -279,9 +279,9 @@ fn list(app: &mut SheetApp, ui: &mut Ui) {
 fn editor(app: &mut SheetApp, ui: &mut Ui, open: &mut bool) {
     let lang = app.ui.language;
     ui.horizontal(|ui| {
-        let name_label = ui.label(lang.tr("Name"));
+        ui.label(lang.tr("Name"));
         let name = &mut app.office_scripts.name;
-        if ui.add(egui::TextEdit::singleline(name).desired_width(190.0).hint_text(lang.tr("Recorded Script")).labelled_by(name_label.id)).changed() {
+        if ui.add(egui::TextEdit::singleline(name).desired_width(190.0).hint_text(lang.tr("Recorded Script"))).changed() {
             app.office_scripts.dirty = true;
         }
         if ui.button(lang.tr("Save")).clicked() {

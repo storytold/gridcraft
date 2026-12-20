@@ -1158,7 +1158,7 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                 if range_ref.count() > MAX_CELLS {
                     return Err(BridgeError::invalid_argument("setValue range is too large"));
                 }
-                if value.as_str().is_some_and(|text| (text.len() as u64).saturating_mul(u64::from(range_ref.count())) > MAX_FILL_BYTES) {
+                if value.as_str().is_some_and(|text| (text.len() as u64).saturating_mul(range_ref.count()) > MAX_FILL_BYTES) {
                     return Err(BridgeError::invalid_argument("setValue text is too large for the range"));
                 }
                 let row = vec![value; range_ref.width() as usize];
@@ -1191,7 +1191,7 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                 if range_ref.count() > MAX_CELLS {
                     return Err(BridgeError::invalid_argument("setFormula range is too large"));
                 }
-                if (text.len() as u64).saturating_mul(u64::from(range_ref.count())) > MAX_FILL_BYTES {
+                if (text.len() as u64).saturating_mul(range_ref.count()) > MAX_FILL_BYTES {
                     return Err(BridgeError::invalid_argument("setFormula text is too large for the range"));
                 }
                 let row = vec![Json::String(formula(text)); range_ref.width() as usize];
