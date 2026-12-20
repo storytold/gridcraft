@@ -64,12 +64,13 @@ fn shared_pictures(prims: &[Prim]) -> Vec<(&std::sync::Arc<Vec<u8>>, &str)> {
 }
 
 /// The `<svg>` element, or `None` as soon as it grows past `budget` bytes.
+#[cfg(test)]
 fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize) -> Option<String> {
     prims_svg_scoped(prims, w, h, style, budget, "")
 }
 
-/// As [`prims_svg_within`], with `scope` prefixed to every picture symbol id so multiple charts
-/// embedded in one HTML page keep distinct `url(#…)` targets.
+/// As the budgeted test variant, with `scope` prefixed to every picture symbol id so multiple
+/// charts embedded in one HTML page keep distinct `url(#…)` targets.
 fn prims_svg_scoped(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, scope: &str) -> Option<String> {
     let mut out = String::new();
     let _ = write!(
