@@ -207,13 +207,15 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"path": path, "bytes": bytes.len()}))
 }
 
-/// Whether saving `wb` as CSV/TSV drops workbook content (extra sheets, formulas, Python code,
-/// non-default cell formatting, or non-cell sheet state).
+/// Whether saving `wb` as CSV/TSV drops workbook content (extra sheets, workbook properties,
+/// formulas, Python code, non-default cell formatting, or non-cell sheet state).
 fn csv_loses_content(wb: &gridcraft_model::Workbook) -> bool {
     let [sheet] = wb.sheets.as_slice() else { return true };
-    !sheet.comments.is_empty()
-        || !sheet.cols.is_empty()
-        || !sheet.rows.is_empty()
+    let default_line = gridcraft_model::LineInfo::default();
+    wb.props != gridcraft_model::DocProps::default()
+        || !sheet.comments.is_empty()
+        || sheet.cols.values().any(|l| l != &default_line)
+        || sheet.rows.values().any(|l| l != &default_line)
         || !sheet.merges.is_empty()
         || sheet.freeze.is_some()
         || !sheet.validations.is_empty()
