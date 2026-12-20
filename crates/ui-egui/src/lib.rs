@@ -289,6 +289,9 @@ pub struct SheetApp {
     /// Whether a control-channel request is running: automation may not read the live clipboard
     /// behind the person's back (see From Picture's clipboard source).
     pub(crate) control_request: bool,
+    /// Whether the control channel queued synthetic input still being applied (a controller's
+    /// click or key): clipboard acquisition may not ride on it.
+    pub(crate) control_input: bool,
     /// Agents in this window through the ArtCraft Launcher's switch; `None` without a settings
     /// folder, in a nightly and in tests.
     #[cfg(not(target_arch = "wasm32"))]

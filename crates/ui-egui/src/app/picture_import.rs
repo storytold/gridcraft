@@ -12,7 +12,7 @@ const MAX_PICTURE_BYTES: u64 = 16 * 1024 * 1024;
 impl SheetApp {
     /// Read a table from a picture file (`clipboard` false) or the clipboard image.
     pub(crate) fn pick_picture(&mut self, clipboard: bool) -> Result<(), String> {
-        let automated = self.control_request;
+        let automated = self.control_request || self.control_input;
         #[cfg(not(target_arch = "wasm32"))]
         let automated = automated || self.agent_input.is_some();
         if clipboard && automated {

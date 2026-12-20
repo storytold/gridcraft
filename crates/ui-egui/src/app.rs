@@ -51,6 +51,7 @@ impl SheetApp {
             synthetic_injected_at_pass: None,
             control_rx: None,
             control_request: false,
+            control_input: false,
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
             #[cfg(not(target_arch = "wasm32"))]

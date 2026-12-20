@@ -515,6 +515,10 @@ impl SheetApp {
             if let Err(error) = self.show_picture_dialog(params) {
                 self.dialog = previous;
                 self.message = Some(("From Picture".into(), error));
+            } else if self.dialog.is_none() {
+                // An asynchronous picker is in flight: keep the edited preview until its
+                // bytes arrive, and if the pick is cancelled it was never replaced.
+                self.dialog = previous;
             }
             return;
         }

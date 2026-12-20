@@ -147,7 +147,17 @@ pub fn inspect(app: &SheetApp, ctx: &egui::Context) -> Json {
         "grid": app.grid.cells_rect.map(|c| json!([c.left(), c.top(), c.width(), c.height()])),
         "scroll": [v.scroll.x, v.scroll.y],
         "editor": app.editor.as_ref().map(|e| editor_json(app, e)),
-        "dialog": app.dialog.as_ref().map(|d| json!({"name": d.name, "title": d.title, "values": d.values, "tab": d.tab})),
+        "dialog": app.dialog.as_ref().map(|d| {
+            if d.name == "fromPicture" {
+                // The OCR rows are uncommitted person data: report their shape, not the cells.
+                json!({
+                    "name": d.name, "title": d.title, "tab": d.tab, "values": Json::Null,
+                    "rows": d.values.get("rows").and_then(Json::as_array).map_or(0, Vec::len),
+                })
+            } else {
+                json!({"name": d.name, "title": d.title, "values": d.values, "tab": d.tab})
+            }
+        }),
         "backstage": app.backstage.as_ref().map(|b| b.page.id()),
         "message": app.message.as_ref().map(|(t, m)| json!({"title": t, "text": m})),
         "selectedObject": app.selected_object,
@@ -546,6 +556,7 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
         }
     }
     app.control_rx = Some(rx);
+    app.control_input = !app.synthetic.is_empty();
     if !app.synthetic.is_empty() {
         ctx.request_repaint();
     }

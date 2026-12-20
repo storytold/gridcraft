@@ -147,6 +147,16 @@ fn a_pending_picture_stays_with_the_window_that_started_it() {
 }
 
 #[test]
+fn inspecting_a_picture_preview_does_not_return_the_ocr_rows() {
+    let mut h = blank_harness(4);
+    h.state_mut().open_dialog("fromPicture", json!({"rows": [["secret", "7"]], "at": "A1"}));
+    h.run_steps(4);
+    let inspected = gridcraft_ui_egui::control::inspect(h.state(), &h.ctx);
+    assert_eq!(inspected["dialog"]["values"], Json::Null, "the cells are not exposed");
+    assert_eq!(inspected["dialog"]["rows"], 1, "only the row count is reported");
+}
+
+#[test]
 fn added_rows_and_columns_survive_until_ok_and_have_accessible_names() {
     let mut h = blank_harness(4);
     h.state_mut().open_dialog("fromPicture", json!({"rows": [["Item", "Qty"], ["Pens", "4"]], "header": true, "at": "A1"}));
