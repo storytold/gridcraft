@@ -998,6 +998,49 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_range_returns_a_validation_object_that_clears_its_whole_range() {
+        let mut s = session("validation-object");
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let get = BridgeCall::new("Range.getDataValidation", json!({"range": "A1:A3"}));
+            let info = gridcraft_script::BridgeExecutor::execute(&mut bridge, &get).unwrap();
+            assert_eq!(info, json!({"sheet": "Sheet1", "cell": "A1", "range": "A1:A3"}), "the object exists before any rule");
+            let set = BridgeCall::new(
+                "DataValidation.setRule",
+                json!({"cell": "A1", "range": "A1:A3", "rule": {"type": "WholeNumber", "operator": "EqualTo", "formula1": 1}}),
+            );
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &set).unwrap();
+        }
+        let validation = s.doc().unwrap().wb.sheet(0).and_then(|sh| sh.validations.first().cloned()).expect("the rule was created");
+        assert!(validation.ranges.iter().any(|r| r.a1() == "A1:A3"), "{:?}", validation.ranges);
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let clear = BridgeCall::new("DataValidation.clear", json!({"cell": "A1", "range": "A1:A3"}));
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &clear).unwrap();
+        }
+        assert!(s.doc().unwrap().wb.sheet(0).is_none_or(|sh| sh.validations.is_empty()), "clear removed the whole rule");
+    }
+
+    #[test]
+    fn table_delete_clears_the_tables_cells() {
+        let mut s = session("table-delete");
+        for (cell, input) in [("A1", "Name"), ("B1", "Qty"), ("A2", "x"), ("B2", "1")] {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        s.execute("insert.table", json!({"range": "A1:B2", "header": true})).unwrap();
+        let name = s.execute("script.tables", json!({"sheet": 0})).unwrap()[0]["name"].as_str().unwrap().to_string();
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let delete = BridgeCall::new("Table.delete", json!({"table": name}));
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &delete).unwrap();
+        }
+        for cell in ["A1", "B1", "A2", "B2"] {
+            assert_eq!(value(&s, 0, cell), Value::Empty, "{cell}");
+        }
+        assert!(s.execute("script.tables", json!({"sheet": 0})).unwrap().as_array().is_some_and(Vec::is_empty));
+    }
+
+    #[test]
     fn set_rule_reads_the_public_nested_rule_shape() {
         // The documented `DataValidationRule` nests its criteria and carries the alert and the
         // prompt as objects; `setRule` must apply every part instead of queueing a dialog (a rule

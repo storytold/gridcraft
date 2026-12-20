@@ -163,7 +163,12 @@ pub fn toggle_recording(app: &mut SheetApp) {
                 app.office_scripts.status = Some(Status::ok("Recording stopped."));
             }
         }
-        Err(e) => app.office_scripts.status = Some(Status::failed(clean_error(&e))),
+        Err(e) => {
+            // The engine stops recording before it touches storage, so a failed Stop leaves the
+            // session no longer recording; the pane's cache must follow it.
+            app.script_recording = false;
+            app.office_scripts.status = Some(Status::failed(clean_error(&e)));
+        }
     }
 }
 

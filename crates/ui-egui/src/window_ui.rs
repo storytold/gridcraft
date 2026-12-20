@@ -260,6 +260,16 @@ mod tests {
         assert!(!parked.loaded, "the parked window refreshes when it is shown");
         assert_eq!(parked.name, "Draft", "the unsaved draft stays");
         assert!(parked.code.contains("function main"), "the unsaved code stays");
+
+        // The programmatic entry point (`app.run("script.folder", …)`) invalidates too.
+        app.office_scripts.selected = Some("report".into());
+        app.office_scripts.loaded = true;
+        let folder = std::env::temp_dir().join(format!("gridcraft-ui-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        app.run("script.folder", serde_json::json!({"path": folder.display().to_string()}));
+        assert_eq!(app.office_scripts.selected, None, "a programmatic folder change forgets the old id");
+        assert!(!app.office_scripts.loaded, "the pane refreshes against the new folder");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

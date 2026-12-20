@@ -257,12 +257,15 @@ impl Scan {
                 self.bump();
                 self.bump();
                 self.mode = Mode::LineComment;
+                // A comment is a word boundary: `else/*gap*/return` is two keywords, not one.
+                self.word.clear();
             }
             '/' if self.peek_next() == Some('*') => {
                 self.bump();
                 self.bump();
                 self.mode = Mode::BlockComment;
                 self.opened_at = (line, column);
+                self.word.clear();
             }
             '/' if regex_starts(self.previous, &self.word, self.postfix) => {
                 self.bump();
@@ -403,6 +406,12 @@ pub(crate) fn check_name(name: &str) -> Result<&str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_comment_separates_keyword_words() {
+        // `else/*gap*/return` is valid JavaScript; the comment must not join the two words.
+        assert!(check("function main() { if (false) {} else/*gap*/return /\"/.test(\"x\"); }").is_ok());
+    }
 
     #[test]
     fn a_keyword_after_whitespace_is_still_a_keyword() {

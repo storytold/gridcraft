@@ -419,11 +419,12 @@ class DataValidation {
   constructor(
     public sheetName: string | undefined,
     public cell: string,
+    public range: string,
   ) {
     return guarded("DataValidation", this);
   }
   params(extra: any): any {
-    return { ...sheetParams(this.sheetName), cell: this.cell, ...extra };
+    return { ...sheetParams(this.sheetName), cell: this.cell, range: this.range, ...extra };
   }
   getType(): string {
     return String(bridge("DataValidation.getType", this.params({})) ?? "none");
@@ -586,10 +587,9 @@ class Range {
   getTables(): Table[] {
     return (bridge("Range.getTables", this.params({})) as any[]).map((t) => new Table(String(t.name)));
   }
-  getDataValidation(): DataValidation | undefined {
+  getDataValidation(): DataValidation {
     const info = bridge("Range.getDataValidation", this.params({}));
-    if (!info) return undefined;
-    return new DataValidation(this.sheetName, String(info.cell));
+    return new DataValidation(this.sheetName, String(info.cell), String(info.range));
   }
   getComment(): Comment | undefined {
     const info = bridge("Range.getComment", this.params({}));

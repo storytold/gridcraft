@@ -293,12 +293,20 @@ pub fn js_literal(value: &Json) -> Option<String> {
 /// would record a `setValues([1, 2])` call ExcelScript refuses.
 fn js_rows(rows: &[Json]) -> Option<String> {
     let mut out = String::from("[");
+    let mut width: Option<usize> = None;
     for (i, row) in rows.iter().enumerate() {
+        let row = row.as_array()?;
+        // ExcelScript writes a rectangle: a ragged matrix would replay on a range whose width
+        // does not match `setValues`, so the step is skipped instead of recorded.
+        if width.is_some_and(|width| width != row.len()) {
+            return None;
+        }
+        width = Some(row.len());
         if i > 0 {
             out.push_str(", ");
         }
         out.push('[');
-        for (j, cell) in row.as_array()?.iter().enumerate() {
+        for (j, cell) in row.iter().enumerate() {
             if j > 0 {
                 out.push_str(", ");
             }
@@ -505,6 +513,16 @@ mod tests {
         let text = record(&[step("cell.set", json!({"cell": "B1", "input": "''=1+1"}))]);
         assert!(text.code.contains("setValue(\"''=1+1\");"), "{}", text.code);
         assert_eq!(text.calls[0].params["parse"], json!(false));
+    }
+
+    #[test]
+    fn a_ragged_set_values_is_skipped() {
+        let journal = vec![step("range.setValues", json!({"range": "A1:B2", "values": [[1, 2], [3]]}))];
+        let r = record(&journal);
+        assert!(!r.code.contains(".setValues("), "{}", r.code);
+        assert_eq!(r.skipped.len(), 1);
+        assert_eq!(r.skipped[0].id, "range.setValues");
+        assert!(r.skipped[0].reason.contains("not rows"), "{:?}", r.skipped);
     }
 
     #[test]

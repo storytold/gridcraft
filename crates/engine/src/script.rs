@@ -312,9 +312,12 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             Ok(Json::Array(out))
         }
         "Range.getDataValidation" => {
-            let (sheet, cell) = checked_cell(s, params, "range")?;
-            let rule = command(s, "script.validation", json!({"sheet": sheet, "cell": cell.a1()}))?;
-            Ok(if rule.is_null() { Json::Null } else { json!({"sheet": sheet, "cell": cell.a1()}) })
+            // The object exists even when the range has no rule yet: a script can call
+            // `getDataValidation().setRule(...)` to create the first one. It carries the whole
+            // range, so clear and the setters affect every cell the person selected.
+            let range = parse_range(params)?;
+            let sheet = sheet_name(s, params)?;
+            Ok(json!({"sheet": sheet, "cell": range.start.a1(), "range": range.a1()}))
         }
         "Range.getComment" => {
             let (sheet, cell) = checked_cell(s, params, "range")?;
@@ -599,8 +602,8 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "Table.delete" => {
             let table = table_info(s, params)?;
-            // Conversion removes the table object and keeps its cells, which is what a script
-            // deleting a table means in GridCraft's model (rows stay where the person put them).
+            // `Table.delete` removes the table's data and formatting, not just the table object.
+            command(s, "edit.clearAll", json!({"sheet": table["worksheet"], "range": table["range"]}))?;
             command(s, "table.convertToRange", json!({"table": table["name"]}))?;
             Ok(Json::Null)
         }
@@ -748,7 +751,8 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         "DataValidation.setErrorAlert" => {
             let alert = params.get("alert").and_then(Json::as_object).cloned().unwrap_or_default();
             let (sheet, cell) = checked_cell(s, params, "cell")?;
-            let mut p = validation_rule(s, sheet, cell)?;
+            let range = validation_range(params, cell);
+            let mut p = validation_rule(s, sheet, cell, &range)?;
             for (from, to) in [("message", "errorMessage"), ("title", "errorTitle"), ("showAlert", "showError")] {
                 if let Some(v) = alert.get(from) {
                     p.insert(to.into(), v.clone());
@@ -764,7 +768,8 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         "DataValidation.setPrompt" => {
             let prompt = params.get("prompt").and_then(Json::as_object).cloned().unwrap_or_default();
             let (sheet, cell) = checked_cell(s, params, "cell")?;
-            let mut p = validation_rule(s, sheet, cell)?;
+            let range = validation_range(params, cell);
+            let mut p = validation_rule(s, sheet, cell, &range)?;
             // The same names `getPrompt` reports back, `showPrompt` on `showInput`: a prompt set
             // to hidden must stay hidden through the rewrite.
             for (from, to) in [("message", "inputMessage"), ("title", "inputTitle"), ("showPrompt", "showInput")] {
@@ -777,7 +782,8 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "DataValidation.setIgnoreBlanks" => {
             let (sheet, cell) = checked_cell(s, params, "cell")?;
-            let mut p = validation_rule(s, sheet, cell)?;
+            let range = validation_range(params, cell);
+            let mut p = validation_rule(s, sheet, cell, &range)?;
             // `data.validation` takes `ignoreBlank`; `allowBlank` here changed nothing.
             p.insert("ignoreBlank".into(), params.get("ignoreBlanks").cloned().unwrap_or(Json::Bool(true)));
             command(s, "data.validation", Json::Object(p))?;
@@ -786,7 +792,8 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         "DataValidation.setRule" => validation_set(s, params),
         "DataValidation.delete" | "DataValidation.clear" => {
             let (sheet, cell) = checked_cell(s, params, "cell")?;
-            command(s, "data.validation", json!({"sheet": sheet, "cell": cell.a1(), "clear": true}))?;
+            let range = validation_range(params, cell);
+            command(s, "data.validation", json!({"sheet": sheet, "range": range, "clear": true}))?;
             Ok(Json::Null)
         }
 
@@ -1270,11 +1277,16 @@ fn comment_get(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bri
 }
 
 /// The current rule of a cell as `data.validation` parameters, for a setter that changes one part.
-fn validation_rule(s: &mut Session, sheet: String, cell: CellRef) -> Result<Map<String, Json>, BridgeError> {
+/// The whole range a `DataValidation` handle names, or its first cell when the shim sent only a cell.
+fn validation_range(params: &Json, cell: CellRef) -> String {
+    params.get("range").and_then(Json::as_str).map_or_else(|| cell.a1(), str::to_string)
+}
+
+fn validation_rule(s: &mut Session, sheet: String, cell: CellRef, range: &str) -> Result<Map<String, Json>, BridgeError> {
     let rule = command(s, "script.validation", json!({"sheet": sheet, "cell": cell.a1()}))?;
     let mut p = Map::new();
     p.insert("sheet".into(), Json::String(sheet));
-    p.insert("range".into(), Json::String(cell.a1()));
+    p.insert("range".into(), Json::String(range.to_string()));
     if let Json::Object(fields) = rule {
         for key in [
             "type",
@@ -1338,7 +1350,7 @@ fn validation_set(s: &mut Session, params: &Json) -> Result<Json, BridgeError> {
     let rule = params.get("rule").and_then(Json::as_object).ok_or_else(|| BridgeError::invalid_argument("setRule takes a rule object"))?;
     let mut p = Map::new();
     p.insert("sheet".into(), Json::String(sheet));
-    p.insert("range".into(), Json::String(cell.a1()));
+    p.insert("range".into(), Json::String(validation_range(params, cell)));
     // The documented `DataValidationRule` is nested — `criteria` (`type`, `operator`,
     // `formula1`, `formula2`), `errorAlert`, `prompt` and `ignoreBlanks` — while the rule
     // `getRule` returns is flat. Both reach the same engine parameters, so either is accepted;
