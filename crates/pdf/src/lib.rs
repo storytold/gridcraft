@@ -663,8 +663,15 @@ impl Page {
     fn y(&self, y: f32) -> f32 {
         self.height - y
     }
-    fn full(&self) -> bool {
-        self.content.len() > MAX_PAGE_CONTENT
+    fn full(&mut self) -> bool {
+        if self.content.len() > MAX_PAGE_CONTENT {
+            // Drawing was silently dropped past the budget; a caller that checks `full` gets the
+            // same answer, but `finish` must not hand back a partial page as a success.
+            self.error.get_or_insert_with(|| Error("PDF page content exceeds the size limit".into()));
+            true
+        } else {
+            false
+        }
     }
 
     /// Bytes of image data this page may still add before the document's image budget
@@ -683,9 +690,15 @@ impl Page {
     }
 
     fn op(&mut self, s: &str) {
-        if !self.full() {
-            self.content.push_str(s);
-            self.content.push('\n');
+        if self.full() {
+            return;
+        }
+        self.content.push_str(s);
+        self.content.push('\n');
+        if self.content.len() > MAX_PAGE_CONTENT {
+            // This operator crossed the budget: record it so `finish` fails instead of returning
+            // a page that lost the rest of its drawing.
+            self.error.get_or_insert_with(|| Error("PDF page content exceeds the size limit".into()));
         }
     }
 

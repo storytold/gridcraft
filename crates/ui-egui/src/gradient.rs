@@ -185,6 +185,11 @@ fn path_mesh(
     (lo_v, hi_v): (f64, f64),
     mirror_x: bool,
 ) {
+    // A step: two adjacent stops share a position but not their colour. Its contour needs a line
+    // on each side of the vertex, or the mesh draws one colour at the vertex and transitions to
+    // the next uniform line instead of stepping.
+    let steps: Vec<f64> = stops.windows(2).filter(|w| (w[0].0 - w[1].0).abs() < 1e-12 && w[0].1 != w[1].1).map(|w| w[0].0).collect();
+    let split = 1e-5;
     let path_lines = |base: usize, lo: f64, hi: f64| -> Vec<f64> {
         let mut transitions = vec![0.0, 1.0, lo, hi];
         for &(position, _) in stops {
@@ -192,11 +197,19 @@ fn path_mesh(
             if p > 0.0 && p < 1.0 {
                 let left = lo - p * lo.max(1e-9);
                 let right = hi + p * (1.0 - hi).max(1e-9);
-                if left > 0.0 && left < 1.0 {
-                    transitions.push(left);
-                }
-                if right > 0.0 && right < 1.0 {
-                    transitions.push(right);
+                let is_step = steps.iter().any(|s| (*s - position).abs() < 1e-12);
+                for t in [left, right] {
+                    if t > 0.0 && t < 1.0 {
+                        transitions.push(t);
+                        if is_step {
+                            for side in [-split, split] {
+                                let near = t + side;
+                                if near > 0.0 && near < 1.0 {
+                                    transitions.push(near);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -306,6 +319,32 @@ mod tests {
         assert!(centre.contains(&Color32::from_rgb(0, 0, 255)), "the right side of the step is blue: {centre:?}");
         let end = at(200.0);
         assert!(end.iter().all(|c| *c == Color32::from_rgb(0, 0, 255)), "the right half stays blue: {end:?}");
+    }
+
+    #[test]
+    fn coincident_path_stops_keep_both_incident_colours() {
+        let th = Theme::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1600.0, 800.0));
+        let g = GradientFill::path(
+            0.5,
+            0.5,
+            0.5,
+            0.5,
+            vec![
+                GradientStop { position: 0.0, color: Color::Rgb(0xFF0000) },
+                GradientStop { position: 0.5, color: Color::Rgb(0xFF0000) },
+                GradientStop { position: 0.5, color: Color::Rgb(0x0000FF) },
+                GradientStop { position: 1.0, color: Color::Rgb(0x0000FF) },
+            ],
+        );
+        let stops = g.resolved_stops(&th);
+        let mesh = tessellate(rect, &g, &stops, false);
+        // The contour sits at u = 0.75 (x = 1200) on v = 0.5 (y = 400): both incident colours
+        // must be present within a pixel of it, not a 100 px transition.
+        let near: Vec<Color32> =
+            mesh.vertices.iter().filter(|v| (v.pos.x - 1200.0).abs() < 1.0 && (v.pos.y - 400.0).abs() < 1.0).map(|v| v.color).collect();
+        assert!(near.contains(&Color32::from_rgb(255, 0, 0)), "the inside of the step is red: {near:?}");
+        assert!(near.contains(&Color32::from_rgb(0, 0, 255)), "the outside of the step is blue: {near:?}");
     }
 
     #[test]
