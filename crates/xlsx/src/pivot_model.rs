@@ -2376,7 +2376,7 @@ fn read_table(
                     let field = cache.fields.get(position)?;
                     let pivot_items = pivot_fields.get(position).and_then(|p| p.child("items"));
                     let shared = match pivot_items {
-                        Some(items) => items.kids("item").filter_map(|item| item.attr_u32("x")).nth(v)? as usize,
+                        Some(items) => items.kids("item").nth(v).and_then(|item| item.attr_u32("x"))? as usize,
                         None => v,
                     };
                     field.items.get(shared).cloned().flatten()
@@ -2459,7 +2459,7 @@ fn read_table(
                     .map(|items| {
                         items
                             .kids("item")
-                            .filter(|it| it.attr("h") != Some("1") && it.attr("h") != Some("true"))
+                            .filter(|it| !it.flag("h", false))
                             .filter_map(|it| it.attr_u32("x").map(|x| x as usize))
                             .filter_map(|x| field_def_items.get(x).and_then(|v| v.clone()))
                             .collect()

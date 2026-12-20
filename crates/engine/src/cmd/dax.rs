@@ -559,7 +559,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         Scalar::Integer(value) => CoreValue::Number(*value as f64),
         Scalar::Currency(value) => CoreValue::Number(*value as f64 / 10_000.0),
         Scalar::Decimal(value) => CoreValue::Number(*value),
-        Scalar::DateTime(value) => CoreValue::Number(if *value <= 60.0 { *value - 1.0 } else { *value }),
+        Scalar::DateTime(value) => CoreValue::Number(*value),
     };
     let Some(format) = format.map(str::trim).filter(|format| !format.is_empty()) else {
         return scalar_text(value);
@@ -568,6 +568,16 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     if number_format.is_general() {
         return scalar_text(value);
     }
+    // Only a calendar-date section shifts OLE's pre-1900 offset; a time-of-day section must show
+    // the serial's clock unchanged (CodeRabbit, #3412).
+    let core_value = if let Scalar::DateTime(serial) = value
+        && *serial <= 60.0
+        && number_format.date_shape(*serial).is_some_and(|(date, _)| date)
+    {
+        CoreValue::Number(serial - 1.0)
+    } else {
+        core_value
+    };
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }
 

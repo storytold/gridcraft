@@ -550,10 +550,12 @@ impl Writes {
                     && let Some(model) = model.as_ref()
                 {
                     let Some(table) = model.table_index(name) else { return Some(Blocker::Superseded) };
-                    let mut probe = model.clone();
-                    probe.tables[table].rows = rows.clone();
-                    if crate::cmd::dax::validate_loaded_date_tables(&probe, metadata).is_err() {
-                        return Some(self.date_mark_blocker(change));
+                    if metadata.tables.iter().any(|table| table.date_column.is_some()) {
+                        let mut probe = model.clone();
+                        probe.tables[table].rows = rows.clone();
+                        if crate::cmd::dax::validate_loaded_date_tables(&probe, metadata).is_err() {
+                            return Some(self.date_mark_blocker(change));
+                        }
                     }
                     if rows.iter().any(|row| row.len() != model.tables[table].columns.len()) {
                         return Some(Blocker::Superseded);
@@ -730,10 +732,12 @@ impl Writes {
                     self.blocked.entry(change.write).or_insert_with(|| change.clone());
                 } else {
                     // No live group can take the current write back, so this inverse can never run:
-                    // retire it and its pending retry instead of retaining the dataset snapshot.
+                    // retire it, but re-queue writes waiting on it so they can be superseded.
+                    if let Some(waiting) = self.deferred.remove(&change.write) {
+                        queue.extend(waiting);
+                    }
                     self.history.remove(&change.write);
                     self.blocked.remove(&change.write);
-                    self.deferred.remove(&change.write);
                 }
                 continue;
             }
