@@ -80,6 +80,13 @@ impl SheetApp {
         }
         let scripts_before = self.session.scripts_dir.clone();
         let r = self.session.run(id, params);
+        if id == "script.record"
+            && let Ok(result) = &r
+            && let Some(on) = result.get("recording").and_then(serde_json::Value::as_bool)
+        {
+            // Automation started or stopped recording; the pane and Automate tab read this flag.
+            self.script_recording = on;
+        }
         if id == "script.folder" && r.is_ok() && self.session.scripts_dir != scripts_before {
             // A programmatic folder change must not let a selected id from the old folder save
             // its code into the new one; dirty drafts stay, their storage association goes.

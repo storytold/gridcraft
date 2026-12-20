@@ -835,6 +835,10 @@ mod tests {
 
     #[test]
     fn a_saved_scripts_folder_is_what_the_cli_uses() {
+        if std::env::var_os("GRIDCRAFT_NO_PREFS").is_some() {
+            // The reader deliberately hides preferences in this mode; the policy is tested above.
+            return;
+        }
         let config = std::env::temp_dir().join(format!("gridcraft-cli-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&config);
         std::fs::create_dir_all(&config).unwrap();

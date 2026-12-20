@@ -179,7 +179,7 @@ pub fn run(app: &mut SheetApp) {
         return;
     }
     let code = app.office_scripts.code.clone();
-    match app.session.run("script.run", json!({"code": code})) {
+    match app.run("script.run", json!({"code": code})) {
         Ok(result) => {
             let calls = result.get("calls").and_then(Json::as_u64).unwrap_or(0);
             let output: Vec<String> = result

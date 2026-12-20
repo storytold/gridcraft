@@ -493,9 +493,15 @@ pub(super) fn validation_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Checks typed input against the validation of a cell. `Ok(None)` = valid.
 pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
+    check_validation_rule(wb, sheet, at, input, true)
+}
+
+/// [`check_validation`], with `honour_alert` false for scans (Circle Invalid Data) that must
+/// evaluate the criterion even when the person turned alerts off.
+pub fn check_validation_rule(wb: &Workbook, sheet: usize, at: CellRef, input: &str, honour_alert: bool) -> Option<(Validation, String)> {
     let sh = wb.sheet(sheet)?;
     let dv = sh.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(at)))?;
-    if dv.kind == ValidationKind::Any || !dv.show_error {
+    if dv.kind == ValidationKind::Any || (honour_alert && !dv.show_error) {
         return None;
     }
     if input.is_empty() && dv.allow_blank {
@@ -619,7 +625,7 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
             for c in r.iter().take(budget) {
                 budget -= 1;
                 let text = sh.input_text(c);
-                if !text.is_empty() && check_validation(&d.wb, sheet, c, &text).is_some() {
+                if !text.is_empty() && check_validation_rule(&d.wb, sheet, c, &text, false).is_some() {
                     bad_cells.push(c.a1());
                 }
             }

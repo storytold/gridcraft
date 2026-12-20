@@ -827,7 +827,9 @@ impl Session {
         let at = crate::cmd::cell_param_on(self, params, "cell", sheet_index).ok()??;
         let doc = self.doc().ok()?;
         let sheet = doc.wb.sheet(sheet_index)?;
-        Self::encoded_cell_value(sheet, at)
+        // A cleared cell (or one that was never stored) is an empty string, so a recording does
+        // not replay `setValue(null)` and leave the old value in place.
+        Some(Self::encoded_cell_value(sheet, at).unwrap_or_else(|| Json::String(String::new())))
     }
 
     /// A whole number as an integer, so a recorded literal reads `2` rather than `2.0`.
