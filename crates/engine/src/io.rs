@@ -996,8 +996,9 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
             }
         }
         let mut svg_budget = crate::chart_svg::MAX_PAGE_SVG_BYTES;
+        let mut svg_prep = 0usize;
         for (chart_index, ch) in sh.charts.iter().enumerate() {
-            if let Some(svg) = crate::chart_svg::chart_svg(wb, sheet, ch, chart_index, &place(&ch.anchor), svg_budget)? {
+            if let Some(svg) = crate::chart_svg::chart_svg(wb, sheet, ch, chart_index, &place(&ch.anchor), svg_budget, &mut svg_prep)? {
                 svg_budget -= svg.len();
                 out.push_str(&svg);
                 if out.len() > HTML_EXPORT_MAX_BYTES {

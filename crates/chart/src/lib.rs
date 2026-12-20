@@ -224,13 +224,13 @@ pub struct SeriesData {
     /// Number format code of each point's own value cell when the values are a reference; an
     /// empty or shorter list falls back to [`Self::number_format`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub point_number_formats: Vec<String>,
+    pub point_number_formats: Vec<gridcraft_model::NumFmt>,
 }
 
 impl SeriesData {
     /// Number format code for point `index`: its own source cell when known, else the series.
     pub fn source_number_format(&self, index: usize) -> &str {
-        self.point_number_formats.get(index).filter(|format| !format.is_empty()).map_or(self.number_format.as_str(), String::as_str)
+        self.point_number_formats.get(index).map_or(self.number_format.as_str(), gridcraft_model::NumFmt::as_str)
     }
 }
 

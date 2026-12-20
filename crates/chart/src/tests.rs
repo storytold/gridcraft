@@ -846,7 +846,11 @@ fn source_linked_point_labels_use_each_points_cell_format() {
     }];
     let data = resolve(&wb, 0, &c);
     assert_eq!(data.series[0].number_format, "0", "the series format stays the first cell's");
-    assert_eq!(data.series[0].point_number_formats, vec!["0", "0", "0.00"]);
+    assert_eq!(data.series[0].point_number_formats.len(), 3);
+    assert!(
+        std::sync::Arc::ptr_eq(&data.series[0].point_number_formats[0].0, &data.series[0].point_number_formats[1].0),
+        "equal styles share one format allocation"
+    );
     assert_eq!(data.series[0].source_number_format(2), "0.00");
     let prims = render(&c, &data, 480.0, 300.0, &ApproxMeasure);
     let labels: Vec<&str> = prims
@@ -858,6 +862,38 @@ fn source_linked_point_labels_use_each_points_cell_format() {
         .collect();
     assert!(labels.contains(&"12.00"), "point 2 uses its own cell format: {labels:?}");
     assert!(labels.contains(&"12"), "point 1 uses the 0 format: {labels:?}");
+}
+
+#[test]
+fn a_trimmed_reference_uses_the_evaluated_width_for_point_formats() {
+    let mut wb = Workbook::new();
+    let decimal = wb.styles.intern(Style { num_fmt: gridcraft_model::NumFmt(Arc::from("0.00")), ..Style::default() });
+    {
+        let s = wb.sheet_mut(0).unwrap();
+        s.name = "Data".into();
+        for row in 0..3 {
+            s.set_value(CellRef::new(row, 0), Value::Number(12.0));
+            s.set_style(CellRef::new(row, 0), decimal);
+        }
+    }
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.series = vec![Series {
+        name: None,
+        categories: None,
+        values: "Data!$A:$B".into(),
+        bubble_sizes: None,
+        color: None,
+        secondary: false,
+        kind: None,
+        quartiles: Default::default(),
+        smooth: false,
+        trendlines: Vec::new(),
+        number_format: None,
+        innermost_categories: false,
+    }];
+    let data = resolve(&wb, 0, &c);
+    assert_eq!(data.series[0].values.len(), 3);
+    assert_eq!(data.series[0].source_number_format(1), "0.00", "the evaluated one-column width maps point 1 to A2");
 }
 
 #[test]

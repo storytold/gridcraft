@@ -488,6 +488,20 @@ fn legend_key_only_labels_keep_the_role_text_size_on_reopen() {
     assert!(restored.contains(r#"sz="1000""#), "clearing the override restores the 10 pt role: {restored}");
 }
 
+/// A deleted group block is not the enabled writer's flattened block: its text belongs to the
+/// role, so a `delete` block must not be routed through the options-layer merge.
+#[test]
+fn a_deleted_group_block_routes_its_text_to_the_role() {
+    let mut stored = ChartFormat::default();
+    stored.text.insert("data_labels".into(), ChartTextFormat { size: Some(10.0), ..Default::default() });
+    stored.data_label_options = Some(ChartDataLabels { text: ChartTextFormat { size: Some(24.0), ..Default::default() }, ..Default::default() });
+    let xml = chart_with_extension(
+        r#"<c:dLbls><c:delete val="1"/><c:showLegendKey val="1"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="2400"/></a:pPr></a:p></c:txPr></c:dLbls>"#,
+        &stored,
+    );
+    let back = read(&xml);
+    assert_eq!(back.format.text.get("data_labels").and_then(|style| style.size), Some(24.0), "a deleted block's native text belongs to the role");
+}
 /// A series `c:dLbls` stating only a `numFmt` keeps inheriting the group's content flags: it
 /// must not turn the category-only group into value labels or write series flags on the next save.
 #[test]

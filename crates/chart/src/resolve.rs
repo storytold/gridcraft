@@ -322,8 +322,9 @@ fn ref_format(wb: &Workbook, sheet: usize, formula: &str) -> String {
 
 /// Number format code of each value cell of a row-major reference, at most `count` points;
 /// empty when the formula is not a plain reference.
-fn ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize) -> Vec<String> {
-    let Some((sh, r)) = parse_ref(wb, sheet, formula) else { return Vec::new() };
+fn ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize) -> Vec<gridcraft_model::NumFmt> {
+    let effective = clipped_reference(wb, sheet, formula, count);
+    let Some((sh, r)) = parse_ref(wb, sheet, effective.as_deref().unwrap_or(formula)) else { return Vec::new() };
     let Some(s) = wb.sheet(sh) else { return Vec::new() };
     let width = r.width().max(1) as usize;
     let total = r.count().min(count as u64) as usize;
@@ -334,7 +335,7 @@ fn ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize) -> Vec<
         if row > r.end.row || col > r.end.col {
             break;
         }
-        formats.push(wb.styles.get(s.style_id(CellRef::new(row, col))).num_fmt.0.to_string());
+        formats.push(wb.styles.get(s.style_id(CellRef::new(row, col))).num_fmt.clone());
     }
     formats
 }

@@ -785,6 +785,9 @@ fn draw_picture(
         return;
     }
     let clip = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite()));
+    if cv.work == 0 || cv.scan_refused {
+        return;
+    }
     let (sw, sh) = (image.width() as usize, image.height() as usize);
     if sw == 0 || sh == 0 {
         return;
@@ -935,9 +938,9 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
                 }
             }
             Prim::Image { x, y, w, h, data, mime, alpha, source, clip } => {
-                // A spent scan budget means this picture cannot paint: do not decode it or fill
-                // the decode cache with bytes that will never be sampled.
-                if cv.work == 0 {
+                // A spent scan budget or a refused scan means this picture cannot paint: do not
+                // decode it or fill the decode cache with bytes that will never be sampled.
+                if cv.work == 0 || cv.scan_refused {
                     continue;
                 }
                 cv.flush_cover();
@@ -965,6 +968,27 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refused scan blocks later picture painting even though its leftover work is kept for
+    /// carried coverage.
+    #[test]
+    fn a_refused_scan_does_not_paint_a_later_picture() {
+        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        let mut cv = Canvas {
+            w: 2,
+            h: 2,
+            buf: vec![0; 16],
+            acc: Vec::new(),
+            work: 10,
+            scan_refused: true,
+            opaque: None,
+            carry: BTreeMap::new(),
+            carry_entries: 0,
+            carry_color: None,
+        };
+        draw_picture(&mut cv, 0.0, 0.0, 2.0, 2.0, &image, 1.0, None, None);
+        assert!(cv.buf.iter().all(|&b| b == 0), "the refused scan keeps the picture unpainted");
+    }
 
     /// Distinct decoded payloads share one allowance: once it is spent further payloads are not
     /// retained, while tiles that share one payload keep drawing.

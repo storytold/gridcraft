@@ -25,14 +25,22 @@ impl gridcraft_chart::Measure for HelveticaMeasure {
 /// `chart` of sheet `sheet` as an `<svg>` element placed by `style`, `None` for a degenerate size,
 /// or an error for an element longer than `budget` bytes. `chart_index` namespaces the picture
 /// symbols so several charts appended to one page keep distinct ids.
-pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, chart_index: usize, style: &str, budget: usize) -> crate::Result<Option<String>> {
+pub(crate) fn chart_svg(
+    wb: &Workbook,
+    sheet: usize,
+    chart: &Chart,
+    chart_index: usize,
+    style: &str,
+    budget: usize,
+    prep_used: &mut usize,
+) -> crate::Result<Option<String>> {
     let (w, h) = (chart.anchor.width.min(MAX_SIDE), chart.anchor.height.min(MAX_SIDE));
     if !(w >= 1.0 && h >= 1.0) {
         return Ok(None);
     }
     let data = gridcraft_chart::resolve(wb, sheet, chart);
     let prims = gridcraft_chart::render(chart, &data, w, h, &HelveticaMeasure);
-    match prims_svg_within(&prims, w, h, style, budget, chart_index) {
+    match prims_svg_within_with_prep(&prims, w, h, style, budget, chart_index, prep_used) {
         Some(svg) => Ok(Some(svg)),
         None => Err(crate::EngineError::Other(format!(
             "the charts would make the web page over {} MiB. Save as .xlsx or PDF instead.",
@@ -351,7 +359,21 @@ fn export_pictures<'a>(prims: &'a [Prim]) -> Vec<(&'a std::sync::Arc<Vec<u8>>, &
 }
 
 /// The `<svg>` element, or `None` as soon as it grows past `budget` bytes.
+#[cfg(test)]
 fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, chart_index: usize) -> Option<String> {
+    let mut prep_used = 0usize;
+    prims_svg_within_with_prep(prims, w, h, style, budget, chart_index, &mut prep_used)
+}
+
+fn prims_svg_within_with_prep(
+    prims: &[Prim],
+    w: f32,
+    h: f32,
+    style: &str,
+    budget: usize,
+    chart_index: usize,
+    prep_used: &mut usize,
+) -> Option<String> {
     let mut out = String::new();
     let _ = write!(
         out,
@@ -364,9 +386,8 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, 
     let groups = collect_picture_groups(prims);
     let mut included = vec![false; groups.len()];
     let mut defs = String::new();
-    let mut prep_used = 0usize;
     for (gi, group) in groups.iter().enumerate() {
-        let bytes = match prepare_picture(group, &mut prep_used, budget) {
+        let bytes = match prepare_picture(group, prep_used, budget) {
             PreparedPicture::Exceeded => return None,
             PreparedPicture::Omit => continue,
             PreparedPicture::Ready(bytes) => bytes,
@@ -973,6 +994,30 @@ mod tests {
         };
         assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 200.0, 200.0, "", 2_000, 0), None);
         assert!(prims_svg(std::slice::from_ref(&prim), 200.0, 200.0, "").contains("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn preparation_charges_carry_across_charts() {
+        let png = encoded_png(100, 100, |_, _| [255, 0, 0, 255]);
+        let prim = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 200.0,
+            h: 200.0,
+            data: std::sync::Arc::new(png),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: Some([0.0, 0.0, 0.5, 1.0]),
+            clip: None,
+        };
+        let mut fresh = 0;
+        assert!(prims_svg_within_with_prep(std::slice::from_ref(&prim), 200.0, 200.0, "", 150_000, 0, &mut fresh).is_some());
+        let mut carried = 100_000;
+        assert_eq!(
+            prims_svg_within_with_prep(std::slice::from_ref(&prim), 200.0, 200.0, "", 150_000, 0, &mut carried),
+            None,
+            "an earlier chart's preparation charge is carried into the page allowance"
+        );
     }
 
     #[test]
