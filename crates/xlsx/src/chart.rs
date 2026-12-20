@@ -2657,9 +2657,6 @@ fn sanitize_effects(effects: &mut ChartEffects) {
     effects.inner_shadow = effects.inner_shadow.take().and_then(sanitize_shadow);
     effects.glow = effects.glow.take().and_then(|mut glow| {
         glow.alpha = glow.alpha.map(|alpha| alpha.min(100));
-        if glow.color.is_none() {
-            glow.alpha = None;
-        }
         glow.radius = length(glow.radius);
         (glow != ChartGlow::default()).then_some(glow)
     });
