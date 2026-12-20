@@ -256,8 +256,14 @@ fn filter_commands(commands: Vec<Json>, search: Option<&str>) -> Vec<Json> {
 }
 
 /// Dispatches one control request: commands, inspection, UI state, dialogs, editing, synthetic input, open/save/quit and screenshots. Unknown methods (and unknown command ids) return an error. Immediate answers request a repaint; `ui.screenshot` is admitted asynchronously instead of being answered here.
-fn preview_open(app: &SheetApp) -> bool {
-    app.dialog.as_ref().is_some_and(|d| d.name == "fromPicture")
+fn preview_refusal(app: &SheetApp, method: &str, p: &Json) -> Option<&'static str> {
+    if !app.control_request || !app.picture_preview_open() {
+        return None;
+    }
+    let wrapped = matches!(method, "engine.execute" | "command" | "ui.menu.invoke");
+    let id = if wrapped { p.get("command").or_else(|| p.get("id")).and_then(Json::as_str)? } else { method };
+    (preview_control_blocked(method) || preview_command_blocked(id))
+        .then_some("From Picture's preview belongs to the person: a controller cannot drive, confirm, dismiss, close or capture it")
 }
 
 fn preview_control_blocked(method: &str) -> bool {
@@ -299,19 +305,20 @@ fn preview_command_blocked(id: &str) -> bool {
 }
 
 pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -> Outcome {
-    // A person's uncommitted OCR preview is modal for automation: synthetic input could press
-    // its buttons or open menus even though the direct setters are guarded.
-    if app.control_request && preview_open(app) && preview_control_blocked(method) {
-        return err("From Picture's preview belongs to the person: a controller cannot drive, confirm, dismiss or capture it");
+    // A person's uncommitted OCR preview is modal for automation.
+    if let Some(reason) = preview_refusal(app, method, p) {
+        return err(reason);
     }
+    dispatch(app, ctx, method, p)
+}
+
+/// The method table behind [`handle`], after the person-only preview guard.
+fn dispatch(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -> Outcome {
     let s = |k: &str| p.get(k).and_then(Json::as_str);
     let f = |k: &str| p.get(k).and_then(Json::as_f64).unwrap_or(0.0) as f32;
     let out = match method {
         "engine.execute" | "command" | "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
-            if app.control_request && app.from_picture_preview_open() && preview_command_blocked(id) {
-                return err("From Picture's preview belongs to the person: a controller cannot replace it");
-            }
             let params = p.get("params").cloned().unwrap_or(json!({}));
             let target = match gridcraft_engine::Target::from_json(p) {
                 Ok(t) => t,
@@ -593,12 +600,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             ok(Json::Null)
         }
         // Anything else that names a command runs it.
-        other if gridcraft_engine::find_command(other).is_some() => {
-            if app.control_request && app.from_picture_preview_open() && preview_command_blocked(other) {
-                return err("From Picture's preview belongs to the person: a controller cannot close it");
-            }
-            wrap(direct(app, other, p, true))
-        }
+        other if gridcraft_engine::find_command(other).is_some() => wrap(direct(app, other, p, true)),
         other => err(format!("unknown method `{other}`")),
     };
     ctx.request_repaint();

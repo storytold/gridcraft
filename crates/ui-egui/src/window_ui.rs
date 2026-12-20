@@ -57,9 +57,9 @@ impl WindowUi {
 
 impl SheetApp {
     /// Whether any window, including a parked one, holds an uncommitted From Picture preview.
-    pub(crate) fn from_picture_preview_open(&self) -> bool {
+    pub(crate) fn picture_preview_open(&self) -> bool {
         self.dialog.as_ref().is_some_and(|d| d.name == "fromPicture")
-            || self.parked.values().any(|w| w.dialog.as_ref().is_some_and(|d| d.name == "fromPicture"))
+            || self.parked.iter().any(|(id, w)| self.session.window(*id).is_some() && w.dialog.as_ref().is_some_and(|d| d.name == "fromPicture"))
     }
 
     /// Exchanges the per-window fields with `w`. Destructured in full, so a field added to

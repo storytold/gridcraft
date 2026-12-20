@@ -564,6 +564,11 @@ impl SheetApp {
 
     /// Shows the dialog `make` builds in place of the one that is open.
     pub(super) fn replace_dialog(&mut self, make: impl FnOnce(&mut SheetApp) -> Option<dialogs::Dialog>) {
+        if self.control_request && self.picture_preview_open() {
+            // A command's after-effect dialog must not displace the person's OCR work.
+            self.message = Some(("From Picture".into(), "Close the person's From Picture preview before opening another dialog.".into()));
+            return;
+        }
         if self.refuse_macro_replacement().is_some() {
             return;
         }
