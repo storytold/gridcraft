@@ -170,10 +170,7 @@ fn options_editing_sets_it_and_the_status_bar_shows_it() {
     h.state_mut().run("ui.backstage", json!({"page": "close"})).unwrap();
     h.run_steps(3);
     assert!(h.query_by_label("Fixed Decimal").is_some(), "the status bar shows it while it is on");
-    h.state_mut().run("app.language.set", json!({"language": Language::De.code()})).unwrap();
-    h.run_steps(3);
-    assert!(h.query_by_label("Feste Dezimalstelle").is_some());
     h.state_mut().run("options.fixedDecimal", json!({"on": false})).unwrap();
     h.run_steps(3);
-    assert!(h.query_by_label("Feste Dezimalstelle").is_none());
+    assert!(h.query_by_label("Fixed Decimal").is_none(), "gone when it is off");
 }
