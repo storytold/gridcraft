@@ -1242,6 +1242,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Formula" => "Формула",
         "More Rules…" => "Другие правила…",
         // Conditional formatting: the formatting presets the rule editor offers.
+        // The filter menu.
+        "Sort Ascending" => "Сортировка по возрастанию",
+        "Sort Descending" => "Сортировка по убыванию",
+        "Search" => "Поиск",
+        "(Select All)" => "(Выделить все)",
+        "(Select All Search Results)" => "(Выделить все результаты поиска)",
+        "(Blanks)" => "(Пустые)",
+        "Apply" => "Применить",
         _ => return None,
     })
 }

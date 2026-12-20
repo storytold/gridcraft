@@ -1337,6 +1337,10 @@ pub(super) const EXTRA: &[(&str, &str)] = &[
     ("Fill Months", "月単位で入力"),
     ("Fill Years", "年単位で入力"),
     ("Auto Fill Options", "オートフィル オプション"),
+    // The filter menu.
+    ("(Select All)", "(すべて選択)"),
+    ("(Select All Search Results)", "(検索結果をすべて選択)"),
+    ("(Blanks)", "(空白セル)"),
 ];
 
 /// Translates an interface label; `None` for a label the catalog does not know, so `i18n.rs` can

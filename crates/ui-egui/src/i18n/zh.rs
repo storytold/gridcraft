@@ -658,6 +658,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "浅红色填充",
         "Red Text" => "红色文本",
         "Red Border" => "红色边框",
+        // The filter menu.
+        "Sort Ascending" => "升序",
+        "Sort Descending" => "降序",
+        "Search" => "搜索",
+        "(Select All)" => "(全选)",
+        "(Select All Search Results)" => "(选择所有搜索结果)",
+        "(Blanks)" => "(空白)",
+        "Clear Filter" => "清除筛选",
+        "Apply" => "应用",
         _ => return None,
     })
 }

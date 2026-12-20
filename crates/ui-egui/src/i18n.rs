@@ -634,6 +634,33 @@ mod tests {
         }
     }
 
+    /// The filter menu a column header's button opens (its sorts, search, select-all and blanks
+    /// entries and its buttons) has a row in every catalog, with no silent English fallback.
+    #[test]
+    fn the_filter_menu_is_translated_in_every_catalog() {
+        let keys = [
+            "Sort Ascending",
+            "Sort Descending",
+            "Filter",
+            "Search",
+            "(Select All)",
+            "(Select All Search Results)",
+            "(Blanks)",
+            "Clear Filter",
+            "Apply",
+        ];
+        for key in keys {
+            assert_eq!(Language::En.tr(key), key);
+            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+                let code = language.code();
+                let shown = language.translated(key).unwrap_or_else(|| panic!("{code}: no row for {key:?}"));
+                assert!(!shown.trim().is_empty() && !shown.contains(['\n', '|']), "{code}: bad translation of {key:?}: {shown:?}");
+                assert_eq!(shown.starts_with('('), key.starts_with('('), "{code}: {key:?} => {shown:?}");
+            }
+        }
+        assert_ne!(Language::Uk.tr("Clear Filter"), "Clear Filter");
+    }
+
     #[test]
     fn fill_puts_each_value_in_once() {
         // A value holding a placeholder (a macro named `{steps}`) is shown as it is.

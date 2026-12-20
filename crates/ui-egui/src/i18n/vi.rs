@@ -1373,6 +1373,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Formula" => "Công thức",
         "More Rules…" => "Thêm quy tắc…",
         // Conditional formatting: the formatting presets the rule editor offers.
+        // The filter menu.
+        "(Select All)" => "(Chọn Tất cả)",
+        "(Select All Search Results)" => "(Chọn Tất cả Kết quả Tìm kiếm)",
+        "(Blanks)" => "(Trống)",
         _ => return None,
     })
 }

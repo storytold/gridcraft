@@ -1193,6 +1193,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Percentile" => "Percentil",
         "Formula" => "Fórmula",
         "More Rules…" => "Mais Regras…",
+        // The filter menu.
+        "Sort Ascending" => "Classificar em Ordem Crescente",
+        "Sort Descending" => "Classificar em Ordem Decrescente",
+        "Search" => "Pesquisar",
+        "(Select All)" => "(Selecionar Tudo)",
+        "(Select All Search Results)" => "(Selecionar Todos os Resultados da Pesquisa)",
+        "(Blanks)" => "(Vazias)",
+        "Apply" => "Aplicar",
         _ => return None,
     })
 }

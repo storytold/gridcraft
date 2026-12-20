@@ -1183,6 +1183,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Percentile" => "Εκατοστημόριο",
         "Formula" => "Τύπος",
         "More Rules…" => "Περισσότεροι κανόνες…",
+        // The filter menu.
+        "Sort Ascending" => "Αύξουσα ταξινόμηση",
+        "Sort Descending" => "Φθίνουσα ταξινόμηση",
+        "Search" => "Αναζήτηση",
+        "(Select All)" => "(Επιλογή όλων)",
+        "(Select All Search Results)" => "(Επιλογή όλων των αποτελεσμάτων αναζήτησης)",
+        "(Blanks)" => "(Κενά)",
+        "Apply" => "Εφαρμογή",
         _ => return None,
     })
 }

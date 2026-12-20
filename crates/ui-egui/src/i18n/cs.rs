@@ -783,6 +783,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Světle červená výplň",
         "Red Text" => "Červený text",
         "Red Border" => "Červený rámeček",
+        // The filter menu.
+        "Sort Ascending" => "Seřadit vzestupně",
+        "Sort Descending" => "Seřadit sestupně",
+        "Search" => "Hledat",
+        "(Select All)" => "(Vybrat vše)",
+        "(Select All Search Results)" => "(Vybrat všechny výsledky hledání)",
+        "(Blanks)" => "(Prázdné)",
+        "Apply" => "Použít",
         _ => return None,
     })
 }

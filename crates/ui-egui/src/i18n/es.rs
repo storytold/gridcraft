@@ -720,6 +720,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Relleno rojo claro",
         "Red Text" => "Texto rojo",
         "Red Border" => "Borde rojo",
+        // The filter menu.
+        "Sort Ascending" => "Orden ascendente",
+        "Sort Descending" => "Orden descendente",
+        "Search" => "Buscar",
+        "(Select All)" => "(Seleccionar todo)",
+        "(Select All Search Results)" => "(Seleccionar todos los resultados de la búsqueda)",
+        "(Blanks)" => "(Vacías)",
+        "Clear Filter" => "Borrar filtro",
+        "Apply" => "Aplicar",
         _ => return None,
     })
 }

@@ -676,6 +676,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Light Red Fill" => "Remplissage rouge clair",
         "Red Text" => "Texte rouge",
         "Red Border" => "Bordure rouge",
+        // The filter menu.
+        "Sort Ascending" => "Trier par ordre croissant",
+        "Sort Descending" => "Trier par ordre décroissant",
+        "Search" => "Rechercher",
+        "(Select All)" => "(Sélectionner tout)",
+        "(Select All Search Results)" => "(Sélectionner tous les résultats de la recherche)",
+        "(Blanks)" => "(Vides)",
+        "Clear Filter" => "Effacer le filtre",
+        "Apply" => "Appliquer",
         _ => return None,
     })
 }
