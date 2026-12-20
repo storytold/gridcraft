@@ -316,9 +316,9 @@ fn rels_source_dir(key: &str) -> Option<String> {
 }
 
 /// Whether a part has content: a child element, a comment in a comments part, a VML shape,
-/// or the control-properties root that can hold its data in attributes. An unreadable part counts.
-/// `verdicts` remembers the answer per (part, named content); `budget` is the decompression this
-/// package's remaining checks may cause, and once it is spent the part counts as having content.
+/// or the control-properties root that can hold its data in attributes. An unreadable or partly
+/// scanned target counts as content. `verdicts` remembers the answer per (part, named content),
+/// and `budget` limits decompression for the remaining checks in this package.
 fn holds_something(zip: &mut Zip<'_>, index: usize, kind: &str, verdicts: &mut HashMap<(usize, &'static str), bool>, budget: &mut u64) -> bool {
     let marker = match kind.to_ascii_lowercase().as_str() {
         "comments" => "comment",
@@ -340,7 +340,8 @@ fn holds_something_uncached(zip: &mut Zip<'_>, index: usize, marker: &'static st
     if *budget == 0 {
         return true;
     }
-    let take = f.size().min(MAX_XML_PART).min(*budget);
+    let size = f.size();
+    let take = size.min(MAX_XML_PART).min(*budget);
     *budget -= take;
     let mut reader = quick_xml::Reader::from_reader(std::io::BufReader::new(f.take(take)));
     let mut buf = Vec::new();
@@ -360,7 +361,7 @@ fn holds_something_uncached(zip: &mut Zip<'_>, index: usize, marker: &'static st
                 }
                 in_root = true;
             }
-            Ok(Event::Eof) => return false,
+            Ok(Event::Eof) => return take < size,
             Ok(_) => {}
             Err(_) => return true,
         }
@@ -426,6 +427,19 @@ mod tests {
         format!(r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{body}</Relationships>"#)
     }
 
+    fn package_with_relationship_target(kind: &str, xml: &str) -> (Vec<u8>, u64) {
+        let rels = format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="../target.xml"/></Relationships>"#
+        );
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("xl/worksheets/_rels/sheet1.xml.rels", opts).unwrap();
+        zip.write_all(rels.as_bytes()).unwrap();
+        zip.start_file("xl/target.xml", opts).unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+        (zip.finish().unwrap().into_inner(), rels.len() as u64)
+    }
+
     #[test]
     fn parts_with_the_same_decoded_name_are_each_validated() {
         let bytes = same_name_rels(&rels_xml(&[("rId1", "custom")]), &rels_xml(&[("rId1", "custom"), ("rId1", "custom")]));
@@ -444,17 +458,31 @@ mod tests {
 
     #[test]
     fn relationship_kinds_keeps_attributes_only_form_control_properties() {
-        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="control" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/ctrlProp" Target="../ctrlProps/control.xml"/></Relationships>"#;
         let properties = r#"<x14:formControlPr xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="CheckBox" checked="Checked"/>"#;
         for (xml, expected) in [(properties, true), ("<unrelated/>", false)] {
-            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-            let opts = zip::write::SimpleFileOptions::default();
-            zip.start_file("xl/worksheets/_rels/sheet1.xml.rels", opts).unwrap();
-            zip.write_all(rels.as_bytes()).unwrap();
-            zip.start_file("xl/ctrlProps/control.xml", opts).unwrap();
-            zip.write_all(xml.as_bytes()).unwrap();
-            let kinds = relationship_kinds(&zip.finish().unwrap().into_inner()).unwrap();
+            let (bytes, _) = package_with_relationship_target("ctrlProp", xml);
+            let kinds = relationship_kinds(&bytes).unwrap();
             assert_eq!(kinds.contains_key("ctrlprop"), expected, "{kinds:?}");
+        }
+    }
+
+    #[test]
+    fn relationship_kinds_keeps_partly_scanned_targets() {
+        let prolog = "<!-- before the root -->";
+        for (kind, root, has_content) in [
+            ("ctrlProp", r#"<formControlPr objectType="CheckBox"/>"#, true),
+            ("ctrlProp", "<unrelated/>", false),
+            ("comments", "<comments/>", false),
+            ("vmlDrawing", "<xml/>", false),
+            ("custom", "<root/>", false),
+        ] {
+            let xml = format!("{prolog}{root}");
+            let (bytes, rels_size) = package_with_relationship_target(kind, &xml);
+            let key = kind.to_ascii_lowercase();
+            let partly_scanned = relationship_kinds_within(&bytes, rels_size + prolog.len() as u64).unwrap();
+            assert!(partly_scanned.contains_key(&key), "{kind}: {partly_scanned:?}");
+            let fully_scanned = relationship_kinds_within(&bytes, rels_size + xml.len() as u64).unwrap();
+            assert_eq!(fully_scanned.contains_key(&key), has_content, "{kind}: {fully_scanned:?}");
         }
     }
 
