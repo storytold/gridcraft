@@ -226,7 +226,9 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         // `setFormulas` matrix writes its constants this way).
         let cell = if verbatim {
             if input.is_empty() {
-                None
+                // Clearing keeps the destination formatting; an empty cell with a style is
+                // stored, exactly as the constants-only path does.
+                input_to_cell(&input, sheet, at, &mut cx.wb)?
             } else {
                 let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
                 if input.contains('\n') && !cx.wb.styles.get(style).align.wrap {

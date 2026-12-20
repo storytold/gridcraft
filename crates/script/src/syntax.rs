@@ -151,6 +151,26 @@ impl Scan {
     }
 
     /// Remembers the last significant character and the identifier it ends, for the `/` heuristic.
+    /// The identifiers immediately before the current character, nearest first.
+    fn words_before(&self, count: usize) -> Vec<String> {
+        let mut at = self.at;
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            while at > 0 && self.chars[at - 1].is_whitespace() {
+                at -= 1;
+            }
+            let end = at;
+            while at > 0 && (self.chars[at - 1].is_alphanumeric() || matches!(self.chars[at - 1], '_' | '$')) {
+                at -= 1;
+            }
+            if end == at {
+                break;
+            }
+            out.push(self.chars[at..end].iter().collect());
+        }
+        out
+    }
+
     fn note(&mut self, c: char) {
         if c != ')' {
             self.after_function_params = false;
@@ -347,6 +367,9 @@ impl Scan {
                 self.opened_at = (line, column);
             }
             '(' | '[' | '{' => {
+                // Read before the bump: `at` still points at the delimiter, so the words before
+                // it can be recognised.
+                let words = self.words_before(3);
                 self.bump();
                 let control = c == '(' && !self.word_property && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
                 let for_header = c == '(' && self.word == "for";
@@ -354,7 +377,9 @@ impl Scan {
                     && !self.after_function_params
                     && (self.previous.is_none_or(|p| matches!(p, ')' | ';' | '{' | '}'))
                         || matches!(self.word.as_str(), "else" | "do" | "try" | "finally"));
-                let function_params = c == '(' && !self.word_property && self.word == "function";
+                // An anonymous function is an expression unless it is a default export
+                // (`export default function () {}`), whose body is a declaration block.
+                let function_params = c == '(' && !self.word_property && self.word == "function" && !words.iter().skip(1).any(|w| w == "default");
                 self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal, control, for_header, block, function_params });
                 self.saw_code = true;
                 self.note(c);
@@ -490,6 +515,8 @@ mod tests {
         assert!(check("function main(){ const n = {} / 2; }").is_ok());
         // An anonymous function body is an expression too.
         assert!(check("function main(){ const n = function() {} / 2; }").is_ok());
+        // A default-exported function is a declaration, so a following regex is a statement.
+        assert!(check("function main() {}\nexport default function() {}\n/\"/.test(\"x\");").is_ok());
     }
 
     #[test]
