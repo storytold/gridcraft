@@ -67,19 +67,32 @@ fn capped_lines_keeping(lines: Vec<f64>, keep: &[f64], max: usize) -> Vec<f64> {
     if lines.len() <= max {
         return lines;
     }
-    let mut chosen: Vec<f64> = lines.iter().copied().filter(|t| keep.iter().any(|k| (*k - *t).abs() <= 1e-12)).collect();
-    if chosen.len() >= max {
-        let step = (chosen.len() - 1) as f64 / (max - 1) as f64;
-        chosen = (0..max).map(|i| chosen[(i as f64 * step).round() as usize]).collect();
-    } else {
-        let need = max.saturating_sub(chosen.len());
-        let step = (lines.len() - 1) as f64 / (need.max(2) - 1) as f64;
+    // Both ends are reserved first: sampling the retained stops alone can leave the last slot on a
+    // duplicate and drop position 1 from the ramp entirely.
+    let mut chosen: Vec<f64> = vec![0.0];
+    let room = max.saturating_sub(2).max(1);
+    let mut middle: Vec<f64> = lines.iter().copied().filter(|t| *t > 0.0 && *t < 1.0 && keep.iter().any(|k| (*k - *t).abs() <= 1e-12)).collect();
+    if middle.len() > room {
+        let step = (middle.len() - 1) as f64 / (room - 1).max(1) as f64;
+        middle = (0..room).map(|i| middle[(i as f64 * step).round() as usize]).collect();
+    }
+    chosen.extend(middle);
+    if chosen.len() < max {
+        let need = max - chosen.len();
+        let step = (lines.len() - 1) as f64 / (need.max(1)) as f64;
         for i in 0..need {
             chosen.push(lines[(i as f64 * step).round() as usize]);
         }
     }
+    chosen.push(1.0);
     chosen.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     chosen.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+    if chosen.len() > max {
+        chosen.truncate(max);
+        if chosen.last() != Some(&1.0) {
+            chosen[max - 1] = 1.0;
+        }
+    }
     chosen
 }
 
@@ -173,8 +186,8 @@ fn linear_mesh(mesh: &mut Mesh, rect: Rect, stops: &[(f64, [u8; 3])], degree: f6
         .iter()
         .enumerate()
         .filter(|(i, (_, colour))| {
-            i.checked_sub(1).and_then(|p| stops.get(p)).is_some_and(|(_, prev)| prev != *colour)
-                || stops.get(i + 1).is_some_and(|(_, next)| next != *colour)
+            i.checked_sub(1).and_then(|p| stops.get(p)).is_some_and(|(_, prev)| *prev != *colour)
+                || stops.get(i + 1).is_some_and(|(_, next)| *next != *colour)
         })
         .map(|(_, &(position, _))| position.clamp(0.0, 1.0))
         .collect();

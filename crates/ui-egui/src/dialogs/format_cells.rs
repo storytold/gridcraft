@@ -299,7 +299,9 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             draft.pending_stop_focus = pending;
             draft.stop_edges = edges;
             let add_resp = ui.small_button(lang.tr("Add Stop"));
-            if add_resp.clicked() {
+            // The engine refuses a newly constructed gradient with more than 1,024 stops, so the
+            // editor must not append past that bound either.
+            if add_resp.clicked() && count < 1024 {
                 add_stop = true;
             }
             super::show::enter_activated(ui, &add_resp);
