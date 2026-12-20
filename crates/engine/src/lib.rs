@@ -1191,6 +1191,18 @@ impl Session {
         self.record_dax(changes);
     }
 
+    /// The view keys a `dataModel.load` reset must claim, including keys whose current value is
+    /// already absent (CodeRabbit, #3412).
+    pub(crate) fn dax_view_reset_targets(&self) -> Vec<daxstate::ExplicitView> {
+        self.dax_writes.view_targets()
+    }
+
+    /// The filter keys `clearFilters` must claim for `table`, including columns whose filter is
+    /// already absent (CodeRabbit, #3412).
+    pub(crate) fn dax_filter_targets(&self, table: &str) -> Vec<daxstate::ExplicitView> {
+        self.dax_writes.filter_targets(table)
+    }
+
     /// Hands data-model changes to the innermost undo group open on the active document, where the
     /// command that made them is running. With no group open they are nobody's to take back.
     /// When the active document has no open group, a `grouped` closure that outlived its own
@@ -1247,6 +1259,10 @@ impl Session {
         self.dax_metadata = snapshot.metadata;
         self.dax_view = snapshot.view;
         self.dax_writes = snapshot.writes;
+        // A group that ended while the command ran cannot release its restored writes: retire
+        // those inverses instead of resurrecting a live write no token owns (CodeRabbit, #3412).
+        let owned: std::collections::HashSet<u64> = self.groups.iter().flat_map(|group| group.dax.iter().map(|change| change.write)).collect();
+        self.dax_writes.retire_unowned(&owned);
     }
 
     /// Runs `f` as one undo step labelled `label` on the active document: whatever commands `f`

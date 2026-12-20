@@ -307,6 +307,9 @@ pub struct TableSort {
     /// relationship it was set through: another relationship can share the local key column
     /// without mapping rows the same way (CodeRabbit, #3412).
     pub by_key_column: Option<String>,
+    /// The chosen relationship's `from_table`, so the reverse orientation is a different
+    /// relationship even though it joins the same endpoints (CodeRabbit, #3412).
+    pub by_from_table: Option<String>,
     pub descending: bool,
 }
 
@@ -878,8 +881,10 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     validate_loaded_date_tables(&model, &metadata)?;
     s.set_dax_model_load(Some(model));
     // A new model starts with a fresh window: old sorts and filters name tables that may be gone.
-    // The whole view is replaced, so every table's explicit write is recorded (CodeRabbit, #3412).
-    s.edit_dax_view_explicit(&[ExplicitView::ShowHidden, ExplicitView::ShowImplicitMeasures], |view| *view = ModelView::default());
+    // The whole view is replaced, so every view key any write has touched is claimed, including
+    // keys whose current value is already absent (CodeRabbit, #3412).
+    let view_targets = s.dax_view_reset_targets();
+    s.edit_dax_view_explicit(&view_targets, |view| *view = ModelView::default());
     s.set_dax_metadata_load(metadata);
     status(s, &Json::Null)
 }
@@ -1528,10 +1533,11 @@ fn related_sort_map(
     by_table: &str,
     by_column: &str,
     by_key_column: Option<&str>,
+    by_from_table: Option<&str>,
 ) -> Option<BTreeMap<ScalarKey, ScalarKey>> {
     let by_index = model.table_index(by_table)?;
     let by_column = model.column_index(by_index, by_column)?;
-    let by_key = related_key_column(model, table, key_column, by_index, by_key_column)?;
+    let by_key = related_key_column(model, table, key_column, by_index, by_key_column, by_from_table)?;
     let mut map = BTreeMap::new();
     for row in &model.tables[by_index].rows {
         if let (Some(key), Some(value)) = (row.get(by_key), row.get(by_column)) {
@@ -1554,8 +1560,18 @@ fn eligible_relationship_key(key: &ScalarKey) -> bool {
 
 /// The column of `by_table` that joins it to `table`'s `key_column`, from the first relationship
 /// that connects the two on that column.
-fn related_key_column(model: &DataModel, table: usize, key_column: usize, by_index: usize, by_key_column: Option<&str>) -> Option<usize> {
+fn related_key_column(
+    model: &DataModel,
+    table: usize,
+    key_column: usize,
+    by_index: usize,
+    by_key_column: Option<&str>,
+    by_from_table: Option<&str>,
+) -> Option<usize> {
     for relationship in &model.relationships {
+        if by_from_table.is_some_and(|from| !from.eq_ignore_ascii_case(&relationship.from_table)) {
+            continue;
+        }
         let Some(from) = model.table_index(&relationship.from_table) else { continue };
         let Some(to) = model.table_index(&relationship.to_table) else { continue };
         let Some(from_column) = model.column_index(from, &relationship.from_column) else { continue };
@@ -1653,7 +1669,7 @@ fn effective_sort(model: &DataModel, view: &ModelView, table: &str) -> (Option<T
         let column = model.column_index(index, &sort.column)?;
         let by_table = sort.by_table.as_deref().unwrap_or_default();
         let by_column = sort.by_column.as_deref().unwrap_or_default();
-        Some(related_sort_map(model, index, column, by_table, by_column, sort.by_key_column.as_deref()))
+        Some(related_sort_map(model, index, column, by_table, by_column, sort.by_key_column.as_deref(), sort.by_from_table.as_deref()))
     });
     // A sort whose local column disappeared with a model rollback is not in force either.
     let sort = sort.filter(|sort| model.column_index(index, &sort.column).is_some());
@@ -1675,7 +1691,7 @@ fn sort_table(s: &mut Session, p: &Json) -> Result<Json> {
     };
     s.edit_dax_view_explicit(&[ExplicitView::TableSort(table.clone())], |view| {
         view.tables.entry(table.to_ascii_lowercase()).or_default().sort =
-            Some(TableSort { column, by_table: None, by_column: None, by_key_column: None, descending });
+            Some(TableSort { column, by_table: None, by_column: None, by_key_column: None, by_from_table: None, descending });
     });
     Ok(view_state_json(s.dax_model.as_ref(), &s.dax_view, &table))
 }
@@ -1726,12 +1742,7 @@ fn clear_filters(s: &mut Session, p: &Json) -> Result<Json> {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         known_table(model, CMD, required_str(p, CMD, "table")?)?
     };
-    let targets: Vec<ExplicitView> = s
-        .dax_view
-        .tables
-        .get(&table.to_ascii_lowercase())
-        .map(|state| state.filters.iter().map(|filter| ExplicitView::TableFilter(table.clone(), filter.column.clone())).collect())
-        .unwrap_or_default();
+    let targets = s.dax_filter_targets(&table);
     s.edit_dax_view_explicit(&targets, |view| {
         if let Some(state) = view.tables.get_mut(&table.to_ascii_lowercase()) {
             state.filters.clear();
@@ -1762,7 +1773,7 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
     let by_column_name = required_str(p, CMD, "by_column")?;
     let descending = bool_param(p, "descending").unwrap_or(false);
     let key_name = optional_string(p, "column").map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
-    let (table, by_table, by_column, key_column, by_key_column) = {
+    let (table, by_table, by_column, key_column, by_key_column, by_from_table) = {
         let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
         let table = known_table(model, CMD, table_name)?;
         let by_table = known_table(model, CMD, by_table_name)?;
@@ -1780,10 +1791,11 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
             Some(name) => {
                 let column = known_column(model, CMD, &table, name)?;
                 let index = model.column_index(table_index, &column).ok_or_else(|| bad(CMD, format!("unknown column `{column}`")))?;
-                let matching: Vec<(usize, usize)> = candidates.iter().copied().filter(|(table_column, _)| *table_column == index).collect();
+                let matching: Vec<(usize, usize, String)> =
+                    candidates.iter().filter(|(table_column, _, _)| *table_column == index).cloned().collect();
                 match matching.as_slice() {
                     [] => return Err(bad(CMD, format!("no relationship joins `{table}` and `{by_table}` on `{column}`"))),
-                    [only] => *only,
+                    [only] => only.clone(),
                     _ => {
                         return Err(bad(
                             CMD,
@@ -1794,7 +1806,7 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
                     }
                 }
             }
-            None => candidates.first().copied().ok_or_else(|| bad(CMD, "no relationship to sort by"))?,
+            None => candidates.first().cloned().ok_or_else(|| bad(CMD, "no relationship to sort by"))?,
         };
         if key_name.is_none() && candidates.len() > 1 {
             return Err(bad(CMD, format!("more than one relationship connects `{table}` and `{by_table}`; pass `column` to choose the key column")));
@@ -1802,18 +1814,18 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
         let key_column =
             model.tables[table_index].columns.get(chosen.0).map(|column| column.name.clone()).ok_or_else(|| bad(CMD, "no key column"))?;
         let by_key_column = model.tables[by_index].columns.get(chosen.1).map(|column| column.name.clone());
-        (table, by_table, by_column, key_column, by_key_column)
+        (table, by_table, by_column, key_column, by_key_column, Some(chosen.2.clone()))
     };
     s.edit_dax_view_explicit(&[ExplicitView::TableSort(table.clone())], |view| {
         view.tables.entry(table.to_ascii_lowercase()).or_default().sort =
-            Some(TableSort { column: key_column, by_table: Some(by_table), by_column: Some(by_column), by_key_column, descending });
+            Some(TableSort { column: key_column, by_table: Some(by_table), by_column: Some(by_column), by_key_column, by_from_table, descending });
     });
     Ok(view_state_json(s.dax_model.as_ref(), &s.dax_view, &table))
 }
 
-/// The `(table key column, other table's key column)` pairs of relationships connecting two
-/// tables, in the model's relationship order.
-fn relationship_candidates(model: &DataModel, table: usize, by_table: usize) -> Vec<(usize, usize)> {
+/// The `(table key column, other table's key column, relationship.from_table)` triples of
+/// relationships connecting two tables, in the model's relationship order.
+fn relationship_candidates(model: &DataModel, table: usize, by_table: usize) -> Vec<(usize, usize, String)> {
     let mut out = Vec::new();
     for relationship in &model.relationships {
         let Some(from) = model.table_index(&relationship.from_table) else { continue };
@@ -1821,9 +1833,9 @@ fn relationship_candidates(model: &DataModel, table: usize, by_table: usize) -> 
         let Some(from_column) = model.column_index(from, &relationship.from_column) else { continue };
         let Some(to_column) = model.column_index(to, &relationship.to_column) else { continue };
         if from == table && to == by_table {
-            out.push((from_column, to_column));
+            out.push((from_column, to_column, relationship.from_table.clone()));
         } else if to == table && from == by_table {
-            out.push((to_column, from_column));
+            out.push((to_column, from_column, relationship.from_table.clone()));
         }
     }
     out
@@ -2028,7 +2040,7 @@ fn validate_date_column(model: &DataModel, cmd: &str, table_index: usize, column
 /// Validates every date-table mark an imported model carries before the load commits it: a mark
 /// the metadata parser accepted because the column exists must still name a valid contiguous run
 /// of midnight dates (CodeRabbit, #3412).
-fn validate_loaded_date_tables(model: &DataModel, metadata: &ModelMetadata) -> Result<()> {
+pub(crate) fn validate_loaded_date_tables(model: &DataModel, metadata: &ModelMetadata) -> Result<()> {
     const CMD: &str = "dataModel.load";
     for table in &metadata.tables {
         let Some(date) = table.date_column.as_deref() else { continue };

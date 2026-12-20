@@ -1681,6 +1681,13 @@ fn clear_previous_report(wb: &mut Workbook, table_part: &str, fallback_sheet: us
     else {
         return;
     };
+    // A malicious or corrupted definition could claim the whole grid; only a plausible report
+    // footprint is cleared (CodeRabbit, #3412).
+    let rows = u64::from(range.end.row.saturating_sub(range.start.row)) + 1;
+    let columns = u64::from(range.end.col.saturating_sub(range.start.col)) + 1;
+    if rows.saturating_mul(columns) > 1_000_000 {
+        return;
+    }
     let owner = wb
         .sheets
         .iter()

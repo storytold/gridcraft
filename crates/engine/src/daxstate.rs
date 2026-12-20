@@ -259,6 +259,44 @@ impl Writes {
         self.next
     }
 
+    /// Every view key any live or historical write touched, plus both toggles. A load resets the
+    /// whole view and must claim these keys even when their current value is already `None`
+    /// (CodeRabbit, #3412).
+    pub(crate) fn view_targets(&self) -> Vec<ExplicitView> {
+        let mut out = vec![ExplicitView::ShowHidden, ExplicitView::ShowImplicitMeasures];
+        let mut seen: HashSet<String> = HashSet::new();
+        let keys = self.current.keys().chain(self.history.values().map(|change| &change.key));
+        for key in keys {
+            let target = match key {
+                Key::TableSort(table) => ExplicitView::TableSort(table.clone()),
+                Key::TableFilter(table, column) => ExplicitView::TableFilter(table.clone(), column.clone()),
+                _ => continue,
+            };
+            let identity = format!("{target:?}");
+            if seen.insert(identity) {
+                out.push(target);
+            }
+        }
+        out
+    }
+
+    /// Every filter key any live or historical write touched for `table`; `clearFilters` claims
+    /// these even when the table currently has no active filter (CodeRabbit, #3412).
+    pub(crate) fn filter_targets(&self, table: &str) -> Vec<ExplicitView> {
+        let mut out = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let keys = self.current.keys().chain(self.history.values().map(|change| &change.key));
+        for key in keys {
+            if let Key::TableFilter(name, column) = key
+                && name.eq_ignore_ascii_case(table)
+                && seen.insert(column.clone())
+            {
+                out.push(ExplicitView::TableFilter(table.to_string(), column.clone()));
+            }
+        }
+        out
+    }
+
     /// Whether write `id` is still held by a live group and can be taken back.
     fn is_live(&self, id: u64) -> bool {
         id != 0 && !self.permanent.contains(&id) && self.history.contains_key(&id)
@@ -314,6 +352,14 @@ impl Writes {
         }
     }
 
+    /// Retires snapshot writes no surviving group owns, so a restored snapshot cannot wait on a
+    /// live inverse whose group is already gone (CodeRabbit, #3412).
+    pub(crate) fn retire_unowned(&mut self, owned: &HashSet<u64>) {
+        let retired: Vec<Change> =
+            self.history.iter().filter(|(id, _)| !owned.contains(*id) && !self.permanent.contains(id)).map(|(_, change)| change.clone()).collect();
+        self.mark_permanent(&retired);
+    }
+
     /// A later write to `parent` (a whole model, metadata or table) supersedes a child change that
     /// still has the same value: wait for it when it is live, or report it superseded when a
     /// permanent write replaced the parent (CodeRabbit, #3412).
@@ -331,7 +377,39 @@ impl Writes {
     /// removed while a later child edit is live (CodeRabbit, #3412).
     fn dependency_blocker(&self, change: &Change, model: &Option<DataModel>, metadata: &ModelMetadata) -> Option<Blocker> {
         match &change.key {
-            Key::Model | Key::Metadata => self.child_blocker(change),
+            Key::Model => {
+                if let Some(blocker) = self.child_blocker(change) {
+                    return Some(blocker);
+                }
+                // A load rollback must not restore rows that make a surviving date-table mark
+                // invalid. Wait for the mark's live write, or keep the current model when the
+                // mark is permanent (CodeRabbit, #3412).
+                if let Entity::Model(Some(candidate)) = &change.before
+                    && crate::cmd::dax::validate_loaded_date_tables(candidate, metadata).is_err()
+                {
+                    let mut wait: Option<u64> = None;
+                    let mut permanent = false;
+                    for (key, id) in &self.current {
+                        if !matches!(key, Key::TableDate(_)) || *id <= change.write {
+                            continue;
+                        }
+                        if self.is_live(*id) {
+                            wait = Some(wait.map_or(*id, |current| current.max(*id)));
+                        } else if self.permanent.contains(id) {
+                            permanent = true;
+                        }
+                    }
+                    if let Some(id) = wait {
+                        return Some(Blocker::Wait(id));
+                    }
+                    if permanent {
+                        return Some(Blocker::Superseded);
+                    }
+                    return Some(Blocker::Superseded);
+                }
+                None
+            }
+            Key::Metadata => self.child_blocker(change),
             Key::Table(name) => {
                 // Reverting a table addition removes the table: keep it while a surviving
                 // relationship still references it.
@@ -1578,8 +1656,14 @@ mod tests {
     fn a_view_edit_reverts_its_own_table_only() {
         let before = ModelView::default();
         let mut after = before.clone();
-        after.tables.entry("sales".into()).or_default().sort =
-            Some(crate::cmd::dax::TableSort { column: "Amount".into(), by_table: None, by_column: None, by_key_column: None, descending: true });
+        after.tables.entry("sales".into()).or_default().sort = Some(crate::cmd::dax::TableSort {
+            column: "Amount".into(),
+            by_table: None,
+            by_column: None,
+            by_key_column: None,
+            by_from_table: None,
+            descending: true,
+        });
         let changes = view_changes(&before, &after);
         assert_eq!(changes.len(), 1, "one table's view changed");
 
