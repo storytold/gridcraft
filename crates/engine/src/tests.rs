@@ -5144,6 +5144,42 @@ fn reopen(s: &mut Session) {
 }
 
 #[test]
+fn calculate_now_matches_a_rebuild_after_manual_inputs_and_changes_to_the_graph() {
+    fn check(s: &mut Session) {
+        let d = s.doc().unwrap();
+        let mut reference = d.calc.clone();
+        let mut expected = (*d.wb).clone();
+        reference.recalc_all(&mut expected);
+        let result = s.execute("formulas.calculateNow", json!({})).unwrap();
+        let d = s.doc().unwrap();
+        assert_eq!(*d.wb, expected);
+        assert_eq!(d.calc.circular, reference.circular);
+        assert_eq!(result["cells"], reference.last_recalc_cells);
+    }
+
+    let mut s = s();
+    s.execute("formulas.calculationOptions", json!({"mode": "manual"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "driver", "refersTo": "=Sheet1!$F$1"})).unwrap();
+    for (cell, input) in [("F1", "0"), ("A1", "=N(INDIRECT(\"B2\"))+1"), ("B1", "=IF(driver=1,SEQUENCE(2),0)"), ("C1", "=(C1+10)/2")] {
+        s.execute("cell.set", json!({ "cell": cell, "input": input })).unwrap();
+    }
+    check(&mut s);
+    assert!(!s.doc().unwrap().calc.circular.is_empty());
+    for (input, expected) in [(1, 3.0), (2, 1.0)] {
+        s.execute("cell.set", json!({"cell": "F1", "input": input})).unwrap();
+        check(&mut s);
+        assert_eq!(v(&s, "A1"), Value::Number(expected));
+    }
+    s.execute("formulas.calculationOptions", json!({"iterative": true})).unwrap();
+    check(&mut s);
+    assert!(s.doc().unwrap().calc.circular.is_empty());
+    s.execute("cell.set", json!({"cell": "B1", "input": "=driver*2"})).unwrap();
+    check(&mut s);
+    s.execute("edit.undo", json!({})).unwrap();
+    check(&mut s);
+}
+
+#[test]
 fn calculation_options_enable_iterative_calculation() {
     let mut s = s();
     let near = |s: &Session, a: &str, want: f64| {

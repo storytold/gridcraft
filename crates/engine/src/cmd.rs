@@ -396,6 +396,9 @@ pub struct Ctx<'a> {
     /// table grow it. Other commands that rewrite or move cells (sort, Format Painter, checkboxes)
     /// leave tables as they are.
     pub entry: bool,
+    /// Only an ordinary `cell.set` may carry the F9 graph forward. A fill or paste can
+    /// touch just one cell too, but has a different set of side effects.
+    typed_cell: Option<Key>,
     /// The structural edits the command made, in order (the sheet's name, the edit), as
     /// references were rewritten for them.
     pub edits: Vec<(String, gridcraft_formula::adjust::Edit)>,
@@ -435,9 +438,10 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         rebuild_deps: false,
         grown: Vec::new(),
         entry: false,
+        typed_cell: None,
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, .. } = ctx;
+    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, typed_cell, .. } = ctx;
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -466,9 +470,13 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(t0) = t0 {
         eprintln!("commit: edit {:?}, {} changed", since(t0), changed.len());
     }
+    // A single typed constant in manual mode evaluates nothing. Its calculation bookkeeping
+    // can wait until the snapshot is ready, after control sync and row fitting. A formula
+    // replacement can redistribute the graph's name budget, even if its value didn't change.
+    let manual_input = typed_cell.filter(|&key| !structural && !recalc_all && !rebuild_deps && changed == [key] && manual_scalar(&d.wb, &wb, key));
     if structural || recalc_all {
         d.calc.recalc_all(&mut wb);
-    } else {
+    } else if manual_input.is_none() {
         let mut seeds = changed;
         if rebuild_deps {
             d.calc.rebuild(&wb);
@@ -503,9 +511,22 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(t0) = t0 {
         eprintln!("commit: + rows {:?}", since(t0));
     }
-    d.wb = std::sync::Arc::new(wb);
+    d.wb = match manual_input {
+        Some(key) => d.calc.manual_input(&d.wb, wb, key),
+        None => std::sync::Arc::new(wb),
+    };
     d.selection = sel;
     Ok(r)
+}
+
+fn manual_scalar(before: &Workbook, after: &Workbook, (sheet, at): Key) -> bool {
+    let scalar = |wb: &Workbook| {
+        wb.calc.mode == gridcraft_model::CalcMode::Manual
+            && wb
+                .sheet(sheet)
+                .is_some_and(|sh| !sh.spill_ranges.contains_key(&at) && sh.cell(at).is_none_or(|c| c.formula.is_none() && c.py.is_none()))
+    };
+    scalar(before) && scalar(after) && before.names_revision() == after.names_revision() && before.calc.iterative == after.calc.iterative
 }
 
 /// "Set precision as displayed": a number typed, pasted or reformatted is stored as its format

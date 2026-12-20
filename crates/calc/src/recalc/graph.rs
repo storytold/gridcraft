@@ -225,6 +225,8 @@ pub(super) struct Taken {
 
 #[derive(Clone, Debug, Default)]
 pub struct Graph {
+    /// The snapshot last calculated by F9. The caller can replace `Calc::graph` independently.
+    pub(super) snapshot: std::sync::Weak<gridcraft_model::Workbook>,
     pub(super) nodes: HashMap<Key, Node>,
     /// single cell → dependents
     cell_deps: HashMap<Key, HashSet<Key>>,
