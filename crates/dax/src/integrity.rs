@@ -363,9 +363,12 @@ struct RelationshipFacts {
 /// How often one key appears, with only the first [`MAX_REPORTED_ROWS`] row ids retained.
 #[derive(Clone, Debug)]
 struct Occurrence {
-    /// The bucket's relationship key, so a report shows `7` rather than the stored `Integer(7)` or
-    /// `Decimal(7.0)` spelling.
-    key: ScalarKey,
+    /// What a report shows for the bucket. A numeric key shows its normalized form (`7` rather
+    /// than the stored `Integer(7)` or `Decimal(7.0)` spelling); a text key shows the spelling of
+    /// the first stored row in the bucket, not the lower-cased folding the bucket is keyed by.
+    display: Scalar,
+    /// The first row whose spelling `display` holds.
+    display_row: usize,
     total: usize,
     rows: Vec<usize>,
 }
@@ -541,7 +544,8 @@ fn key_occurrences(table: &ModelTable, column: usize) -> BTreeMap<ScalarKey, Occ
         // The same identity the evaluator joins with: text folds under the model collation and
         // the numeric variants share a key, so the report sees the rows the join sees.
         let key = crate::value::relationship_key(value);
-        keys.entry(key.clone()).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() }).push(row);
+        let display = if matches!(value, Scalar::String(_)) { value.clone() } else { key.to_scalar() };
+        keys.entry(key.clone()).or_insert_with(|| Occurrence { display, display_row: row, total: 0, rows: Vec::new() }).push(row);
     }
     keys
 }
@@ -574,8 +578,16 @@ fn storage_facts(storage: &ModelStorage, relationship: &RelationshipIndex, index
 fn storage_occurrences(rows: &BTreeMap<ScalarKey, Vec<usize>>) -> BTreeMap<ScalarKey, Occurrence> {
     let mut merged: BTreeMap<ScalarKey, Occurrence> = BTreeMap::new();
     for (key, row_ids) in rows {
+        let spelling = if matches!(key, ScalarKey::String(_)) { key.to_scalar() } else { crate::value::folded_key(key).to_scalar() };
+        let first_row = row_ids.iter().copied().min().unwrap_or(usize::MAX);
         let key = crate::value::folded_key(key);
-        let occurrence = merged.entry(key.clone()).or_insert_with(|| Occurrence { key, total: 0, rows: Vec::new() });
+        let occurrence =
+            merged.entry(key).or_insert_with(|| Occurrence { display: spelling.clone(), display_row: first_row, total: 0, rows: Vec::new() });
+        // Two spellings of one text key share a bucket: the one stored first is the one shown.
+        if first_row < occurrence.display_row {
+            occurrence.display = spelling;
+            occurrence.display_row = first_row;
+        }
         occurrence.total = occurrence.total.saturating_add(row_ids.len());
         // The exact-key map visits spellings in key order, and a bucket can hold `MAX_REPORTED_ROWS`
         // ids; merging a bucket and truncating immediately keeps `occurrence.rows` at most
@@ -639,7 +651,7 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
                 column: facts.from_column.clone(),
                 related_table: Some(facts.to_table.clone()),
                 related_column: Some(facts.to_column.clone()),
-                key: Some(occurrence.key.to_scalar()),
+                key: Some(occurrence.display.clone()),
                 rows: occurrence.rows.clone(),
                 total: occurrence.total,
                 cycle: Vec::new(),
@@ -648,7 +660,7 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
                     occurrence.total,
                     facts.from_table,
                     facts.from_column,
-                    display_key(&occurrence.key),
+                    display_key(&occurrence.display),
                     facts.to_table,
                     facts.to_column
                 ),
@@ -673,13 +685,13 @@ fn check_relationship(facts: &RelationshipFacts) -> (RelationshipCheck, Vec<Inte
                 column: facts.to_column.clone(),
                 related_table: Some(facts.from_table.clone()),
                 related_column: Some(facts.from_column.clone()),
-                key: Some(occurrence.key.to_scalar()),
+                key: Some(occurrence.display.clone()),
                 rows: occurrence.rows.clone(),
                 total: occurrence.total,
                 cycle: Vec::new(),
                 message: format!(
                     "key {} appears in {} row(s) of `{}[{}]`, so the one side of the relationship is not unique",
-                    display_key(&occurrence.key),
+                    display_key(&occurrence.display),
                     occurrence.total,
                     facts.to_table,
                     facts.to_column
@@ -782,8 +794,8 @@ fn is_blank(key: &ScalarKey) -> bool {
     matches!(key, ScalarKey::Blank)
 }
 
-fn display_key(key: &ScalarKey) -> String {
-    match key.to_scalar() {
+fn display_key(key: &Scalar) -> String {
+    match key.clone() {
         Scalar::Blank => "BLANK".to_string(),
         Scalar::String(text) => format!("`{text}`"),
         // A numeric key is normalized to `Decimal` for comparison, so an integral one prints
