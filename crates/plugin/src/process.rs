@@ -231,7 +231,7 @@ mod native {
                                     if meter.hit(start.elapsed().as_secs()) {
                                         log::warn!("plugin {rid}: more than {} messages a second: stopped", push::FLOOD_RATE);
                                         flooded = true;
-                                        push::push(&rid, Incoming::Flood, generation);
+                                        push::flood(&rid, generation);
                                         continue;
                                     }
                                     push::push(&rid, Incoming::Message(msg), generation);
