@@ -189,6 +189,20 @@ impl Dialog {
         if self.name == "fromClipboard" && key == "other" && value.as_str().is_some_and(|s| !s.is_empty()) {
             self.values.insert("separator".into(), json!("other"));
         }
+        // Recommended PivotTables applies the suggestion it shows: choosing another index re-pins
+        // the suggestion from the list, so OK never applies the one that was first.
+        if self.name == "recommendedPivotTables" && key == "apply" {
+            let apply = value.as_u64().unwrap_or(0) as usize;
+            let picked = self.result.as_ref().and_then(|r| r.get("suggestions")).and_then(Json::as_array).and_then(|l| l.get(apply)).cloned();
+            match picked {
+                Some(sug) => {
+                    self.values.insert("suggestion".into(), sug);
+                }
+                None => {
+                    self.values.remove("suggestion");
+                }
+            }
+        }
         self.values.insert(key.into(), value);
     }
 
