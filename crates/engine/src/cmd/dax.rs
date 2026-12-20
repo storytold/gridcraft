@@ -656,7 +656,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         && *serial < 61.0
         && number_format.date_shape(*serial).is_some_and(|(calendar, _)| calendar)
     {
-        return format_value(&CoreValue::Number(*serial - 1.0), &number_format, DateSystem::D1900).text;
+        return gridcraft_numfmt::format_value_selecting(&CoreValue::Number(*serial - 1.0), &number_format, DateSystem::D1900, *serial).text;
     }
     text
 }

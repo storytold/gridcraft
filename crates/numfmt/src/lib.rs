@@ -295,14 +295,21 @@ impl NumberFormat {
     /// Formats a number. The flag is true when the value cannot be shown (date out of range).
     /// With `full`, General is not narrowed to the cell width but written by [`general_full`].
     fn format_number(&self, n: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
+        self.format_number_selecting(n, n, sys, full)
+    }
+
+    /// Like [`Self::format_number`], but the section is chosen by `select` while `n` is what the
+    /// chosen section renders. DAX needs this for early dates: serial 60 selects a conditional
+    /// date section but renders as the worksheet's serial 59 (1900-02-28).
+    fn format_number_selecting(&self, n: f64, select: f64, sys: DateSystem, full: bool) -> (Formatted, bool) {
         let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { format_general_fit(n, width) };
         let general =
             |n: f64| Formatted { text: general_text(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()), color: None, fill: None, numeric: true };
         if self.is_general() {
             return (general(n), false);
         }
-        let Some((sec, drop_sign)) = self.select(n) else { return (general(n), false) };
-        let minus = n < 0.0 && !drop_sign;
+        let Some((sec, drop_sign)) = self.select(select) else { return (general(n), false) };
+        let minus = select < 0.0 && !drop_sign;
         let out: Option<Out> = match sec.kind {
             SecKind::Text => Some(render::render_text(sec, &general_text(n, GENERAL_WIDTH).unwrap_or_default())),
             SecKind::General => {
@@ -403,6 +410,14 @@ impl NumberFormat {
 }
 
 /// Formats a cell value for display.
+/// Formats `v`, choosing the format section with `select` while rendering with `v`'s value.
+pub fn format_value_selecting(v: &Value, fmt: &NumberFormat, sys: DateSystem, select: f64) -> Formatted {
+    match v {
+        Value::Number(n) if n.is_finite() => fmt.format_number_selecting(*n, select, sys, false).0,
+        _ => format_value_with(v, fmt, sys, false),
+    }
+}
+
 pub fn format_value(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted {
     format_value_with(v, fmt, sys, false)
 }
