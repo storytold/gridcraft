@@ -2249,7 +2249,14 @@ impl<'a> Evaluator<'a> {
                             self.model.table_index(&relationship.to_table) == Some(*target_table)
                                 && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
                         });
-                    typed_date || untyped_relationship_key
+                    let untyped_date_values = column_type.is_none()
+                        && self
+                            .model
+                            .tables
+                            .get(*target_table)
+                            .and_then(|model_table| model_table.rows.iter().find_map(|row| row.get(*target_column)))
+                            .is_some_and(|value| matches!(value, Scalar::DateTime(_)));
+                    typed_date || untyped_relationship_key || untyped_date_values
                 });
                 if dimension_key {
                     filters.remove_table(table_index);
