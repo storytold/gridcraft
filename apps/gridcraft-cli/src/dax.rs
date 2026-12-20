@@ -27,6 +27,14 @@ const MAX_ENTRY_BYTES: usize = gridcraft_dax::model_file::MAX_CONTAINER_BYTES;
 /// need.
 const MAX_PACKAGE_BYTES: usize = 2 * MAX_ENTRY_BYTES;
 
+/// Largest raw input (`--file`, `--model`, `--write`, or stdin) a `dax` command buffers.
+///
+/// The rewrite accepts at most [`MAX_PACKAGE_BYTES`] of decompressed package content and the XLSX
+/// reader caps a package at 1 GiB, so a larger raw input can never be processed. Refusing it from
+/// metadata (and again from the bytes actually read) stops the CLI buffering an oversized file
+/// before any package or model check runs.
+const MAX_INPUT_BYTES: u64 = MAX_PACKAGE_BYTES as u64;
+
 /// Runs the `dax` subcommand named by `args` (`format`, `parse`, `bind`, `eval`, `pivot`, `measures`).
 pub fn main(args: &[String]) -> Result<(), String> {
     let action = args.first().map(String::as_str).ok_or_else(|| format!("missing dax action\n{USAGE}"))?;
@@ -66,7 +74,7 @@ fn parse(args: &[String]) -> Result<(), String> {
 fn bind(args: &[String]) -> Result<(), String> {
     let parsed = Args::parse(args, &["file", "model", "measure"], &[])?;
     let path = parsed.opt("model").ok_or("dax bind needs --model PATH")?;
-    let json = std::fs::read_to_string(path).map_err(|e| format!("can't read {path}: {e}"))?;
+    let json = read_text_bounded(path)?;
     let mut model: DataModel = serde_json::from_str(&json).map_err(|e| format!("invalid model JSON: {e}"))?;
     model.parse_formulas().map_err(|e| e.to_string())?;
     let binder = Binder::new(&model);
@@ -96,14 +104,12 @@ fn read_input_with(args: &[String], with_value: &[&str], switches: &[&str]) -> R
         if !parsed.positional.is_empty() {
             return Err("give either TEXT or --file, not both".into());
         }
-        return std::fs::read_to_string(path).map_err(|e| format!("can't read {path}: {e}"));
+        return read_text_bounded(path);
     }
     if !parsed.positional.is_empty() {
         return Ok(parsed.positional.join(" "));
     }
-    let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text).map_err(|e| format!("can't read stdin: {e}"))?;
-    Ok(text)
+    read_stdin_bounded()
 }
 
 /// Groups a model by row fields and evaluates a measure per group.
@@ -115,7 +121,7 @@ fn pivot_cmd(args: &[String]) -> Result<(), String> {
     let path = parsed.opt("model").ok_or("dax pivot needs --model PATH")?;
     let measure = parsed.opt("measure").ok_or("dax pivot needs --measure NAME")?;
     let rows = parsed.opt("rows").ok_or("dax pivot needs --rows 'Sales[Region]'")?;
-    let json = std::fs::read_to_string(path).map_err(|e| format!("can't read {path}: {e}"))?;
+    let json = read_text_bounded(path)?;
     let mut model: DataModel = serde_json::from_str(&json).map_err(|e| format!("invalid model JSON: {e}"))?;
     model.parse_formulas().map_err(|e| e.to_string())?;
     let fields = pivot_fields(&model, &split_fields(rows)).map_err(|e| e.to_string())?;
@@ -190,7 +196,7 @@ fn push_field(fields: &mut Vec<String>, field: &str) {
 fn eval(args: &[String]) -> Result<(), String> {
     let parsed = Args::parse(args, &["file", "model", "measure"], &["table"])?;
     let path = parsed.opt("model").ok_or("dax eval needs --model PATH")?;
-    let json = std::fs::read_to_string(path).map_err(|e| format!("can't read {path}: {e}"))?;
+    let json = read_text_bounded(path)?;
     let mut model: DataModel = serde_json::from_str(&json).map_err(|e| format!("invalid model JSON: {e}"))?;
     model.parse_formulas().map_err(|e| e.to_string())?;
     let evaluator = Evaluator::new(&model).map_err(|e| e.to_string())?;
@@ -235,8 +241,18 @@ fn measures(args: &[String]) -> Result<(), String> {
     if parsed.opt("write").is_none() && parsed.opt("out").is_some() {
         return Err("dax measures --out needs --write".into());
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("can't read {path}: {e}"))?;
-    let item_data = read_zip_entry(&bytes, "xl/model/item.data")?;
+    let bytes = read_file_bounded(path)?;
+    // Bind to the part the workbook's `powerPivotData` relationship names, not a hard-coded
+    // canonical entry: a package can hold `xl/model/item.data` while its declared model is another
+    // retained part, and editing the canonical entry would leave the workbook's model unchanged.
+    let declared = gridcraft_xlsx::data_model_parts(&bytes).map_err(|e| format!("can't read {path}: {e}"))?;
+    let model_part = match declared.as_slice() {
+        [] => return Err(format!("can't read {path}: the workbook declares no Data Model part")),
+        [part] => part.as_str(),
+        _ => return Err(format!("can't read {path}: the workbook declares more than one Data Model part: {}", declared.join(", "))),
+    };
+    let entry_name = zip_entry_name(&bytes, model_part).map_err(|e| format!("can't read {path}: {e}"))?;
+    let item_data = read_zip_entry(&bytes, &entry_name)?;
     let current = read_measures(&item_data).map_err(|e| e.to_string())?;
 
     let Some(write_path) = parsed.opt("write") else {
@@ -244,10 +260,10 @@ fn measures(args: &[String]) -> Result<(), String> {
         return Ok(());
     };
     let out = parsed.opt("out").ok_or("dax measures --write needs --out PATH")?;
-    let json = std::fs::read_to_string(write_path).map_err(|e| format!("can't read {write_path}: {e}"))?;
+    let json = read_text_bounded(write_path)?;
     let measures: Vec<ModelMeasure> = serde_json::from_str(&json).map_err(|e| format!("invalid measures JSON: {e}"))?;
     let updated = write_measures(&item_data, &measures).map_err(|e| e.to_string())?;
-    let package = replace_zip_entry(&bytes, "xl/model/item.data", &updated)?;
+    let package = replace_zip_entry(&bytes, &entry_name, &updated)?;
     // Refuse to publish a package the workbook reader would open without its Data Model: the
     // output may grow the model past the reader's kept-part/keep-budget limits and push other
     // preserved content over them. Check the exact output bytes before replacing any copy.
@@ -371,6 +387,61 @@ fn copy_target_permissions(target: &std::path::Path, temporary: &std::fs::File) 
     }
 }
 
+/// Reads a regular file of at most [`MAX_INPUT_BYTES`]: the metadata check refuses an oversized
+/// file before a byte is read, and the bounded read stops a growing file or a device that lies
+/// about its size.
+fn read_file_bounded(path: &str) -> Result<Vec<u8>, String> {
+    let metadata = std::fs::metadata(path).map_err(|e| format!("can't read {path}: {e}"))?;
+    if !metadata.is_file() {
+        return Err(format!("can't read {path}: only a regular file can be read"));
+    }
+    if metadata.len() > MAX_INPUT_BYTES {
+        return Err(format!("can't read {path}: the file is larger than the {MAX_INPUT_BYTES}-byte limit"));
+    }
+    let file = std::fs::File::open(path).map_err(|e| format!("can't read {path}: {e}"))?;
+    let mut bytes = Vec::new();
+    let mut limited = (&file).take(MAX_INPUT_BYTES + 1);
+    limited.read_to_end(&mut bytes).map_err(|e| format!("can't read {path}: {e}"))?;
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(format!("can't read {path}: the file is larger than the {MAX_INPUT_BYTES}-byte limit"));
+    }
+    Ok(bytes)
+}
+
+/// [`read_file_bounded`] decoded as UTF-8 text.
+fn read_text_bounded(path: &str) -> Result<String, String> {
+    String::from_utf8(read_file_bounded(path)?).map_err(|e| format!("can't read {path}: {e}"))
+}
+
+/// Reads stdin into text, refusing more than [`MAX_INPUT_BYTES`] instead of growing without bound.
+fn read_stdin_bounded() -> Result<String, String> {
+    let mut bytes = Vec::new();
+    let mut limited = std::io::stdin().take(MAX_INPUT_BYTES + 1);
+    limited.read_to_end(&mut bytes).map_err(|e| format!("can't read stdin: {e}"))?;
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(format!("stdin is larger than the {MAX_INPUT_BYTES}-byte limit"));
+    }
+    String::from_utf8(bytes).map_err(|e| format!("can't read stdin: {e}"))
+}
+
+/// Finds the archive entry holding the Data Model part `part` (OPC part names are
+/// case-insensitive), returning the name as stored in the archive.
+fn zip_entry_name(bytes: &[u8], part: &str) -> Result<String, String> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("not a zip package: {e}"))?;
+    let mut found: Option<String> = None;
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).map_err(|e| format!("can't read zip entry: {e}"))?;
+        let name = entry.name().map_err(|e| format!("can't read zip entry name: {e}"))?.to_string();
+        if name.eq_ignore_ascii_case(part) {
+            if found.is_some() {
+                return Err(format!("the package has more than one entry for the Data Model part `{part}`"));
+            }
+            found = Some(name);
+        }
+    }
+    found.ok_or_else(|| format!("the workbook's Data Model part `{part}` is missing from the package"))
+}
+
 /// Reads one zip entry, refusing to decompress past [`MAX_ENTRY_BYTES`].
 fn read_zip_entry(bytes: &[u8], name: &str) -> Result<Vec<u8>, String> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("not a zip package: {e}"))?;
@@ -492,14 +563,12 @@ fn read_input(args: &[String]) -> Result<String, String> {
         if !parsed.positional.is_empty() {
             return Err("give either TEXT or --file, not both".into());
         }
-        return std::fs::read_to_string(path).map_err(|e| format!("can't read {path}: {e}"));
+        return read_text_bounded(path);
     }
     if !parsed.positional.is_empty() {
         return Ok(parsed.positional.join(" "));
     }
-    let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text).map_err(|e| format!("can't read stdin: {e}"))?;
-    Ok(text)
+    read_stdin_bounded()
 }
 
 /// Queries are tried first; a malformed `EVALUATE`/`DEFINE` reports its query error instead of

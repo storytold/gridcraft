@@ -1,4 +1,4 @@
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
@@ -418,9 +418,9 @@ fn dax_measures_refuses_to_publish_a_package_whose_model_the_reader_drops() {
     const SCRIPT: &str = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CALCULATE;</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
     let dir = tmpdir("dax-measures-refusal");
     let book = dir.join("book.xlsx");
-    // The workbook relationship names a model part that is missing from the package, so the
-    // receiving reader drops the model and refuses to save it; the rewrite must not publish it.
-    std::fs::write(&book, workbook_with_model_target(&model_item_data(SCRIPT), "model/missing.data")).unwrap();
+    // A Strict Open XML workbook keeps no unmodelled content, so the receiving reader drops the
+    // model and refuses to save it; the rewrite must not publish it.
+    std::fs::write(&book, strict_workbook_with_model(&model_item_data(SCRIPT))).unwrap();
     let measures_json = dir.join("measures.json");
     std::fs::write(&measures_json, r#"[{"table":"Sales","name":"Total","formula":"SUM(Sales[Amount])","format":"0.00"}]"#).unwrap();
     let out = dir.join("out.xlsx");
@@ -429,6 +429,80 @@ fn dax_measures_refuses_to_publish_a_package_whose_model_the_reader_drops() {
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(stderr.contains("can't publish the rewritten workbook"), "{stderr}");
     assert!(!out.exists(), "a refused workbook must not be published");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn dax_measures_binds_to_the_declared_model_part() {
+    const CANONICAL: &str = r#"<Load xmlns="http://schemas.microsoft.com/analysisservices/2003/engine"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CREATE MEASURE 'Sales'[Canonical] = 1;</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>"#;
+    const MIRRORED: &str = r#"<Load xmlns="http://schemas.microsoft.com/analysisservices/2003/engine"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CREATE MEASURE 'Sales'[Mirrored] = 2;</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>"#;
+    let dir = tmpdir("dax-measures-declared-part");
+    let book = dir.join("book.xlsx");
+    let canonical = model_item_data(CANONICAL);
+    let mirrored = model_item_data(MIRRORED);
+    // The canonical entry exists with its own model, but the workbook's powerPivotData relationship
+    // selects xl/model/mirror.data: the command must list and rewrite the declared part.
+    std::fs::write(
+        &book,
+        workbook_with_model_entries("model/mirror.data", &[("xl/model/item.data", &canonical), ("xl/model/mirror.data", &mirrored)], false),
+    )
+    .unwrap();
+    let book_s = book.to_str().unwrap();
+    let listed = ok(&["dax", "measures", "--file", book_s]);
+    assert!(listed.contains("Mirrored") && !listed.contains("Canonical"), "{listed}");
+
+    let measures_json = dir.join("measures.json");
+    std::fs::write(&measures_json, r#"[{"table":"Sales","name":"Total","formula":"SUM(Sales[Amount])","format":"0.00"}]"#).unwrap();
+    let out = dir.join("out.xlsx");
+    ok(&["dax", "measures", "--file", book_s, "--write", measures_json.to_str().unwrap(), "--out", out.to_str().unwrap()]);
+    let written = std::fs::read(&out).unwrap();
+    assert_eq!(zip_entry(&written, "xl/model/item.data"), canonical, "the undeclared canonical entry is untouched");
+    let declared = zip_entry(&written, "xl/model/mirror.data");
+    assert_ne!(declared, mirrored, "the declared part was rewritten");
+    let after = ok(&["dax", "measures", "--file", out.to_str().unwrap()]);
+    assert!(after.contains("Total") && !after.contains("Mirrored") && !after.contains("Canonical"), "{after}");
+
+    // A declared part that is missing from the package is refused instead of reading the canonical entry.
+    let missing = dir.join("missing.xlsx");
+    std::fs::write(&missing, workbook_with_model_entries("model/missing.data", &[("xl/model/item.data", &canonical)], false)).unwrap();
+    let o = run(&["dax", "measures", "--file", missing.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("xl/model/missing.data") && stderr.contains("missing"), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn dax_measures_refuses_oversized_inputs_before_reading_them() {
+    const SCRIPT: &str = "<Load xmlns=\"http://schemas.microsoft.com/analysisservices/2003/engine\"><ObjectDefinition><MdxScript><Name>MdxScript</Name><Commands><Command><Text>CALCULATE;</Text></Command></Commands><CalculationProperties/></MdxScript></ObjectDefinition></Load>";
+    let dir = tmpdir("dax-measures-oversized");
+    let book = dir.join("book.xlsx");
+    std::fs::write(&book, workbook_with_model(&model_item_data(SCRIPT))).unwrap();
+    let measures_json = dir.join("measures.json");
+    std::fs::write(&measures_json, r#"[{"table":"Sales","name":"Total","formula":"SUM(Sales[Amount])"}]"#).unwrap();
+    let out = dir.join("out.xlsx");
+
+    // An oversized workbook is refused from its metadata, before any read opens the archive.
+    let huge_book = dir.join("huge.xlsx");
+    let file = std::fs::File::create(&huge_book).unwrap();
+    file.set_len(2 * 1024 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    let o = run(&["dax", "measures", "--file", huge_book.to_str().unwrap(), "--write", measures_json.to_str().unwrap(), "--out", out.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("larger than"), "{stderr}");
+    assert!(!out.exists());
+
+    // An oversized measures JSON is refused the same way, before decoding it.
+    let huge_json = dir.join("huge.json");
+    let file = std::fs::File::create(&huge_json).unwrap();
+    file.set_len(2 * 1024 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    let o = run(&["dax", "measures", "--file", book.to_str().unwrap(), "--write", huge_json.to_str().unwrap(), "--out", out.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("larger than"), "{stderr}");
+    assert!(!out.exists());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -520,16 +594,27 @@ fn model_item_data(script: &str) -> Vec<u8> {
 /// Wraps a model stream in a small one-sheet workbook whose `powerPivotData` relationship points
 /// at `xl/model/item.data`, the entry `dax measures` reads and rewrites.
 fn workbook_with_model(item_data: &[u8]) -> Vec<u8> {
-    workbook_with_model_target(item_data, "model/item.data")
+    workbook_with_model_entries("model/item.data", &[("xl/model/item.data", item_data)], false)
 }
 
-fn workbook_with_model_target(item_data: &[u8], target: &str) -> Vec<u8> {
+/// A Strict Open XML workbook (its package relationships use the Strict namespace), whose reader
+/// keeps no unmodelled content: the Data Model is dropped and saving must refuse.
+fn strict_workbook_with_model(item_data: &[u8]) -> Vec<u8> {
+    workbook_with_model_entries("model/item.data", &[("xl/model/item.data", item_data)], true)
+}
+
+/// A small one-sheet workbook declaring `target` as its Data Model, with `entries` as package parts.
+fn workbook_with_model_entries(target: &str, entries: &[(&str, &[u8])], strict: bool) -> Vec<u8> {
     let rel = format!(
         r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData" Target="{target}"/>"#
     );
     let ct = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="data" ContentType="application/vnd.openxmlformats-officedocument.model+data"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
     let wb = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
-    let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let root_rels = if strict {
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+    } else {
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+    };
     let rels = format!(
         r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>{rel}</Relationships>"#
     );
@@ -545,9 +630,19 @@ fn workbook_with_model_target(item_data: &[u8], target: &str) -> Vec<u8> {
         writer.start_file(name, SimpleFileOptions::default()).unwrap();
         writer.write_all(bytes).unwrap();
     }
-    writer.start_file("xl/model/item.data", SimpleFileOptions::default()).unwrap();
-    writer.write_all(item_data).unwrap();
+    for (name, bytes) in entries {
+        writer.start_file(*name, SimpleFileOptions::default()).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
     writer.finish().unwrap().into_inner()
+}
+
+fn zip_entry(bytes: &[u8], name: &str) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();
+    let mut entry = archive.by_name(name).unwrap();
+    let mut out = Vec::new();
+    entry.read_to_end(&mut out).unwrap();
+    out
 }
 
 #[test]

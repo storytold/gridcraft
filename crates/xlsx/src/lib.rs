@@ -193,6 +193,25 @@ pub fn check_model_preservation(bytes: &[u8]) -> Result<(), IoError> {
     }
 }
 
+/// The parts a workbook declares as its Data Model through workbook `powerPivotData`
+/// relationships, resolved with the reader's package rules (relative to the workbook part, in the
+/// Transitional or Strict relationship namespace). Empty when the workbook declares none.
+///
+/// A caller editing `xl/model/item.data` uses this to bind its edit to the part the workbook
+/// actually names: a canonical entry can exist while the declared relationship points elsewhere.
+pub fn data_model_parts(bytes: &[u8]) -> Result<Vec<String>, IoError> {
+    let mut pkg = package::Package::open(bytes)?;
+    let root_rels = pkg.rels("")?;
+    let wb_part = read::find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
+    let mut parts: Vec<String> = Vec::new();
+    for rel in pkg.rels(&wb_part)? {
+        if !rel.external && rel.kind.eq_ignore_ascii_case("powerPivotData") && !parts.iter().any(|part| part.eq_ignore_ascii_case(&rel.target)) {
+            parts.push(rel.target);
+        }
+    }
+    Ok(parts)
+}
+
 /// The part of a zip package that declares more than [`MAX_PART`] unpacked bytes, with that size:
 /// what an [`IoError::TooLarge`] from reading the package is about when one part is too large.
 pub fn oversized_part(bytes: &[u8]) -> Option<(String, u64)> {
