@@ -217,7 +217,7 @@ fn backdrop_contents_survive_a_save_and_raw_markup_does_not() {
     evil.sheet_mut(0).unwrap().shapes.push(shape);
     let xml = drawing_xml(&crate::write_xlsx(&evil).unwrap());
     assert!(!xml.contains("evil"), "markup from the model string is dropped: {xml}");
-    assert!(xml.contains("<a:backdrop/>"), "the presence flag is kept: {xml}");
+    assert!(!xml.contains("<a:backdrop"), "an invalid backdrop is omitted, not written empty: {xml}");
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn a_backdrop_with_duplicate_attributes_is_not_written_back() {
     wb.sheet_mut(0).unwrap().shapes.push(shape);
     let xml = drawing_xml(&crate::write_xlsx(&wb).unwrap());
     assert!(!xml.contains("x=\"2\""), "duplicate attributes are rejected: {xml}");
-    assert!(xml.contains("<a:backdrop/>"), "the presence flag survives: {xml}");
+    assert!(!xml.contains("<a:backdrop"), "the rejected backdrop is omitted, not written empty: {xml}");
 }
 
 /// The sheet's drawing part as text, for asserting what was written.
