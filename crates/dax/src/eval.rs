@@ -482,11 +482,22 @@ impl<'a> Evaluator<'a> {
             BoundExpr::Keyword(name) => Ok(Scalar::String(name.clone())),
             BoundExpr::VarReturn { vars, body } => {
                 let saved = ctx.vars.len();
+                let mut failure = None;
                 for var in vars {
-                    let value = self.eval(&var.expr, ctx)?;
-                    ctx.vars.push(value);
+                    match self.eval(&var.expr, ctx) {
+                        Ok(value) => ctx.vars.push(value),
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    }
                 }
-                let result = self.eval(body, ctx);
+                let result = match failure {
+                    Some(error) => Err(error),
+                    None => self.eval(body, ctx),
+                };
+                // Truncate on initializer failure too, so an `IFERROR` alternative in the caller
+                // never reads variables left behind by the abandoned block.
                 ctx.vars.truncate(saved);
                 result
             }
