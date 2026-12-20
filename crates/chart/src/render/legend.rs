@@ -27,7 +27,25 @@ pub(super) fn point_color(data: &ChartData, j: usize) -> Rgba {
 /// Fill of pie/doughnut category `j`: the same resolution the slice renderer uses, so a point
 /// override colours both the slice and its legend key. With no override the palette colour stays.
 fn category_key_color(chart: &Chart, data: &ChartData, j: usize) -> Rgba {
-    points::point_fill(chart, 0, j, point_color(data, j), None).0
+    let base = point_color(data, j);
+    let (solid, _) = points::point_fill(chart, 0, j, base, None);
+    let point = points::point(chart, 0, j);
+    let spec = chart.format.series.get(&0);
+    // Same precedence as the slice: point pattern > point gradient > point solid, then the
+    // series pattern/gradient/solid. A pattern or gradient key uses its midpoint colour.
+    if let Some(color) = point.and_then(|p| p.pattern.as_ref()).and_then(pattern::mid_color) {
+        return color;
+    }
+    if let Some(gradient) = point.and_then(|p| p.gradient.as_ref()).filter(|g| fill::renderable(g)) {
+        return fill::mid_color(gradient);
+    }
+    if let Some(color) = spec.and_then(|s| s.pattern.as_ref()).and_then(pattern::mid_color) {
+        return color;
+    }
+    if let Some(gradient) = spec.and_then(|s| s.gradient.as_ref()).filter(|g| fill::renderable(g)) {
+        return fill::mid_color(gradient);
+    }
+    solid
 }
 
 fn first_len(data: &ChartData) -> usize {

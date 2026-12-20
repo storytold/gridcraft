@@ -61,6 +61,7 @@ impl SheetApp {
             return None;
         }
         let (id, role) = self.chart_font_target()?;
+        let theme = self.session.active()?.wb.theme.clone();
         let chart = self.session.active()?.wb.active()?.charts.iter().find(|c| c.id == id)?;
         let mut format = chart.format.clone();
         let current = format.text_style(role);
@@ -77,15 +78,27 @@ impl SheetApp {
                 style.size = Some(n.clamp(1.0, 144.0) as f32);
             }
             "home.fontColor" => {
-                let color = p["color"].as_str().unwrap_or("auto");
-                style.color = if matches!(color, "auto" | "none") {
-                    None
-                } else {
-                    let Some(rgb) = gridcraft_engine::model::Color::from_hex(color).and_then(|c| c.resolve(&Default::default())) else {
-                        return Some(Err("Invalid chart font color".into()));
-                    };
-                    Some([rgb[0], rgb[1], rgb[2], 255])
+                use gridcraft_engine::model::Color;
+                let resolved = match p.get("color") {
+                    None | Some(Json::Null) => Some(None),
+                    Some(Json::String(s))
+                        if s.eq_ignore_ascii_case("auto") || s.eq_ignore_ascii_case("automatic") || s.eq_ignore_ascii_case("none") =>
+                    {
+                        Some(None)
+                    }
+                    Some(Json::String(s)) => Color::from_hex(s).and_then(|c| c.resolve(&theme)).map(|rgb| Some([rgb[0], rgb[1], rgb[2], 255])),
+                    Some(Json::Object(o)) => o.get("theme").and_then(Json::as_u64).map(|theme_index| {
+                        let tint = o.get("tint").and_then(Json::as_f64).unwrap_or(0.0);
+                        Color::Theme(theme_index.min(11) as u8, (tint.clamp(-1.0, 1.0) * 1000.0) as i16)
+                            .resolve(&theme)
+                            .map(|rgb| Some([rgb[0], rgb[1], rgb[2], 255]))
+                    })?,
+                    _ => None,
                 };
+                let Some(color) = resolved else {
+                    return Some(Err("Invalid chart font color".into()));
+                };
+                style.color = color;
             }
             "home.bold" => style.bold = Some(p["on"].as_bool().unwrap_or(!current.bold.unwrap_or(false))),
             "home.italic" => style.italic = Some(p["on"].as_bool().unwrap_or(!current.italic.unwrap_or(false))),
