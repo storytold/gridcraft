@@ -334,6 +334,9 @@ fn negative_times_render_in_1904_only() {
     // Calendar sections stay out of range below the epoch in both systems.
     assert_eq!(g("m/d/yyyy", -1.0, DateSystem::D1904), "########");
     assert_eq!(g("m/d/yyyy h:mm", -1.5, DateSystem::D1904), "########");
+    // A negative 1904 time that rounds to zero shows no minus sign.
+    assert_eq!(g("h:mm", -0.0000001, DateSystem::D1904), "0:00");
+    assert_eq!(g("[h]:mm", -0.0000001, DateSystem::D1904), "0:00");
     // Positive controls.
     assert_eq!(g("[h]:mm", 1.5, DateSystem::D1904), "36:00");
     assert_eq!(g("h:mm", 0.25, DateSystem::D1904), "6:00");
@@ -343,6 +346,19 @@ fn negative_times_render_in_1904_only() {
     // TEXT shares the path: the 1904 negative time is showable, the 1900 one is #VALUE!.
     assert_eq!(text_function(&Value::Number(-1.5), "[h]:mm", DateSystem::D1904), Ok("-36:00".into()));
     assert_eq!(text_function(&Value::Number(-1.5), "[h]:mm", DateSystem::D1900), Err(CellError::Value));
+}
+
+#[test]
+fn negative_system_time_follows_the_regions_resolved_section() {
+    // A `[$-F400]` tag alone does not make the value a time: when the region's long time
+    // carries calendar parts, a negative value overflows like a calendar section.
+    let mut region = *gridcraft_core::region::find("en-US").unwrap();
+    region.long_time = "yyyy h:mm";
+    let fmt = NumberFormat::parse("[$-F400]");
+    assert_eq!(format_value_in(&Value::Number(-1.0), &fmt, DateSystem::D1904, &region).text, "########");
+    // A time-only long time still shows the negative time in the 1904 system.
+    region.long_time = "h:mm";
+    assert_eq!(format_value_in(&Value::Number(-0.25), &fmt, DateSystem::D1904, &region).text, "-6:00");
 }
 
 #[test]

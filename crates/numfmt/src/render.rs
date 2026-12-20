@@ -135,7 +135,9 @@ pub(crate) fn render_date(sec: &Section, calendar: Calendar, v: f64, sys: DateSy
     let month_initial = if hijri { date.month_name } else { region.months.get(month_idx).copied().unwrap_or("") };
     let day_full = if hijri { date.day_name } else { region.weekdays.get(dt.weekday as usize).copied().unwrap_or("") };
     let day_abbr = if hijri { date.day_short } else { region.weekdays_abbr.get(dt.weekday as usize).copied().unwrap_or("") };
-    let mut out = Out::default();
+    // A value that rounds to no time at all shows as zero, so a negative 1904 time that
+    // rounds to zero drops its minus sign in `format_resolved`, like a number section.
+    let mut out = Out { zero: total_ms == 0, ..Out::default() };
     for t in &sec.toks {
         match t {
             Tok::Date(d) => {
