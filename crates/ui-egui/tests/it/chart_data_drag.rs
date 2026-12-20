@@ -12,11 +12,15 @@ type Harness = egui_kittest::Harness<'static, gridcraft_ui_egui::SheetApp>;
 /// 10..50 down A1:A5 and 5s below them, charted from A1:A5, which stays the cell selection as
 /// after Insert › Chart, so the fill handle sits on the outline's bottom-right corner.
 fn fixture() -> (Harness, u32) {
+    fixture_at("D3")
+}
+
+fn fixture_at(anchor: &str) -> (Harness, u32) {
     let mut session = crate::support::blank_session();
     let values: Vec<_> = [10, 20, 30, 40, 50, 5, 5, 5].iter().map(|v| json!([v])).collect();
     session.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
     session.execute("selection.set", json!({"range": "A1:A5"})).unwrap();
-    let chart = session.execute("insert.chart", json!({"type": "column", "at": "D3", "width": 300, "height": 200})).unwrap();
+    let chart = session.execute("insert.chart", json!({"type": "column", "at": anchor, "width": 300, "height": 200})).unwrap();
     let id = chart["chart"].as_u64().unwrap() as u32;
     let mut h = crate::support::stepped_harness(session);
     h.state_mut().select_object_id(Some(id));
@@ -210,8 +214,44 @@ fn the_preview_stays_while_the_drag_scrolls_the_chart_away() {
     h.state_mut().view_mut().unwrap().scroll.x = 3000.0;
     h.run_steps(2);
     assert!(values_outline_at(&h, "A1:A8"), "the dragged block is still previewed");
+    // The exact split is the frozen edge, but the next pane still takes its own cells.
+    let across = target + vec2(20.0, 0.0);
+    press_and_move_on(&mut h, target, across);
+    assert!(matches!(h.state().grid.drag, gridcraft_ui_egui::grid::Drag::ChartData { to: Some(r), .. } if r.end.col > 0));
+    press_and_move_on(&mut h, across, target);
+    assert!(matches!(h.state().grid.drag, gridcraft_ui_egui::grid::Drag::ChartData { to: Some(r), .. } if r == RangeRef::parse("A1:A8").unwrap()));
+    // The paint pass precedes pointer interaction; the next frame shows the latest preview.
+    h.step();
+    assert!(values_outline_at(&h, "A1:A8"), "returning to the split snaps to the frozen edge");
     button(&mut h, target, false);
     assert_eq!(values(&h), "Sheet1!$A$1:$A$8");
+}
+
+#[test]
+fn a_scrolling_chart_corner_at_the_split_stays_in_the_scrolling_pane() {
+    let (mut h, id) = fixture_at("J3");
+    h.state_mut().run("chart.setValuesRange", json!({"chart": id, "range": "E1:E5"})).unwrap();
+    h.state_mut().run("view.freezePanes", json!({"cell": "B1"})).unwrap();
+    let scroll = {
+        let sh = h.state().session.doc().unwrap().wb.active().unwrap();
+        (sh.col_left(4) - sh.col_left(1)) as f32
+    };
+    h.state_mut().view_mut().unwrap().scroll.x = scroll;
+    h.run_steps(2);
+    // E is the first scrolling column. Start just inside its side of the split so the
+    // frozen-edge rounding allowance must not claim this drag.
+    let corner = rect(&h, "E1:E5").left_bottom() + vec2(0.005, 0.0);
+    let target = rect(&h, "E8").left_bottom() + vec2(0.005, 0.0);
+    let app = h.state();
+    let g = app.grid.geo.as_ref().unwrap();
+    let sh = app.session.doc().unwrap().wb.active().unwrap();
+    assert!((corner.x - g.cells.left() - g.frozen_w).abs() <= 0.01);
+    assert!(gridcraft_ui_egui::chartview::hit(app, g, sh, corner).is_none());
+    assert!(gridcraft_ui_egui::chartview::chart_data_handle(app, g, sh, corner).is_some());
+    press_and_move(&mut h, corner, target);
+    assert!(matches!(h.state().grid.drag, gridcraft_ui_egui::grid::Drag::ChartData { .. }));
+    button(&mut h, target, false);
+    assert_eq!(values(&h), "Sheet1!$E$1:$E$8");
 }
 
 #[test]
