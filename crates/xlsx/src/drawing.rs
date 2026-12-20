@@ -268,7 +268,8 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
         return Some(shape);
     }
     let prst = sp.child("prstGeom").and_then(|g| g.attr("prst")).unwrap_or("rect");
-    let tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).is_some_and(|c| c.flag("txBox", false));
+    let tx_box_attr = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr_bool("txBox"));
+    let tx_box = tx_box_attr.unwrap_or(false);
     let ln = sp.child("ln");
     let arrow = ln.is_some_and(|l| l.child("tailEnd").or_else(|| l.child("headEnd")).is_some_and(|t| t.attr("type").is_some_and(|v| v != "none")));
     // WordArt: our marker, a text body with the non-warping text warp `textNoShape`, on a rectangle
@@ -286,7 +287,8 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
         tb.kids("p").any(|p| p.kids("r").any(|r| r.child("rPr").is_some_and(|rpr| rpr.child("ln").is_some() || rpr.child("noFill").is_some())))
     });
     let word_art = prst == "rect"
-        && ((tx_box || none_fill) && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"))
+        && ((tx_box_attr.is_some() || none_fill)
+            && obj.path(&["txBody", "bodyPr", "prstTxWarp"]).is_some_and(|w| w.attr("prst") == Some("textNoShape"))
             || (none_fill && sp.child("sp3d").is_some() && text_effect));
     let kind = match prst {
         _ if word_art => ShapeKind::WordArt,

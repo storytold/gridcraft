@@ -50,7 +50,9 @@ fn explicit_text_frame_false_survives_the_drawing() {
     shape.format.tx_box = Some(false);
     wb.sheet_mut(0).unwrap().shapes.push(shape);
     let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
-    assert_eq!(back.sheet(0).unwrap().shapes[0].format.tx_box, Some(false));
+    let got = &back.sheet(0).unwrap().shapes[0];
+    assert_eq!(got.format.tx_box, Some(false));
+    assert_eq!(got.kind, ShapeKind::WordArt, "an explicit false frame keeps WordArt identity");
 }
 
 #[test]
