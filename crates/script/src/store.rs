@@ -407,7 +407,12 @@ impl ScriptStore {
         let record = match (existing, selected) {
             (None, Some(i)) => {
                 // The selected record is being renamed to an unused name: keep its id, creation
-                // time and metadata instead of creating a second record.
+                // time and metadata instead of creating a second record. An interchange file is
+                // still the person's own: a managed JSON record under its id would hide it.
+                let record_osts = records[i].osts_file;
+                if record_osts {
+                    return Err(StoreError::Invalid(format!("`{name}` is an .osts file in the scripts folder; remove the file itself")));
+                }
                 let mut record = records.remove(i);
                 record.name = name.to_string();
                 record.code = code.to_string();
@@ -847,6 +852,17 @@ mod tests {
         s.delete(&b.id).unwrap();
         assert!(s.list().unwrap().is_empty());
         assert!(matches!(s.load("band"), Err(StoreError::NotFound(_))));
+    }
+
+    #[test]
+    fn renaming_an_osts_record_is_refused() {
+        let s = store("rename-osts");
+        std::fs::create_dir_all(s.root()).unwrap();
+        std::fs::write(s.root().join("Excel Script.osts"), osts_text("From Excel")).unwrap();
+        let id = s.list().unwrap()[0].id.clone();
+        let error = s.save_checked("Other", &code("1"), Some(&id)).unwrap_err().to_string();
+        assert!(error.contains("remove the file itself"), "{error}");
+        assert!(s.root().join("Excel Script.osts").exists());
     }
 
     #[test]
