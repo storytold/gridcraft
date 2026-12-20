@@ -308,9 +308,10 @@ fn relatedtable_reads_the_key_by_projected_position() {
 
 #[test]
 fn calculate_rejects_multi_column_same_table_tuple_filters() {
-    // Independent per-column sets would accept (ProductId=1, Amount=20), which the projection
-    // never contained; the engine rejects the tuple shape instead of widening silently.
-    let model = relationship_model();
+    // The target has (1, 20) but the projection only names (1, 10) and (2, 20); independent
+    // per-column sets would select it, so the engine rejects instead of widening silently.
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
     let error = eval_scalar_in(
         &model,
         r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,

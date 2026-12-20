@@ -1787,34 +1787,46 @@ impl<'a> Evaluator<'a> {
     }
 
     /// A table filter that projects several columns of one table needs tuple membership; the
-    /// filter context stores independent per-column sets, which would accept cross-combinations
-    /// the projection never contained. Reject only when the projected tuples are a strict subset
-    /// of the per-column Cartesian product; one tuple, duplicates, and tuples varying in a single
-    /// column are representable exactly and keep working.
+    /// filter context stores independent per-column sets, which can admit cross-combinations the
+    /// projection never contained. Reject only when those sets actually select a target row that
+    /// the projected tuples exclude; duplicates, one varying column, and combinations absent from
+    /// the target table stay representable exactly and keep working.
     fn reject_multi_column_table_filter(&self, targets: &[(usize, usize)], rows: &[Vec<Scalar>]) -> Result<(), EvalError> {
         if rows.len() <= 1 {
             return Ok(());
         }
-        let mut grouped: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (position, (table, _)) in targets.iter().enumerate() {
-            grouped.entry(*table).or_default().push(position);
+        let mut grouped: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for (position, (table, column)) in targets.iter().enumerate() {
+            grouped.entry(*table).or_default().push((position, *column));
         }
-        for positions in grouped.values() {
-            if positions.len() <= 1 {
+        for (table, columns) in &grouped {
+            if columns.len() <= 1 {
                 continue;
             }
-            let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
-            let mut columns: Vec<BTreeSet<ScalarKey>> = vec![BTreeSet::new(); positions.len()];
+            let mut allowed: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+            let mut value_sets: Vec<BTreeSet<ScalarKey>> = vec![BTreeSet::new(); columns.len()];
             for row in rows {
                 let tuple: Vec<ScalarKey> =
-                    positions.iter().map(|position| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect();
+                    columns.iter().map(|(position, _)| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect();
                 for (slot, key) in tuple.iter().enumerate() {
-                    columns[slot].insert(key.clone());
+                    value_sets[slot].insert(key.clone());
                 }
-                tuples.insert(tuple);
+                allowed.insert(tuple);
             }
-            let product: usize = columns.iter().map(BTreeSet::len).product();
-            if tuples.len() < product {
+            let Some(model_table) = self.model.tables.get(*table) else { continue };
+            let mut loose = 0usize;
+            let mut exact = 0usize;
+            for model_row in &model_table.rows {
+                let keys: Vec<ScalarKey> =
+                    columns.iter().map(|(_, column)| folded_key(&ScalarKey::from(model_row.get(*column).unwrap_or(&Scalar::Blank)))).collect();
+                if keys.iter().zip(&value_sets).all(|(key, values)| values.contains(key)) {
+                    loose += 1;
+                    if allowed.contains(&keys) {
+                        exact += 1;
+                    }
+                }
+            }
+            if loose > exact {
                 return Err(EvalError::new("CALCULATE table filter over multiple columns of one table needs tuple membership and is not supported"));
             }
         }
