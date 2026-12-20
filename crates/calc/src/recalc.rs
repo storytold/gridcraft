@@ -444,8 +444,14 @@ impl Calc {
         // as it stands: `cells_changed`, undo, redo and the panic recovery in `Session::execute`
         // keep it up to date, so scanning every sheet again would only repeat that work. Only a
         // run that never finished leaves it in doubt, and then this rebuilds too.
-        if only.is_none() || self.unfinished {
+        if only.is_none() || self.unfinished || self.graph.nodes.is_empty() {
             self.rebuild(wb);
+        } else {
+            // A scoped run otherwise reuses the graph as it stands, so it must still follow an
+            // iterative-calculation change made in manual mode, as the other graph-reusing
+            // entry points do. An empty graph is built above instead: a fresh `Calc` has
+            // never built one, and a formula-free workbook pays only one cell scan.
+            self.rebuild_for_iteration(wb);
         }
         // The layout the sheets hold now decides who keeps cells two arrays both want.
         // (A Python cell that holds a spill counts too, as it does in the incremental pass.)
@@ -1718,6 +1724,43 @@ pub(crate) mod tests {
         assert!(!calc.unfinished);
         assert_eq!(calc.scope, None);
         assert_eq!(wb.sheet(1).unwrap().value(CellRef::parse("B1").unwrap()), Value::Number(30.0));
+    }
+
+    /// Calculate Sheet on a `Calc` that never built a graph (a direct library caller, unlike
+    /// the engine, whose `DocState` builds it first) still calculates the sheet's formulas:
+    /// the empty graph is built before the scoped run selects its formulas.
+    #[test]
+    fn calculate_sheet_on_a_fresh_calc_builds_the_graph() {
+        let mut wb = Workbook::new();
+        let a1 = CellRef::parse("A1").unwrap();
+        let b1 = CellRef::parse("B1").unwrap();
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.cells.set(a1, Cell::value(Value::Number(2.0)));
+        sh.cells.set(b1, Cell::formula(Formula::new("=A1*10")));
+        let mut calc = Calc::new();
+        calc.recalc_sheet(&mut wb, 0);
+        assert!(calc.graph.nodes.contains_key(&(0, b1)));
+        assert_eq!(wb.sheet(0).unwrap().value(b1), Value::Number(20.0));
+    }
+
+    /// Changing the iterative-calculation setting in manual mode calculates nothing, so the
+    /// graph keeps the classification it was built with until a graph-reusing entry point
+    /// notices: Calculate Sheet is one, and a name-holding formula (here, one holding a LET variable) must follow the new
+    /// setting there as it does at the next edit.
+    #[test]
+    fn calculate_sheet_follows_an_iterative_setting_changed_in_manual_mode() {
+        let mut wb = Workbook::new();
+        let b1 = CellRef::parse("B1").unwrap();
+        wb.sheet_mut(0).unwrap().cells.set(b1, Cell::formula(Formula::new("=LET(named_thing,1,named_thing+1)")));
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut wb);
+        assert!(!calc.graph.is_dynamic((0, b1)), "a name holder is static while iteration is off");
+        wb.calc.iterative = true;
+        calc.recalc_sheet(&mut wb, 0);
+        assert!(calc.graph.is_dynamic((0, b1)), "Calculate Sheet rebuilt the graph for the new setting");
+        wb.calc.iterative = false;
+        calc.recalc_sheet(&mut wb, 0);
+        assert!(!calc.graph.is_dynamic((0, b1)), "and back again when the setting is turned off");
     }
 
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the
