@@ -154,18 +154,7 @@ impl ScriptStore {
     fn lock(&self) -> Result<StoreLock, StoreError> {
         use std::time::Duration;
         const NAME: &str = ".gridcraft-scripts.lock";
-        let file = match &self.folder {
-            Folder::Pinned(dir) => {
-                let mut options = cap_std::fs::OpenOptions::new();
-                options.read(true).write(true).create(true);
-                dir.open_with(NAME, &options).map_err(StoreError::Io)?.into_std()
-            }
-            Folder::Absent => return Err(StoreError::NoFolder),
-            Folder::Path => {
-                std::fs::create_dir_all(&self.root)?;
-                std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(self.root.join(NAME))?
-            }
-        };
+        let file = self.lock_file(NAME)?;
         for _ in 0..500 {
             match file.try_lock() {
                 Ok(()) => return Ok(StoreLock { _file: file }),
@@ -176,6 +165,44 @@ impl ScriptStore {
         // Bounded: a holder that is paused must not block the pane's synchronous save forever.
         // The persistent lock file is left alone; its OS lock is the only authority.
         Err(StoreError::Io(std::io::Error::new(std::io::ErrorKind::WouldBlock, "another save is still in progress")))
+    }
+
+    /// Opens (or creates) the persistent lock file without following a link at that name: a
+    /// symlinked lock could otherwise create or lock a file outside the scripts folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn lock_file(&self, name: &str) -> Result<std::fs::File, StoreError> {
+        match &self.folder {
+            Folder::Pinned(dir) => {
+                if dir.symlink_metadata(name).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err(StoreError::Invalid(format!("the save lock `{name}` is a symlink")));
+                }
+                let mut options = cap_std::fs::OpenOptions::new();
+                options.read(true).write(true).create(true);
+                Ok(dir.open_with(name, &options).map_err(StoreError::Io)?.into_std())
+            }
+            Folder::Absent => Err(StoreError::NoFolder),
+            Folder::Path => {
+                std::fs::create_dir_all(&self.root)?;
+                let path = self.root.join(name);
+                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err(StoreError::Invalid(format!("the save lock `{name}` is a symlink")));
+                }
+                let mut options = std::fs::OpenOptions::new();
+                options.read(true).write(true).create(true).truncate(false);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.custom_flags(libc::O_NOFOLLOW);
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    // FILE_FLAG_OPEN_REPARSE_POINT: never follow a link placed at the lock name.
+                    options.custom_flags(0x0020_0000);
+                }
+                Ok(options.open(&path)?)
+            }
+        }
     }
 
     /// The folder's entry names, without following symlinks; `.json` and `.osts` both scan this.
@@ -807,6 +834,19 @@ mod tests {
         let error = s.save("Band", &code("1")).unwrap_err().to_string();
         assert!(error.contains("still in progress"), "{error}");
         assert!(s.root().join(".gridcraft-scripts.lock").exists(), "the lock file is never deleted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_save_lock_is_refused() {
+        let s = store("symlink-lock");
+        std::fs::create_dir_all(s.root()).unwrap();
+        let outside = std::env::temp_dir().join(format!("gridcraft-lock-target-{}", std::process::id()));
+        let _ = std::fs::remove_file(&outside);
+        std::os::unix::fs::symlink(&outside, s.root().join(".gridcraft-scripts.lock")).unwrap();
+        let error = s.save("Band", &code("1")).unwrap_err().to_string();
+        assert!(error.contains("symlink"), "{error}");
+        assert!(!outside.exists(), "the lock target was not created");
     }
 
     #[test]

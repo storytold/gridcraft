@@ -3072,6 +3072,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

@@ -373,29 +373,16 @@ pub(crate) fn open_script_dir(path: &str, write: bool) -> Result<Option<cap_std:
     }
 }
 
-/// Proves two handles name the same directory object, not merely the same pathname.
-#[cfg(unix)]
+/// Proves two handles name the same directory object, not merely the same pathname. `same-file`
+/// compares the OS handle identity (dev/ino on Unix, volume/file index on Windows) using stable
+/// APIs on both platforms.
+#[cfg(not(target_arch = "wasm32"))]
 fn same_directory(read: &cap_std::fs::Dir, write: &cap_std::fs::Dir) -> bool {
-    use cap_std::fs::MetadataExt;
-    let (Ok(read), Ok(write)) = (read.dir_metadata(), write.dir_metadata()) else { return false };
-    read.dev() == write.dev() && read.ino() == write.ino()
-}
-
-/// Proves two handles name the same directory object, not merely the same pathname.
-#[cfg(windows)]
-fn same_directory(read: &cap_std::fs::Dir, write: &cap_std::fs::Dir) -> bool {
-    use cap_std::fs::MetadataExt;
-    let (Ok(read), Ok(write)) = (read.dir_metadata(), write.dir_metadata()) else { return false };
-    match (read.volume_serial_number(), write.volume_serial_number(), read.file_index(), write.file_index()) {
-        (Some(read_volume), Some(write_volume), Some(read_index), Some(write_index)) => read_volume == write_volume && read_index == write_index,
-        _ => false,
-    }
-}
-
-/// Other native targets cannot prove identity: fail closed.
-#[cfg(not(any(unix, windows)))]
-fn same_directory(_: &cap_std::fs::Dir, _: &cap_std::fs::Dir) -> bool {
-    false
+    let (Ok(read), Ok(write)) = (read.try_clone(), write.try_clone()) else { return false };
+    let (Ok(read), Ok(write)) = (same_file::Handle::from_file(read.into_std_file()), same_file::Handle::from_file(write.into_std_file())) else {
+        return false;
+    };
+    read == write
 }
 
 #[cfg(not(target_arch = "wasm32"))]
