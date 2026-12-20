@@ -614,6 +614,10 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
     let mut names = SheetNames::default();
     let mut ink_data: Option<crate::ink_sheet::InkSheetData> = None;
+    // Consumed ink sheets are held until their fallback pictures are recovered: if the recovery
+    // clone budget refuses any picture, the source sheet is kept as an ordinary hidden sheet so
+    // the refused trace records are not lost on the next save.
+    let mut consumed_ink_sheets: Vec<Sheet> = Vec::new();
     for (i, se) in sheet_els.iter().enumerate() {
         let name = se.attr("name").unwrap_or("").to_string();
         let rel = se.attr("id").and_then(|id| rel_by_id.get(id).copied()).cloned();
@@ -654,6 +658,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             // The sheet never reaches `wb.sheets`, so it must not claim an index: the next
             // retained worksheet would be handed these positions and have its own dynamic
             // references rewritten as legacy ones.
+            consumed_ink_sheets.push(sheet);
             cx.legacy_formulas.clear();
             file_to_model.push(None);
             continue;
@@ -680,8 +685,17 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
     if let Some(data) = ink_data {
-        for warning in crate::ink_sheet::apply_to_workbook(&mut wb, &data) {
+        let recovered = crate::ink_sheet::apply_to_workbook(&mut wb, &data);
+        for warning in recovered.warnings {
             cx.warn(warning);
+        }
+        if recovered.refused_pictures > 0 {
+            // Keep every consumed ink sheet as a hidden model sheet: the writer drops the hidden
+            // sheet it understands, and the retained sheet carries the refused traces, extras and
+            // textures through the save until a later open can recover them.
+            for sheet in consumed_ink_sheets {
+                wb.sheets.push(Arc::new(sheet));
+            }
         }
     }
     // PivotChart series whose references don't hold their cached points plot the cache.

@@ -526,16 +526,24 @@ fn recovery_bytes(trace: &InkTrace, extras: Option<&InkExtras>) -> usize {
     bytes
 }
 
+/// What applying the hidden sheet's data did to the workbook: the warnings for fallback pictures
+/// kept as pictures because the clone budget was spent, and how many pictures were refused.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecoveryOutcome {
+    pub warnings: Vec<String>,
+    pub refused_pictures: usize,
+}
+
 /// Puts the hidden sheet's data back on the workbook: the texture store, each stroke's texture,
 /// repeat scale, brush subtype, draw order and pressure where its key matches, and any fallback
 /// picture an older GridCraft saved back as an ordinary picture for a stroke whose trace is here.
-/// Returns the warnings for fallback pictures kept as pictures because recovering them would pass
-/// the workbook-wide clone budget.
-pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) -> Vec<String> {
+/// Pictures past the workbook-wide clone budget stay pictures; their count tells the caller to
+/// retain the source ink sheet so their records are not lost on the next save.
+pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) -> RecoveryOutcome {
     wb.ink_textures = data.textures.clone();
     let mut used: std::collections::HashSet<String> =
         wb.sheets.iter().flat_map(|s| s.shapes.iter()).filter_map(|s| s.ink.as_ref()?.key.clone()).collect();
-    let mut warnings = Vec::new();
+    let mut outcome = RecoveryOutcome::default();
     let limit = recovered_bytes_limit();
     let mut recovered = 0usize;
     let mut over_budget = false;
@@ -561,9 +569,10 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) -> Vec<String> 
             let extras = data.ink.get(&key);
             let cost = recovery_bytes(trace, extras);
             if recovered.saturating_add(cost) > limit {
+                outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
                 if !over_budget {
                     over_budget = true;
-                    warnings.push(format!(
+                    outcome.warnings.push(format!(
                         "the GridCraft ink sheet's traced fallback pictures would clone more than the {limit}-byte recovery budget; the pictures past it were kept as pictures"
                     ));
                 }
@@ -607,7 +616,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) -> Vec<String> 
         }
         sheet.images = kept;
     }
-    warnings
+    outcome
 }
 
 /// Applies one stroke's GridCraft-only extras over its own brush record.

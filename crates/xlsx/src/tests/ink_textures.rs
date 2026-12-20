@@ -733,14 +733,51 @@ fn recovered_fallback_picture_text_is_charged_to_a_workbook_wide_budget() {
     let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
     // One recovered copy costs the 1000-byte text plus the key; two copies pass 1100 bytes.
     crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(1100)));
-    let warnings = crate::ink_sheet::apply_to_workbook(&mut wb, &data);
+    let outcome = crate::ink_sheet::apply_to_workbook(&mut wb, &data);
     crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
-    assert_eq!(warnings.len(), 1, "the skipped picture is reported once: {warnings:?}");
-    assert!(warnings[0].contains("recovery budget"), "{warnings:?}");
+    assert_eq!(outcome.warnings.len(), 1, "the skipped picture is reported once: {:?}", outcome.warnings);
+    assert!(outcome.warnings[0].contains("recovery budget"), "{:?}", outcome.warnings);
+    assert_eq!(outcome.refused_pictures, 1);
     assert_eq!(wb.sheets[0].shapes.len(), 1, "the first copy fits the budget");
     assert_eq!(wb.sheets[0].shapes[0].text, text);
     assert_eq!(wb.sheets[0].images.len(), 1, "the picture past the budget is kept as a picture");
     assert_eq!(wb.sheets[0].images[0].id, 2);
+}
+
+/// A picture refused by the recovery budget with a distinct trace keeps its records through the
+/// next save: the consumed ink sheet is retained while the picture is deferred, and a later open
+/// with the normal budget recovers the editable stroke from it.
+#[test]
+fn a_budget_refused_picture_keeps_its_trace_through_a_save_and_reopen() {
+    let keys = ["{11111111-2222-3333-4444-555555555555}", "{22222222-2222-3333-4444-555555555555}"];
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.shapes.push(ink_shape(1, keys[0]));
+        sheet.shapes.push(ink_shape(2, keys[1]));
+    }
+    let original = wb.sheets[0].shapes.clone();
+    let bytes = write_xlsx(&wb).expect("writes");
+    let legacy = legacy_picture_save(&bytes);
+    // Each trace costs its point text plus its key, so the first picture fits 80 bytes and the
+    // second is refused.
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(80)));
+    let (back, report) = read_xlsx(&legacy).expect("reads");
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    assert_eq!(back.sheets[0].shapes.len(), 1, "only the first picture fits the budget");
+    assert_eq!(back.sheets[0].images.len(), 1, "the second picture is kept as a picture");
+    assert_eq!(back.sheets.len(), 2, "the consumed ink sheet is retained to keep the refused trace");
+    assert_eq!(back.sheets[1].visibility, Visibility::VeryHidden);
+    assert!(report.warnings.iter().any(|w| w.contains("recovery budget")), "{:?}", report.warnings);
+
+    let saved = write_xlsx(&back).expect("saves with the retained ink sheet");
+    let (again, report) = read_xlsx(&saved).expect("reopens");
+    assert_eq!(again.sheets.len(), 1, "both hidden ink sheets are consumed on reopen");
+    assert!(again.sheets[0].images.is_empty(), "the refused picture recovers on the next open");
+    assert_eq!(again.sheets[0].shapes.len(), 2);
+    assert_eq!(again.sheets[0].shapes[1].text, original[1].text);
+    assert_eq!(again.sheets[0].shapes[1].ink, original[1].ink);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
 
 /// The generated hidden sheet's cells spend the workbook-wide cell budget the reader enforces

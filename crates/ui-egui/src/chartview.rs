@@ -777,15 +777,18 @@ const PAINT_TOLERANCE: f32 = 0.1;
 /// At most `max` points keeping both ends and the visible bends of the stroke. Painting needs
 /// the shape, not every recorded sample; the committed data is untouched.
 fn decimate(pts: &[Pos2], max: usize) -> Vec<Pos2> {
-    sample_indices(pts, None, max).into_iter().map(|i| pts[i]).collect()
+    sample_indices(pts, None, None, max).into_iter().map(|i| pts[i]).collect()
 }
 
 /// The indices [`decimate`] keeps: at most `max`, both ends included, preserving points whose
 /// distance from the simplified path exceeds [`PAINT_TOLERANCE`]. When `taper` gives the pressure
 /// and painted width, a width change is part of the deviation, so a long stroke keeps its taper
-/// as well as its bends. The same indices sample the pressure, so each kept point keeps its own
-/// pressure.
-fn sample_indices(pts: &[Pos2], taper: Option<(&[u16], f32)>, max: usize) -> Vec<usize> {
+/// as well as its bends. When `travel` gives the full path's cumulative distance at each point,
+/// the distance a straight simplified span would interpolate is part of the deviation too, so a
+/// retrace or a texture-phase boundary stays a retained point instead of collapsing into one
+/// segment whose UVs compress the repeats. The same indices sample the pressure, so each kept
+/// point keeps its own pressure.
+fn sample_indices(pts: &[Pos2], taper: Option<(&[u16], f32)>, travel: Option<&[f32]>, max: usize) -> Vec<usize> {
     let len = pts.len();
     if len <= max || max < 2 {
         return (0..len).collect();
@@ -799,6 +802,8 @@ fn sample_indices(pts: &[Pos2], taper: Option<(&[u16], f32)>, max: usize) -> Vec
         let ab = pb - pa;
         let ab2 = ab.length_sq();
         let (wa, wb) = (widths.get(a).copied(), widths.get(b).copied());
+        let sa = travel.and_then(|t| t.get(a).copied()).unwrap_or(0.0);
+        let sb = travel.and_then(|t| t.get(b).copied()).unwrap_or(sa);
         let mut worst = (a, 0.0f32);
         for i in a + 1..b {
             let p = pts[i];
@@ -806,6 +811,10 @@ fn sample_indices(pts: &[Pos2], taper: Option<(&[u16], f32)>, max: usize) -> Vec
             let mut dev = (p - (pa + ab * t)).length();
             if let (Some(wa), Some(wb)) = (wa, wb) {
                 dev = dev.max((widths[i] - (wa + (wb - wa) * t)).abs());
+            }
+            if let Some(travel) = travel {
+                let si = travel.get(i).copied().unwrap_or(sa);
+                dev = dev.max((si - (sa + (sb - sa) * t)).abs());
             }
             if dev > worst.1 {
                 worst = (i, dev);
@@ -988,7 +997,7 @@ pub(crate) fn textured_mesh(pts: &[Pos2], stroke: TexturedStroke<'_>) -> egui::M
         matches!(tool, gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen).then_some((pressure, width));
     let total = pts.len();
     let travel = cumulative_travel(pts);
-    let idx = sample_indices(pts, taper, MAX_PAINT_POINTS);
+    let idx = sample_indices(pts, taper, Some(&travel), MAX_PAINT_POINTS);
     let kept_travel: Vec<f32> = idx.iter().map(|i| travel[*i]).collect();
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     match tool {
@@ -1007,7 +1016,7 @@ fn paint_tapered(p: &Painter, pts: &[Pos2], width: f32, pressure: &[u16], color:
     if total < 2 {
         return;
     }
-    let idx = sample_indices(pts, Some((pressure, width)), MAX_PAINT_POINTS);
+    let idx = sample_indices(pts, Some((pressure, width)), None, MAX_PAINT_POINTS);
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     let press = |k: usize| ink_pressure(pressure, idx[k], total);
     for (i, pair) in pts.windows(2).enumerate() {
@@ -1084,7 +1093,7 @@ fn paint_tapered_texture(
     if bands.is_empty() || total < 2 {
         return;
     }
-    let idx = sample_indices(pts, Some((pressure, width)), MAX_PAINT_POINTS);
+    let idx = sample_indices(pts, Some((pressure, width)), None, MAX_PAINT_POINTS);
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     let press = |k: usize| ink_pressure(pressure, idx[k], total);
     let period = effect_period(width);
@@ -1335,6 +1344,19 @@ pub(crate) mod tests {
         );
         let max_u = mesh.vertices.iter().map(|v| v.uv.x).fold(f32::NEG_INFINITY, f32::max);
         assert!((max_u - 4.0).abs() < 1e-3, "four 100-unit legs tile as 4 repeats, not 2: {max_u}");
+        // The final unretraced 140→240 leg carries cumulative travel 300→400, so x=190 is at
+        // u=3.5 as in the live preview; a chord-wide 0→4 interpolation would put it at 3.0.
+        let uv_at_190 = mesh
+            .vertices
+            .chunks(4)
+            .rev()
+            .find_map(|seg| {
+                let (x0, x1) = (seg[0].pos.x, seg[2].pos.x);
+                let (u0, u1) = (seg[0].uv.x, seg[2].uv.x);
+                ((x0.min(x1)..=x0.max(x1)).contains(&190.0) && (x1 - x0).abs() > 1e-6).then(|| u0 + (190.0 - x0) / (x1 - x0) * (u1 - u0))
+            })
+            .expect("a segment covers x=190");
+        assert!((uv_at_190 - 3.5).abs() < 1e-3, "x=190 on the final leg keeps u=3.5, not {uv_at_190}");
     }
 
     /// Even when the retained-point budget runs out, the simplified mesh tiles by the original
