@@ -474,6 +474,12 @@ fn filtered_treatas_calendar_filter_matches_direct_treatas() {
         .expect("filtered TREATAS");
     assert_eq!(direct, Scalar::Blank, "the inherited Year filter applies to the direct TREATAS");
     assert_eq!(through_filter, direct, "FILTER over TREATAS keeps the same calendar restrictions");
+    // A row-preserving FILTER over a time-intelligence range function keeps date-window replacement.
+    let mut march_2024 = year(2024);
+    march_2024.set(DATE_TABLE, MONTH_COLUMN, [ScalarKey::from(&Scalar::Integer(3))]);
+    let wrapped =
+        evaluate_in(&model, "CALCULATE([Sales Amount], FILTER(PREVIOUSMONTH('Date'[Date]), TRUE()))", march_2024).expect("FILTER over PREVIOUSMONTH");
+    assert_eq!(wrapped, Scalar::Decimal(300.0));
 }
 
 #[test]

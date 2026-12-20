@@ -170,13 +170,13 @@ fn parent_map_for(
     };
     if let Some(outcome) = reused {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &outcome);
+        admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &outcome)?;
         return outcome;
     }
     let built = build();
     {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &built);
+        admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &built)?;
     }
     {
         let mut guard = retained.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -185,18 +185,23 @@ fn parent_map_for(
     built
 }
 
-/// Adds or renews one hierarchy in the evaluation scratch cache, evicting the oldest entries to
-/// stay within `budget` IDs; one map larger than the budget is kept alone.
-fn admit_parent_scratch(cache: &mut ParentScratchEntries, budget: usize, key: ParentKey, outcome: &ParentOutcome) {
+/// Adds or renews one hierarchy in the evaluation scratch cache within `budget` IDs. A single
+/// hierarchy larger than the budget is kept alone (evaluating it needs its map); a working set of
+/// several hierarchies that exceeds the budget returns a clear error instead of evicting and
+/// rebuilding every map on every row.
+fn admit_parent_scratch(cache: &mut ParentScratchEntries, budget: usize, key: ParentKey, outcome: &ParentOutcome) -> Result<(), EvalError> {
     if let Some(position) = cache.iter().position(|(known, _)| *known == key) {
         cache.remove(position);
     }
-    cache.push_back((key, outcome.clone()));
-    let mut total: usize = cache.iter().map(|(_, existing)| outcome_weight(existing)).sum();
-    while total > budget && cache.len() > 1 {
-        let Some((_, evicted)) = cache.pop_front() else { break };
-        total = total.saturating_sub(outcome_weight(&evicted));
+    let incoming = outcome_weight(outcome);
+    let retained: usize = cache.iter().map(|(_, existing)| outcome_weight(existing)).sum();
+    // An empty cache always accepts the first map, even one larger than the budget (evaluating a
+    // single huge hierarchy still needs its map); a second map that would overflow the budget errors.
+    if !cache.is_empty() && retained.saturating_add(incoming) > budget {
+        return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
     }
+    cache.push_back((key, outcome.clone()));
+    Ok(())
 }
 
 /// Admits one built hierarchy to the retained cache when it fits `budget`, evicting the oldest
@@ -368,13 +373,15 @@ mod tests {
     #[test]
     fn scratch_cache_bounds_memory_and_keeps_one_oversized_map() {
         let mut scratch = VecDeque::new();
-        admit_parent_scratch(&mut scratch, 2, (0, 0, 1), &map_of(2));
-        admit_parent_scratch(&mut scratch, 2, (0, 0, 2), &map_of(2));
+        admit_parent_scratch(&mut scratch, 2, (0, 0, 1), &map_of(2)).expect("first map fits");
         assert_eq!(scratch.len(), 1);
-        assert_eq!(scratch[0].0, (0, 0, 2));
-        admit_parent_scratch(&mut scratch, 2, (0, 0, 3), &map_of(3));
-        assert_eq!(scratch.len(), 1, "one oversized map is kept alone");
-        assert_eq!(scratch[0].0, (0, 0, 3));
+        let error = admit_parent_scratch(&mut scratch, 2, (0, 0, 2), &map_of(2)).expect_err("working set over budget errors");
+        assert!(error.message.contains("memory budget"), "{error}");
+        assert_eq!(scratch.len(), 1, "the refused map leaves the cache unchanged");
+        let mut oversized = VecDeque::new();
+        admit_parent_scratch(&mut oversized, 2, (0, 0, 3), &map_of(3)).expect("one oversized map is kept alone");
+        assert_eq!(oversized.len(), 1, "one oversized map is kept alone");
+        assert_eq!(oversized[0].0, (0, 0, 3));
     }
 
     #[test]

@@ -347,11 +347,11 @@ mod inner {
         };
         model.parse_formulas().expect("model parses");
         let evaluator = Evaluator::new(&model).expect("evaluator");
-        let expr = parse_expression("SUMMARIZE(Sales, Target[Label])").expect("parse");
+        let expr = parse_expression("SUMMARIZE(Sales, Target[Label], \"Amount\", SUM(Sales[Amount]))").expect("parse");
         let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
         let result = evaluator.evaluate_table(&bound).expect("alternative chains");
-        assert_columns(&result, &["Label"]);
-        assert_eq!(result.rows, vec![vec![text("Valid")]]);
+        assert_columns(&result, &["Label", "Amount"]);
+        assert_eq!(result.rows, vec![vec![text("Valid"), money(10.0)]]);
     }
 
     #[test]

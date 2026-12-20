@@ -784,7 +784,8 @@ fn prepare_group(
             .source
             .lineage
             .is_some_and(|lineage| group.columns.iter().zip(group.active).all(|(column, active)| !*active || column.table == lineage));
-    if (group.source.lineage.is_some() || has_origins) && !group.rows.is_empty() && !value_sets_select_the_group {
+    let rows_filter_installed = (group.source.lineage.is_some() || has_origins) && !group.rows.is_empty() && !value_sets_select_the_group;
+    if rows_filter_installed {
         let rows = TableValue::new(group.source.columns.clone(), group.rows.to_vec())
             .with_lineage_if(group.source.lineage)
             .with_column_origins(group.source.origins.clone());
@@ -809,6 +810,12 @@ fn prepare_group(
             continue;
         }
         let keys: BTreeSet<ScalarKey> = std::iter::once(folded_key(&ScalarKey::from(value))).collect();
+        // A related column's value propagates through every relationship chain to the source
+        // table; when the exact source rows are already installed, rely on those rows instead
+        // so an alternative chain that does not match the row cannot remove it.
+        if !on_source && rows_filter_installed {
+            continue;
+        }
         filters.set(column.table, column.column, keys.clone());
         group_sets.push((column.table, column.column, keys));
     }

@@ -2681,11 +2681,18 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// Whether a filter expression is a time-intelligence range function, which supplies a date
-    /// table even when its date column stores untyped numeric serials. Predicate calls nested in
-    /// a `FILTER` do not make that `FILTER`'s returned column a date-window table.
+    /// Whether a filter expression supplies a date table: a time-intelligence range function, or a
+    /// row-preserving wrapper (`FILTER`/`CALCULATETABLE`) over one. Only the wrapped table argument
+    /// is followed; a time-intelligence call inside a predicate or a nested `CALCULATE` does not
+    /// make that filter table a date window.
     fn is_time_intelligence_filter(expr: &BoundExpr) -> bool {
-        matches!(expr, BoundExpr::Call { spec, .. } if spec.category == crate::functions::FunctionCategory::TimeIntelligence)
+        match expr {
+            BoundExpr::Call { spec, .. } if spec.category == crate::functions::FunctionCategory::TimeIntelligence => true,
+            BoundExpr::Call { spec, args } if spec.name.eq_ignore_ascii_case("FILTER") || spec.name.eq_ignore_ascii_case("CALCULATETABLE") => {
+                args.first().is_some_and(Self::is_time_intelligence_filter)
+            }
+            _ => false,
+        }
     }
 
     /// Applies one evaluated filter operation to `filters` with the given sibling semantics.
