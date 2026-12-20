@@ -318,7 +318,7 @@ impl NumberFormat {
                 Some(render::render_general(sec, &text))
             }
             SecKind::Date => {
-                if minus {
+                if minus || n < 0.0 {
                     None
                 } else {
                     render::render_date(sec, n.abs(), sys)

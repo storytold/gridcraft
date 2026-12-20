@@ -640,6 +640,16 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     if number_format.is_general() {
         return scalar_text(value);
     }
+    // DAX's calendar has real days at serials 0 (1899-12-30) and 1 (1899-12-31); the worksheet
+    // D1900 calendar has no such serials (0 renders as day 0, 1 as 1900-01-01). Use the DAX
+    // calendar's ISO text for date formats on these early serials; numeric formats keep the
+    // number, and negative serials are not dates (they format as numbers).
+    if let Scalar::DateTime(serial) = value
+        && *serial < 2.0
+        && number_format.is_date()
+    {
+        return if *serial < 0.0 { number_text(*serial) } else { date_text(*serial) };
+    }
     let core_value = match value {
         Scalar::Blank | Scalar::String(_) => return scalar_text(value),
         Scalar::Boolean(value) => CoreValue::Bool(*value),
@@ -3037,6 +3047,25 @@ mod tests {
         let record = s.journal_records().into_iter().find(|record| record["command"] == "dataModel.addMeasure").expect("the retained model command");
         assert_eq!(record["replayable"], json!(false), "{record}");
         assert!(record["requires"].as_array().expect("requires").contains(&json!("rollback")), "{record}");
+    }
+
+    /// DAX's early serials use the DAX calendar, not the worksheet's day 0 / fictitious day.
+    #[test]
+    fn dax_early_serials_use_the_dax_calendar_under_date_formats() {
+        for (serial, expected) in [
+            (0.0, "1899-12-30"),
+            (0.5, "1899-12-30 12:00:00"),
+            (1.0, "1899-12-31"),
+            (1.5, "1899-12-31 12:00:00"),
+            (59.0, "1900-02-27"),
+            (60.0, "1900-02-28"),
+            (61.0, "1900-03-01"),
+            (-1.0, "-1"),
+        ] {
+            assert_eq!(display_scalar(&Scalar::DateTime(serial), Some("yyyy-mm-dd")), expected, "serial {serial}");
+        }
+        // Numeric formats keep the serial and never reflect a negative date into a positive one.
+        assert_eq!(display_scalar(&Scalar::DateTime(-1.0), Some("0.0")), "-1.0");
     }
 
     /// A pivot's measure format applies only to value cells, not group-key cells.
