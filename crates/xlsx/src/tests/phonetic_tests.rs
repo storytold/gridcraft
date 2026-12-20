@@ -176,3 +176,30 @@ fn comments_and_inline_strings_still_ignore_phonetic_runs() {
     // Neither path has a shared string table entry to key phonetic data by.
     assert!(wb.phonetics.is_empty());
 }
+
+#[test]
+fn cells_rows_and_columns_that_show_readings_still_do() {
+    // A shown cell with a reading, one without a value and one with a formula; a row and columns whose new cells show theirs.
+    let body = r#"<cols><col min="1" max="1" width="14" customWidth="1" phonetic="1"/><col min="2" max="2" width="20" customWidth="1"/><col min="4" max="5" width="9.140625" phonetic="1"/></cols><sheetData><row r="1" ph="1"><c r="A1" t="s" ph="1"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="str" ph="1"><f>B1</f><v>大阪</v></c></row><row r="3" ph="1"/><row r="4"><c r="E4" ph="1"/></row></sheetData>"#;
+    let (mut wb, _) = read_xlsx(&minimal(body, &[("xl/sharedStrings.xml", SST)], SST_RELS, "")).unwrap();
+    let written = |wb: &Workbook| {
+        let xml = part(&write_xlsx(wb).unwrap(), "xl/worksheets/sheet1.xml");
+        let shown = |tag: &str, flag: &str, name: &str| -> Vec<String> {
+            let open = format!("<{tag} ");
+            let tags = xml.split(&open).skip(1).map(|t| t.split('>').next().unwrap().to_string());
+            let at = format!("{name}=\"");
+            tags.filter(|t| t.contains(flag)).map(|t| t.split(&at).nth(1).unwrap().split('"').next().unwrap().to_string()).collect()
+        };
+        (shown("c", r#"ph="1""#, "r"), shown("row", r#"ph="1""#, "r"), shown("col", r#"phonetic="1""#, "min"))
+    };
+    assert_eq!(written(&wb), (vec!["A1".into(), "C1".into(), "E4".into()], vec!["1".into(), "3".into()], vec!["1".into(), "4".into()]));
+    // It is the cell's, whatever it holds next and however it is formatted, and no other cell's.
+    let sheet = wb.sheet_mut(0).unwrap();
+    let style = sheet.cells.get(at("A1")).unwrap().style;
+    sheet.cells.set(at("A1"), Cell { value: Value::text("京都"), formula: None, style, py: None });
+    let bold = wb.styles.derive(style, |s| s.font.bold = true);
+    wb.sheet_mut(0).unwrap().cells.get_mut(at("A1")).unwrap().style = bold;
+    assert_eq!(written(&wb).0, ["A1", "C1", "E4"]);
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(written(&again), written(&wb), "opened and saved again, the same");
+}

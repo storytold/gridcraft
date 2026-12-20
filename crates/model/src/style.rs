@@ -425,6 +425,10 @@ pub struct Style {
     #[serde(flatten)]
     pub num_fmt: NumFmt,
     pub protection: Protection,
+    /// The cell shows its text's phonetic reading (furigana) over the text: XLSX `<c ph="1">`,
+    /// which a file keeps by the cell and not in its format.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phonetic: bool,
     /// Differential formats only.
     #[serde(default)]
     pub dxf_stated: DxfStated,
