@@ -509,9 +509,23 @@ fn advanced_filter_stale_clear_skips_an_extract_rows_were_deleted_from() {
     let mut s = stale_extract_fixture();
     copy_list_to_f1(&mut s, "A1:B4");
     s.execute("home.deleteRows", json!({"rows": "4:4"})).unwrap();
-    s.execute("cell.set", json!({"cell": "F4", "input": "Mine"})).unwrap();
+    // F3 is inside the record the delete shrank to F1:G3, so it survives only if the record is gone.
+    s.execute("cell.set", json!({"cell": "F3", "input": "Mine"})).unwrap();
     copy_list_to_f1(&mut s, "A1:B2");
-    assert_eq!(v(&s, "F4"), Value::from("Mine"));
+    assert_eq!(n(&s, "G2"), 101.0);
+    assert_eq!(v(&s, "F3"), Value::from("Mine"));
+}
+
+#[test]
+fn advanced_filter_stale_clear_recalculates_a_formula_on_a_cleared_cell_alone() {
+    // K1 reads only G4, which the shorter extract clears and does not write.
+    let mut s = stale_extract_fixture();
+    s.execute("cell.set", json!({"cell": "K1", "input": "=G4"})).unwrap();
+    copy_list_to_f1(&mut s, "A1:B4");
+    assert_eq!(n(&s, "K1"), 103.0);
+    copy_list_to_f1(&mut s, "A1:B2");
+    assert_eq!(v(&s, "G4"), Value::Empty);
+    assert_eq!(n(&s, "K1"), 0.0);
 }
 
 #[test]
