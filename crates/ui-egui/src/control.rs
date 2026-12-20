@@ -583,6 +583,26 @@ pub fn poll_hidden_tab(app: &mut SheetApp, ctx: &egui::Context) -> bool {
     poll_queue(app, ctx, true)
 }
 
+/// Check at dispatch: the tab may have been visible when this request was sent.
+fn hidden_tab_refusal(app: &SheetApp, method: &str) -> Option<&'static str> {
+    // The frame owns asynchronous opens, including failures and password prompts. Until
+    // the new workbook is ready, a command could quietly edit the previous one.
+    if app.services.inbox.as_ref().is_some_and(|inbox| !inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty())
+        || app.dialog.as_ref().is_some_and(|dialog| dialog.name == "openPassword")
+    {
+        return Some("A workbook is waiting to open. Show the tab and check the active workbook before retrying.");
+    }
+    // Even a selection change could redirect an already acknowledged gesture.
+    if app.synthetic_pending || !app.synthetic.is_empty() {
+        return Some("Earlier input is waiting for a frame. Show the tab, let the input finish and retry.");
+    }
+    // Raw events wait for a UI pass and would follow a later workbook switch.
+    if matches!(method, "ui.key" | "ui.text" | "ui.move" | "ui.click" | "ui.drag" | "ui.cell.click" | "ui.cell.drag") {
+        return Some("Input cannot be queued in a hidden tab. Show the tab and retry on the intended workbook.");
+    }
+    None
+}
+
 fn poll_queue(app: &mut SheetApp, ctx: &egui::Context, hidden_tab: bool) -> bool {
     let Some(rx) = app.control_rx.take() else { return false };
     // A hidden browser tab can poll the queue without a frame to drain screenshots.
@@ -596,19 +616,17 @@ fn poll_queue(app: &mut SheetApp, ctx: &egui::Context, hidden_tab: bool) -> bool
         if !req.take() {
             continue;
         }
-        // Check at dispatch: the tab may have been visible when this request was sent.
-        // Raw events wait for a UI pass and would follow a later workbook switch.
-        let outcome = if hidden_tab && (app.synthetic_pending || !app.synthetic.is_empty()) {
-            // An earlier frame already acknowledged a gesture. Until a UI pass applies it,
-            // even a command changing only the selection could redirect the gesture.
-            err("Earlier input is waiting for a frame. Show the tab, let the input finish and retry.")
-        } else if hidden_tab
-            && matches!(req.method.as_str(), "ui.key" | "ui.text" | "ui.move" | "ui.click" | "ui.drag" | "ui.cell.click" | "ui.cell.drag")
-        {
-            err("Input cannot be queued in a hidden tab. Show the tab and retry on the intended workbook.")
+        let outcome = if hidden_tab && let Some(reason) = hidden_tab_refusal(app, &req.method) {
+            err(reason)
         } else {
             dispatched = true;
-            handle(app, ctx, &req.method, &req.params)
+            let outcome = handle(app, ctx, &req.method, &req.params);
+            if hidden_tab {
+                // Closing the last workbook must leave the next queued command a live window,
+                // just as it would have after a frame.
+                app.ensure_active_window();
+            }
+            outcome
         };
         match outcome {
             Outcome::Done(v) => {

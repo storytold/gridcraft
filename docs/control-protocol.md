@@ -90,10 +90,10 @@ connection; nothing sent after it runs. Blank lines are skipped.
 
 When GridCraft processes `window.gridcraft.request` between frames in a hidden tab, it rejects
 keyboard, text and pointer input, even if sent while the tab was visible. Show the tab and
-check the active workbook before retrying. Workbook commands and inspection still run while hidden
-unless a previous frame accepted input that has yet to be applied. In that case, the page receives
-an error so later commands cannot redirect that input. Show the tab and let the input finish before
-retrying.
+check the active workbook before retrying. Workbook commands and inspection still run while hidden.
+If a file is waiting to open, a password prompt is pending, or earlier input still needs a frame,
+the page receives an error to prevent edits reaching the wrong workbook. Show the tab, finish the
+open or input, and verify the active workbook before retrying.
 
 ### Screenshot budgets
 

@@ -170,8 +170,12 @@ impl SheetApp {
         self.autosave(ctx);
         self.update_title(ctx);
         self.request_hidden_paint(ctx);
-        // One window always shows a workbook, unless each workbook has a native window of its own
-        // (`doc_windows` decides what having none left means).
+        self.ensure_active_window();
+    }
+
+    /// One window always shows a workbook, unless each workbook has a native window of its own
+    /// (`doc_windows` decides what having none left means).
+    pub(crate) fn ensure_active_window(&mut self) {
         if self.session.active().is_none() && !self.native_windows {
             self.session.new_workbook();
         }
@@ -369,6 +373,65 @@ mod lifecycle_tests {
         let mut session = Session::new();
         session.new_workbook();
         SheetApp::new(session, Services::default())
+    }
+
+    #[test]
+    fn hidden_commands_wait_for_the_incoming_workbook() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let inbox = crate::Inbox::default();
+        inbox.lock().unwrap().push(("incoming.csv".into(), b"item,count\nfirst,2\n".to_vec()));
+        app.services.inbox = Some(inbox.clone());
+        let (queue, requests) = std::sync::mpsc::channel();
+        app.control_rx = Some(requests);
+        let edit = || {
+            let (request, reply) = control::ControlRequest::new("cell.set", json!({"cell": "A1", "input": "edited"}));
+            queue.send(request).unwrap();
+            reply
+        };
+
+        let old = app.session.active_window();
+        let refused = edit();
+        assert!(!control::poll_hidden_tab(&mut app, &ctx));
+        assert_eq!(refused.try_recv().unwrap()["ok"], false);
+        assert_eq!(app.session.active_window(), old);
+        assert!(!app.session.doc().unwrap().is_dirty());
+        assert_eq!(inbox.lock().unwrap().len(), 1, "only the frame should take the file");
+
+        app.poll_async_opens();
+        assert_ne!(app.session.active_window(), old);
+        let retry = edit();
+        assert!(control::poll_hidden_tab(&mut app, &ctx));
+        assert_eq!(retry.try_recv().unwrap()["ok"], true);
+        assert!(app.session.doc().unwrap().is_dirty());
+
+        app.open_dialog("openPassword", json!({"name": "locked.xlsx"}));
+        let blocked = edit();
+        assert!(!control::poll_hidden_tab(&mut app, &ctx));
+        assert_eq!(blocked.try_recv().unwrap()["ok"], false);
+    }
+
+    #[test]
+    fn hidden_close_restores_a_workbook_before_the_next_queued_command() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.follow_active_window();
+        let (queue, requests) = std::sync::mpsc::channel();
+        app.control_rx = Some(requests);
+        for method in ["file.close", "window.close"] {
+            let old = app.session.active_window().unwrap();
+            let params = if method == "window.close" { json!({"window": old}) } else { json!({}) };
+            let (close, closed) = control::ControlRequest::new(method, params);
+            let (inspect, inspected) = control::ControlRequest::new("document.inspect", json!({}));
+            queue.send(close).unwrap();
+            queue.send(inspect).unwrap();
+            assert!(control::poll_hidden_tab(&mut app, &ctx));
+            assert_eq!(closed.try_recv().unwrap()["result"]["closed"], true);
+            assert_eq!(inspected.try_recv().unwrap()["result"]["dirty"], false);
+            assert_eq!(app.session.documents().len(), 1);
+            assert_ne!(app.session.active_window(), Some(old));
+            assert_eq!(app.ui_window(), app.session.active_window());
+        }
     }
 
     /// One headless pass; a test has no renderer for the texture atlas delta (0.37 panics when it
