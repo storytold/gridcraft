@@ -1047,25 +1047,29 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
                 }
                 "conditionalFormattings" => read_x14_cf(cx, c, sheet, cf_kept_cells),
                 "manualHiddenRows" | "advancedHiddenRows" | "filterHiddenRows" => {
-                    for r in c.kids("row") {
-                        let Some(text) = r.attr("r") else { continue };
-                        let (first, last) = match text.split_once(':') {
-                            Some((a, b)) => (a.trim().parse::<u32>().ok(), b.trim().parse::<u32>().ok()),
-                            None => (text.trim().parse::<u32>().ok(), text.trim().parse::<u32>().ok()),
-                        };
-                        let (Some(first), Some(last)) = (first.and_then(|n| n.checked_sub(1)), last.and_then(|n| n.checked_sub(1))) else { continue };
-                        let last = last.min(MAX_ROWS.saturating_sub(1));
-                        if first > last {
-                            continue;
-                        }
-                        for row in first..=last {
-                            if let Some(info) = sheet.rows.get_mut(&row)
-                                && info.hidden
-                            {
-                                match c.name.as_str() {
-                                    "advancedHiddenRows" => info.advanced = true,
-                                    "filterHiddenRows" => info.filtered = true,
-                                    _ => info.manual = true,
+                    let values = c.attr("v").map(str::to_string).into_iter().chain(c.kids("row").filter_map(|r| r.attr("r").map(str::to_string)));
+                    for text in values {
+                        for item in text.split(',') {
+                            let (first, last) = match item.trim().split_once(':') {
+                                Some((a, b)) => (a.trim().parse::<u32>().ok(), b.trim().parse::<u32>().ok()),
+                                None => (item.trim().parse::<u32>().ok(), item.trim().parse::<u32>().ok()),
+                            };
+                            let (Some(first), Some(last)) = (first.and_then(|n| n.checked_sub(1)), last.and_then(|n| n.checked_sub(1))) else {
+                                continue;
+                            };
+                            let last = last.min(MAX_ROWS.saturating_sub(1));
+                            if first > last {
+                                continue;
+                            }
+                            for row in first..=last {
+                                if let Some(info) = sheet.rows.get_mut(&row)
+                                    && info.hidden
+                                {
+                                    match c.name.as_str() {
+                                        "advancedHiddenRows" => info.advanced = true,
+                                        "filterHiddenRows" => info.filtered = true,
+                                        _ => info.manual = true,
+                                    }
                                 }
                             }
                         }

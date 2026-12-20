@@ -263,7 +263,11 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
             let row = body.start.row + i as u32;
             match h {
                 Some(info) => {
-                    shm.rows.insert(row, LineInfo { hidden: shm.rows.get(&row).is_some_and(|x| x.hidden), ..info });
+                    // Visibility and its owners belong to the position; only the line's size and
+                    // format move with the record.
+                    let dest = shm.rows.get(&row).copied().unwrap_or_default();
+                    shm.rows
+                        .insert(row, LineInfo { hidden: dest.hidden, manual: dest.manual, advanced: dest.advanced, filtered: dest.filtered, ..info });
                 }
                 None => {
                     if let Some(e) = shm.rows.get_mut(&row) {

@@ -369,42 +369,37 @@ fn manual_hides_ext(sheet: &Sheet) -> String {
     if manual.is_empty() && advanced.is_empty() && filtered.is_empty() {
         return String::new();
     }
-    // One element per contiguous run, not per row: even a million adjacent hides cost one element.
-    // A fragment that exceeds the worksheet's XML node budget would fail to parse and take
-    // sparklines and x14 formats with it, so cap the number of runs, not the number of rows.
-    const MAX_RUNS: usize = 20_000;
-    let runs = |rows: Vec<u32>| -> Vec<(u32, u32)> {
-        let mut out = Vec::new();
-        let mut it = rows.into_iter();
-        while let Some(start) = it.next() {
+    // One element per ownership list, holding comma-separated runs: a million adjacent hides cost
+    // a short attribute, not a million XML nodes (a fragment over MAX_XML_NODES would fail to
+    // parse and take sparklines and x14 formats with it).
+    let ranges = |rows: Vec<u32>| -> String {
+        let mut out = String::new();
+        let mut i = 0;
+        while i < rows.len() {
+            let start = rows[i];
             let mut end = start;
-            while it.clone().next().is_some_and(|next| next == end + 1) {
-                end = it.next().unwrap_or(end);
+            i += 1;
+            while i < rows.len() && rows[i] == end + 1 {
+                end = rows[i];
+                i += 1;
             }
-            out.push((start, end));
+            if !out.is_empty() {
+                out.push(',');
+            }
+            if start == end {
+                let _ = write!(out, "{}", start + 1);
+            } else {
+                let _ = write!(out, "{}:{}", start + 1, end + 1);
+            }
         }
         out
     };
-    let manual = runs(manual);
-    let advanced = runs(advanced);
-    let filtered = runs(filtered);
-    if manual.len().saturating_add(advanced.len()).saturating_add(filtered.len()) > MAX_RUNS {
-        return String::new();
-    }
     let mut s = format!("<ext uri=\"{GC_SHEET_EXT_URI}\" xmlns:gc=\"{GC_SHEET_NS}\">");
     for (tag, list) in [("manualHiddenRows", manual), ("advancedHiddenRows", advanced), ("filterHiddenRows", filtered)] {
-        if list.is_empty() {
-            continue;
+        let v = ranges(list);
+        if !v.is_empty() {
+            let _ = write!(s, "<gc:{tag} v=\"{v}\"/>");
         }
-        let _ = write!(s, "<gc:{tag}>");
-        for (start, end) in list {
-            if start == end {
-                let _ = write!(s, "<gc:row r=\"{}\"/>", start + 1);
-            } else {
-                let _ = write!(s, "<gc:row r=\"{}:{}\"/>", start + 1, end + 1);
-            }
-        }
-        let _ = write!(s, "</gc:{tag}>");
     }
     s.push_str("</ext>");
     s

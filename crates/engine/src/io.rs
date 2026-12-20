@@ -64,11 +64,21 @@ fn mark_manual_hides(wb: &mut Workbook) {
             })
             .flat_map(|g| g.start..=g.end)
             .collect();
+        // A file with no ownership extension identifies filter-hidden rows only by the filter they
+        // fail; record that ownership so a later value change and save keep it.
+        let filter_owned: Vec<u32> = hidden
+            .iter()
+            .copied()
+            .filter(|r| by_filter.contains(r) && !sh.rows.get(r).is_some_and(|i| i.manual || i.advanced || i.filtered))
+            .collect();
         let manual: Vec<u32> = hidden
             .into_iter()
             .filter(|r| (!by_filter.contains(r) || outline_hidden.contains(r)) && !sh.rows.get(r).is_some_and(|i| i.advanced || i.filtered))
             .collect();
         if let Some(sh) = wb.sheet_mut(si) {
+            for row in filter_owned {
+                sh.rows.entry(row).or_default().filtered = true;
+            }
             for row in manual {
                 sh.rows.entry(row).or_default().manual = true;
             }
