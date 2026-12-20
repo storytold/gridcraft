@@ -825,6 +825,46 @@ fn image_uv(source: Option<[f32; 4]>) -> Rect {
     if (r - l).abs() <= f32::EPSILON || (b - t).abs() <= f32::EPSILON { full } else { Rect::from_min_max(pos2(l, t), pos2(r, b)) }
 }
 
+/// Sutherland-Hodgman clip of a polygon to an axis-aligned rectangle.
+fn clip_polygon_to_rect(pts: &[[f32; 2]], x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<[f32; 2]> {
+    let mut out = pts.to_vec();
+    for edge in 0..4 {
+        let inside = |p: [f32; 2]| match edge {
+            0 => p[0] >= x0,
+            1 => p[0] <= x1,
+            2 => p[1] >= y0,
+            _ => p[1] <= y1,
+        };
+        let intersect = |a: [f32; 2], b: [f32; 2]| {
+            let t = match edge {
+                0 | 1 => {
+                    let boundary = if edge == 0 { x0 } else { x1 };
+                    (boundary - a[0]) / (b[0] - a[0])
+                }
+                _ => {
+                    let boundary = if edge == 2 { y0 } else { y1 };
+                    (boundary - a[1]) / (b[1] - a[1])
+                }
+            };
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        };
+        let input = std::mem::take(&mut out);
+        for (i, &current) in input.iter().enumerate() {
+            let previous = input[(i + input.len() - 1) % input.len()];
+            let (current_in, previous_in) = (inside(current), inside(previous));
+            if current_in != previous_in {
+                out.push(intersect(previous, current));
+            }
+            if current_in {
+                out.push(current);
+            }
+        }
+        if out.len() < 3 {
+            return Vec::new();
+        }
+    }
+    out
+}
 /// Paints chart primitives at `origin`, scaled by `z`.
 pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
     let pt = |x: f32, y: f32| pos2(origin.x + x * z, origin.y + y * z);
@@ -915,11 +955,14 @@ pub fn paint_prims(p: &Painter, origin: Pos2, prims: &[Prim], z: f32) {
                     // A clipped picture is the image's texture masked by the polygon: split it
                     // into triangles and map each vertex's position back into the texture.
                     if let Some(clip) = clip {
-                        let indices = gridcraft_shapes::triangulate::triangle_indices(clip);
+                        // A picture tile covers only this box; intersecting first keeps every tile
+                        // from triangulating (and painting) the whole fill outline.
+                        let tile_clip = clip_polygon_to_rect(clip, *x, *y, *x + *w, *y + *h);
+                        let indices = gridcraft_shapes::triangulate::triangle_indices(&tile_clip);
                         if !indices.is_empty() {
                             let mut mesh = egui::Mesh::with_texture(texture.id());
-                            mesh.vertices.reserve(clip.len());
-                            for &q in clip {
+                            mesh.vertices.reserve(tile_clip.len());
+                            for &q in &tile_clip {
                                 let fx = ((q[0] - x) / w).clamp(0.0, 1.0);
                                 let fy = ((q[1] - y) / h).clamp(0.0, 1.0);
                                 let uv = pos2(uv.min.x + fx * uv.width(), uv.min.y + fy * uv.height());
