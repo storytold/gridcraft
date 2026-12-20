@@ -249,8 +249,23 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
     let x1 = ((r * sw as f32).ceil() as u32).clamp(x0 + 1, sw);
     let y0 = ((t * sh as f32) as u32).min(sh - 1);
     let y1 = ((b * sh as f32).ceil() as u32).clamp(y0 + 1, sh);
-    let cropped = image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0);
-    let mut out = image::imageops::resize(&*cropped, tw, th, image::imageops::FilterType::Triangle);
+    // A page-edge slice cuts through pixels: sample the exact fractional interval so the visible
+    // part keeps its scale instead of stretching the rounded crop.
+    let exact = [l * sw as f32, t * sh as f32, r * sw as f32, b * sh as f32];
+    let integral = |v: f32| (v - v.round()).abs() < 1e-4;
+    let fractional = !(integral(exact[0]) && integral(exact[1]) && integral(exact[2]) && integral(exact[3]));
+    let mut out = if fractional {
+        let mut out = image::RgbaImage::new(tw, th);
+        for (col, row, pixel) in out.enumerate_pixels_mut() {
+            let sx = (exact[0] + (col as f32 + 0.5) * (exact[2] - exact[0]) / tw as f32).clamp(0.0, (sw - 1) as f32) as u32;
+            let sy = (exact[1] + (row as f32 + 0.5) * (exact[3] - exact[1]) / th as f32).clamp(0.0, (sh - 1) as f32) as u32;
+            *pixel = *image.get_pixel(sx, sy);
+        }
+        out
+    } else {
+        let cropped = image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0);
+        image::imageops::resize(&*cropped, tw, th, image::imageops::FilterType::Triangle)
+    };
     if alpha < 1.0 {
         for pixel in out.pixels_mut() {
             pixel[3] = (f32::from(pixel[3]) * alpha).round() as u8;
@@ -361,7 +376,10 @@ mod visible_source_tests {
     fn the_visible_fraction_maps_into_the_pictures_crop() {
         assert_eq!(visible_source(None, (0.0, 0.0, 1.0, 1.0)), [0.0, 0.0, 1.0, 1.0]);
         assert_eq!(visible_source(None, (0.0, 0.0, 0.5, 1.0)), [0.0, 0.0, 0.5, 1.0]);
-        assert_eq!(visible_source(Some([0.1, 0.2, 0.9, 0.8]), (0.5, 0.0, 1.0, 1.0)), [0.5, 0.2, 0.9, 0.8]);
+        let cropped = visible_source(Some([0.1, 0.2, 0.9, 0.8]), (0.5, 0.0, 1.0, 1.0));
+        for (got, want) in cropped.into_iter().zip([0.5, 0.2, 0.9, 0.8]) {
+            assert!((got - want).abs() < 1e-5, "{cropped:?}");
+        }
     }
 }
 
