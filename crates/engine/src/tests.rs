@@ -8926,8 +8926,10 @@ fn journal_is_capped_by_serialized_size() {
     assert_eq!(s.journal.last().unwrap(), &("cell.set".to_string(), json!({"cell": "A2", "input": "=SUM(A1)"})));
 }
 
+/// The journal's cap drops the oldest entries; a recording that saw them cannot be saved as if it
+/// were complete, so stopping reports the loss instead of storing a partial script.
 #[test]
-fn recording_keeps_its_steps_when_the_journal_is_trimmed() {
+fn recording_that_loses_steps_to_the_journal_is_refused() {
     let mut s = s();
     for _ in 0..9_990 {
         s.execute("selection.set", json!({"range": "A1"})).unwrap();
@@ -8937,10 +8939,9 @@ fn recording_keeps_its_steps_when_the_journal_is_trimmed() {
     for i in 0..20 {
         s.execute("cell.set", json!({"cell": "B1", "input": format!("step{i}")})).unwrap();
     }
-    let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Steps"})).unwrap();
-    assert_eq!(r["steps"], 20, "{r}");
-    let script = s.doc().unwrap().wb.names.iter().find(|n| n.name == "_sc_scripts").map(|n| n.formula.clone()).unwrap();
-    assert!(script.contains("step0") && script.contains("step19") && !script.contains("selection.set"), "{script}");
+    let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Steps"}));
+    assert!(r.is_err(), "{r:?}");
+    assert!(s.doc().unwrap().wb.names.iter().all(|n| n.name != "_sc_scripts"), "nothing is saved");
 }
 
 #[test]
