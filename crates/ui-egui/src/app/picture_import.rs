@@ -2,12 +2,11 @@
 //! session's vision model read it, and open the preview dialog. The image never leaves this
 //! machine unless the person configured a remote recognizer themselves.
 
-use std::io::Read;
-
 use super::{Json, SheetApp, json};
 
-/// Stop reading before the engine's 16 MiB limit is passed, so a huge file is neither fully
-/// allocated nor base64-encoded on the UI thread before it is refused.
+/// The engine's picture limit: clipboard and browser-picked bytes are refused before they are
+/// base64-encoded on the UI thread. A native file path goes straight to the engine, whose
+/// bounded reader enforces the same limit inside the caller's file-access scope.
 const MAX_PICTURE_BYTES: u64 = 16 * 1024 * 1024;
 
 impl SheetApp {
@@ -23,14 +22,11 @@ impl SheetApp {
             (super::clipboard::encode_png(&image)?, "image/png")
         } else if let Some(pick) = self.services.pick_picture.as_ref() {
             let Some(path) = pick() else { return Err("No picture was chosen.".into()) };
-            let file = std::fs::File::open(&path).map_err(|error| format!("The picture could not be read: {error}"))?;
-            let mut bytes = Vec::new();
-            file.take(MAX_PICTURE_BYTES + 1).read_to_end(&mut bytes).map_err(|error| format!("The picture could not be read: {error}"))?;
-            if u64::try_from(bytes.len()).is_ok_and(|len| len > MAX_PICTURE_BYTES) {
-                return Err("Choose a picture smaller than 16 MiB.".into());
-            }
-            let media_type = picture_media_type(&bytes)?;
-            (bytes, media_type)
+            // Hand the path to the engine rather than opening it here: the engine reads it
+            // through the caller's file-access scope (the automation read root when confined)
+            // and applies the size, media and sandbox checks on the same retained handle.
+            let preview = self.run("data.fromPicture", json!({"path": path}))?;
+            return self.show_picture_dialog(preview);
         } else if let Some(start) = self.services.pick_picture_async.as_ref() {
             // The web host can only pick through a frame-driven inbox. Start it here and let
             // `poll_picture_picker` finish the import when the bytes arrive.

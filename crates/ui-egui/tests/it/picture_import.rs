@@ -1,12 +1,38 @@
 //! Data ▸ From Picture's UI: bounded file reads, reported failures and editable preview rows.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use egui_kittest::kittest::Queryable as _;
-use gridcraft_ui_egui::Services;
+use gridcraft_engine::file_access::{self, AutomationRoots};
+use gridcraft_engine::vision::{VisionRecognizer, VisionTask};
 use gridcraft_ui_egui::control::{Outcome, handle};
+use gridcraft_ui_egui::{Services, SheetApp};
 use serde_json::{Value as Json, json};
 
-use crate::common::Harness;
-use crate::support::{blank_harness, services_harness};
+use crate::common::{Harness, prepare};
+use crate::support::{app_harness, blank_harness, blank_session, services_harness};
+
+const PICTURE_PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+
+struct CountingVision {
+    calls: Arc<AtomicUsize>,
+}
+
+impl VisionRecognizer for CountingVision {
+    fn recognize(&self, _: VisionTask, _: &[u8], _: &str) -> Result<String, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(r#"{"headerDetected": true, "rows": [["Item", "Qty"], ["Pens", "4"]]}"#.into())
+    }
+}
+
+fn native_picture_harness(picked: &std::path::Path, calls: Arc<AtomicUsize>) -> Harness {
+    let mut session = blank_session();
+    session.vision = Some(Arc::new(CountingVision { calls }));
+    let chosen = picked.to_path_buf();
+    let services = Services { pick_picture: Some(Box::new(move || Some(chosen.to_string_lossy().into_owned()))), ..Default::default() };
+    app_harness(prepare(SheetApp::new(session, services)), 4)
+}
 
 fn click(h: &mut Harness, label: &str) {
     h.get_by_label(label).click();
@@ -41,6 +67,42 @@ fn an_oversized_picture_is_refused_before_encoding() {
     assert!(error.contains("16 MiB"), "{error}");
     assert!(h.state().dialog.is_none(), "no preview opened");
     std::fs::remove_file(&path).expect("cleanup");
+}
+
+#[test]
+fn a_confined_picker_cannot_read_a_picture_outside_the_read_root() {
+    let base = std::env::temp_dir().join(format!("gridcraft-picture-root-outside-{}", std::process::id()));
+    let inside = base.join("in");
+    std::fs::create_dir_all(&inside).expect("read root");
+    let outside = base.join("outside.png");
+    std::fs::write(&outside, PICTURE_PNG).expect("outside picture");
+    let roots = AutomationRoots::new(Some(&inside), None).expect("roots").expect("confined");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut h = native_picture_harness(&outside, calls.clone());
+    let result = file_access::confine(Some(&roots), || h.state_mut().run("data.fromPicture", json!({"source": "file"})));
+    let error = result.expect_err("outside the read root");
+    assert!(error.contains("outside the read root"), "{error}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "the recognizer never sees the outside picture");
+    assert!(h.state().dialog.is_none(), "no preview opened");
+    std::fs::remove_dir_all(&base).expect("cleanup");
+}
+
+#[test]
+fn a_confined_picker_reads_a_picture_inside_the_read_root() {
+    let base = std::env::temp_dir().join(format!("gridcraft-picture-root-inside-{}", std::process::id()));
+    let inside = base.join("in");
+    std::fs::create_dir_all(&inside).expect("read root");
+    let picture = inside.join("table.png");
+    std::fs::write(&picture, PICTURE_PNG).expect("picture");
+    let roots = AutomationRoots::new(Some(&inside), None).expect("roots").expect("confined");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut h = native_picture_harness(&picture, calls.clone());
+    let result = file_access::confine(Some(&roots), || h.state_mut().run("data.fromPicture", json!({"source": "file"})));
+    result.expect("inside the read root");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the recognizer ran");
+    let dialog = h.state().dialog.as_ref().expect("preview opened");
+    assert_eq!(dialog.name.as_str(), "fromPicture");
+    std::fs::remove_dir_all(&base).expect("cleanup");
 }
 
 #[test]
