@@ -256,13 +256,21 @@ fn filter_commands(commands: Vec<Json>, search: Option<&str>) -> Vec<Json> {
 }
 
 /// Dispatches one control request: commands, inspection, UI state, dialogs, editing, synthetic input, open/save/quit and screenshots. Unknown methods (and unknown command ids) return an error. Immediate answers request a repaint; `ui.screenshot` is admitted asynchronously instead of being answered here.
+/// Opening a file or creating a workbook only removes the current one when it is the sole,
+/// untouched, unsaved blank workbook; otherwise the engine appends a document.
+fn sole_blank_workbook(app: &SheetApp) -> bool {
+    let docs = app.session.documents();
+    docs.len() == 1 && docs[0].path.is_none() && !docs[0].is_dirty()
+}
+
 fn preview_refusal(app: &SheetApp, method: &str, p: &Json) -> Option<&'static str> {
     if !app.control_request || !app.picture_preview_open() {
         return None;
     }
     let wrapped = matches!(method, "engine.execute" | "command" | "ui.menu.invoke");
     let id = if wrapped { p.get("command").and_then(Json::as_str).or_else(|| p.get("id").and_then(Json::as_str))? } else { method };
-    (preview_control_blocked(method) || preview_command_blocked(id))
+    let replaces_preview_workbook = matches!(id, "file.new" | "file.open" | "app.open") && sole_blank_workbook(app);
+    (preview_control_blocked(method) || preview_command_blocked(id) || replaces_preview_workbook)
         .then_some("From Picture's preview belongs to the person: a controller cannot drive, confirm, dismiss, close or capture it")
 }
 
@@ -303,7 +311,6 @@ fn preview_command_blocked(id: &str) -> bool {
             | "file.open"
             | "file.new"
             | "app.quit"
-            | "app.open"
     )
 }
 
