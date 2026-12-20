@@ -49,8 +49,14 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
         ChartElement::Series(i) => {
             format.series.remove(&i);
         }
-        ChartElement::XAxis => format.x_axis = Default::default(),
-        ChartElement::YAxis => format.y_axis = Default::default(),
+        ChartElement::XAxis => {
+            format.x_axis = Default::default();
+            format.text.remove("x_axis");
+        }
+        ChartElement::YAxis => {
+            format.y_axis = Default::default();
+            format.text.remove("y_axis");
+        }
         ChartElement::Gridlines => {
             format.horizontal_gridline = Default::default();
             format.vertical_gridline = Default::default();

@@ -40,13 +40,16 @@ impl Scale {
         if !(span.is_finite() && self.step.is_finite() && self.step > 0.0 && span > 0.0) {
             return vec![self.min];
         }
-        let intervals = (span / self.step + 1e-9).floor().max(0.0) as u64;
-        let stride = intervals.div_ceil(50).max(1);
-        let n = intervals.div_ceil(stride);
+        let count = (span / self.step + 1e-9).floor();
+        if !(count.is_finite() && count > 0.0) {
+            return vec![self.min];
+        }
+        let stride = (count / 50.0).ceil().max(1.0);
+        let n = (count / stride).ceil().min(50.0) as u64;
         (0..=n)
             .map(|i| {
-                let tick = i.saturating_mul(stride).min(intervals);
-                let v = self.min + tick as f64 * self.step;
+                let tick = (i as f64 * stride).min(count);
+                let v = self.min + tick * self.step;
                 // Snap away accumulated float error, but only onto a multiple of the step that is
                 // really that close: a `min` off the step grid must keep its own ticks.
                 let snapped = (v / self.step).round() * self.step;

@@ -64,8 +64,9 @@ fn prim_bytes(p: &Prim) -> usize {
             Prim::Line { pts, .. } | Prim::Polygon { pts, .. } => pts.len().saturating_mul(std::mem::size_of::<[f32; 2]>()),
             Prim::Text { text, .. } => text.len(),
             // Picture fills keep their encoded bytes in the prim. Tiles share one allocation, so
-            // the payload is charged once for the entry (see `entry_bytes`), never per tile.
-            Prim::Image { .. } => 0,
+            // the payload is charged once for the entry (see `entry_bytes`), never per tile. The
+            // per-tile clip polygon is still owned by each primitive.
+            Prim::Image { clip, .. } => clip.as_ref().map_or(0, |clip| clip.capacity().saturating_mul(std::mem::size_of::<[f32; 2]>())),
             _ => 0,
         }
 }

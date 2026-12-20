@@ -897,6 +897,13 @@ fn a_trimmed_reference_uses_the_evaluated_width_for_point_formats() {
 }
 
 #[test]
+fn linear_ticks_keep_a_final_tick_for_tiny_steps() {
+    let scale = Scale { min: 0.0, max: 1.0, step: 1e-20, logarithmic: false, reversed: false };
+    let ticks = scale.ticks();
+    assert!(ticks.len() <= 51);
+    assert_eq!(ticks.last(), Some(&1.0), "the final tick reaches the axis end");
+}
+#[test]
 fn logarithmic_ticks_cover_the_whole_bounded_range() {
     let wide = Scale { min: 1.0, max: 1e100, step: 1.0, logarithmic: true, reversed: false };
     let ticks = wide.ticks();

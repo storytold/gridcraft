@@ -733,6 +733,20 @@ fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
         log::warn!("chart picture {mime} is not supported by this build; leaving it out");
         return None;
     }
+    let mut probe = image::ImageReader::with_format(std::io::Cursor::new(data), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(crate::MAX_PICTURE_SIDE);
+    limits.max_image_height = Some(crate::MAX_PICTURE_SIDE);
+    limits.max_alloc = Some(crate::MAX_PICTURE_DECODE_BYTES);
+    probe.limits(limits);
+    let Ok((w, h)) = probe.into_dimensions() else {
+        log::warn!("chart picture {mime} has unreadable dimensions; leaving it out");
+        return None;
+    };
+    if (w as u64).saturating_mul(h as u64) > crate::MAX_PICTURE_PIXELS {
+        log::warn!("chart picture {mime} is larger than the pixel allowance; leaving it out");
+        return None;
+    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(crate::MAX_PICTURE_SIDE);

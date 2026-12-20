@@ -684,7 +684,7 @@ fn chart_size_field(ui: &mut Ui, label: &str, value: &mut f32, current: f32, ran
                 .custom_formatter(formatter)
                 .custom_parser(parser),
         );
-        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(crate::widgets::tr(ui, label)));
         response
     })
     .inner
