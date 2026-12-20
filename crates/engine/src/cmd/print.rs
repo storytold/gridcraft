@@ -226,11 +226,17 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, bo
     let (lays, truncated) = layouts_limited(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
     let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
+    // One message: the UI keeps a single `message` slot, so two requests would overwrite each
+    // other and the first warning would never be seen.
+    let mut warnings = Vec::new();
     if pdf.missing_arabic_font {
-        s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
+        warnings.push(MISSING_ARABIC_FONT);
     }
     if truncated {
-        s.ui_requests.push(crate::UiRequest::Message(TRUNCATED.into()));
+        warnings.push(TRUNCATED);
+    }
+    if !warnings.is_empty() {
+        s.ui_requests.push(crate::UiRequest::Message(warnings.join(" ")));
     }
     Ok((pdf.bytes, pdf.pages, truncated))
 }
