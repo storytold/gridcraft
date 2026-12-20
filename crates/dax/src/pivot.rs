@@ -113,7 +113,7 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
             for (field, key) in column_fields.iter().zip(column_key) {
                 crate::pivot_table::narrow_to_key(&mut filters, field.table, field.column, key);
             }
-            out.push(evaluator.evaluate_measure(measure, filters)?);
+            out.push(evaluator.evaluate_measure_in_scope(measure, filters, None)?);
         }
         rows.push(out);
     }

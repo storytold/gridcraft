@@ -1986,10 +1986,6 @@ impl<'a> Evaluator<'a> {
                 Ok(TableValue::new(left.columns, rows))
             }
             "CROSSJOIN" => {
-                let mut tables = args.iter();
-                let Some(first) = tables.next() else {
-                    return Ok(TableValue::new(Vec::new(), Vec::new()));
-                };
                 let origins_of = |table: &TableValue| -> Vec<Option<(usize, usize)>> {
                     let recorded = table.origins.iter().any(Option::is_some);
                     (0..table.columns.len())
@@ -2005,18 +2001,20 @@ impl<'a> Evaluator<'a> {
                         })
                         .collect()
                 };
-                let mut result = self.eval_table(first, ctx)?;
-                let mut result_origins = origins_of(&result);
-                // The Cartesian product folds over every input, not only the first two: each step
-                // keeps the previous argument order and multiplies the current rows.
-                for arg in tables {
-                    let right = self.eval_table(arg, ctx)?;
-                    let right_origins = origins_of(&right);
-                    let mut columns = result.columns.clone();
+                if args.is_empty() {
+                    return Ok(TableValue::new(Vec::new(), Vec::new()));
+                }
+                // Evaluate every operand first, so a zero-row operand later in the fold can empty
+                // the final product instead of an oversized intermediate being rejected.
+                let evaluated = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
+                let mut columns: Vec<TableColumn> = Vec::new();
+                let mut result_origins: Vec<Option<(usize, usize)>> = Vec::new();
+                for table in &evaluated {
+                    let right_origins = origins_of(table);
                     // Only the same model column appearing twice is ambiguous; distinct model
                     // columns may share a bare name (Sales[ProductKey] and Product[ProductKey]).
                     // Anonymous columns are still ambiguous when they share a name.
-                    for (right_position, column) in right.columns.iter().enumerate() {
+                    for (right_position, column) in table.columns.iter().enumerate() {
                         let right_origin = right_origins.get(right_position).copied().flatten();
                         for (left_position, existing) in columns.iter().enumerate() {
                             let left_origin = result_origins.get(left_position).copied().flatten();
@@ -2030,22 +2028,35 @@ impl<'a> Evaluator<'a> {
                             }
                         }
                     }
-                    columns.extend(right.columns.clone());
+                    columns.extend(table.columns.iter().cloned());
                     result_origins.extend(right_origins);
-                    // The product is bounded before the rows are allocated: a fold of three
-                    // thousand-row inputs would otherwise reserve a billion row vectors, and a
-                    // million rows carrying large cells would clone tens of gigabytes of text.
-                    let product = result.rows.len().saturating_mul(right.rows.len());
-                    if product > MAX_CROSSJOIN_ROWS {
-                        return Err(EvalError::new("CROSSJOIN would produce too many rows"));
-                    }
+                }
+                if evaluated.iter().any(|table| table.rows.is_empty()) {
+                    return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins));
+                }
+                let mut rows_total = 1usize;
+                for table in &evaluated {
+                    rows_total = rows_total.saturating_mul(table.rows.len());
+                }
+                if rows_total > MAX_CROSSJOIN_ROWS {
+                    return Err(EvalError::new("CROSSJOIN would produce too many rows"));
+                }
+                let mut tables = evaluated.into_iter();
+                let Some(mut result) = tables.next() else {
+                    return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins));
+                };
+                // The Cartesian product folds over every input, not only the first two: each step
+                // keeps the previous argument order and multiplies the current rows.
+                for right in tables {
+                    // The byte budget is checked before rows are allocated: a million rows
+                    // carrying large cells would otherwise clone tens of gigabytes of text.
                     let left_bytes: usize = result.rows.iter().map(|row| row_bytes(row)).sum();
                     let right_bytes: usize = right.rows.iter().map(|row| row_bytes(row)).sum();
                     let bytes = result.rows.len().saturating_mul(right_bytes).saturating_add(right.rows.len().saturating_mul(left_bytes));
                     if bytes > MAX_CROSSJOIN_BYTES {
                         return Err(EvalError::new("CROSSJOIN result is too large to materialize"));
                     }
-                    let mut rows = Vec::with_capacity(product);
+                    let mut rows = Vec::with_capacity(result.rows.len().saturating_mul(right.rows.len()));
                     for left_row in &result.rows {
                         for right_row in &right.rows {
                             let mut row = left_row.clone();
@@ -2053,9 +2064,9 @@ impl<'a> Evaluator<'a> {
                             rows.push(row);
                         }
                     }
-                    result = TableValue::new(columns, rows).with_column_origins(result_origins.clone());
+                    result = TableValue::new(Vec::new(), rows);
                 }
-                Ok(result)
+                Ok(TableValue::new(columns, result.rows).with_column_origins(result_origins))
             }
             "TOPN" => {
                 let n = self.eval(args.first().ok_or_else(|| EvalError::new("TOPN needs N"))?, ctx)?.to_number().unwrap_or(0.0).max(0.0) as usize;
@@ -2624,12 +2635,15 @@ impl<'a> Evaluator<'a> {
                 let table = self.eval_table(expr, ctx)?;
                 // A table filter can carry a separate origin for each column (TREATAS across
                 // unrelated tables, FILTER over such a table). Group by those origins: a single
-                // table-wide lineage is only the fallback for plain model projections.
+                // table-wide lineage is only the fallback for plain model projections, never for
+                // a table that recorded origins (where `None` marks an appended derived column).
+                let recorded = table.origins.iter().any(Option::is_some);
                 let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
                 for (position, column) in table.columns.iter().enumerate() {
                     if let Some((model_table, model_column)) = table.column_origin(position) {
                         by_table.entry(model_table).or_default().push((position, model_column));
-                    } else if let Some(table_index) = table.lineage
+                    } else if !recorded
+                        && let Some(table_index) = table.lineage
                         && let Some(model_column) = self.model.column_index(table_index, &column.name)
                     {
                         by_table.entry(table_index).or_default().push((position, model_column));
@@ -2641,10 +2655,7 @@ impl<'a> Evaluator<'a> {
                 let mut ops = Vec::new();
                 for (table_index, entries) in by_table {
                     let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
-                    if columns
-                        .iter()
-                        .any(|column| (date_filter && self.is_relationship_key(table_index, *column)) || self.is_dimension_key(table_index, *column))
-                    {
+                    if date_filter && columns.iter().any(|column| self.is_relationship_key(table_index, *column)) {
                         ops.push(FilterOp::RemoveTable(table_index));
                     }
                     if columns.len() > 1 {
@@ -2675,38 +2686,11 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// Whether `column` of `table` is a date column and the key on the one side of a model
-    /// relationship (`Date[Date]`): the date-dimension rule for whole-table replacement.
-    ///
-    /// A declared type decides. A column without one is judged the way the time-intelligence
-    /// functions treat it, as a date; to keep the narrowing for other keys, its first non-blank
-    /// stored value must be a `DateTime`.
-    fn is_dimension_key(&self, table: usize, column: usize) -> bool {
-        let Some(model_table) = self.model.tables.get(table) else { return false };
-        let is_date = match model_table.columns.get(column).map(|declared| declared.data_type.as_deref()) {
-            Some(Some(kind)) => time_intelligence::is_date_type(kind.trim()),
-            Some(None) => model_table
-                .rows
-                .iter()
-                .filter_map(|row| row.get(column))
-                .find(|value| !value.is_blank())
-                .is_some_and(|value| matches!(value, Scalar::DateTime(_))),
-            None => false,
-        };
-        is_date && self.is_relationship_key(table, column)
-    }
-
-    /// Whether a filter expression invokes a time-intelligence range function, which supplies a
-    /// date table even when its date column stores untyped numeric serials.
+    /// Whether a filter expression is a time-intelligence range function, which supplies a date
+    /// table even when its date column stores untyped numeric serials. Predicate calls nested in
+    /// a `FILTER` do not make that `FILTER`'s returned column a date-window table.
     fn is_time_intelligence_filter(expr: &BoundExpr) -> bool {
-        match expr {
-            BoundExpr::Call { spec, args } => {
-                spec.category == crate::functions::FunctionCategory::TimeIntelligence || args.iter().any(Self::is_time_intelligence_filter)
-            }
-            BoundExpr::Unary { expr, .. } => Self::is_time_intelligence_filter(expr),
-            BoundExpr::Binary { left, right, .. } => Self::is_time_intelligence_filter(left) || Self::is_time_intelligence_filter(right),
-            _ => false,
-        }
+        matches!(expr, BoundExpr::Call { spec, .. } if spec.category == crate::functions::FunctionCategory::TimeIntelligence)
     }
 
     /// Applies one evaluated filter operation to `filters` with the given sibling semantics.

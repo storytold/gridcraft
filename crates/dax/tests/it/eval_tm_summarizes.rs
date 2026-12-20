@@ -297,6 +297,64 @@ mod inner {
     }
 
     #[test]
+    fn summarize_keeps_alternative_multi_hop_relationship_chains() {
+        let mut model = DataModel {
+            tables: vec![
+                table(
+                    "Sales",
+                    vec![column("LeftKey", "Int64"), column("RightKey", "Int64"), column("Amount", "Double")],
+                    vec![vec![int(99), int(2), money(10.0)]],
+                ),
+                table("Left", vec![column("K", "Int64"), column("TargetK", "Int64")], vec![vec![int(99), int(999)]]),
+                table("Right", vec![column("K", "Int64"), column("TargetK", "Int64")], vec![vec![int(2), int(20)]]),
+                table("Target", vec![column("K", "Int64"), column("Label", "String")], vec![vec![int(20), text("Valid")]]),
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "Sales".into(),
+                    from_column: "LeftKey".into(),
+                    to_table: "Left".into(),
+                    to_column: "K".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "Left".into(),
+                    from_column: "TargetK".into(),
+                    to_table: "Target".into(),
+                    to_column: "K".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "Sales".into(),
+                    from_column: "RightKey".into(),
+                    to_table: "Right".into(),
+                    to_column: "K".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "Right".into(),
+                    from_column: "TargetK".into(),
+                    to_table: "Target".into(),
+                    to_column: "K".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+            ],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("SUMMARIZE(Sales, Target[Label])").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let result = evaluator.evaluate_table(&bound).expect("alternative chains");
+        assert_columns(&result, &["Label"]);
+        assert_eq!(result.rows, vec![vec![text("Valid")]]);
+    }
+
+    #[test]
     fn summarize_applies_group_rows_from_recorded_origins_without_lineage() {
         // The filtered SUMMARIZECOLUMNS input has column origins but no one table lineage; its
         // own rows must still restrict the group, so Gadget rows cannot leak into East's amount.

@@ -412,6 +412,16 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 };
                 filters.filters.insert(key, merged);
             }
+            // The tuple representation narrows too: keep groups the inner filter added without
+            // duplicating groups inherited from the current context.
+            for (table, groups) in applied.tuples {
+                let existing = filters.tuples.entry(table).or_default();
+                for group in groups {
+                    if !existing.contains(&group) {
+                        existing.push(group);
+                    }
+                }
+            }
             Ok(())
         }
         _ => {
@@ -419,10 +429,16 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
             let Some(index) = table.lineage else {
                 return Err(EvalError::new("a filter table needs a source table"));
             };
+            let recorded = table.origins.iter().any(Option::is_some);
             let mut columns: Vec<usize> = Vec::new();
             let mut positions: Vec<usize> = Vec::new();
             for (position, column) in table.columns.iter().enumerate() {
-                let Some(model_column) = ev.model().column_index(index, &column.name) else { continue };
+                let model_column = match table.column_origin(position) {
+                    Some((origin_table, origin_column)) => (origin_table == index).then_some(origin_column),
+                    None if recorded => None,
+                    None => ev.model().column_index(index, &column.name),
+                };
+                let Some(model_column) = model_column else { continue };
                 columns.push(model_column);
                 positions.push(position);
             }

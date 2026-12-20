@@ -72,7 +72,7 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     // hand out `Arc` copies, so a lookup never clones the map itself.
     let columns = (id_table, id_column, parent_column);
     let scratch: ParentScratch =
-        ev.memoized(PARENT_SCRATCH_TAG, || Arc::new(Mutex::new(BTreeMap::new())), |scratch| Ok::<ParentScratch, EvalError>(Arc::clone(scratch)))?;
+        ev.memoized(PARENT_SCRATCH_TAG, || Arc::new(Mutex::new(VecDeque::new())), |scratch| Ok::<ParentScratch, EvalError>(Arc::clone(scratch)))?;
     let retained: ParentCache =
         ev.memoized(PARENT_RETAINED_TAG, || Arc::new(Mutex::new(VecDeque::new())), |cache| Ok::<ParentCache, EvalError>(Arc::clone(cache)))?;
     let parents: Arc<ParentMap> =
@@ -120,9 +120,14 @@ type ParentKey = (usize, usize, usize);
 /// The retained hierarchies in insertion order, so the oldest one is the first to go.
 type ParentEntries = VecDeque<(ParentKey, ParentOutcome)>;
 type ParentCache = Arc<Mutex<ParentEntries>>;
-/// The hierarchies used by the running evaluation. The evaluator's public entry points clear this
-/// slot on entry and exit, so a map never outlives the calculation that built it.
-type ParentScratch = Arc<Mutex<BTreeMap<ParentKey, ParentOutcome>>>;
+/// The hierarchies used by the running evaluation, in least-recently-used order. The evaluator's
+/// public entry points clear this slot on entry and exit, so a map never outlives the calculation
+/// that built it; the ordered cache bounds its total memory separately from cell/row counts.
+type ParentScratchEntries = VecDeque<(ParentKey, ParentOutcome)>;
+type ParentScratch = Arc<Mutex<ParentScratchEntries>>;
+/// Scratch entries bound, counted in IDs like the retained cache. One map larger than the bound
+/// is still kept alone so evaluating a huge hierarchy builds it once per evaluation/render.
+const MAX_PARENT_SCRATCH_ENTRIES: usize = MAX_PARENT_ENTRIES;
 /// Memo tags for the two PATH caches.
 pub(crate) const PARENT_RETAINED_TAG: &str = "parent_child_path";
 pub(crate) const PARENT_SCRATCH_TAG: &str = "parent_child_scratch";
@@ -144,16 +149,19 @@ fn outcome_weight(outcome: &ParentOutcome) -> usize {
 /// so a working set larger than the retained budget builds each map once instead of rebuilding on
 /// every row. The retained cache is reused across evaluations when the map fits its budget.
 fn parent_map_for(
-    scratch: &Mutex<BTreeMap<ParentKey, ParentOutcome>>,
+    scratch: &Mutex<ParentScratchEntries>,
     retained: &Mutex<ParentEntries>,
     budget: usize,
     key: ParentKey,
     build: impl FnOnce() -> ParentOutcome,
 ) -> ParentOutcome {
     {
-        let guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(outcome) = guard.get(&key) {
-            return outcome.clone();
+        let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(position) = guard.iter().position(|(known, _)| *known == key) {
+            if let Some((_, outcome)) = guard.remove(position) {
+                guard.push_back((key, outcome.clone()));
+                return outcome;
+            }
         }
     }
     let reused = {
@@ -162,19 +170,33 @@ fn parent_map_for(
     };
     if let Some(outcome) = reused {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        guard.insert(key, outcome.clone());
+        admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &outcome);
         return outcome;
     }
     let built = build();
     {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        guard.insert(key, built.clone());
+        admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &built);
     }
     {
         let mut guard = retained.lock().unwrap_or_else(|poison| poison.into_inner());
         admit_parent_map(&mut guard, budget, key, &built);
     }
     built
+}
+
+/// Adds or renews one hierarchy in the evaluation scratch cache, evicting the oldest entries to
+/// stay within `budget` IDs; one map larger than the budget is kept alone.
+fn admit_parent_scratch(cache: &mut ParentScratchEntries, budget: usize, key: ParentKey, outcome: &ParentOutcome) {
+    if let Some(position) = cache.iter().position(|(known, _)| *known == key) {
+        cache.remove(position);
+    }
+    cache.push_back((key, outcome.clone()));
+    let mut total: usize = cache.iter().map(|(_, existing)| outcome_weight(existing)).sum();
+    while total > budget && cache.len() > 1 {
+        let Some((_, evicted)) = cache.pop_front() else { break };
+        total = total.saturating_sub(outcome_weight(&evicted));
+    }
 }
 
 /// Admits one built hierarchy to the retained cache when it fits `budget`, evicting the oldest
@@ -344,8 +366,20 @@ mod tests {
     }
 
     #[test]
+    fn scratch_cache_bounds_memory_and_keeps_one_oversized_map() {
+        let mut scratch = VecDeque::new();
+        admit_parent_scratch(&mut scratch, 2, (0, 0, 1), &map_of(2));
+        admit_parent_scratch(&mut scratch, 2, (0, 0, 2), &map_of(2));
+        assert_eq!(scratch.len(), 1);
+        assert_eq!(scratch[0].0, (0, 0, 2));
+        admit_parent_scratch(&mut scratch, 2, (0, 0, 3), &map_of(3));
+        assert_eq!(scratch.len(), 1, "one oversized map is kept alone");
+        assert_eq!(scratch[0].0, (0, 0, 3));
+    }
+
+    #[test]
     fn parent_maps_build_once_per_evaluation_when_the_working_set_exceeds_the_retained_budget() {
-        let scratch = Mutex::new(BTreeMap::new());
+        let scratch = Mutex::new(VecDeque::new());
         let retained = Mutex::new(VecDeque::new());
         let mut builds = 0usize;
         let keys = [(0, 0, 1), (0, 1, 2), (0, 2, 3)];

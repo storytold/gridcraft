@@ -199,6 +199,13 @@ fn crossjoin_allows_distinct_model_columns_with_the_same_name() {
     assert_eq!(model_table.column_origin(1), Some((2, 1)), "Items[Rank] keeps its model identity");
     let appended = run("CROSSJOIN(ADDCOLUMNS(ALL(Items[Item]), \"Rank\", 99), ROW(\"X\", 1))").expect("appended rank crossjoin");
     assert!(appended.column_origin(1).is_none(), "the appended Rank column must stay derived");
+    // A zero-row operand later in the fold empties the product even when an earlier intermediate
+    // product exceeds the row ceiling.
+    let empty = run("CROSSJOIN(SELECTCOLUMNS(GENERATESERIES(1, 1001), \"A\", [Value]), \
+         SELECTCOLUMNS(GENERATESERIES(1, 1000), \"B\", [Value]), FILTER(Sales, FALSE()))")
+    .expect("a later empty operand makes the product empty");
+    assert!(empty.rows.is_empty());
+    assert_eq!(empty.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["A", "B", "ProductKey"]);
 }
 
 #[test]

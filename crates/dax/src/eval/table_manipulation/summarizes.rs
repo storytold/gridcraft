@@ -328,9 +328,11 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
         links.push(RelatedLink { hops: vec![RelatedHop { from_key, target_table: target, target_key: to_key, reverse }], target_column });
     }
     // Multi-hop chains use one breadth-first walk over the table graph, so each table is reached
-    // once and shared suffixes cannot multiply the work exponentially.
+    // once and shared suffixes cannot multiply the work exponentially. Every edge that reaches
+    // the target from a reached table is kept, so alternative chains remain available.
     let mut visited = vec![false; model.tables.len()];
     let mut parents: Vec<Option<(usize, RelatedHop)>> = vec![None; model.tables.len()];
+    let mut target_parents: Vec<(usize, RelatedHop)> = Vec::new();
     let mut queue: VecDeque<usize> = VecDeque::new();
     if let Some(entry) = visited.get_mut(base) {
         *entry = true;
@@ -348,28 +350,18 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
         parents[next] = Some((base, RelatedHop { from_key, target_table: next, target_key: to_key, reverse }));
         queue.push_back(next);
     }
-    'search: while let Some(current) = queue.pop_front() {
+    while let Some(current) = queue.pop_front() {
         for (index, relationship) in model.relationships.iter().enumerate() {
             let Some((next, from_key_name, to_key_name, reverse)) = directed_hop(model, relationship, index, current, filters) else { continue };
-            if visited.get(next).copied().unwrap_or(true) {
-                continue;
-            }
             let Some(to_key) = model.column_index(next, to_key_name) else { continue };
             let Some(from_key) = model.column_index(current, from_key_name) else { continue };
             let hop = RelatedHop { from_key, target_table: next, target_key: to_key, reverse };
             if next == target {
-                let mut hops = vec![hop];
-                let mut node = current;
-                while let Some((previous, parent_hop)) = parents.get(node).and_then(Option::as_ref) {
-                    hops.push(parent_hop.clone());
-                    if *previous == base {
-                        break;
-                    }
-                    node = *previous;
-                }
-                hops.reverse();
-                links.push(RelatedLink { hops, target_column });
-                break 'search;
+                target_parents.push((current, hop));
+                continue;
+            }
+            if visited.get(next).copied().unwrap_or(true) {
+                continue;
             }
             if let Some(entry) = visited.get_mut(next) {
                 *entry = true;
@@ -377,6 +369,19 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
             parents[next] = Some((current, hop));
             queue.push_back(next);
         }
+    }
+    for (current, final_hop) in target_parents {
+        let mut hops = vec![final_hop];
+        let mut node = current;
+        while let Some((previous, parent_hop)) = parents.get(node).and_then(Option::as_ref) {
+            hops.push(parent_hop.clone());
+            if *previous == base {
+                break;
+            }
+            node = *previous;
+        }
+        hops.reverse();
+        links.push(RelatedLink { hops, target_column });
     }
     links
 }

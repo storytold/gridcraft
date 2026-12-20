@@ -399,6 +399,16 @@ fn range_filters_override_other_date_filters_when_the_columns_have_no_declared_t
 }
 
 #[test]
+fn filtered_treatas_calendar_filter_matches_direct_treatas() {
+    let model = model();
+    let direct = evaluate_in(&model, "CALCULATE([Sales Amount], TREATAS({DATE(2023, 1, 10)}, 'Date'[Date]))", year(2024)).expect("direct TREATAS");
+    let through_filter = evaluate_in(&model, "CALCULATE([Sales Amount], FILTER(TREATAS({DATE(2023, 1, 10)}, 'Date'[Date]), TRUE()))", year(2024))
+        .expect("filtered TREATAS");
+    assert_eq!(direct, Scalar::Blank, "the inherited Year filter applies to the direct TREATAS");
+    assert_eq!(through_filter, direct, "FILTER over TREATAS keeps the same calendar restrictions");
+}
+
+#[test]
 fn untyped_numeric_date_serials_still_override_other_date_filters() {
     let mut model = DataModel {
         tables: vec![
@@ -467,6 +477,36 @@ fn total_window_keeps_optional_table_filter_row_combinations() {
         TREATAS(UNION(ROW(\"C\", 1, \"A\", 10), ROW(\"C\", 2, \"A\", 20)), Sales[Category], Sales[Amount]))";
     let value = evaluate_in(&model, source, FilterContext::default()).expect("evaluates");
     assert_eq!(value, Scalar::Decimal(30.0));
+}
+
+#[test]
+fn total_window_ignores_appended_filter_columns_and_keeps_keepfilters_tuples() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                ModelColumn { name: "Category".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(1), Scalar::Decimal(10.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(2), Scalar::Decimal(20.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(1), Scalar::Decimal(20.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(2), Scalar::Decimal(10.0)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let rows = evaluate_in(&model, "CALCULATE(COUNTROWS(Sales), ADDCOLUMNS(Sales, \"Category\", 2))", FilterContext::default())
+        .expect("derived filter table");
+    assert_eq!(rows, Scalar::Integer(4), "the appended Category column must not restrict Sales[Category]");
+    let kept =
+        evaluate_in(&model, "TOTALMTD(SUM(Sales[Amount]), Sales[Date], KEEPFILTERS(FILTER(Sales, Sales[Category] = 1)))", FilterContext::default())
+            .expect("keepfilters table filter");
+    assert_eq!(kept, Scalar::Decimal(30.0), "KEEPFILTERS must carry the tuple restriction");
 }
 
 #[test]
