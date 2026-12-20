@@ -195,7 +195,9 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
         // A text shape's front letters are camera-projected even without a card; a flat face
         // that is not replaced still paints the shape-rotated rectangle. Empty text paints no
         // projected letters.
-        if camera.is_some() && !s.text.is_empty() {
+        // A card paints (and is projected) before the empty-text return; only the projected
+        // *letters* need text.
+        if camera.is_some() && (replaced || !s.text.is_empty()) {
             pts.extend(flat.into_iter().map(&project));
         }
         if !replaced {
@@ -229,10 +231,28 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
             }
         }
     }
-    let min_x = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min).max(0.0);
-    let min_y = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min).max(0.0);
-    let max_x = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
-    let max_y = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
+    let mut min_x = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min).max(0.0);
+    let mut min_y = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min).max(0.0);
+    let mut max_x = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
+    let mut max_y = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
+    // Unwrapped text paints past the anchor: measure it so pagination and the visibility cull
+    // cover every line. Wrapped text stays inside the frame.
+    let fm = &s.format;
+    if fm.no_wrap && !s.text.is_empty() && !equation {
+        let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * 96.0 / 72.0;
+        let font = gridcraft_pdf::Font::styled(gridcraft_pdf::Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
+        let mut widest: f64 = 0.0;
+        let mut lines = 0.0;
+        for line in s.text.split('\n') {
+            let w = gridcraft_pdf::text_width_with_direction(font, size, line, gridcraft_pdf::TextDirection::Auto);
+            widest = widest.max(f64::from(w));
+            lines += 1.0;
+        }
+        max_x = max_x.max(x + widest + f64::from(PAD_PX) * 2.0);
+        max_y = max_y.max(y + lines * f64::from(size) * 1.2);
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+    }
     (CellRef::new(sh.row_at(min_y), sh.col_at(min_x)), CellRef::new(sh.row_at(max_y), sh.col_at(max_x)))
 }
 
