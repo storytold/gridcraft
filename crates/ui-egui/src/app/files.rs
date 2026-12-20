@@ -200,8 +200,11 @@ impl SheetApp {
                             _ => 1,
                         };
                         let backoff_ms = (2000.0 * 2f64.powi(attempts.saturating_sub(1).min(5) as i32)).min(60_000.0);
+                        // Start the backoff when the save *finished*, not when it started: a slow
+                        // encode must not let the next input-driven tick retry at once.
+                        let failed_at = crate::monotonic_ms();
                         self.held_save_errors
-                            .insert(uid, crate::SaveErrorHold { revision, text: text.clone(), attempts, retry_at: now + backoff_ms });
+                            .insert(uid, crate::SaveErrorHold { revision, text: text.clone(), attempts, retry_at: failed_at + backoff_ms });
                         // Wake at `retry_at` even when the window is idle: no input or event
                         // would otherwise run the logic pass that retries the save.
                         ctx.request_repaint_after(std::time::Duration::from_millis(backoff_ms as u64));

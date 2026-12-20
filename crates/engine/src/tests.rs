@@ -2523,6 +2523,29 @@ fn colour_filter_and_sort_read_a_gradients_first_stop() {
     assert_eq!(v(&sorted, "A3"), Value::from("plain"));
 }
 
+/// A gradient stop written as a theme colour and an RGB criterion can render the same colour;
+/// the filter must compare resolved colours, not `Color` variants.
+#[test]
+fn a_colour_filter_matches_a_theme_black_gradient_stop() {
+    use gridcraft_model::{Color, FilterCriterion};
+    let theme_black = json!({"fill": {"gradient": {
+        "kind": {"Linear": {"degree": 0.0}},
+        "stops": [{"position": 0.0, "color": {"Theme": [1, 0]}}, {"position": 1.0, "color": {"Rgb": 16777215}}]
+    }}});
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["N"], ["black"], ["white"]]})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A2", "style": theme_black})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    if let Some(af) = sh.autofilter.as_mut() {
+        af.criteria = vec![(0, FilterCriterion::FillColor(Color::Rgb(0)))];
+    }
+    s.execute("data.reapply", json!({})).unwrap();
+    let hidden: Vec<u32> = s.active().unwrap().wb.sheet(0).unwrap().rows.iter().filter(|(_, r)| r.hidden).map(|(k, _)| *k).collect();
+    assert_eq!(hidden, vec![2], "the theme-black stop matches RGB black; the plain row hides");
+}
+
 /// A colour sort keeps blanks last in both directions, even when the blank cell has a fill.
 #[test]
 fn a_descending_colour_sort_keeps_blanks_last() {

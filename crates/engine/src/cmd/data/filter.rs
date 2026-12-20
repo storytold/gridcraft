@@ -647,7 +647,13 @@ impl<'a> PreparedFilter<'a> {
                     Some(g) if fill.color() == Color::Auto && !g.stops.is_empty() => Color::Rgb(0),
                     _ => fill.color(),
                 };
-                actual == *col
+                if fill.gradient.as_ref().is_some_and(|g| !g.stops.is_empty()) {
+                    // A gradient stop written as a theme colour and a criterion as RGB can render
+                    // the same black (or accent); compare what the theme resolves them to.
+                    actual.resolve(&wb.theme) == col.resolve(&wb.theme)
+                } else {
+                    actual == *col
+                }
             }
             FilterCriterion::FontColor(col) => wb.styles.get(sh.style_id(c)).font.color == *col,
             // Icon criteria are retained from files but cannot be evaluated yet.
