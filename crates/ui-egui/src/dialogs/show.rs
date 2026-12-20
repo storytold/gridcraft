@@ -317,7 +317,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                     if app.services.pick_picture_async.is_some() {
                         let name = d.values.get("alt").and_then(Json::as_str);
-                        ui.label(name.map_or_else(|| app.ui.language.tr("No picture selected"), |name| name.to_owned()));
+                        ui.label(name.map_or_else(|| app.ui.language.tr("No picture selected").to_owned(), |name| name.to_owned()));
                     } else {
                         ui.label(app.ui.language.tr("Picture file path (PNG or JPEG):"));
                         let mut path = d.values.get("path").and_then(Json::as_str).unwrap_or("").to_string();
