@@ -26,7 +26,7 @@ Sources: `crates/model/src/features.rs` (`ChartKind`, `Chart`, `Series`), `crate
 | Surface | 3-D surface, wireframe, contour, wireframe contour | 0 of 4 | not modelled and drawn flat; the renderer draws an honest notice rather than a projection |
 | Radar | radar, with markers, filled | 1 of 3 | |
 | Treemap, Sunburst | 1 each | 2 of 2 | |
-| Histogram, Pareto | 2 | 1 of 2 | no Pareto |
+| Histogram, Pareto | 2 | 2 of 2 | Pareto groups equal categories and sums them, sorts descending, and adds the cumulative line |
 | Box & Whisker | 1 | 1 of 1 | exclusive (default) and inclusive quartiles per series; XLSX round-trip; `chart.set {quartiles}` changes all series |
 | Waterfall, Funnel | 2 | 2 of 2 | kinds survive XLSX round-trip (PR #161) |
 | Filled map | 1 | 0 | needs geographic boundary data (licensing decision) |
@@ -138,7 +138,7 @@ column chart draws and saves its forecast series as columns, not lines.
 2. Axis options, label options, gridlines per axis, legend formatting: 10–15 h.
 3. Error bars; Format Trendline pane (trendlines landed): 4–6 h.
 4. Per-element Format pane parity, smoothed lines, exploded pie, pie/bar of pie, 100% variants: 8–12 h.
-5. 3-D surface and contour, Pareto: 4–6 h (3-D columns, bars, lines, areas and pie landed with #4939).
+5. 3-D surface and contour: 4–6 h (3-D columns, bars, lines, areas and pie landed with #4939).
 6. Chart sheets, templates and PivotChart field buttons: 5–8 h. Filled map: owner decision on boundary data.
 
 ## Revision history

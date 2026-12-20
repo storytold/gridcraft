@@ -261,6 +261,7 @@ fn axis_scale(chart: &Chart, lo: f64, hi: f64) -> Scale {
     if let Some(max) = axis.maximum.filter(|v| v.is_finite()) {
         scale.max = max;
     }
+    let mut repaired = false;
     if scale.max <= scale.min {
         // Keep the bound the user asked for: repair the automatic end instead of overwriting it.
         if axis.maximum.is_some() && axis.minimum.is_none() {
@@ -268,11 +269,12 @@ fn axis_scale(chart: &Chart, lo: f64, hi: f64) -> Scale {
         } else {
             scale.max = scale.min + scale.min.abs().max(1.0);
         }
+        repaired = true;
     }
-    // An explicit 1e20-scale bound can leave the automatic step tiny; repair it from the final
-    // span so ticks cover the axis instead of saturating their count.
+    // A repaired or extreme explicit bound can leave the automatic step unable to reach both
+    // bounds; derive it from the final span so ticks cover the axis.
     let span = scale.max - scale.min;
-    if !(scale.step.is_finite() && scale.step > 0.0) || span / scale.step > 1_000.0 {
+    if repaired || !(scale.step.is_finite() && scale.step > 0.0) || span / scale.step > 1_000.0 {
         scale.step = nice_step(span / 10.0).max(f64::from_bits(1));
     }
     if let Some(step) = axis.major_unit.filter(|v| v.is_finite() && *v > 0.0) {
@@ -660,13 +662,18 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
         let depth = if nser == 1 { 0.45 } else { 0.1 + 0.8 * si as f64 / (nser - 1) as f64 };
         let face_depth = projection.depth(0.0, 0.0, depth);
         let markers = matches!(chart.kind, ChartKind::LineMarkers | ChartKind::LineStacked100Markers);
+        let style = chart.format.series.get(&si);
+        let no_line = style.is_some_and(|style| style.no_line);
+        let line_width = style.and_then(|style| style.line_width).unwrap_or(2.25) as f64;
         let mut points = Vec::with_capacity(n);
         for j in 0..n {
             let value = s.values.get(j).copied().flatten();
             if value.is_none() {
                 if points.len() >= 2 {
-                    let pts = points.iter().map(|&(u, v)| projection.project(u, v, depth)).collect();
-                    mesh.push(render::Face::Polyline { points: pts, color: s.color, width: 2.25, depth: face_depth });
+                    if !no_line {
+                        let pts = points.iter().map(|&(u, v)| projection.project(u, v, depth)).collect();
+                        mesh.push(render::Face::Polyline { points: pts, color: s.color, width: line_width, depth: face_depth });
+                    }
                 }
                 points.clear();
                 continue;
@@ -688,9 +695,9 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 points.remove(0);
             }
         }
-        if points.len() >= 2 {
+        if points.len() >= 2 && !no_line {
             let pts = points.iter().map(|&(u, v)| projection.project(u, v, depth)).collect();
-            mesh.push(render::Face::Polyline { points: pts, color: s.color, width: 2.25, depth: face_depth });
+            mesh.push(render::Face::Polyline { points: pts, color: s.color, width: line_width, depth: face_depth });
         }
     }
     emit(ctx, mesh.finish());
@@ -780,11 +787,13 @@ fn pie3d(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     if chart.data_labels {
         let total: f64 = values.iter().sum();
         let mut a = (chart.first_slice_angle as f32 % 360.0) * std::f32::consts::TAU / 360.0;
-        let r = area.w.min(area.h) / 2.0 * 0.6;
+        // The shared pie rim is an ellipse: rx = min(0.36w, 1.152h), ry = 0.45rx.
+        let rx = (area.w * 0.36).min(area.h * 1.152).max(8.0) * 0.95;
+        let ry = rx * 0.45;
         for (j, v) in values.iter().enumerate() {
             let sweep = if total > 0.0 { (*v / total) as f32 * std::f32::consts::TAU } else { 0.0 };
             let mid = a + sweep / 2.0;
-            let (x, y) = (area.cx() + r * mid.sin(), area.cy() - r * mid.cos());
+            let (x, y) = (area.cx() + rx * mid.sin(), area.cy() - ry * mid.cos());
             a += sweep;
             let Some(raw) = s.values.get(j).copied().flatten() else { continue };
             let percentage = (total > 0.0).then_some(*v / total);

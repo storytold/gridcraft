@@ -56,11 +56,13 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
     let mut points: Vec<[f32; 2]> = outer.to_vec();
     let mut rings: Vec<Vec<usize>> = Vec::with_capacity(holes.len());
     for hole in holes {
+        // Every hole's vertices occupy their documented slots even when the hole is too small to
+        // triangulate, so later holes and the caller's index space stay aligned.
+        let start = points.len();
+        points.extend_from_slice(hole);
         if hole.len() < 3 {
             continue;
         }
-        let start = points.len();
-        points.extend_from_slice(hole);
         rings.push((start..points.len()).collect());
     }
     let Some((mut outline, scale)) = clean(outer) else {
@@ -132,7 +134,8 @@ fn rightmost(points: &[[f32; 2]], ring: &[usize]) -> usize {
 /// neither contour. Endpoints the two share never count as a crossing (the tests are strict).
 fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2], to: usize, eps: f32) -> bool {
     let q = points[to];
-    if (q[0] - from[0]).abs() <= eps && (q[1] - from[1]).abs() <= eps {
+    // `eps` is an area tolerance in squared coordinate units: compare the squared distance.
+    if (q[0] - from[0]).powi(2) + (q[1] - from[1]).powi(2) <= eps {
         return false;
     }
     let mid = [(from[0] + q[0]) * 0.5, (from[1] + q[1]) * 0.5];
