@@ -2071,7 +2071,8 @@ fn move_block(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>], to: 
         reorder(a, txn, desired);
         return;
     };
-    if count == 0 || moved.iter().any(|id| have.iter().filter(|x| *x == id).count() != 1) {
+    let have_ids: HashSet<&Arc<str>> = have.iter().collect();
+    if count == 0 || moved.iter().any(|id| !have_ids.contains(id)) {
         reorder(a, txn, desired);
         return;
     }

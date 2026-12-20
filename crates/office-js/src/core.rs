@@ -100,9 +100,12 @@ fn apply_rename(mapping: &mut Vec<(String, String)>, from: &str, to: &str) {
 
 /// Renames a table step in a queued path from a rejected name back to the host's name.
 fn rebase_path(path: &mut Path, to: &str, from: &str) {
-    for step in path.iter_mut() {
-        if step.get("m").and_then(Json::as_str) == Some("getItem")
-            && let Some(args) = step.get_mut("a").and_then(Json::as_array_mut)
+    for i in 0..path.len() {
+        if i == 0 || path[i - 1].get("p").and_then(Json::as_str) != Some("tables") {
+            continue;
+        }
+        if path[i].get("m").and_then(Json::as_str) == Some("getItem")
+            && let Some(args) = path[i].get_mut("a").and_then(Json::as_array_mut)
             && args.first().and_then(Json::as_str) == Some(to)
         {
             args[0] = json!(from);
@@ -116,7 +119,7 @@ fn rebase_path(path: &mut Path, to: &str, from: &str) {
 /// left the context: later writes must not be mistaken for this batch's own.
 pub struct Pending {
     loads: Vec<(usize, Path)>,
-    sets: Vec<(usize, Path, String, u64)>,
+    sets: Vec<(usize, Path, String, u64, Json)>,
     /// How many actions the batch carried; the host answers one result per action.
     actions: usize,
     /// The context's write generation when the batch was taken. A write queued afterwards is
@@ -130,7 +133,7 @@ pub struct Pending {
 pub struct Ctx {
     queue: Vec<Json>,
     loads: Vec<(usize, Path)>,
-    sets: Vec<(usize, Path, String, u64)>,
+    sets: Vec<(usize, Path, String, u64, Json)>,
     /// Per-property write generation counter, retained across syncs so an older load
     /// cannot overwrite a newer assignment taken by another sync.
     write_gen: u64,
@@ -260,7 +263,7 @@ impl Ctx {
             action["_rename"] = json!(o);
         }
         self.queue.push(action);
-        self.sets.push((at, cache_path.to_vec(), prop.to_string(), generation));
+        self.sets.push((at, cache_path.to_vec(), prop.to_string(), generation, value.clone()));
         self.latest_write.insert(format!("{}::{}", key(cache_path), prop), generation);
         self.cache.entry(key(cache_path)).or_default().insert(prop.to_string(), value);
     }
@@ -311,7 +314,7 @@ impl Ctx {
 
     /// Puts the properties a refused rename moved back under the original table, without
     /// taking back anything written under the new name after this batch.
-    fn restore_moved(&mut self, rename: &SpeculativeRename) {
+    fn restore_moved(&mut self, rename: &SpeculativeRename, failed_sets: &[(usize, Path, String, u64, Json)]) {
         let new_key = key(&rename.new_path);
         let mut empty = false;
         if let Some(entry) = self.cache.get_mut(&new_key) {
@@ -321,8 +324,13 @@ impl Ctx {
                 }
             }
             // A destination table's own cached properties were overwritten by the speculative
-            // move; put them back too.
-            entry.extend(rename.previous.clone());
+            // move; put back only those the move still owns. A later successful load wins.
+            for (prop, old) in &rename.previous {
+                let still_speculative = entry.get(prop).is_none() || rename.moved.get(prop) == entry.get(prop);
+                if still_speculative {
+                    entry.insert(prop.clone(), old.clone());
+                }
+            }
             empty = entry.is_empty();
         }
         if empty && rename.previous.is_empty() {
@@ -332,7 +340,11 @@ impl Ctx {
         }
         let old_entry = self.cache.entry(key(&rename.old_path)).or_default();
         for (prop, value) in &rename.moved {
-            old_entry.entry(prop.clone()).or_insert_with(|| value.clone());
+            // A property this failed batch assigned is not a confirmed value of the old table.
+            let from_failed_batch = failed_sets.iter().any(|(_, path, p, _, v)| p == prop && path == &rename.old_path && v == value);
+            if !from_failed_batch {
+                old_entry.entry(prop.clone()).or_insert_with(|| value.clone());
+            }
         }
     }
 
@@ -438,12 +450,12 @@ impl Ctx {
                 // rename that chained from them without restoring an intermediate name.
                 // Rebase renames queued while this batch was in flight: a later rename of the
                 // same proxy must keep the name the host still has after the rejection.
-                let rejected: Vec<(String, String, String)> = pending
-                    .renames
-                    .iter()
-                    .filter_map(|r| self.rename_log.iter().find(|o| o.id == r.op).map(|o| (o.base.clone(), o.to.clone(), o.from.clone())))
-                    .collect();
-                for (base, to, from) in rejected {
+                let rejected: Vec<u64> = pending.renames.iter().map(|r| r.op).filter(|id| self.rename_log.iter().any(|o| o.id == *id)).collect();
+                for id in rejected {
+                    let Some((base, to, from)) = self.rename_log.iter().find(|o| o.id == id).map(|o| (o.base.clone(), o.to.clone(), o.from.clone()))
+                    else {
+                        continue;
+                    };
                     let mut rebased = std::collections::HashSet::new();
                     for op in self.rename_log.iter_mut().filter(|o| !o.rejected && o.base == base && o.from == to) {
                         op.from = from.clone();
@@ -461,11 +473,11 @@ impl Ctx {
                     }
                 }
                 self.finish_renames(&rename_ids, true);
-                for (_, path, prop, set_gen) in &pending.sets {
+                for (_, path, prop, set_gen, _) in &pending.sets {
                     // A later set to the same path and property (queued while this sync was in
                     // flight) owns the cached value now.
                     if self.latest_write.get(&format!("{}::{}", key(path), prop)).copied().unwrap_or(0) > *set_gen
-                        || self.sets.iter().any(|(_, p, pr, g)| p == path && pr == prop && *g > *set_gen)
+                        || self.sets.iter().any(|(_, p, pr, g, _)| p == path && pr == prop && *g > *set_gen)
                     {
                         continue;
                     }
@@ -479,7 +491,7 @@ impl Ctx {
                     }
                 }
                 for rename in pending.renames.iter().rev() {
-                    self.restore_moved(rename);
+                    self.restore_moved(rename, &pending.sets);
                 }
                 return Err(e);
             }
@@ -497,8 +509,8 @@ impl Ctx {
             // after the batch left the context is newer than every load in it, even if that
             // write's own sync finished first; the batch's generation is the baseline.
             let overridden = |p: &str| {
-                pending.sets.iter().any(|(j, sp, spr, _)| spr == p && sp == &path && *j > i)
-                    || self.sets.iter().any(|(_, sp, spr, _)| spr == p && sp == &path)
+                pending.sets.iter().any(|(j, sp, spr, _, _)| spr == p && sp == &path && *j > i)
+                    || self.sets.iter().any(|(_, sp, spr, _, _)| spr == p && sp == &path)
                     || self.latest_write.get(&format!("{}::{}", key(&path), p)).copied().unwrap_or(0) > pending.write_gen
             };
             let mut props = props.clone();
@@ -760,6 +772,23 @@ mod tests {
         assert_eq!(c.get(&revenue, "name"), Some(&json!("Revenue")), "the destination table's cached properties are restored");
         assert_eq!(c.get(&revenue, "values"), Some(&json!([[9]])), "the destination values are not the moved table's");
         assert_eq!(c.get(&sales, "values"), Some(&json!([[1]])), "the rejected table keeps its own cache");
+    }
+
+    #[test]
+    fn a_failed_batch_does_not_restore_its_own_assignment() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        c.load(&sales, &["name".into()]);
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"results": [{"name": "Sales"}]})).unwrap();
+        c.set(&sales, "name", json!("Revenue"));
+        c.set(&sales, "name", json!("Taken"));
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
+        let revenue = child(&tables, method("getItem", vec![json!("Revenue")]));
+        assert!(c.get(&revenue, "name").is_none(), "the failed batch's Revenue assignment is not recreated");
+        assert_eq!(c.get(&sales, "name"), Some(&json!("Sales")), "the confirmed original name comes back");
     }
 
     #[test]

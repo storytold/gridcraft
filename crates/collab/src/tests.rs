@@ -706,6 +706,8 @@ fn a_block_column_move_moves_the_source_block_not_the_shorter_intervening_column
             let sh = Arc::make_mut(&mut wb.sheets[0]);
             let moved = sh.take_cells(RangeRef::cols(1, 2));
             sh.cells.shift_cols(3, -2);
+            // Make room for the moved cells at C:D after D and E shifted left.
+            sh.cells.shift_cols(2, 2);
             for (cell, value) in moved {
                 sh.cells.set(CellRef::new(cell.row, cell.col + 1), value);
             }

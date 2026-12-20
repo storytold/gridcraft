@@ -72,7 +72,9 @@ fn queue() -> &'static Mutex<Queue> {
 /// Records a flood: the plugin is failed at once, so an automatic restart cannot advance the
 /// connection generation and make the app discard this queued notice as stale.
 pub(crate) fn flood(plugin: &str, generation: u64) {
-    if let Some(p) = crate::get(plugin) {
+    if let Some(p) = crate::get(plugin)
+        && p.latest_generation() == generation
+    {
         p.fail("stopped: it sent more than 1,000 messages a second");
     }
     push(plugin, Incoming::Flood, generation);
@@ -266,12 +268,14 @@ mod tests {
         let _ = super::take();
         let m = crate::Manifest::parse(r#"{"id": "t.push.flood", "name": "Flood", "version": "1.0.0", "run": {"command": "true"}}"#).unwrap();
         crate::install(m, std::env::temp_dir()).unwrap();
-        flood("t.push.flood", 1);
         let p = crate::get("t.push.flood").unwrap();
-        assert!(p.failed(), "the flood fails the plugin before the app drains the queue");
-        assert!(p.ensure_running().is_err(), "a failed plugin cannot be restarted into a new generation");
+        flood("t.push.flood", 1);
+        assert!(!p.failed(), "a flood from an old connection must not fail the current instance");
         let all = super::take();
         assert!(all.iter().any(|m| m.incoming == Incoming::Flood && m.generation == 1));
+        flood("t.push.flood", 0);
+        assert!(p.failed(), "the current connection's flood fails the plugin before the app drains the queue");
+        assert!(p.ensure_running().is_err(), "a failed plugin cannot be restarted into a new generation");
         assert!(crate::unload("t.push.flood"));
     }
 
