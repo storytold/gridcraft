@@ -93,7 +93,8 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   host region uses en-US. The setting is independent of UI language and is not stored in XLSX.
   Formula names and separators do not follow the region.
   Date and time functions also use the workbook region for implicit date arguments and holiday arrays.
-  API input, numeric serial text and general coercion retain their canonical en-US contracts.
+  Arithmetic also uses the workbook region for date/time text. API input, numeric serial
+  text and the `VALUE` function retain their canonical en-US contracts.
   Consequently, `MONTH("02/01/2026")` and `MONTH(VALUE("02/01/2026"))` differ under it-IT.
   See the [coercion and whitespace rules](date-order-repro.md#known-coercion-boundary-and-whitespace).
 - **en-US formats; formulas en-US outside the formula bar.** Function names, `,` argument
