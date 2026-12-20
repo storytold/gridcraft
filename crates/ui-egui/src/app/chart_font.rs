@@ -63,7 +63,18 @@ impl SheetApp {
         let (id, role) = self.chart_font_target()?;
         let chart = self.session.active()?.wb.active()?.charts.iter().find(|c| c.id == id)?;
         let mut format = chart.format.clone();
-        let current = format.text_style(role);
+        let mut current = format.text_style(role);
+        // The renderer overlays `data_label_options.text` on the role, so the displayed size,
+        // weight and family of a Home step come from the overlay when it sets them.
+        if role == "data_labels"
+            && let Some(options) = format.data_label_options.as_ref()
+        {
+            current.name = options.text.name.clone().or(current.name);
+            current.size = options.text.size.or(current.size);
+            current.bold = options.text.bold.or(current.bold);
+            current.italic = options.text.italic.or(current.italic);
+            current.color = options.text.color.or(current.color);
+        }
         let style = format.text.entry(role.into()).or_default();
         match command {
             "home.fontName" => style.name = p["name"].as_str().map(str::to_string),
