@@ -596,10 +596,15 @@ pub fn column_completion(
     typed: &str,
     locale: gridcraft_engine::formula::FormulaLocale,
 ) -> Option<String> {
-    // `parse_number_text` reads numbers the en-US way, so read the typed text with the
-    // draft locale's decimal separator replaced by `.` first, the same normalisation
-    // `EditState::is_formula` applies: a decimal-comma entry (`-,5`) is a number in
-    // such a locale and must not complete to a longer text entry (`-,55`).
+    // Numeric detection must match what commit will accept, from both sides.
+    // `parse_number_text` on the typed text itself catches the en-US forms the
+    // engine accepts even in a decimal-comma locale (grouped `1,234,567`),
+    // whose commas are grouping, not the decimal separator — normalising them
+    // first would mangle them into `1.234.567`. A local entry (`-,5`) is a
+    // number too, but only in the forms `formula_locale::canonical`
+    // normalises: its number test is a plain f64 parse of the
+    // separator-normalised text, so an accounting `(1,2)` stays text there
+    // and keeps its completion here.
     let sep = locale.decimal_separator();
     let normalized;
     let typed_as_en = if sep == '.' {
@@ -608,10 +613,15 @@ pub fn column_completion(
         normalized = typed.replace(sep, ".");
         &normalized
     };
+    let canonical_number = sep != '.' && {
+        let n = typed_as_en.trim();
+        n.strip_suffix('%').unwrap_or(n).parse::<f64>().is_ok_and(f64::is_finite)
+    };
     if typed.is_empty()
         || typed.starts_with(['=', '+'])
         || typed.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-')
-        || gridcraft_engine::core::parse::parse_number_text(typed_as_en).is_some()
+        || gridcraft_engine::core::parse::parse_number_text(typed).is_some()
+        || canonical_number
     {
         return None;
     }
@@ -976,5 +986,22 @@ mod tests {
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("Manzana")));
         assert_eq!(column_completion(&sh, CellRef::new(1, 0), "Man", es), Some("Manzana".to_string()));
+    }
+
+    #[test]
+    fn decimal_comma_guard_matches_what_commit_accepts() {
+        // The guard must read the typed text the way commit will. En-US grouped
+        // input (`1,234,567`) is a number even in a decimal-comma locale — its
+        // commas are grouping, not the decimal separator — so it must not
+        // complete to a longer stored grouped text. `(1,2)` is text in this
+        // locale: `formula_locale::canonical`'s number test is a plain f64
+        // parse, which rejects parentheses, so its text completion stays.
+        let es = gridcraft_engine::formula::FormulaLocale::Es;
+        let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
+        sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("1,234,567,890")));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "1,234,567", es), None);
+        let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
+        sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("(1,2) coordinates")));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "(1,2)", es), Some("(1,2) coordinates".to_string()));
     }
 }
