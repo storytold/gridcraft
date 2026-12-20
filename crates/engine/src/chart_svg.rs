@@ -215,7 +215,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
                 // mirrored `<use>` below the baseline with a fading mask.
                 let fx_id = format!("{key}chart-text-fx-{index}");
                 let text_id = format!("{key}chart-text-{index}");
-                let filter = text_filter(&mut out, &format.effects, &fx_id, *rotation);
+                let filter = text_filter(&mut out, &format.effects, &fx_id, *rotation, *size);
                 let reflection = format.effects.reflection.as_ref();
                 let _ = write!(out, "<text");
                 if reflection.is_some() {
@@ -286,7 +286,7 @@ fn text_shadow_xy(shadow: &ChartShadow, text_rotation: f32) -> (f32, f32) {
     (dx * cos - dy * sin, dx * sin + dy * cos)
 }
 
-fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation: f32) -> bool {
+fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation: f32, size: f32) -> bool {
     let inner = effects.inner_shadow.as_ref().filter(|s| {
         let (dx, dy) = shadow_xy(s, 0.0);
         let blur = s.blur.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
@@ -297,7 +297,19 @@ fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation
     if inner.is_none() && soft.is_none() && blur.is_none() {
         return false;
     }
-    let _ = write!(out, "<defs><filter id=\"{id}\" x=\"-60%\" y=\"-60%\" width=\"220%\" height=\"220%\" color-interpolation-filters=\"sRGB\">");
+    // Size the filter region from the largest blur radius rather than a fixed 60% of the glyph
+    // box, so a large radius is not clipped by the region.
+    let sigma = blur
+        .map(|b| text_sigma(b.radius))
+        .unwrap_or(0.0)
+        .max(inner.map(|s| text_sigma(s.blur.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0))).unwrap_or(0.0));
+    let pad = if size > 0.0 { (3.0 * sigma / size).clamp(0.6, 4.0) } else { 0.6 };
+    let pct = pad * 100.0;
+    let full = 100.0 + 2.0 * pct;
+    let _ = write!(
+        out,
+        "<defs><filter id=\"{id}\" x=\"-{pct:.0}%\" y=\"-{pct:.0}%\" width=\"{full:.0}%\" height=\"{full:.0}%\" color-interpolation-filters=\"sRGB\">"
+    );
     // A soft edge feathers the alpha: mask the source by its blurred alpha.
     if let Some(soft) = soft {
         let _ = write!(
@@ -740,7 +752,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = String::new();
-        assert!(text_filter(&mut out, &effects, "fx", 0.0));
+        assert!(text_filter(&mut out, &effects, "fx", 0.0, 12.0));
         assert!(out.contains("flood-opacity=\"0.25\""), "50% × 50% colour alpha: {out}");
         assert!(out.contains("in=\"SourceAlpha\" in2=\"ish-off\" operator=\"out\""), "the shifted copy is subtracted from the glyph: {out}");
     }
@@ -758,8 +770,16 @@ mod tests {
             ..Default::default()
         };
         let mut out = String::new();
-        assert!(text_filter(&mut out, &effects, "fx", 90.0));
+        assert!(text_filter(&mut out, &effects, "fx", 90.0, 12.0));
         assert!(out.contains("dy=\"-2\""), "offset is unrotated into chart space: {out}");
+    }
+
+    #[test]
+    fn a_large_blur_radius_gets_a_matching_filter_region() {
+        let effects = ChartEffects { blur: Some(gridcraft_model::ChartBlur { radius: 40.0 }), ..Default::default() };
+        let mut out = String::new();
+        assert!(text_filter(&mut out, &effects, "fx", 0.0, 12.0));
+        assert!(out.contains("x=\"-400%\""), "large blur gets the capped padding: {out}");
     }
 
     #[test]
