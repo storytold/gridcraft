@@ -69,6 +69,7 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
         return Vec::new();
     }
     let eps = 1e-6 * scale * scale;
+    let len_eps = 1e-6 * scale;
     // One winding for the joined outline: counter-clockwise outside, clockwise for each hole, so
     // the stitched contour keeps the filled region on the same side all the way around.
     if signed_area(&points, &outline) < 0.0 {
@@ -81,7 +82,7 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
     }
     for ring in rings {
         let hinge = rightmost(&points, &ring);
-        let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps) else { continue };
+        let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps, len_eps) else { continue };
         let h = ring.iter().position(|&v| v == hinge).unwrap_or(0);
         let back = outline[at];
         // The ring walked from its hinge and back to it, then the slit back onto the outline vertex
@@ -98,7 +99,7 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
 
 /// The outline position the hole `ring` is stitched to: the nearest vertex to the right of `hinge`
 /// with a clear line of sight, then (when none is to the right) the nearest one anywhere.
-fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: usize, eps: f32) -> Option<usize> {
+fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: usize, eps: f32, len_eps: f32) -> Option<usize> {
     let from = points[hinge];
     let mut candidates: Vec<(u8, f32, usize)> = outline
         .iter()
@@ -110,7 +111,7 @@ fn bridge_target(points: &[[f32; 2]], outline: &[usize], ring: &[usize], hinge: 
         })
         .collect();
     candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    candidates.into_iter().find(|&(_, _, at)| visible(points, outline, ring, from, outline[at], eps)).map(|(_, _, at)| at)
+    candidates.into_iter().find(|&(_, _, at)| visible(points, outline, ring, from, outline[at], eps, len_eps)).map(|(_, _, at)| at)
 }
 
 /// The ring's rightmost vertex, uppermost on a tie: a slit from it to the right leaves the hole at
@@ -129,9 +130,9 @@ fn rightmost(points: &[[f32; 2]], ring: &[usize]) -> usize {
 /// Whether the slit from `from` to the outline vertex `to` stays inside the region: its midpoint
 /// lies in filled area rather than outside the outline or inside the hole, and the segment crosses
 /// neither contour. Endpoints the two share never count as a crossing (the tests are strict).
-fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2], to: usize, eps: f32) -> bool {
+fn visible(points: &[[f32; 2]], outline: &[usize], ring: &[usize], from: [f32; 2], to: usize, eps: f32, len_eps: f32) -> bool {
     let q = points[to];
-    if (q[0] - from[0]).abs() <= eps && (q[1] - from[1]).abs() <= eps {
+    if (q[0] - from[0]).abs() <= len_eps && (q[1] - from[1]).abs() <= len_eps {
         return false;
     }
     let mid = [(from[0] + q[0]) * 0.5, (from[1] + q[1]) * 0.5];

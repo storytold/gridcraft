@@ -291,7 +291,7 @@ fn striped_right_arrow(w: f32, h: f32) -> Vec<Path> {
     let top = h * 0.25;
     let bottom = h * 0.75;
     let mut paths = polygon(vec![[0.0, top], [w - head, top], [w - head, 0.0], [w, h / 2.0], [w - head, h], [w - head, bottom], [0.0, bottom]]);
-    let tail = (w - head).max(1.0);
+    let tail = w - head;
     for fraction in [0.18, 0.4] {
         let x = tail * fraction;
         paths.push(Path { points: vec![[x, top], [x, bottom]], closed: false, hole: false });

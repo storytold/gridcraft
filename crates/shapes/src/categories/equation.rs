@@ -94,7 +94,9 @@ fn math_divide(w: f32, h: f32) -> Vec<Path> {
     let (hc, vc) = (w / 2.0, h / 2.0);
     let dy = h * ADJ1 / 200000.0;
     let gap = h * DIV_GAP / 100000.0;
-    let radius = h * ADJ3 / 100000.0;
+    // The dots sit on the horizontal centre line, so a radius wider than half the box would
+    // leave the promised shape bounds.
+    let radius = (h * ADJ3 / 100000.0).min(w * 0.5);
 
     let bar_top = vc - dy;
     let bar_bottom = vc + dy;
