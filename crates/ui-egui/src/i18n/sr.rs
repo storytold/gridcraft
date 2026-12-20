@@ -373,6 +373,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Maksimizuj",
         "Restore Down" => "Vrati",
         "Close" => "Zatvori",
+        "Exit" => "Izađi",
         "Options" => "Opcije",
         "Account" => "Nalog",
         "Product Information" => "Informacije o proizvodu",

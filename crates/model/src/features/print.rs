@@ -26,13 +26,22 @@ pub struct PrintSettings {
     pub fit_to: Option<(u16, u16)>,
     pub gridlines: bool,
     pub headings: bool,
+    /// Print worksheet cells without graphics or gridlines (XLSX `pageSetup draft`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
     pub center_h: bool,
     pub center_v: bool,
+    /// XLSX `pageSetup errors`. Absent uses Displayed without adding metadata on save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_print_mode: Option<ErrorPrintMode>,
     /// The header and footer of odd pages, and of every page unless the variants below apply.
     pub header: String,
     pub footer: String,
     pub row_breaks: Vec<u32>,
     pub col_breaks: Vec<u32>,
+    /// The sheet's XLSX `pageSetup blackAndWhite` flag. Preserve an explicit off value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub black_and_white: Option<bool>,
     /// Different First Page: the sheet's first printed page uses `first_header`/`first_footer`.
     #[serde(default)]
     pub different_first: bool,
@@ -70,6 +79,41 @@ pub struct PrintSettings {
     /// of page. A picture prints where its section's header or footer text has `&G`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hf_pictures: Vec<HfPicture>,
+    /// Imported XLSX `pageSetup cellComments` for legacy notes. An absent setting stays absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_print_mode: Option<NotePrintMode>,
+}
+
+/// SpreadsheetML cell-error display for print (ISO/IEC 29500-1, ST_PrintError).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorPrintMode {
+    Displayed,
+    Blank,
+    Dash,
+    #[serde(rename = "NA", alias = "na")]
+    Na,
+}
+
+impl ErrorPrintMode {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Displayed => "displayed",
+            Self::Blank => "blank",
+            Self::Dash => "dash",
+            Self::Na => "NA",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "displayed" => Some(Self::Displayed),
+            "blank" => Some(Self::Blank),
+            "dash" => Some(Self::Dash),
+            "NA" => Some(Self::Na),
+            _ => None,
+        }
+    }
 }
 
 /// Most pictures a sheet's headers and footers hold: one per section (3) × header or footer ×
@@ -151,6 +195,34 @@ impl PageOrder {
     }
 }
 
+/// How XLSX requests printing the sheet's legacy notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotePrintMode {
+    None,
+    AsDisplayed,
+    AtEnd,
+}
+
+impl NotePrintMode {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::AsDisplayed => "asDisplayed",
+            Self::AtEnd => "atEnd",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "none" => Some(Self::None),
+            "asDisplayed" => Some(Self::AsDisplayed),
+            "atEnd" => Some(Self::AtEnd),
+            _ => None,
+        }
+    }
+}
+
 /// Which header/footer pair a printed page uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HfPage {
@@ -228,12 +300,15 @@ impl Default for PrintSettings {
             fit_to: None,
             gridlines: false,
             headings: false,
+            draft: false,
             center_h: false,
             center_v: false,
+            error_print_mode: None,
             header: String::new(),
             footer: String::new(),
             row_breaks: vec![],
             col_breaks: vec![],
+            black_and_white: None,
             different_first: false,
             different_odd_even: false,
             first_header: String::new(),
@@ -245,8 +320,8 @@ impl Default for PrintSettings {
             page_order: PageOrder::DownThenOver,
             excluded: false,
             first_page_number: None,
-
             hf_pictures: vec![],
+            note_print_mode: None,
         }
     }
 }
@@ -308,6 +383,9 @@ pub fn password_hash(pw: &str) -> u64 {
 pub struct LineInfo {
     /// Size in pixels at 96 dpi; `None` = default (rows auto-fit to content).
     pub size: Option<f32>,
+    /// An imported XLSX column width when converting it to pixels loses precision.
+    #[serde(skip)]
+    pub xlsx_width: Option<f64>,
     pub hidden: bool,
     pub outline: u8,
     pub collapsed: bool,
@@ -316,6 +394,14 @@ pub struct LineInfo {
     /// without it widen when a number format makes their numbers wider (`home.increaseDecimal`…).
     #[serde(default)]
     pub custom: bool,
+}
+
+impl LineInfo {
+    /// A size edit replaces the original file width, including edits that land on the same pixel.
+    pub fn set_size(&mut self, size: Option<f32>) {
+        self.size = size;
+        self.xlsx_width = None;
+    }
 }
 
 #[cfg(test)]

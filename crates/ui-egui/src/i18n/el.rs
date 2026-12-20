@@ -277,6 +277,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Μεγιστοποίηση",
         "Restore Down" => "Επαναφορά",
         "Close" => "Κλείσιμο",
+        "Exit" => "Έξοδος",
         "Options" => "Επιλογές",
         "Blank workbook" => "Κενό βιβλίο εργασίας",
         "Recent" => "Πρόσφατα",
