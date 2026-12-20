@@ -51,10 +51,17 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     // The catalog requires both columns to share a data type (integer or text). Check the
     // declared column types here so a mismatched pair is rejected even when every parent is
     // BLANK and the value-level check below would not fire.
-    if let (Some(id_integer), Some(parent_integer)) = (declared_hierarchy_type(table, id_column), declared_hierarchy_type(table, parent_column))
-        && id_integer != parent_integer
-    {
-        return Err(EvalError::new(format!("{name} parent column must be a {} like the ID", if id_integer { "integer" } else { "text" })));
+    match (declared_hierarchy_type(table, id_column), declared_hierarchy_type(table, parent_column)) {
+        (HierarchyType::Unsupported, _) | (_, HierarchyType::Unsupported) => {
+            return Err(EvalError::new(format!("{name} columns must be declared text or an integer")));
+        }
+        (HierarchyType::Integer, HierarchyType::Text) => {
+            return Err(EvalError::new(format!("{name} parent column must be a text like the ID")));
+        }
+        (HierarchyType::Text, HierarchyType::Integer) => {
+            return Err(EvalError::new(format!("{name} parent column must be an integer like the ID")));
+        }
+        _ => {}
     }
 
     // The parent map and its validation depend only on the hierarchy columns, so one evaluation
@@ -235,14 +242,23 @@ fn build_parent_map(name: &str, table: &crate::model::ModelTable, id_column: usi
     Ok(parents)
 }
 
-/// The declared type family of a `PATH` column: `Some(true)` for an integer column, `Some(false)`
-/// for a text column, and `None` when the model declares neither family.
-fn declared_hierarchy_type(table: &crate::model::ModelTable, column: usize) -> Option<bool> {
-    let declared = table.columns.get(column)?.data_type.as_deref()?.trim().to_ascii_lowercase();
-    match declared.as_str() {
-        "int64" | "integer" | "int" | "whole" | "long" => Some(true),
-        "string" | "text" => Some(false),
-        _ => None,
+/// The declared type family of a `PATH` column.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HierarchyType {
+    Missing,
+    Integer,
+    Text,
+    Unsupported,
+}
+
+fn declared_hierarchy_type(table: &crate::model::ModelTable, column: usize) -> HierarchyType {
+    let Some(declared) = table.columns.get(column).and_then(|column| column.data_type.as_deref()) else {
+        return HierarchyType::Missing;
+    };
+    match declared.trim().to_ascii_lowercase().as_str() {
+        "int64" | "integer" | "int" | "whole" | "long" => HierarchyType::Integer,
+        "string" | "text" => HierarchyType::Text,
+        _ => HierarchyType::Unsupported,
     }
 }
 

@@ -531,7 +531,17 @@ fn t_inv_2t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     if probability == 1.0 {
         return Ok(Scalar::Decimal(0.0));
     }
-    let value = if probability < 2.0 * f64::MIN_POSITIVE {
+    let value = if freedom == 1.0 {
+        let half = probability / 2.0;
+        if half > 0.0 {
+            // Closed-form Cauchy quantile: cot(pi*p/2) works down to a subnormal half-probability.
+            1.0 / (PI * half).tan()
+        } else {
+            // Halving underflowed: log-space cot(pi*p/2) ~ 2/(pi*p).
+            let log_q = probability.ln() - std::f64::consts::LN_2;
+            (-log_q - PI.ln()).exp()
+        }
+    } else if probability < 2.0 * f64::MIN_POSITIVE {
         // Halving a subnormal underflows to zero before `t_inv_upper` can solve for the tail; work
         // in log-tail space instead.
         t_inv_upper_log_tail(probability.ln() - std::f64::consts::LN_2, freedom)
@@ -717,6 +727,23 @@ fn mean_without_overflow(values: &[f64], count: f64) -> f64 {
     if sum.is_finite() { sum / count } else { values.iter().map(|value| value / count).sum() }
 }
 
+/// Adds `value^2` to a scaled sum-of-squares accumulator, keeping the largest term as the scale so
+/// tiny residuals and responses do not underflow their squares to zero.
+fn add_scaled_square(scale: &mut f64, scaled: &mut f64, value: f64) {
+    let value = value.abs();
+    if value == 0.0 {
+        return;
+    }
+    if value > *scale {
+        let ratio = *scale / value;
+        *scaled = *scaled * ratio * ratio + 1.0;
+        *scale = value;
+    } else {
+        let ratio = value / *scale;
+        *scaled += ratio * ratio;
+    }
+}
+
 /// Least squares fit with Excel's regression statistics. Collinear X columns are dropped
 /// (their slope is 0) so a singular normal-equation matrix still produces a fit.
 fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError> {
@@ -804,41 +831,53 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     // sum and rebuild the standard error from both.
     let mut residual_scale = 0.0_f64;
     let mut residual_scaled = 0.0_f64;
-    let mut sstot = 0.0;
+    let mut regression_scale = 0.0_f64;
+    let mut regression_scaled = 0.0_f64;
+    let mut total_scale = 0.0_f64;
+    let mut total_scaled = 0.0_f64;
     for (index, y_value) in y.iter().enumerate() {
         let predicted = intercept + xs.iter().zip(&slopes).map(|(column, slope)| slope * column.get(index).copied().unwrap_or(0.0)).sum::<f64>();
-        let residual = (y_value - predicted).abs();
-        if residual > 0.0 {
-            if residual > residual_scale {
-                let ratio = residual_scale / residual;
-                residual_scaled = residual_scaled * ratio * ratio + 1.0;
-                residual_scale = residual;
-            } else {
-                let ratio = residual / residual_scale;
-                residual_scaled += ratio * ratio;
-            }
-        }
-        sstot += if constant { (y_value - y_bar).powi(2) } else { y_value * y_value };
+        add_scaled_square(&mut residual_scale, &mut residual_scaled, y_value - predicted);
+        let regression_term = if constant { predicted - y_bar } else { predicted };
+        add_scaled_square(&mut regression_scale, &mut regression_scaled, regression_term);
+        let total_term = if constant { y_value - y_bar } else { *y_value };
+        add_scaled_square(&mut total_scale, &mut total_scaled, total_term);
     }
-    let ssresid = if residual_scale == 0.0 { 0.0 } else { residual_scale * residual_scale * residual_scaled };
+    let ssresid = residual_scale * residual_scale * residual_scaled;
+    let ssreg = regression_scale * regression_scale * regression_scaled;
     let fitted = dropped.iter().filter(|dropped| !**dropped).count();
     let used = fitted + usize::from(constant);
     let degrees = nf - used as f64;
     if degrees < 1.0 {
         return Err(domain("LINEST", "not enough observations for the number of X columns"));
     }
-    let ssreg = sstot - ssresid;
     let variance = ssresid / degrees;
     let residual_error = residual_scale * (residual_scaled / degrees).max(0.0).sqrt();
-    let r2 = if sstot > 0.0 {
-        let value = ssreg / sstot;
+    let ratio_of = |num_scale: f64, num_scaled: f64, den_scale: f64, den_scaled: f64| -> Option<f64> {
+        if num_scale <= 0.0 || num_scaled <= 0.0 || den_scale <= 0.0 || den_scaled <= 0.0 {
+            return None;
+        }
+        let scale = num_scale / den_scale;
+        let value = scale * scale * (num_scaled / den_scaled);
         value.is_finite().then_some(value)
+    };
+    let r2 = if total_scaled > 0.0 && total_scale > 0.0 {
+        if regression_scaled > 0.0 && regression_scale > 0.0 {
+            ratio_of(regression_scale, regression_scaled, total_scale, total_scaled)
+        } else {
+            Some(0.0)
+        }
     } else {
         None
     };
-    let f = if variance > 0.0 && fitted > 0 {
-        let value = (ssreg / fitted as f64) / variance;
-        value.is_finite().then_some(value)
+    let f = if residual_scaled > 0.0 && residual_scale > 0.0 && fitted > 0 {
+        if regression_scaled > 0.0 && regression_scale > 0.0 {
+            ratio_of(regression_scale, regression_scaled, residual_scale, residual_scaled)
+                .map(|ratio| ratio * degrees / fitted as f64)
+                .and_then(|value| value.is_finite().then_some(value))
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -1404,14 +1443,25 @@ fn t_upper_log(t: f64, freedom: f64) -> f64 {
         return if tail > 0.0 { tail.ln() } else { -(PI * t).ln() };
     }
     let tail = t_upper(t, freedom);
-    if tail > 0.0 {
+    if tail >= f64::MIN_POSITIVE {
         return tail.ln();
     }
-    // `0.5 * I_x(a, 0.5)` with `x = f / (f + t^2)`, `a = f / 2`; for tiny `x`,
-    // `I_x(a, b) = x^a / (a * B(a, b))` up to a negligible `O(x)` correction.
+    // A subnormal (or underflowed) tail has too few representable steps for `ln(tail)` to be
+    // accurate. Compute the series-branch log directly:
+    // `0.5 * I_x(a, 1/2) = 0.5 * exp(-ln B(a, 1/2) + a ln x + b ln(1-x)) * beta_cf(a, b, x) / a`
+    // with `x = f / (f + t^2)`, `a = f/2` and `b = 1/2`.
     let a = freedom / 2.0;
+    let b = 0.5;
     let log_x = -ln_one_plus_square_ratio(t, freedom);
-    0.5_f64.ln() - ln_beta(a, 0.5) + a * log_x - a.ln()
+    let squared = t * t;
+    let x = if squared.is_finite() {
+        freedom / (freedom + squared)
+    } else {
+        let ratio = freedom / t;
+        ratio / (t + ratio)
+    };
+    let correction = if x > 0.0 { beta_cf(a, b, x).ln() } else { 0.0 };
+    0.5_f64.ln() - ln_beta(a, b) + a * log_x + b * (-x).ln_1p() - a.ln() + correction
 }
 
 /// Solves `P(T > t) = exp(log_q)` in log-tail space, for tails too small to represent directly.

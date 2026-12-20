@@ -552,11 +552,15 @@ mod inner {
     #[test]
     fn t_inv_2t_solves_subnormal_probabilities_in_log_tail_space() {
         // Halving 5e-324 underflowed to zero and returned the underflow boundary instead of the
-        // quantile (about 6e107 for three degrees of freedom).
+        // quantile (about 7.64e107 for three degrees of freedom).
         let quantile = number("T.INV.2T(5e-324, 3)");
-        assert!(quantile.is_finite() && quantile > 4e107 && quantile < 2e108, "T.INV.2T(5e-324, 3) = {quantile:e}");
+        let expected = 7.642_381_199_66e107;
+        assert!(quantile.is_finite() && ((quantile / expected) - 1.0).abs() < 5e-3, "T.INV.2T(5e-324, 3) = {quantile:e}");
         let width = number("CONFIDENCE.T(5e-324, 1, 4)");
-        assert!(width.is_finite() && width > 2e107 && width < 1e108, "CONFIDENCE.T(5e-324, 1, 4) = {width:e}");
+        assert!(width.is_finite() && ((width / (expected / 2.0)) - 1.0).abs() < 5e-3, "CONFIDENCE.T(5e-324, 1, 4) = {width:e}");
+        // The Cauchy closed form keeps a finite subnormal quantile above the log search cap.
+        let cauchy = number("T.INV.2T(1e-308, 1)");
+        assert!((cauchy / 6.366_197_7e307 - 1.0).abs() < 1e-3, "T.INV.2T(1e-308, 1) = {cauchy:e}");
     }
 
     #[test]
@@ -589,5 +593,9 @@ mod inner {
             standard_error.is_finite() && (standard_error / expected - 1.0).abs() < 0.05,
             "StandardError = {standard_error:e}, expected {expected:e}"
         );
+        let r2 = cell(&table, "CoefficientOfDetermination");
+        assert!(r2.is_finite() && (r2 - 27.0 / 28.0).abs() < 1e-6, "r2 = {r2}");
+        let f = cell(&table, "FStatistic");
+        assert!(f.is_finite() && (f - 27.0).abs() < 1e-6, "F = {f}");
     }
 }

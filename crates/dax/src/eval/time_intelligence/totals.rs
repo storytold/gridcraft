@@ -379,7 +379,8 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 .into_iter()
                 .filter(|candidate| keep(candidate))
                 .map(|candidate| ScalarKey::from(&candidate));
-            filters.override_column(table, column, keys);
+            filters.remove_column(table, column);
+            filters.set(table, column, keys);
             Ok(())
         }
         BoundExpr::Call { spec, args } if spec.name.eq_ignore_ascii_case("ALL") || spec.name.eq_ignore_ascii_case("REMOVEFILTERS") => {
@@ -421,7 +422,8 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
             for (position, column) in table.columns.iter().enumerate() {
                 let Some(model_column) = ev.model().column_index(index, &column.name) else { continue };
                 let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                filters.override_column(index, model_column, keys);
+                filters.remove_column(index, model_column);
+                filters.set(index, model_column, keys);
             }
             Ok(())
         }
