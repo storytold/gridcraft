@@ -1245,10 +1245,17 @@ fn read_data_label_options(
     // The first group whose `dLbls` actually shows labels speaks for the options; a later group
     // can be the visible one when an earlier chart group deletes or hides its labels.
     let group = groups.iter().find_map(|g| g.child("dLbls").filter(|dl| d_lbls_shows(dl)));
-    let mut points = std::collections::BTreeMap::new();
+    // Point overrides belong to the group that states them: a deletion in a column group must
+    // not hide the same point in a line group. Store them against the group's member series.
+    let mut group_points: Vec<(Vec<usize>, std::collections::BTreeMap<u16, NativePointLabel>)> = Vec::new();
     for g in &groups {
         if let Some(dl) = g.child("dLbls") {
+            let mut points = std::collections::BTreeMap::new();
             read_point_labels(&mut points, dl, pictures);
+            if !points.is_empty() {
+                let members = g.kids("ser").filter_map(|ser| ser.child_val("idx").and_then(|value| value.parse::<usize>().ok())).collect();
+                group_points.push((members, points));
+            }
         }
     }
     // `c:ser/c:dLbls` belongs to one series. Keying all of its points by index in the group map
@@ -1324,7 +1331,7 @@ fn read_data_label_options(
         }
         native_labels.insert(model_index(ordinal), (block, inherit));
     }
-    if group.is_none() && points.is_empty() {
+    if group.is_none() && group_points.is_empty() {
         return native_labels;
     }
     let mut options = format.data_label_options.take().unwrap_or_default();
@@ -1367,9 +1374,16 @@ fn read_data_label_options(
         // An empty native effect list is left for that ownership-aware merge, which clears the
         // layer that owns the effects instead of unconditionally clearing the options layer.
     }
-    for (index, native) in points {
-        let merged = merge_point_labels(options.points.get(&index), &native);
-        options.points.insert(index, merged);
+    for (members, points) in group_points {
+        for index in members {
+            let (block, _) = native_labels.entry(index).or_insert_with(|| (gridcraft_model::ChartDataLabels::default(), true));
+            for (point_index, native) in &points {
+                // A series-specific point override is more specific and was already merged.
+                if !block.points.contains_key(point_index) {
+                    block.points.insert(*point_index, native.label.clone());
+                }
+            }
+        }
     }
     format.data_label_options = (!options.is_default()).then_some(options);
     native_labels
