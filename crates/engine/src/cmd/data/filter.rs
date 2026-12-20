@@ -759,11 +759,12 @@ pub(crate) fn reapply_moved_sheet_filters(wb: &mut Workbook, sheet: usize, c0: u
         return;
     }
     let Some((hide, covered)) = wb.sheet(sheet).map(|sh| {
-        let hide: HashSet<u32> = all.iter().flat_map(|(r, c)| criteria_hide_rows(wb, sh, *r, c)).collect();
         // The row above a moved data range was its header before the shift; reconsider it too so
         // an obsolete hide there does not survive the move.
-        let covered: HashSet<u32> = moved.iter().flat_map(|(r, _)| r.start.row.saturating_sub(1)..=r.end.row).collect();
-        (hide, covered)
+        let covered: Vec<u32> = moved.iter().flat_map(|(r, _)| r.start.row.saturating_sub(1)..=r.end.row).collect();
+        // Every retained filter decides, but only for the rows the moved filters cover.
+        let hide: HashSet<u32> = all.iter().flat_map(|(r, c)| criteria_hide_candidate_rows(wb, sh, *r, c, &covered)).collect();
+        (hide, covered.into_iter().collect::<HashSet<u32>>())
     }) else {
         return;
     };

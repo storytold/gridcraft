@@ -231,7 +231,11 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
                     }
                 }
             } else {
-                shm.rows.entry(*row).or_default().hidden = true;
+                // Advanced Filter records no criteria to clear or reapply, so the hide carries the
+                // manual owner: a later table-filter clear does not reveal a row it cannot attribute.
+                let e = shm.rows.entry(*row).or_default();
+                e.hidden = true;
+                e.manual = true;
             }
         }
         cx.structural = true;

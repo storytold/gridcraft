@@ -130,6 +130,17 @@ fn a_manual_hide_inside_a_filter_span_keeps_its_owner() {
 }
 
 #[test]
+fn sheet_criteria_merge_into_a_table_that_has_its_own_criteria_with_buttons_off() {
+    let mut wb = filtered("B2:C6", 0);
+    wb.sheet_mut(0).unwrap().tables[0].filter_button = false;
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let t = &back.sheet(0).unwrap().tables[0];
+    assert!(!t.filter_button, "the arrows stay off");
+    assert_eq!(t.filter.len(), 2, "the table's own criterion and the sheet's: {:?}", t.filter);
+    assert!(matches!(&t.filter[0].1, FilterCriterion::Values { values, .. } if values == &["a".to_string(), "c".to_string()]), "{:?}", t.filter);
+}
+
+#[test]
 fn a_table_filter_over_the_full_range_including_totals_is_saved_with_the_table() {
     // A filter range that also covers the totals row is not exactly `filter_range()`, but its
     // criteria still belong to the table: dropping them would save hidden rows without the filter
