@@ -60,6 +60,27 @@ pub(crate) const MAX_INK_PRESSURE_TOTAL: usize = 1_048_576;
 /// The most bytes one `trace` row's JSON may decode to: enough for the model's longest stroke
 /// (20,000 points) with its full brush, without letting a hostile sheet allocate without bound.
 const MAX_INK_TRACE_BYTES: usize = 4 * 1024 * 1024;
+/// The most bytes of stroke text, brush and pressure the fallback-picture recovery may clone
+/// across one workbook. Many pictures can name the same trace in their `descr`, so charging each
+/// recovered copy against this workbook-wide budget keeps one trace's text from being cloned once
+/// per picture without bound. Pictures past the budget stay ordinary pictures, with a warning.
+pub(crate) const MAX_INK_RECOVERED_BYTES: usize = 64 * 1024 * 1024;
+
+/// The recovery budget, with a test hook so a test can exercise the cutoff without building tens
+/// of megabytes of trace text.
+fn recovered_bytes_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = RECOVERY_BUDGET_FOR_TEST.with(std::cell::Cell::get) {
+        return limit;
+    }
+    MAX_INK_RECOVERED_BYTES
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Smaller fallback-picture recovery budget for tests.
+    pub(crate) static RECOVERY_BUDGET_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
 /// The prefix the fallback picture's `descr` (alt text) carries to name the stroke it falls back
 /// for. An older GridCraft that rewrites the picture keeps its `descr`, so reopening that save
 /// here can look up the stroke's trace in this sheet. The equation marker uses the same style.
@@ -487,13 +508,35 @@ pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
     (!data.is_empty()).then_some(data)
 }
 
+/// The bytes one recovered fallback picture clones from its trace and extras: the stroke's point
+/// text, the brush's texture id and pressure list, and the extra pressure row when present.
+fn recovery_bytes(trace: &InkTrace, extras: Option<&InkExtras>) -> usize {
+    let style = &trace.style;
+    let mut bytes = trace.text.len()
+        .saturating_add(style.texture.as_ref().map_or(0, String::len))
+        .saturating_add(style.key.as_ref().map_or(0, String::len))
+        .saturating_add(style.pressure.len().saturating_mul(std::mem::size_of::<u16>()));
+    if let Some(extras) = extras {
+        bytes = bytes
+            .saturating_add(extras.texture.as_ref().map_or(0, String::len))
+            .saturating_add(extras.pressure.as_ref().map_or(0, |p| p.len().saturating_mul(std::mem::size_of::<u16>())));
+    }
+    bytes
+}
+
 /// Puts the hidden sheet's data back on the workbook: the texture store, each stroke's texture,
 /// repeat scale, brush subtype, draw order and pressure where its key matches, and any fallback
 /// picture an older GridCraft saved back as an ordinary picture for a stroke whose trace is here.
-pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) {
+/// Returns the warnings for fallback pictures kept as pictures because recovering them would pass
+/// the workbook-wide clone budget.
+pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) -> Vec<String> {
     wb.ink_textures = data.textures.clone();
     let mut used: std::collections::HashSet<String> =
         wb.sheets.iter().flat_map(|s| s.shapes.iter()).filter_map(|s| s.ink.as_ref()?.key.clone()).collect();
+    let mut warnings = Vec::new();
+    let limit = recovered_bytes_limit();
+    let mut recovered = 0usize;
+    let mut over_budget = false;
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
         for shape in &mut sheet.shapes {
@@ -513,6 +556,19 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) {
                 kept.push(image);
                 continue;
             };
+            let extras = data.ink.get(&key);
+            let cost = recovery_bytes(trace, extras);
+            if recovered.saturating_add(cost) > limit {
+                if !over_budget {
+                    over_budget = true;
+                    warnings.push(format!(
+                        "the GridCraft ink sheet's traced fallback pictures would clone more than the {limit}-byte recovery budget; the pictures past it were kept as pictures"
+                    ));
+                }
+                kept.push(image);
+                continue;
+            }
+            recovered = recovered.saturating_add(cost);
             let mut shape = Shape {
                 id: image.id,
                 kind: ShapeKind::Ink,
@@ -535,7 +591,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) {
                 math: Default::default(),
                 ink: Some(InkStyle { key: Some(key.clone()), ..trace.style.clone() }),
             };
-            if let Some(extras) = data.ink.get(&key) {
+            if let Some(extras) = extras {
                 apply_extras(&mut shape, extras);
             }
             if !used.insert(key.clone())
@@ -549,6 +605,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) {
         }
         sheet.images = kept;
     }
+    warnings
 }
 
 /// Applies one stroke's GridCraft-only extras over its own brush record.

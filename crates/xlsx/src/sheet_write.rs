@@ -199,9 +199,9 @@ pub(crate) fn emitted_cell_count(sheet: &Sheet) -> u64 {
     count
 }
 
-pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (String, Rels) {
+pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> Result<(String, Rels), crate::IoError> {
     let mut rels = Rels::default();
-    let Some(sheet) = wb.sheet(si) else { return (String::new(), rels) };
+    let Some(sheet) = wb.sheet(si) else { return Ok((String::new(), rels)) };
     let nstyles = wb.styles.len() as u32;
     let sid = |s: gridcraft_model::StyleId| if s.0 < nstyles { s.0 } else { 0 };
 
@@ -261,7 +261,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     push_fragment_kids(&mut part.root, &rules_frag);
 
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);
-    part.features.drawing = write_sheet_drawing_rel(wb, si, sheet, &mut rels, out);
+    part.features.drawing = write_sheet_drawing_rel(wb, si, sheet, &mut rels, out)?;
     let (legacy_rid, notes_frag) = write_sheet_notes_frag(sheet, si, &kept, &mut rels, out);
     part.features.legacy_drawing = legacy_rid;
 
@@ -304,7 +304,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             .unwrap_or(xml.len());
         xml.insert_str(pos, &notes_frag);
     }
-    (xml, rels)
+    Ok((xml, rels))
 }
 
 fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32) -> Vec<CraftColumn> {
@@ -504,9 +504,9 @@ fn write_sheet_notes_frag(
     (legacy_rid, kept.elements(&controls))
 }
 
-fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut Rels, out: &mut Out) -> Option<String> {
+fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut Rels, out: &mut Out) -> Result<Option<String>, crate::IoError> {
     if sheet.images.is_empty() && sheet.charts.is_empty() && sheet.shapes.is_empty() {
-        return None;
+        return Ok(None);
     }
     out.drawings += 1;
     let dn = out.drawings;
@@ -565,11 +565,12 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
         }
         objs.push(Obj::Shape(sh));
     }
-    out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), crate::drawing::write_drawing(sheet, &wb.theme, &objs).into_bytes());
+    let xml = crate::drawing::write_drawing(sheet, &wb.theme, &objs)?;
+    out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), xml.into_bytes());
     if !drels.is_empty() {
         out.part(&format!("xl/drawings/_rels/drawing{dn}.xml.rels"), None, drels.xml().into_bytes());
     }
-    Some(rels.add("drawing", &format!("../drawings/drawing{dn}.xml")))
+    Ok(Some(rels.add("drawing", &format!("../drawings/drawing{dn}.xml"))))
 }
 
 fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut Rels, out: &mut Out) -> crate::passthrough::SheetKept<'a> {

@@ -680,7 +680,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
     if let Some(data) = ink_data {
-        crate::ink_sheet::apply_to_workbook(&mut wb, &data);
+        for warning in crate::ink_sheet::apply_to_workbook(&mut wb, &data) {
+            cx.warn(warning);
+        }
     }
     // PivotChart series whose references don't hold their cached points plot the cache.
     crate::chart::plot_pivot_caches(&mut wb, &cx.pivot_charts);

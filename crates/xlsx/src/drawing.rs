@@ -731,8 +731,52 @@ pub enum Obj<'a> {
     Ink(&'a Shape, InkRefs),
 }
 
-/// The drawing part for a sheet's objects (relationship ids already assigned).
-pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
+/// The reader's node limit for one drawing part, with a test hook so the preflight can be
+/// exercised without building a million nodes.
+fn drawing_node_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = DRAWING_NODE_LIMIT_FOR_TEST.with(std::cell::Cell::get) {
+        return limit;
+    }
+    crate::xml::MAX_XML_NODES
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Smaller reader node limit for tests of the drawing preflight.
+    pub(crate) static DRAWING_NODE_LIMIT_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The XML nodes `read_drawing` counts when it parses the part: one per element and one per
+/// stretch of character data. Adjacent text nodes are one stretch, as the parser merges them, and
+/// empty text writes nothing.
+fn tree_nodes(el: &craft_xml::El) -> usize {
+    let mut count = 1usize;
+    let mut in_text = false;
+    for node in &el.children {
+        match node {
+            craft_xml::Node::El(child) => {
+                in_text = false;
+                count = count.saturating_add(tree_nodes(child));
+            }
+            craft_xml::Node::Text(t) | craft_xml::Node::CData(t) => {
+                if !t.is_empty() {
+                    if !in_text {
+                        count = count.saturating_add(1);
+                    }
+                    in_text = true;
+                }
+            }
+            craft_xml::Node::Pi { .. } | craft_xml::Node::Comment(_) => {}
+        }
+    }
+    count
+}
+
+/// The drawing part for a sheet's objects (relationship ids already assigned). Refuses a part
+/// whose serialized tree would hold more XML nodes than `read_drawing` accepts, so a save cannot
+/// write a drawing GridCraft itself refuses to read back.
+pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> Result<String, IoError> {
     let mut items = Vec::with_capacity(objs.len());
     for (i, o) in objs.iter().enumerate() {
         let id = i + 2;
@@ -801,8 +845,24 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
             }
         }
     }
+    // Count the whole drawing tree before serializing it: the reader limits each drawing part by
+    // the nodes its parser keeps, covering every anchor and object together rather than one
+    // fragment at a time.
+    let mut nodes = 1usize;
+    for item in &items {
+        nodes = nodes.saturating_add(match item {
+            CraftItem::Anchor(a) => tree_nodes(&a.to_el()),
+            CraftItem::Other(e) => tree_nodes(e),
+        });
+    }
+    let limit = drawing_node_limit();
+    if nodes > limit {
+        return Err(IoError::TooLarge(format!(
+            "a sheet's drawing part holds {nodes} XML nodes, more than the {limit} the reader accepts"
+        )));
+    }
     let dr = CraftDrawing { items, attrs: Vec::new() };
-    String::from_utf8_lossy(&dr.to_xml()).into_owned()
+    Ok(String::from_utf8_lossy(&dr.to_xml()).into_owned())
 }
 
 fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {

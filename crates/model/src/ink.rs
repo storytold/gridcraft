@@ -83,14 +83,290 @@ pub(crate) fn deserialize_store<'de, D>(d: D) -> Result<Vec<InkTexture>, D::Erro
 where
     D: serde::Deserializer<'de>,
 {
-    use serde::de::{IgnoredAny, SeqAccess, Visitor};
+    use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+    /// A field of one stored entry; any name not in the schema is consumed without keeping it.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Field {
+        Id,
+        Name,
+        Mime,
+        Data,
+        Width,
+        Height,
+        Unknown,
+    }
+
+    impl<'de> Deserialize<'de> for Field {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct FieldName;
+            impl Visitor<'_> for FieldName {
+                type Value = Field;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("an ink texture field name")
+                }
+                fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Field, E> {
+                    Ok(match name {
+                        "id" => Field::Id,
+                        "name" => Field::Name,
+                        "mime" => Field::Mime,
+                        "data" => Field::Data,
+                        "width" => Field::Width,
+                        "height" => Field::Height,
+                        _ => Field::Unknown,
+                    })
+                }
+            }
+            d.deserialize_str(FieldName)
+        }
+    }
+
+    /// The fields of one entry seen so far. A duplicate or wrong-typed field makes the entry
+    /// invalid, while every remaining value is still consumed so the list can be read to its end.
+    #[derive(Default)]
+    struct Pending {
+        id: Option<String>,
+        name: Option<String>,
+        mime: Option<String>,
+        data: Option<Arc<Vec<u8>>>,
+        width: Option<u32>,
+        height: Option<u32>,
+        seen: u8,
+        invalid: bool,
+    }
+
+    /// Reads one field's value without buffering it into a serde tree: strings are checked and
+    /// bounded as they arrive, numbers are read as numbers, and any other shape (a sequence or
+    /// map, however large) is drained through [`IgnoredAny`] and marks the entry invalid.
+    struct FieldValue<'a> {
+        pending: &'a mut Pending,
+        field: Field,
+    }
+
+    impl<'a> FieldValue<'a> {
+        fn accept_str(&mut self, s: &str) {
+            match self.field {
+                Field::Id => {
+                    if s.len() == ID_CHARS && InkTexture::is_valid_id(s) {
+                        self.pending.id = Some(s.to_string());
+                    } else {
+                        self.pending.invalid = true;
+                    }
+                }
+                Field::Name => {
+                    let name: String = s.trim().chars().take(MAX_INK_TEXTURE_NAME_CHARS).collect();
+                    self.pending.name = Some(name);
+                }
+                Field::Mime => match InkTexture::normalize_mime(s) {
+                    Some(mime) => self.pending.mime = Some(mime),
+                    None => self.pending.invalid = true,
+                },
+                Field::Data => {
+                    // Four characters per three bytes, rounded up: the largest encoding the
+                    // store accepts. Refuse before decoding so the bytes cannot grow past it.
+                    let longest = MAX_INK_TEXTURE_BYTES.div_ceil(3) * 4;
+                    match (s.len() <= longest).then(|| crate::b64::decode_limited(s, MAX_INK_TEXTURE_BYTES)).flatten() {
+                        Some(bytes) => self.pending.data = Some(Arc::new(bytes)),
+                        None => self.pending.invalid = true,
+                    }
+                }
+                Field::Width | Field::Height | Field::Unknown => self.pending.invalid = true,
+            }
+        }
+
+        fn accept_u64(&mut self, v: u64) {
+            match self.field {
+                Field::Width | Field::Height => match u32::try_from(v) {
+                    Ok(n) if self.field == Field::Width => self.pending.width = Some(n),
+                    Ok(n) => self.pending.height = Some(n),
+                    Err(_) => self.pending.invalid = true,
+                },
+                _ => self.pending.invalid = true,
+            }
+        }
+    }
+
+    impl<'de> Visitor<'de> for FieldValue<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an ink texture field value")
+        }
+
+        fn visit_str<E: serde::de::Error>(mut self, s: &str) -> Result<(), E> {
+            self.accept_str(s);
+            Ok(())
+        }
+
+        fn visit_borrowed_str<E: serde::de::Error>(mut self, s: &'de str) -> Result<(), E> {
+            self.accept_str(s);
+            Ok(())
+        }
+
+        fn visit_string<E: serde::de::Error>(mut self, s: String) -> Result<(), E> {
+            self.accept_str(&s);
+            Ok(())
+        }
+
+        fn visit_u64<E: serde::de::Error>(mut self, v: u64) -> Result<(), E> {
+            self.accept_u64(v);
+            Ok(())
+        }
+
+        fn visit_i64<E: serde::de::Error>(mut self, v: i64) -> Result<(), E> {
+            if let Ok(n) = u64::try_from(v) {
+                self.accept_u64(n);
+            } else {
+                self.pending.invalid = true;
+            }
+            Ok(())
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
+            self.pending.invalid = true;
+            Ok(())
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
+            self.pending.invalid = true;
+            Ok(())
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+            self.pending.invalid = true;
+            Ok(())
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<(), E> {
+            self.pending.invalid = true;
+            Ok(())
+        }
+
+        fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            d.deserialize_any(self)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            self.pending.invalid = true;
+            Ok(())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            self.pending.invalid = true;
+            Ok(())
+        }
+    }
+
+    struct FieldSeed<'a> {
+        pending: &'a mut Pending,
+        field: Field,
+    }
+
+    impl<'de> DeserializeSeed<'de> for FieldSeed<'_> {
+        type Value = ();
+
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            d.deserialize_any(FieldValue { pending: self.pending, field: self.field })
+        }
+    }
 
     /// One stored entry: a texture the caps accept, or anything else, consumed and forgotten.
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Stored {
-        Texture(InkTexture),
-        Ignored(IgnoredAny),
+    struct Entry(Option<InkTexture>);
+
+    impl<'de> Deserialize<'de> for Entry {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(EntryVisitor)
+        }
+    }
+
+    struct EntryVisitor;
+
+    impl<'de> Visitor<'de> for EntryVisitor {
+        type Value = Entry;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an ink texture entry")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entry, A::Error> {
+            let mut pending = Pending::default();
+            while let Some(field) = map.next_key::<Field>()? {
+                let bit = match field {
+                    Field::Unknown => {
+                        map.next_value::<IgnoredAny>()?;
+                        continue;
+                    }
+                    Field::Id => 1,
+                    Field::Name => 2,
+                    Field::Mime => 4,
+                    Field::Data => 8,
+                    Field::Width => 16,
+                    Field::Height => 32,
+                };
+                if pending.invalid || pending.seen & bit != 0 {
+                    map.next_value::<IgnoredAny>()?;
+                    pending.invalid = true;
+                    continue;
+                }
+                pending.seen |= bit;
+                map.next_value_seed(FieldSeed { pending: &mut pending, field })?;
+            }
+            let texture = if pending.invalid {
+                None
+            } else {
+                match (pending.id, pending.mime, pending.data, pending.width, pending.height) {
+                    (Some(id), Some(mime), Some(data), Some(width), Some(height)) => {
+                        InkTexture::from_parts(id, &pending.name.unwrap_or_default(), &mime, data, width, height)
+                    }
+                    _ => None,
+                }
+            };
+            Ok(Entry(texture))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Entry, A::Error> {
+            // Any non-object entry is consumed without building a tree for its elements.
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(Entry(None))
+        }
+
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Entry, E> {
+            Ok(Entry(None))
+        }
+
+        fn visit_borrowed_str<E: serde::de::Error>(self, _: &'de str) -> Result<Entry, E> {
+            Ok(Entry(None))
+        }
+
+        fn visit_string<E: serde::de::Error>(self, _: String) -> Result<Entry, E> {
+            Ok(Entry(None))
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Entry, E> {
+            Ok(Entry(None))
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Entry, E> {
+            Ok(Entry(None))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Entry, E> {
+            Ok(Entry(None))
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Entry, E> {
+            Ok(Entry(None))
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Entry, E> {
+            Ok(Entry(None))
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Entry, E> {
+            Ok(Entry(None))
+        }
     }
 
     struct Textures;
@@ -107,10 +383,10 @@ where
             let mut seen = std::collections::HashSet::new();
             let mut bytes = 0usize;
             while textures.len() < MAX_INK_TEXTURES {
-                match seq.next_element::<Stored>()? {
+                match seq.next_element::<Entry>()? {
                     // Ids are content-derived: a repeat is the same image, kept once, so copies
                     // cannot crowd out other textures or survive a removal of the first entry.
-                    Some(Stored::Texture(texture)) => {
+                    Some(Entry(Some(texture))) => {
                         // The store's total budget is checked as the list is read, so a file of
                         // many small images cannot grow the workbook past it either.
                         if !fits_store(bytes, texture.data.len()) {
@@ -121,7 +397,7 @@ where
                             textures.push(texture);
                         }
                     }
-                    Some(Stored::Ignored(_)) => {}
+                    Some(Entry(None)) => {}
                     None => break,
                 }
             }
@@ -458,5 +734,128 @@ mod tests {
         assert_eq!(t.name.chars().count(), MAX_INK_TEXTURE_NAME_CHARS);
         let t = InkTexture::new("   ", "image/png", data, 4, 2).expect("valid");
         assert_eq!(t.name, "Texture");
+    }
+
+    /// A stored entry is read field by field and ignored entries are drained through
+    /// `IgnoredAny`, never buffered into a serde tree. The custom deserializer below refuses
+    /// `deserialize_any` for ignored values (which is what the former untagged enum called to
+    /// build its tree) and answers only `deserialize_ignored_any`, so this fails if either a
+    /// non-object entry or an unknown field is buffered.
+    #[test]
+    fn json_ignores_non_objects_and_unknown_fields_without_buffering() {
+        use serde::de::value::StrDeserializer;
+        use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
+        use serde::Deserializer;
+
+        /// A value that can only be consumed as ignored: asking for it as a value errors.
+        struct Hostile;
+        impl<'de> Deserializer<'de> for Hostile {
+            type Error = serde_json::Error;
+            fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+                Err(serde_json::Error::custom("value was buffered instead of ignored"))
+            }
+            fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_unit()
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier
+            }
+        }
+
+        struct HostileSeq(u8);
+        impl<'de> SeqAccess<'de> for HostileSeq {
+            type Error = serde_json::Error;
+            fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error> {
+                if self.0 == 0 {
+                    return Ok(None);
+                }
+                self.0 -= 1;
+                seed.deserialize(Hostile).map(Some)
+            }
+        }
+
+        /// A non-object entry (a large array) whose elements must be drained as ignored.
+        struct ArrayEntry;
+        impl<'de> Deserializer<'de> for ArrayEntry {
+            type Error = serde_json::Error;
+            fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_seq(HostileSeq(4))
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+
+        struct HostileMap(u8);
+        impl<'de> MapAccess<'de> for HostileMap {
+            type Error = serde_json::Error;
+            fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error> {
+                if self.0 == 0 {
+                    return Ok(None);
+                }
+                seed.deserialize(StrDeserializer::<serde_json::Error>::new("junk")).map(Some)
+            }
+            fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, Self::Error> {
+                self.0 -= 1;
+                seed.deserialize(Hostile)
+            }
+        }
+
+        /// An object entry whose unknown field holds a large value.
+        struct MapEntry;
+        impl<'de> Deserializer<'de> for MapEntry {
+            type Error = serde_json::Error;
+            fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_map(HostileMap(2))
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+
+        /// A sequence holding one valid texture and the two entries above.
+        struct StoreSeq<'a> {
+            good: &'a str,
+            pos: u8,
+        }
+        impl<'de> SeqAccess<'de> for StoreSeq<'de> {
+            type Error = serde_json::Error;
+            fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error> {
+                let value = match self.pos {
+                    0 => seed.deserialize(&mut serde_json::Deserializer::from_str(self.good))?,
+                    1 => seed.deserialize(ArrayEntry)?,
+                    2 => seed.deserialize(MapEntry)?,
+                    _ => return Ok(None),
+                };
+                self.pos += 1;
+                Ok(Some(value))
+            }
+        }
+
+        struct StoreDe<'a>(&'a str);
+        impl<'de> Deserializer<'de> for StoreDe<'de> {
+            type Error = serde_json::Error;
+            fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+                Err(serde_json::Error::custom("the store is a sequence"))
+            }
+            fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+                visitor.visit_seq(StoreSeq { good: self.0, pos: 0 })
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf option unit unit_struct newtype_struct tuple
+                tuple_struct map struct enum identifier ignored_any
+            }
+        }
+
+        let good = serde_json::to_string(&stored()).expect("serialises");
+        let textures: Vec<InkTexture> = deserialize_store(StoreDe(&good)).expect("streams the ignored entries");
+        assert_eq!(textures, vec![stored()], "the valid texture is kept and the ignored entries drained");
     }
 }

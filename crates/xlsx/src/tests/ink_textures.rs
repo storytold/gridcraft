@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gridcraft_core::{CellRef, Value};
 use gridcraft_model::ink::InkTexture;
-use gridcraft_model::{Anchor, AnchorMode, Color, InkStyle, InkTool, Shape, ShapeKind, Sheet, Visibility, Workbook};
+use gridcraft_model::{Anchor, AnchorMode, Color, Image, InkStyle, InkTool, Shape, ShapeKind, Sheet, Visibility, Workbook};
 
 use crate::ink_sheet::{INK_SHEET_NAME, InkExtras, InkSheetData, InkTrace, build, fallback_descr, is_ink_sheet, parse, unique_name};
 use crate::tests::make_zip;
@@ -458,6 +458,20 @@ impl Drop for PackageEntryLimit {
     }
 }
 
+/// Sets the drawing preflight's reader node limit for one test and resets it on drop.
+struct DrawingNodeLimit;
+impl DrawingNodeLimit {
+    fn set(limit: usize) -> Self {
+        crate::drawing::DRAWING_NODE_LIMIT_FOR_TEST.with(|c| c.set(Some(limit)));
+        DrawingNodeLimit
+    }
+}
+impl Drop for DrawingNodeLimit {
+    fn drop(&mut self) {
+        crate::drawing::DRAWING_NODE_LIMIT_FOR_TEST.with(|c| c.set(None));
+    }
+}
+
 /// A workbook holding a chart sheet the passthrough keeps on save.
 fn with_preserved_chart_sheet(mut wb: Workbook) -> Workbook {
     wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
@@ -471,6 +485,37 @@ fn with_preserved_chart_sheet(mut wb: Workbook) -> Workbook {
             name: "xl/chartsheets/sheet1.xml".into(),
             content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml".into(),
             data: Arc::from("<chartsheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>".as_bytes()),
+            ..Default::default()
+        }],
+        sheets: vec![gridcraft_model::PreservedSheet {
+            name: "Chart1".into(),
+            visibility: Visibility::Visible,
+            rel_id: "rId9".into(),
+            before: 0,
+            sheet_id: 9,
+        }],
+        ..Default::default()
+    }));
+    wb
+}
+
+/// A workbook holding a chart sheet whose chart refers to the sheet name the hidden ink sheet is
+/// given, so it is only kept once the ink sheet is appended to the workbook being saved.
+fn with_preserved_chart_sheet_referencing(mut wb: Workbook, sheet: &str) -> Workbook {
+    let part = format!(
+        "<chartsheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView workbookViewId=\"0\"/></sheetViews><f>'{sheet}'!$A$1</f></chartsheet>"
+    );
+    wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
+        rels: vec![gridcraft_model::PreservedRel {
+            id: "rId9".into(),
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet".into(),
+            target: "xl/chartsheets/sheet1.xml".into(),
+            external: false,
+        }],
+        parts: vec![gridcraft_model::PreservedPart {
+            name: "xl/chartsheets/sheet1.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml".into(),
+            data: Arc::from(part.as_bytes()),
             ..Default::default()
         }],
         sheets: vec![gridcraft_model::PreservedSheet {
@@ -636,6 +681,68 @@ fn a_preserved_chart_sheet_counts_toward_the_ink_sheet_limit() {
     }
 }
 
+/// A preserved chart sheet whose chart refers to the sheet the hidden ink sheet adds becomes
+/// keepable only once that sheet is in the serialized workbook, so the sheet preflight must count
+/// it against the copy that is written.
+#[test]
+fn a_chart_sheet_enabled_by_the_ink_sheet_counts_toward_the_sheet_limit() {
+    let wb = with_preserved_chart_sheet_referencing(with_shape(ink_shape(1, "{11111111-2222-3333-4444-555555555555}")), INK_SHEET_NAME);
+    assert_eq!(crate::passthrough::kept_chart_sheet_count(&wb), 0, "the chart sheet's sheet does not exist in the original workbook");
+    {
+        let _limits = OutputLimits::set(2, u64::MAX);
+        let err = write_xlsx(&wb).expect_err("model sheet + ink sheet + newly usable chart sheet is 3, past the limit of 2");
+        assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("sheets"), "{err}");
+    }
+    {
+        let _limits = OutputLimits::set(3, u64::MAX);
+        let bytes = write_xlsx(&wb).expect("three sheets fit the limit");
+        assert_eq!(sheet_names(&bytes).len(), 3, "the model, ink and preserved chart sheets are all written");
+        let (back, _) = read_xlsx(&bytes).expect("reads");
+        assert_eq!(back.sheets.len(), 1, "the hidden ink sheet is consumed on read");
+    }
+}
+
+/// Fallback pictures naming one trace are charged against a workbook-wide clone budget before
+/// their text is copied; a picture past the budget stays a picture with a warning.
+#[test]
+fn recovered_fallback_picture_text_is_charged_to_a_workbook_wide_budget() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let image = |id| Image {
+        id,
+        anchor: Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute },
+        data: Arc::new(Vec::new()),
+        mime: "image/png".into(),
+        alt: fallback_descr(key),
+    };
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.images.push(image(1));
+        sheet.images.push(image(2));
+    }
+    let text = "0,0;30,10;".repeat(100);
+    let trace = InkTrace {
+        anchor: Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute },
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        rotation: 0.0,
+        text: text.clone(),
+        style: InkStyle { key: Some(key.into()), ..Default::default() },
+    };
+    let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
+    // One recovered copy costs the 1000-byte text plus the key; two copies pass 1100 bytes.
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(1100)));
+    let warnings = crate::ink_sheet::apply_to_workbook(&mut wb, &data);
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    assert_eq!(warnings.len(), 1, "the skipped picture is reported once: {warnings:?}");
+    assert!(warnings[0].contains("recovery budget"), "{warnings:?}");
+    assert_eq!(wb.sheets[0].shapes.len(), 1, "the first copy fits the budget");
+    assert_eq!(wb.sheets[0].shapes[0].text, text);
+    assert_eq!(wb.sheets[0].images.len(), 1, "the picture past the budget is kept as a picture");
+    assert_eq!(wb.sheets[0].images[0].id, 2);
+}
+
 /// The generated hidden sheet's cells spend the workbook-wide cell budget the reader enforces
 /// before it recognizes the ink extension.
 #[test]
@@ -745,6 +852,34 @@ fn a_save_with_more_zip_entries_than_the_reader_accepts_is_refused() {
     {
         let _limit = PackageEntryLimit::set(entries);
         write_xlsx(&wb).expect("at the limit the save is written");
+    }
+}
+
+/// A drawing part whose serialized nodes pass the reader's limit is refused before writing, with
+/// the count matching what `read_drawing` counts (elements plus text stretches).
+#[test]
+fn a_drawing_past_the_reader_node_limit_is_refused() {
+    let wb = with_shape(ink_shape(1, "{11111111-2222-3333-4444-555555555555}"));
+    let bytes = write_xlsx(&wb).expect("writes");
+    let drawing = zip_part(&bytes, "xl/drawings/drawing1.xml");
+    let parsed = crate::xml::parse(&drawing).expect("parses");
+    fn nodes(el: &crate::xml::El) -> usize {
+        // The local tree keeps each element's text together; drawing markup has no mixed content,
+        // so an element with text contributes one text node in addition to the element itself.
+        1 + usize::from(!el.text.is_empty()) + el.children.iter().map(nodes).sum::<usize>()
+    }
+    let count = nodes(&parsed);
+    {
+        let _limit = DrawingNodeLimit::set(count - 1);
+        let err = write_xlsx(&wb).expect_err("one node past the reader's limit is refused");
+        assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("XML nodes"), "{err}");
+    }
+    {
+        let _limit = DrawingNodeLimit::set(count);
+        let bytes = write_xlsx(&wb).expect("at the limit the save is written");
+        let (back, _) = read_xlsx(&bytes).expect("the reader accepts the drawing it was measured against");
+        assert_eq!(back.sheets[0].shapes.len(), 1);
     }
 }
 
