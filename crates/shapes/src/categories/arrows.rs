@@ -210,15 +210,15 @@ fn bent_arrow(w: f32, h: f32) -> Vec<Path> {
     let head = 0.24 * m;
     let thickness = 0.10 * m;
     polygon(vec![
-        [0.0, head],
-        [head, 0.0],
-        [head, head - thickness],
-        [w, head - thickness],
-        [w, h],
-        [w - 2.0 * thickness, h],
-        [w - 2.0 * thickness, head + thickness],
-        [head, head + thickness],
-        [head, 2.0 * head],
+        [w, head],
+        [w - head, 0.0],
+        [w - head, head - thickness],
+        [0.0, head - thickness],
+        [0.0, h],
+        [2.0 * thickness, h],
+        [2.0 * thickness, head + thickness],
+        [w - head, head + thickness],
+        [w - head, 2.0 * head],
     ])
 }
 
@@ -434,6 +434,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn bent_arrow_faces_right() {
+        let points = &geometry(ShapePreset::BentArrow, 100.0, 100.0)[0].points;
+        assert!(points.contains(&[100.0, 24.0]), "the head points right: {points:?}");
+        assert!(!points.contains(&[0.0, 24.0]));
     }
 
     #[test]

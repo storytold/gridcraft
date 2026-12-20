@@ -122,12 +122,12 @@ pub(super) fn path(preset: ShapePreset, w: f32, h: f32) -> Vec<Path> {
             open(points)
         }
 
-        // arc, adj1 = 16200000 (270°), adj2 = 0: three quarters of the inscribed ellipse,
-        // starting at the top centre and sweeping counter-clockwise to the right centre.
+        // arc, adj1 = 16200000 (270°), adj2 = 0: a positive quarter-turn of the inscribed
+        // ellipse, starting at the top centre and ending at the right centre.
         ShapePreset::Arc => {
             let (cx, cy) = (w * 0.5, h * 0.5);
             let start = 1.5 * PI;
-            let sweep = -1.5 * PI;
+            let sweep = 0.5 * PI;
             let points = (0..=ARC_STEPS)
                 .map(|i| {
                     let angle = start + sweep * i as f32 / ARC_STEPS as f32;
@@ -206,6 +206,7 @@ mod tests {
         let (first, last) = (arc[0], *arc.last().unwrap());
         assert!((first[0] - 50.0).abs() < 0.01 && first[1].abs() < 0.01, "arc start: {first:?}");
         assert!((last[0] - 100.0).abs() < 0.01 && (last[1] - 25.0).abs() < 0.01, "arc end: {last:?}");
+        assert!(arc.iter().any(|[x, y]| *x > 50.0 && *y < 25.0), "the arc sweeps the positive quarter: {arc:?}");
     }
 
     #[test]

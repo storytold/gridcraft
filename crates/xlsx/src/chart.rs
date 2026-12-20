@@ -1661,7 +1661,9 @@ fn read_point_format(d: &El) -> Option<gridcraft_model::ChartPointFormat> {
         gradient,
         pattern,
         line_color: ln.and_then(|ln| ln.child("solidFill")).and_then(read_rgba),
-        line_width: ln.and_then(|ln| ln.attr("w")).and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0),
+        line_width: ln.and_then(|ln| {
+            if ln.child("noFill").is_some() { Some(0.0) } else { ln.attr("w").and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0) }
+        }),
         marker: marker.and_then(read_point_marker),
         marker_size: marker.and_then(|m| m.child_val("size")).and_then(|size| size.parse::<f32>().ok()),
     };
