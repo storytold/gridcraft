@@ -49,6 +49,7 @@ pub(super) fn group(s: &mut Session, p: &Json, on: bool) -> Result<Json> {
             if !on && e.outline == 0 {
                 e.hidden = false;
                 e.manual = false;
+                e.advanced = false;
             }
         }
         // A summary line whose group is gone has nothing left to collapse.

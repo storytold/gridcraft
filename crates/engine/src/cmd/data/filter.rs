@@ -746,6 +746,33 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     apply_criteria_range(wb, sheet, af.range, &af.criteria);
 }
 
+/// Re-evaluates every active filter on the sheet after another command changed rows: exclusions
+/// are combined first, and manually or Advanced-Filter owned rows keep their state.
+pub(crate) fn reapply_sheet_filters(wb: &mut Workbook, sheet: usize) {
+    let Some(specs) = wb.sheet(sheet).map(collect_sheet_filters) else { return };
+    if specs.is_empty() {
+        return;
+    }
+    let Some((hide, covered)) = wb.sheet(sheet).map(|sh| {
+        let hide: HashSet<u32> = specs.iter().flat_map(|(r, c)| criteria_hide_rows(wb, sh, *r, c)).collect();
+        let covered: HashSet<u32> = specs.iter().flat_map(|(r, _)| r.start.row.saturating_add(1)..=r.end.row).collect();
+        (hide, covered)
+    }) else {
+        return;
+    };
+    let Some(sh) = wb.sheet_mut(sheet) else { return };
+    for row in covered {
+        if hide.contains(&row) {
+            sh.rows.entry(row).or_default().hidden = true;
+        } else if let Some(info) = sh.rows.get_mut(&row) {
+            if info.manual || info.advanced {
+                continue;
+            }
+            info.hidden = false;
+        }
+    }
+}
+
 /// Re-evaluates the filters an inserted row block moved (columns `c0..=c1`, rows at or below
 /// `start`): filter-held visibility follows the records, not the row numbers they used to have.
 /// Exclusions are combined before any row changes, so a later filter cannot reveal a row an

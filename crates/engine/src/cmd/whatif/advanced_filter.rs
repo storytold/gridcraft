@@ -244,6 +244,8 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
                 e.advanced = true;
             }
         }
+        // A row this filter accepts may still be excluded by an active sheet or table filter.
+        crate::cmd::data::reapply_sheet_filters(&mut cx.wb, si);
         cx.structural = true;
         Ok(())
     })?;

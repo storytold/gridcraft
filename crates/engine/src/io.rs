@@ -64,7 +64,10 @@ fn mark_manual_hides(wb: &mut Workbook) {
             })
             .flat_map(|g| g.start..=g.end)
             .collect();
-        let manual: Vec<u32> = hidden.into_iter().filter(|r| !by_filter.contains(r) || outline_hidden.contains(r)).collect();
+        let manual: Vec<u32> = hidden
+            .into_iter()
+            .filter(|r| (!by_filter.contains(r) || outline_hidden.contains(r)) && !sh.rows.get(r).is_some_and(|i| i.advanced))
+            .collect();
         if let Some(sh) = wb.sheet_mut(si) {
             for row in manual {
                 sh.rows.entry(row).or_default().manual = true;

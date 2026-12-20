@@ -28,7 +28,7 @@ pub use filter::{
 };
 pub(crate) use filter::{
     apply_filter, criteria_hide_candidate_rows, criteria_hide_rows, grow_autofilter, migrate_loaded_autofilters, reapply_moved_sheet_filters,
-    slicer_identity_token, slicer_tile_text,
+    reapply_sheet_filters, slicer_identity_token, slicer_tile_text,
 };
 use filter::{clear_filter, filter_by, reapply, toggle_filter};
 use grouping::{detail, group, outline_settings, show_levels, subtotal};

@@ -360,18 +360,26 @@ struct CellWriteInput<'a> {
     dynamic_range: Option<&'a RangeRef>,
 }
 
-/// The rows the user hid by hand, so a reopened workbook keeps their provenance even when a filter
-/// also hides them.
+/// The rows the user or an in-place Advanced Filter hid, so a reopened workbook keeps their
+/// provenance even when a table filter also hides them.
 fn manual_hides_ext(sheet: &Sheet) -> String {
-    let rows: Vec<u32> = sheet.rows.iter().filter(|(_, info)| info.hidden && info.manual).map(|(row, _)| *row).collect();
-    if rows.is_empty() {
+    let manual: Vec<u32> = sheet.rows.iter().filter(|(_, info)| info.hidden && info.manual).map(|(row, _)| *row).collect();
+    let advanced: Vec<u32> = sheet.rows.iter().filter(|(_, info)| info.hidden && info.advanced).map(|(row, _)| *row).collect();
+    if manual.is_empty() && advanced.is_empty() {
         return String::new();
     }
-    let mut s = format!("<ext uri=\"{GC_SHEET_EXT_URI}\" xmlns:gc=\"{GC_SHEET_NS}\"><gc:manualHiddenRows>");
-    for row in rows {
-        let _ = write!(s, "<gc:row r=\"{}\"/>", row + 1);
+    let mut s = format!("<ext uri=\"{GC_SHEET_EXT_URI}\" xmlns:gc=\"{GC_SHEET_NS}\">");
+    for (tag, list) in [("manualHiddenRows", manual), ("advancedHiddenRows", advanced)] {
+        if list.is_empty() {
+            continue;
+        }
+        let _ = write!(s, "<gc:{tag}>");
+        for row in list {
+            let _ = write!(s, "<gc:row r=\"{}\"/>", row + 1);
+        }
+        let _ = write!(s, "</gc:{tag}>");
     }
-    s.push_str("</gc:manualHiddenRows></ext>");
+    s.push_str("</ext>");
     s
 }
 
