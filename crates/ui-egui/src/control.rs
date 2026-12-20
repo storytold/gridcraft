@@ -284,7 +284,10 @@ fn preview_control_blocked(method: &str) -> bool {
 }
 
 fn preview_command_blocked(id: &str) -> bool {
-    matches!(id, "ui.dialog" | "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel" | "ui.screenshot" | "window.close")
+    matches!(
+        id,
+        "ui.dialog" | "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel" | "ui.screenshot" | "window.close" | "file.close" | "app.quit"
+    )
 }
 
 pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -> Outcome {
@@ -582,7 +585,12 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             ok(Json::Null)
         }
         // Anything else that names a command runs it.
-        other if gridcraft_engine::find_command(other).is_some() => wrap(direct(app, other, p, true)),
+        other if gridcraft_engine::find_command(other).is_some() => {
+            if app.control_request && preview_open(app) && preview_command_blocked(other) {
+                return err("From Picture's preview belongs to the person: a controller cannot close it");
+            }
+            wrap(direct(app, other, p, true))
+        }
         other => err(format!("unknown method `{other}`")),
     };
     ctx.request_repaint();
