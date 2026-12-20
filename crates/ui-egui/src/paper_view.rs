@@ -174,6 +174,7 @@ pub(crate) fn paint_pages(input: PagePaintInput<'_>, cf: &mut CfCache, label_hit
             cf,
             label_hit,
             tokens: t,
+            doc: app.session.active().map_or(0, |d| d.uid),
             active_row,
             sparks: crate::sparkcache::Sparks::of(app, wb),
         });

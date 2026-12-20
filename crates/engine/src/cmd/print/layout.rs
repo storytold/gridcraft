@@ -142,7 +142,8 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         let x = sh.col_left(s.anchor.cell.col) + s.anchor.dx as f64;
         let y = sh.row_top(s.anchor.cell.row) + s.anchor.dy as f64;
         let frame = (x, y, s.anchor.width.max(0.0) as f64, s.anchor.height.max(0.0) as f64);
-        let turned = super::objects::rotated_bounds(frame, s.rotation);
+        // The PDF renderer ignores a rotation on an equation: its frame is its printed bounds.
+        let turned = if s.kind == gridcraft_model::ShapeKind::Equation { frame } else { super::objects::rotated_bounds(frame, s.rotation) };
         let (x0, y0) = (frame.0.min(turned.0), frame.1.min(turned.1));
         let (x1, y1) = ((frame.0 + frame.2).max(turned.0 + turned.2), (frame.1 + frame.3).max(turned.1 + turned.3));
         let ar = RangeRef::new(CellRef::new(sh.row_at(y0), sh.col_at(x0)), CellRef::new(sh.row_at(y1), sh.col_at(x1)));

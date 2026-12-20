@@ -158,6 +158,8 @@ pub(crate) struct QuadrantPaint<'a> {
     pub(crate) cf: &'a mut CfCache,
     pub(crate) label_hit: &'a mut LabelHit,
     pub(crate) tokens: &'a Tokens,
+    /// The document whose textures the grid is painting (the background picture's cache key).
+    pub(crate) doc: u64,
     /// The row to tint, when "Highlight the active cell's row" is on.
     pub(crate) active_row: Option<u32>,
     /// Laid-out sparklines kept between frames.
@@ -207,8 +209,10 @@ fn paint_gridlines(q: &QuadrantPaint<'_>) {
         let bottom = geo.y_end(sh, r1);
         let left = geo.x(sh, c0);
         let right = geo.x_end(sh, c1);
-        // A merge hides the gridlines inside it; the background picture shows there instead.
-        let merges: Vec<RangeRef> = sh.merges.iter().copied().filter(|m| m.start != m.end).collect();
+        // A merge hides the gridlines inside it; the background picture shows there instead. Only
+        // merges this quadrant shows take part: others project onto the wrong pane.
+        let range = RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1));
+        let merges: Vec<RangeRef> = sh.merges.iter().copied().filter(|m| m.start != m.end && m.intersects(&range)).collect();
         for c in geo.shown_cols(c0, c1) {
             let x = geo.x(sh, c).round() - 0.5;
             let spans: Vec<(f32, f32)> =
@@ -239,7 +243,7 @@ fn line_gaps(mut spans: Vec<(f32, f32)>, lo: f32, hi: f32) -> Vec<(f32, f32)> {
     let mut out = Vec::new();
     let mut cur = lo;
     for (a, b) in spans {
-        let (a, b) = (a.max(lo), b.min(hi));
+        let (a, b) = (a.clamp(lo, hi), b.clamp(lo, hi));
         if b <= cur {
             continue;
         }
@@ -430,14 +434,20 @@ fn mask_overflow(q: &mut QuadrantPaint<'_>, left: Rect, right: Rect) {
     let p = q.painter;
     let background = q.sheet.background.is_some();
     let grid_bg = q.tokens.grid_bg;
+    let doc = q.doc;
+    let geo = q.geo;
     for r in [left, right] {
         if r.width() <= 0.0 {
             continue;
         }
-        if !background {
+        if background {
+            // Repaint the background patch: it covers the gridline the text crosses without an
+            // opaque fill, and the row tint below stays as bright as its neighbours.
+            crate::chartview::paint_background_doc(&p.with_clip_rect(r), geo, q.sheet, doc);
+        } else {
             p.rect_filled(r, 0.0, grid_bg);
+            paint_active_row(q, Some(r));
         }
-        paint_active_row(q, Some(r));
     }
 }
 

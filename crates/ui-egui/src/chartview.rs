@@ -303,8 +303,13 @@ pub(crate) fn objects_hidden(wb: &Workbook) -> bool {
 /// the picture's own size across the visible cells, as Excel shows it, and is not an object: the
 /// grid can neither select it nor hit-test it.
 pub(crate) fn paint_sheet_background(app: &SheetApp, p: &Painter, geo: &Geo, sh: &Sheet) {
+    paint_background_doc(p, geo, sh, app.session.active().map_or(0, |d| d.uid));
+}
+
+/// The background for the document `doc`: the grid paints it under the cells, and a cell that hides
+/// the gridline under overflowing text repaints its patch.
+pub(crate) fn paint_background_doc(p: &Painter, geo: &Geo, sh: &Sheet, doc: u64) {
     let Some(bg) = sh.background.and_then(|id| sh.images.iter().find(|i| i.id == id)) else { return };
-    let doc = app.session.active().map_or(0, |d| d.uid);
     let area = p.clip_rect();
     let Some(tex) = crate::floating_pictures::texture(p.ctx(), doc, bg, area) else { return };
     // A tile is the picture's own pixel size, not the anchor's: the anchor can be resized or cloned
