@@ -56,6 +56,8 @@ struct Open {
     for_header: bool,
     /// A `{` that opened a statement block (not an object literal).
     block: bool,
+    /// A `(` of an anonymous function expression: its `{` body is an expression, not a block.
+    function_params: bool,
 }
 
 struct Scan {
@@ -94,6 +96,9 @@ struct Scan {
     after_control: bool,
     /// The last significant character closed a statement block, so a `/` starts a statement.
     after_statement: bool,
+    /// The last significant character closed an anonymous function's parameter list, whose `{`
+    /// opens an expression body.
+    after_function_params: bool,
     saw_code: bool,
 }
 
@@ -126,6 +131,7 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         word_gap: false,
         after_control: false,
         after_statement: false,
+        after_function_params: false,
         saw_code: false,
     };
     s.run()?;
@@ -146,6 +152,9 @@ impl Scan {
 
     /// Remembers the last significant character and the identifier it ends, for the `/` heuristic.
     fn note(&mut self, c: char) {
+        if c != ')' {
+            self.after_function_params = false;
+        }
         let starts_word = (self.word.is_empty() || self.word_gap) && (c.is_alphanumeric() || c == '_' || c == '$');
         let property = starts_word && self.previous == Some('.');
         // `++`/`--` is postfix when it follows something that ends an expression (`a++`): the pair
@@ -252,6 +261,7 @@ impl Scan {
                             control: false,
                             for_header: false,
                             block: false,
+                            function_params: false,
                         });
                         self.mode = Mode::Normal;
                         self.note('{');
@@ -341,9 +351,11 @@ impl Scan {
                 let control = c == '(' && !self.word_property && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
                 let for_header = c == '(' && self.word == "for";
                 let block = c == '{'
+                    && !self.after_function_params
                     && (self.previous.is_none_or(|p| matches!(p, ')' | ';' | '{' | '}'))
                         || matches!(self.word.as_str(), "else" | "do" | "try" | "finally"));
-                self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal, control, for_header, block });
+                let function_params = c == '(' && !self.word_property && self.word == "function";
+                self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal, control, for_header, block, function_params });
                 self.saw_code = true;
                 self.note(c);
             }
@@ -388,6 +400,7 @@ impl Scan {
             self.mode = top.return_mode;
             self.note('}');
         }
+        self.after_function_params = c == ')' && top.function_params;
         Ok((top.ch == '(' && top.control, c == '}' && top.block))
     }
 
@@ -475,6 +488,8 @@ mod tests {
         assert!(check("function main(){ if(true) {} /\"/.test(\"x\"); }").is_ok());
         // An object literal is an expression, so a following slash divides.
         assert!(check("function main(){ const n = {} / 2; }").is_ok());
+        // An anonymous function body is an expression too.
+        assert!(check("function main(){ const n = function() {} / 2; }").is_ok());
     }
 
     #[test]

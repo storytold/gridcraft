@@ -225,8 +225,15 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         // `verbatim` keeps the text exactly as given, including a leading apostrophe (a mixed
         // `setFormulas` matrix writes its constants this way).
         let cell = if verbatim {
-            let style = cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
-            Some(Cell { value: gridcraft_core::cap_value(Value::text(input.as_str())), formula: None, style, py: None })
+            if input.is_empty() {
+                None
+            } else {
+                let mut style = cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+                if input.contains('\n') && !cx.wb.styles.get(style).align.wrap {
+                    style = cx.wb.styles.derive(style, |s| s.align.wrap = true);
+                }
+                Some(Cell { value: gridcraft_core::cap_value(Value::text(input.as_str())), formula: None, style, py: None })
+            }
         } else {
             input_to_cell(&input, sheet, at, &mut cx.wb)?
         };

@@ -1214,6 +1214,12 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                 }
                 Json::Array(out)
             };
+            if values.as_array().is_none_or(|rows| {
+                rows.len() != range_ref.height() as usize
+                    || rows.iter().any(|row| row.as_array().is_none_or(|cells| cells.len() != range_ref.width() as usize))
+            }) {
+                return Err(BridgeError::invalid_argument("setFormulas matrix must match the range"));
+            }
             let has_formula = values.as_array().is_some_and(|rows| {
                 rows.iter().any(|row| row.as_array().is_some_and(|cells| cells.iter().any(|c| c.as_str().is_some_and(|t| t.starts_with('=')))))
             });
@@ -1224,24 +1230,35 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                 // One flag covers the whole range, so a mixed matrix cannot be one write:
                 // formulas need parsing, constants need verbatim (a literal leading apostrophe).
                 // The group makes the per-cell writes one step: a refused cell rolls them all back.
-                s.grouped("Set formulas", |s| -> crate::Result<()> {
-                    for (r, row) in values.as_array().into_iter().flatten().enumerate() {
-                        for (c, value) in row.as_array().into_iter().flatten().enumerate() {
-                            let text = value.as_str().unwrap_or_default();
-                            let cell = CellRef::new(range_ref.start.row + r as u32, range_ref.start.col + c as u32);
-                            let mut p = json!({"sheet": sheet, "cell": cell.a1()});
-                            if text.starts_with('=') {
-                                p["input"] = Json::String(formula(text));
-                            } else {
-                                p["input"] = Json::String(text.to_string());
-                                p["verbatim"] = Json::Bool(true);
+                let journal = s.journal.len();
+                let result = s
+                    .grouped("Set formulas", |s| -> crate::Result<()> {
+                        for (r, row) in values.as_array().into_iter().flatten().enumerate() {
+                            for (c, value) in row.as_array().into_iter().flatten().enumerate() {
+                                let text = value.as_str().unwrap_or_default();
+                                let cell = CellRef::new(range_ref.start.row + r as u32, range_ref.start.col + c as u32);
+                                let mut p = json!({"sheet": sheet, "cell": cell.a1()});
+                                if text.starts_with('=') {
+                                    p["input"] = Json::String(formula(text));
+                                } else {
+                                    p["input"] = Json::String(text.to_string());
+                                    p["verbatim"] = Json::Bool(true);
+                                }
+                                command(s, "cell.set", p).map_err(|e| crate::EngineError::Other(e.to_string()))?;
                             }
-                            command(s, "cell.set", p).map_err(|e| crate::EngineError::Other(e.to_string()))?;
                         }
-                    }
-                    Ok(())
-                })
-                .map_err(|e| BridgeError::engine(e.to_string()))?;
+                        Ok(())
+                    })
+                    .map_err(|e| BridgeError::engine(e.to_string()));
+                if result.is_err() {
+                    // The group restored the workbook; the journal entries for those writes must
+                    // not survive into a recording.
+                    s.journal.truncate(journal);
+                    s.sheet_names.truncate(journal);
+                    s.write_values.truncate(journal);
+                    s.cell_inputs.truncate(journal);
+                }
+                result?;
             } else {
                 command(s, "range.setValues", json!({"sheet": sheet, "range": range, "values": values, "parse": false, "verbatim": has_constant}))?;
             }
