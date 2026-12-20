@@ -181,6 +181,7 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
     let replace = optional_bool(p, "replace")?.unwrap_or(false);
     let requested_name = optional_str(p, "name")?;
     let (sheet, at) = destination(s, p)?;
+    let pages = page_rows_for(&spec);
     let name = requested_name.map(str::trim).filter(|name| !name.is_empty());
     // Only a named PivotTable can be replaced: `attach_model_pivot` updates the part with that name
     // and otherwise adds one, so an unnamed `replace` would leave the old PivotTable attached and
@@ -194,10 +195,11 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
         body.col.saturating_add((report.first().map_or(0, Vec::len).saturating_sub(1)) as u32),
     );
     let area = RangeRef::new(at, end);
+    let new_cells = ReportCells::new(at, pages.clone(), RangeRef::new(body, end));
     // A named `replace` re-applies the pivot the workbook keeps under that name: find what its
     // previous report occupied so the edit can clear it before writing a report of another shape.
     let previous = match (replace, name) {
-        (true, Some(name)) => previous_report(s, name, &sheet, area)?,
+        (true, Some(name)) => previous_report(s, name, &sheet, &new_cells)?,
         _ => None,
     };
 
@@ -209,17 +211,18 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
         }
         {
             let existing = cx.wb.sheet(sheet_index).ok_or_else(|| bad(CMD, format!("no sheet named `{sheet}`")))?;
-            // A replacement may overwrite the cells of its own previous report and no others; with
-            // nothing to replace, the whole area must be free.
+            // A replacement may overwrite the cells of its own previous report and no others. Only
+            // cells this call actually writes are considered: a page caption is one column wide,
+            // so a cell beside it belongs to neither report and is left untouched.
             let own = |at: CellRef| {
-                replace && previous.as_ref().is_some_and(|previous| previous.sheet.eq_ignore_ascii_case(&sheet) && previous.area.contains(at))
+                replace && previous.as_ref().is_some_and(|previous| previous.sheet.eq_ignore_ascii_case(&sheet) && previous.cells.contains(at))
             };
             // A legacy (Ctrl+Shift+Enter) array owns its anchor and the cells it spills into, which
             // are displayed values with no stored cell of their own. The commit is structural (a
             // full recalc), so its own `check_arrays` does not run: refuse an overlapping area
             // here, as editing one of those cells directly would be refused.
             refuse_legacy_array(existing, &sheet, area)?;
-            if let Some((cell, _)) = existing.cells.iter_range(area).find(|(at, cell)| !own(*at) && cell.has_content()) {
+            if let Some((cell, _)) = existing.cells.iter_range(area).find(|(at, cell)| new_cells.contains(*at) && !own(*at) && cell.has_content()) {
                 // `replace` overwrites only the cells of the PivotTable's own previous report, so
                 // retrying with it cannot clear a cell outside that report: say what does work.
                 return Err(other(format!(
@@ -229,7 +232,6 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
                 )));
             }
         }
-        let pages = page_rows(&spec);
         let ids = intern_formats(&mut cx.wb, &formats);
         // `replace` re-applies the pivot: its previous report is cleared first, cell and style
         // alike (the way `edit.clearAll` leaves a cell), so a smaller second report leaves nothing
@@ -242,9 +244,10 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
         {
             let old_sheet = cx.wb.sheet(index).ok_or_else(|| bad(CMD, format!("no sheet named `{}`", previous.sheet)))?;
             refuse_legacy_array(old_sheet, &previous.sheet, previous.area)?;
-            let destination = previous.sheet.eq_ignore_ascii_case(&sheet).then_some(area);
             for (at, cell) in old_sheet.cells.iter_range(previous.area) {
-                if destination.is_some_and(|area| area.contains(at)) {
+                // Cells the old report did not write, or cells this replacement overwrites, need no
+                // verification: only the old report's own cells can be cleared.
+                if !previous.cells.contains(at) || new_cells.contains(at) {
                     continue;
                 }
                 let expected = previous.expected.as_ref().and_then(|grid| {
@@ -608,12 +611,53 @@ struct PreviousReport {
     sheet: String,
     area: RangeRef,
     expected: Option<Vec<Vec<CoreValue>>>,
+    cells: ReportCells,
+}
+
+/// The cells a report actually writes: one text cell per page row (column 0 only) and the body
+/// rectangle. Cells in the body's bounding rectangle but beside a narrow page caption are not part
+/// of the report, so a replacement must leave them alone rather than clear or verify them.
+struct ReportCells {
+    page_top: CellRef,
+    pages: Vec<Vec<String>>,
+    body: RangeRef,
+}
+
+impl ReportCells {
+    fn new(page_top: CellRef, pages: Vec<Vec<String>>, body: RangeRef) -> ReportCells {
+        ReportCells { page_top, pages, body }
+    }
+
+    fn contains(&self, at: CellRef) -> bool {
+        if self.body.contains(at) {
+            return true;
+        }
+        if at.row < self.page_top.row || at.col < self.page_top.col {
+            return false;
+        }
+        let Some(row) = self.pages.get((at.row - self.page_top.row) as usize) else {
+            return false;
+        };
+        row.get((at.col - self.page_top.col) as usize).is_some_and(|text| !text.is_empty())
+    }
+
+    /// Whether every cell of `self` is overwritten by `new`: used to skip rendering the old report
+    /// when the replacement covers all of it.
+    fn covered_by(&self, new: &ReportCells) -> bool {
+        new.body.contains(self.body.start)
+            && new.body.contains(self.body.end)
+            && (0..self.pages.len()).all(|row| {
+                let cells = &self.pages[row];
+                (0..cells.len())
+                    .all(|col| cells[col].is_empty() || new.contains(CellRef::new(self.page_top.row + row as u32, self.page_top.col + col as u32)))
+            })
+    }
 }
 
 /// The previous report of the named model PivotTable, from its kept definition's `<location ref>`
 /// (the reader only reports the body's top-left; the page fields above it take two rows each, as
 /// the writer lays them out) and a render of that definition against the session model.
-fn previous_report(s: &mut Session, name: &str, destination_sheet: &str, destination: RangeRef) -> Result<Option<PreviousReport>> {
+fn previous_report(s: &mut Session, name: &str, destination_sheet: &str, new_cells: &ReportCells) -> Result<Option<PreviousReport>> {
     let Some(part) = read_pivots(s)?.into_iter().find(|part| part.spec.name.eq_ignore_ascii_case(name)) else {
         return Ok(None);
     };
@@ -627,11 +671,13 @@ fn previous_report(s: &mut Session, name: &str, destination_sheet: &str, destina
     if area.end.row >= gridcraft_core::MAX_ROWS || area.end.col >= gridcraft_core::MAX_COLS || rows.saturating_mul(cols) > MAX_REPORT_CELLS as u64 {
         return Ok(None);
     }
-    // When the new report covers the whole old rectangle, every old cell is overwritten anyway and
-    // the ownership check never consults the expected values, so skip the render.
-    let covered = part.sheet.eq_ignore_ascii_case(destination_sheet) && destination.contains(area.start) && destination.contains(area.end);
+    let cells = ReportCells::new(CellRef::new(body.start.row.saturating_sub(page_rows), body.start.col), page_rows_for(&part.spec), body);
+    // When the new report covers every cell the old one wrote, nothing needs verification, so
+    // skip the render. A destination rectangle is not enough: it can cover cells beside the page
+    // captions that neither report writes.
+    let covered = part.sheet.eq_ignore_ascii_case(destination_sheet) && cells.covered_by(new_cells);
     let expected = if covered { None } else { previous_grid(s, &part.spec, area) };
-    Ok(Some(PreviousReport { sheet: part.sheet, area, expected }))
+    Ok(Some(PreviousReport { sheet: part.sheet, area, expected, cells }))
 }
 
 /// The content the previous report wrote over `area`: its page rows above the body, then the
@@ -674,7 +720,7 @@ fn previous_grid(s: &mut Session, spec: &ModelPivotSpec, area: RangeRef) -> Opti
         return None;
     }
     let mut grid = vec![vec![CoreValue::Empty; width]; height];
-    let pages = page_rows(spec);
+    let pages = page_rows_for(spec);
     for (row_index, row) in pages.iter().enumerate() {
         for (col_index, text) in row.iter().enumerate() {
             if let Some(slot) = grid.get_mut(row_index).and_then(|row| row.get_mut(col_index)) {
@@ -1769,7 +1815,7 @@ fn scalar_value(value: &Scalar) -> CoreValue {
 
 /// The page-field rows above the report body: one caption row and one selected-item row per
 /// filter, as Excel lays them out.
-fn page_rows(spec: &ModelPivotSpec) -> Vec<Vec<String>> {
+fn page_rows_for(spec: &ModelPivotSpec) -> Vec<Vec<String>> {
     let mut rows = Vec::with_capacity(spec.filters.len() * PAGE_ROWS);
     for filter in &spec.filters {
         rows.push(vec![filter.field.column.clone()]);
@@ -1784,9 +1830,12 @@ fn page_item(filter: &ModelPivotFilter) -> String {
     if filter.all {
         return "(All)".to_string();
     }
-    match filter.allowed.as_slice() {
-        [value] => value.label(),
-        [] => "(No Items)".to_string(),
+    // The cache stores a blank member as `include_blank`, not in `allowed`; count it so the old
+    // caption reconstructs exactly what the writer drew (`(Blank)`, not `(No Items)`).
+    let members = filter.allowed.len().saturating_add(usize::from(filter.include_blank));
+    match members {
+        0 => "(No Items)".to_string(),
+        1 => filter.allowed.first().map(|value| value.label()).unwrap_or_else(|| ModelPivotScalar::Blank.label()),
         _ => "(Multiple Items)".to_string(),
     }
 }
@@ -2297,6 +2346,12 @@ mod tests {
         assert_eq!(page_item(&filter(false, Vec::new())), "(No Items)", "an explicit empty list keeps nothing");
         assert_eq!(page_item(&filter(false, vec![ModelPivotScalar::Text("Web".into())])), "Web");
         assert_eq!(page_item(&filter(false, vec![ModelPivotScalar::Text("Web".into()), ModelPivotScalar::Text("Store".into())])), "(Multiple Items)");
+        let mut blank = filter(false, Vec::new());
+        blank.include_blank = true;
+        assert_eq!(page_item(&blank), "(blank)", "a blank-only page field shows its blank member, not (No Items)");
+        let mut with_blank = filter(false, vec![ModelPivotScalar::Text("Web".into())]);
+        with_blank.include_blank = true;
+        assert_eq!(page_item(&with_blank), "(Multiple Items)", "the blank counts as a second member");
     }
 
     #[test]

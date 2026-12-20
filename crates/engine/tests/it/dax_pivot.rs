@@ -621,6 +621,34 @@ fn replace_refuses_to_clear_a_cell_edited_in_the_previous_report() {
 }
 
 #[test]
+fn replace_leaves_a_cell_beside_the_page_rows_alone() {
+    let mut s = load();
+    create(
+        &mut s,
+        json!({
+            "measure": "Total Sales",
+            "filters": [{"field": "Sales[Channel]", "allowed": ["Web"]}, {"field": "Sales[Region]", "allowed": ["East"]}],
+            "name": "Mine",
+        }),
+    );
+    // Page captions are one column wide: B3 lies in the stored rectangle but belongs to neither the
+    // old nor the new report, so an unchanged Apply must leave it untouched.
+    s.execute("cell.set", json!({"cell": "B3", "input": "keep me"})).expect("edit");
+    let reply = create(
+        &mut s,
+        json!({
+            "measure": "Total Sales",
+            "filters": [{"field": "Sales[Channel]", "allowed": ["Web"]}, {"field": "Sales[Region]", "allowed": ["East"]}],
+            "name": "Mine",
+            "replace": true,
+        }),
+    );
+    assert_eq!(reply["name"], json!("Mine"));
+    assert_eq!(cell(&s, 2, 1), "keep me", "a cell beside the page captions is not the report's to clear");
+    assert_eq!(cell(&s, 1, 0), "Web", "the page caption is still rewritten");
+}
+
+#[test]
 fn replace_never_clears_a_legacy_array_in_the_previous_report() {
     let mut s = load();
     // Page fields sit on A3:A4 and the body on A5:B6, so the stored report rectangle is A3:B6.
