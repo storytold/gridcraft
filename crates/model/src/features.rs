@@ -148,7 +148,7 @@ impl Table {
     /// is what an ordinary table may declare in the file, so that type alone marks nothing.
     pub fn is_external(&self) -> bool {
         self.table_type.as_deref().is_some_and(|ty| !ty.eq_ignore_ascii_case("worksheet"))
-            || self.connection_id.is_some()
+            || self.connection_id.is_some_and(|c| c != 0)
             || self.query_table.is_some()
             || self.preserved.is_some()
             || self.columns.iter().any(|c| c.xml.is_some() || c.unique_name.is_some())

@@ -38,8 +38,6 @@ pub(super) fn table_design(app: &mut SheetApp, ui: &mut Ui) {
         app.open_dialog("tableResize", json!({}));
     }
     sep(ui);
-    external_table_data(app, ui, &tname, external);
-    sep(ui);
     let __k = big_button(ui, Icon::Duplicates, "Remove\nDuplicates", "Remove Duplicates", false);
     control_keytip(app, ui, &__k, "data.removeDuplicates");
     if __k.clicked() {
@@ -54,6 +52,8 @@ pub(super) fn table_design(app: &mut SheetApp, ui: &mut Ui) {
     if big_button(ui, Icon::Filter, "Insert\nSlicer", "Insert Slicer", false).clicked() {
         act(app, "table.insertSlicer", json!({"table": tname}));
     }
+    sep(ui);
+    external_table_data(app, ui, &tname, external);
     sep(ui);
     ui.vertical(|ui| {
         for (label, cmd, v) in [
