@@ -593,6 +593,41 @@ fn chart_uses_text_first_area_as_categories_for_later_areas() {
 }
 
 #[test]
+fn chart_multi_area_two_heading_rows_with_merged_headers() {
+    // #5645: merged category heading A3:A4, merged group header C3:H3, years in C4:H4,
+    // categories in A5:A8, values in C5:H8.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A3", "values": [["Category"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C3", "values": [["Sales"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C4", "values": [[2020, 2021, 2022, 2023, 2024, 2025]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "A5", "values": [["North"], ["South"], ["East"], ["West"]]})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range": "C5", "values": [[10, 11, 12, 13, 14, 15], [20, 21, 22, 23, 24, 25], [30, 31, 32, 33, 34, 35], [40, 41, 42, 43, 44, 45]]}),
+    )
+    .unwrap();
+    s.execute("home.mergeCenter", json!({"range": "A3:A4"})).unwrap();
+    s.execute("home.mergeCenter", json!({"range": "C3:H3"})).unwrap();
+
+    for range in ["A3:A8,C3:H8", "A3:A8,C3:C8,D3:D8,E3:E8,F3:F8,G3:G8,H3:H8"] {
+        s.execute("insert.chart", json!({"range": range, "type": "column"})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        let chart = sh.charts.last().unwrap();
+        assert_eq!(chart.series.len(), 6, "range {range}");
+        for (i, col) in ['C', 'D', 'E', 'F', 'G', 'H'].into_iter().enumerate() {
+            assert_eq!(chart.series[i].name.as_deref(), Some(format!("Sheet1!${col}$4").as_str()), "range {range}");
+            assert_eq!(chart.series[i].categories.as_deref(), Some("Sheet1!$A$5:$A$8"), "range {range}");
+            assert_eq!(chart.series[i].values, format!("Sheet1!${col}$5:${col}$8"), "range {range}");
+        }
+        let resolved = gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart);
+        assert_eq!(resolved.categories, ["North", "South", "East", "West"]);
+        let names: Vec<_> = resolved.series.iter().map(|se| se.name.as_str()).collect();
+        assert_eq!(names, ["2020", "2021", "2022", "2023", "2024", "2025"]);
+    }
+}
+
+#[test]
 fn chart_category_axis_from_blank_corner_and_select_data() {
     // #287: numeric X values must be the category axis, not a series of their own.
     let mut s = s();

@@ -144,15 +144,60 @@ fn series_from_areas(sh: &Sheet, areas: &[RangeRef]) -> Result<(RangeRef, bool, 
     }
     let valid_shape = first.width() == 1
         && first.height() > 1
-        && areas.iter().skip(1).all(|area| area.width() == 1 && area.height() == first.height())
+        && areas.iter().skip(1).all(|area| area.height() == first.height())
         && first.iter().all(|cell| sh.value(cell).is_text() || sh.value(cell).is_empty());
     if !valid_shape {
         return Err(bad("insert.chart", "multi-area charts require a text category column followed by equal-height series columns"));
     }
-    let category = series_from_range(sh, first, false).into_iter().next().map(|series| series.values);
-    let mut series = Vec::with_capacity(areas.len() - 1);
+    let mut value_cols = Vec::new();
     for area in &areas[1..] {
-        let mut area_series = series_from_range(sh, *area, false);
+        for col in area.start.col..=area.end.col {
+            value_cols.push(RangeRef::new(CellRef::new(area.start.row, col), CellRef::new(area.end.row, col)));
+        }
+    }
+    // Multi-row heading: vertically merged category header (e.g. A3:A4) paired with non-empty
+    // series headers on the bottom row of that merge (e.g. years in C4:H4 under merged C3:H3).
+    let merged_header_rows = sh
+        .merge_at(first.start)
+        .map(|m| m.end.row.min(first.end.row) - first.start.row + 1)
+        .filter(|&rows| rows > 1 && rows < first.height())
+        .filter(|&rows| value_cols.iter().all(|col| !sh.value(CellRef::new(col.start.row + rows - 1, col.start.col)).is_empty()));
+    if let Some(header_rows) = merged_header_rows {
+        let q = gridcraft_formula::quote_sheet(&sh.name);
+        let abs = |r: RangeRef| {
+            format!(
+                "{q}!${}${}:${}${}",
+                gridcraft_core::col_to_letters(r.start.col),
+                r.start.row + 1,
+                gridcraft_core::col_to_letters(r.end.col),
+                r.end.row + 1
+            )
+        };
+        let abs1 = |c: CellRef| format!("{q}!${}${}", gridcraft_core::col_to_letters(c.col), c.row + 1);
+        let category = Some(abs(RangeRef::new(CellRef::new(first.start.row + header_rows, first.start.col), first.end)));
+        let series = value_cols
+            .into_iter()
+            .map(|col| Series {
+                name: Some(abs1(CellRef::new(col.start.row + header_rows - 1, col.start.col))),
+                categories: category.clone(),
+                values: abs(RangeRef::new(CellRef::new(col.start.row + header_rows, col.start.col), col.end)),
+                bubble_sizes: None,
+                color: None,
+                secondary: false,
+                kind: None,
+                quartiles: Default::default(),
+                smooth: false,
+                trendlines: Vec::new(),
+                number_format: None,
+                innermost_categories: false,
+            })
+            .collect();
+        return Ok((bounds, false, series));
+    }
+    let category = series_from_range(sh, first, false).into_iter().next().map(|series| series.values);
+    let mut series = Vec::with_capacity(value_cols.len());
+    for col in value_cols {
+        let mut area_series = series_from_range(sh, col, false);
         let Some(mut item) = area_series.pop() else {
             return Err(EngineError::Other("Select data for the chart first.".into()));
         };
