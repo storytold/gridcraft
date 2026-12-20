@@ -44,7 +44,9 @@ pub fn start() {
         // document and talks over DOM `CustomEvent`s on the canvas.
         let bridge = crate::host::Bridge::detect(&canvas);
         let app_bridge = bridge.clone();
-        let result = eframe::WebRunner::new()
+        let runner = eframe::WebRunner::new();
+        let api_runner = runner.clone();
+        let result = runner
             .start(
                 canvas,
                 options,
@@ -100,7 +102,14 @@ pub fn start() {
                         }
                         bridge.post_ready();
                     }
-                    crate::api::install(&mut app, cc.egui_ctx.clone());
+                    crate::api::install(&mut app, cc.egui_ctx.clone(), move |ctx| {
+                        // Borrow only for the synchronous drain. If the runner is busy the
+                        // request stays queued for the next poll or frame.
+                        if let Some(mut shell) = api_runner.app_mut::<WebShell>() {
+                            gridcraft_ui_egui::control::poll(&mut shell.app, ctx);
+                            shell.sync_host();
+                        }
+                    });
                     Ok(Box::new(WebShell { app, inbox, bridge: app_bridge, prefs }))
                 }),
             )
@@ -141,7 +150,19 @@ fn stored(key: &str) -> Option<String> {
     local_storage()?.get_item(key).ok()?
 }
 
+impl WebShell {
+    fn sync_host(&mut self) {
+        if let Some(bridge) = &self.bridge {
+            bridge.sync(&mut self.app);
+        }
+    }
+}
+
 impl eframe::App for WebShell {
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
         for f in dropped {
@@ -184,9 +205,7 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
-        if let Some(bridge) = &self.bridge {
-            bridge.sync(&mut self.app);
-        }
+        self.sync_host();
     }
 }
 
