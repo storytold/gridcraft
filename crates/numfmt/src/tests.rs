@@ -1247,3 +1247,10 @@ fn round_as_displayed_matches_excel() {
     assert_eq!(r("0", f64::MAX), f64::MAX);
     assert_eq!(r("0.0E+0", f64::MIN_POSITIVE), 2.2e-308);
 }
+
+#[test]
+fn selecting_a_date_section_does_not_wrap_a_negative_serial_positive() {
+    let fmt = NumberFormat::parse("yyyy-mm-dd");
+    let out = format_value_selecting(&Value::Number(-1.0), &fmt, S, 0.0);
+    assert_eq!(out.text, "########", "a negative rendering serial cannot become a positive date");
+}

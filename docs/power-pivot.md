@@ -261,7 +261,9 @@ window without that slice does not register them.
   after the column's summarization changed) the request errors instead of falling back to an
   explicit measure with the same caption. The Power Pivot window clears an implicit selection the
   refreshed status no longer lists and refuses a result that lacks `implicit: true` when it
-  evaluated an implicit selection. A unique
+  evaluated an implicit selection. DAX `DateTime` serials below 2 (0 = 1899-12-30,
+  1 = 1899-12-31) use the DAX calendar's ISO text under date formats; negative serials are not
+  dates and format as numbers. A unique
   implicit measure selected by caption alone (or by `{measure, table, column}`) returns
   `{value, display, implicit, aggregate, formula}` with no `format` field. `pivot` groups one
   measure by row fields and optional column fields; it returns a table, not a worksheet PivotTable,
