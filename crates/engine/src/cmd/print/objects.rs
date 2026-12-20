@@ -203,6 +203,17 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     pg.restore();
     // Only a projected 3-D card may leave the print block; ordinary floating shapes stay inside
     // the body so they cannot paint over repeated title rows or the top margin.
+    // Room the page must keep for required text: the front runs, drop shadows and outline copies
+    // of every 3-D text shape. Decorative extrusion copies may only spend what is left after them,
+    // so a later shape's front text still fits when earlier copies would otherwise exhaust the page.
+    let mut reserve: usize = sh
+        .shapes
+        .iter()
+        .map(|shp| {
+            let w = place(anchor_rect(sh, &shp.anchor)).2;
+            required_text_room(shp, w, b.scale, b.k)
+        })
+        .sum();
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
         if !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
@@ -242,7 +253,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             pg.restore();
             continue;
         }
-        draw_shape(pg, wb, shp, b, (x, y, w, h));
+        draw_shape(pg, wb, shp, b, (x, y, w, h), &mut reserve);
         pg.restore();
     }
     pg.save();
@@ -292,7 +303,7 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
     }
 }
 
-fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32)) {
+fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32), reserve: &mut usize) {
     let fill = rgb_of(shp.fill, wb);
     let line = rgb_of(shp.line, wb).filter(|_| !shp.format.no_line).map(|c| (c, (0.75 * b.k).max(0.25)));
     let angle = if shp.rotation.is_finite() { shp.rotation.to_radians() } else { 0.0 };
@@ -339,6 +350,8 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     let text_box_frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
     let card =
         shp.format.three_d.as_ref().filter(|_| (fill.is_some() || !text_box_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
+    // This shape's own required text is drawn below, so only later shapes still need the reserve.
+    *reserve = reserve.saturating_sub(required_text_room(shp, w, b.scale, b.k));
     let mut card_front = None;
     if let Some(td) = card {
         let base = fill.unwrap_or([0xC8, 0xC8, 0xC8]);
@@ -410,8 +423,11 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         if let Some(ext) = &extrusion {
             // Leave room for the front run and the other decorative passes before spending the
             // page's content budget on depth copies of this line.
-            let per_copy = l.text.len().saturating_mul(4).saturating_add(160).max(1);
-            let affordable = pg.content_room().saturating_sub(per_copy.saturating_mul(12)) / per_copy;
+            let per_copy = text_room(&l.text).max(1);
+            // Keep the current line's front, shadow and outline copies, and every later shape's
+            // required text, before spending the page's content budget on depth copies.
+            let line_room = per_copy.saturating_mul(12);
+            let affordable = pg.content_room().saturating_sub(*reserve).saturating_sub(line_room) / per_copy;
             let steps = ext.steps.min(affordable);
             // The extruder's depth offset is view-space: it travels with the shape's own
             // rotation but not with the camera, as the canvas's glyph sides extrude too.
@@ -446,8 +462,12 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         // Without an outline — and for every other shape — the configured colour keeps the text
         // visible instead of disappearing into the card.
         let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
-        let front = if hollow { card_front.unwrap_or([0xFF, 0xFF, 0xFF]) } else { color };
-        pg.text_transformed(at(0.0, 0.0), size, font, front, &l.text, l.direction);
+        // With no card there is nothing opaque to put inside the hollow letters: leave their
+        // interior unpainted so the cell behind shows through, as Excel's a:noFill run text does.
+        let front = if hollow { card_front } else { Some(color) };
+        if let Some(front) = front {
+            pg.text_transformed(at(0.0, 0.0), size, font, front, &l.text, l.direction);
+        }
         yy += size * 1.2;
     }
 }
@@ -484,6 +504,52 @@ fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], dep
     }
     for (pts, fill) in rim {
         pg.polygon(&pts, Some([fill[0], fill[1], fill[2]]), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_room_covers_a_font_run_per_character() {
+        // Alternating WinAnsi and CID characters make the writer start a font run for every
+        // character, so the old `4 * len + 160` bound (a whole encoded copy) was far too small.
+        let text = "aЖ".repeat(20);
+        let mut doc = gridcraft_pdf::PdfDoc::new();
+        let page = doc.add_page(200.0, 200.0);
+        let before = page.content_room();
+        page.text_transformed_artifact(
+            Affine { linear: [1.0, 0.0, 0.0, 1.0], origin: Point::new(10.0, 100.0) },
+            12.0,
+            Font::Helvetica,
+            [0, 0, 0],
+            &text,
+            TextDirection::Auto,
+        );
+        let used = before - page.content_room();
+        assert!(used > text.len() * 4 + 160, "the per-character runs exceed a single encoded copy: {used}");
+        assert!(used <= text_room(&text), "the budget bound covers the encoded run: {used} <= {}", text_room(&text));
+    }
+
+    #[test]
+    fn required_text_room_counts_the_shadow_and_outline_copies() {
+        let mut shp = gridcraft_model::Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: gridcraft_model::Anchor::default(),
+            fill: gridcraft_model::Color::Auto,
+            line: gridcraft_model::Color::Auto,
+            text: "AB".into(),
+            format: gridcraft_model::ShapeFormat::default(),
+            rotation: 0.0,
+            math: Default::default(),
+        };
+        let plain = required_text_room(&shp, 200.0, 1.0, 1.0);
+        shp.format.text_shadow = Some(gridcraft_model::Color::Rgb(0));
+        shp.format.text_outline = Some((gridcraft_model::Color::Rgb(0), 1.0));
+        let decorated = required_text_room(&shp, 200.0, 1.0, 1.0);
+        assert_eq!(decorated, plain * 10, "the shadow and eight outline copies hold their page room");
     }
 }
 

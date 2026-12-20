@@ -1677,3 +1677,74 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "/MediaBox [0 0 498.9 708.66]"));
 }
+
+#[test]
+fn hollow_wordart_without_a_card_leaves_the_cell_visible() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut s = s();
+    s.execute("home.fillColor", json!({"range": "A1:D6", "color": "#336699"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: gridcraft_core::CellRef::new(1, 1), width: 120.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Auto,
+            line: Color::Auto,
+            text: "HOLLOW".into(),
+            format: ShapeFormat {
+                text_outline: Some((Color::Rgb(0x000000), 1.5)),
+                three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(4.0), ..Sp3d::default() }, scene: None }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    let page = pdf_pages(&mut s).remove(0);
+    assert!(contains(page.as_bytes(), "HOLLOW"), "the WordArt still prints: {page}");
+    assert!(!contains(page.as_bytes(), "1 1 1 rg"), "a hollow front with no card keeps the cell visible: {page}");
+}
+
+/// A card at zero depth with a rotated camera still has to sit under its front text.
+fn zero_depth_page(rotation: Option<f32>) -> String {
+    use gridcraft_model::{Anchor, Camera3d, Color, Rotation3d, Scene3d, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut s = s();
+    s.execute("pageLayout.pageSetup", json!({"printArea": "A1:F8"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().shapes.push(Shape {
+            id: 1,
+            kind: ShapeKind::WordArt,
+            anchor: Anchor { cell: gridcraft_core::CellRef::new(1, 1), width: 120.0, height: 40.0, ..Anchor::default() },
+            fill: Color::Rgb(0xC8C8C8),
+            line: Color::Auto,
+            text: "D".into(),
+            format: ShapeFormat {
+                three_d: Some(Shape3d {
+                    format: Sp3d { extrusion_height: Some(0.0), ..Sp3d::default() },
+                    scene: Some(Scene3d {
+                        camera: Camera3d {
+                            preset: "orthographicFront".into(),
+                            rotation: rotation.map(|z| Rotation3d { x: 0.0, y: 0.0, z }),
+                            ..Camera3d::default()
+                        },
+                        ..Scene3d::default()
+                    }),
+                }),
+                ..ShapeFormat::default()
+            },
+            rotation: 0.0,
+            math: Default::default(),
+        });
+    }
+    pdf_pages(&mut s).remove(0)
+}
+
+#[test]
+fn zero_depth_wordart_draws_the_projected_card_face() {
+    let flat = zero_depth_page(None);
+    let turned = zero_depth_page(Some(30.0));
+    let fills = |page: &str| page.matches(" f\n").count();
+    assert_eq!(fills(&turned), fills(&flat) + 1, "zero depth still projects the face under the text:\n{turned}");
+}
