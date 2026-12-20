@@ -1592,8 +1592,15 @@ fn read_pattern(fill: &El) -> Option<ChartPattern> {
 /// One `a:gs` gradient stop: its position in permille, colour, and optional 0–100 opacity.
 fn read_gradient_stop(gs: &El) -> Option<ChartGradientStop> {
     let pos = gs.attr_u32("pos")?;
-    let color = gs.child("srgbClr")?;
-    let rgb = Color::from_hex(color.attr("val")?)?.resolve(&Default::default())?;
+    let color = ["srgbClr", "schemeClr", "sysClr"].iter().find_map(|tag| gs.child(tag))?;
+    let rgb = crate::drawing::dml_color(gs)?.resolve(&Default::default())?;
+    // Shade modifiers are part of the stop colour: apply them before storing the RGB.
+    let modifier = |name: &str, default: f32| {
+        color.child_val(name).and_then(|value| value.parse::<f32>().ok()).map(|value| value / 100_000.0).unwrap_or(default)
+    };
+    let lum_mod = modifier("lumMod", 1.0).clamp(0.0, 1.0);
+    let lum_off = modifier("lumOff", 0.0).clamp(0.0, 1.0);
+    let rgb = rgb.map(|channel| ((channel as f32) * lum_mod + 255.0 * lum_off).round().clamp(0.0, 255.0) as u8);
     let alpha = color.child_val("alpha").and_then(|value| value.parse::<f32>().ok()).map(|value| (value / 1000.0).round().clamp(0.0, 100.0) as u8);
     // `a:gs@pos` is in 1000ths of a percent; the model keeps permille.
     // Clamp before the rounding offset: a hostile `4294967295` position overflows `pos + 50`.
