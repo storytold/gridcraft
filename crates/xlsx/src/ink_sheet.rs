@@ -685,9 +685,6 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
     let mut deferred_bytes = 0usize;
     let deferred_limit = deferred_bytes_limit();
     for key in deferred_keys {
-        if used.contains(&key) {
-            continue;
-        }
         let trace = traces.remove(&key);
         let extras = ink.remove(&key);
         if trace.is_none() && extras.is_none() {
@@ -711,6 +708,9 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
     if !deferred.traces.is_empty() || !deferred.ink.is_empty() {
         let json =
             serde_json::to_string(&deferred).map_err(|e| IoError::Format(format!("could not store the GridCraft ink deferred records: {e}")))?;
+        if json.len() > deferred_limit {
+            return Err(IoError::TooLarge(format!("the GridCraft ink sheet's deferred recovery records exceed the {deferred_limit}-byte budget")));
+        }
         wb.ink_pending = Some(std::sync::Arc::from(json));
     }
     Ok(outcome)

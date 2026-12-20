@@ -382,27 +382,27 @@ fn upload(ctx: &egui::Context, image: &image::RgbaImage) -> TextureHandle {
     ctx.load_texture("ink texture", color, options)
 }
 
+/// The texture upload and its repeat geometry a ribbon mesh draws with.
+pub(crate) struct MeshTexture {
+    pub id: TextureId,
+    pub aspect: f32,
+    pub tile: f32,
+}
+
 /// A mesh that paints a textured stroke through `pts` (screen points): the pattern is one repeat
 /// across the stroke (`width`), `tile` points per repeat along it, and `tex_aspect` (height over
 /// width) keeps a non-square image from stretching. `tint` multiplies the pattern, so the brush
 /// colour still colours a textured pen.
 pub(crate) fn stroke_mesh(pts: &[Pos2], width: f32, tint: Color32, tex_id: TextureId, tex_aspect: f32, tile: f32) -> egui::Mesh {
-    ribbon_mesh(pts, width, |_| width, None, tint, tex_id, tex_aspect, tile)
+    let texture = MeshTexture { id: tex_id, aspect: tex_aspect, tile };
+    ribbon_mesh(pts, width, |_| width, None, tint, texture)
 }
 
 /// A [`stroke_mesh`] that tiles by a precomputed travelled distance for each point, so a stroke
 /// simplified from a longer path (a retraced or densely sampled one) keeps the pattern's phase at
 /// every point it kept instead of recomputing a shorter length across the simplified segments.
-pub(crate) fn stroke_mesh_travelled(
-    pts: &[Pos2],
-    travel: &[f32],
-    width: f32,
-    tint: Color32,
-    tex_id: TextureId,
-    tex_aspect: f32,
-    tile: f32,
-) -> egui::Mesh {
-    ribbon_mesh(pts, width, |_| width, Some(travel), tint, tex_id, tex_aspect, tile)
+pub(crate) fn stroke_mesh_travelled(pts: &[Pos2], travel: &[f32], width: f32, tint: Color32, texture: MeshTexture) -> egui::Mesh {
+    ribbon_mesh(pts, width, |_| width, Some(travel), tint, texture)
 }
 
 /// A [`stroke_mesh`] whose ribbon takes one width per point, for a Fountain or Brush Pen's
@@ -417,7 +417,8 @@ pub(crate) fn tapered_stroke_mesh(
     tex_aspect: f32,
     tile: f32,
 ) -> egui::Mesh {
-    ribbon_mesh(pts, width, |i| widths.get(i).copied().unwrap_or(width), None, tint, tex_id, tex_aspect, tile)
+    let texture = MeshTexture { id: tex_id, aspect: tex_aspect, tile };
+    ribbon_mesh(pts, width, |i| widths.get(i).copied().unwrap_or(width), None, tint, texture)
 }
 
 /// [`tapered_stroke_mesh`] with a precomputed travelled distance per point, as
@@ -428,23 +429,13 @@ pub(crate) fn tapered_stroke_mesh_travelled(
     width: f32,
     widths: &[f32],
     tint: Color32,
-    tex_id: TextureId,
-    tex_aspect: f32,
-    tile: f32,
+    texture: MeshTexture,
 ) -> egui::Mesh {
-    ribbon_mesh(pts, width, |i| widths.get(i).copied().unwrap_or(width), Some(travel), tint, tex_id, tex_aspect, tile)
+    ribbon_mesh(pts, width, |i| widths.get(i).copied().unwrap_or(width), Some(travel), tint, texture)
 }
 
-fn ribbon_mesh(
-    pts: &[Pos2],
-    width: f32,
-    width_at: impl Fn(usize) -> f32,
-    travel: Option<&[f32]>,
-    tint: Color32,
-    tex_id: TextureId,
-    tex_aspect: f32,
-    tile: f32,
-) -> egui::Mesh {
+fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel: Option<&[f32]>, tint: Color32, texture: MeshTexture) -> egui::Mesh {
+    let MeshTexture { id: tex_id, aspect: tex_aspect, tile } = texture;
     let mut mesh = egui::Mesh::with_texture(tex_id);
     if pts.len() < 2 || !width.is_finite() || width <= 0.0 || !tile.is_finite() || tile <= 0.0 {
         return mesh;

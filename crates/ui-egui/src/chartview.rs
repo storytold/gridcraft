@@ -1005,6 +1005,7 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<us
         let (Some(a), Some(b)) = (unit(mid - prev), unit(next - mid)) else { continue };
         if (a + b).length() <= 1e-3 {
             let at = kept[q];
+            shoulders.push(at);
             if at > 0 {
                 shoulders.push(at - 1);
             }
@@ -1065,12 +1066,13 @@ pub(crate) fn textured_mesh(pts: &[Pos2], stroke: TexturedStroke<'_>) -> egui::M
     let idx = with_reversal_shoulders(pts, sample_indices(pts, taper, Some(&travel), MAX_PAINT_POINTS), MAX_PAINT_POINTS);
     let kept_travel: Vec<f32> = idx.iter().map(|i| travel[*i]).collect();
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
+    let texture = crate::ink_textures::MeshTexture { id: texture, aspect, tile };
     match tool {
         gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen => {
             let widths = ink_pressure_widths_at(&idx, total, width, pressure);
-            crate::ink_textures::tapered_stroke_mesh_travelled(&pts, &kept_travel, width, &widths, tint, texture, aspect, tile)
+            crate::ink_textures::tapered_stroke_mesh_travelled(&pts, &kept_travel, width, &widths, tint, texture)
         }
-        _ => crate::ink_textures::stroke_mesh_travelled(&pts, &kept_travel, width, tint, texture, aspect, tile),
+        _ => crate::ink_textures::stroke_mesh_travelled(&pts, &kept_travel, width, tint, texture),
     }
 }
 
@@ -1437,6 +1439,24 @@ pub(crate) mod tests {
         let t = (190.0 - seg[0].pos.x) / (seg[2].pos.x - seg[0].pos.x);
         let width = w0 + (w1 - w0) * t;
         assert!((width - 2.0).abs() < 0.05, "full stroke width at x=190, not {width}");
+    }
+
+    /// A reversal kept by the sampler stays in the mesh with its shoulders when the point budget
+    /// is saturated, instead of being evicted while only its width-localising neighbours remain.
+    #[test]
+    fn a_budget_saturated_eviction_keeps_the_reversal_and_its_shoulders() {
+        let mut pts: Vec<Pos2> = (0..=100).map(|i| pos2(i as f32, 0.0)).collect();
+        pts.extend((0..=350).map(|i| pos2(99.0 - i as f32, 0.0)));
+        let mut kept = vec![0, 50, 100, 150];
+        kept.extend(200..452);
+        kept.sort_unstable();
+        let out = with_reversal_shoulders(&pts, kept, MAX_PAINT_POINTS);
+        assert_eq!(out.len(), MAX_PAINT_POINTS);
+        for i in [99, 100, 101] {
+            assert!(out.contains(&i), "reversal point {i} must stay with its shoulders: {:?}", out.windows(2).min());
+        }
+        let (min, max) = out.iter().copied().fold((usize::MAX, 0), |(lo, hi), i| (lo.min(i), hi.max(i)));
+        assert!(min == 0 && max == 451, "the endpoints also stay: {min}..{max}");
     }
 
     /// Even when the retained-point budget runs out, the simplified mesh tiles by the original

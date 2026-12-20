@@ -882,6 +882,73 @@ fn deferred_records_past_the_budget_refuse_the_open() {
     assert!(err.to_string().contains("deferred"), "{err}");
 }
 
+/// Two fallback pictures sharing one key still defer the key when the second is refused, so
+/// deleting the recovered shape does not lose the trace the remaining picture needs; the
+/// deferred field also survives a Workbook JSON round trip.
+#[test]
+fn a_refused_duplicate_key_picture_keeps_its_deferred_record() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.shapes.push(ink_shape(1, key));
+        sheet.shapes.push(ink_shape(2, key));
+    }
+    let original = wb.sheets[0].shapes[0].clone();
+    let bytes = write_xlsx(&wb).expect("writes");
+    let legacy = legacy_picture_save(&bytes);
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(80)));
+    let (back, _) = read_xlsx(&legacy).expect("reads");
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    assert_eq!(back.sheets[0].shapes.len(), 1);
+    assert_eq!(back.sheets[0].images.len(), 1);
+    assert!(back.ink_pending.is_some(), "the refused duplicate-key picture defers its trace");
+    let json = serde_json::to_string(&back).expect("serialises to JSON");
+    let mut back: Workbook = serde_json::from_str(&json).expect("reads the JSON back");
+    assert!(back.ink_pending.is_some(), "the deferred records survive the JSON round trip");
+    Arc::make_mut(&mut back.sheets[0]).shapes.clear();
+    let saved = write_xlsx(&back).expect("saves");
+    let (again, report) = read_xlsx(&saved).expect("reopens");
+    assert_eq!(again.sheets[0].shapes.len(), 1);
+    assert_eq!(again.sheets[0].shapes[0].text, original.text);
+    assert!(again.sheets[0].images.is_empty());
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+/// The deferred budget is checked against the serialized JSON length, not only the raw estimate:
+/// control characters escape to six bytes each, pushing the stored payload over the limit.
+#[test]
+fn deferred_records_measure_the_serialized_size_against_the_budget() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.images.push(Image {
+            id: 1,
+            anchor: Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute },
+            data: Arc::new(Vec::new()),
+            mime: "image/png".into(),
+            alt: fallback_descr(key),
+        });
+    }
+    let trace = InkTrace {
+        anchor: Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute },
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        rotation: 0.0,
+        text: "\u{1}".repeat(1000),
+        style: InkStyle { key: Some(key.into()), ..Default::default() },
+    };
+    let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(0)));
+    crate::ink_sheet::DEFERRED_BUDGET_FOR_TEST.with(|c| c.set(Some(2000)));
+    let err = crate::ink_sheet::apply_to_workbook(&mut wb, data).expect_err("serialized escapes exceed the budget");
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    crate::ink_sheet::DEFERRED_BUDGET_FOR_TEST.with(|c| c.set(None));
+    assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+    assert!(err.to_string().contains("deferred"), "{err}");
+}
+
 /// The generated hidden sheet's cells spend the workbook-wide cell budget the reader enforces
 /// before it recognizes the ink extension.
 #[test]

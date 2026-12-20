@@ -298,12 +298,12 @@ pub struct Workbook {
     /// written only while this list (or per-stroke ink data Excel can't hold) is not empty.
     #[serde(default, deserialize_with = "crate::ink::deserialize_store", skip_serializing_if = "Vec::is_empty")]
     pub ink_textures: Vec<crate::ink::InkTexture>,
-    /// GridCraft-only ink records (hidden-sheet traces and extras) the XLSX reader could not
-    /// recover into strokes because its fallback-picture clone budget was spent, serialized by the
-    /// xlsx extension. The xlsx writer merges them into its one hidden ink sheet so a later open
-    /// recovers them; runtime-only, like [`Workbook::preserved`], and shared so undo snapshots do
-    /// not copy it.
-    #[serde(skip)]
+    /// GridCraft-only ink records (hidden-sheet traces and extras) the reader could not recover
+    /// into strokes because its fallback-picture clone budget was spent, serialized by the xlsx
+    /// extension. The xlsx writer merges them into its one hidden ink sheet so a later open
+    /// recovers them; JSON saves too, so a native save keeps the deferred records. Shared so undo
+    /// snapshots do not copy it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ink_pending: Option<Arc<str>>,
     /// VBA project (`xl/vbaProject.bin`) carried through unchanged. GridCraft does not run
     /// macros; the blob is preserved so that saving a macro-enabled workbook never destroys the
