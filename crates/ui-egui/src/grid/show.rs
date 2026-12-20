@@ -244,7 +244,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     if geo.paper.is_some() {
         crate::paper_view::paint_rulers(app, &painter, rect, &geo, &t);
     }
-    show_grid_interactions(app, ui, &resp, &geo, sh, &wb, &mut cf, label_hit.hit(&painter));
+    show_grid_interactions(app, ui, &resp, &geo, sh, &wb, InteractionInput { cf: &mut cf, label_hit: label_hit.hit(&painter) });
     // Keep the cache for the next frame; the interactions above still need it this frame.
     app.grid.cf = cf_sheet.map(|s| (s, cf));
     let track_x = vertical_scroll_track(available, rect, rtl);
@@ -369,6 +369,13 @@ impl<F: Fn(&mut SheetApp, egui::Vec2) -> Geo> ActiveCellVisibility<'_, F> {
     }
 }
 
+/// The two pieces of this frame's draw pass the interactions need: the conditional-format cache
+/// and the label the pointer is over (from the painter pass).
+struct InteractionInput<'a> {
+    cf: &'a mut CfCache,
+    label_hit: Option<super::CellRef>,
+}
+
 fn show_grid_interactions(
     app: &mut SheetApp,
     ui: &mut egui::Ui,
@@ -376,9 +383,9 @@ fn show_grid_interactions(
     geo: &Geo,
     sh: &Sheet,
     wb: &Workbook,
-    cf: &mut CfCache,
-    label_hit: Option<super::CellRef>,
+    input: InteractionInput<'_>,
 ) {
+    let InteractionInput { cf, label_hit } = input;
     let window = app.session.active_window();
     let previous_popups = (app.grid.filter_menu, app.grid.list_picker, app.grid.header_menu, app.grid.fill_menu);
     // A pan the grid never saw end (it was hidden mid-drag) must not swallow the next press.
