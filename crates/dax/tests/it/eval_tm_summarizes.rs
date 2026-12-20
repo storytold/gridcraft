@@ -1030,6 +1030,13 @@ mod inner {
     }
 
     #[test]
+    fn summarize_keeps_the_related_column_filter_for_extension_expressions() {
+        let table = eval_table("SUMMARIZE(Sales, Products[Category], \"C\", SELECTEDVALUE(Products[Category]))").expect("related selectedvalue");
+        assert_columns(&table, &["Category", "C"]);
+        assert_eq!(table.rows, vec![vec![text("Devices"), text("Devices")], vec![text("Hardware"), text("Hardware")]]);
+    }
+
+    #[test]
     fn summarize_groups_an_orphan_foreign_key_under_the_related_tables_blank_member() {
         // A fact row no relationship matches belongs to the related table's blank member, and the
         // blank group still covers that row's measure.

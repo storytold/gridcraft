@@ -71,8 +71,15 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     // cache reuses maps across evaluations while staying within `MAX_PARENT_ENTRIES` IDs. Both
     // hand out `Arc` copies, so a lookup never clones the map itself.
     let columns = (id_table, id_column, parent_column);
-    let scratch: ParentScratch =
-        ev.memoized(PARENT_SCRATCH_TAG, || Arc::new(Mutex::new(VecDeque::new())), |scratch| Ok::<ParentScratch, EvalError>(Arc::clone(scratch)))?;
+    let scratch_map: ParentScratchMap = ev.memoized(
+        PARENT_SCRATCH_TAG,
+        || Arc::new(Mutex::new(std::collections::HashMap::new())),
+        |map| Ok::<ParentScratchMap, EvalError>(Arc::clone(map)),
+    )?;
+    let scratch: ParentScratch = {
+        let mut guard = scratch_map.lock().unwrap_or_else(|poison| poison.into_inner());
+        Arc::clone(guard.entry(std::thread::current().id()).or_insert_with(|| Arc::new(Mutex::new(ParentScratchCache::default()))))
+    };
     let retained: ParentCache =
         ev.memoized(PARENT_RETAINED_TAG, || Arc::new(Mutex::new(VecDeque::new())), |cache| Ok::<ParentCache, EvalError>(Arc::clone(cache)))?;
     let parents: Arc<ParentMap> =
@@ -124,7 +131,16 @@ type ParentCache = Arc<Mutex<ParentEntries>>;
 /// public entry points clear this slot on entry and exit, so a map never outlives the calculation
 /// that built it; the ordered cache bounds its total memory separately from cell/row counts.
 type ParentScratchEntries = VecDeque<(ParentKey, ParentOutcome)>;
-type ParentScratch = Arc<Mutex<ParentScratchEntries>>;
+#[derive(Default)]
+pub(crate) struct ParentScratchCache {
+    entries: ParentScratchEntries,
+    /// Hierarchies refused by the scratch budget in this evaluation, so an `IFERROR`-caught
+    /// refusal is returned again instead of rebuilding the rejected map on every row.
+    refused: BTreeSet<ParentKey>,
+}
+pub(crate) type ParentScratch = Arc<Mutex<ParentScratchCache>>;
+/// Each thread/evaluation owns its scratch budget; pivot cells rendered on one thread share it.
+pub(crate) type ParentScratchMap = Arc<Mutex<std::collections::HashMap<std::thread::ThreadId, ParentScratch>>>;
 /// Scratch entries bound, counted in IDs like the retained cache. One map larger than the bound
 /// is still kept alone so evaluating a huge hierarchy builds it once per evaluation/render.
 const MAX_PARENT_SCRATCH_ENTRIES: usize = MAX_PARENT_ENTRIES;
@@ -149,7 +165,7 @@ fn outcome_weight(outcome: &ParentOutcome) -> usize {
 /// so a working set larger than the retained budget builds each map once instead of rebuilding on
 /// every row. The retained cache is reused across evaluations when the map fits its budget.
 fn parent_map_for(
-    scratch: &Mutex<ParentScratchEntries>,
+    scratch: &Mutex<ParentScratchCache>,
     retained: &Mutex<ParentEntries>,
     budget: usize,
     key: ParentKey,
@@ -157,10 +173,13 @@ fn parent_map_for(
 ) -> ParentOutcome {
     {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(position) = guard.iter().position(|(known, _)| *known == key)
-            && let Some((_, outcome)) = guard.remove(position)
+        if guard.refused.contains(&key) {
+            return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
+        }
+        if let Some(position) = guard.entries.iter().position(|(known, _)| *known == key)
+            && let Some((_, outcome)) = guard.entries.remove(position)
         {
-            guard.push_back((key, outcome.clone()));
+            guard.entries.push_back((key, outcome.clone()));
             return outcome;
         }
     }
@@ -170,7 +189,8 @@ fn parent_map_for(
     };
     if let Some(outcome) = reused {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &outcome)?;
+        // A retained map adds no new memory; reuse it even if the scratch budget is already full.
+        let _ = admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &outcome);
         return outcome;
     }
     let built = build();
@@ -187,20 +207,21 @@ fn parent_map_for(
 
 /// Adds or renews one hierarchy in the evaluation scratch cache within `budget` IDs. A single
 /// hierarchy larger than the budget is kept alone (evaluating it needs its map); a working set of
-/// several hierarchies that exceeds the budget returns a clear error instead of evicting and
-/// rebuilding every map on every row.
-fn admit_parent_scratch(cache: &mut ParentScratchEntries, budget: usize, key: ParentKey, outcome: &ParentOutcome) -> Result<(), EvalError> {
-    if let Some(position) = cache.iter().position(|(known, _)| *known == key) {
-        cache.remove(position);
+/// several hierarchies that exceeds the budget returns a clear error and records the refusal for
+/// this evaluation instead of evicting and rebuilding every map on every row.
+fn admit_parent_scratch(cache: &mut ParentScratchCache, budget: usize, key: ParentKey, outcome: &ParentOutcome) -> Result<(), EvalError> {
+    if let Some(position) = cache.entries.iter().position(|(known, _)| *known == key) {
+        cache.entries.remove(position);
     }
     let incoming = outcome_weight(outcome);
-    let retained: usize = cache.iter().map(|(_, existing)| outcome_weight(existing)).sum();
+    let retained: usize = cache.entries.iter().map(|(_, existing)| outcome_weight(existing)).sum();
     // An empty cache always accepts the first map, even one larger than the budget (evaluating a
     // single huge hierarchy still needs its map); a second map that would overflow the budget errors.
-    if !cache.is_empty() && retained.saturating_add(incoming) > budget {
+    if !cache.entries.is_empty() && retained.saturating_add(incoming) > budget {
+        cache.refused.insert(key);
         return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
     }
-    cache.push_back((key, outcome.clone()));
+    cache.entries.push_back((key, outcome.clone()));
     Ok(())
 }
 
@@ -372,21 +393,40 @@ mod tests {
 
     #[test]
     fn scratch_cache_bounds_memory_and_keeps_one_oversized_map() {
-        let mut scratch = VecDeque::new();
+        let mut scratch = ParentScratchCache::default();
         admit_parent_scratch(&mut scratch, 2, (0, 0, 1), &map_of(2)).expect("first map fits");
-        assert_eq!(scratch.len(), 1);
+        assert_eq!(scratch.entries.len(), 1);
         let error = admit_parent_scratch(&mut scratch, 2, (0, 0, 2), &map_of(2)).expect_err("working set over budget errors");
         assert!(error.message.contains("memory budget"), "{error}");
-        assert_eq!(scratch.len(), 1, "the refused map leaves the cache unchanged");
-        let mut oversized = VecDeque::new();
+        assert_eq!(scratch.entries.len(), 1, "the refused map leaves the cache unchanged");
+        assert!(scratch.refused.contains(&(0, 0, 2)), "the refusal is remembered for the evaluation");
+        let mut oversized = ParentScratchCache::default();
         admit_parent_scratch(&mut oversized, 2, (0, 0, 3), &map_of(3)).expect("one oversized map is kept alone");
-        assert_eq!(oversized.len(), 1, "one oversized map is kept alone");
-        assert_eq!(oversized[0].0, (0, 0, 3));
+        assert_eq!(oversized.entries.len(), 1, "one oversized map is kept alone");
+        assert_eq!(oversized.entries[0].0, (0, 0, 3));
+    }
+
+    #[test]
+    fn scratch_budget_refusal_is_returned_before_rebuilding() {
+        let scratch = Mutex::new(ParentScratchCache::default());
+        let retained = Mutex::new(VecDeque::new());
+        {
+            let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+            admit_parent_scratch(&mut guard, 2, (0, 0, 1), &map_of(2)).expect("first fits");
+            let _ = admit_parent_scratch(&mut guard, 2, (0, 0, 2), &map_of(2)).expect_err("second refuses");
+        }
+        let built = std::sync::atomic::AtomicBool::new(false);
+        let outcome = parent_map_for(&scratch, &retained, 2, (0, 0, 2), || {
+            built.store(true, std::sync::atomic::Ordering::SeqCst);
+            map_of(2)
+        });
+        assert!(outcome.is_err());
+        assert!(!built.load(std::sync::atomic::Ordering::SeqCst), "a refused hierarchy is not rebuilt");
     }
 
     #[test]
     fn parent_maps_build_once_per_evaluation_when_the_working_set_exceeds_the_retained_budget() {
-        let scratch = Mutex::new(VecDeque::new());
+        let scratch = Mutex::new(ParentScratchCache::default());
         let retained = Mutex::new(VecDeque::new());
         let mut builds = 0usize;
         let keys = [(0, 0, 1), (0, 1, 2), (0, 2, 3)];
@@ -402,6 +442,6 @@ mod tests {
         }
         assert_eq!(builds, 3, "each hierarchy is built once in the evaluation, not once per row");
         assert_eq!(retained.lock().expect("retained lock").len(), 1, "the retained cache stays within its budget");
-        assert_eq!(scratch.lock().expect("scratch lock").len(), 3, "the evaluation scratch keeps the whole working set");
+        assert_eq!(scratch.lock().expect("scratch lock").entries.len(), 3, "the evaluation scratch keeps the whole working set");
     }
 }

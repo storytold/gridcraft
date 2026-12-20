@@ -787,7 +787,18 @@ impl<'a> Evaluator<'a> {
     /// hierarchy map never outlives the calculation that built it.
     fn reset_parent_scratch(&self) {
         let mut memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
-        memo.remove(parent_child::PARENT_SCRATCH_TAG);
+        let key = std::thread::current().id();
+        let mut empty = false;
+        if let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG)
+            && let Some(map) = slot.downcast_ref::<parent_child::ParentScratchMap>()
+        {
+            let mut guard = map.lock().unwrap_or_else(|poison| poison.into_inner());
+            guard.remove(&key);
+            empty = guard.is_empty();
+        }
+        if empty {
+            memo.remove(parent_child::PARENT_SCRATCH_TAG);
+        }
     }
 
     pub fn evaluate_with(&self, expr: &BoundExpr, filters: FilterContext) -> Result<Scalar, EvalError> {

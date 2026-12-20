@@ -811,9 +811,10 @@ fn prepare_group(
         }
         let keys: BTreeSet<ScalarKey> = std::iter::once(folded_key(&ScalarKey::from(value))).collect();
         // A related column's value propagates through every relationship chain to the source
-        // table; when the exact source rows are already installed, rely on those rows instead
-        // so an alternative chain that does not match the row cannot remove it.
-        if !on_source && rows_filter_installed {
+        // table; when the exact source rows are already installed and several eligible chains
+        // reach the related table, the column filter would let a non-matching chain remove the
+        // row. With one chain the related filter is still needed for extension expressions.
+        if !on_source && rows_filter_installed && related_links(ev, &group.source, column.table, column.column, &filters).len() > 1 {
             continue;
         }
         filters.set(column.table, column.column, keys.clone());
