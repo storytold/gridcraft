@@ -304,6 +304,9 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                 for (i, name) in names.iter().enumerate() {
                     sh.set_value(CellRef::new(start, c0 + i as u32), gridcraft_core::Value::text(name.as_str()));
                 }
+                // The shift moved other records (and any filtered table below) down: their filters
+                // must hide the same records again, not the rows those records used to sit on.
+                crate::cmd::data::reapply_sheet_filters(&mut cx.wb, si);
                 inserted = true;
             }
         } else {

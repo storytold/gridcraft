@@ -2955,6 +2955,33 @@ fn a_reopened_file_keeps_a_row_hidden_by_hand_when_a_filter_also_hides_it() {
     assert!(sh.is_row_hidden(2), "the row the user hid by hand stays hidden after the filter is cleared");
 }
 
+/// A collapsed outline owns its detail rows on import: a filter that also excluded one must not
+/// reveal it when it is cleared, or the row would show while the outline still says collapsed.
+#[test]
+fn a_reopened_file_keeps_an_outline_hidden_row_a_filter_also_hides() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"], ["c"], ["d"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A5", "header": true, "name": "T"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["a".into()], blanks: false, identities: vec![] })];
+        // Rows 3 and 4 are the collapsed group's detail; row 5 is its summary (the + button).
+        for row in 2..=3 {
+            let e = sh.rows.entry(row).or_default();
+            e.hidden = true;
+            e.outline = 1;
+        }
+        sh.rows.entry(4).or_default().collapsed = true;
+    }
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    s.execute("file.open", json!({"name": "t.xlsx", "base64": r["base64"].as_str().unwrap()})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(2) && sh.is_row_hidden(3), "the collapsed outline keeps its detail hidden");
+}
+
 /// A filter only claims the hidden rows inside its own range: a row the user hid by hand in
 /// another table's rows stays the user's, so clearing that table's filter leaves it hidden.
 #[test]
@@ -2987,6 +3014,28 @@ fn a_reopened_file_does_not_let_a_filter_claim_a_row_outside_its_range() {
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(sh.is_row_hidden(4), "the row hidden by hand stays hidden");
     assert!(!sh.is_row_hidden(5), "the row U's filter hid comes back");
+}
+
+/// An explicit range that misses the table under the active cell does not clear that table's
+/// filter: the caller named what to filter.
+#[test]
+fn data_filter_with_a_range_outside_the_selected_table_keeps_that_tables_filter() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "T"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["a".into()], blanks: false, identities: vec![] })];
+        sh.rows.entry(2).or_default().hidden = true;
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({"range": "D1:D3"})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert_eq!(sh.tables[0].filter.len(), 1, "the table's filter is not the range's target");
+    assert!(sh.is_row_hidden(2), "the row it hid stays hidden");
+    assert_eq!(sh.autofilter.as_ref().map(|a| a.range.a1()), Some("D1:D3".into()));
 }
 
 /// A Top10 filter's threshold comes from every row it covers, so the row it hid is not read back
@@ -3056,6 +3105,32 @@ fn opening_a_sparse_workbook_does_not_scan_the_declared_span_of_top10_filters() 
     assert!(back.sheet(0).unwrap().is_row_hidden(1), "the hidden row is still hidden");
     // Scanning the declared span for each of the 200 criteria took tens of seconds.
     assert!(took < std::time::Duration::from_secs(5), "opening took {took:?}");
+}
+
+/// Inserting a header row shifts the records below it; another filtered table below must hide the
+/// same records at their new rows, not the old row numbers.
+#[test]
+fn table_header_on_reapplies_a_shifted_tables_filter_to_its_moved_records() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], [null], ["G"], ["a"], ["b"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A2", "header": true, "name": "T"})).unwrap();
+    s.execute("insert.table", json!({"range": "A4:A6", "header": true, "name": "U"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        // T starts in row 1 with no header: turning the header on must insert a row.
+        sh.tables[0].header_row = false;
+        sh.tables[0].filter_button = false;
+        sh.tables[1].filter = vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["a".into()], blanks: false, identities: vec![] })];
+        sh.rows.entry(5).or_default().hidden = true; // b, U's filtered row
+    }
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("table.headerRow", json!({"table": "T", "on": true})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert_eq!(sh.tables[1].range.a1(), "A5:A7", "U moved down a row");
+    assert!(!sh.is_row_hidden(5), "the record that now sits on row 6 passes U's filter");
+    assert!(sh.is_row_hidden(6), "b moved to row 7 and is still hidden");
 }
 
 /// A sheet AutoFilter over part of a table is the table's filter: the install path takes it, so

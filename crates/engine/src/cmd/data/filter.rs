@@ -14,7 +14,13 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
     // The active cell belongs to the active sheet: on another sheet the table is the one at `range`.
     let at = if sheet == s.doc()?.wb.active_sheet() { s.doc()?.selection.active } else { r.start };
     let has = s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.autofilter.is_some());
-    let ti = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.tables.iter().position(|t| t.range.contains(at)));
+    // An explicit range that misses the table under the active cell is not that table's to clear:
+    // the caller named the filter's target.
+    let ti = s
+        .doc()?
+        .wb
+        .sheet(sheet)
+        .and_then(|sh| sh.tables.iter().position(|t| t.range.contains(at) && (p.get("range").is_none() || t.range.intersects(&r))));
     if let Some(ti) = ti {
         // An explicit range over part of the table is refused, as when installing a filter on it.
         if p.get("range").is_some()
@@ -719,6 +725,16 @@ pub(crate) fn grow_autofilter(sh: &mut Sheet, at: CellRef) {
 pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     let Some(af) = wb.sheet(sheet).and_then(|sh| sh.autofilter.clone()) else { return };
     apply_criteria_range(wb, sheet, af.range, &af.criteria);
+}
+
+/// Re-evaluates every active filter on the sheet (the sheet AutoFilter and each table's criteria)
+/// after a structural edit moved its rows: filter-held visibility follows the records, not the row
+/// numbers they used to have. Manually hidden rows stay hidden.
+pub(crate) fn reapply_sheet_filters(wb: &mut Workbook, sheet: usize) {
+    let Some(specs) = wb.sheet(sheet).map(collect_sheet_filters) else { return };
+    for (range, criteria) in specs {
+        apply_criteria_range(wb, sheet, range, &criteria);
+    }
 }
 
 /// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.

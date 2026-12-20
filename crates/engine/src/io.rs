@@ -37,7 +37,12 @@ fn mark_manual_hides(wb: &mut Workbook) {
         let mut by_filter: HashSet<u32> = HashSet::new();
         {
             let mut excludes = |range: RangeRef, criteria: &[(u32, gridcraft_model::FilterCriterion)]| {
-                by_filter.extend(crate::cmd::data::criteria_hide_candidate_rows(wb, sh, range, criteria, &hidden));
+                // Only hidden rows inside this filter's own range can be its: disjoint filters do
+                // not each pay for the whole sheet's hidden rows.
+                let rows: Vec<u32> = hidden.iter().copied().filter(|r| *r > range.start.row && *r <= range.end.row).collect();
+                if !rows.is_empty() {
+                    by_filter.extend(crate::cmd::data::criteria_hide_candidate_rows(wb, sh, range, criteria, &rows));
+                }
             };
             if let Some(a) = &af
                 && !a.criteria.is_empty()
@@ -48,7 +53,11 @@ fn mark_manual_hides(wb: &mut Workbook) {
                 excludes(*r, c);
             }
         }
-        let manual: Vec<u32> = hidden.into_iter().filter(|r| !by_filter.contains(r)).collect();
+        // A collapsed outline owns its hidden detail rows too: clearing a filter must not reveal
+        // them while the outline stays collapsed, as the in-session outline commands already say.
+        let outline_hidden: HashSet<u32> =
+            crate::outline::groups_with(&sh.rows, !sh.summary_below).into_iter().filter(|g| g.collapsed).flat_map(|g| g.start..=g.end).collect();
+        let manual: Vec<u32> = hidden.into_iter().filter(|r| !by_filter.contains(r) || outline_hidden.contains(r)).collect();
         if let Some(sh) = wb.sheet_mut(si) {
             for row in manual {
                 sh.rows.entry(row).or_default().manual = true;
