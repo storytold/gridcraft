@@ -85,6 +85,13 @@ pub struct Debugger {
     view: Option<View>,
 }
 
+impl Debugger {
+    /// The undo-group id of the run, while it holds one.
+    pub(crate) fn token_id(&self) -> Option<u64> {
+        self.token.as_ref().map(|token| token.id)
+    }
+}
+
 /// The active sheet and the selections of the debugged workbook where the run left them.
 #[derive(Clone)]
 struct View {

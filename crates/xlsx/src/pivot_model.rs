@@ -1452,6 +1452,19 @@ fn fresh_rel_id(p: &Preserved) -> String {
     }
 }
 
+/// The distinct non-external Data Model targets the workbook's `powerPivotData` relationships
+/// declare, compared case-insensitively.
+fn declared_model_parts(p: &Preserved) -> Vec<String> {
+    let ty = rel_uri(REL_MODEL);
+    let mut parts: Vec<String> = Vec::new();
+    for rel in p.rels.iter().filter(|rel| !rel.external && rel.rel_type == ty) {
+        if !parts.iter().any(|part| part.eq_ignore_ascii_case(&rel.target)) {
+            parts.push(rel.target.clone());
+        }
+    }
+    parts
+}
+
 /// The relationship of `kind` to `target`, adding it when the workbook has none.
 fn ensure_rel(p: &mut Preserved, kind: &str, target: &str) -> String {
     let ty = rel_uri(kind);
@@ -2091,6 +2104,25 @@ fn attach_model_pivot_view(
     {
         return Err(IoError::TooLarge("the data model part is larger than the 64 MB preservation limit".into()));
     }
+    // A workbook's retained Data Model may name a part other than the canonical
+    // `xl/model/item.data`. Replacement bytes go to the declared target: adding a second canonical
+    // part and relationship would leave the package declaring two models (which the CLI measure
+    // workflow refuses as ambiguous). An ambiguous declaration is rejected before changing wb.
+    let declared_models: Vec<String> = wb.preserved.as_deref().map(declared_model_parts).unwrap_or_default();
+    let model_target = if model_data.is_some() {
+        match declared_models.as_slice() {
+            [] => MODEL_DATA_PART.to_string(),
+            [only] => only.clone(),
+            _ => {
+                return Err(IoError::Format(format!(
+                    "the workbook declares more than one Data Model part ({}); attaching a model needs a single target",
+                    declared_models.join(", ")
+                )));
+            }
+        }
+    } else {
+        String::new()
+    };
     // Prepare every fallible change before touching the workbook: a connections patch or a
     // cache-id collision must not leave overwritten report cells or a removed stale pivot
     // (CodeRabbit, #3422).
@@ -2177,12 +2209,12 @@ fn attach_model_pivot_view(
     }
     let p = preserved(wb);
     if let Some(data) = model_data {
-        match p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(MODEL_DATA_PART)) {
+        match p.parts.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&model_target)) {
             // A kept part holds the model as read; the caller's bytes carry the session's measures,
             // so they replace it rather than being dropped.
             Some(part) => part.data = Arc::from(data),
             None => p.parts.push(PreservedPart {
-                name: MODEL_DATA_PART.to_string(),
+                name: model_target.clone(),
                 content_type: CT_MODEL_DATA.to_string(),
                 data: Arc::from(data),
                 ..Default::default()
@@ -2193,8 +2225,10 @@ fn attach_model_pivot_view(
     if let Some(name) = connections_part(p).map(|part| part.name.clone()) {
         let _ = ensure_rel(p, REL_CONNECTIONS, &name);
     }
-    if p.parts.iter().any(|q| q.name.eq_ignore_ascii_case("xl/model/item.data")) {
-        let _ = ensure_rel(p, REL_MODEL, "xl/model/item.data");
+    if model_data.is_some() {
+        let _ = ensure_rel(p, REL_MODEL, &model_target);
+    } else if declared_models.is_empty() && p.parts.iter().any(|q| q.name.eq_ignore_ascii_case(MODEL_DATA_PART)) {
+        let _ = ensure_rel(p, REL_MODEL, MODEL_DATA_PART);
     }
     add_pivot_cache(p, built.cache_id, &cache_rid)?;
     let resolved = resolve_connections(p, built);

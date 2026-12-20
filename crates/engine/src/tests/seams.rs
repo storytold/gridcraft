@@ -192,13 +192,18 @@ fn a_grouped_action_that_closes_its_document_succeeds() {
 }
 
 #[test]
-fn closing_a_document_drops_its_groups() {
+fn closing_a_document_keeps_its_group_token_until_consumed() {
     let mut s = s();
     let token = s.group_begin("Debug Macro").unwrap();
-    let uid = token.doc();
+    let (id, uid) = (token.id, token.doc());
     s.close_document(s.active_index());
     assert!(!s.in_group(uid));
-    assert!(s.group_end(token).is_err());
+    assert!(s.group_is_open(&token), "the closed group's token is still consumable");
+    // Normal completion discards the retained snapshot without restoring it or making a step.
+    assert!(!s.group_end(token).unwrap(), "the document is already gone");
+    let spent = crate::GroupToken { id, doc: uid };
+    assert!(!s.group_is_open(&spent));
+    assert!(s.group_end(spent).is_err(), "a consumed token has ended");
     assert!(matches!(s.group_begin("x"), Err(EngineError::NoDocument)));
 }
 

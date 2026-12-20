@@ -29,6 +29,9 @@ const DENIED_PREFIXES: &[(&str, &str)] = &[
     ("window.", "macros don't switch windows"),
     ("automate.", "macros don't record or run scripts or other macros"),
     ("macro.", "macros don't record or run other macros"),
+    // The Data Model is session state shared across workbooks, not workbook content: a stored
+    // script must not replace or edit it (including with inline JSON that touches no file).
+    ("dataModel.", "macros don't change the session Data Model"),
 ];
 
 /// Single commands that never run in a macro.
@@ -114,10 +117,18 @@ mod tests {
             "view.hideWindow",
             "view.unhideWindow",
             "control.press",
+            "dataModel.load",
+            "dataModel.addMeasure",
+            "dataModel.updateMeasure",
+            "dataModel.deleteMeasure",
         ] {
             assert!(matches!(macro_policy(id, &none, Trust::Local), Policy::Deny(_)), "{id}");
             assert!(matches!(macro_policy(id, &path, Trust::FromFile), Policy::Deny(_)), "{id}");
         }
+        // An inline load touches no file, yet a stored script must still not replace the shared
+        // session Data Model.
+        assert!(matches!(macro_policy("dataModel.load", &json!({"json": "{}"}), Trust::Local), Policy::Deny(_)));
+        assert!(matches!(macro_policy("dataModel.addMeasure", &none, Trust::FromFile), Policy::Deny(_)));
         for id in ["data.getData", "data.fromTextCsv", "insert.picture", "pageLayout.background", "file.exportPdf", "file.print", "file.exportCsv"] {
             assert!(matches!(macro_policy(id, &path, Trust::Local), Policy::NeedsPermission(_)), "{id}");
             assert!(matches!(macro_policy(id, &path, Trust::FromFile), Policy::NeedsPermission(_)), "{id}");

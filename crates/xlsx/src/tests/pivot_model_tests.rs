@@ -14,7 +14,7 @@ use crate::{
     ModelPivotReport, ModelPivotRow, ModelPivotRowKind, ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot,
     read_model_pivots, read_xlsx, write_model_pivot, write_model_pivot_report, write_xlsx,
 };
-use gridcraft_model::preserved::{Preserved, PreservedPart};
+use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel};
 
 /// The workbook connection a data-model cache names, in the shape Excel writes.
 const MODEL_CONNECTIONS: &str = r#"<?xml version="1.0"?><connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="1" keepAlive="1" name="ThisWorkbookDataModel" description="Data Model" type="5"><dbPr connection="Data Model Connection" command="Model" commandType="1"/></connection></connections>"#;
@@ -735,6 +735,35 @@ fn a_supplied_model_part_replaces_the_kept_one() {
 }
 
 #[test]
+fn a_supplied_model_replaces_the_declared_noncanonical_target() {
+    // The workbook's declared Data Model is xl/model/mirror.data; replacement bytes must update
+    // that target, not add a second canonical part and relationship.
+    let (mut wb, _) = read_xlsx(&with_model_part_at("model/mirror.data", "xl/model/mirror.data", b"old model")).unwrap();
+    attach_model_pivot(&mut wb, "Data", at("A3"), &spec(), &report(), Some(b"fresh model")).unwrap();
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    assert_eq!(parts.get("xl/model/mirror.data").map(Vec::as_slice), Some(b"fresh model".as_slice()));
+    assert!(!parts.contains_key("xl/model/item.data"), "no second canonical part is added: {:?}", parts.keys().collect::<Vec<_>>());
+    let rels = text(&parts, "xl/_rels/workbook.xml.rels");
+    assert_eq!(rels.matches("/powerPivotData").count(), 1, "{rels}");
+    assert!(rels.contains("mirror.data"), "{rels}");
+    assert_eq!(crate::data_model_parts(&bytes).unwrap(), vec!["xl/model/mirror.data".to_string()]);
+}
+
+#[test]
+fn a_supplied_model_refuses_ambiguous_declared_targets() {
+    let ty = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData";
+    let rel = |id: &str, target: &str| PreservedRel { id: id.into(), rel_type: ty.into(), target: target.into(), external: false };
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(Preserved { rels: vec![rel("rId8", "xl/model/a.data"), rel("rId9", "xl/model/b.data")], ..Default::default() }));
+    let error =
+        attach_model_pivot(&mut wb, "Data", at("A3"), &spec(), &report(), Some(b"fresh model")).expect_err("two declared targets are ambiguous");
+    assert!(error.to_string().contains("more than one Data Model part"), "{error}");
+    let targets: Vec<&str> = wb.preserved.as_deref().expect("preserved").rels.iter().map(|rel| rel.target.as_str()).collect();
+    assert_eq!(targets, ["xl/model/a.data", "xl/model/b.data"], "the refused attachment changed nothing");
+}
+
+#[test]
 fn axis_fields_are_marked_all_drilled() {
     // Excel refuses the package unless every row/column field is marked fully drilled; the data
     // field must not carry the attribute. Both directions were proven by an Excel bisect.
@@ -875,7 +904,15 @@ fn with_model_part() -> Vec<u8> {
 
 /// [`with_model_part`] holding `data` as the database.
 fn with_model_part_data(data: &[u8]) -> Vec<u8> {
-    let rel = r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData" Target="model/item.data"/>"#;
+    with_model_part_at("model/item.data", "xl/model/item.data", data)
+}
+
+/// A package whose `powerPivotData` relationship points at `target` and whose database lives at
+/// `entry`.
+fn with_model_part_at(target: &str, entry: &str, data: &[u8]) -> Vec<u8> {
+    let rel = format!(
+        r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData" Target="{target}"/>"#
+    );
     let ct = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="data" ContentType="application/vnd.openxmlformats-officedocument.model+data"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
     let wb = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
     let rels = format!(
@@ -888,7 +925,7 @@ fn with_model_part_data(data: &[u8]) -> Vec<u8> {
         ("xl/workbook.xml", wb.as_bytes()),
         ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
         ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
-        ("xl/model/item.data", data),
+        (entry, data),
     ])
 }
 

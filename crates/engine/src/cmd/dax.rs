@@ -2031,6 +2031,98 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_group_does_not_discard_another_workbooks_data_model_change() {
+        let (path, dir) = write_model("other-workbook-model", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load A's model");
+        let token = s.group_begin("Debug Macro").expect("group on A");
+        s.new_workbook();
+        let other = r#"{"tables":[{"name":"Other","columns":[{"name":"Value"}],"rows":[[42]]}],"relationships":[],"measures":[{"name":"Other Total","formula":"SUM(Other[Value])","table":"Other"}]}"#;
+        s.execute("dataModel.load", json!({"json": other})).expect("B's accepted model load");
+        // A's group never changed the model: rolling it back must leave B's accepted model in place.
+        s.group_rollback(token).expect("rollback A");
+        assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Other Total"})).expect("B's model")["value"], 42.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_group_that_changed_the_model_restores_it_even_after_its_document_closes() {
+        let (path, dir) = write_model("closed-doc-rollback", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let before = s.dax_model.clone();
+        let token = s.group_begin("Debug Macro").expect("group");
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("model edit");
+        assert_eq!(
+            s.dax_model.as_ref().expect("model").measures.len(),
+            before.as_ref().expect("before").measures.len() + 1,
+            "the model changed inside the group"
+        );
+        s.close_document(s.active_index());
+        s.group_rollback(token).expect("rollback after close");
+        assert_eq!(s.dax_model, before, "the closed group's rollback restores its Data Model snapshot");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn completing_a_group_after_its_document_closes_keeps_the_model_change() {
+        let (path, dir) = write_model("closed-doc-end", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let token = s.group_begin("Debug Macro").expect("group");
+        let (id, doc) = (token.id, token.doc());
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("model edit");
+        let changed = s.dax_model.clone();
+        s.close_document(s.active_index());
+        assert!(!s.group_end(token).expect("completion after close"), "no step for a closed document");
+        assert_eq!(s.dax_model, changed, "completing the group keeps the model change");
+        assert!(s.group_end(crate::GroupToken { id, doc }).is_err(), "the token is spent");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn another_workbook_cannot_change_a_model_a_group_owns() {
+        let (path, dir) = write_model("owned-model-group", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load A's model");
+        let token = s.group_begin("Debug Macro").expect("group");
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("model edit");
+        s.new_workbook();
+        let error = s
+            .execute("dataModel.load", json!({"json": r#"{"tables":[],"relationships":[],"measures":[]}"#}))
+            .expect_err("another workbook's model write waits while A's group owns the model");
+        assert!(error.to_string().contains("holding Data Model changes"), "{error:?}");
+        s.group_rollback(token).expect("rollback");
+        assert_eq!(s.execute("dataModel.evaluate", json!({"measure": "Total Sales"})).expect("model restored")["value"], 60.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn inline_model_loads_stay_out_of_the_journal_and_recordings() {
+        let (path, dir) = write_model("journal-load", SALES_MODEL);
+        let mut s = Session::new();
+        s.start_recording();
+        s.execute("dataModel.load", json!({"json": SALES_MODEL, "path": path.to_string_lossy()})).expect("inline load");
+        let recording = s.stop_recording().expect("recording");
+        assert!(recording.steps.is_empty(), "an inline model load is not recorded: {:?}", recording.steps);
+        assert!(s.journal.is_empty(), "an inline model load is not journaled: {:?}", s.journal);
+
+        // A path load keeps its path in the journal and recording.
+        s.start_recording();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("path load");
+        let recording = s.stop_recording().expect("recording");
+        assert_eq!(recording.steps.len(), 1);
+        assert_eq!(recording.steps[0].id, "dataModel.load");
+        assert!(recording.steps[0].params.get("path").is_some_and(|v| v.is_string()), "{:?}", recording.steps[0].params);
+        assert!(s.journal.iter().any(|(id, p)| id == "dataModel.load" && p.get("path").is_some_and(|v| v.is_string())), "{:?}", s.journal);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn load_refuses_an_oversized_model_file_before_reading_it() {
         let dir = std::env::temp_dir().join(format!("gridcraft-dax-oversized-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");

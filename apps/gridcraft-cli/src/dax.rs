@@ -577,6 +577,11 @@ fn parse_any(text: &str) -> Result<Parsed, String> {
     match parse_query(text) {
         Ok(query) => Ok(Parsed::Query(query)),
         Err(query_error) => {
+            // A query-length error is returned before the keyword check: tokenizing the oversized
+            // text there would collect a token per character before reporting the same limit.
+            if text.len() > gridcraft_dax::MAX_QUERY_LEN {
+                return Err(query_error.to_string());
+            }
             if starts_with_query_keyword(text) {
                 return Err(query_error.to_string());
             }
@@ -597,6 +602,13 @@ fn starts_with_query_keyword(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_text_reports_the_query_size_limit_without_tokenizing() {
+        let text = "a".repeat(gridcraft_dax::MAX_QUERY_LEN + 1);
+        let Err(error) = parse_any(&text) else { panic!("text past the query limit is refused") };
+        assert!(error.contains("query is too long"), "{error}");
+    }
 
     #[test]
     fn zip_entry_is_replaced_without_dropping_other_entries() -> Result<(), Box<dyn std::error::Error>> {

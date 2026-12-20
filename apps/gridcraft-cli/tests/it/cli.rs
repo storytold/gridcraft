@@ -487,7 +487,8 @@ fn dax_measures_refuses_oversized_inputs_before_reading_them() {
     let file = std::fs::File::create(&huge_book).unwrap();
     file.set_len(2 * 1024 * 1024 * 1024 + 1).unwrap();
     drop(file);
-    let o = run(&["dax", "measures", "--file", huge_book.to_str().unwrap(), "--write", measures_json.to_str().unwrap(), "--out", out.to_str().unwrap()]);
+    let o =
+        run(&["dax", "measures", "--file", huge_book.to_str().unwrap(), "--write", measures_json.to_str().unwrap(), "--out", out.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(stderr.contains("larger than"), "{stderr}");

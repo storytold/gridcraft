@@ -121,6 +121,19 @@ pub fn journal_params(params: &Json) -> Json {
     }
 }
 
+/// The params a command contributes to the journal and to a recording, or `None` when the step
+/// must not be kept at all.
+///
+/// `dataModel.load` with an inline payload (`json` or `model`) is omitted: its params can hold
+/// the whole model, and removing just the payload would turn a replay into a load from `path`,
+/// a different input. Secret params are left out as [`journal_params`] does.
+pub fn recorded_params(id: &str, params: &Json) -> Option<Json> {
+    if id == "dataModel.load" && (params.get("json").and_then(Json::as_str).is_some() || params.get("model").is_some_and(|value| !value.is_null())) {
+        return None;
+    }
+    Some(journal_params(params))
+}
+
 pub fn always(_: &Session) -> std::result::Result<(), String> {
     Ok(())
 }

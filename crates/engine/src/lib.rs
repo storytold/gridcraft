@@ -113,6 +113,10 @@ struct OpenGroup {
     dax_model: Option<gridcraft_dax::DataModel>,
     dax_metadata: gridcraft_dax::model::ModelMetadata,
     dax_view: cmd::dax::ModelView,
+    /// Whether a Data Model command ran under this group's document while it was open. A group
+    /// that made no model change must not replace a model another document loaded or edited in
+    /// the meantime; a group that did change it restores its snapshot.
+    dax_changed: bool,
     /// The redo stack when the group began (a rollback puts it back).
     redo: Vec<HistoryEntry>,
     /// Where the recording was when the group began (`None` when nothing was recording): a
@@ -571,6 +575,9 @@ pub struct Session {
     pub link_policy: links::LinkPolicy,
     /// Open undo groups, innermost last.
     groups: Vec<OpenGroup>,
+    /// Groups whose document closed while they were open, kept until their tokens are consumed so
+    /// a rollback can still restore their Data Model snapshot and a normal end can discard it.
+    closed_groups: Vec<OpenGroup>,
     next_group: u64,
     /// Counts group begins and ends, so `execute` can tell that a command opened or closed one.
     group_epoch: u64,
@@ -656,8 +663,24 @@ impl Session {
     pub fn close_document(&mut self, i: usize) {
         if i < self.docs.len() {
             let d = self.docs.remove(i);
-            self.groups.retain(|g| g.doc != d.uid);
-            // A macro being debugged in this workbook ends with it; its group just went.
+            // The groups on the closed document keep their snapshots until their tokens are
+            // consumed: rolling back restores the Data Model snapshot, a normal end discards it.
+            let mut closed = Vec::new();
+            self.groups.retain(|g| {
+                if g.doc == d.uid {
+                    closed.push(g.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            self.closed_groups.extend(closed);
+            // A macro being debugged in this workbook ends with it; its own group token is gone, so
+            // its retained snapshot would never be consumed and is dropped too.
+            let debug_group = self.macro_debug.as_ref().filter(|m| m.doc == d.uid).and_then(|m| m.token_id());
+            if let Some(id) = debug_group {
+                self.closed_groups.retain(|g| g.id != id);
+            }
             if self.macro_debug.as_ref().is_some_and(|m| m.doc == d.uid) {
                 self.macro_debug = None;
             }
@@ -755,6 +778,23 @@ impl Session {
             return Err(EngineError::Disabled(id.to_string(), macros::debug::BUSY.into()));
         }
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
+        let active_doc = before.as_ref().map(|(uid, ..)| *uid);
+        // Every successful `dataModel.*` write command (`noundo`/`cmd!` specs; the read-only ones
+        // are queries) changes the shared session Data Model. While a group on another document
+        // holds model changes, another document's model write is refused until that group is
+        // resolved, so its rollback cannot discard an independent accepted change.
+        let mutates_dax = spec.journal && id.starts_with("dataModel.");
+        if mutates_dax && let Some(owner) = self.groups.iter().chain(self.closed_groups.iter()).find(|g| g.dax_changed && Some(g.doc) != active_doc) {
+            return Err(EngineError::Disabled(
+                id.to_string(),
+                format!("the action `{}` is holding Data Model changes; finish or stop it first", owner.label),
+            ));
+        }
+        // A group on the active document that has not changed the model yet snapshots the model
+        // just before its first model write, so it restores the state after any accepted change
+        // another document made while the group was open.
+        let dax_before = (mutates_dax && self.groups.iter().any(|g| Some(g.doc) == active_doc && !g.dax_changed))
+            .then(|| (self.dax_model.clone(), self.dax_metadata.clone(), self.dax_view.clone()));
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
@@ -805,6 +845,7 @@ impl Session {
                 // Restore the workbook and its history as they were, and drop the undo groups the
                 // command opened.
                 self.groups.retain(|g| g.id < first_group);
+                self.closed_groups.retain(|g| g.id < first_group);
                 let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
                 if let Some((uid, wb, sel)) = &before
                     && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
@@ -850,6 +891,14 @@ impl Session {
             self.rollback_groups_from(first_group);
         }
         if spec.journal && result.is_ok() {
+            if let Some((model, metadata, view)) = &dax_before {
+                for group in self.groups.iter_mut().filter(|group| Some(group.doc) == active_doc && !group.dax_changed) {
+                    group.dax_model = model.clone();
+                    group.dax_metadata = metadata.clone();
+                    group.dax_view = view.clone();
+                    group.dax_changed = true;
+                }
+            }
             // A command that started recording is not part of the recording; one that stopped it
             // finds no recorder. A menu-style call that only opened a dialog (`file.open` with no
             // file, `home.formatCells` with no style) is not recorded either: the dialog's own
@@ -857,16 +906,18 @@ impl Session {
             // A call that opened a dialog and changed the workbook too (a script with an edit before
             // a menu-style step) is recorded: the edit happened, and the dialog's confirming call
             // is a step of its own.
+            let recorded = cmd::recorded_params(id, &params);
             let opened_dialog = self.ui_requests.get(requests_before..).is_some_and(|new| new.iter().any(|q| matches!(q, UiRequest::Dialog(..))));
             let changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
             if let Some((doc, sheet, sheet_name, selection)) = place.filter(|_| (!opened_dialog || changed) && !record::NOT_RECORDED.contains(&id))
                 && let Some(rec) = self.recorder.as_mut()
+                && let Some(recorded) = recorded.as_ref()
             {
                 // A toggle (Bold) is recorded with the state it set, as Excel records
                 // `Bold = True`: playing it back sets that state rather than flipping it again.
                 let params = match &result {
-                    Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(&params), r),
-                    _ => cmd::journal_params(&params),
+                    Ok(r) if recorded.is_object() => record::with_toggle_state(id, recorded.clone(), r),
+                    _ => recorded.clone(),
                 };
                 let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
                 // A script or macro run is kept with the steps it ran, so editing or deleting the
@@ -879,7 +930,9 @@ impl Session {
                 }
             }
             if self.journal_paused == 0 {
-                self.push_journal(id, cmd::journal_params(&params));
+                if let Some(recorded) = recorded {
+                    self.push_journal(id, recorded);
+                }
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
         }
@@ -1002,6 +1055,7 @@ impl Session {
             dax_model: self.dax_model.clone(),
             dax_metadata: self.dax_metadata.clone(),
             dax_view: self.dax_view.clone(),
+            dax_changed: false,
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
         };
@@ -1052,10 +1106,10 @@ impl Session {
     /// Rolls back every open undo group numbered `first` or later (the groups a failed command
     /// opened), outermost first on each document.
     fn rollback_groups_from(&mut self, first: u64) {
-        let opened: Vec<(u64, u64)> = self.groups.iter().filter(|g| g.id >= first).map(|g| (g.id, g.doc)).collect();
+        let opened: Vec<(u64, u64)> = self.groups.iter().chain(self.closed_groups.iter()).filter(|g| g.id >= first).map(|g| (g.id, g.doc)).collect();
         for (id, doc) in opened {
             // A group inside one rolled back before it is already gone.
-            if self.groups.iter().any(|g| g.id == id)
+            if self.groups.iter().chain(self.closed_groups.iter()).any(|g| g.id == id)
                 && let Err(e) = self.group_rollback(GroupToken { id, doc })
             {
                 log::debug!("group {id} rollback: {e}");
@@ -1094,12 +1148,16 @@ impl Session {
     pub fn group_rollback(&mut self, token: GroupToken) -> Result<()> {
         let g = self.take_group(&token)?;
         // `dataModel.*` edits change the model, its metadata and the Data View without an undo
-        // step, so the group puts back what it captured; otherwise a failed group would revert the
-        // workbook and leave the model changed. They are session state, not the document's, so
-        // they come back even when the group's document closed.
-        self.dax_model = g.dax_model;
-        self.dax_metadata = g.dax_metadata;
-        self.dax_view = g.dax_view;
+        // step, so a group that changed them puts back what it captured; otherwise a failed group
+        // would revert the workbook and leave the model changed. They are session state, not the
+        // document's, so they come back even when the group's document closed. A group that made
+        // no model change leaves the model alone: another document may have loaded or edited it
+        // while this group was open, and that accepted change must not be discarded.
+        if g.dax_changed {
+            self.dax_model = g.dax_model;
+            self.dax_metadata = g.dax_metadata;
+            self.dax_view = g.dax_view;
+        }
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(()) };
         if !Arc::ptr_eq(&d.wb, &g.wb) {
             d.wb = g.wb;
@@ -1157,7 +1215,7 @@ impl Session {
 
     /// Whether the token's undo group is still open (nothing has ended or rolled it back).
     pub fn group_is_open(&self, token: &GroupToken) -> bool {
-        self.groups.iter().any(|g| g.id == token.id)
+        self.groups.iter().chain(self.closed_groups.iter()).any(|g| g.id == token.id)
     }
 
     /// Whether an undo group is open on the document with this uid.
@@ -1168,12 +1226,21 @@ impl Session {
     /// Removes the token's group and any group on the same document opened after it.
     fn take_group(&mut self, token: &GroupToken) -> Result<OpenGroup> {
         let ended = || EngineError::Other("That undo group has already ended.".into());
-        let at = self.groups.iter().position(|g| g.id == token.id).ok_or_else(ended)?;
-        let mut later = self.groups.split_off(at).into_iter();
-        let g = later.next().ok_or_else(ended)?;
-        self.groups.extend(later.filter(|o| o.doc != g.doc));
-        self.group_epoch = self.group_epoch.wrapping_add(1);
-        Ok(g)
+        if let Some(at) = self.groups.iter().position(|g| g.id == token.id) {
+            let mut later = self.groups.split_off(at).into_iter();
+            let g = later.next().ok_or_else(ended)?;
+            self.groups.extend(later.filter(|o| o.doc != g.doc));
+            self.group_epoch = self.group_epoch.wrapping_add(1);
+            return Ok(g);
+        }
+        // A group whose document closed keeps its snapshot until its token is consumed.
+        if let Some(at) = self.closed_groups.iter().position(|g| g.id == token.id) {
+            let mut later = self.closed_groups.split_off(at).into_iter();
+            let g = later.next().ok_or_else(ended)?;
+            self.closed_groups.extend(later.filter(|o| o.doc != g.doc));
+            return Ok(g);
+        }
+        Err(ended())
     }
 
     pub fn run(&mut self, id: &str, params: Json) -> std::result::Result<Json, String> {
