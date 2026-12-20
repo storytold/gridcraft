@@ -1696,8 +1696,13 @@ fn automatic_print_range_covers_a_3d_shapes_extrusion() {
         rotation: 0.0,
         math: Default::default(),
     });
+    // Measure the range without 3-D first: the anchor alone already reaches past row 2.
+    wb.sheet_mut(0).unwrap().shapes[0].format.three_d = None;
+    let flat_end = super::layout::print_range(wb.sheet(0).unwrap()).unwrap().end.row;
+    wb.sheet_mut(0).unwrap().shapes[0].format.three_d =
+        Some(Shape3d { format: Sp3d { extrusion_height: Some(100.0), ..Sp3d::default() }, scene: None });
     let range = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
-    assert!(range.end.row > 2, "the downward extrusion grows the automatic range: {range:?}");
+    assert!(range.end.row > flat_end, "the extrusion grows the range past the anchor: {range:?}");
     // An explicit print area still bounds the page.
     wb.sheet_mut(0).unwrap().print.print_area = RangeRef::parse("A1:B2");
     let area = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
@@ -1779,5 +1784,7 @@ fn zero_depth_wordart_draws_the_projected_card_face() {
     assert_eq!(fills(&turned), fills(&flat), "the projected face replaces the flat one, it is not added");
     assert_eq!(fills(&turned), 1, "one card face");
     assert!(contains(flat.as_bytes(), "h f") && contains(turned.as_bytes(), "h f"), "both cards are filled paths");
-    assert_ne!(turned, flat, "the rotated card's path uses projected coordinates");
+    // Compare the card path itself: rotated text alone also changes the page stream.
+    let card = |page: &str| page.split("h f").next().unwrap_or("").to_string();
+    assert_ne!(card(&turned), card(&flat), "the rotated card's path uses projected coordinates");
 }
