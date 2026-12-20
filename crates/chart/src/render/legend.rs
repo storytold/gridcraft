@@ -39,6 +39,10 @@ fn category_key_color(chart: &Chart, data: &ChartData, j: usize) -> Rgba {
     if let Some(gradient) = point.and_then(|p| p.gradient.as_ref()).filter(|g| fill::renderable(g)) {
         return fill::mid_color(gradient);
     }
+    // A point solid fill suppresses the series pattern/gradient exactly as the slice renderer does.
+    if point.is_some_and(|p| p.fill_color.is_some()) {
+        return solid;
+    }
     if let Some(color) = spec.and_then(|s| s.pattern.as_ref()).and_then(pattern::mid_color) {
         return color;
     }

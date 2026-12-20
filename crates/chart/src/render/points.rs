@@ -67,16 +67,23 @@ pub(super) fn hides_marker(chart: &Chart, si: usize, j: usize) -> bool {
     point(chart, si, j).and_then(|p| p.marker.as_deref()) == Some("none")
 }
 
+fn paint_only(p: &gridcraft_model::ChartPointFormat) -> bool {
+    p.fill_color.is_some() || p.line_color.is_some() || p.line_width.is_some()
+}
+
+fn marker_visible(chart: &Chart, si: usize, p: &gridcraft_model::ChartPointFormat) -> bool {
+    p.marker.as_deref().or_else(|| chart.format.series.get(&si).and_then(|s| s.marker.as_deref())).is_some_and(|symbol| symbol != "none")
+}
+
 /// Whether point `j` replaces its marker with its own shape or size.
 pub(super) fn replaces_marker(chart: &Chart, si: usize, j: usize) -> bool {
-    point(chart, si, j)
-        .is_some_and(|p| p.marker.is_some() || p.marker_size.is_some() || p.fill_color.is_some() || p.line_color.is_some() || p.line_width.is_some())
+    point(chart, si, j).is_some_and(|p| p.marker.is_some() || p.marker_size.is_some() || (paint_only(p) && marker_visible(chart, si, p)))
 }
 
 /// Whether point `j`'s override actually draws a marker (rather than replacing it with `none`).
 pub(super) fn draws_marker_override(chart: &Chart, si: usize, j: usize) -> bool {
     let Some(p) = point(chart, si, j) else { return false };
-    if p.marker.is_none() && p.marker_size.is_none() && p.fill_color.is_none() && p.line_color.is_none() && p.line_width.is_none() {
+    if p.marker.is_none() && p.marker_size.is_none() && !(paint_only(p) && marker_visible(chart, si, p)) {
         return false;
     }
     let symbol = p.marker.as_deref().or_else(|| chart.format.series.get(&si).and_then(|s| s.marker.as_deref())).unwrap_or("circle");
@@ -94,7 +101,7 @@ pub(super) struct Mark<'a> {
 /// The marker point `j` asks for, `None` when it keeps the series' marker or hides it.
 pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgba) -> Option<Mark<'a>> {
     let p = point(chart, si, j)?;
-    if p.marker.is_none() && p.marker_size.is_none() && p.fill_color.is_none() && p.line_color.is_none() && p.line_width.is_none() {
+    if p.marker.is_none() && p.marker_size.is_none() && !(paint_only(p) && marker_visible(chart, si, p)) {
         return None;
     }
     let spec = chart.format.series.get(&si);

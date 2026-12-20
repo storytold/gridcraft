@@ -187,8 +187,8 @@ fn magnetic_disk(w: f32, h: f32) -> Vec<Path> {
 fn magnetic_drum(w: f32, h: f32) -> Vec<Path> {
     let r = w / 6.0;
     let mut paths = stadium(w, h, r);
-    let mut rim = Vec::new();
-    push_arc(&mut rim, w - r, h / 2.0, r, r, FRAC_PI_2, PI);
+    let mut rim = vec![[w - r, h]];
+    push_arc(&mut rim, w - r, h / 2.0, r, h / 2.0, FRAC_PI_2, PI);
     paths.push(open(rim));
     paths
 }
