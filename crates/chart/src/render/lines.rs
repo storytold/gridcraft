@@ -331,14 +331,25 @@ pub(super) fn draw_point_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &
 /// Recolours the original line segments that end at points with a line-colour override. The
 /// segment keeps its width and dash: no solid stroke is painted over the dashed one (which would
 /// show the original colour through a translucent override).
-pub(super) fn draw_point_segments(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &[Option<[f32; 2]>], width: f32, plot: Option<Bx>, from: usize) {
+pub(super) fn draw_point_segments(
+    ctx: &mut Ctx,
+    chart: &Chart,
+    si: usize,
+    pts: &[Option<[f32; 2]>],
+    series_color: Rgba,
+    width: f32,
+    plot: Option<Bx>,
+    from: usize,
+) {
     if !points::has_overrides(chart, si) {
         return;
     }
     let inside = |p: &[f32; 2]| plot.is_none_or(|b| inside_plot(*p, b));
     let dash = chart.format.series.get(&si).is_some_and(|s| s.dashed);
     for (j, p) in pts.iter().enumerate().skip(1) {
-        let Some(color) = points::line_color(chart, si, j) else { continue };
+        let point_width = points::line_width(chart, si, j);
+        let Some(color) = points::line_color(chart, si, j).or_else(|| point_width.map(|_| series_color)) else { continue };
+        let width = point_width.unwrap_or(width);
         let (Some(a), Some(b)) = (pts.get(j - 1).copied().flatten(), p.as_ref().copied()) else { continue };
         if !(inside(&a) && inside(&b)) {
             continue;

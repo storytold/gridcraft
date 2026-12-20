@@ -1418,8 +1418,11 @@ pub(super) fn delete_selected_object(app: &mut SheetApp, ctx: &egui::Context, sh
                 app.run_or_alert("chart.set", json!({"chart":id,"gridlines":false,"format":format}));
             }
             ChartElement::Series(i) if chart.series.len() > 1 => {
-                app.run_or_alert("chart.selectData", json!({"chart":id,"removeSeries":[i]}));
-                crate::chartview::restore_series_deleted(ctx, id);
+                if let Err(e) = app.run("chart.selectData", json!({"chart":id,"removeSeries":[i]})) {
+                    app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
+                } else {
+                    crate::chartview::restore_series_deleted(ctx, id);
+                }
             }
             ChartElement::Series(_) => {
                 app.message = Some(("Data Series".into(), "The last series cannot be removed. To delete the entire chart, select Chart Area.".into()))

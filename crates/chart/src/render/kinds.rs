@@ -629,7 +629,13 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                         Some((t, cx + rr * mid.sin(), cy - rr * mid.cos()))
                     };
                     if let Some((t, x, y)) = placed {
-                        let fits = label.as_ref().is_none_or(|label| ctx.label_width(label, LABEL_SIZE) <= budget);
+                        let fits = match label.as_ref() {
+                            Some(label) => ctx.label_width(label, LABEL_SIZE) <= budget,
+                            None => {
+                                let style = ctx.format.text_style("x_axis");
+                                ctx.tw_styled(&t, LABEL_SIZE, style.bold.unwrap_or(false), &style) <= budget
+                            }
+                        };
                         if outside || (fits && room >= LABEL_SIZE) {
                             labels.push((x, y, label, t, color, label_fill));
                         }

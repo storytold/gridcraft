@@ -780,7 +780,7 @@ fn draw_line_series(
     // A smoothed curve has no straight segment to recolour, so its points keep the series line.
     let width = spec.and_then(|s| s.line_width).unwrap_or(opts.width);
     if !opts.smooth && !spec.is_some_and(|s| s.no_line) {
-        draw_point_segments(ctx, chart, opts.series, &pts, width, Some(g.plot), start);
+        draw_point_segments(ctx, chart, opts.series, &pts, s.color, width, Some(g.plot), start);
     }
     if g.cw >= 3.0 {
         draw_point_markers(ctx, chart, opts.series, &pts, MarkerStyle { r: 3.5, color: s.color, plot: Some(g.plot) }, &mut budget);
@@ -1052,7 +1052,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             style_series(ctx, style_start, spec, s.color);
             let width = spec.and_then(|s| s.line_width).unwrap_or(2.25);
             if lines && !smooth && !spec.is_some_and(|s| s.no_line) {
-                draw_point_segments(ctx, chart, i, &px, width, Some(plot), style_start);
+                draw_point_segments(ctx, chart, i, &px, s.color, width, Some(plot), style_start);
             }
             draw_point_markers(ctx, chart, i, &px, MarkerStyle { r: 3.5, color: s.color, plot: Some(plot) }, &mut budget);
         }

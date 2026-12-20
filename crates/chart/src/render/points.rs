@@ -57,6 +57,11 @@ pub(super) fn line_color(chart: &Chart, si: usize, j: usize) -> Option<Rgba> {
     point(chart, si, j).and_then(|p| p.line_color)
 }
 
+/// The point's line width, independent of its colour override.
+pub(super) fn line_width(chart: &Chart, si: usize, j: usize) -> Option<f32> {
+    point(chart, si, j).and_then(|p| p.line_width)
+}
+
 /// Whether point `j` hides its marker (`marker="none"`).
 pub(super) fn hides_marker(chart: &Chart, si: usize, j: usize) -> bool {
     point(chart, si, j).and_then(|p| p.marker.as_deref()) == Some("none")
