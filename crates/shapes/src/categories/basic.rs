@@ -115,13 +115,10 @@ fn rounded_rect(w: f32, h: f32, radius: f32) -> Vec<Path> {
     let steps = 6;
     let corners = [(w - radius, radius, -FRAC_PI_2), (w - radius, h - radius, 0.0), (radius, h - radius, FRAC_PI_2), (radius, radius, PI)];
     let mut points = Vec::with_capacity(4 * (steps + 1));
-    for (i, (cx, cy, start)) in corners.into_iter().enumerate() {
-        let arc = arc_points(cx, cy, radius, radius, start, start + FRAC_PI_2, steps);
-        if i == 0 {
-            points.extend(arc);
-        } else {
-            points.extend_from_slice(&arc[1..]);
-        }
+    for (cx, cy, start) in corners {
+        // Each corner arc starts where the preceding side ends; dropping its first point would
+        // slope the straight side into the next corner instead of joining the two arcs.
+        points.extend(arc_points(cx, cy, radius, radius, start, start + FRAC_PI_2, steps));
     }
     vec![closed(points)]
 }
@@ -166,6 +163,13 @@ fn moon(w: f32, h: f32) -> Vec<Path> {
     let last = points.len() - 1;
     if points[last] == points[0] {
         points.pop();
+    }
+    // The preset spans its whole box; the two arcs alone leave the right half empty.
+    let (min_x, max_x) = points.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+    if max_x > min_x {
+        for p in &mut points {
+            p[0] = (p[0] - min_x) / (max_x - min_x) * w;
+        }
     }
     vec![closed(points)]
 }
