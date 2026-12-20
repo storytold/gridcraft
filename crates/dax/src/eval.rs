@@ -1815,7 +1815,9 @@ impl<'a> Evaluator<'a> {
             }
             // One distinct tuple, or a projection whose independent value sets enumerate exactly
             // its tuples, cannot widen the row set; skip the target-table scan entirely.
-            let product: usize = value_sets.iter().map(BTreeSet::len).product();
+            // Saturate: an overflowing product exceeds every tuple count, so the comparison
+            // below stays false and the normal validation path runs instead of panicking.
+            let product: usize = value_sets.iter().map(BTreeSet::len).fold(1usize, |acc, len| acc.saturating_mul(len));
             if allowed.len() <= 1 || product == allowed.len() {
                 continue;
             }

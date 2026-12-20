@@ -321,6 +321,15 @@ fn calculate_rejects_multi_column_same_table_tuple_filters() {
 }
 
 #[test]
+fn calculate_allows_a_full_table_filter() {
+    // FILTER(Products, TRUE()) selects every row; the per-column sets admit no extra target
+    // row, so the tuple guard must not reject the filter.
+    let model = model();
+    let count = eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(Products), FILTER(Products, TRUE()))"#).expect("full-table filter");
+    assert_eq!(count, Scalar::Integer(2));
+}
+
+#[test]
 fn calculate_allows_redundant_same_table_tuple_filters() {
     // Duplicate tuples and tuples varying in one column are exactly representable by
     // independent per-column sets, so the compatibility guard must not reject them.
