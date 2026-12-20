@@ -628,6 +628,28 @@ fn chart_multi_area_two_heading_rows_with_merged_headers() {
 }
 
 #[test]
+fn chart_multi_area_merged_category_without_group_header_keeps_single_header_row() {
+    // A vertically merged category header without a horizontal group header above the value
+    // columns must keep row 1 as the series header and not treat the first numeric value as one.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Category"], [null], ["North"], ["South"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C1", "values": [["Sales"], [10], [20], [30]]})).unwrap();
+    s.execute("home.mergeCenter", json!({"range": "A1:A2"})).unwrap();
+
+    s.execute("insert.chart", json!({"range": "A1:A4,C1:C4", "type": "column"})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    let chart = sh.charts.last().unwrap();
+    assert_eq!(chart.series.len(), 1);
+    assert_eq!(chart.series[0].name.as_deref(), Some("Sheet1!$C$1"));
+    assert_eq!(chart.series[0].categories.as_deref(), Some("Sheet1!$A$2:$A$4"));
+    assert_eq!(chart.series[0].values, "Sheet1!$C$2:$C$4");
+    let resolved = gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart);
+    assert_eq!(resolved.series[0].name, "Sales");
+    assert_eq!(resolved.series[0].values, [Some(10.0), Some(20.0), Some(30.0)]);
+}
+
+#[test]
 fn chart_category_axis_from_blank_corner_and_select_data() {
     // #287: numeric X values must be the category axis, not a series of their own.
     let mut s = s();
