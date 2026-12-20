@@ -6,8 +6,8 @@ use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_formula::{Expr, same_name, workbook_reference_ordinals};
 use gridcraft_model::{Cell, Formula, Workbook};
 
-use super::{HashSet, Key};
-use crate::eval::{NameLookup, SavedInputs};
+use super::Key;
+use crate::eval::SavedInputs;
 use crate::is_known_function;
 
 /// Why calculation is using a cell's saved scalar result.
@@ -26,7 +26,7 @@ pub(super) struct SavedFormula {
 }
 
 impl SavedFormula {
-    pub(super) fn capture(wb: &Workbook, sheet: usize, at: CellRef, cell: &Cell, names: &mut NameLookup) -> Option<Self> {
+    pub(super) fn capture(wb: &Workbook, sheet: usize, at: CellRef, cell: &Cell, regional_names: bool) -> Option<Self> {
         let formula = cell.formula.as_ref()?;
         if formula.array.is_some()
             || wb.sheet(sheet)?.spill_ranges.contains_key(&at)
@@ -35,7 +35,7 @@ impl SavedFormula {
             return None;
         }
         let external = workbook_reference_ordinals(&formula.text).any(|(_, ordinal)| ordinal > 0);
-        let parsed = formula.with_expr(|e| if external { Some(SavedInputs::All) } else { saved_inputs(wb, sheet, e, names) });
+        let parsed = formula.with_expr(|e| if external { Some(SavedInputs::All) } else { saved_inputs(wb, sheet, e, regional_names) });
         let inputs = parsed.unwrap_or(external.then_some(SavedInputs::All))?;
         Some(Self { formula: Arc::clone(formula), value: cell.value.clone(), inputs, unparsed_external: parsed.is_none() })
     }
@@ -59,35 +59,9 @@ fn unavailable_error(value: &Value) -> Option<SavedFormulaReason> {
     }
 }
 
-fn saved_inputs(wb: &Workbook, sheet: usize, root: &Expr, names: &mut NameLookup) -> Option<SavedInputs> {
-    // A defined name can wrap NUMBERSTRING. Visit each stored definition once per scope,
-    // without carrying the caller's local bindings into it or recursing through name cycles.
-    let mut seen = HashSet::default();
-    let mut pending = Vec::new();
-    let mut next = Some((sheet, root, SavedInputs::All));
-    while let Some((sheet, expr, inputs)) = next {
-        if scan_calls(expr, |name, call| {
-            let position = names.reference(wb, sheet, name);
-            let Some((i, body)) = position.and_then(|i| Some((i, wb.names.parsed(i)?))) else {
-                // Only a missing call in the cell itself was eligible before regional functions.
-                return inputs == SavedInputs::All && call;
-            };
-            let scope = wb.names.get(i).and_then(|def| def.scope).unwrap_or(sheet);
-            if seen.insert((scope, i)) {
-                pending.push((scope, body.as_ref(), SavedInputs::RegionalOnly));
-            }
-            false
-        }) {
-            return Some(inputs);
-        }
-        next = pending.pop();
-    }
-    None
-}
-
 /// Walk in evaluation scope order. A LET value can use only earlier bindings; a LAMBDA's
 /// parameters apply only to its body. An explicit stack handles long flat operator chains.
-fn scan_calls(root: &Expr, mut visit_name: impl FnMut(&str, bool) -> bool) -> bool {
+fn saved_inputs(wb: &Workbook, sheet: usize, root: &Expr, regional_names: bool) -> Option<SavedInputs> {
     enum Visit<'a> {
         Expr(&'a Expr),
         Bind(&'a str),
@@ -95,6 +69,7 @@ fn scan_calls(root: &Expr, mut visit_name: impl FnMut(&str, bool) -> bool) -> bo
     }
     let mut locals = Vec::<&str>::new();
     let mut pending = vec![Visit::Expr(root)];
+    let mut regional = false;
     while let Some(visit) = pending.pop() {
         let expr = match visit {
             Visit::Expr(expr) => expr,
@@ -109,7 +84,10 @@ fn scan_calls(root: &Expr, mut visit_name: impl FnMut(&str, bool) -> bool) -> bo
         };
         let local = |name: &str| gridcraft_formula::may_be_bound(name) && locals.iter().any(|bound| same_name(bound, name));
         match expr {
-            Expr::Name(name) if !local(name) && visit_name(name, false) => return true,
+            // Higher-order functions can take a named LAMBDA or a bare built-in.
+            Expr::Name(name) if !local(name) => {
+                regional |= regional_names || gridcraft_functions::lookup(name).is_some_and(|f| f.name == "NUMBERSTRING");
+            }
             Expr::Call(name, args) if name == "LET" => {
                 let Some((body, pairs)) = args.split_last() else { continue };
                 let (pairs, remainder) = pairs.as_chunks::<2>();
@@ -150,14 +128,17 @@ fn scan_calls(root: &Expr, mut visit_name: impl FnMut(&str, bool) -> bool) -> bo
                     }
                     continue;
                 }
-                // Match dispatch even when file prefixes survive parsing. NUMBERSTRING can
-                // need the saved result depending on the region and evaluated arguments.
-                if let Some(spec) = gridcraft_functions::lookup(name) {
-                    if spec.name == "NUMBERSTRING" {
-                        return true;
+                // Preserve the pre-registration test for an unknown call. A previously
+                // bound NUMBERSTRING adds eligibility only for the regional function.
+                let spec = gridcraft_functions::lookup(name);
+                let numberstring = spec.is_some_and(|f| f.name == "NUMBERSTRING");
+                regional |= numberstring;
+                if (numberstring || (spec.is_none() && !is_known_function(name))) && !local(name) {
+                    let visible_name = wb.parsed_name_reference(sheet, name).and_then(|(_, _, definition)| definition);
+                    if visible_name.is_none() {
+                        return Some(SavedInputs::All);
                     }
-                } else if !is_known_function(name) && !local(name) && visit_name(name, true) {
-                    return true;
+                    regional |= regional_names;
                 }
                 pending.extend(args.iter().rev().map(Visit::Expr));
             }
@@ -174,5 +155,5 @@ fn scan_calls(root: &Expr, mut visit_name: impl FnMut(&str, bool) -> bool) -> bo
             _ => {}
         }
     }
-    false
+    regional.then_some(SavedInputs::RegionalOnly)
 }

@@ -325,8 +325,7 @@ pub struct Evaluator<'h> {
     active_criteria: Vec<(usize, CellRef)>,
 }
 
-/// A cell eligible only through a regional function inside a name must not also
-/// start falling back on unrelated missing add-ins or workbooks in that name.
+/// Newly eligible regional calls must not enable fallback for unrelated add-ins or workbooks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SavedInputs {
     All,

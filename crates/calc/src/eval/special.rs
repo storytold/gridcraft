@@ -387,18 +387,6 @@ pub struct NameLookup {
 }
 
 impl NameLookup {
-    /// Resolve a parsed name as the evaluator does: `[0]!Name` is workbook-wide, and
-    /// a sheet qualifier ends at the last '!' (the parser already removed quotes).
-    pub(crate) fn reference(&mut self, wb: &Workbook, sheet: usize, name: &str) -> Option<usize> {
-        if let Some(bare) = name.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
-            self.find_workbook(wb, bare)
-        } else if let Some((sheet_name, bare)) = name.rsplit_once('!') {
-            self.find(wb, bare, wb.sheet_index(sheet_name)?)
-        } else {
-            self.find(wb, name, sheet)
-        }
-    }
-
     /// Where in `wb.names` the name `name` seen from `sheet` is (see [`NameIndex::find`]).
     pub fn find(&mut self, wb: &Workbook, name: &str, sheet: usize) -> Option<usize> {
         if let Some(index) = &self.index {
@@ -943,7 +931,21 @@ impl Walk<'_, '_> {
     /// one `Evaluator::name` in `eval.rs` declares.
     fn name(&mut self, sheet: usize, name: &str, out: &mut Vec<Area>, dynamic: &mut bool, site: Site) {
         let wb = self.wb;
-        let position = self.names.lookup.reference(wb, sheet, name);
+        // Found as the evaluator finds it: `[0]!Name` only as the workbook-wide name; otherwise
+        // split at the last `!`, the sheet used as is, since the parser stores it unquoted.
+        let position = match name.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+            Some(bare) => self.names.lookup.find_workbook(wb, bare),
+            None => match name.rsplit_once('!') {
+                Some((sheet_name, bare)) => match wb.sheet_index(sheet_name) {
+                    Some(i) => self.names.lookup.find(wb, bare, i),
+                    None => {
+                        *dynamic = true;
+                        return;
+                    }
+                },
+                None => self.names.lookup.find(wb, name, sheet),
+            },
+        };
         let Some((position, definition)) = position.and_then(|i| Some((i, wb.names.get(i)?))) else {
             // Not a defined name: a table name (data body known only at evaluation) or a typo
             // (#NAME?). Either way, evaluate every time.

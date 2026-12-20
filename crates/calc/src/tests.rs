@@ -1669,26 +1669,61 @@ fn numberstring_in_a_defined_lambda_uses_saved_text_only_when_unavailable() {
     // Eligibility through Wrap must not mask an unrelated missing add-in in the taken branch.
     names::define(&mut t, "Other", None, "LAMBDA(x,IF(x>5,Wrap(x,1),MissingFunction(x)+1))");
     let sh = t.wb.sheet_mut(0).unwrap();
+    sh.set_value(c("A1"), Value::Bool(false));
     for (at, formula) in [
         ("B1", "=Wrap(30000,1)"),
         ("B2", "=Forward(1,1)"),
         ("B3", "=LET(Wrap,LAMBDA(x,y,x+y),Wrap(3,1))"),
         ("B4", "=Wrap(1/0,1)"),
         ("B5", "=Other(3)"),
+        // Both take the missing add-in branch. Only the unbound call was previously unknown.
+        ("B6", "=LET(NUMBERSTRING,LAMBDA(x,y,x+y),IF(A1,NUMBERSTRING(3,1),Other(3)))"),
+        ("B7", "=IF(A1,NUMBERSTRING(3,1),Other(3))"),
     ] {
         sh.cells.set(c(at), Cell { value: Value::text("saved"), ..Cell::formula(Formula::new(formula)) });
     }
     let retained = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
-    assert_eq!(retained, [((0, c("B1")), UnknownFunction), ((0, c("B2")), UnknownFunction)]);
+    assert_eq!(retained, [((0, c("B1")), UnknownFunction), ((0, c("B2")), UnknownFunction), ((0, c("B7")), UnknownFunction)]);
     assert_eq!(t.get("B1"), Value::from("saved"));
     assert_eq!(t.get("B2"), Value::from("saved"));
     assert_eq!(t.num("B3"), 4.0);
     assert_eq!(t.get("B4"), Value::Error(CellError::Div0));
     assert_eq!(t.get("B5"), Value::Error(CellError::Name));
+    assert_eq!(t.get("B6"), Value::Error(CellError::Name));
+    assert_eq!(t.get("B7"), Value::from("saved"));
+    t.set("A1", "TRUE");
+    assert_eq!(t.get("B6"), Value::from("saved"));
     t.wb.region = gridcraft_core::region::lookup("ko-KR");
     t.calc.recalc_all(&mut t.wb);
     assert_eq!(t.get("B1"), Value::from("삼만"));
     assert_eq!(t.get("B2"), Value::from("삼만"));
+    assert_eq!(t.get("B6"), Value::from("삼"));
+}
+
+#[test]
+fn numberstring_in_a_shared_lambda_resolves_names_on_the_calling_sheet() {
+    use crate::SavedFormulaReason::UnknownFunction;
+
+    let mut t = T::new();
+    t.wb.region = gridcraft_core::region::lookup("en-US");
+    t.wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
+    names::define(&mut t, "Wrap", Some(0), "LAMBDA(x,Inner(x))");
+    names::define(&mut t, "Inner", Some(0), "LAMBDA(x,x+1)");
+    names::define(&mut t, "Inner", Some(1), "LAMBDA(x,numberstring(x,1))");
+    let data = t.wb.sheet_mut(1).unwrap();
+    for (at, formula) in [("B1", "=MAP(30000,Sheet1!Wrap)"), ("B2", "=MAP(60000,Sheet1!Wrap)")] {
+        data.cells.set(c(at), Cell { value: Value::text(at), ..Cell::formula(Formula::new(formula)) });
+    }
+    let retained = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
+    assert_eq!(retained, [((1, c("B1")), UnknownFunction), ((1, c("B2")), UnknownFunction)]);
+    let data = t.wb.sheet(1).unwrap();
+    assert_eq!(data.value(c("B1")), Value::from("B1"));
+    assert_eq!(data.value(c("B2")), Value::from("B2"));
+    t.wb.region = gridcraft_core::region::lookup("ko-KR");
+    t.calc.recalc_all(&mut t.wb);
+    let data = t.wb.sheet(1).unwrap();
+    assert_eq!(data.value(c("B1")), Value::from("삼만"));
+    assert_eq!(data.value(c("B2")), Value::from("육만"));
 }
 
 #[test]
