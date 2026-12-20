@@ -369,11 +369,8 @@ impl Ctx {
             .collect();
         let mut restored = Vec::new();
         for prop in &owned {
-            let moved_value = rename.moved.get(prop);
             if let Some(entry) = self.cache.get_mut(&new_key) {
-                if moved_value.is_none_or(|value| entry.get(prop) == Some(value)) {
-                    entry.remove(prop);
-                }
+                entry.remove(prop);
                 if let Some(old) = rename.previous.get(prop) {
                     entry.insert(prop.clone(), old.clone());
                     restored.push(prop.clone());
@@ -863,6 +860,23 @@ mod tests {
         let (_, p) = c.take();
         c.apply(p, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
         assert_eq!(c.get(&revenue, "name"), Some(&json!("Revenue")), "the setter-only destination name is restored");
+    }
+
+    #[test]
+    fn two_rejected_setters_do_not_leave_a_speculative_name() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let costs = child(&tables, method("getItem", vec![json!("Costs")]));
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        c.load(&costs, &["name".into()]);
+        let (_, p) = c.take();
+        c.apply(p, &json!({"results": [{"name": "Costs"}]})).unwrap();
+        c.set(&costs, "name", json!("Revenue"));
+        c.set(&sales, "name", json!("Revenue"));
+        let (_, p) = c.take();
+        c.apply(p, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
+        let revenue = child(&tables, method("getItem", vec![json!("Revenue")]));
+        assert!(c.get(&revenue, "name").is_none(), "no speculative name remains after the rejected batch");
     }
 
     #[test]
