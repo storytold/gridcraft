@@ -4284,8 +4284,9 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
     // native fill carries the override, so without this clearing it would keep the old colour.
     // Pie, doughnut and stock series keep their styles extension-only, so they need no marker.
     let mut stored_format = ch.format.clone();
+    let kinds = ch.series_kinds();
     for (i, ser) in ch.series.iter().enumerate() {
-        let group = group_for(ch.series_kinds().get(i).copied().unwrap_or(ChartKind::ColumnClustered));
+        let group = group_for(kinds.get(i).copied().unwrap_or(ChartKind::ColumnClustered));
         if let Some(style) = stored_format.series.get_mut(&i) {
             let native_fill = !matches!(group, G::Pie | G::Doughnut | G::Stock);
             if native_fill && (style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some() || style.picture.is_some()) {
