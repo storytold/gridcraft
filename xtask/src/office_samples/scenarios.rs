@@ -404,12 +404,18 @@ fn add_in_commands(run: &mut Run) -> Result<(), Abort> {
         Ok(()) => {
             if click(run, &pane, COMMANDS_CLICK, "highlight")? {
                 let got = wait_cell(run, "C3", EFFECT_MS, |c| fill_has(c, "FFFF00"))?;
-                let b2 = run.call("cell.get", json!({"cell": "B2"}))?.unwrap_or(Json::Null);
+                let mut wrong = Vec::new();
+                for cell in ["B2", "C2", "B3"] {
+                    let v = run.call("cell.get", json!({"cell": cell}))?.unwrap_or(Json::Null);
+                    if !fill_has(&v, "FFFF00") {
+                        wrong.push(format!("{cell}'s fill is {}", v.pointer("/style/fill").cloned().unwrap_or(Json::Null)));
+                    }
+                }
                 run.record(
                     "highlight",
                     match got {
-                        Ok(_) if fill_has(&b2, "FFFF00") => Observed::Works("B2:C3 filled #FFFF00".into()),
-                        Ok(_) => Observed::Broken(format!("C3 is yellow, B2's fill is {}", b2.pointer("/style/fill").cloned().unwrap_or(Json::Null))),
+                        Ok(_) if wrong.is_empty() => Observed::Works("B2:C3 filled #FFFF00".into()),
+                        Ok(_) => Observed::Broken(wrong.join("; ")),
                         Err(c) => Observed::Broken(format!("C3's fill is {}", c.pointer("/style/fill").cloned().unwrap_or(Json::Null))),
                     },
                 );

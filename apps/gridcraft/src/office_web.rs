@@ -49,6 +49,8 @@ impl Library {
             && let Some(dir) = exe.parent()
         {
             dirs.push(dir.join("office-js"));
+            // `cargo xtask office-js` writes target/office-js, one level beside target/release.
+            dirs.push(dir.join("../office-js"));
             dirs.push(dir.join("../Resources/office-js"));
         }
         let dir = match dirs

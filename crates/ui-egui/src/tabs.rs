@@ -424,7 +424,7 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
             let background = ui.interact(ui.max_rect(), egui::Id::unique("gridcraft.status_bar"), Sense::click());
             background.context_menu(|ui| status_bar_menu(app, ui));
             let text = |ui: &mut Ui, rich: egui::RichText| {
-                ui.add(egui::Label::new(rich).selectable(false));
+                ui.add(egui::Label::new(rich).selectable(false).truncate());
             };
             ui.horizontal_centered(|ui| {
                 let mode = match app.session.mode {

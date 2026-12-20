@@ -114,7 +114,11 @@ pub fn write_diff(txn: &mut TransactionMut, base: &Chat, cur: &Chat) {
     if base == cur {
         return;
     }
-    let cleared = cur.cleared_at != base.cleared_at && cur.cleared_at.is_some();
+    // A clear is a timestamp change, or the removal of a message that was present before it.
+    // The latter catches a second clear at the same millisecond and a clear followed by new
+    // messages, where the timestamp alone would look unchanged.
+    let cleared =
+        cur.cleared_at.is_some() && (cur.cleared_at != base.cleared_at || base.messages.iter().any(|b| !cur.messages.iter().any(|c| c.id == b.id)));
     if cleared {
         if let Some(arr) = txn.get_array(ROOT) {
             let len = arr.len(txn);

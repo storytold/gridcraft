@@ -804,7 +804,7 @@ mod tests {
         assert_eq!(initials("(x)"), "(");
         assert_eq!(initials("élodie roux"), "ÉR");
         assert_eq!(text_on(Color32::from_rgb(0xF2, 0xC9, 0x4C)), Color32::BLACK, "dark text on yellow");
-        assert_eq!(text_on(Color32::from_rgb(0x3B, 0x7D, 0xD8)), Color32::WHITE, "white on blue");
+        assert_eq!(text_on(Color32::from_rgb(0x3B, 0x7D, 0xD8)), Color32::BLACK, "black is the higher-contrast choice on this blue");
         assert_eq!(text_on(Color32::WHITE), Color32::BLACK);
         assert_eq!(text_on(Color32::BLACK), Color32::WHITE);
     }

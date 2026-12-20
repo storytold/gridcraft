@@ -180,8 +180,9 @@ struct PendingEval {
     host: Option<(String, u64)>,
 }
 
-/// The answers to `office.eval` calls that arrived: each call's number and its value or error.
-type EvalAnswers = std::sync::Arc<std::sync::Mutex<Vec<(u64, Result<String, String>)>>>;
+/// The answers to `office.eval` calls that arrived: each call's number, its value or error, and
+/// when it arrived (so a late answer is not accepted just because no poll saw it first).
+type EvalAnswers = std::sync::Arc<std::sync::Mutex<Vec<(u64, Result<String, String>, f64)>>>;
 
 /// The control channel's `office.eval` calls: their answers arrive from the host, maybe from
 /// another thread, into `done`; [`finish_evals`] passes them on, or gives up at the deadline.
@@ -414,7 +415,7 @@ pub fn eval(app: &mut SheetApp, key: &str, script: &str, timeout_ms: f64, reply:
         script,
         Box::new(move |answer| {
             let mut q = done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            q.push((token, answer));
+            q.push((token, answer, crate::now_ms()));
         }),
     );
     app.office.evals.pending.push(PendingEval {
@@ -432,18 +433,22 @@ pub fn finish_evals(app: &mut SheetApp, now_ms: f64) {
         return;
     }
     let arrived = std::mem::take(&mut *evals.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-    for (token, answer) in arrived {
+    for (token, answer, at_ms) in arrived {
         let Some(i) = evals.pending.iter().position(|p| p.token == token) else { continue };
         let p = evals.pending.remove(i);
-        let reply = match answer {
-            Ok(text) if text.len() > MAX_EVAL_RESULT => {
-                json!({"ok": false, "error": format!("the value is larger than {} KiB", MAX_EVAL_RESULT / 1024)})
+        let reply = if at_ms >= p.deadline_ms {
+            json!({"ok": false, "error": "the page didn't answer before the timeout (still loading, navigated away, or the script never settled)"})
+        } else {
+            match answer {
+                Ok(text) if text.len() > MAX_EVAL_RESULT => {
+                    json!({"ok": false, "error": format!("the value is larger than {} KiB", MAX_EVAL_RESULT / 1024)})
+                }
+                Ok(text) => match serde_json::from_str::<Json>(&text) {
+                    Ok(v) => json!({"ok": true, "result": v}),
+                    Err(e) => json!({"ok": false, "error": format!("the page's answer isn't JSON: {e}")}),
+                },
+                Err(e) => json!({"ok": false, "error": e}),
             }
-            Ok(text) => match serde_json::from_str::<Json>(&text) {
-                Ok(v) => json!({"ok": true, "result": v}),
-                Err(e) => json!({"ok": false, "error": format!("the page's answer isn't JSON: {e}")}),
-            },
-            Err(e) => json!({"ok": false, "error": e}),
         };
         let _ = p.reply.send(reply);
     }
