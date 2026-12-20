@@ -2051,10 +2051,16 @@ fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize) {
         .map(|columns| columns.iter().filter_map(|column| column.get("name")).filter_map(Json::as_str).map(str::to_string).collect())
         .unwrap_or_default();
     let current = d.values.get("column").and_then(Json::as_str).unwrap_or("").to_string();
-    let position = if changed { None } else { columns.iter().position(|column| column == &current) };
-    let column_index = position.unwrap_or(0).min(columns.len().saturating_sub(1));
-    d.values.insert("columnIndex".into(), json!(column_index));
-    d.values.insert("column".into(), json!(columns.get(column_index).cloned().unwrap_or_default()));
+    // A measure-only or implicit-measure selection owns no column: re-reading the rows (for a
+    // status refresh) must not turn it into the first column selection.
+    let measure_selected = d.values.get("measureIndex").and_then(Json::as_i64).unwrap_or(-1) >= 0
+        || d.values.get("implicitMeasure").and_then(Json::as_str).is_some_and(|name| !name.is_empty());
+    if !measure_selected {
+        let position = if changed { None } else { columns.iter().position(|column| column == &current) };
+        let column_index = position.unwrap_or(0).min(columns.len().saturating_sub(1));
+        d.values.insert("columnIndex".into(), json!(column_index));
+        d.values.insert("column".into(), json!(columns.get(column_index).cloned().unwrap_or_default()));
+    }
     // The grid is the Data View's own query: hidden columns, filters and the sort all apply, while
     // the model itself stays untouched.
     let show_hidden = d.values.get("showHidden").and_then(Json::as_bool).unwrap_or(false);
@@ -2064,7 +2070,7 @@ fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize) {
     }
     match app.session.run("dataModel.view", params) {
         Ok(data) => {
-            if let Some((column, column_index)) = power_pivot_visible_column(&data, &current) {
+            if !measure_selected && let Some((column, column_index)) = power_pivot_visible_column(&data, &current) {
                 d.values.insert("column".into(), json!(column));
                 d.values.insert("columnIndex".into(), json!(column_index));
             }
