@@ -280,11 +280,18 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         // A preset's geometry is authored in the box's local frame, y down; the block's scale
         // and the shape's rotation are applied on the way to the page.
         let paths = gridcraft_shapes::geometry(preset, w, h);
+        // The borderless callout variants keep an unstroked body.
+        let line = line.filter(|_| gridcraft_shapes::stroked(preset));
         let turned: Vec<Vec<[f32; 2]>> = paths.iter().map(|path| path.points.iter().map(|&[px, py]| turn([x + px, y + py])).collect()).collect();
+        let mut open_end: Option<([f32; 2], [f32; 2])> = None;
         for (i, path) in paths.iter().enumerate() {
             if !path.closed {
                 if let Some((c, width)) = line {
                     pg.polyline(&turned[i], width, c, &[]);
+                }
+                let pts = &turned[i];
+                if let (Some(&end), Some(&start)) = (pts.last(), pts.get(pts.len().saturating_sub(2))) {
+                    open_end = Some((start, end));
                 }
                 continue;
             }
@@ -300,6 +307,17 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 contours.extend(holes.into_iter().map(|j| turned[j].as_slice()));
                 pg.compound(&contours, fill, line);
             }
+        }
+        // An imported line preset marked as an arrow keeps its head: the open path above draws the
+        // shaft only.
+        if shp.kind == ShapeKind::Arrow
+            && let Some((start, end)) = open_end
+        {
+            let color = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);
+            let angle = (end[1] - start[1]).atan2(end[0] - start[0]);
+            let length = 8.0 * b.k;
+            let at = |da: f32| [end[0] - length * (angle + da).cos(), end[1] - length * (angle + da).sin()];
+            pg.polygon(&[end, at(0.4), at(-0.4)], Some(color), None);
         }
     } else {
         match shp.kind {

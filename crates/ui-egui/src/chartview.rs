@@ -1136,6 +1136,8 @@ pub(crate) fn fill_preset(p: &Painter, contours: &[&[[f32; 2]]], world: impl Fn(
 fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32, fill: Color32, line: Color32) -> bool {
     if let Some(preset) = sp.preset {
         let paths = gridcraft_shapes::geometry(preset, r.width(), r.height());
+        // The borderless callout variants keep an unstroked body.
+        let stroked = gridcraft_shapes::stroked(preset);
         for (i, path) in paths.iter().enumerate() {
             let pts: Vec<Pos2> = path.points.iter().map(|q| pos2(r.left() + q[0], r.top() + q[1])).collect();
             if pts.len() < 2 {
@@ -1150,8 +1152,10 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
                     contours.extend(gridcraft_shapes::holes(&paths, i).into_iter().map(|j| paths[j].points.as_slice()));
                     fill_preset(p, &contours, |q| pos2(r.left() + q[0], r.top() + q[1]), fill);
                 }
-                p.add(PathShape::closed_line(pts, stroke));
-            } else {
+                if stroked {
+                    p.add(PathShape::closed_line(pts, stroke));
+                }
+            } else if stroked {
                 p.add(PathShape::line(pts, stroke));
             }
         }

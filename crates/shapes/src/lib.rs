@@ -342,5 +342,43 @@ pub fn geometry(preset: ShapePreset, width: f32, height: f32) -> Vec<Path> {
     categories::geometry(preset, width, height)
 }
 
+/// Whether a preset's body is stroked. The plain line and accent callouts (`callout1`–`callout3`,
+/// `accentCallout1`–`accentCallout3`) have an unstroked body in ECMA-376 / Apache POI's
+/// `presetShapeDefinitions.xml`; every other preset — including the `borderCallout*` variants —
+/// is stroked.
+pub fn stroked(preset: ShapePreset) -> bool {
+    !matches!(
+        preset,
+        ShapePreset::Callout1
+            | ShapePreset::Callout2
+            | ShapePreset::Callout3
+            | ShapePreset::AccentCallout1
+            | ShapePreset::AccentCallout2
+            | ShapePreset::AccentCallout3
+    )
+}
+
+#[cfg(test)]
+mod stroke_tests {
+    use super::{ShapePreset, stroked};
+
+    #[test]
+    fn plain_callouts_have_an_unstroked_body() {
+        for preset in [
+            ShapePreset::Callout1,
+            ShapePreset::Callout2,
+            ShapePreset::Callout3,
+            ShapePreset::AccentCallout1,
+            ShapePreset::AccentCallout2,
+            ShapePreset::AccentCallout3,
+        ] {
+            assert!(!stroked(preset), "{preset:?} keeps an unstroked body");
+        }
+        for preset in [ShapePreset::BorderCallout1, ShapePreset::AccentBorderCallout1, ShapePreset::Rect] {
+            assert!(stroked(preset), "{preset:?} is stroked");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

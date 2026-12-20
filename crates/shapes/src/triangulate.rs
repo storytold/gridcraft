@@ -80,6 +80,7 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
             ring.reverse();
         }
     }
+    let hole_rings = rings.clone();
     for ring in rings {
         let hinge = rightmost(&points, &ring);
         let Some(at) = bridge_target(&points, &outline, &ring, hinge, eps) else { continue };
@@ -94,7 +95,21 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
         stitched.push(back);
         outline.splice(at + 1..at + 1, stitched);
     }
-    ear_clip(&points, &outline, eps, true).unwrap_or_else(|| fan(&outline))
+    ear_clip(&points, &outline, eps, true).unwrap_or_else(|| hole_aware_fan(&points, &outline, &hole_rings))
+}
+
+/// Fan fallback for when ear clipping stalls: triangles whose centre falls in a hole are dropped,
+/// so a thin but valid hole stays empty instead of being covered by a fan across it.
+fn hole_aware_fan(points: &[[f32; 2]], outline: &[usize], holes: &[Vec<usize>]) -> Vec<[u32; 3]> {
+    let mut tris = fan(outline);
+    if holes.is_empty() {
+        return tris;
+    }
+    tris.retain(|tri| {
+        let centre = [tri.iter().map(|&i| points[i as usize][0]).sum::<f32>() / 3.0, tri.iter().map(|&i| points[i as usize][1]).sum::<f32>() / 3.0];
+        !holes.iter().any(|hole| inside(points, hole, centre))
+    });
+    tris
 }
 
 /// The outline position the hole `ring` is stitched to: the nearest vertex to the right of `hinge`
