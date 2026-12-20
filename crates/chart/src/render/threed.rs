@@ -123,10 +123,14 @@ fn draw_label(
     x: f64,
     y: f64,
     key: Rgba,
+    max_width: Option<f32>,
 ) {
     let Some(series) = data.series.get(si) else { return };
     let category = cats.get(j).map(String::as_str);
     let Some(label) = point_label(chart, si, j, value, &series.number_format, &series.name, category, percentage) else { return };
+    if max_width.is_some_and(|width| ctx.tw(&label.text, LABEL_SIZE) > width) {
+        return;
+    }
     let align_out = if out.0 > 0.0 {
         (HAlign::Left, VAlign::Middle)
     } else if out.0 < 0.0 {
@@ -572,7 +576,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
                 let (raw_base, raw_top) = raw_spans.get(si).and_then(|row| row.get(j)).copied().unwrap_or((0.0, base));
                 let percentage = pct.then_some(raw_top - raw_base);
                 let key = data.series.get(si).map_or(TEXT, |s| s.color);
-                draw_label(ctx, chart, data, &cats, si, j, base, percentage, -2.0, Some((bx, by)), None, out, x, y, key);
+                draw_label(ctx, chart, data, &cats, si, j, base, percentage, -2.0, Some((bx, by)), None, out, x, y, key, None);
             }
         }
     }
@@ -722,7 +726,7 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 let at = if chart.format.x_axis.reversed { n - 1 - j } else { j };
                 let [x, y] = projection.project((at as f64 + 0.5) / n as f64, v, depth);
                 let (base, top) = raw.get(si).and_then(|row| row.get(j)).copied().unwrap_or((0.0, value));
-                draw_label(ctx, chart, data, &cats, si, j, value, pct.then_some(top - base), -4.0, None, None, (0.0, -4.0), x, y, s.color);
+                draw_label(ctx, chart, data, &cats, si, j, value, pct.then_some(top - base), -4.0, None, None, (0.0, -4.0), x, y, s.color, None);
             }
         }
     }
@@ -768,7 +772,7 @@ fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 let Some(value) = s.values.get(sj).copied().flatten() else { continue };
                 let [x, y] = projection.project((j as f64 + 0.5) / n as f64, top, depth);
                 let (base, top) = raw.get(si).and_then(|row| row.get(sj)).copied().unwrap_or((0.0, value));
-                draw_label(ctx, chart, data, &cats, si, sj, value, pct.then_some(top - base), -4.0, None, None, (0.0, -4.0), x, y, s.color);
+                draw_label(ctx, chart, data, &cats, si, sj, value, pct.then_some(top - base), -4.0, None, None, (0.0, -4.0), x, y, s.color, None);
             }
         }
     }
@@ -814,6 +818,7 @@ fn pie3d(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 x as f64,
                 y as f64,
                 colors.get(j).copied().unwrap_or(TEXT),
+                Some(sweep * rx as f32 * 0.65 * 0.9),
             );
         }
     }
