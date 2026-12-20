@@ -489,7 +489,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         if let Some((oc, ow)) = &outline {
             let width = (*ow * b.scale).clamp(0.25, 20.0);
             if hollow && card_front.is_none() {
-                pg.text_transformed_stroked_artifact(at(0.0, 0.0), size, font, *oc, width, &l.text, l.direction);
+                pg.text_transformed_stroked_artifact(at(0.0, 0.0), size, font, (*oc, width), &l.text, l.direction);
             } else {
                 let d = (*ow * b.scale / 2.0).clamp(0.25, 20.0);
                 for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
