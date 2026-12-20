@@ -131,6 +131,8 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     let (bg, bg_menu) = big_split_button(ui, Icon::Picture, "Background", "Sheet Background");
     control_keytip(app, ui, &bg, "pageLayout.background");
     if bg.clicked() {
+        // The Enter that pressed the button must not confirm the picture dialog it opens.
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         act(app, "pageLayout.background", json!({}));
     }
     // Excel removes a saved background from the same control; its command only clears with

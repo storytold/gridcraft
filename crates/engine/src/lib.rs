@@ -614,6 +614,9 @@ pub struct Session {
     /// Serialized size of each journal entry, measured once when it is pushed, and their sum.
     journal_sizes: Vec<usize>,
     journal_bytes: usize,
+    /// Steps the journal's limit dropped while a recording ran: the saved script would be missing
+    /// them, so stopping reports it instead of saving an apparently complete recording.
+    pub recording_lost: u32,
     /// While a dry run runs (the footprint, `macro.check`), its commands are not journaled: the
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
@@ -906,6 +909,9 @@ impl Session {
             self.journal.drain(..n);
             self.journal_sizes.drain(..n);
             self.journal_bytes = kept;
+            if self.recording.is_some() {
+                self.recording_lost = self.recording_lost.saturating_add(n as u32);
+            }
             self.recording = self.recording.map(|r| r.saturating_sub(n));
         }
     }

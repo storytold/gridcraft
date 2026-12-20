@@ -191,6 +191,9 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
     let __k = big_button(ui, Icon::Chart, "PivotChart", "PivotChart", false);
     control_keytip(app, ui, &__k, "insert.pivotChart");
     if __k.clicked() {
+        // The Enter that pressed the button must not confirm the Create PivotChart dialog in the
+        // same frame.
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         act(app, "insert.pivotChart", json!({}));
     }
     sep_wide(ui, break_width);

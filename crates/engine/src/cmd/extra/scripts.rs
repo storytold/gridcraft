@@ -3,6 +3,14 @@ use super::{EngineError, Json, Result, SCRIPTS_NAME, Session, Workbook, bad, boo
 pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "stop").unwrap_or(false) || s.recording.is_some() {
         let Some(start) = s.recording.take() else { return Ok(json!({"recording": false})) };
+        if s.recording_lost > 0 {
+            // The journal limit dropped steps the recording had already seen: the script would be
+            // missing earlier work, so it is not saved as if complete.
+            let lost = std::mem::take(&mut s.recording_lost);
+            return Err(EngineError::Other(format!(
+                "the recording lost {lost} step(s) when the command history reached its limit; nothing was saved"
+            )));
+        }
         let mut cmds = Vec::new();
         for (id, params) in s.journal.iter().skip(start) {
             if id == "automate.runScript"
@@ -18,6 +26,7 @@ pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"recording": false, "saved": name, "steps": cmds.len()}));
     }
     s.recording = Some(s.journal.len());
+    s.recording_lost = 0;
     Ok(json!({"recording": true}))
 }
 
