@@ -1173,16 +1173,21 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
                     // normalization, so differing stop counts still line up.
                     let same_count = gradient.stops.len() == stored.stops.len();
                     for (index, stop) in gradient.stops.iter_mut().enumerate() {
-                        if !scheme.iter().any(|(pos, is_scheme)| *is_scheme && *pos == stop.pos) {
+                        // `sanitized()` keeps the last stop at a duplicated position, so that is
+                        // the flag that belongs to the surviving stop.
+                        let is_scheme = scheme.iter().rev().find(|(pos, _)| *pos == stop.pos).is_some_and(|(_, flag)| *flag);
+                        if !is_scheme {
                             continue;
                         }
-                        // Equal stop counts keep their identity as the native list reorders or
-                        // moves positions; otherwise match by the nearest stored position.
-                        let old = if same_count {
-                            stored.stops.get(index)
-                        } else {
-                            stored.stops.iter().min_by_key(|old| (old.pos as i32 - stop.pos as i32).abs())
-                        };
+                        // An unchanged position keeps its own stored colour; the index (equal
+                        // counts) or the nearest position (different counts) covers moved stops.
+                        let old = stored.stops.iter().find(|old| old.pos == stop.pos).or_else(|| {
+                            if same_count {
+                                stored.stops.get(index)
+                            } else {
+                                stored.stops.iter().min_by_key(|old| (old.pos as i32 - stop.pos as i32).abs())
+                            }
+                        });
                         if let Some(old) = old {
                             stop.color = old.color;
                         }
