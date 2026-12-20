@@ -110,6 +110,20 @@ impl SheetApp {
             }
             _ => return Some(Err("This text decoration is not supported for charts yet.".into())),
         }
+        // The renderer overlays `data_label_options.text` on the role: update the option that
+        // owns the property, or the visible labels would keep the old value.
+        if role == "data_labels"
+            && let Some(options) = format.data_label_options.as_mut()
+        {
+            match command {
+                "home.fontName" => options.text.name = style.name.clone(),
+                "home.fontSize" | "home.increaseFontSize" | "home.decreaseFontSize" => options.text.size = style.size,
+                "home.fontColor" => options.text.color = style.color,
+                "home.bold" => options.text.bold = style.bold,
+                "home.italic" => options.text.italic = style.italic,
+                _ => {}
+            }
+        }
         Some(self.run_command("chart.set", json!({"chart":id,"format":format})))
     }
 }

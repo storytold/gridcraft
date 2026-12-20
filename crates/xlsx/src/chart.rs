@@ -1363,13 +1363,9 @@ fn read_data_label_options(
             NativeNumberFormat::Unstated => {}
         }
         merge_native_surface_with(&mut options.fill, dl.child("spPr"), pictures);
-        // Native `dLbls` text belongs to the chart-wide role (`merge_native_text` reads it there):
-        // copying it into the label options would mask later role edits (Home ▸ Font) after a
-        // reopen. Only an explicit empty effect list still clears a stored label shadow.
-        let native_text = text_props_from_part_with(dl, pictures);
-        if part_states_effects(dl) && native_text.effects.is_default() {
-            options.text.effects = Default::default();
-        }
+        // Native `dLbls` text belongs to the chart-wide role (`merge_native_text` reads it there).
+        // An empty native effect list is left for that ownership-aware merge, which clears the
+        // layer that owns the effects instead of unconditionally clearing the options layer.
     }
     for (index, native) in points {
         let merged = merge_point_labels(options.points.get(&index), &native);
