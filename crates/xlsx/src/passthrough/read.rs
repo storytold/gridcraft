@@ -611,9 +611,10 @@ impl KeptReader {
         let spent_parts = table_parts.saturating_sub(self.parts_left);
         self.budget = budget;
         self.parts_left = parts_left;
-        let direct: Vec<&PreservedRel> = p.rels.iter().filter(|r| !r.external && is_kind(r, &["queryTable"])).collect();
-        let valid = !direct.is_empty()
-            && direct.iter().all(|r| p.parts.iter().find(|q| q.name == r.target).is_some_and(|q| crate::read::query_table_part_valid(&q.data)));
+        let valid = roots.iter().all(|r| {
+            p.rels.iter().any(|x| x.id == r.id && x.target == r.target)
+                && p.parts.iter().find(|q| q.name == r.target).is_some_and(|q| crate::read::query_table_part_valid(&q.data))
+        });
         if valid {
             self.table_budget = self.table_budget.saturating_sub(spent);
             self.table_parts_left = self.table_parts_left.saturating_sub(spent_parts);
