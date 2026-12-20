@@ -2086,8 +2086,7 @@ fn power_pivot_evaluate(app: &mut SheetApp, d: &mut Dialog) {
     let selected = d.values.get("measureIndex").and_then(Json::as_i64).unwrap_or(-1);
     let selected_name =
         power_pivot_selected_measure(d).and_then(|measure| measure.get("name").and_then(Json::as_str).map(str::to_string)).unwrap_or_default();
-    let bare_measure =
-        raw.strip_prefix('[').and_then(|inner| inner.strip_suffix(']')).filter(|inner| !inner.is_empty() && !inner.contains(']')).map(str::to_string);
+    let bare_measure = power_pivot_bare_measure(&raw);
     let implicit_selected = d.values.get("implicitMeasure").and_then(Json::as_str).unwrap_or("").to_string();
     let (formula, measure) = if !raw.is_empty() {
         (if bare_measure.is_some() { String::new() } else { raw.clone() }, bare_measure.unwrap_or_default())
@@ -2142,6 +2141,29 @@ fn power_pivot_evaluate(app: &mut SheetApp, d: &mut Dialog) {
             d.result = None;
         }
     }
+}
+
+/// A complete `[Measure]` reference, with `]]` escaped inside the name; compound expressions are
+/// not bare measure references and stay on the scalar path.
+fn power_pivot_bare_measure(raw: &str) -> Option<String> {
+    let inner = raw.strip_prefix('[')?.strip_suffix(']')?;
+    if inner.is_empty() {
+        return None;
+    }
+    let mut name = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ']' {
+            if chars.peek() != Some(&']') {
+                return None;
+            }
+            chars.next();
+            name.push(']');
+        } else {
+            name.push(c);
+        }
+    }
+    Some(name)
 }
 
 /// The measure selected in the Calculation Area, cloned from the cached status.
@@ -2563,6 +2585,7 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
     // A browser picker delivers the chosen file's bytes asynchronously (the workbook inbox opens
     // its files as workbooks, so this dialog owns a private one). Load them as soon as they arrive.
     let mut stale_pick = false;
+    let mut arrival_load = false;
     let arrived = d.model_inbox.as_ref().and_then(|inbox| inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop());
     if let Some((name, bytes)) = arrived {
         d.model_inbox = None;
@@ -2582,10 +2605,8 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
                     stale_pick = true;
                     d.values.insert("error".into(), json!("The data model changed while the file was being read. Click Load to replace it."));
                 } else {
-                    power_pivot_load(app, d);
-                    if d.values.get("error").and_then(Json::as_str).unwrap_or("").is_empty() {
-                        *close = true;
-                    }
+                    // Load after the controls below have processed a same-frame Cancel.
+                    arrival_load = true;
                 }
             }
             Err(_) => {
@@ -2641,6 +2662,7 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
     );
     let mut load = false;
     let mut browse = false;
+    let mut cancel = false;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         if (app.services.pick_model_async.is_some() || app.services.pick_open.is_some()) && ui.button(tr(ui, "Browse…")).clicked() {
@@ -2650,7 +2672,7 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
             load = true;
         }
         if ui.button(tr(ui, "Cancel")).clicked() {
-            *close = true;
+            cancel = true;
         }
     });
     if browse {
@@ -2680,7 +2702,19 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
             d.values.insert("error".into(), json!(""));
         }
     }
-    if load && !stale_pick {
+    if cancel {
+        // The result arrived in the same pass as Cancel: discard it instead of loading it.
+        d.model_inbox = None;
+        d.values.remove("modelPickRevision");
+        d.values.remove("modelName");
+        d.values.remove("modelJson");
+        *close = true;
+    } else if arrival_load {
+        power_pivot_load(app, d);
+        if d.values.get("error").and_then(Json::as_str).unwrap_or("").is_empty() {
+            *close = true;
+        }
+    } else if load && !stale_pick {
         power_pivot_load(app, d);
         if d.values.get("error").and_then(Json::as_str).unwrap_or("").is_empty() {
             *close = true;

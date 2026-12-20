@@ -199,6 +199,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         }
         _ => 380.0,
     };
+    let min_width = if d.name == "powerPivot" { 620.0_f32.min(width) } else { width - 20.0 };
     let window_id = egui::Id::unique("dialog").with(&d.name);
     let window = egui::Window::new(app.ui.language.tr(&d.title))
         .id(window_id)
@@ -223,7 +224,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 ref_edit(app, ui, &mut d, key, RefLabel::Named(&title), (width - 40.0).min(380.0));
                 return;
             }
-            ui.set_min_width(width - 20.0);
+            ui.set_min_width(min_width);
             match d.name.as_str() {
                 "formatCells" => format_cells(app, ui, &mut d, &mut confirm),
                 "dataValidation" => data_validation_form(app, ui, &mut d, &mut confirm, &mut open),
@@ -465,6 +466,18 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         // In Solver Options, Escape (or closing the window) cancels the options only.
         if in_solver_options(&d) {
             cancel_solver_options(&mut d);
+        } else if d.name == "powerPivot" {
+            let child_overlay = d.values.get("overlay").and_then(Json::as_str).is_some_and(|overlay| !overlay.is_empty());
+            let function_picker = d.values.get("showFunctions").and_then(Json::as_bool).unwrap_or(false);
+            if child_overlay || function_picker {
+                // Escape dismisses the child first, keeping the Data Model window and its draft.
+                d.values.insert("overlay".into(), json!(""));
+                d.values.insert("showFunctions".into(), json!(false));
+                d.model_inbox = None;
+                d.values.remove("modelPickRevision");
+            } else {
+                open = false;
+            }
         } else {
             open = false;
         }

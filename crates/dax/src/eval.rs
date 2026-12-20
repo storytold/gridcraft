@@ -484,11 +484,14 @@ impl<'a> Evaluator<'a> {
             BoundExpr::Keyword(name) => Ok(Scalar::String(name.clone())),
             BoundExpr::VarReturn { vars, body } => {
                 let saved = ctx.vars.len();
-                for var in vars {
-                    let value = self.eval(&var.expr, ctx)?;
-                    ctx.vars.push(value);
-                }
-                let result = self.eval(body, ctx);
+                let result = (|| {
+                    for var in vars {
+                        let value = self.eval(&var.expr, ctx)?;
+                        ctx.vars.push(value);
+                    }
+                    self.eval(body, ctx)
+                })();
+                // An initializer error exits the closure above, so truncate after it as well.
                 ctx.vars.truncate(saved);
                 result
             }

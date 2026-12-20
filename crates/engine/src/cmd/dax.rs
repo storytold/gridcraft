@@ -351,7 +351,7 @@ fn scalar_text(value: &Scalar) -> String {
         Scalar::Blank => String::new(),
         Scalar::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.to_string(),
         Scalar::Integer(value) => value.to_string(),
-        Scalar::Currency(value) => number_text(*value as f64 / 10_000.0),
+        Scalar::Currency(value) => value.to_dax_text(),
         Scalar::Decimal(value) => number_text(*value),
         Scalar::DateTime(value) => date_text(*value),
         Scalar::String(value) => value.clone(),
@@ -633,14 +633,6 @@ fn preset_code(name: &str) -> Option<&'static str> {
 /// A model value as the window shows it under a measure's format. Text and BLANK are unchanged;
 /// a number goes through the workbook's number-format engine, which is what the grid uses.
 fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
-    let core_value = match value {
-        Scalar::Blank | Scalar::String(_) => return scalar_text(value),
-        Scalar::Boolean(value) => CoreValue::Bool(*value),
-        Scalar::Integer(value) => CoreValue::Number(*value as f64),
-        Scalar::Currency(value) => CoreValue::Number(*value as f64 / 10_000.0),
-        Scalar::Decimal(value) => CoreValue::Number(*value),
-        Scalar::DateTime(value) => CoreValue::Number(*value),
-    };
     let Some(format) = format.map(str::trim).filter(|format| !format.is_empty()) else {
         return scalar_text(value);
     };
@@ -648,6 +640,20 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
     if number_format.is_general() {
         return scalar_text(value);
     }
+    let core_value = match value {
+        Scalar::Blank | Scalar::String(_) => return scalar_text(value),
+        Scalar::Boolean(value) => CoreValue::Bool(*value),
+        Scalar::Integer(value) => CoreValue::Number(*value as f64),
+        Scalar::Currency(value) => CoreValue::Number(*value as f64 / 10_000.0),
+        Scalar::Decimal(value) => CoreValue::Number(*value),
+        Scalar::DateTime(value) => {
+            // Date codes use the DAX calendar (serial 60 is 1900-02-28); the worksheet D1900
+            // calendar has a fictitious 1900-02-29 at 60, so shift the early serials by one.
+            // Numeric codes keep the original serial.
+            let serial = if number_format.is_date() && *value < 61.0 { *value - 1.0 } else { *value };
+            CoreValue::Number(serial)
+        }
+    };
     format_value(&core_value, &number_format, DateSystem::D1900).text
 }
 
@@ -685,12 +691,26 @@ fn increase_decimal(head: &mut String) {
             head.insert(at, '0');
         }
         None => {
-            let at = head
+            // Only the mantissa takes decimal places; an unquoted `E+00` exponent keeps its
+            // sign and placeholders (`0E+00` with one decimal is `0.0E+00`).
+            let mut quoted = false;
+            let mantissa_end = head
+                .char_indices()
+                .find(|(_, c)| {
+                    if *c == '"' {
+                        quoted = !quoted;
+                        false
+                    } else {
+                        !quoted && matches!(c, 'E' | 'e')
+                    }
+                })
+                .map_or(head.len(), |(index, _)| index);
+            let at = head[..mantissa_end]
                 .char_indices()
                 .rev()
                 .find(|(index, c)| matches!(c, '0' | '#' | '?') && outside_quotes(head, *index))
                 .map(|(index, _)| index + 1)
-                .unwrap_or(head.len());
+                .unwrap_or(mantissa_end);
             head.insert_str(at, ".0");
         }
     }

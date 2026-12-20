@@ -990,6 +990,10 @@ thread_local! {
 pub struct ScriptSandbox(std::marker::PhantomData<*const ()>);
 
 impl ScriptSandbox {
+    /// Whether a stored script is running on this thread (its steps, or a macro they call).
+    pub fn active() -> bool {
+        SCRIPT_SANDBOX.try_with(|c| c.get() > 0).unwrap_or(true)
+    }
     pub fn enter() -> Self {
         let _ = SCRIPT_SANDBOX.try_with(|c| c.set(c.get().saturating_add(1)));
         ScriptSandbox(std::marker::PhantomData)

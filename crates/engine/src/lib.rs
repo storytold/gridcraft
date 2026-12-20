@@ -888,6 +888,11 @@ impl Session {
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        // A stored script must not reach the session-wide Data Model, also through a nested
+        // macro: the preflight check sees only the script's own steps, so refuse at execution.
+        if id.starts_with("dataModel.") && crate::io::ScriptSandbox::active() {
+            return Err(EngineError::Disabled(id.to_string(), "scripts can't change the Data Model: it is shared by every workbook".into()));
+        }
         if let Err(why) = (spec.enabled)(self) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
@@ -1355,15 +1360,14 @@ impl Session {
         Ok(())
     }
 
-    /// Releases every open group's Data Model snapshot that no longer differs from the current
-    /// model, view, metadata and revision: the edit it guarded was rejected atomically, or a
-    /// `macro.check` preview restored the state. A group that made no lasting change therefore
-    /// holds no exclusive model-write ownership over other workbooks.
+    /// Releases every open group's Data Model snapshot whose model, view and metadata no longer
+    /// differ from the current state: the edit it guarded was rejected atomically, a `macro.check`
+    /// preview restored the state, or an inner rollback restored it with a fresh revision. A
+    /// revision difference alone does not need a snapshot when there is no state left to restore.
     pub(crate) fn release_redundant_dax_snapshots(&mut self) {
-        let Self { groups, dax_model, dax_view, dax_metadata, dax_revision, .. } = self;
+        let Self { groups, dax_model, dax_view, dax_metadata, .. } = self;
         for group in groups {
             if let Some(snapshot) = &group.dax
-                && snapshot.revision == *dax_revision
                 && snapshot.view == *dax_view
                 && snapshot.metadata == *dax_metadata
                 && same_model_snapshot(&snapshot.model, dax_model)
