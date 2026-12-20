@@ -165,6 +165,16 @@ impl RelationshipFlow {
     }
 }
 
+/// A tuple-membership constraint recorded by a same-table table filter. The filter context only
+/// stores per-column key sets, which can admit cross-combinations; the constraint is validated
+/// against the final context after every CALCULATE/CALCULATETABLE argument has been applied.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TupleFilter {
+    pub(crate) table: usize,
+    pub(crate) columns: Vec<usize>,
+    pub(crate) tuples: BTreeSet<Vec<ScalarKey>>,
+}
+
 /// A set of column-value filters. A column with several keys is an OR; different columns are
 /// ANDed.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -173,11 +183,14 @@ pub struct FilterContext {
     /// Relationship behaviour set by `USERELATIONSHIP`/`CROSSFILTER` inside CALCULATE:
     /// relationship index -> [`RelationshipFlow`].
     pub relationships: BTreeMap<usize, RelationshipFlow>,
+    /// Same-table tuple constraints that per-column sets cannot represent exactly.
+    pub(crate) tuple_filters: Vec<TupleFilter>,
 }
 
 impl FilterContext {
     pub fn clear(&mut self) {
         self.filters.clear();
+        self.tuple_filters.clear();
     }
 
     /// Sets a column filter. The keys keep their own variant so `column_value` can rebuild the
@@ -1001,6 +1014,7 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
+                self.validate_tuple_filters(&filters)?;
                 let mut inner = Context {
                     filters,
                     rows: Vec::new(),
@@ -1133,6 +1147,7 @@ impl<'a> Evaluator<'a> {
                         self.apply_filter(arg, &mut filters, ctx)?;
                     }
                 }
+                self.validate_tuple_filters(&filters)?;
                 let mut inner = Context {
                     filters,
                     rows: Vec::new(),
@@ -1815,66 +1830,49 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// A table filter that projects several columns of one table needs tuple membership; the
-    /// filter context stores independent per-column sets, which can admit cross-combinations the
-    /// projection never contained. Reject only when those sets actually select a target row that
-    /// the projected tuples exclude; duplicates, one varying column, and combinations absent from
-    /// the target table stay representable exactly and keep working.
-    fn reject_multi_column_table_filter(
-        &self,
-        targets: &[(usize, usize)],
-        rows: &[Vec<Scalar>],
-        current: Option<&FilterContext>,
-    ) -> Result<(), EvalError> {
+    /// Records a same-table tuple constraint; per-column key sets cannot express it exactly,
+    /// so it is validated against the final context after every filter argument is applied.
+    fn record_tuple_filter(&self, targets: &[(usize, usize)], rows: &[Vec<Scalar>], filters: &mut FilterContext) {
         if rows.len() <= 1 {
-            return Ok(());
+            return;
         }
         let mut grouped: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
         for (position, (table, column)) in targets.iter().enumerate() {
             grouped.entry(*table).or_default().push((position, *column));
         }
-        for (table, columns) in &grouped {
+        for (table, columns) in grouped {
             if columns.len() <= 1 {
                 continue;
             }
-            let mut allowed: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
-            let mut value_sets: Vec<BTreeSet<ScalarKey>> = vec![BTreeSet::new(); columns.len()];
+            let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
             for row in rows {
+                tuples
+                    .insert(columns.iter().map(|(position, _)| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect());
+            }
+            filters.tuple_filters.push(TupleFilter { table, columns: columns.iter().map(|(_, column)| *column).collect(), tuples });
+        }
+    }
+
+    /// Checks every recorded tuple constraint against the final filter context. A row admitted
+    /// by the per-column sets but absent from the projection means the filter widened.
+    fn validate_tuple_filters(&self, filters: &FilterContext) -> Result<(), EvalError> {
+        for tuple_filter in &filters.tuple_filters {
+            let Some(model_table) = self.model.tables.get(tuple_filter.table) else { continue };
+            // Storage may decline the scan (a model it cannot faithfully serve); fall back to a
+            // direct per-column check so the constraint is still validated.
+            let row_ids: Vec<usize> = match self.filtered_row_ids(tuple_filter.table, filters) {
+                Some(ids) => ids,
+                None => (0..model_table.rows.len()).filter(|row_id| filters.rows_keep(tuple_filter.table, &model_table.rows[*row_id])).collect(),
+            };
+            for row_id in row_ids {
+                let Some(row) = model_table.rows.get(row_id) else { continue };
                 let tuple: Vec<ScalarKey> =
-                    columns.iter().map(|(position, _)| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect();
-                for (slot, key) in tuple.iter().enumerate() {
-                    value_sets[slot].insert(key.clone());
+                    tuple_filter.columns.iter().map(|column| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect();
+                if !tuple_filter.tuples.contains(&tuple) {
+                    return Err(EvalError::new(
+                        "CALCULATE table filter over multiple columns of one table needs tuple membership and is not supported",
+                    ));
                 }
-                allowed.insert(tuple);
-            }
-            // One distinct tuple, or a projection whose independent value sets enumerate exactly
-            // its tuples, cannot widen the row set; skip the target-table scan entirely.
-            // Saturate: an overflowing product exceeds every tuple count, so the comparison
-            // below stays false and the normal validation path runs instead of panicking.
-            let product: usize = value_sets.iter().map(BTreeSet::len).fold(1usize, |acc, len| acc.saturating_mul(len));
-            if allowed.len() <= 1 || product == allowed.len() {
-                continue;
-            }
-            let Some(model_table) = self.model.tables.get(*table) else { continue };
-            let mut loose = 0usize;
-            let mut exact = 0usize;
-            for model_row in &model_table.rows {
-                if let Some(current) = current
-                    && !current.rows_keep(*table, model_row)
-                {
-                    continue;
-                }
-                let keys: Vec<ScalarKey> =
-                    columns.iter().map(|(_, column)| folded_key(&ScalarKey::from(model_row.get(*column).unwrap_or(&Scalar::Blank)))).collect();
-                if keys.iter().zip(&value_sets).all(|(key, values)| values.contains(key)) {
-                    loose += 1;
-                    if allowed.contains(&keys) {
-                        exact += 1;
-                    }
-                }
-            }
-            if loose > exact {
-                return Err(EvalError::new("CALCULATE table filter over multiple columns of one table needs tuple membership and is not supported"));
             }
         }
         Ok(())
@@ -1883,12 +1881,6 @@ impl<'a> Evaluator<'a> {
     /// Whether a `CALCULATE` argument is a removal modifier (`ALL`, `REMOVEFILTERS`, `ALLEXCEPT`):
     /// those narrow the outer context first, whatever their position in the call.
     fn apply_filter(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
-        self.apply_filter_with(expr, filters, ctx, false)
-    }
-
-    /// `keep_existing` is set by `KEEPFILTERS`: its inner filter is validated against the merged
-    /// context, because the outer wrapper preserves the inherited restrictions.
-    fn apply_filter_with(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context, keep_existing: bool) -> Result<(), EvalError> {
         match expr {
             BoundExpr::Binary { op, left, right }
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge) =>
@@ -1959,18 +1951,7 @@ impl<'a> Evaluator<'a> {
                     .iter()
                     .map(|column_expr| self.resolve_column(column_expr).ok_or_else(|| EvalError::new("TREATAS needs column references")))
                     .collect::<Result<_, _>>()?;
-                // Plain TREATAS replaces filters on its target columns; validate against that
-                // post-replacement context. KEEPFILTERS preserves the inherited restrictions.
-                let validation = if keep_existing {
-                    filters.clone()
-                } else {
-                    let mut effective = filters.clone();
-                    for (table, column) in &resolved {
-                        effective.filters.remove(&(*table, *column));
-                    }
-                    effective
-                };
-                self.reject_multi_column_table_filter(&resolved, &table.rows, Some(&validation))?;
+                self.record_tuple_filter(&resolved, &table.rows, filters);
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
                         return Err(EvalError::new("TREATAS needs column references"));
@@ -2017,7 +1998,7 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("KEEPFILTERS needs a filter"));
                 };
                 let mut narrowed = filters.clone();
-                self.apply_filter_with(inner, &mut narrowed, ctx, true)?;
+                self.apply_filter(inner, &mut narrowed, ctx)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
                         Some(existing) => fold_intersect(existing, &keys),
@@ -2028,6 +2009,7 @@ impl<'a> Evaluator<'a> {
                 for (key, state) in narrowed.relationships {
                     filters.relationships.insert(key, state);
                 }
+                filters.tuple_filters = narrowed.tuple_filters;
                 Ok(())
             }
             _ => {
@@ -2055,7 +2037,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .collect();
                 let ordered_targets: Vec<(usize, usize)> = projected.iter().flatten().copied().collect();
-                self.reject_multi_column_table_filter(&ordered_targets, &table.rows, None)?;
+                self.record_tuple_filter(&ordered_targets, &table.rows, filters);
                 for (position, column) in table.columns.iter().enumerate() {
                     // A table expression may expose a subset/reordering of the model columns
                     // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.

@@ -330,6 +330,20 @@ fn calculate_allows_a_full_table_filter() {
 }
 
 #[test]
+fn a_later_filter_argument_cannot_reintroduce_a_widened_tuple() {
+    // TREATAS replaces its targets and the later Sales[Amount] = 20 replaces the earlier
+    // Amount restriction; final validation must catch the unprojected (1, 20) row.
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
+    let error = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), Sales[Amount] = 10, TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]), Sales[Amount] = 20)"#,
+    )
+    .expect_err("a later argument must not widen a tuple filter");
+    assert!(error.contains("tuple membership"), "{error}");
+}
+
+#[test]
 fn keepfilters_allows_a_correlated_tuple_filter_the_context_narrows() {
     // The target has (1, 20), which the projection omits, but Sales[Amount] = 10 already
     // excludes it; KEEPFILTERS makes the effective selection exact, so the guard must allow it.
