@@ -4,7 +4,7 @@
 
 use bytes::Bytes;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, Value};
-use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
+use gridcraft_model::{Cell, Sheet, StyleId, Workbook};
 use parquet::{
     basic::{ConvertedType, LogicalType, Repetition, TimeUnit, Type as Physical},
     data_type::{BoolType, ByteArray, ByteArrayType, DoubleType},
@@ -105,7 +105,8 @@ fn read_buffer(bytes: Bytes, footer_start: usize) -> Result<(Workbook, ReadRepor
     }
     let date = wb.styles.intern(gridcraft_model::Style { num_fmt: gridcraft_model::NumFmt::new("yyyy-mm-dd"), ..Default::default() });
     let time = wb.styles.intern(gridcraft_model::Style { num_fmt: gridcraft_model::NumFmt::new("hh:mm:ss.000"), ..Default::default() });
-    let timestamp = wb.styles.intern(gridcraft_model::Style { num_fmt: gridcraft_model::NumFmt::new("yyyy-mm-dd hh:mm:ss.000"), ..Default::default() });
+    let timestamp =
+        wb.styles.intern(gridcraft_model::Style { num_fmt: gridcraft_model::NumFmt::new("yyyy-mm-dd hh:mm:ss.000"), ..Default::default() });
     let mut count = 0u64;
     let mut exact_text = false;
     for row in reader.get_row_iter(None)? {

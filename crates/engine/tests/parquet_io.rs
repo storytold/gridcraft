@@ -78,12 +78,12 @@ fn owned_input_preserves_borrowed_format_detection_values_and_warnings() {
         ("really-xlsx.parquet", io::save_bytes(wb, "table.xlsx").unwrap()),
     ] {
         let borrowed = io::open_bytes(name, &bytes).unwrap();
-        let owned = io::open_owned_bytes_with_password(name, bytes, None).unwrap();
+        let owned = io::open_owned_bytes_with_password(name, bytes, None, false).unwrap();
         assert_eq!(borrowed, owned, "{name}");
     }
     for bytes in [b"PAR1broken".to_vec(), b"not parquet".to_vec()] {
         let borrowed = io::open_bytes("bad.parquet", &bytes).unwrap_err().to_string();
-        let owned = io::open_owned_bytes_with_password("bad.parquet", bytes, None).unwrap_err().to_string();
+        let owned = io::open_owned_bytes_with_password("bad.parquet", bytes, None, false).unwrap_err().to_string();
         assert_eq!(borrowed, owned);
     }
 }
