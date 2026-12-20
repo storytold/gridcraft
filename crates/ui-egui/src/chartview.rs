@@ -302,7 +302,7 @@ pub(crate) fn objects_hidden(wb: &Workbook) -> bool {
 /// Paints the sheet background picture behind the cells (Page Layout › Background). It repeats at
 /// the picture's own size across the visible cells, as Excel shows it, and is not an object: the
 /// grid can neither select it nor hit-test it.
-pub(crate) fn paint_sheet_background(app: &SheetApp, p: &Painter, sh: &Sheet) {
+pub(crate) fn paint_sheet_background(app: &SheetApp, p: &Painter, geo: &Geo, sh: &Sheet) {
     let Some(bg) = sh.background.and_then(|id| sh.images.iter().find(|i| i.id == id)) else { return };
     let doc = app.session.active().map_or(0, |d| d.uid);
     let area = p.clip_rect();
@@ -319,9 +319,13 @@ pub(crate) fn paint_sheet_background(app: &SheetApp, p: &Painter, sh: &Sheet) {
         p.image(tex.id(), area, uv, Color32::WHITE);
         return;
     }
-    let mut y = area.top();
+    // The tiles belong to the sheet, not the viewport: they start at A1 and scroll with the cells.
+    let origin = anchor_rect(geo, sh, &Anchor::default());
+    let start_x = origin.left() + ((area.left() - origin.left()) / tw).floor() * tw;
+    let start_y = origin.top() + ((area.top() - origin.top()) / th).floor() * th;
+    let mut y = start_y;
     while y < area.bottom() {
-        let mut x = area.left();
+        let mut x = start_x;
         while x < area.right() {
             p.image(tex.id(), Rect::from_min_size(pos2(x, y), vec2(tw, th)), uv, Color32::WHITE);
             x += tw;

@@ -199,13 +199,15 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);
     part.features.drawing = write_sheet_drawing_rel(wb, si, sheet, &mut rels, out);
     // Excel stores a sheet background as the worksheet's own `<picture>`, not as a drawing: the
-    // image belongs behind the cells and must survive the round trip there.
+    // image belongs behind the cells and must survive the round trip there. It is inserted after
+    // the kept sheet elements are known, at its schema position.
+    let mut bg_frag = String::new();
     if let Some(bg) = sheet.background.and_then(|id| sheet.images.iter().find(|i| i.id == id)).filter(|i| !i.data.is_empty()) {
         let ext = image_ext(&bg.mime, &bg.data);
         out.default_type(ext, image_content_type(ext));
         let file = out.image_part(ext, &bg.data);
         let rid = rels.add("image", &format!("../media/{file}"));
-        push_fragment_kids(&mut part.root, &format!("<picture r:id=\"{rid}\"/>"));
+        bg_frag = format!("<picture r:id=\"{rid}\"/>");
     }
     let (legacy_rid, notes_frag) = write_sheet_notes_frag(sheet, si, &kept, &mut rels, out);
     part.features.legacy_drawing = legacy_rid;
@@ -235,6 +237,8 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     write_sheet_extensions(&mut ext_xml, sheet, &x14_cf);
     push_fragment_kids(&mut part.root, &ext_xml);
 
+    // A kept `<picture>` would duplicate the background the model writes; drop it then.
+    let notes_frag = if bg_frag.is_empty() { notes_frag } else { strip_picture(&notes_frag) };
     let mut xml = String::from_utf8(part.to_xml(&rows)).unwrap_or_default();
     if !notes_frag.is_empty() {
         let after_data = xml
@@ -249,7 +253,27 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             .unwrap_or(xml.len());
         xml.insert_str(pos, &notes_frag);
     }
+    if !bg_frag.is_empty() {
+        // Schema order: the background comes after the legacy drawings and before OLE objects,
+        // controls, tables and extensions.
+        let pos =
+            ["<oleObjects", "<controls", "<tableParts", "<extLst", "</worksheet>"].iter().filter_map(|tag| xml.find(tag)).min().unwrap_or(xml.len());
+        xml.insert_str(pos, &bg_frag);
+    }
     (xml, rels)
+}
+
+/// Removes a kept worksheet `<picture>` element: the sheet's background is written from the model.
+fn strip_picture(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(p) = rest.find("<picture") {
+        out.push_str(&rest[..p]);
+        let Some(end) = rest[p..].find("/>").map(|e| p + e + 2) else { break };
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32) -> Vec<CraftColumn> {

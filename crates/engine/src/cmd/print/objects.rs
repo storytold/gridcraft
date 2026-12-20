@@ -209,8 +209,9 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
         // A turned shape covers the box its rotation sweeps out: keep it when either meets the page,
-        // and draw it in its frame.
-        if !visible(rotated_bounds(r, shp.rotation)) {
+        // and draw it in its frame. An equation is laid out inside its frame and is not turned.
+        let bounds = if shp.kind == ShapeKind::Equation { r } else { rotated_bounds(r, shp.rotation) };
+        if !visible(bounds) {
             continue;
         }
         let (x, y, w, h) = place(r);

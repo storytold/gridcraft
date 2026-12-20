@@ -184,7 +184,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
         .flatten();
     let mut label_hit = LabelHit::new(pointer.map(|p| (geo.cell_at(sh, geo.mirror_pos(p)), p)));
     // The sheet background sits behind the cells, never above them.
-    crate::chartview::paint_sheet_background(app, &painter.with_clip_rect(geo.cells), sh);
+    crate::chartview::paint_sheet_background(app, &painter.with_clip_rect(geo.cells), &geo, sh);
     let quads = if geo.paper.is_some() {
         crate::paper_view::paint_pages(
             crate::paper_view::PagePaintInput {
