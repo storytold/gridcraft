@@ -650,6 +650,23 @@ fn chart_multi_area_merged_category_without_group_header_keeps_single_header_row
 }
 
 #[test]
+fn chart_multi_area_partial_group_header_keeps_row_two_as_data() {
+    // A horizontal merge that only covers part of the value area (C1:D1 in C1:H4) must not
+    // promote row 2 numeric values into series headers.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Category"], [null], ["North"], ["South"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C1", "values": [["Group", null, "E", "F", "G", "H"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C2", "values": [[10, 11, 12, 13, 14, 15], [20, 21, 22, 23, 24, 25], [30, 31, 32, 33, 34, 35]]}))
+        .unwrap();
+    s.execute("home.mergeCenter", json!({"range": "A1:A2"})).unwrap();
+    s.execute("home.mergeCenter", json!({"range": "C1:D1"})).unwrap();
+
+    // Expect the single-header path (fails on empty D1 rather than promoting row 2 numbers to headers).
+    let err = s.execute("insert.chart", json!({"range": "A1:A4,C1:H4", "type": "column"})).unwrap_err();
+    assert!(err.to_string().contains("multi-area series columns require headers"), "unexpected error: {err}");
+}
+
+#[test]
 fn chart_category_axis_from_blank_corner_and_select_data() {
     // #287: numeric X values must be the category axis, not a series of their own.
     let mut s = s();

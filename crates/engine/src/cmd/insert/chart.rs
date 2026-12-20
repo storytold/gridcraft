@@ -159,14 +159,14 @@ fn series_from_areas(sh: &Sheet, areas: &[RangeRef]) -> Result<(RangeRef, bool, 
     // merged group header above the value columns (e.g. C3:H3) and non-empty series headers on the
     // bottom row of that merge (e.g. years in C4:H4).
     let has_group_header = |rows: u32| {
-        sh.merges.iter().any(|m| {
-            m.end.col > m.start.col
-                && areas[1..].iter().any(|area| {
-                    m.start.row <= area.start.row + rows - 2
-                        && m.end.row >= area.start.row
-                        && m.start.col <= area.end.col
-                        && m.end.col >= area.start.col
-                })
+        areas[1..].iter().all(|area| {
+            sh.merges.iter().any(|m| {
+                m.end.col > m.start.col
+                    && m.start.row >= area.start.row
+                    && m.end.row <= area.start.row + rows - 2
+                    && m.start.col <= area.start.col
+                    && m.end.col >= area.end.col
+            })
         })
     };
     let merged_header_rows = sh
