@@ -1126,7 +1126,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Restore Original Values" => "Restaurar Valores Originais",
         "The spelling check is complete for the entire sheet." => "A verificação ortográfica da planilha inteira foi concluída.",
         "No dictionary is available on this system (GridCraft uses the system word list)." => {
-            "Nenhum dicionário foi encontrado no sistema. O verificador usará o dicionário PT-BR integrado."
+            "Nenhum dicion?rio est? dispon?vel neste sistema."
         }
         "Not in Dictionary ({cell}):" => "Não consta no dicionário ({cell}):",
         "Suggestions:" => "Sugestões:",
