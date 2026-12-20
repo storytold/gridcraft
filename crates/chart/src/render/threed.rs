@@ -123,7 +123,15 @@ fn draw_label(
     let Some(series) = data.series.get(si) else { return };
     let category = cats.get(j).map(String::as_str);
     let Some(label) = point_label(chart, si, j, value, &series.number_format, &series.name, category, percentage) else { return };
-    ctx.data_label_point(x as f32, y as f32, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Middle, key);
+    let (dx, dy, align, valign) = match label.position {
+        Some("outsideEnd") => (0.0, -4.0, HAlign::Center, VAlign::Bottom),
+        Some("insideEnd") => (0.0, -1.0, HAlign::Center, VAlign::Middle),
+        Some("insideBase") => (0.0, 2.0, HAlign::Center, VAlign::Top),
+        Some("left") | Some("outsideLeft") => (-4.0, 0.0, HAlign::Right, VAlign::Middle),
+        Some("right") | Some("outsideRight") => (4.0, 0.0, HAlign::Left, VAlign::Middle),
+        _ => (0.0, 0.0, HAlign::Center, VAlign::Middle),
+    };
+    ctx.data_label_point(x as f32 + dx, y as f32 + dy, &label, LABEL_SIZE, TEXT, align, valign, key);
 }
 
 /// Attributes the faces emitted in `from..ctx.out.len()` to the series whose colour they carry, so
@@ -530,7 +538,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
                 let (raw_base, raw_top) = raw_spans.get(si).and_then(|row| row.get(j)).copied().unwrap_or((0.0, base));
                 let percentage = pct.then_some(raw_top - raw_base);
                 let key = data.series.get(si).map_or(TEXT, |s| s.color);
-                draw_label(ctx, chart, data, &cats, si, j, base, percentage, x, y - 2.0, key);
+                draw_label(ctx, chart, data, &cats, si, j, base, percentage, x, y, key);
             }
         }
     }
@@ -660,6 +668,8 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     for ([x, y], color) in marker_points {
         ctx.out.push(Prim::Circle { cx: x as f32, cy: y as f32, r: 3.0, fill: Some(color), stroke: None });
     }
+    // Attribute the geometry before label backdrops can emit pattern lines of their own.
+    mark_owners(ctx, start, &colors, None);
     if chart.data_labels && n <= 200 {
         let pct = is_100(chart.kind);
         let raw = spans(data, n, chart.kind).0;
@@ -675,11 +685,10 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 let at = if chart.format.x_axis.reversed { n - 1 - j } else { j };
                 let [x, y] = projection.project((at as f64 + 0.5) / n as f64, v, depth);
                 let (base, top) = raw.get(si).and_then(|row| row.get(j)).copied().unwrap_or((0.0, value));
-                draw_label(ctx, chart, data, &cats, si, j, value, pct.then_some(top - base), x, y - 4.0, s.color);
+                draw_label(ctx, chart, data, &cats, si, j, value, pct.then_some(top - base), x, y, s.color);
             }
         }
     }
-    mark_owners(ctx, start, &colors, None);
 }
 
 fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) {
@@ -722,7 +731,7 @@ fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 let Some(value) = s.values.get(sj).copied().flatten() else { continue };
                 let [x, y] = projection.project((j as f64 + 0.5) / n as f64, top, depth);
                 let (base, top) = raw.get(si).and_then(|row| row.get(sj)).copied().unwrap_or((0.0, value));
-                draw_label(ctx, chart, data, &cats, si, sj, value, pct.then_some(top - base), x, y - 4.0, s.color);
+                draw_label(ctx, chart, data, &cats, si, sj, value, pct.then_some(top - base), x, y, s.color);
             }
         }
     }
@@ -1064,14 +1073,13 @@ mod tests {
         let red = [255, 0, 0, 255];
         let blue = [0, 0, 255, 255];
         ctx.out.push(Prim::Circle { cx: 1.0, cy: 1.0, r: 3.0, fill: Some(red), stroke: None });
-        ctx.series_ranges.push((0, 1, 0));
         mark_owners(&mut ctx, 0, &[red, blue], None);
-        assert_eq!(ctx.series_ranges.last(), Some(&(0, 1, 0)), "an isolated marker keeps its own owner");
+        assert_eq!(ctx.series_ranges, vec![(0, 1, 0)], "an isolated marker gains its own owner");
 
         let fill = render::mix(blue, [255, 255, 255, 255], 0.05);
         ctx.out.push(Prim::Polygon { pts: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], fill, stroke: None });
         mark_fill_owners(&mut ctx, 1, &[fill]);
-        assert_eq!(ctx.series_ranges.last(), Some(&(1, 2, 0)), "an area face matches the mixed fill it emits");
+        assert_eq!(ctx.series_ranges, vec![(0, 1, 0), (1, 2, 0)], "an area face matches the mixed fill it emits");
     }
 
     #[test]

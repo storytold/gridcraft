@@ -92,8 +92,24 @@ pub(crate) fn set_fill(format: &mut ChartFormat, element: ChartElement, color: [
     true
 }
 
+/// Whether the chart writer draws this kind's series outline from `border_width`.
+fn uses_border_width(kind: ChartKind) -> bool {
+    matches!(
+        kind,
+        ChartKind::ColumnClustered
+            | ChartKind::ColumnStacked
+            | ChartKind::ColumnStacked100
+            | ChartKind::BarClustered
+            | ChartKind::BarStacked
+            | ChartKind::BarStacked100
+            | ChartKind::Area
+            | ChartKind::AreaStacked
+            | ChartKind::AreaStacked100
+    )
+}
+
 /// Sets the selected element's outline colour; returns whether the element has a modelled outline.
-pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [u8; 4]) -> bool {
+pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, kind: ChartKind, color: [u8; 4]) -> bool {
     match element {
         ChartElement::ChartArea => {
             format.chart_area.border = Some(color);
@@ -114,8 +130,8 @@ pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [
                 series.line_width = Some(2.25);
             }
             // Bar and area writers draw their outline from `border_width`; line and scatter
-            // writers use `line_width`, so setting both keeps the choice for every series kind.
-            if series.border_width.is_none_or(|w| w <= 0.0) {
+            // writers use `line_width`, and their markers keep their own border width.
+            if uses_border_width(kind) && series.border_width.is_none_or(|w| w <= 0.0) {
                 series.border_width = series.line_width;
             }
             series.no_line = false;
@@ -247,7 +263,7 @@ mod tests {
         ] {
             let mut format = ChartFormat::default();
             assert!(clear_line(&mut format, element), "{element:?}");
-            assert!(set_line(&mut format, element, [255, 0, 0, 255]), "{element:?}");
+            assert!(set_line(&mut format, element, ChartKind::ColumnClustered, [255, 0, 0, 255]), "{element:?}");
             let widths = match element {
                 ChartElement::ChartArea => vec![format.chart_area.border_width],
                 ChartElement::PlotArea => vec![format.plot_area.border_width],
