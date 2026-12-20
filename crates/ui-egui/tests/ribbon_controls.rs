@@ -57,6 +57,15 @@ fn dialog_name(h: &egui_kittest::Harness<'static, SheetApp>) -> Option<String> {
     h.state().dialog.as_ref().map(|d| d.name.clone())
 }
 
+/// A small, decodable PNG: a sheet background refuses bytes the grid cannot paint.
+fn tiny_png() -> String {
+    let mut bytes = Vec::new();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 120, 200, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .unwrap();
+    gridcraft_engine::io::base64_encode(&bytes)
+}
+
 #[test]
 fn controls_whose_command_only_reports_data_show_the_result() {
     let mut h = harness();
@@ -506,12 +515,13 @@ fn background_confirms_through_the_background_command() {
     assert_eq!(d.name, "insertPicture");
     assert_eq!(d.command, Some("pageLayout.background"), "the dialog must not insert an unmarked floating picture");
     assert!(h.state().message.is_none(), "{:?}", h.state().message);
-    control(&mut h, "ui.dialog.set", json!({"field": "base64", "value": "bm90IGEgcGljdHVyZQ=="}));
+    control(&mut h, "ui.dialog.set", json!({"field": "base64", "value": tiny_png()}));
     control(&mut h, "ui.dialog.confirm", json!({}));
     h.run_steps(3);
     assert!(h.state().message.is_none(), "{:?}", h.state().message);
     let sh = h.state().session.active().and_then(|d| d.wb.active().cloned()).expect("active sheet");
     assert_eq!(sh.images.len(), 1);
+    assert_eq!(sh.background, Some(sh.images[0].id), "the sheet names the picture as its background");
     assert_eq!(sh.images[0].alt, "Sheet background");
     assert_eq!(sh.images[0].anchor.cell, CellRef::parse("A1").unwrap());
 }
@@ -521,8 +531,9 @@ fn background_confirms_through_the_background_command() {
 #[test]
 fn background_menu_clears_the_saved_background() {
     let mut h = harness();
-    run(&mut h, "pageLayout.background", json!({"base64": "bm90IGEgcGljdHVyZQ=="}));
+    run(&mut h, "pageLayout.background", json!({"base64": tiny_png()}));
     assert_eq!(h.state().session.active().and_then(|d| d.wb.active().map(|sh| sh.images.len())), Some(1));
+    assert!(h.state().session.active().and_then(|d| d.wb.active().and_then(|sh| sh.background)).is_some());
     tab(&mut h, "Page Layout");
     click(&mut h, "Background options");
     click(&mut h, "Clear Background");
@@ -531,5 +542,6 @@ fn background_menu_clears_the_saved_background() {
         Some(0),
         "the menu action clears the saved background"
     );
+    assert!(h.state().session.active().and_then(|d| d.wb.active().and_then(|sh| sh.background)).is_none());
     assert!(h.state().message.is_none(), "{:?}", h.state().message);
 }
