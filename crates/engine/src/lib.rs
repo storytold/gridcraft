@@ -133,6 +133,11 @@ struct DaxSnapshot {
 /// shared Data Model.
 const MODEL_GROUP_BUSY: &str = "Another workbook has an open undo group that owns the Data Model; finish it first";
 
+/// JSON parameters as a command sees them: `null` means an empty object.
+fn normalized_params(params: Json) -> Json {
+    if params.is_null() { Json::Object(Default::default()) } else { params }
+}
+
 /// Whether two optional models hold the same state, treating matching NaN cells as equal.
 fn same_model_snapshot(snapshot: &Option<gridcraft_dax::DataModel>, current: &Option<gridcraft_dax::DataModel>) -> bool {
     match (snapshot, current) {
@@ -889,9 +894,7 @@ impl Session {
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         self.check_script_model_scope(id)?;
-        if let Err(why) = (spec.enabled)(self) {
-            return Err(EngineError::Disabled(id.to_string(), why));
-        }
+        self.check_enabled(id, spec)?;
         // A debugger whose undo group something else ended locks nothing any more (`macro.debug`
         // itself says that the run had ended).
         if id != "macro.debug" {
@@ -909,7 +912,7 @@ impl Session {
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
-        let params = if params.is_null() { Json::Object(Default::default()) } else { params };
+        let params = normalized_params(params);
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
         // Whether a group was open on the document before the command, and how long its history was.
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
@@ -1255,6 +1258,14 @@ impl Session {
         for d in self.docs.iter_mut().filter(|d| !groups.iter().any(|g| g.doc == d.uid)) {
             trim_to_budget(&mut d.undo, UNDO_BYTES_LIMIT);
         }
+    }
+
+    /// Refuses a command whose enabled check rejects it.
+    fn check_enabled(&self, id: &str, spec: &CommandSpec) -> Result<()> {
+        if let Err(why) = (spec.enabled)(self) {
+            return Err(EngineError::Disabled(id.to_string(), why));
+        }
+        Ok(())
     }
 
     /// Refuses a stored script's command that would change the session-wide Data Model, including
