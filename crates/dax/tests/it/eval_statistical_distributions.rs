@@ -562,7 +562,10 @@ mod inner {
         let cauchy = number("T.INV.2T(1e-308, 1)");
         assert!((cauchy / 6.366_197_7e307 - 1.0).abs() < 1e-3, "T.INV.2T(1e-308, 1) = {cauchy:e}");
         // Near p = 1 the Cauchy quantile is tiny; the complementary angle keeps its precision.
-        close(number("T.INV.2T(1 - 1e-10, 1)"), 1.570_796_326_794_896_6e-10);
+        // `1 - 1e-10` is not exact in binary: the probability the function receives is the nearest
+        // double, whose distance to 1 is 1.000000082740371e-10, so the quantile is
+        // tan(pi * 1.000000082740371e-10 / 2), not tan(pi * 1e-10 / 2).
+        close(number("T.INV.2T(1 - 1e-10, 1)"), 1.570_796_456_763_167_3e-10);
     }
 
     #[test]
