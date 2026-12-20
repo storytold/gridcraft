@@ -166,13 +166,16 @@ impl ScriptStore {
                 std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(self.root.join(NAME))?
             }
         };
-        loop {
+        for _ in 0..500 {
             match file.try_lock() {
                 Ok(()) => return Ok(StoreLock { _file: file }),
                 Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
                 Err(std::fs::TryLockError::Error(e)) => return Err(StoreError::Io(e)),
             }
         }
+        // Bounded: a holder that is paused must not block the pane's synchronous save forever.
+        // The persistent lock file is left alone; its OS lock is the only authority.
+        Err(StoreError::Io(std::io::Error::new(std::io::ErrorKind::WouldBlock, "another save is still in progress")))
     }
 
     /// The folder's entry names, without following symlinks; `.json` and `.osts` both scan this.
@@ -794,6 +797,16 @@ mod tests {
         let listed = s.list().unwrap();
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert!(listed[0].name.eq_ignore_ascii_case("band"));
+    }
+
+    #[test]
+    fn a_held_save_lock_times_out_instead_of_hanging() {
+        let s = store("lock-timeout");
+        std::fs::create_dir_all(s.root()).unwrap();
+        let _held = s.lock().unwrap();
+        let error = s.save("Band", &code("1")).unwrap_err().to_string();
+        assert!(error.contains("still in progress"), "{error}");
+        assert!(s.root().join(".gridcraft-scripts.lock").exists(), "the lock file is never deleted");
     }
 
     #[test]

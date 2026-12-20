@@ -358,7 +358,9 @@ pub(crate) fn open_script_dir(path: &str, write: bool) -> Result<Option<cap_std:
         // Reads and saves must see the same folder. A probe created through the write handle and
         // observed through the read handle catches a component swapped between the two checks.
         let read_dir = open_pinned(read_root, &read_relative).map_err(|e| format!("{path}: {e}"))?;
-        if read_root.resolved != write_root.resolved && !same_directory(&read_dir, &write_dir) {
+        // Compare the retained directory objects themselves: equal resolved path names do not
+        // prove the handles name one directory (a name can be swapped between the two opens).
+        if !same_directory(&read_dir, &write_dir) {
             return Err(format!("automation path rejected: the read and write roots resolve {path} to different folders"));
         }
         return Ok(Some(write_dir));
@@ -371,20 +373,29 @@ pub(crate) fn open_script_dir(path: &str, write: bool) -> Result<Option<cap_std:
     }
 }
 
-/// Proves two handles name the same directory: a probe created through one is visible through the
-/// other. A pathname check cannot do this, because the path can be replaced between the checks.
-#[cfg(not(target_arch = "wasm32"))]
+/// Proves two handles name the same directory object, not merely the same pathname.
+#[cfg(unix)]
 fn same_directory(read: &cap_std::fs::Dir, write: &cap_std::fs::Dir) -> bool {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(1);
-    let probe = format!(".gridcraft-identity-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
-    let mut options = cap_std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    let Ok(file) = write.open_with(&probe, &options) else { return false };
-    drop(file);
-    let same = read.metadata(&probe).is_ok();
-    let _ = write.remove_file(&probe);
-    same
+    use cap_std::fs::MetadataExt;
+    let (Ok(read), Ok(write)) = (read.dir_metadata(), write.dir_metadata()) else { return false };
+    read.dev() == write.dev() && read.ino() == write.ino()
+}
+
+/// Proves two handles name the same directory object, not merely the same pathname.
+#[cfg(windows)]
+fn same_directory(read: &cap_std::fs::Dir, write: &cap_std::fs::Dir) -> bool {
+    use cap_std::fs::MetadataExt;
+    let (Ok(read), Ok(write)) = (read.dir_metadata(), write.dir_metadata()) else { return false };
+    match (read.volume_serial_number(), write.volume_serial_number(), read.file_index(), write.file_index()) {
+        (Some(read_volume), Some(write_volume), Some(read_index), Some(write_index)) => read_volume == write_volume && read_index == write_index,
+        _ => false,
+    }
+}
+
+/// Other native targets cannot prove identity: fail closed.
+#[cfg(not(any(unix, windows)))]
+fn same_directory(_: &cap_std::fs::Dir, _: &cap_std::fs::Dir) -> bool {
+    false
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -789,6 +800,23 @@ mod tests {
         assert!(result.is_err());
         assert!(std::fs::symlink_metadata(&alias).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(target).unwrap(), "inside sentinel");
+    }
+
+    /// The identity of a retained directory is the object, not the pathname it was opened at.
+    #[cfg(unix)]
+    #[test]
+    fn directory_identity_is_the_object_not_the_name() {
+        let (base, _) = folders("identity");
+        let dir = cap_std::fs::Dir::open_ambient_dir(base.join("out"), cap_std::ambient_authority()).unwrap();
+        let same = dir.try_clone().unwrap();
+        assert!(same_directory(&dir, &same));
+        let other = cap_std::fs::Dir::open_ambient_dir(base.join("outside"), cap_std::ambient_authority()).unwrap();
+        assert!(!same_directory(&dir, &other));
+        // The same pathname reopened after a swap names a different object.
+        std::fs::rename(base.join("out"), base.join("out-retained")).unwrap();
+        std::os::unix::fs::symlink(base.join("outside"), base.join("out")).unwrap();
+        let replaced = cap_std::fs::Dir::open_ambient_dir(base.join("out"), cap_std::ambient_authority()).unwrap();
+        assert!(!same_directory(&dir, &replaced));
     }
 
     /// Ordinary inside-pointing links remain usable after resolving them to root-relative names.
