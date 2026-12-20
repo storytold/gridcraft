@@ -1598,9 +1598,9 @@ fn read_gradient_stop(gs: &El) -> Option<ChartGradientStop> {
     let modifier = |name: &str, default: f32| {
         color.child_val(name).and_then(|value| value.parse::<f32>().ok()).map(|value| value / 100_000.0).unwrap_or(default)
     };
-    let lum_mod = modifier("lumMod", 1.0).clamp(0.0, 1.0);
-    let lum_off = modifier("lumOff", 0.0).clamp(0.0, 1.0);
-    let rgb = rgb.map(|channel| ((channel as f32) * lum_mod + 255.0 * lum_off).round().clamp(0.0, 255.0) as u8);
+    let lum_mod = modifier("lumMod", 1.0).clamp(0.0, 4.0);
+    let lum_off = modifier("lumOff", 0.0).clamp(-1.0, 1.0);
+    let rgb = shade_rgb(rgb, lum_mod, lum_off);
     let alpha = color.child_val("alpha").and_then(|value| value.parse::<f32>().ok()).map(|value| (value / 1000.0).round().clamp(0.0, 100.0) as u8);
     // `a:gs@pos` is in 1000ths of a percent; the model keeps permille.
     // Clamp before the rounding offset: a hostile `4294967295` position overflows `pos + 50`.
@@ -1608,6 +1608,34 @@ fn read_gradient_stop(gs: &El) -> Option<ChartGradientStop> {
     Some(ChartGradientStop { pos, color: [rgb[0], rgb[1], rgb[2], 255], alpha })
 }
 
+/// Apply DrawingML luminance modulation and offset in HSL's luminance channel.
+pub(crate) fn shade_rgb(rgb: [u8; 3], lum_mod: f32, lum_off: f32) -> [u8; 3] {
+    let r = rgb[0] as f32 / 255.0;
+    let g = rgb[1] as f32 / 255.0;
+    let b = rgb[2] as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let lightness = (max + min) / 2.0;
+    let delta = max - min;
+    let saturation = if delta == 0.0 { 0.0 } else { delta / (1.0 - (2.0 * lightness - 1.0).abs()) };
+    let hue = if delta == 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * (((g - b) / delta) % 6.0)
+    } else if max == g {
+        60.0 * ((b - r) / delta + 2.0)
+    } else {
+        60.0 * ((r - g) / delta + 4.0)
+    };
+    let lightness = (lightness * lum_mod + lum_off).clamp(0.0, 1.0);
+    let channel = |n: f32| {
+        let k = (n + hue / 30.0) % 12.0;
+        let a = saturation * lightness.min(1.0 - lightness);
+        let value = lightness - a * (-1.0f32).max((k - 3.0).min(9.0 - k).min(1.0));
+        (value * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    [channel(0.0), channel(8.0), channel(4.0)]
+}
 /// An `a:gradFill`: its stops and either a linear angle or a path shape. A gradient with fewer
 /// than two usable stops reads as absent.
 fn read_gradient(fill: &El) -> Option<ChartGradient> {

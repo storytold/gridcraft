@@ -121,7 +121,8 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgb
     let stroke = match p.line_color {
         Some(c) => Some((c, p.line_width.unwrap_or(1.0))),
         None if p.line_width.is_some() => {
-            let color = spec.and_then(|s| s.marker_border_color.or(s.line_color)).unwrap_or(DARK_TEXT);
+            // Width-only overrides keep the marker border colour the base marker draws.
+            let color = spec.and_then(|s| s.marker_border_color.or(s.line_color)).unwrap_or(WHITE);
             Some((color, p.line_width.unwrap_or(1.0)))
         }
         None => {

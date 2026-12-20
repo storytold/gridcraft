@@ -2390,14 +2390,18 @@ fn chart_picture_tile(ui: &mut Ui, tile: &mut Option<ChartTile>) -> bool {
         ("Scale Y (%)", &mut tile.scale_y),
     ] {
         let (min, max) = if label.starts_with("Scale") { (0.0, 100.0) } else { (-100.0, 100.0) };
+        let before = *value;
         if chart_number_f32(ui, label, value) {
-            *value = value.map(|value| value.clamp(min, max));
-            if label == "Offset X (%)" {
-                tile.native_offset_x = None;
-            } else if label == "Offset Y (%)" {
-                tile.native_offset_y = None;
+            let after = value.map(|value| value.clamp(min, max));
+            if after != before {
+                *value = after;
+                if label == "Offset X (%)" {
+                    tile.native_offset_x = None;
+                } else if label == "Offset Y (%)" {
+                    tile.native_offset_y = None;
+                }
+                changed = true;
             }
-            changed = true;
         }
     }
     ui.horizontal(|ui| {

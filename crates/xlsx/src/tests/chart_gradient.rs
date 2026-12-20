@@ -240,3 +240,10 @@ fn an_explicitly_unlinked_axis_number_format_is_read() {
     // The fixture puts `numFmt` on the left value axis of a column chart, which is the Y axis.
     assert_eq!(ch.format.y_axis.number_format.as_deref(), Some("0.00"));
 }
+
+/// DrawingML luminance modulation works in HSL space and may exceed 100%.
+#[test]
+fn luminance_modulation_uses_hsl_space() {
+    assert_eq!(crate::chart::shade_rgb([0x40, 0x40, 0x40], 2.0, 0.0), [0x80, 0x80, 0x80]);
+    assert_eq!(crate::chart::shade_rgb([0xff, 0x00, 0x00], 1.0, 0.2), [0xff, 0x66, 0x66]);
+}
