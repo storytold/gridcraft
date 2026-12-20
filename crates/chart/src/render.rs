@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
 use gridcraft_model::{
-    Chart, ChartDataLabels, ChartGradient, ChartKind, ChartPattern, ChartPictureFill, ChartSurface, ChartTextFormat, LegendPos, LineDash,
-    QuartileMethod, Theme, TrendlineKind,
+    Chart, ChartDataLabels, ChartEffects, ChartGradient, ChartKind, ChartPattern, ChartPictureFill, ChartSurface, ChartTextFormat, LegendPos,
+    LineDash, QuartileMethod, Theme, TrendlineKind,
 };
 
 use crate::axis::{Fmt, Scale, clean, configured_scale, fixed_scale, nice_scale};
@@ -99,44 +99,55 @@ pub(crate) struct PointLabel<'a> {
     pub text: String,
     /// Effective DrawingML position, point override else chart-wide.
     pub position: Option<&'a str>,
-    /// The point's own label backdrop, when it sets one.
-    pub fill: Option<&'a ChartSurface>,
-    /// The point's own label text formatting, when it sets any.
-    pub text_format: Option<&'a ChartTextFormat>,
+    /// The point's own label backdrop, when it sets one, merged over the group-point one.
+    pub fill: Option<ChartSurface>,
+    /// The point's own label text formatting, merged over the group-point one.
+    pub text_format: Option<ChartTextFormat>,
     /// Whether a legend-key swatch precedes the text.
     pub legend_key: bool,
 }
 
 /// The label backdrop a point draws: the point's own surface merged over the chart-wide label
 /// surface, so a point that only adds an effect keeps the inherited fill and border. A point's
-/// fill family replaces the inherited one as a whole; its effects replace the inherited effects
-/// when it sets any.
+/// fill family replaces the inherited one as a whole; effects merge property by property.
+fn merge_effects(base: &ChartEffects, over: &ChartEffects) -> ChartEffects {
+    ChartEffects {
+        blur: over.blur.clone().or_else(|| base.blur.clone()),
+        outer_shadow: over.outer_shadow.clone().or_else(|| base.outer_shadow.clone()),
+        inner_shadow: over.inner_shadow.clone().or_else(|| base.inner_shadow.clone()),
+        glow: over.glow.clone().or_else(|| base.glow.clone()),
+        soft_edge: over.soft_edge.clone().or_else(|| base.soft_edge.clone()),
+        reflection: over.reflection.clone().or_else(|| base.reflection.clone()),
+    }
+}
+
+/// Merges `over`'s explicit surface properties over `base` field by field.
+fn merge_surface(base: &ChartSurface, over: &ChartSurface) -> ChartSurface {
+    let mut merged = base.clone();
+    if over.fill.is_some() || over.gradient.is_some() || over.pattern.is_some() || over.picture.is_some() {
+        merged.fill = over.fill;
+        merged.gradient = over.gradient.clone();
+        merged.pattern = over.pattern.clone();
+        merged.picture = over.picture.clone();
+    }
+    if over.border.is_some() {
+        merged.border = over.border;
+    }
+    if over.border_width.is_some() {
+        merged.border_width = over.border_width;
+    }
+    merged.effects = merge_effects(&base.effects, &over.effects);
+    merged
+}
+
 fn label_surface(point: Option<&PointLabel>, options: Option<&ChartDataLabels>) -> Option<ChartSurface> {
     let inherited = options.map(|o| &o.fill).filter(|surface| !surface.is_default());
-    let own = point.and_then(|label| label.fill);
+    let own = point.and_then(|label| label.fill.as_ref());
     match (inherited, own) {
         (None, None) => None,
         (Some(base), None) => Some(base.clone()),
         (None, Some(own)) => Some(own.clone()),
-        (Some(base), Some(own)) => {
-            let mut merged = base.clone();
-            if own.fill.is_some() || own.gradient.is_some() || own.pattern.is_some() || own.picture.is_some() {
-                merged.fill = own.fill;
-                merged.gradient = own.gradient.clone();
-                merged.pattern = own.pattern.clone();
-                merged.picture = own.picture.clone();
-            }
-            if own.border.is_some() {
-                merged.border = own.border;
-            }
-            if own.border_width.is_some() {
-                merged.border_width = own.border_width;
-            }
-            if !own.effects.is_default() {
-                merged.effects = own.effects.clone();
-            }
-            Some(merged)
-        }
+        (Some(base), Some(own)) => Some(merge_surface(base, own)),
     }
 }
 
@@ -210,20 +221,35 @@ pub(crate) fn point_label<'a>(
     if text.is_empty() && !show_legend_key {
         return None;
     }
+    let group_fill = group.map(|p| &p.fill).filter(|surface| !surface.is_default());
+    let local_fill = local.map(|p| &p.fill).filter(|surface| !surface.is_default());
+    let fill = match (group_fill, local_fill) {
+        (None, None) => None,
+        (Some(group), None) => Some(group.clone()),
+        (None, Some(local)) => Some(local.clone()),
+        (Some(group), Some(local)) => Some(merge_surface(group, local)),
+    };
+    let group_text = group.map(|p| &p.text).filter(|text| **text != ChartTextFormat::default());
+    let local_text = local.map(|p| &p.text).filter(|text| **text != ChartTextFormat::default());
+    let text_format = match (group_text, local_text) {
+        (None, None) => None,
+        (Some(group), None) => Some(group.clone()),
+        (None, Some(local)) => Some(local.clone()),
+        (Some(group), Some(local)) => {
+            let mut merged = group.clone();
+            merged.merge_label_overlay(local);
+            merged.effects = merge_effects(&group.effects, &local.effects);
+            Some(merged)
+        }
+    };
     Some(PointLabel {
         text,
         position: local
             .and_then(|p| p.position.as_deref())
             .or_else(|| group.and_then(|p| p.position.as_deref()))
             .or_else(|| options.and_then(|o| o.position.as_deref())),
-        fill: local
-            .map(|p| &p.fill)
-            .filter(|surface| !surface.is_default())
-            .or_else(|| group.map(|p| &p.fill).filter(|surface| !surface.is_default())),
-        text_format: local
-            .map(|p| &p.text)
-            .filter(|text| **text != ChartTextFormat::default())
-            .or_else(|| group.map(|p| &p.text).filter(|text| **text != ChartTextFormat::default())),
+        fill,
+        text_format,
         legend_key: show_legend_key,
     })
 }
@@ -384,7 +410,7 @@ impl Ctx<'_> {
     /// text, then the point's own formatting.
     fn label_style(&self, point: Option<&PointLabel>) -> ChartTextFormat {
         let mut style = self.format.data_label_style();
-        if let Some(text) = point.and_then(|label| label.text_format) {
+        if let Some(text) = point.and_then(|label| label.text_format.as_ref()) {
             style.merge_label_overlay(text);
         }
         style

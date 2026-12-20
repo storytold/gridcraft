@@ -1125,6 +1125,13 @@ fn d_lbls_shows(dl: &El) -> bool {
     !dl.child("delete").is_some_and(|e| e.flag("val", true)) && FLAGS.iter().any(|name| dl.child(name).is_some_and(|e| e.flag("val", true)))
 }
 
+/// The `dLbls` block that speaks for a plot's label options: the first visible group, else the
+/// first group when every group hides its labels (so a stored option picture can still read back).
+fn label_group(plot: &El) -> Option<&El> {
+    let groups: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).filter_map(|g| g.child("dLbls")).collect();
+    groups.iter().copied().find(|dl| d_lbls_shows(dl)).or_else(|| groups.first().copied())
+}
+
 /// Whether any chart group's native `c:dLbls` shows labels.
 fn native_data_labels(plot: &El) -> bool {
     plot.children.iter().filter(|g| group_kind(g).is_some()).filter_map(|g| g.child("dLbls")).any(d_lbls_shows)
@@ -1249,8 +1256,9 @@ fn read_data_label_options(
 ) {
     let groups: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).collect();
     // The first group whose `dLbls` actually shows labels speaks for the options; a later group
-    // can be the visible one when an earlier chart group deletes or hides its labels.
-    let group = groups.iter().find_map(|g| g.child("dLbls").filter(|dl| d_lbls_shows(dl)));
+    // can be the visible one when an earlier chart group deletes or hides its labels. When every
+    // group hides its labels, fall back to the first group so stored options still read back.
+    let group = label_group(plot);
     let mut points = std::collections::BTreeMap::new();
     for g in &groups {
         if let Some(dl) = g.child("dLbls") {
@@ -1977,12 +1985,7 @@ fn merge_native_text(
     merge(format, "legend", root.path(&["chart", "legend"]), pictures);
     // Use the same visible group the label-options reader selects; an earlier hidden group's
     // text must not replace the visible labels' style.
-    merge(
-        format,
-        "data_labels",
-        plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls").filter(|dl| d_lbls_shows(dl))),
-        pictures,
-    );
+    merge(format, "data_labels", label_group(plot), pictures);
     // The category axis is the chart's x role wherever it is drawn (a bar chart puts it on the
     // left); a value axis is x only as a scatter chart's horizontal axis.
     let role_is_x = |a: &El| {

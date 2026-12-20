@@ -2829,6 +2829,8 @@ fn chart_number(ui: &mut Ui, label: &str, value: &mut Option<f64>) -> bool {
                 (0.0, 0.0, 100.0, 1.0)
             } else if label.ends_with("Distance (pt)") {
                 (0.0, 0.0, 200.0, 1.0)
+            } else if label.starts_with("Offset X (pt)") || label.starts_with("Offset Y (pt)") {
+                (0.0, -100.0, 100.0, 1.0)
             } else if label.contains("(pt") {
                 (0.75, 0.0, 20.0, 0.25)
             } else if label == "Gap Width (0–500%)" {
@@ -2887,6 +2889,31 @@ mod chart_numeric_tests {
         h.run_steps(2);
         assert_eq!(*h.state(), Some(1.35));
         assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Width").value().as_deref(), Some("1.35"));
+    }
+
+    #[test]
+    fn tile_offset_steppers_use_the_offset_range() {
+        let mut h = egui_kittest::Harness::builder().build_ui_state(
+            |ui, value: &mut Option<f32>| {
+                chart_number_f32(ui, "Offset X (pt)", value);
+            },
+            Some(50.0),
+        );
+        h.run_steps(2);
+        h.get_by_label("+").click();
+        h.run_steps(2);
+        assert_eq!(*h.state(), Some(51.0), "a positive offset steps up instead of clamping to the generic point range");
+
+        let mut h = egui_kittest::Harness::builder().build_ui_state(
+            |ui, value: &mut Option<f32>| {
+                chart_number_f32(ui, "Offset Y (pt)", value);
+            },
+            Some(-50.0),
+        );
+        h.run_steps(2);
+        h.get_by_label("+").click();
+        h.run_steps(2);
+        assert_eq!(*h.state(), Some(-49.0), "a negative offset keeps its negative range");
     }
 
     #[test]

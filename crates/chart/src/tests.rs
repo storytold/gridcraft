@@ -4168,6 +4168,47 @@ fn point_flags_replace_the_chart_wide_parts() {
 }
 
 #[test]
+fn a_series_local_effect_merges_over_the_group_point_surface() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(ChartDataLabels {
+        number_format: Some("0".into()),
+        fill: ChartSurface { fill: Some([255, 0, 0, 255]), ..Default::default() },
+        points: [(1, ChartPointLabels { fill: ChartSurface { fill: Some([0, 0, 255, 255]), ..Default::default() }, ..Default::default() })]
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    });
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            label_points: [(
+                1,
+                ChartPointLabels {
+                    fill: ChartSurface {
+                        effects: gridcraft_model::ChartEffects {
+                            inner_shadow: Some(gridcraft_model::ChartShadow { color: Some([0, 0, 0, 128]), blur: Some(1.0), ..Default::default() }),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    );
+    let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some([0, 0, 255, 255]), .. })),
+        "the series-local effect keeps the group-point blue fill"
+    );
+}
+
+#[test]
 fn a_point_label_effect_keeps_the_chart_wide_label_backdrop() {
     let mut c = chart(ChartKind::ColumnClustered);
     c.title = None;

@@ -1,7 +1,7 @@
 //! Chart tools facade: shared selection snapshot and stable crate-level entry points.
 use crate::SheetApp;
 use crate::chartview::ChartElement;
-use gridcraft_engine::model::{Chart, ChartFormat, ChartKind, ChartPointLabels, ChartSeriesFormat, LegendPos};
+use gridcraft_engine::model::{Chart, ChartFormat, ChartKind, ChartPointLabels, ChartSeriesFormat, ChartSurface, ChartTextFormat, LegendPos};
 
 mod menus;
 
@@ -73,6 +73,95 @@ pub(crate) fn reset_data_labels(format: &mut ChartFormat) {
     });
 }
 
+/// Clears only the series-local surface properties whose chart-wide value changed.
+fn clear_changed_surface(old: &ChartSurface, new: &ChartSurface, local: &mut ChartSurface) {
+    if old.fill != new.fill {
+        local.fill = None;
+    }
+    if old.gradient != new.gradient {
+        local.gradient = None;
+    }
+    if old.pattern != new.pattern {
+        local.pattern = None;
+    }
+    if old.picture != new.picture {
+        local.picture = None;
+    }
+    if old.border != new.border {
+        local.border = None;
+    }
+    if old.border_width != new.border_width {
+        local.border_width = None;
+    }
+    if old.effects.blur != new.effects.blur {
+        local.effects.blur = None;
+    }
+    if old.effects.outer_shadow != new.effects.outer_shadow {
+        local.effects.outer_shadow = None;
+    }
+    if old.effects.inner_shadow != new.effects.inner_shadow {
+        local.effects.inner_shadow = None;
+    }
+    if old.effects.glow != new.effects.glow {
+        local.effects.glow = None;
+    }
+    if old.effects.soft_edge != new.effects.soft_edge {
+        local.effects.soft_edge = None;
+    }
+    if old.effects.reflection != new.effects.reflection {
+        local.effects.reflection = None;
+    }
+}
+
+/// Clears only the series-local text properties whose chart-wide value changed.
+fn clear_changed_text(old: &ChartTextFormat, new: &ChartTextFormat, local: &mut ChartTextFormat) {
+    if old.name != new.name {
+        local.name = None;
+    }
+    if old.size != new.size {
+        local.size = None;
+    }
+    if old.color != new.color {
+        local.color = None;
+    }
+    if old.gradient != new.gradient {
+        local.gradient = None;
+    }
+    if old.pattern != new.pattern {
+        local.pattern = None;
+    }
+    if old.picture != new.picture {
+        local.picture = None;
+    }
+    if old.bold != new.bold {
+        local.bold = None;
+    }
+    if old.italic != new.italic {
+        local.italic = None;
+    }
+    if old.caps != new.caps {
+        local.caps = false;
+    }
+    if old.effects.blur != new.effects.blur {
+        local.effects.blur = None;
+    }
+    if old.effects.outer_shadow != new.effects.outer_shadow {
+        local.effects.outer_shadow = None;
+    }
+    if old.effects.inner_shadow != new.effects.inner_shadow {
+        local.effects.inner_shadow = None;
+    }
+    if old.effects.glow != new.effects.glow {
+        local.effects.glow = None;
+    }
+    if old.effects.soft_edge != new.effects.soft_edge {
+        local.effects.soft_edge = None;
+    }
+    if old.effects.reflection != new.effects.reflection {
+        local.effects.reflection = None;
+    }
+}
+
 /// Clears the series-local point overrides whose chart-wide value the user changed, so a
 /// chart-wide edit takes effect while untouched series-local fields stay isolated.
 pub(crate) fn sync_series_point_labels(before: &ChartFormat, after: &mut ChartFormat) {
@@ -112,10 +201,10 @@ pub(crate) fn sync_series_point_labels(before: &ChartFormat, after: &mut ChartFo
                 local.number_format_linked = false;
             }
             if old.fill != point.fill {
-                local.fill = Default::default();
+                clear_changed_surface(&old.fill, &point.fill, &mut local.fill);
             }
             if old.text != point.text {
-                local.text = Default::default();
+                clear_changed_text(&old.text, &point.text, &mut local.text);
             }
             style.label_points.retain(|_, label| *label != ChartPointLabels::default());
         }
@@ -156,6 +245,58 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
                 format.text.remove(role);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gridcraft_engine::model::{ChartEffects, ChartPointLabels, ChartShadow};
+
+    #[test]
+    fn point_label_sync_keeps_unrelated_series_local_properties() {
+        let mut before = ChartFormat::default();
+        let shadow = ChartShadow { color: Some([0, 0, 0, 128]), blur: Some(2.0), ..Default::default() };
+        before.data_label_options = Some(gridcraft_engine::model::ChartDataLabels {
+            points: [(
+                1,
+                ChartPointLabels {
+                    text: ChartTextFormat {
+                        effects: ChartEffects { outer_shadow: Some(shadow.clone()), ..Default::default() },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        });
+        let mut after = before.clone();
+        let group = &mut after.data_label_options.as_mut().unwrap().points.get_mut(&1).unwrap();
+        group.text.effects.outer_shadow = Some(ChartShadow { color: Some([0, 0, 0, 255]), ..Default::default() });
+        let local = after.series.entry(0).or_default();
+        local.label_points.insert(
+            1,
+            ChartPointLabels {
+                fill: ChartSurface {
+                    fill: Some([255, 0, 0, 255]),
+                    border: Some([0, 0, 0, 255]),
+                    effects: ChartEffects { inner_shadow: Some(shadow.clone()), ..Default::default() },
+                    ..Default::default()
+                },
+                text: ChartTextFormat { size: Some(14.0), bold: Some(true), ..Default::default() },
+                ..Default::default()
+            },
+        );
+        sync_series_point_labels(&before, &mut after);
+        let local = after.series.get(&0).expect("the local label keeps its untouched properties");
+        let label = local.label_points.get(&1).expect("the local label survives");
+        assert_eq!(label.fill.fill, Some([255, 0, 0, 255]), "the local fill survives an effect edit");
+        assert_eq!(label.fill.border, Some([0, 0, 0, 255]), "the local border survives an effect edit");
+        assert!(label.fill.effects.inner_shadow.is_some(), "an unrelated local effect survives");
+        assert_eq!(label.text.size, Some(14.0), "the local font size survives an effect edit");
+        assert_eq!(label.text.bold, Some(true), "the local bold setting survives an effect edit");
     }
 }
 
