@@ -236,6 +236,7 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
             style: c.format.map(|f| style(Some(f))).filter(|&id| id != StyleId::DEFAULT),
             manual: false,
             advanced: false,
+            filtered: false,
         };
         if info != LineInfo::default() {
             sheet.cols.insert(u32::from(col), info);
@@ -252,6 +253,7 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
             style: row.format.map(|f| style(Some(f))).filter(|&id| id != StyleId::DEFAULT),
             manual: false,
             advanced: false,
+            filtered: false,
         };
         if info != LineInfo::default() {
             sheet.rows.insert(r, info);

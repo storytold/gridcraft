@@ -1046,7 +1046,7 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
                     }
                 }
                 "conditionalFormattings" => read_x14_cf(cx, c, sheet, cf_kept_cells),
-                "manualHiddenRows" | "advancedHiddenRows" => {
+                "manualHiddenRows" | "advancedHiddenRows" | "filterHiddenRows" => {
                     for r in c.kids("row") {
                         let Some(text) = r.attr("r") else { continue };
                         let (first, last) = match text.split_once(':') {
@@ -1062,10 +1062,10 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
                             if let Some(info) = sheet.rows.get_mut(&row)
                                 && info.hidden
                             {
-                                if c.name == "advancedHiddenRows" {
-                                    info.advanced = true;
-                                } else {
-                                    info.manual = true;
+                                match c.name.as_str() {
+                                    "advancedHiddenRows" => info.advanced = true,
+                                    "filterHiddenRows" => info.filtered = true,
+                                    _ => info.manual = true,
                                 }
                             }
                         }

@@ -273,7 +273,10 @@ fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
     if let Some(info) = prev {
         for i in at..at + count {
             let map = if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols };
-            map.insert(i, gridcraft_model::LineInfo { hidden: false, manual: false, advanced: false, outline: 0, collapsed: false, ..info });
+            map.insert(
+                i,
+                gridcraft_model::LineInfo { hidden: false, manual: false, advanced: false, filtered: false, outline: 0, collapsed: false, ..info },
+            );
         }
     }
 }

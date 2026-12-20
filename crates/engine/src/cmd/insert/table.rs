@@ -476,6 +476,7 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
                 continue;
             }
             info.hidden = false;
+            info.filtered = false;
         }
     }
     // The filters that stay in place keep the rows they exclude hidden, but only the rows the

@@ -50,6 +50,7 @@ pub(super) fn group(s: &mut Session, p: &Json, on: bool) -> Result<Json> {
                 e.hidden = false;
                 e.manual = false;
                 e.advanced = false;
+                e.filtered = false;
             }
         }
         // A summary line whose group is gone has nothing left to collapse.
@@ -124,6 +125,7 @@ fn set_hidden(e: &mut LineInfo, hidden: bool) {
     // reveal it.
     e.manual = hidden;
     e.advanced = false;
+    e.filtered = false;
     if !hidden && e.size == Some(0.0) {
         e.size = None;
     }

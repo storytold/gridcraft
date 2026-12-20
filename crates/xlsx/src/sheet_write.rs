@@ -365,7 +365,8 @@ struct CellWriteInput<'a> {
 fn manual_hides_ext(sheet: &Sheet) -> String {
     let manual: Vec<u32> = sheet.rows.iter().filter(|(_, info)| info.hidden && info.manual).map(|(row, _)| *row).collect();
     let advanced: Vec<u32> = sheet.rows.iter().filter(|(_, info)| info.hidden && info.advanced).map(|(row, _)| *row).collect();
-    if manual.is_empty() && advanced.is_empty() {
+    let filtered: Vec<u32> = sheet.rows.iter().filter(|(_, info)| info.hidden && info.filtered).map(|(row, _)| *row).collect();
+    if manual.is_empty() && advanced.is_empty() && filtered.is_empty() {
         return String::new();
     }
     // One element per contiguous run, not per row: even a million adjacent hides cost one element.
@@ -386,11 +387,12 @@ fn manual_hides_ext(sheet: &Sheet) -> String {
     };
     let manual = runs(manual);
     let advanced = runs(advanced);
-    if manual.len().saturating_add(advanced.len()) > MAX_RUNS {
+    let filtered = runs(filtered);
+    if manual.len().saturating_add(advanced.len()).saturating_add(filtered.len()) > MAX_RUNS {
         return String::new();
     }
     let mut s = format!("<ext uri=\"{GC_SHEET_EXT_URI}\" xmlns:gc=\"{GC_SHEET_NS}\">");
-    for (tag, list) in [("manualHiddenRows", manual), ("advancedHiddenRows", advanced)] {
+    for (tag, list) in [("manualHiddenRows", manual), ("advancedHiddenRows", advanced), ("filterHiddenRows", filtered)] {
         if list.is_empty() {
             continue;
         }

@@ -278,6 +278,10 @@ pub struct LineInfo {
     /// filter must not reveal it; a later Advanced Filter run releases it when the row matches.
     #[serde(default)]
     pub advanced: bool,
+    /// A filter hid the row. Saved so reopening does not mistake a row whose value changed since
+    /// for a hand hide: clearing or reapplying its filter still owns it.
+    #[serde(default)]
+    pub filtered: bool,
 }
 
 #[cfg(test)]

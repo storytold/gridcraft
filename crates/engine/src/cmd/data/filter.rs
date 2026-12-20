@@ -84,6 +84,7 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
             for r in reveal {
                 if let Some(info) = sh.rows.get_mut(&r) {
                     info.hidden = false;
+                    info.filtered = false;
                 }
             }
             cx.structural = true;
@@ -697,6 +698,7 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
                     // A row the user hid by hand stays hidden.
                     if !info.manual && !info.advanced {
                         info.hidden = false;
+                        info.filtered = false;
                     }
                 }
             }
@@ -762,12 +764,15 @@ pub(crate) fn reapply_filter_rows(wb: &mut Workbook, sheet: usize, rows: &[u32])
     let Some(sh) = wb.sheet_mut(sheet) else { return };
     for &row in rows {
         if hide.contains(&row) {
-            sh.rows.entry(row).or_default().hidden = true;
+            let e = sh.rows.entry(row).or_default();
+            e.hidden = true;
+            e.filtered = true;
         } else if let Some(info) = sh.rows.get_mut(&row) {
             if info.manual || info.advanced {
                 continue;
             }
             info.hidden = false;
+            info.filtered = false;
         }
     }
 }
@@ -800,12 +805,15 @@ pub(crate) fn reapply_moved_sheet_filters(wb: &mut Workbook, sheet: usize, c0: u
     for row in covered {
         if hide.contains(&row) {
             // An excluded row with no entry yet still needs one to stay hidden.
-            sh.rows.entry(row).or_default().hidden = true;
+            let e = sh.rows.entry(row).or_default();
+            e.hidden = true;
+            e.filtered = true;
         } else if let Some(info) = sh.rows.get_mut(&row) {
             if info.manual || info.advanced {
                 continue;
             }
             info.hidden = false;
+            info.filtered = false;
         }
     }
 }
@@ -821,11 +829,14 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
     let Some(shm) = wb.sheet_mut(sheet) else { return };
     for (row, h) in hide {
         if h {
-            shm.rows.entry(row).or_default().hidden = true;
+            let e = shm.rows.entry(row).or_default();
+            e.hidden = true;
+            e.filtered = true;
         } else if let Some(e) = shm.rows.get_mut(&row) {
             // A row the user hid by hand stays hidden: the filter only owns the rows it hides.
             if !e.manual && !e.advanced {
                 e.hidden = false;
+                e.filtered = false;
             }
         }
     }

@@ -2955,6 +2955,24 @@ fn a_reopened_file_keeps_a_row_hidden_by_hand_when_a_filter_also_hides_it() {
     assert!(sh.is_row_hidden(2), "the row the user hid by hand stays hidden after the filter is cleared");
 }
 
+/// A filter keeps owning a row whose value changed after it was hidden; the file must not reopen
+/// it as a hand hide just because the current value now passes.
+#[test]
+fn a_reopened_file_keeps_a_filter_hide_when_the_value_changed_since() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "T"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(2), "b is hidden by the filter");
+    s.execute("cell.set", json!({"cell": "A3", "input": "a"})).unwrap();
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    s.execute("file.open", json!({"name": "t.xlsx", "base64": r["base64"].as_str().unwrap()})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    assert!(!s.doc().unwrap().wb.active().unwrap().is_row_hidden(2), "the filter's row comes back");
+}
+
 /// A collapsed outline owns its detail rows on import: a filter that also excluded one must not
 /// reveal it when it is cleared, or the row would show while the outline still says collapsed.
 #[test]
