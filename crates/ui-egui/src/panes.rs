@@ -34,7 +34,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) -> Option<(String, f32)> {
             };
             ui.label(egui::RichText::new(title).font(theme::ui_bold(15.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0)).clicked() {
+                let close = crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0));
+                close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), app.ui.language.tr("Close")));
+                if close.clicked() {
                     if pane == "comments" {
                         app.run_or_alert("review.showComments", json!({"on": false}));
                     }

@@ -44,10 +44,14 @@ fn open_pane_on_long_comment(h: &mut Harness) {
 }
 
 fn comments_pane(h: &Harness) -> Node<'_> {
-    let heading = h.get_by_role_and_label(Role::Label, "Comments");
+    task_pane(h, "Comments")
+}
+
+fn task_pane<'a>(h: &'a Harness, title: &'a str) -> Node<'a> {
+    let heading = h.get_by_role_and_label(Role::Label, title);
     std::iter::successors(heading.parent(), NodeT::parent)
         .find(|node| node.accesskit_node().role() == Role::Pane)
-        .expect("the Comments heading is inside the task pane")
+        .expect("the heading is inside the task pane")
 }
 
 fn assert_pane_label(h: &Harness, text: &str, expected: usize) {
@@ -330,13 +334,7 @@ fn inspect_reports_the_rendered_task_pane_without_changing_the_workbook() {
     assert!(resized_width > width);
     assert!((resized_width - f64::from(closed_edge - grid_right(&h))).abs() <= 1.0);
 
-    // The icon has only a tooltip. Use the rendered title to hit the Close button on its row.
-    let title = h.get_by_label("Watch Window").rect();
-    let close = pos2(h.ctx.content_rect().right() - 21.0, title.center().y);
-    let press = |pressed| Event::PointerButton { pos: close, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    h.input_mut().events.extend([Event::PointerMoved(close), press(true)]);
-    h.step();
-    h.input_mut().events.push(press(false));
+    task_pane(&h, "Watch Window").get_by_role_and_label(Role::Button, "Close").click_accesskit();
     h.run_steps(3);
     let after = control_call(&mut h, "ui.inspect", json!({}));
     assert_eq!(after["taskPane"], Json::Null);
