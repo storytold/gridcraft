@@ -48,18 +48,6 @@ fn sorted_unique(mut lines: Vec<f64>) -> Vec<f64> {
     lines
 }
 
-/// Evenly reduces `lines` to at most `max`, keeping the two ends.
-fn capped_lines(lines: Vec<f64>, max: usize) -> Vec<f64> {
-    let lines = sorted_unique(lines);
-    if lines.len() <= max {
-        return lines;
-    }
-    let step = (lines.len() - 1) as f64 / (max - 1) as f64;
-    let mut out: Vec<f64> = (0..max).map(|i| lines[(i as f64 * step).round() as usize]).collect();
-    out.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
-    out
-}
-
 /// Evenly reduces `lines` to at most `max`, but always keeps the `keep` positions (a stop whose
 /// colour changes) and the two ends: the cap must not drop the one dark stop in a long ramp.
 fn capped_lines_keeping(lines: Vec<f64>, keep: &[f64], max: usize) -> Vec<f64> {
@@ -249,9 +237,19 @@ fn path_mesh(
     // on each side of the vertex, or the mesh draws one colour at the vertex and transitions to
     // the next uniform line instead of stepping.
     let steps: Vec<f64> = stops.windows(2).filter(|w| (w[0].0 - w[1].0).abs() < 1e-12 && w[0].1 != w[1].1).map(|w| w[0].0).collect();
+    let colour_changes: Vec<f64> = stops
+        .iter()
+        .enumerate()
+        .filter(|(i, (_, colour))| {
+            i.checked_sub(1).and_then(|p| stops.get(p)).is_some_and(|(_, prev)| *prev != *colour)
+                || stops.get(i + 1).is_some_and(|(_, next)| *next != *colour)
+        })
+        .map(|(_, &(position, _))| position.clamp(0.0, 1.0))
+        .collect();
     let split = 1e-5;
     let path_lines = |base: usize, lo: f64, hi: f64| -> Vec<f64> {
         let mut transitions = vec![0.0, 1.0, lo, hi];
+        let mut keep: Vec<f64> = Vec::new();
         for &(position, _) in stops {
             let p = position.clamp(0.0, 1.0);
             if p > 0.0 && p < 1.0 {
@@ -261,9 +259,13 @@ fn path_mesh(
                 // keeps the per-stop work logarithmic, so a long imported stop list stays linear
                 // overall before the mesh cap applies.
                 let is_step = steps.binary_search_by(|s| s.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
+                let changes_colour = colour_changes.iter().any(|c| (*c - position).abs() <= 1e-12);
                 for t in [left, right] {
                     if t > 0.0 && t < 1.0 {
                         transitions.push(t);
+                        if changes_colour {
+                            keep.push(t);
+                        }
                         if is_step {
                             for side in [-split, split] {
                                 let near = t + side;
@@ -279,9 +281,9 @@ fn path_mesh(
         let uniform: Vec<f64> = (0..=base).map(|i| i as f64 / base as f64).collect();
         let mut lines = sorted_unique(uniform.into_iter().chain(transitions.iter().copied()).collect());
         if lines.len() > MAX_PATH_LINES {
-            // Many stops: the transition lines alone are denser than the uniform grid, so spend
-            // the budget on them instead of keeping both.
-            lines = capped_lines(transitions, MAX_PATH_LINES);
+            // Many stops: spend the budget on the transition lines, always keeping the contour
+            // positions where the colour changes (and both ends).
+            lines = capped_lines_keeping(transitions, &keep, MAX_PATH_LINES);
         }
         lines
     };
