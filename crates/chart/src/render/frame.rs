@@ -161,14 +161,15 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
         .solid_fill()
         .or_else(|| style.pattern.as_ref().and_then(pattern::mid_color))
         .or_else(|| style.gradient.as_ref().map(fill::mid_color))
-        .unwrap_or(WHITE);
+        // An unfilled plot area stays transparent; filtering must not turn it into a white panel.
+        .unwrap_or([0, 0, 0, 0]);
     let shape = effects::Shape::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h };
     ctx.out.extend(effects::backdrop(&shape, fill_color, &style.effects, &mut ctx.raster));
     let stroke = (width > 0.0).then_some((style.border.unwrap_or(GRID), width));
     let filter_applies = style.picture.is_none() && style.pattern.is_none() && style.gradient.is_none();
     let mut soft_edge_applied = false;
     let filtered = filter_applies
-        .then(|| effects::filtered_fill(&shape, style.solid_fill().unwrap_or(WHITE), &style.effects, &mut ctx.raster, &mut soft_edge_applied))
+        .then(|| effects::filtered_fill(&shape, style.solid_fill().unwrap_or(fill_color), &style.effects, &mut ctx.raster, &mut soft_edge_applied))
         .flatten();
     let fill_filter = if !filter_applies {
         effects::FillFilter::Skipped
