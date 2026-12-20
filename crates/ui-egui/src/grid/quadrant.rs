@@ -441,8 +441,10 @@ fn mask_overflow(q: &mut QuadrantPaint<'_>, left: Rect, right: Rect) {
             continue;
         }
         if background {
-            // Repaint the background patch: it covers the gridline the text crosses without an
-            // opaque fill, and the row tint below stays as bright as its neighbours.
+            // Clear the patch first: a transparent pixel of the picture would otherwise leave the
+            // gridline showing. Then repaint the background, so the row tint below stays as bright
+            // as its neighbours.
+            p.rect_filled(r, 0.0, grid_bg);
             crate::chartview::paint_background_doc(&p.with_clip_rect(r), geo, q.sheet, doc);
         } else {
             p.rect_filled(r, 0.0, grid_bg);

@@ -312,10 +312,11 @@ pub(crate) fn paint_background_doc(p: &Painter, geo: &Geo, sh: &Sheet, doc: u64)
     let Some(bg) = sh.background.and_then(|id| sh.images.iter().find(|i| i.id == id)) else { return };
     let area = p.clip_rect();
     let Some(tex) = crate::floating_pictures::texture(p.ctx(), doc, bg, area) else { return };
-    // A tile is the picture's own pixel size, not the anchor's: the anchor can be resized or cloned
-    // from another sheet, and the background must keep its proportions.
+    // A tile is the picture's own pixel size, not the anchor's and not the texture's (which is
+    // decoded at the viewport's scale): the background keeps the source's proportions.
+    let source = gridcraft_engine::io::image_size(&bg.data).map(|(w, h)| (w as f32, h as f32)).filter(|(w, h)| *w >= 1.0 && *h >= 1.0);
     let native = tex.size_vec2();
-    let (tw, th) = (native.x.max(1.0), native.y.max(1.0));
+    let (tw, th) = source.unwrap_or((native.x.max(1.0), native.y.max(1.0)));
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     let (cols, rows) = ((area.width() / tw).ceil().max(1.0), (area.height() / th).ceil().max(1.0));
     if cols * rows > 4096.0 {
@@ -695,6 +696,11 @@ pub fn chart_data_handle(app: &SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) -> Opti
 
 /// Where object `o` sits on the sheet (logical coordinates), when it exists on `sh`.
 pub fn object_rect(geo: &Geo, sh: &Sheet, o: ObjRef) -> Option<Rect> {
+    // The sheet background is not an object: nothing may select it, size its handles or delete it
+    // as a picture, whether the request comes from a hit or from an id.
+    if o.kind == ObjKind::Image && Some(o.id) == sh.background {
+        return None;
+    }
     sh.object_anchor(o).map(|a| anchor_rect(geo, sh, &a))
 }
 

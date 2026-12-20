@@ -69,6 +69,20 @@ fn fixture() -> (Harness, Objects) {
     (h, objs)
 }
 
+/// The sheet background is a picture the sheet names, not an object: it cannot be selected by id,
+/// so its handles never appear and Delete never removes it as a picture.
+#[test]
+fn the_sheet_background_cannot_be_selected_as_an_object() {
+    let (mut h, objs) = fixture();
+    let bg = id(&h.state_mut().run("pageLayout.background", json!({"base64": tiny_png()})).unwrap(), "image");
+    h.run_steps(2);
+    let app = h.state();
+    let sh = app.session.doc().unwrap().wb.active().unwrap();
+    let geo = Geo::new(sh, app.grid.rect.unwrap(), app.view().scroll);
+    assert!(chartview::object_rect(&geo, sh, ObjRef::new(ObjKind::Image, bg)).is_none(), "the background is not an object");
+    assert!(chartview::object_rect(&geo, sh, objs.image).is_some(), "an ordinary picture still selects");
+}
+
 fn tiny_png() -> String {
     let mut bytes = Vec::new();
     image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 120, 200, 255]))
