@@ -57,6 +57,7 @@ mod visual;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::ast::{BinaryOp, Literal, UnaryOp};
@@ -211,7 +212,7 @@ fn project_onto(group: &TupleGroup, keep: &BTreeSet<usize>) -> Option<TupleGroup
     }
     let columns: Vec<usize> = positions.iter().map(|index| group.columns[*index]).collect();
     let rows: RowTuples = group.rows.iter().map(|values| positions.iter().map(|index| values[*index].clone()).collect()).collect();
-    Some(TupleGroup { columns, rows, inherited: group.inherited })
+    Some(TupleGroup { columns, rows: Arc::new(rows), inherited: group.inherited })
 }
 
 /// One multi-column filter on a table: the columns it restricts and the value tuples that keep
@@ -221,8 +222,10 @@ fn project_onto(group: &TupleGroup, keep: &BTreeSet<usize>) -> Option<TupleGroup
 pub struct TupleGroup {
     /// The model columns the tuple values follow, in order.
     pub columns: Vec<usize>,
-    /// The accepted value tuples.
-    pub rows: RowTuples,
+    /// The accepted value tuples. They sit behind a shared pointer: a context clone (every
+    /// context transition and window snapshot makes one) shares the set instead of copying every
+    /// tuple, and a projection that leaves a group alone never touches it.
+    pub rows: Arc<RowTuples>,
     /// True when this group was present before the current call's filter arguments.
     inherited: bool,
 }
@@ -297,25 +300,40 @@ impl FilterContext {
         self.drop_column_from_tuples(table, column, false);
     }
 
-    /// Sets a column filter and overrides that column inside every multi-column filter of the
-    /// table. A context transition replaces the filters on the row's columns, so a tuple group
-    /// that still constrained one of them would keep rejecting the transitioned row.
-    pub(crate) fn override_column(&mut self, table: usize, column: usize, values: impl IntoIterator<Item = ScalarKey>) {
-        self.filters.insert((table, column), values.into_iter().collect());
-        self.sibling_columns.remove(&(table, column));
-        self.drop_column_from_tuples(table, column, false);
+    /// Installs a context transition's single-value filters. Each cell sets its column and
+    /// overrides that column inside every multi-column filter of its table: a context transition
+    /// replaces the filters on the row's columns, so a tuple group that still constrained one of
+    /// them would keep rejecting the transitioned row. Each table's tuple groups are projected
+    /// once for all of the row's columns, not once per column.
+    pub(crate) fn override_row(&mut self, cells: impl IntoIterator<Item = (usize, usize, ScalarKey)>) {
+        let mut by_table: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for (table, column, key) in cells {
+            self.filters.insert((table, column), BTreeSet::from([key]));
+            self.sibling_columns.remove(&(table, column));
+            by_table.entry(table).or_default().insert(column);
+        }
+        for (table, columns) in by_table {
+            self.drop_columns_from_tuples(table, &columns, false);
+        }
     }
 
     /// Projects `column` out of the table's tuple groups, keeping the restriction on every other
     /// column of a group; a group left without columns disappears instead of rejecting every row.
     /// `only_inherited` leaves the groups this call's own arguments installed alone.
     fn drop_column_from_tuples(&mut self, table: usize, column: usize, only_inherited: bool) {
+        self.drop_columns_from_tuples(table, &BTreeSet::from([column]), only_inherited);
+    }
+
+    /// [`Self::drop_column_from_tuples`] for several columns of one table in a single pass: each
+    /// group is projected once onto the columns outside `columns`, and a group that does not
+    /// constrain any of them is left as it is (its tuple set stays shared).
+    fn drop_columns_from_tuples(&mut self, table: usize, columns: &BTreeSet<usize>, only_inherited: bool) {
         let Some(groups) = self.tuples.get_mut(&table) else { return };
         groups.retain_mut(|group| {
-            if (only_inherited && !group.inherited) || !group.columns.contains(&column) {
+            if (only_inherited && !group.inherited) || !group.columns.iter().any(|column| columns.contains(column)) {
                 return true;
             }
-            let keep: BTreeSet<usize> = group.columns.iter().copied().filter(|candidate| *candidate != column).collect();
+            let keep: BTreeSet<usize> = group.columns.iter().copied().filter(|candidate| !columns.contains(candidate)).collect();
             match project_onto(group, &keep) {
                 Some(projected) if !projected.columns.is_empty() => {
                     *group = projected;
@@ -344,7 +362,7 @@ impl FilterContext {
             // Normalize caller-supplied keys to the same decimal/lowercase form the model rows use.
             values.push(row.into_iter().map(|key| crate::value::folded_key(&key)).collect());
         }
-        let group = TupleGroup { columns, rows: values.into_iter().collect(), inherited: false };
+        let group = TupleGroup { columns, rows: Arc::new(values.into_iter().collect()), inherited: false };
         // The filter applies in full: `CALCULATE` applies its removal modifiers before its filter
         // arguments, so a group pushed here is never an inherited filter an `ALLEXCEPT` of the same
         // call should have projected.
@@ -878,17 +896,16 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn transitioned_filters(&self, ctx: &Context) -> FilterContext {
         let mut filters = ctx.filters.clone();
         if let Some(frame) = ctx.rows.last() {
-            for (index, cell) in frame.model_columns.iter().enumerate() {
-                if let (Some((table, column)), Some(value)) = (cell, frame.values.get(index)) {
-                    // The transition replaces the filters on the row's columns, including their
-                    // part in a multi-column filter: an inherited tuple group would otherwise keep
-                    // rejecting rows the transition now describes. Each cell carries its own
-                    // table, so a row-frame built from several tables still transitions correctly.
-                    if self.model.tables.get(*table).is_some() {
-                        filters.override_column(*table, *column, [ScalarKey::from(value)]);
-                    }
-                }
-            }
+            // The transition replaces the filters on the row's columns, including their part in a
+            // multi-column filter: an inherited tuple group would otherwise keep rejecting rows
+            // the transition now describes. Each cell carries its own table, so a row-frame built
+            // from several tables still transitions correctly, and the whole row is installed in
+            // one pass so a wide row does not rebuild a tuple group once per column.
+            let cells = frame.model_columns.iter().enumerate().filter_map(|(index, cell)| {
+                let ((table, column), value) = (cell.as_ref()?, frame.values.get(index)?);
+                self.model.tables.get(*table).is_some().then(|| (*table, *column, ScalarKey::from(value)))
+            });
+            filters.override_row(cells);
         }
         filters
     }
@@ -3494,5 +3511,42 @@ mod memo_tests {
         let _ = evaluator.memoized("textsimilarity", make, std::sync::Arc::clone);
         let again = evaluator.memoized("parent_child_path", make, std::sync::Arc::clone);
         assert!(std::sync::Arc::ptr_eq(&first, &again), "a second tag must not evict the first cache");
+    }
+
+    fn two_column_filter() -> FilterContext {
+        let mut filters = FilterContext::default();
+        let rows = (0..100).map(|index| vec![ScalarKey::Integer(index), ScalarKey::Integer(index % 3)]);
+        filters.push_tuples(0, vec![0, 1], rows).expect("a well-formed tuple filter");
+        filters
+    }
+
+    #[test]
+    fn cloning_a_context_shares_its_tuple_rows() {
+        let filters = two_column_filter();
+        let copy = filters.clone();
+        assert!(std::sync::Arc::ptr_eq(&filters.tuples[&0][0].rows, &copy.tuples[&0][0].rows));
+    }
+
+    #[test]
+    fn a_row_transition_leaves_an_unrelated_tuple_group_shared() {
+        let filters = two_column_filter();
+        let mut transitioned = filters.clone();
+        // The row covers columns the group does not constrain: nothing is rebuilt.
+        transitioned.override_row([(0, 5, ScalarKey::Integer(1)), (0, 6, ScalarKey::Integer(2))]);
+        assert!(std::sync::Arc::ptr_eq(&filters.tuples[&0][0].rows, &transitioned.tuples[&0][0].rows));
+        // A row that covers every column of the group removes it.
+        transitioned.override_row([(0, 0, ScalarKey::Integer(1)), (0, 1, ScalarKey::Integer(1))]);
+        assert!(!transitioned.tuples.contains_key(&0));
+        assert_eq!(transitioned.filters[&(0, 0)], BTreeSet::from([ScalarKey::Integer(1)]));
+    }
+
+    #[test]
+    fn a_row_transition_projects_a_partly_covered_group_once() {
+        let mut filters = two_column_filter();
+        filters.override_row([(0, 0, ScalarKey::Integer(4))]);
+        // Only column 1 still constrains rows: the three residues remain.
+        let group = &filters.tuples[&0][0];
+        assert_eq!(group.columns, vec![1]);
+        assert_eq!(group.rows.len(), 3);
     }
 }
