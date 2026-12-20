@@ -432,7 +432,11 @@ pub(super) fn draw_area_run(
     if let Some(g) = gradient
         && let Some(bands) = fill::area_bands(&top, &base, g)
     {
+        // The bands describe the gradient, not the series colour: a band that happens to equal
+        // the series colour must not be replaced by a solid-fill override.
+        let from = ctx.out.len();
         ctx.out.extend(bands);
+        ctx.pattern_ranges.push((from, ctx.out.len()));
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, color, fx));
         }

@@ -287,9 +287,34 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, 
 fn text_gradients(prims: &[Prim]) -> Vec<(usize, gridcraft_chart::ChartGradient, [f32; 4])> {
     let mut out = Vec::new();
     for (index, prim) in prims.iter().enumerate() {
-        let Prim::Text { x, y, text, size, fill, bold, align, valign, .. } = prim else { continue };
+        let Prim::Text { x, y, text, size, fill, format, align, valign, .. } = prim else { continue };
         let Some(gradient) = fill.gradient().filter(|gradient| LinearTextGradient::renderable(gradient)).cloned() else { continue };
-        let width = gridcraft_pdf::text_width(if *bold { gridcraft_pdf::Font::HelveticaBold } else { gridcraft_pdf::Font::Helvetica }, *size, text);
+        let bold = format.bold.unwrap_or(false);
+        let italic = format.italic.unwrap_or(false);
+        let name = format.name.as_deref().unwrap_or("");
+        let font = if name.contains("Courier") {
+            match (bold, italic) {
+                (false, false) => gridcraft_pdf::Font::Courier,
+                (true, false) => gridcraft_pdf::Font::CourierBold,
+                (false, true) => gridcraft_pdf::Font::CourierOblique,
+                (true, true) => gridcraft_pdf::Font::CourierBoldOblique,
+            }
+        } else if name.contains("Times") {
+            match (bold, italic) {
+                (false, false) => gridcraft_pdf::Font::TimesRoman,
+                (true, false) => gridcraft_pdf::Font::TimesBold,
+                (false, true) => gridcraft_pdf::Font::TimesItalic,
+                (true, true) => gridcraft_pdf::Font::TimesBoldItalic,
+            }
+        } else {
+            match (bold, italic) {
+                (false, false) => gridcraft_pdf::Font::Helvetica,
+                (true, false) => gridcraft_pdf::Font::HelveticaBold,
+                (false, true) => gridcraft_pdf::Font::HelveticaOblique,
+                (true, true) => gridcraft_pdf::Font::HelveticaBoldOblique,
+            }
+        };
+        let width = gridcraft_pdf::text_width(font, *size, text);
         let box_ = gridcraft_chart::glyph_fill_box(*x, *y, width, *size, *align, *valign);
         // A run the gradient cannot cover keeps its solid colour, so the `<text>` never
         // references a `<linearGradient>` that `text_gradient_defs` would skip.

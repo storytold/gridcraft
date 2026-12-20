@@ -399,7 +399,8 @@ fn reversed_categories(chart: &Chart, horizontal: bool) -> bool {
     if horizontal {
         chart.format.y_axis.reversed
     } else {
-        chart.format.x_axis.reversed && !matches!(chart.kind, ChartKind::Histogram | ChartKind::Waterfall | ChartKind::BoxWhisker | ChartKind::Stock)
+        chart.format.x_axis.reversed
+            && !matches!(chart.kind, ChartKind::Histogram | ChartKind::Pareto | ChartKind::Waterfall | ChartKind::BoxWhisker | ChartKind::Stock)
     }
 }
 
