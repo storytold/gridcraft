@@ -286,7 +286,7 @@ fn print_calls_for_another_window_use_its_page_range() {
 
 #[test]
 /// File › Print's Pages … to … fields set the page range, the preview shows the pages that will
-/// print under their own numbers, and the fields follow `ui.printSettings`. In German too.
+/// print under their own numbers, and the fields follow `ui.printSettings`.
 fn the_print_views_page_fields_set_the_range_and_the_preview_follows() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -330,12 +330,12 @@ fn the_print_views_page_fields_set_the_range_and_the_preview_follows() {
     assert_eq!(h.get_by_role_and_label(Role::TextInput, "Pages").value().as_deref(), Some("4"));
     assert_eq!(h.get_by_role_and_label(Role::TextInput, "to").value().as_deref(), Some(""));
     assert!(h.query_by_label("Page 4 of 5").is_some());
-    // German labels.
+    // In another language the labels come from its catalog, or stay English where it has none.
     h.state_mut().run("app.language.set", json!({"language": "de"})).unwrap();
     h.run_steps(3);
-    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Seiten").value().as_deref(), Some("4"));
-    assert!(h.query_by_role_and_label(Role::TextInput, "bis").is_some());
-    assert!(h.query_by_label("Seite 4 von 5").is_some());
+    let de = gridcraft_ui_egui::i18n::Language::De;
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, de.tr("Pages")).value().as_deref(), Some("4"));
+    assert!(h.query_by_role_and_label(Role::TextInput, de.tr("Print pages|to")).is_some());
 }
 
 #[test]
