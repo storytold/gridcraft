@@ -3155,6 +3155,20 @@ fn a_names_body_snaps_by_its_root_through_the_stored_parse_on_every_cell_and_she
 }
 
 #[test]
+fn spill_anchor_requeues_when_its_freed_area_is_read_through_a_name() {
+    // CodeRabbit on #3417: the anchor's only read of its own spill area goes through a
+    // defined name, so it is not a direct self-read; when the scalar branch frees the old
+    // spill, the anchor must still requeue and settle against the now-empty cell.
+    let mut t = T::new();
+    define(&mut t, "tail", None, "Sheet1!$B$2");
+    t.set("A1", "1");
+    t.set("B1", "=IF(A1=1,SEQUENCE(2),tail+0)");
+    check_step(&t, "spilled", &[("B1", Value::number(1.0)), ("B2", Value::number(2.0))]);
+    t.set("A1", "0");
+    check_step(&t, "freed", &[("B1", Value::number(0.0)), ("B2", Value::Empty)]);
+}
+
+#[test]
 fn spill_requeues_for_direct_reads_in_let_and_alongside_names() {
     for (formula, anchor, child) in [
         ("=LET(row_vals,C4:D4,row_vals+0)", 2.0, 2.0),

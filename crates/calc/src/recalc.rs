@@ -924,16 +924,23 @@ impl Calc {
                     changed_range = Some(changed_range.map_or(range, |previous| previous.union(&range)));
                 }
             }
+            // The old spill area was freed when the area the sheet now shows for the anchor no
+            // longer covers it; the anchor's dependents below are then requeued against the
+            // emptied cells even when the anchor itself is not a direct self-reader.
+            let mut freed_old_range = false;
             if let Some(previous) = old
                 && !sheet.spill_ranges.get(&key.1).is_some_and(|current| current.contains(previous.start) && current.contains(previous.end))
             {
+                freed_old_range = true;
                 freed.push((key.0, previous));
             }
             if let Some(range) = changed_range {
                 let mut dependents = Vec::new();
                 self.graph.dependents_of_range(key.0, range, &mut dependents);
                 // The graph expands names. Only a reference written in the formula itself
-                // should make the anchor settle against its own output (#3401).
+                // should make the anchor settle against its own output (#3401) — unless its
+                // old spill area was freed, in which case it must settle against the emptied
+                // cells even when the read of them goes through a name.
                 if dependents.contains(key) {
                     let direct = wb
                         .sheet(key.0)
@@ -947,7 +954,7 @@ impl Calc {
                             })
                         })
                         .unwrap_or(false);
-                    if !direct {
+                    if !direct && !freed_old_range {
                         dependents.retain(|k| k != key);
                     }
                 }
