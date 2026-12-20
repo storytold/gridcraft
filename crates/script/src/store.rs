@@ -402,8 +402,22 @@ impl ScriptStore {
                 }
             }
         }
-        let record = match existing {
-            Some(i) => {
+        let selected = expected_id.filter(|id| !id.is_empty()).and_then(|id| records.iter().position(|r| r.id == id));
+        let brand_new = existing.is_none() && selected.is_none();
+        let record = match (existing, selected) {
+            (None, Some(i)) => {
+                // The selected record is being renamed to an unused name: keep its id, creation
+                // time and metadata instead of creating a second record.
+                let mut record = records.remove(i);
+                record.name = name.to_string();
+                record.code = code.to_string();
+                record.modified = now;
+                if meta.is_some() {
+                    record.osts = meta;
+                }
+                record
+            }
+            (Some(i), _) => {
                 let mut record = records.remove(i);
                 // The match is the `.osts` file in the folder, not a record of ours: a `.json`
                 // record beside it would hide the file in `list`, and `delete` removes only the
@@ -422,7 +436,7 @@ impl ScriptStore {
                 }
                 record
             }
-            None => {
+            (None, None) => {
                 if records.len() >= MAX_SCRIPTS {
                     return Err(StoreError::Invalid(format!("there can be at most {MAX_SCRIPTS} saved scripts")));
                 }
@@ -444,7 +458,7 @@ impl ScriptStore {
                 }
             }
         };
-        if existing.is_some() {
+        if !brand_new {
             self.write(&record, false)?;
         }
         Ok(record)
@@ -847,10 +861,11 @@ mod tests {
         assert!(error.contains("changed"), "{error}");
         s.save_checked("Band", &code("2"), Some(&a.id)).unwrap();
         assert!(s.list().unwrap().iter().any(|r| r.id == a.id && r.code.contains("setValue(2)")));
-        // Renaming the selected record to an unused name is allowed and creates that name.
+        // Renaming the selected record to an unused name keeps its id instead of copying it.
         let renamed = s.save_checked("Third", &code("3"), Some(&a.id)).unwrap();
         assert_eq!(renamed.name, "Third");
-        assert_eq!(s.list().unwrap().len(), 3);
+        assert_eq!(renamed.id, a.id);
+        assert_eq!(s.list().unwrap().len(), 2);
         assert!(s.list().unwrap().iter().any(|r| r.id == other.id));
     }
 

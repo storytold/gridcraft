@@ -52,6 +52,8 @@ struct Open {
     /// A `(` that follows `if`/`while`/`for`/`with`: its `)` can be followed by a statement,
     /// so a `/` there starts a regular expression.
     control: bool,
+    /// The `(` that follows `for`: inside it `of` is the for-of separator, not an identifier.
+    for_header: bool,
 }
 
 struct Scan {
@@ -225,7 +227,15 @@ impl Scan {
                         let (line, column) = (self.line, self.column);
                         self.bump();
                         self.bump();
-                        self.open.push(Open { ch: '{', line, column, template: true, return_mode: Mode::Template, control: false });
+                        self.open.push(Open {
+                            ch: '{',
+                            line,
+                            column,
+                            template: true,
+                            return_mode: Mode::Template,
+                            control: false,
+                            for_header: false,
+                        });
                         self.mode = Mode::Normal;
                         self.note('{');
                     } else {
@@ -284,7 +294,15 @@ impl Scan {
                 self.opened_at = (line, column);
                 self.word_gap = true;
             }
-            '/' if regex_starts(self.previous, &self.word, self.postfix, self.after_control, self.word_property) => {
+            '/' if regex_starts(
+                self.previous,
+                &self.word,
+                self.postfix,
+                self.after_control,
+                self.word_property,
+                self.word == "of" && self.open.iter().any(|o| o.for_header),
+            ) =>
+            {
                 self.bump();
                 self.mode = Mode::Regex;
                 self.opened_at = (line, column);
@@ -304,7 +322,8 @@ impl Scan {
             '(' | '[' | '{' => {
                 self.bump();
                 let control = c == '(' && !self.word_property && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
-                self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal, control });
+                let for_header = c == '(' && self.word == "for";
+                self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal, control, for_header });
                 self.saw_code = true;
                 self.note(c);
             }
@@ -376,11 +395,11 @@ impl Scan {
 /// character list is the set of places JavaScript's grammar allows an expression; `postfix` says
 /// the `+`/`-` before the slash closed `a++`/`a--`, which ends an expression rather than starting
 /// one.
-fn regex_starts(previous: Option<char>, word: &str, postfix: bool, after_control: bool, word_property: bool) -> bool {
+fn regex_starts(previous: Option<char>, word: &str, postfix: bool, after_control: bool, word_property: bool, of_in_for: bool) -> bool {
     if postfix || word_property {
         return false;
     }
-    if after_control {
+    if after_control || of_in_for {
         return true;
     }
     match previous {
@@ -427,6 +446,8 @@ mod tests {
         assert!(check("function main() { const x = {if() { return 4; }}; const n = x.if() / 2; }").is_ok());
         // An identifier named `of` is not the keyword, even across a comment.
         assert!(check("const of = 4; function main() { const n = of/*gap*/ / 2; }").is_ok());
+        // In a for-of header `of` separates the binding from an iterable expression.
+        assert!(check("function main(){ for (const s of /\"/.exec(\"x\") || []) {} }").is_ok());
     }
 
     #[test]

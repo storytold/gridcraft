@@ -737,7 +737,14 @@ fn validation_info(s: &mut Session, p: &Json) -> Result<Json> {
         "operator": validation_operator_name(dv.op),
         "formula1": dv.f1,
         "formula2": dv.f2,
-        "range": dv.ranges.first().map(|r| r.a1()).unwrap_or_default(),
+        // The criterion is anchored at the top-left of every area; report that area, not just
+        // the first stored one, so a subrange guard compares against the right anchor.
+        "range": dv
+            .ranges
+            .iter()
+            .min_by_key(|r| (r.start.row, r.start.col))
+            .map(|r| r.a1())
+            .unwrap_or_default(),
         "allowBlank": dv.allow_blank,
         "inCellDropdown": dv.in_cell_dropdown,
         "errorStyle": format!("{:?}", dv.error_style),
