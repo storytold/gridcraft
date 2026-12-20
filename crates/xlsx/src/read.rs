@@ -453,9 +453,14 @@ pub(crate) fn query_table_part_valid(data: &[u8]) -> bool {
     std::str::from_utf8(&data).is_ok_and(|text| xml::parse(text.as_bytes()).is_ok() && is_query_table_root(text))
 }
 
+/// Whether a relationship is a `queryTable` relationship, matching `KeptReader::table`.
+fn is_query_table_rel(r: &gridcraft_model::PreservedRel) -> bool {
+    r.rel_type.rsplit('/').next().is_some_and(|kind| kind.eq_ignore_ascii_case("queryTable"))
+}
+
 /// The query text of a kept table graph when every direct `queryTable` target is valid, else None.
 fn kept_query_text(p: &gridcraft_model::Preserved) -> Option<String> {
-    let direct: Vec<&gridcraft_model::PreservedRel> = p.rels.iter().filter(|r| !r.external && r.rel_type.ends_with("/queryTable")).collect();
+    let direct: Vec<&gridcraft_model::PreservedRel> = p.rels.iter().filter(|r| !r.external && is_query_table_rel(r)).collect();
     if direct.is_empty() {
         return None;
     }
