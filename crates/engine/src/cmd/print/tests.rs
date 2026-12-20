@@ -1696,6 +1696,8 @@ fn automatic_print_range_covers_a_3d_shapes_extrusion() {
         rotation: 0.0,
         math: Default::default(),
     });
+    // A used cell away from A1 so the range start is a real value, not the A1 seed.
+    wb.sheet_mut(0).unwrap().set_value(gridcraft_core::CellRef::new(19, 0), gridcraft_core::Value::Number(1.0));
     // Measure the range without 3-D first: the anchor alone already reaches past row 2.
     wb.sheet_mut(0).unwrap().shapes[0].format.three_d = None;
     let flat_end = super::layout::print_range(wb.sheet(0).unwrap()).unwrap().end.row;

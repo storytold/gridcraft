@@ -170,7 +170,11 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
         Some(r) => spin(camera_rotate(p, [cx, cy], (f64::from(r.x), f64::from(r.y), f64::from(r.z)))),
         None => spin(p),
     };
-    let mut pts: Vec<[f64; 2]> = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].into_iter().map(&project).collect();
+    let flat = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+    // A shape that keeps its flat face (anything but the card-replacing text kinds) still paints
+    // its anchor rectangle, so the projected corners alone would not cover it.
+    let mut pts: Vec<[f64; 2]> = flat.into_iter().collect();
+    pts.extend(flat.into_iter().map(&project));
     if let Some(td) = &s.format.three_d {
         let depth = (f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0).max(0.0);
         if depth > 0.0 {
@@ -189,6 +193,11 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
 
 /// Rotates a point around `center` by the 3-D camera rotation (same projection as the renderers).
 fn camera_rotate([px, py]: [f64; 2], [cx, cy]: [f64; 2], (rx, ry, rz): (f64, f64, f64)) -> [f64; 2] {
+    // The renderer returns the unrotated point for a nonfinite rotation; match it so the range
+    // and the painted shape cannot disagree (NaN would collapse the AABB folds).
+    if !rx.is_finite() || !ry.is_finite() || !rz.is_finite() {
+        return [px, py];
+    }
     let (_, cxr) = rx.to_radians().sin_cos();
     let (_, cyr) = ry.to_radians().sin_cos();
     let (sz, cz) = rz.to_radians().sin_cos();
