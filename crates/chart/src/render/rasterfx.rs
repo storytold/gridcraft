@@ -219,7 +219,7 @@ impl Mask {
     }
 
     /// Encodes the coverage as a tinted RGBA image primitive.
-    pub(super) fn image(&self, color: Rgba, opacity: f32) -> Option<Prim> {
+    pub(super) fn image(&self, color: Rgba, opacity: f32, fallback: Option<Rgba>) -> Option<Prim> {
         if self.is_empty() || opacity <= 0.0 || !opacity.is_finite() {
             return None;
         }
@@ -245,6 +245,7 @@ impl Mask {
             alpha: 1.0,
             source: None,
             clip: None,
+            fallback,
         })
     }
 }
@@ -357,7 +358,7 @@ pub(super) fn blurred_shape(shape: &super::effects::Shape<'_>, fill: Rgba, radiu
         return None;
     }
     let mask = coverage(&points, pad)?.blurred(radius);
-    mask.image(fill, 1.0)
+    mask.image(fill, 1.0, Some(fill))
 }
 
 #[cfg(test)]
@@ -425,7 +426,7 @@ mod tests {
     #[test]
     fn raster_layers_are_png_images() {
         let points = [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
-        let prim = coverage(&points, 2.0).and_then(|m| m.image([1, 2, 3, 255], 0.5)).expect("image");
+        let prim = coverage(&points, 2.0).and_then(|m| m.image([1, 2, 3, 255], 0.5, None)).expect("image");
         let Prim::Image { w, h, mime, data, .. } = prim else { panic!("an image layer") };
         assert!(w > 20.0 && h > 20.0);
         assert_eq!(mime, "image/png");

@@ -114,6 +114,9 @@ pub enum Prim {
         source: Option<[f32; 4]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clip: Option<Vec<[f32; 2]>>,
+        /// Solid colour to use when the PDF image budget refuses a replacement-filter image.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<Rgba>,
     },
     /// Text anchored at `(x, y)` per `align`/`valign`, rotated by `rotation` radians about the anchor.
     Text {

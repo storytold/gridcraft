@@ -158,8 +158,9 @@ pub(super) fn filtered_fill(
         let points = shape_outline(shape);
         let pad = soft.radius * 2.0 + 1.0;
         if rasterfx::try_spend(&points, pad, soft.radius, budget)
-            && let Some(prim) =
-                rasterfx::coverage(&points, pad).map(|mask| mask.multiply(&mask.blurred(soft.radius))).and_then(|mask| mask.image(fill, 1.0))
+            && let Some(prim) = rasterfx::coverage(&points, pad)
+                .map(|mask| mask.multiply(&mask.blurred(soft.radius)))
+                .and_then(|mask| mask.image(fill, 1.0, Some(fill)))
         {
             *soft_edge_applied = true;
             return Some(prim);
@@ -371,7 +372,8 @@ fn outer_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::
     let pad = blur * 2.0 + dx.abs() + dy.abs() + 1.0;
     let points = shape_outline(shape);
     if rasterfx::try_spend(&points, pad, blur, budget)
-        && let Some(prim) = rasterfx::coverage(&points, pad).map(|mask| mask.moved(dx, dy).blurred(blur)).and_then(|mask| mask.image(color, opacity))
+        && let Some(prim) =
+            rasterfx::coverage(&points, pad).map(|mask| mask.moved(dx, dy).blurred(blur)).and_then(|mask| mask.image(color, opacity, None))
     {
         out.push(prim);
         return;
@@ -414,7 +416,7 @@ fn glow(shape: &Shape<'_>, fill: Rgba, glow: &ChartGlow, budget: &mut rasterfx::
     let points = shape_outline(shape);
     let pad = radius * 2.0 + 1.0;
     if rasterfx::try_spend(&points, pad, radius, budget)
-        && let Some(prim) = rasterfx::coverage(&points, pad).map(|mask| mask.blurred(radius)).and_then(|mask| mask.image(color, opacity))
+        && let Some(prim) = rasterfx::coverage(&points, pad).map(|mask| mask.blurred(radius)).and_then(|mask| mask.image(color, opacity, None))
     {
         out.push(prim);
         return;
@@ -483,7 +485,7 @@ fn inner_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::
         let points = shape_outline(shape);
         if rasterfx::try_spend(&points, pad, blur, budget)
             && let Some(prim) =
-                rasterfx::coverage(&points, pad).map(|mask| mask.inner_shadow(dx, dy, blur)).and_then(|mask| mask.image(color, opacity))
+                rasterfx::coverage(&points, pad).map(|mask| mask.inner_shadow(dx, dy, blur)).and_then(|mask| mask.image(color, opacity, None))
         {
             out.push(prim);
             return;
@@ -544,7 +546,7 @@ fn reflection(shape: &Shape<'_>, fill: Rgba, reflection: &ChartReflection, budge
         {
             let mirrored = base.reflected(size_y, start, end, distance);
             if mirrored.h > 0
-                && let Some(prim) = mirrored.padded(blur * 2.0 + 1.0).map(|padded| padded.blurred(blur)).and_then(|mask| mask.image(fill, 1.0))
+                && let Some(prim) = mirrored.padded(blur * 2.0 + 1.0).map(|padded| padded.blurred(blur)).and_then(|mask| mask.image(fill, 1.0, None))
             {
                 out.push(prim);
                 return;
@@ -956,6 +958,7 @@ mod tests {
         let out = prims(&effects);
         assert_eq!(out.len(), 1, "one feathered fill image: {out:?}");
         assert!(image_size(&out[0]).is_some(), "the soft edge is a raster layer");
+        assert!(matches!(&out[0], Prim::Image { fallback: Some(_), .. }), "a replacement fill carries its solid fallback");
         // Without a raster replacement the vector band fallback still exists for huge shapes.
         assert_eq!(prims(&ChartEffects { inner_shadow: None, ..Default::default() }).len(), 0);
     }
@@ -969,6 +972,7 @@ mod tests {
         let out = prims(&effects);
         assert_eq!(out.len(), 1, "one raster inner shadow: {out:?}");
         assert!(image_size(&out[0]).is_some());
+        assert!(matches!(&out[0], Prim::Image { fallback: None, .. }), "an inner-shadow overlay must not become a solid fallback");
     }
 
     #[test]

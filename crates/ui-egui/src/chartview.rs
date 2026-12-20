@@ -1875,7 +1875,18 @@ mod selection_tests {
     }
 
     fn tile(x: f32) -> Prim {
-        Prim::Image { x, y: 20.0, w: 6.0, h: 6.0, data: Arc::new(vec![1, 2, 3]), mime: "image/png".into(), alpha: 1.0, source: None, clip: None }
+        Prim::Image {
+            x,
+            y: 20.0,
+            w: 6.0,
+            h: 6.0,
+            data: Arc::new(vec![1, 2, 3]),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
+            fallback: None,
+        }
     }
 
     #[test]
@@ -2202,7 +2213,18 @@ mod chart_image_tests {
     }
 
     fn image_prim_with_clip(data: &[u8], alpha: f32, source: Option<[f32; 4]>, clip: Option<Vec<[f32; 2]>>) -> Prim {
-        Prim::Image { x: 10.0, y: 20.0, w: 40.0, h: 30.0, data: Arc::new(data.to_vec()), mime: "image/png".into(), alpha, source, clip }
+        Prim::Image {
+            x: 10.0,
+            y: 20.0,
+            w: 40.0,
+            h: 30.0,
+            data: Arc::new(data.to_vec()),
+            mime: "image/png".into(),
+            alpha,
+            source,
+            clip,
+            fallback: None,
+        }
     }
 
     /// Paints `prims` in one frame and returns the shapes they added.

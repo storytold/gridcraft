@@ -131,7 +131,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
                 paint(&mut out, *fill, *stroke);
                 out.push_str("/>");
             }
-            Prim::Image { x, y, w, h, data, mime, alpha, source, clip } => {
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback: _ } => {
                 if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || *w <= 0.0 || *h <= 0.0 || data.is_empty() {
                     continue;
                 }

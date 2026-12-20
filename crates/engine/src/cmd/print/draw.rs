@@ -193,7 +193,7 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 let (px, py) = xf.p(*cx, *cy);
                 pg.circle(px, py, r * k, fill.map(blend), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
             }
-            Prim::Image { x, y, w, h, data, mime, alpha, source, clip } => {
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback } => {
                 // The PDF backend clips rectangles only, so a polygon mask is baked into the
                 // picture's alpha plane at print resolution; note it once per chart.
                 if clip.as_ref().is_some_and(|c| c.len() >= 3) && !clip_note {
@@ -202,7 +202,7 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                     );
                     clip_note = true;
                 }
-                draw_chart_picture(pg, xf, (*x, *y, *w, *h), data, mime, *alpha, *source, clip.as_deref(), &mut pictures);
+                draw_chart_picture(pg, xf, (*x, *y, *w, *h), data, mime, *alpha, *source, clip.as_deref(), *fallback, &mut pictures);
             }
             Prim::Text { x, y, text, size, color, bold, format, align, valign, rotation, .. } => {
                 // The outer shadow and glow are pre-expanded into text copies by the chart
@@ -296,6 +296,7 @@ fn draw_chart_picture(
     alpha: f32,
     source: Option<[f32; 4]>,
     clip: Option<&[[f32; 2]]>,
+    fallback: Option<[u8; 4]>,
     cache: &mut PictureCache,
 ) {
     let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 };
@@ -320,39 +321,15 @@ fn draw_chart_picture(
     if pg.image_rgba(Rect::new(px, py, dw, dh), &rgba, [pw, ph]) {
         return;
     }
-    // The document image budget rejected a replacement-filter mark. Its pixels are the original
-    // solid fill (blurred/feathered), so an alpha-weighted average keeps a borderless column or
-    // area strip visible instead of silently dropping the only fill it had.
-    if let Some(color) = average_rgba(&rgba) {
+    // The document image budget rejected a replacement-filter mark. Its solid fallback keeps a
+    // borderless column or area strip visible instead of silently dropping the only fill it had.
+    if let Some(color) = fallback {
         if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
             pg.polygon(&xf.pts(poly), Some(blend(color)), None);
         } else {
             pg.fill_rect(px, py, dw, dh, blend(color));
         }
     }
-}
-
-/// The alpha-weighted average RGBA of a straight-alpha image, or `None` when it is fully
-/// transparent. Used as the vector fallback for a replacement-filter mark the PDF budget refused.
-fn average_rgba(rgba: &[u8]) -> Option<[u8; 4]> {
-    let (mut r, mut g, mut b, mut a) = (0u64, 0u64, 0u64, 0u64);
-    for p in rgba.as_chunks::<4>().0 {
-        let alpha = u64::from(p[3]);
-        r += u64::from(p[0]) * alpha;
-        g += u64::from(p[1]) * alpha;
-        b += u64::from(p[2]) * alpha;
-        a += alpha;
-    }
-    if a == 0 {
-        return None;
-    }
-    let average_alpha = a / (rgba.len() as u64 / 4);
-    // A replacement-filter fill is mostly opaque; an inner-shadow/reflection overlay is mostly
-    // transparent and must not be turned into a solid block when its image is refused.
-    if average_alpha < 128 {
-        return None;
-    }
-    Some([(r / a) as u8, (g / a) as u8, (b / a) as u8, average_alpha.min(255) as u8])
 }
 
 /// Zeroes the alpha of every pixel of a `pw`×`ph` picture whose centre, mapped back onto the
@@ -855,7 +832,7 @@ mod image_tests {
     }
 
     fn image_prim_bytes(data: std::sync::Arc<Vec<u8>>, mime: &str, alpha: f32, source: Option<[f32; 4]>) -> gridcraft_chart::Prim {
-        gridcraft_chart::Prim::Image { x: 10.0, y: 20.0, w: 50.0, h: 50.0, data, mime: mime.into(), alpha, source, clip: None }
+        gridcraft_chart::Prim::Image { x: 10.0, y: 20.0, w: 50.0, h: 50.0, data, mime: mime.into(), alpha, source, clip: None, fallback: None }
     }
 
     fn image_prim(mime: &str, alpha: f32, source: Option<[f32; 4]>) -> gridcraft_chart::Prim {
@@ -1013,19 +990,5 @@ mod merge_tests {
         assert_eq!(merges, vec![r("A1:B200")]);
         let mut covered = Covered::new(&merges, block);
         assert_eq!(block.iter().filter(|c| covered.covers(*c)).count(), 400);
-    }
-}
-
-#[cfg(test)]
-mod fallback_tests {
-    use super::average_rgba;
-
-    #[test]
-    fn a_filtered_mark_average_is_alpha_weighted() {
-        let rgba = [255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0];
-        assert_eq!(average_rgba(&rgba), None, "a mostly transparent inner-shadow overlay has no solid fallback");
-        let opaque = [255, 0, 0, 255, 255, 0, 0, 255];
-        assert_eq!(average_rgba(&opaque), Some([255, 0, 0, 255]), "an opaque filtered fill keeps its solid fallback");
-        assert_eq!(average_rgba(&[0, 0, 0, 0]), None, "a fully transparent layer has no fallback");
     }
 }

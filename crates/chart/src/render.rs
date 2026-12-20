@@ -939,7 +939,7 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
                     }
                     Some(Prim::Circle { cx: x, cy: y, r, fill, stroke: clamp_stroke(stroke) })
                 }
-                Prim::Image { x, y, w: iw, h: ih, data, mime, alpha, source, clip } => {
+                Prim::Image { x, y, w: iw, h: ih, data, mime, alpha, source, clip, fallback: _ } => {
                     if !(fin(x) && fin(y) && fin(iw) && fin(ih)) || data.is_empty() || mime.is_empty() {
                         return None;
                     }
@@ -993,6 +993,7 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
                         alpha: if fin(alpha) { alpha.clamp(0.0, 1.0) } else { 0.0 },
                         source,
                         clip,
+                        fallback: None,
                     })
                 }
                 Prim::Text { x, y, text, size, color, bold, align, valign, rotation, role, format } => {
