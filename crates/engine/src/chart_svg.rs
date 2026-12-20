@@ -347,14 +347,26 @@ fn prepare_picture<'a>(group: &PictureGroup<'a>, prep_used: &mut usize, budget: 
     }
     drop(mask);
     let Some(image) = image::RgbaImage::from_raw(sw as u32, sh as u32, pixels) else { return PreparedPicture::Omit };
-    let mut png = Vec::new();
-    if image::DynamicImage::ImageRgba8(image).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_err() {
-        return PreparedPicture::Omit;
-    }
-    if prep_used.saturating_add(png.len()) > budget {
+    // Reserve a conservative PNG bound before encoding, then settle to the actual size, so the
+    // encoder cannot temporarily exceed the chart's preparation allowance.
+    let reserve = (sw as usize).saturating_mul(sh as usize).saturating_mul(4).saturating_add(sh as usize * 6).saturating_add(1024);
+    if prep_used.saturating_add(reserve) > budget {
         return PreparedPicture::Exceeded;
     }
-    *prep_used = prep_used.saturating_add(png.len());
+    *prep_used = prep_used.saturating_add(reserve);
+    let mut png = Vec::new();
+    if image::DynamicImage::ImageRgba8(image).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_err() {
+        *prep_used = prep_used.saturating_sub(reserve);
+        return PreparedPicture::Omit;
+    }
+    if png.len() > reserve {
+        if prep_used.saturating_add(png.len() - reserve) > budget {
+            return PreparedPicture::Exceeded;
+        }
+        *prep_used = prep_used.saturating_add(png.len() - reserve);
+    } else {
+        *prep_used = prep_used.saturating_sub(reserve - png.len());
+    }
     PreparedPicture::Ready(ExportBytes::Sanitized(png))
 }
 

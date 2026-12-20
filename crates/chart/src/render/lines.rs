@@ -368,6 +368,7 @@ pub(super) fn draw_point_segments(
             })
             .count();
         let mut wanted = occurrence;
+        let mut fallback: Option<(usize, usize)> = None;
         let mut replaced = false;
         let mut idx = from;
         while idx < ctx.out.len() {
@@ -384,10 +385,12 @@ pub(super) fn draw_point_segments(
                 .filter(|(_, w)| (same(w[0], a) && same(w[1], b)) || (same(w[0], b) && same(w[1], a)))
                 .map(|(k, _)| k)
                 .collect();
-            // A decimated run can omit earlier occurrences; only the final primitive may use its
-            // last surviving match, so an earlier repeated edge is not recoloured twice.
-            let last_primitive = idx + 1 == ctx.out.len();
-            let Some(&k) = matches.get(wanted).or_else(|| if last_primitive { matches.last() } else { None }) else {
+            let Some(&k) = matches.get(wanted) else {
+                // Remember the last surviving occurrence in any primitive; it is used only after
+                // the complete search, so an earlier repeated edge is never recoloured twice.
+                if let Some(&candidate) = matches.last() {
+                    fallback = Some((idx, candidate));
+                }
                 wanted -= matches.len();
                 idx += 1;
                 continue;
@@ -403,6 +406,20 @@ pub(super) fn draw_point_segments(
             ctx.out.splice(idx..idx + 1, parts);
             replaced = true;
             break;
+        }
+        if !replaced && let Some((idx, k)) = fallback {
+            if let Prim::Line { pts: line_pts, color: original, width: line_width, dash: line_dash } = &ctx.out[idx] {
+                let mut parts = Vec::with_capacity(3);
+                if k > 0 {
+                    parts.push(Prim::Line { pts: line_pts[..=k].to_vec(), color: *original, width: *line_width, dash: *line_dash });
+                }
+                parts.push(Prim::Line { pts: vec![a, b], color, width, dash: *line_dash });
+                if k + 2 < line_pts.len() {
+                    parts.push(Prim::Line { pts: line_pts[k + 1..].to_vec(), color: *original, width: *line_width, dash: *line_dash });
+                }
+                ctx.out.splice(idx..idx + 1, parts);
+                replaced = true;
+            }
         }
         if !replaced {
             ctx.out.push(Prim::Line { pts: vec![a, b], color, width, dash });

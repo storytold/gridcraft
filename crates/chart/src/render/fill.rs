@@ -353,13 +353,16 @@ fn clip_polygon(pts: &[[f32; 2]]) -> Option<Vec<[f32; 2]>> {
             let mut sampled = Vec::with_capacity(MAX_CLIP_POINTS);
             for chunk in pts.chunks(bucket) {
                 let base = sampled.len();
-                let mut picks = [0, chunk.len() - 1];
-                if let Some((low, _)) = chunk.iter().enumerate().min_by(|a, b| a.1[1].total_cmp(&b.1[1])) {
-                    picks[0] = low;
-                }
-                picks[1] = chunk.iter().enumerate().max_by(|a, b| a.1[1].total_cmp(&b.1[1])).map_or(picks[1], |(i, _)| i);
+                let low = chunk.iter().enumerate().min_by(|a, b| a.1[1].total_cmp(&b.1[1])).map_or(0, |(i, _)| i);
+                let high = chunk.iter().enumerate().max_by(|a, b| a.1[1].total_cmp(&b.1[1])).map_or(chunk.len() - 1, |(i, _)| i);
+                let mut picks = [0, chunk.len() - 1, low, high];
                 picks.sort_unstable();
+                let mut previous = None;
                 for i in picks {
+                    if previous == Some(i) || i >= chunk.len() {
+                        continue;
+                    }
+                    previous = Some(i);
                     let point = chunk[i];
                     if sampled.len() == base || sampled.last() != Some(&point) {
                         sampled.push(point);
