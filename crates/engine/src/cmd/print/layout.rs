@@ -187,26 +187,21 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
     let mut pts: Vec<[f64; 2]> = Vec::new();
     if equation {
         pts.extend(flat);
-    } else if text_shape {
-        // A text shape's front letters are camera-projected even without a card; a flat face
-        // that is not replaced still paints the shape-rotated rectangle. Empty text paints no
-        // projected letters.
-        // A card paints (and is projected) before the empty-text return; only the projected
-        // *letters* need text.
+    } else {
+        // Text on any shape is camera-projected; a card is projected before the empty-text
+        // return. A flat face that is not replaced still paints the shape-rotated rectangle.
         if camera.is_some() && (replaced || !s.text.is_empty()) {
             pts.extend(flat.into_iter().map(&project));
         }
         if !replaced {
             pts.extend(flat.into_iter().map(&spin));
         }
-    } else {
-        pts.extend(flat.into_iter().map(&spin));
     }
     // Only text shapes extrude; a rectangle with `three_d` paints nothing beyond its face.
     if let Some(td) = &s.format.three_d
         && text_shape
         && !equation
-        && !s.text.is_empty()
+        && (card || !s.text.is_empty())
     {
         let depth = (f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0).max(0.0);
         if depth > 0.0 {

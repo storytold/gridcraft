@@ -222,8 +222,10 @@ pub(super) fn shape_set_3d(s: &mut Session, p: &Json) -> Result<Json> {
     };
     // An equation has no `a:sp3d` on save (`write_equation`), so reporting success would only
     // lose the format on reopen; refuse it like an unknown id.
-    if shape.kind == ShapeKind::Equation {
-        return Err(bad("shape.set3D", "equations do not support 3-D formatting"));
+    // Equations, ink strokes and icons save through writers without `a:sp3d`, so success would
+    // only lose the format on reopen; refuse them like an unknown id.
+    if matches!(shape.kind, ShapeKind::Equation | ShapeKind::Ink | ShapeKind::Icon) {
+        return Err(bad("shape.set3D", "this shape kind does not support 3-D formatting"));
     }
     // A format-only edit is still an edit: protection refuses `shape.setText` the same way.
     if d.wb.active().is_some_and(|sh| sh.is_protected()) {
