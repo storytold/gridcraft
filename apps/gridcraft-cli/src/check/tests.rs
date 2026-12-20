@@ -414,6 +414,36 @@ fn package_inspection_accepts_csv_input_without_a_zip() {
     assert!(report.round_trip.is_clean(), "{:?}", report.round_trip);
 }
 
+#[test]
+fn interrupted_relationship_targets_retain_their_side_without_examples() {
+    let rels = format!("<Relationships>{MADE_UP}</Relationships>");
+    let unexamined = format!("<!--{}--><madeUp/>", " ".repeat(2048));
+    let unknown = zip_of(&[("_rels/.rels", &rels), ("madeUp.xml", &unexamined)]);
+    let confirmed = zip_of(&[("_rels/.rels", &rels), ("madeUp.xml", "<madeUp><item/></madeUp>")]);
+    let empty = zip_of(&[]);
+
+    for (source, output, side) in [(unknown.as_slice(), empty.as_slice(), "source"), (confirmed.as_slice(), unknown.as_slice(), "saved")] {
+        let mut package = Diffs::new("package", 0);
+        fidelity::compare_relationships(source, output, 1024, &mut package);
+        let category = package.done();
+        assert_eq!(category.diffs, 1);
+        assert!(category.examples.is_empty());
+        assert_eq!(category.incomplete_inspections.len(), 1);
+        assert_eq!(category.incomplete_inspections[0].side, side);
+        assert!(category.incomplete_inspections[0].message.contains("target content is unknown"));
+
+        let file = FileReport { round_trip: RoundTrip { categories: vec![category], ..Default::default() }, ..Default::default() };
+        let json = report_json(&[file], &Options { max_report: 0, ..Default::default() });
+        let package = &json["files"][0]["roundTrip"]["categories"]["package"];
+        assert_eq!(package["incompleteInspections"][0]["side"], side);
+        assert_eq!(package["examples"], json!([]));
+    }
+
+    let mut package = Diffs::new("package", 0);
+    fidelity::compare_relationships(&unknown, &confirmed, 1024, &mut package);
+    assert_eq!(package.done().diffs, 0);
+}
+
 // In the three tests below the made-up kind stays lost, so the comparison is known to run.
 
 #[test]

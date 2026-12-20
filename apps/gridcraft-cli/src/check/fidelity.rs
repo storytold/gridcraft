@@ -1,5 +1,5 @@
 use super::calc::formula_text;
-use super::package::{REBUILT_KINDS, RELATIONSHIP_BUDGET, relationship_kinds, validate_package};
+use super::package::{REBUILT_KINDS, RELATIONSHIP_BUDGET, TargetContent, relationship_kinds, validate_package};
 use super::{BTreeSet, Category, Cell, CellError, CellRef, Diffs, Options, RoundTrip, Sheet, Value, Workbook, number_text, quote_sheet};
 
 // ---------------------------------------------------------------- round trip
@@ -34,15 +34,25 @@ pub(super) fn compare_relationships(source: &[u8], output: &[u8], budget: u64, p
                 super::control_drawings::compare(source, output, package);
             }
             for (key, kind) in &before {
-                if !after.contains_key(key) && !REBUILT_KINDS.contains(&key.as_str()) {
-                    package.push(|| format!("lost relationship {kind}"));
+                let saved = after.get(key).map(|entry| entry.content);
+                if saved == Some(TargetContent::Present) || REBUILT_KINDS.contains(&key.as_str()) {
+                    continue;
+                }
+                let name = &kind.name;
+                if kind.content == TargetContent::Unknown {
+                    package.incomplete("source", || format!("could not check source relationship {name}: target content is unknown"));
+                }
+                if saved == Some(TargetContent::Unknown) {
+                    package.incomplete("saved", || format!("could not check saved relationship {name}: target content is unknown"));
+                } else if kind.content == TargetContent::Present {
+                    package.push(|| format!("lost relationship {name}"));
                 }
             }
         }
         (before, after) => {
             for (result, label) in [(before, "source"), (after, "saved")] {
                 if let Err(error) = result {
-                    package.push(|| format!("could not check {label} workbook relationships: {error}"));
+                    package.incomplete(label, || format!("could not check {label} workbook relationships: {error}"));
                 }
             }
         }

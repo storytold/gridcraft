@@ -11,17 +11,17 @@ const COMPAT_EXT: &str = "{63B3BB69-23CF-44E3-9099-C40C66FF867C}";
 /// Compare the relationship between a worksheet control and its hidden DrawingML shape before
 /// the workbook model can discard that distinction. File names and relationship IDs may change.
 pub(super) fn compare(before: &[u8], after: &[u8], report: &mut Diffs) {
-    if let Err(e) = compare_twins(before, after, report) {
-        report.push(|| format!("could not check hidden form-control drawings: {e}"));
+    if let Err((side, e)) = compare_twins(before, after, report) {
+        report.incomplete(side, || format!("could not check hidden form-control drawings: {e}"));
     }
 }
 
-fn compare_twins(before: &[u8], after: &[u8], report: &mut Diffs) -> Result<(), Error> {
-    let before = hidden_twins(before)?;
+fn compare_twins(before: &[u8], after: &[u8], report: &mut Diffs) -> Result<(), (&'static str, Error)> {
+    let before = hidden_twins(before).map_err(|err| ("source", err))?;
     if before.is_empty() {
         return Ok(());
     }
-    let after = hidden_twins(after)?;
+    let after = hidden_twins(after).map_err(|err| ("saved", err))?;
     for ((sheet, control), count) in before {
         if after.get(&(sheet.clone(), control)).copied().unwrap_or(0) < count {
             report.push(|| format!("{}: lost hidden DrawingML link for form control {control}", quote_sheet(&sheet)));
@@ -57,11 +57,13 @@ fn hidden_twins(bytes: &[u8]) -> Result<BTreeMap<(String, u32), usize>, Error> {
         }
         let target =
             |element: &El, kind| rels.by_id(element.attr("r:id")?).filter(|rel| !rel.external && rel.kind() == kind).map(|rel| rel.target.as_str());
-        let (Some(drawing), Some(vml)) =
-            (sheet.child("drawing").and_then(|e| target(e, "drawing")), sheet.child("legacyDrawing").and_then(|e| target(e, "vmlDrawing")))
-        else {
-            continue;
-        };
+        let (mut drawing, mut vml) = (None, None);
+        visit_compatible_children(&sheet, "x14", &mut |element| match element.name.as_str() {
+            "drawing" if drawing.is_none() => drawing = target(element, "drawing"),
+            "legacyDrawing" if vml.is_none() => vml = target(element, "vmlDrawing"),
+            _ => {}
+        });
+        let (Some(drawing), Some(vml)) = (drawing, vml) else { continue };
         let mut controls = BTreeSet::new();
         visit(&sheet, "x14", &mut |element| {
             if element.name == "control"
@@ -108,26 +110,30 @@ fn legacy_id(value: &str) -> Option<u32> {
     value.strip_prefix("_x0000_s")?.parse().ok()
 }
 
-/// Visit the first supported choice, or its fallback. The pinned XLSX parser resolves each
-/// Requires token against the choice's namespace scope and rewrites it to a canonical prefix.
-fn visit(root: &El, supported_prefix: &str, each: &mut impl FnMut(&El)) {
-    if root.name == "mc:AlternateContent" {
-        if let Some(branch) = root
-            .children("mc:Choice")
-            .find(|e| {
-                e.attr("Requires")
-                    .is_some_and(|requires| !requires.trim().is_empty() && requires.split_whitespace().all(|prefix| prefix == supported_prefix))
-            })
-            .or_else(|| root.child("mc:Fallback"))
-        {
-            visit(branch, supported_prefix, each);
+/// Visit direct children, expanding the first supported choice or its fallback at the same level.
+/// The XLSX parser resolves each Requires token against the choice's namespace scope and rewrites it to a canonical prefix.
+fn visit_compatible_children(root: &El, supported_prefix: &str, each: &mut impl FnMut(&El)) {
+    for child in root.elements() {
+        if child.name == "mc:AlternateContent" {
+            if let Some(branch) = child
+                .children("mc:Choice")
+                .find(|e| {
+                    e.attr("Requires")
+                        .is_some_and(|requires| !requires.trim().is_empty() && requires.split_whitespace().all(|prefix| prefix == supported_prefix))
+                })
+                .or_else(|| child.child("mc:Fallback"))
+            {
+                visit_compatible_children(branch, supported_prefix, each);
+            }
+        } else {
+            each(child);
         }
-        return;
     }
+}
+
+fn visit(root: &El, supported_prefix: &str, each: &mut impl FnMut(&El)) {
     each(root);
-    for element in root.elements() {
-        visit(element, supported_prefix, each);
-    }
+    visit_compatible_children(root, supported_prefix, &mut |child| visit(child, supported_prefix, each));
 }
 
 #[cfg(test)]
@@ -153,6 +159,10 @@ mod tests {
     // A synthetic one-sheet package with one checked VML control, a hidden linked text shape
     // under an outer AlternateContent, an ordinary hidden shape and a visible one.
     fn source(control_prefix: Option<&str>) -> Vec<u8> {
+        source_with_references(control_prefix, r#"<drawing r:id="rDrawing"/><legacyDrawing r:id="rVml"/>"#)
+    }
+
+    fn source_with_references(control_prefix: Option<&str>, drawing_references: &str) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let mut add = |name, xml: &str| {
             zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
@@ -175,7 +185,7 @@ mod tests {
         add(
             "xl/worksheets/sheet1.xml",
             &format!(
-                r#"<worksheet xmlns="{MAIN}" xmlns:r="{REL}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><sheetData/><drawing r:id="rDrawing"/><legacyDrawing r:id="rVml"/>{controls}</worksheet>"#,
+                r#"<worksheet xmlns="{MAIN}" xmlns:r="{REL}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><sheetData/>{drawing_references}{controls}</worksheet>"#,
             ),
         );
         add(
@@ -244,6 +254,37 @@ mod tests {
             }
         }
         output.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn worksheet_selects_compatible_drawing_references_at_the_sheet_level() {
+        let refs = r#"
+            <mc:AlternateContent xmlns:ext="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:future="urn:unrelated">
+                <mc:Choice Requires="ext future"><drawing r:id="wrong"/></mc:Choice>
+                <mc:Choice Requires="ext">
+                    <drawing r:id="rDrawing"/>
+                    <mc:AlternateContent>
+                        <mc:Choice Requires="future"><legacyDrawing r:id="wrong"/></mc:Choice>
+                        <mc:Fallback><legacyDrawing r:id="rVml"/></mc:Fallback>
+                    </mc:AlternateContent>
+                </mc:Choice>
+                <mc:Fallback><drawing r:id="wrong"/><legacyDrawing r:id="wrong"/></mc:Fallback>
+            </mc:AlternateContent>"#;
+        let wrapped = source_with_references(Some("x14"), refs);
+        let plain = source(Some("x14"));
+        let mut preserved = Diffs::new("package", 4);
+        compare(&wrapped, &plain, &mut preserved);
+        assert_eq!(preserved.done().diffs, 0);
+
+        let output = edit_drawing(&plain, |xml| xml.replace("<a14:compatExt spid=\"_x0000_s1025\"/>", ""));
+        let mut lost = Diffs::new("package", 4);
+        compare(&wrapped, &output, &mut lost);
+        assert_eq!(lost.done().examples, ["Sheet1: lost hidden DrawingML link for form control 1025"]);
+
+        let nested = source_with_references(Some("x14"), r#"<ignored><drawing r:id="rDrawing"/><legacyDrawing r:id="rVml"/></ignored>"#);
+        let mut ignored = Diffs::new("package", 4);
+        compare(&nested, &output, &mut ignored);
+        assert_eq!(ignored.done().diffs, 0);
     }
 
     #[test]

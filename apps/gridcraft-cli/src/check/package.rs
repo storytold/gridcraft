@@ -26,11 +26,14 @@ type XmlElement = (String, Vec<(String, String)>);
 fn xml_elements(xml: &[u8]) -> Result<Vec<XmlElement>, String> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_reader(xml);
+    reader.config_mut().expand_empty_elements = true;
     let mut buf = Vec::new();
     let mut out = Vec::new();
+    let mut depth = 0usize;
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+            Ok(Event::Start(e)) => {
+                depth += 1;
                 let attrs = e
                     .attributes()
                     .with_checks(false)
@@ -45,7 +48,9 @@ fn xml_elements(xml: &[u8]) -> Result<Vec<XmlElement>, String> {
                     .collect();
                 out.push((local_name(e.name().as_ref()).to_string(), attrs));
             }
-            Ok(Event::Eof) => break,
+            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
+            Ok(Event::Eof) if depth == 0 => break,
+            Ok(Event::Eof) => return Err("invalid XML: an element was left open".into()),
             Ok(_) => {}
             Err(e) => return Err(format!("invalid XML: {e}")),
         }
@@ -263,13 +268,29 @@ pub fn validate_package(bytes: &[u8]) -> Result<Vec<String>, String> {
     Ok(issues)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TargetContent {
+    Empty,
+    Unknown,
+    Present,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct RelationshipKind {
+    pub name: String,
+    pub content: TargetContent,
+}
+
 /// Every relationship kind (last segment of the type, the same in the transitional and strict
 /// namespaces) in the package's relationship parts, keyed in lower case. Relationships that carry
 /// nothing are left out, as a save may rightly drop them: a link to a place in the workbook
 /// (`#Sheet1!A1`, written as a cell's `location`) and a target part with nothing in it. Returns
 /// `None` for non-ZIP inputs such as CSV, and an error if a relationship part exceeds a read limit.
-pub(super) fn relationship_kinds(bytes: &[u8], mut budget: u64) -> Result<Option<BTreeMap<String, String>>, String> {
+pub(super) fn relationship_kinds(bytes: &[u8], mut budget: u64) -> Result<Option<BTreeMap<String, RelationshipKind>>, String> {
     let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else { return Ok(None) };
+    if zip.len() > MAX_ENTRIES {
+        return Err(format!("relationship check stopped at its {MAX_ENTRIES} entry limit"));
+    }
     let names = zip_names(&mut zip);
     let by_key: HashMap<String, &(usize, String)> = names.iter().map(|e| (part_key(&e.1), e)).collect();
     // Several relationships name the same part; each fresh check decompressed it again, so
@@ -277,16 +298,16 @@ pub(super) fn relationship_kinds(bytes: &[u8], mut budget: u64) -> Result<Option
     // remembered per (part, named content) and the decompression the package can cause is
     // budgeted as a whole, the relationship parts included: many large, unreferenced rels parts
     // would otherwise each spend a full per-part allowance.
-    let mut verdicts: HashMap<(usize, &'static str), bool> = HashMap::new();
-    let mut kinds = BTreeMap::new();
+    let mut verdicts: HashMap<(usize, &'static str), TargetContent> = HashMap::new();
+    let mut kinds: BTreeMap<String, RelationshipKind> = BTreeMap::new();
     for (i, n) in names.iter().filter(|(_, n)| part_key(n).ends_with(".rels")) {
         let Some(src_dir) = rels_source_dir(&part_key(n)) else { continue };
         let xml = match read_zip_part_within(&mut zip, *i, &mut budget) {
             Ok(xml) => xml,
             Err(PartError::OverBudget) => return Err(format!("{n}: relationship check stopped at its decompression limit")),
-            Err(PartError::Unreadable) => continue,
+            Err(PartError::Unreadable) => return Err(format!("{n}: could not read relationship part")),
         };
-        let Ok(els) = xml_elements(&xml) else { continue };
+        let els = xml_elements(&xml).map_err(|e| format!("{n}: {e}"))?;
         for (_, attrs) in els.iter().filter(|(el, _)| el == "Relationship") {
             let Some(kind) = attr(attrs, "Type").and_then(|t| t.rsplit('/').next()) else { continue };
             let target = attr(attrs, "Target").unwrap_or("");
@@ -294,13 +315,20 @@ pub(super) fn relationship_kinds(bytes: &[u8], mut budget: u64) -> Result<Option
                 continue;
             }
             let external = attr(attrs, "TargetMode").is_some_and(|m| m.eq_ignore_ascii_case("External"));
-            if !external
-                && let Some((index, _)) = by_key.get(&resolve_target(&src_dir, target).to_ascii_lowercase())
-                && !holds_something(&mut zip, *index, kind, &mut verdicts, &mut budget)
-            {
+            let content = if external {
+                TargetContent::Present
+            } else if let Some((index, _)) = by_key.get(&resolve_target(&src_dir, target).to_ascii_lowercase()) {
+                target_content(&mut zip, *index, kind, &mut verdicts, &mut budget)
+            } else {
+                TargetContent::Unknown
+            };
+            if content == TargetContent::Empty {
                 continue;
             }
-            kinds.entry(kind.to_ascii_lowercase()).or_insert_with(|| kind.to_string());
+            kinds
+                .entry(kind.to_ascii_lowercase())
+                .and_modify(|entry| entry.content = entry.content.max(content))
+                .or_insert_with(|| RelationshipKind { name: kind.to_string(), content });
         }
     }
     Ok(Some(kinds))
@@ -315,9 +343,15 @@ fn rels_source_dir(key: &str) -> Option<String> {
 
 /// Whether a part has content: a child element, a comment in a comments part, a VML shape,
 /// or the control-properties root that can hold its data in attributes. An unreadable or partly
-/// scanned target counts as content. `verdicts` remembers the answer per (part, named content),
+/// scanned target has unknown content. `verdicts` remembers the answer per (part, named content),
 /// and `budget` limits decompression for the remaining checks in this package.
-fn holds_something(zip: &mut Zip<'_>, index: usize, kind: &str, verdicts: &mut HashMap<(usize, &'static str), bool>, budget: &mut u64) -> bool {
+fn target_content(
+    zip: &mut Zip<'_>,
+    index: usize,
+    kind: &str,
+    verdicts: &mut HashMap<(usize, &'static str), TargetContent>,
+    budget: &mut u64,
+) -> TargetContent {
     let marker = match kind.to_ascii_lowercase().as_str() {
         "comments" => "comment",
         "vmldrawing" => "shape",
@@ -327,26 +361,29 @@ fn holds_something(zip: &mut Zip<'_>, index: usize, kind: &str, verdicts: &mut H
     if let Some(v) = verdicts.get(&(index, marker)) {
         return *v;
     }
-    let v = holds_something_uncached(zip, index, marker, budget);
+    let v = scan_target_content(zip, index, marker, budget);
     verdicts.insert((index, marker), v);
     v
 }
 
-fn holds_something_uncached(zip: &mut Zip<'_>, index: usize, marker: &'static str, budget: &mut u64) -> bool {
+fn scan_target_content(zip: &mut Zip<'_>, index: usize, marker: &'static str, budget: &mut u64) -> TargetContent {
     use quick_xml::events::Event;
-    let Ok(f) = zip.by_index(index) else { return true };
+    let Ok(f) = zip.by_index(index) else { return TargetContent::Unknown };
     if *budget == 0 {
-        return true;
+        return TargetContent::Unknown;
     }
     let size = f.size();
     let take = size.min(MAX_XML_PART).min(*budget);
     *budget -= take;
     let mut reader = quick_xml::Reader::from_reader(std::io::BufReader::new(f.take(take)));
+    reader.config_mut().expand_empty_elements = true;
     let mut buf = Vec::new();
-    let mut in_root = false;
+    let mut depth = 0usize;
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+            Ok(Event::Start(e)) => {
+                let in_root = depth != 0;
+                depth += 1;
                 let qualified_name = e.name();
                 let name = local_name(qualified_name.as_ref());
                 let found = match marker {
@@ -355,13 +392,14 @@ fn holds_something_uncached(zip: &mut Zip<'_>, index: usize, marker: &'static st
                     _ => name == marker,
                 };
                 if found {
-                    return true;
+                    return TargetContent::Present;
                 }
-                in_root = true;
             }
-            Ok(Event::Eof) => return take < size,
+            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
+            Ok(Event::Eof) if depth == 0 && reader.buffer_position() == size => return TargetContent::Empty,
+            Ok(Event::Eof) => return TargetContent::Unknown,
             Ok(_) => {}
-            Err(_) => return true,
+            Err(_) => return TargetContent::Unknown,
         }
         buf.clear();
     }
@@ -478,7 +516,7 @@ mod tests {
             let (bytes, rels_size) = package_with_relationship_target(kind, &xml);
             let key = kind.to_ascii_lowercase();
             let partly_scanned = relationship_kinds(&bytes, rels_size + prolog.len() as u64).unwrap().unwrap();
-            assert!(partly_scanned.contains_key(&key), "{kind}: {partly_scanned:?}");
+            assert_eq!(partly_scanned.get(&key).map(|kind| kind.content), Some(TargetContent::Unknown), "{kind}: {partly_scanned:?}");
             let fully_scanned = relationship_kinds(&bytes, rels_size + xml.len() as u64).unwrap().unwrap();
             assert_eq!(fully_scanned.contains_key(&key), has_content, "{kind}: {fully_scanned:?}");
         }
@@ -490,6 +528,6 @@ mod tests {
         let bytes = many_rels(8, 64 * 1024);
         assert!(relationship_kinds(&bytes, 256 * 1024).is_err());
         let kinds = relationship_kinds(&bytes, 1024 * 1024).unwrap().unwrap();
-        assert_eq!(kinds.get("custom").map(String::as_str), Some("custom"));
+        assert_eq!(kinds.get("custom").map(|kind| kind.name.as_str()), Some("custom"));
     }
 }
