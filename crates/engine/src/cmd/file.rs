@@ -196,7 +196,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
     } else if matches!(kind, Some(crate::io::FileKind::Csv | crate::io::FileKind::Tsv))
-        && d.wb.sheets.len() == 1
+        && !csv_loses_content(&d.wb)
         && d.path.as_deref().is_some_and(|p| same_file(p, &path))
     {
         d.saved = d.wb.clone();
@@ -205,6 +205,13 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
     Ok(json!({"path": path, "bytes": bytes.len()}))
+}
+
+/// Whether saving `wb` as CSV/TSV drops workbook content (extra sheets, formulas, Python code,
+/// or non-default cell formatting).
+fn csv_loses_content(wb: &gridcraft_model::Workbook) -> bool {
+    let [sheet] = wb.sheets.as_slice() else { return true };
+    sheet.cells.iter().any(|(_, c)| c.formula.is_some() || c.py.is_some() || c.style != gridcraft_model::StyleId::DEFAULT)
 }
 
 /// The format saving `d` at `path` writes: the document's own file keeps the format its content

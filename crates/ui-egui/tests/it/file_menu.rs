@@ -1488,6 +1488,16 @@ fn saving_csv_and_xlsx_with_ctrl_s_clears_dirty_and_closes_without_prompting() {
     h.run_steps(2);
     assert!(h.state().session.active().unwrap().is_dirty(), "saving a multi-sheet CSV must stay dirty");
 
+    // CSV: entering a formula and saving keeps dirty because CSV drops formulas.
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.open", serde_json::json!({"path": &csv_path})).unwrap();
+    h.run_steps(2);
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "=1+1"})).unwrap();
+    assert!(h.state().session.active().unwrap().is_dirty());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(2);
+    assert!(h.state().session.active().unwrap().is_dirty(), "saving a CSV with formulas must stay dirty");
+
     // XLSX: Ctrl+S clears dirty and closing does not open Save Changes.
     let mut h = harness(Services::default());
     h.state_mut().run("file.save", serde_json::json!({"path": &xlsx_path})).unwrap();
