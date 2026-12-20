@@ -311,20 +311,20 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             // ends the stored fill is sorted and normalised again; an unchanged sorted fill is
             // left in place rather than cloned and re-fingerprinted every frame.
             let mut stored: Option<GradientFill> = None;
+            // `focus` indexes the unsorted row order, so preview the unsorted fill and only then
+            // normalise the stored one; sorting first would point those indices at other stops.
             let preview = match draft.as_mut() {
                 Some(draft) if editing => preview_gradient(draft, &focus),
                 Some(draft) => {
-                    let normalized = GradientFill::new(draft.kind, std::mem::take(&mut draft.stops));
-                    let preview = preview_gradient(&normalized, &focus);
-                    stored = Some(normalized);
+                    let preview = preview_gradient(draft, &focus);
+                    stored = Some(GradientFill::new(draft.kind, std::mem::take(&mut draft.stops)));
                     preview
                 }
                 None if editing => preview_gradient(g, &focus),
-                None if g.stops.windows(2).all(|w| w[0].position <= w[1].position) => preview_gradient(g, &[]),
+                None if g.stops.windows(2).all(|w| w[0].position <= w[1].position) => preview_gradient(g, &focus),
                 None => {
-                    let normalized = GradientFill::new(g.kind, g.stops.clone());
-                    let preview = preview_gradient(&normalized, &[]);
-                    stored = Some(normalized);
+                    let preview = preview_gradient(g, &focus);
+                    stored = Some(GradientFill::new(g.kind, g.stops.clone()));
                     preview
                 }
             };

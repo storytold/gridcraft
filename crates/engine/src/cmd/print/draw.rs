@@ -324,18 +324,27 @@ fn gradient_axis(g: &GradientFill) -> Option<(GradientAxis, bool)> {
 /// top, so a reversed RTL gradient keeps the same band as the mirrored LTR one.
 fn gradient_axis_samples(tiles: usize, knots: &[GradientStop], reverse: bool, mirror: bool) -> Vec<f64> {
     let band = 1.0 / tiles as f64;
-    let mut samples: Vec<f64> = (0..tiles).map(|i| (i as f64 + 0.5) * band).collect();
-    let mut stops: Vec<f64> = Vec::new();
+    let centre_at: Vec<f64> = (0..tiles).map(|i| (i as f64 + 0.5) * band).collect();
+    let mut samples = centre_at.clone();
+    // Every interior stop gets its own band, even one a hair past a tile centre (0.51 on a
+    // two-tile axis is 0.01 from 0.5): a centre sample alone would smear its colour over half
+    // the cell. Dedupe first, then keep the `tiles` stops nearest a centre — the ones a centre
+    // sample misrepresents most — so the sample count stays bounded at twice the tile count.
+    let mut distances: Vec<(f64, f64)> = Vec::new();
     for stop in knots {
         let knot = if reverse { 1.0 - stop.position } else { stop.position };
-        // The comparison tolerates the rounding of the arithmetic: a stop that sits exactly half
-        // a band from a tile centre must not be dropped because the two numbers differ in their
-        // last bit.
-        let half = band * 0.5;
-        if knot > 0.0 && knot < 1.0 && samples.iter().chain(stops.iter()).all(|s| (s - knot).abs() >= half - half * 1e-9) {
-            stops.push(knot);
+        if knot <= 0.0 || knot >= 1.0 {
+            continue;
         }
+        if distances.iter().any(|(_, k)| (*k - knot).abs() <= f64::EPSILON * 8.0) {
+            continue;
+        }
+        let nearest = centre_at.iter().map(|c| (c - knot).abs()).fold(f64::INFINITY, f64::min);
+        distances.push((nearest, knot));
     }
+    distances.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    distances.truncate(tiles);
+    let mut stops: Vec<f64> = distances.into_iter().map(|(_, knot)| knot).collect();
     // Colours are sampled mirrored on RTL sheets, so the stop's band must move with them:
     // placing the sample at the unmirrored position would paint `1 - position` there. The tile
     // centres are symmetric, so they stay where they are.

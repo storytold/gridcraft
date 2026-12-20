@@ -2012,6 +2012,27 @@ fn right_to_left_sheets_mirror_gradient_colours() {
     assert_eq!(rtl[0], ltr[11], "the mirrored first tile is the old last tile");
 }
 
+/// A vertical interior stop at 0.51 is nearer the 0.25 sample than half a 0.5 band, but must
+/// still get its own band: the bounded sample budget keeps stops near centres, not only ones
+/// that already sit on a tile boundary.
+#[test]
+fn a_gradient_stop_just_past_a_centre_keeps_its_colour() {
+    use gridcraft_model::{Fill, GradientKind, GradientStop};
+    let fill = Fill::gradient(
+        GradientKind::Linear { degree: 90.0 },
+        vec![
+            GradientStop { position: 0.0, color: Color::Rgb(0xFFFFFF) },
+            GradientStop { position: 0.51, color: Color::Rgb(0x000000) },
+            GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) },
+        ],
+    );
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill}})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({"range": "A1"}));
+    assert!(fill_colours(&pdf).contains(&[0.0, 0.0, 0.0]), "the 0.51 black band is painted");
+}
+
 /// An interior stop's extra sample must be mirrored with the colours it belongs to: adding it at
 /// the unmirrored position samples `1 - position`, so the stop's own colour never paints on RTL
 /// sheets. A four-tile white → black → white gradient puts the black band at 1/4 on LTR and 3/4
