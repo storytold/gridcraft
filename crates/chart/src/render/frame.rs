@@ -51,12 +51,11 @@ impl AxisUnit {
         // Also reject divisors whose reciprocal is not finite (or exceeds the largest scaled value):
         // dividing any visible tick by such a value overflows to infinity, and the formatter would
         // turn every affected tick into "0". Unscaled ticks stay truthful instead.
-        // Tiny divisors turn ordinary tick values into astronomically large scaled labels; keep
-        // the same finite-reciprocal guard but also reject units below a practical floor.
-        const MIN_DISPLAY_UNIT: f64 = 1e-9;
+        // Small finite divisors such as 1e-10 stay valid: only a non-finite reciprocal or a
+        // scaling beyond the formatter's range is rejected.
         let divisor = axis
             .display_unit
-            .filter(|d| d.is_finite() && *d >= MIN_DISPLAY_UNIT && (1.0 / *d).is_finite() && 1.0 / *d <= super::MAX_DISPLAY_UNIT)
+            .filter(|d| d.is_finite() && *d > 0.0 && (1.0 / *d).is_finite() && 1.0 / *d <= super::MAX_DISPLAY_UNIT)
             .map(|d| d.min(super::MAX_DISPLAY_UNIT));
         Self { divisor, label: axis.display_unit_label }
     }
