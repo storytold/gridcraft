@@ -274,7 +274,17 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
         if cells.len() > gridcraft_core::MAX_COLS as usize {
             return Err(bad(CMD, "more columns than a sheet has"));
         }
-        rows.push(cells.iter().map(cell_text).collect());
+        // A preview cell is already display text the person may have corrected; keep a string
+        // verbatim (including surrounding or only spaces). Non-strings still become text.
+        rows.push(
+            cells
+                .iter()
+                .map(|cell| match cell {
+                    Json::String(text) => text.clone(),
+                    other => cell_text(other),
+                })
+                .collect(),
+        );
     }
     if rows.is_empty() {
         return Err(bad(CMD, "there is nothing to insert"));
@@ -406,6 +416,15 @@ mod tests {
         assert_eq!(preview["columns"], 2);
         assert_eq!(preview["at"], "B2");
         assert!(s.active().expect("doc").wb.active().expect("sheet").cells.is_empty());
+    }
+
+    #[test]
+    fn an_edited_preview_string_reaches_the_sheet_verbatim() {
+        let mut s = session(Ok(TABLE.into()));
+        s.execute("data.insertPictureTable", json!({"rows": [[" Part ", "   "]], "at": "A1"})).expect("insert");
+        let sh = s.active().expect("doc").wb.active().expect("sheet");
+        assert_eq!(sh.value(CellRef::parse("A1").expect("cell")).display(), " Part ");
+        assert_eq!(sh.value(CellRef::parse("B1").expect("cell")).display(), "   ");
     }
 
     #[test]

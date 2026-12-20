@@ -215,7 +215,9 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
             let ctx = picture_ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let Some(file) =
-                    rfd::AsyncFileDialog::new().add_filter("Pictures (PNG, JPEG, WebP)", &["png", "jpg", "jpeg", "webp"]).pick_file().await
+                    // Insert Picture's floating/cell receivers accept PNG or JPEG; From Picture is
+                    // gated before this shared picker in the web build, which has no recognizer.
+                    rfd::AsyncFileDialog::new().add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"]).pick_file().await
                 else {
                     return;
                 };

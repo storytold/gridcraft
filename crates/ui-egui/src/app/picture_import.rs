@@ -82,6 +82,11 @@ impl SheetApp {
     /// Show the preview, or ask for a picture when the command ran without one.
     pub(crate) fn show_picture_dialog(&mut self, params: Json) -> Result<(), String> {
         if params.get("rows").and_then(Json::as_array).is_some() {
+            // A late picker may finish while another dialog is picking a reference: end that
+            // pick before the preview replaces the dialog, as closing it does.
+            if let Some(mut previous) = self.dialog.take() {
+                let _ = previous.end_pick(self);
+            }
             self.dialog = Some(crate::dialogs::Dialog::custom("fromPicture", "From Picture", params));
             Ok(())
         } else {

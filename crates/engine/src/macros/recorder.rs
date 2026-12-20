@@ -273,7 +273,9 @@ fn relative(v: &Json, example: RangeRef, sheet: &str, here: bool, used: &mut boo
                 None => v.clone(),
             }
         }
-        Json::String(t) if here && t.starts_with('=') && example.count() > 1 => {
+        // Picture preview rows are display text the person may have edited: a cell such as
+        // `=SUM(B2:C3)` stays literal text, not a formula that follows the input.
+        Json::String(t) if here && key != Some("rows") && t.starts_with('=') && example.count() > 1 => {
             let (f, changed) = formula_tokens(t, example);
             *used |= changed;
             json!(f)
@@ -508,6 +510,17 @@ mod tests {
         // On another sheet only a reference qualified with the input's sheet is on it.
         assert_eq!(ref_token("C4", ex, "Sheet1", false), None);
         assert_eq!(ref_token("Sheet1!C4", ex, "Sheet1", false).as_deref(), Some("Input.cell(3,2)"));
+    }
+
+    #[test]
+    fn picture_preview_rows_keep_literal_equals_text() {
+        let ex = r("B2:C5");
+        let mut used = false;
+        let rows = json!({"rows": [["=SUM(B2:C3)", "Part"]]});
+        assert_eq!(relative(&rows, ex, "Sheet1", true, &mut used, None), rows, "preview text is not a formula");
+        assert!(!used, "no input reference is consumed");
+        let formula = json!({"formula": "=SUM(B2:C3)"});
+        assert_ne!(relative(&formula, ex, "Sheet1", true, &mut used, None), formula, "a formula still follows the input");
     }
 
     #[test]

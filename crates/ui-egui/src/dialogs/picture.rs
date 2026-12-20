@@ -206,7 +206,14 @@ fn bytes_label(bytes: u64) -> String {
 fn shell_quote(path: &str) -> String {
     if cfg!(windows) {
         // PowerShell treats ASCII and typographic single quotes as quote characters.
-        format!("'{}'", path.replace('\'', "''").replace('\u{2018}', "\u{2018}\u{2018}").replace('\u{2019}', "\u{2019}\u{2019}"))
+        format!(
+            "'{}'",
+            path.replace('\'', "''")
+                .replace('\u{2018}', "\u{2018}\u{2018}")
+                .replace('\u{2019}', "\u{2019}\u{2019}")
+                .replace('\u{201A}', "\u{201A}\u{201A}")
+                .replace('\u{201B}', "\u{201B}\u{201B}")
+        )
     } else {
         format!("'{}'", path.replace('\'', "'\\''"))
     }
@@ -229,5 +236,7 @@ mod tests {
         assert_eq!(shell_quote(r"C:\Users\a b\model.gguf"), r"'C:\Users\a b\model.gguf'");
         assert_eq!(shell_quote("C:\\a'b\\model.gguf"), r"'C:\a''b\model.gguf'");
         assert_eq!(shell_quote("C:\\a\u{2018}b\\model.gguf"), "'C:\\a\u{2018}\u{2018}b\\model.gguf'");
+        assert_eq!(shell_quote("C:\\a\u{201A}b\\model.gguf"), "'C:\\a\u{201A}\u{201A}b\\model.gguf'");
+        assert_eq!(shell_quote("C:\\a\u{201B}b\\model.gguf"), "'C:\\a\u{201B}\u{201B}b\\model.gguf'");
     }
 }
