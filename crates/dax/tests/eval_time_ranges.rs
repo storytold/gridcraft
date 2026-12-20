@@ -336,6 +336,14 @@ fn adjacent_periods() {
 }
 
 #[test]
+fn previous_month_overrides_a_month_slicer() {
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = eval_with("CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))", filters);
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "previous month must override the Month slicer, got {count:?}");
+}
+
+#[test]
 fn nonblank_scan_uses_the_value_expression() {
     assert_eq!(eval_with("FIRSTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 1, 10)));
     assert_eq!(eval_with("LASTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 12, 31)));

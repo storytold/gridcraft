@@ -209,7 +209,7 @@ impl FilterContext {
     /// coordinate falls outside the new keys are dropped; when that empties the proof the
     /// replacement is disjoint from the accepted selection, so it is rejected instead of being
     /// silently widened. Untouched coordinates remain constrained.
-    fn restrict_tuple_proofs(&mut self, table: usize, column: usize, keys: &BTreeSet<ScalarKey>) -> Result<(), EvalError> {
+    fn restrict_tuple_proofs(&mut self, table: usize, column: usize, keys: &BTreeSet<ScalarKey>, intersection: bool) -> Result<(), EvalError> {
         let allowed: BTreeSet<ScalarKey> = keys.iter().map(folded_key).collect();
         for tuple_filter in &mut self.tuple_filters {
             if tuple_filter.table != table {
@@ -229,6 +229,10 @@ impl FilterContext {
                 })
                 .collect();
             if projected.is_empty() {
+                if intersection {
+                    tuple_filter.tuples.clear();
+                    continue;
+                }
                 return Err(EvalError::new("CALCULATE table filter over multiple columns of one table needs tuple membership and is not supported"));
             }
             tuple_filter.columns.remove(position);
@@ -1933,6 +1937,12 @@ impl<'a> Evaluator<'a> {
     /// Whether a `CALCULATE` argument is a removal modifier (`ALL`, `REMOVEFILTERS`, `ALLEXCEPT`):
     /// those narrow the outer context first, whatever their position in the call.
     fn apply_filter(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
+        self.apply_filter_with(expr, filters, ctx, false)
+    }
+
+    /// `intersection` is set by `KEEPFILTERS`: a disjoint replacement may leave an empty
+    /// intersection, which is a valid result rather than an unsupported tuple filter.
+    fn apply_filter_with(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context, intersection: bool) -> Result<(), EvalError> {
         match expr {
             BoundExpr::Binary { op, left, right }
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge) =>
@@ -1960,7 +1970,7 @@ impl<'a> Evaluator<'a> {
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
                 filters.set(table, column, keys.clone());
-                filters.restrict_tuple_proofs(table, column, &keys)?;
+                filters.restrict_tuple_proofs(table, column, &keys, intersection)?;
                 Ok(())
             }
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
@@ -1983,7 +1993,7 @@ impl<'a> Evaluator<'a> {
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
                 filters.set(*table, *column, keys.clone());
-                filters.restrict_tuple_proofs(*table, *column, &keys)?;
+                filters.restrict_tuple_proofs(*table, *column, &keys, intersection)?;
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "USERELATIONSHIP" || spec.name == "CROSSFILTER" => {
@@ -2118,7 +2128,7 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("KEEPFILTERS needs a filter"));
                 };
                 let mut narrowed = filters.clone();
-                self.apply_filter(inner, &mut narrowed, ctx)?;
+                self.apply_filter_with(inner, &mut narrowed, ctx, true)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
                         Some(existing) => fold_intersect(existing, &keys),
@@ -2144,7 +2154,6 @@ impl<'a> Evaluator<'a> {
                 let Some(table_index) = table.lineage else {
                     return Err(EvalError::new("CALCULATE table filter has no source table"));
                 };
-                filters.remove_table(table_index);
                 let mapped = table.column_lineage.len() == table.columns.len();
                 // Resolve every output column to its model column (explicit mapping when present,
                 // otherwise by name) so the tuple guard also covers unmapped projections.
@@ -2161,6 +2170,23 @@ impl<'a> Evaluator<'a> {
                     })
                     .collect();
                 let ordered_targets: Vec<(usize, usize)> = projected.iter().flatten().copied().collect();
+                // A time-intelligence filter emits the date-dimension key but must override every
+                // filter on the date table (a Month slicer); other table filters replace only the
+                // model columns they actually emit, keeping sibling restrictions.
+                let dimension_key = ordered_targets.iter().any(|(target_table, target_column)| {
+                    self.model.relationships.iter().any(|relationship| {
+                        self.model.table_index(&relationship.to_table) == Some(*target_table)
+                            && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
+                    })
+                });
+                if dimension_key {
+                    filters.remove_table(table_index);
+                } else {
+                    let emitted: BTreeSet<usize> =
+                        ordered_targets.iter().filter(|(table, _)| *table == table_index).map(|(_, column)| *column).collect();
+                    filters.filters.retain(|(filter_table, column), _| *filter_table != table_index || !emitted.contains(column));
+                    filters.tuple_filters.retain(|tuple| tuple.table != table_index || !tuple.columns.iter().any(|column| emitted.contains(column)));
+                }
                 self.record_tuple_filter(&ordered_targets, &table.rows, filters);
                 for (position, column) in table.columns.iter().enumerate() {
                     // A table expression may expose a subset/reordering of the model columns

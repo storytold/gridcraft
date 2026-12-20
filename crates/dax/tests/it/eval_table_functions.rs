@@ -442,6 +442,48 @@ fn tuple_fallback_pads_a_short_row_with_blank() {
 }
 
 #[test]
+fn table_filters_keep_restrictions_on_unemitted_columns() {
+    // VALUES(Sales[Amount]) emits only Amount; the Region = East filter must survive in either
+    // argument order, so only the East rows (Amount 10 and 30) are counted.
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::String("East".into()), Scalar::Integer(10)],
+                vec![Scalar::String("West".into()), Scalar::Integer(20)],
+                vec![Scalar::String("East".into()), Scalar::Integer(30)],
+            ],
+        }],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let first =
+        eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(Sales), Sales[Region] = "East", VALUES(Sales[Amount]))"#).expect("region filter survives");
+    let reversed = eval_scalar_in(&model, r#"CALCULATE(COUNTROWS(Sales), VALUES(Sales[Amount]), Sales[Region] = "East")"#)
+        .expect("region filter survives in either order");
+    assert_eq!(first.to_number(), Some(2.0));
+    assert_eq!(reversed.to_number(), Some(2.0));
+}
+
+#[test]
+fn keepfilters_allows_an_empty_disjoint_intersection() {
+    // KEEPFILTERS intersects a disjoint Amount filter with the same-calculation proof; the
+    // intersection is empty, which is a valid result rather than a tuple-membership error.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]), KEEPFILTERS(Sales[Amount] = 99))"#,
+    )
+    .expect("empty intersection is valid");
+    assert_eq!(count.to_number(), Some(0.0));
+}
+
+#[test]
 fn calculate_allows_a_full_table_filter() {
     // FILTER(Products, TRUE()) selects every row; the per-column sets admit no extra target
     // row, so the tuple guard must not reject the filter.
