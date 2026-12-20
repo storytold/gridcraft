@@ -94,10 +94,16 @@ fn known(s: &Session, w: &str) -> bool {
     // Common Portuguese inflections represented by the bundled Hunspell rules. Keep
     // stem-preserving suffixes separate from gender/verb transformations: accepting every
     // final vowel would make words such as `casaa` look valid merely because `casa` exists.
+    for (plural, singular) in [("\u{f5}es", "\u{e3}o"), ("\u{e3}es", "\u{e3}o"), ("\u{e3}os", "\u{e3}o")] {
+        if let Some(stem) = l.strip_suffix(plural)
+            && dict.contains(&format!("{stem}{singular}"))
+        {
+            return true;
+        }
+    }
     for suf in [
-        "\u{f5}es", "\u{e3}es", "\u{e3}os", "mente", "inhos", "inhas", "inho", "inha", "ando", "endo", "indo", "ariam", "eriam", "iriam", "assem",
-        "essem", "issem", "avam", "evam", "ivam", "ados", "idas", "idos", "adas", "amos", "emos", "imos", "aram", "eram", "iram", "ou", "ei", "em",
-        "am", "es", "as", "os", "s",
+        "mente", "inhos", "inhas", "inho", "inha", "ando", "endo", "indo", "ariam", "eriam", "iriam", "assem", "essem", "issem", "avam", "evam",
+        "ivam", "ados", "idas", "idos", "adas", "amos", "emos", "imos", "aram", "eram", "iram", "ou", "ei", "em", "am", "es", "as", "os", "s",
     ] {
         if let Some(stem) = l.strip_suffix(suf)
             && stem.chars().count() > 2
