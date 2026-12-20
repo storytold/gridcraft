@@ -600,7 +600,7 @@ impl Writes {
                     if let Some(model) = model.as_ref() {
                         let mut wait: Option<u64> = None;
                         let mut permanent = false;
-                        let mut consider = |id: u64, wait: &mut Option<u64>, permanent: &mut bool| {
+                        let consider = |id: u64, wait: &mut Option<u64>, permanent: &mut bool| {
                             if id <= change.write {
                                 return;
                             }
