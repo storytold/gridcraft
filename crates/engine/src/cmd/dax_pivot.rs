@@ -159,7 +159,7 @@ fn create(s: &mut Session, p: &Json, package: bool) -> Result<(Json, Option<Vec<
     let base = s.dax_model.as_ref().map_or(0, |model| model.measures.len());
     let generated: Vec<String> = area.implicit.iter().map(|measure| measure.name.clone()).collect();
     let inherited_generated = if p.get("replace").and_then(Json::as_bool).unwrap_or(false) {
-        p.get("name").and_then(Json::as_str).map(|name| read_generated_measures(s, name.trim())).unwrap_or_default()
+        p.get("name").and_then(Json::as_str).map(|name| inherited_generated_definitions(s, name.trim())).unwrap_or_default()
     } else {
         Default::default()
     };
@@ -180,7 +180,7 @@ fn create_with(
     value_fields: &[String],
     measure_count: usize,
     generated: &[String],
-    inherited_generated: &std::collections::BTreeSet<String>,
+    inherited_generated: &BTreeMap<String, (String, String)>,
     package: bool,
 ) -> Result<(Json, Option<Vec<u8>>)> {
     let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
@@ -333,10 +333,14 @@ fn create_with(
         // implicit measure summarizes even when the workbook has no model database.
         store_measure_formulas(&mut cx.wb, &spec);
         let mut marked: Vec<String> = generated.to_vec();
-        for name in inherited_generated {
-            if !marked.iter().any(|existing| existing.eq_ignore_ascii_case(name))
-                && spec.measures.iter().any(|measure| measure.name.eq_ignore_ascii_case(name))
-            {
+        for (name, (table, formula)) in inherited_generated {
+            let Some(current) = spec.measures.iter().find(|measure| measure.name.eq_ignore_ascii_case(name)) else {
+                continue;
+            };
+            let same_table = current.table.trim().eq_ignore_ascii_case(table.trim());
+            let same_formula =
+                normalize_formula(current.formula.trim().trim_start_matches('=')) == normalize_formula(formula.trim().trim_start_matches('='));
+            if same_table && same_formula && !marked.iter().any(|existing| existing.eq_ignore_ascii_case(name)) {
                 marked.push(name.clone());
             }
         }
@@ -570,6 +574,29 @@ fn read_generated_measures(s: &Session, pivot: &str) -> std::collections::BTreeS
         from = at + value.len();
     }
     out
+}
+
+/// The marked generated definitions of the pivot being replaced, with the table and formula they
+/// had when the marker was written. A marker is inherited only while the current spec still has
+/// that same definition, so an explicit measure cannot borrow generated provenance.
+fn inherited_generated_definitions(s: &Session, pivot: &str) -> BTreeMap<String, (String, String)> {
+    let marked = read_generated_measures(s, pivot);
+    if marked.is_empty() {
+        return BTreeMap::new();
+    }
+    let Ok(parts) = read_pivots(s) else { return BTreeMap::new() };
+    let Some(part) = parts.into_iter().find(|part| part.spec.name.eq_ignore_ascii_case(pivot)) else {
+        return BTreeMap::new();
+    };
+    let formulas = measure_formulas(s, &part.spec.name);
+    marked
+        .into_iter()
+        .filter_map(|name| {
+            let measure = part.spec.measures.iter().find(|measure| measure.name.eq_ignore_ascii_case(&name))?;
+            let formula = formulas.get(&name.to_ascii_lowercase())?;
+            Some((name, (measure.table.clone(), formula.clone())))
+        })
+        .collect()
 }
 
 fn with_generated_measures(xml: &str, names: &[String]) -> Option<String> {
