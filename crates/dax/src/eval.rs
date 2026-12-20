@@ -1966,13 +1966,21 @@ impl<'a> Evaluator<'a> {
     /// by the per-column sets but absent from the projection means the filter widened.
     fn validate_tuple_filters(&self, filters: &FilterContext) -> Result<(), EvalError> {
         for tuple_filter in &filters.tuple_filters {
-            // Use the same filtered-table evaluation as the result path: it applies relationship
-            // propagation and BLANK padding whether or not storage serves the scan.
-            let table = self.table(tuple_filter.table, filters);
-            // Caller-provided keys may use another ScalarKey representation; fold them with the
-            // same rule as the row side before testing membership.
             let allowed: BTreeSet<Vec<ScalarKey>> = tuple_filter.tuples.iter().map(|tuple| tuple.iter().map(folded_key).collect()).collect();
-            for row in &table.rows {
+            // Prefer the filtered row-id set: it applies relationship propagation without
+            // materializing full rows. Fall back to the filtered table when storage declines.
+            let materialized;
+            let rows: Vec<&Vec<Scalar>> = match self.filtered_row_ids(tuple_filter.table, filters) {
+                Some(ids) => {
+                    let Some(model_table) = self.model.tables.get(tuple_filter.table) else { continue };
+                    ids.iter().filter_map(|id| model_table.rows.get(*id)).collect()
+                }
+                None => {
+                    materialized = self.table(tuple_filter.table, filters);
+                    materialized.rows.iter().collect()
+                }
+            };
+            for row in rows {
                 let tuple: Vec<ScalarKey> =
                     tuple_filter.columns.iter().map(|column| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect();
                 if !allowed.contains(&tuple) {
@@ -2236,28 +2244,34 @@ impl<'a> Evaluator<'a> {
                 // A time-intelligence filter emits the date-dimension key but must override every
                 // filter on the date table (a Month slicer); other table filters replace only the
                 // model columns they actually emit, keeping sibling restrictions.
-                let dimension_key = ordered_targets.iter().any(|(target_table, target_column)| {
-                    let column_type = self
-                        .model
-                        .tables
-                        .get(*target_table)
-                        .and_then(|model_table| model_table.columns.get(*target_column))
-                        .and_then(|column| column.data_type.as_deref());
-                    let typed_date = column_type.is_some_and(|ty| ty.eq_ignore_ascii_case("date") || ty.eq_ignore_ascii_case("datetime"));
-                    let untyped_relationship_key = column_type.is_none()
-                        && self.model.relationships.iter().any(|relationship| {
-                            self.model.table_index(&relationship.to_table) == Some(*target_table)
-                                && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
-                        });
-                    let untyped_date_values = column_type.is_none()
-                        && self
+                let time_intelligence = contains_time_intelligence(expr);
+                let dimension_key = time_intelligence
+                    && ordered_targets.iter().any(|(target_table, target_column)| {
+                        let column_type = self
                             .model
                             .tables
                             .get(*target_table)
-                            .and_then(|model_table| model_table.rows.iter().find_map(|row| row.get(*target_column)))
-                            .is_some_and(|value| matches!(value, Scalar::DateTime(_)));
-                    typed_date || untyped_relationship_key || untyped_date_values
-                });
+                            .and_then(|model_table| model_table.columns.get(*target_column))
+                            .and_then(|column| column.data_type.as_deref());
+                        let typed_date = column_type.is_some_and(|ty| ty.eq_ignore_ascii_case("date") || ty.eq_ignore_ascii_case("datetime"));
+                        let untyped_relationship_key = column_type.is_none()
+                            && self.model.relationships.iter().any(|relationship| {
+                                self.model.table_index(&relationship.to_table) == Some(*target_table)
+                                    && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
+                            });
+                        let untyped_date_values = column_type.is_none()
+                            && self
+                                .model
+                                .tables
+                                .get(*target_table)
+                                .and_then(|model_table| model_table.rows.iter().find_map(|row| row.get(*target_column)))
+                                .filter(|value| !value.is_blank())
+                                .is_some_and(|value| {
+                                    matches!(value, Scalar::DateTime(_))
+                                        || value.to_number().is_some_and(|number| number.is_finite() && (0.0..=2_958_465.0).contains(&number))
+                                });
+                        typed_date || untyped_relationship_key || untyped_date_values
+                    });
                 if dimension_key {
                     filters.remove_table(table_index);
                 } else {
@@ -2707,6 +2721,21 @@ fn datatable_date_constant(expr: &BoundExpr) -> bool {
 
 fn datatable_time_constant(expr: &BoundExpr) -> bool {
     matches!(expr, BoundExpr::Call { spec, args } if matches!(spec.name, "TIME" | "TIMEVALUE") && args.iter().all(datatable_cell_is_constant))
+}
+
+/// Whether an expression contains a time-intelligence call, directly or through a wrapper such
+/// as `FILTER(PREVIOUSMONTH(...), TRUE())`.
+fn contains_time_intelligence(expr: &BoundExpr) -> bool {
+    match expr {
+        BoundExpr::Call { spec, args } => {
+            spec.category == crate::functions::FunctionCategory::TimeIntelligence || args.iter().any(contains_time_intelligence)
+        }
+        BoundExpr::Unary { expr, .. } => contains_time_intelligence(expr),
+        BoundExpr::Binary { left, right, .. } => contains_time_intelligence(left) || contains_time_intelligence(right),
+        BoundExpr::TableConstructor(items) | BoundExpr::Tuple(items) => items.iter().any(contains_time_intelligence),
+        BoundExpr::VarReturn { vars, body } => vars.iter().any(|var| contains_time_intelligence(&var.expr)) || contains_time_intelligence(body),
+        _ => false,
+    }
 }
 
 /// Whether a scalar is a NaN number. [`ScalarKey`] folds NaNs into one key while `strict_eq`
