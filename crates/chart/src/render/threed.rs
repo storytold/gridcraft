@@ -264,9 +264,9 @@ fn axis_scale(chart: &Chart, lo: f64, hi: f64) -> Scale {
     if scale.max <= scale.min {
         // Keep the bound the user asked for: repair the automatic end instead of overwriting it.
         if axis.maximum.is_some() && axis.minimum.is_none() {
-            scale.min = scale.max - scale.step.max(1.0);
+            scale.min = scale.max - scale.max.abs().max(1.0);
         } else {
-            scale.max = scale.min + scale.step.max(1.0);
+            scale.max = scale.min + scale.min.abs().max(1.0);
         }
     }
     if let Some(step) = axis.major_unit.filter(|v| v.is_finite() && *v > 0.0) {
@@ -793,7 +793,7 @@ fn pie3d(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 percentage,
                 0.0,
                 None,
-                (0.0, 0.0),
+                (6.0 * mid.sin() as f64, -6.0 * mid.cos() as f64),
                 x as f64,
                 y as f64,
                 colors.get(j).copied().unwrap_or(TEXT),
