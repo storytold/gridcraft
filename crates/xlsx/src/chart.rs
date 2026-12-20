@@ -1771,9 +1771,7 @@ fn gradient_scheme_stops(part: &El) -> Vec<(u16, u32, bool)> {
                 // `dml_color` applies the same supported-colour/value checks as
                 // `read_gradient_stop`, so a rejected stop never shadows a surviving one.
                 let is_scheme = gs.children.iter().any(|c| c.name == "schemeClr");
-                if dml_color(gs).is_none() {
-                    return None;
-                }
+                dml_color(gs)?;
                 let pos = gs.attr_u32("pos")?;
                 let normalized = ((pos.min(100_000) + 50) / 100).min(1000) as u16;
                 Some((normalized, raw_index as u32, is_scheme))
