@@ -254,7 +254,13 @@ fn config_dir_for(platform: &str, env: &impl Fn(&str) -> Option<std::ffi::OsStri
 /// The scripts folder the person chose in the app (`script.folder` saves it in `prefs.json`), so
 /// a CLI session lists and runs the same scripts the app shows.
 fn saved_scripts_dir(config: &std::path::Path) -> Option<String> {
-    if !prefs_enabled() {
+    saved_scripts_dir_with(config, prefs_enabled())
+}
+
+/// [`saved_scripts_dir`] with the preferences policy explicit, so the reader can be tested in
+/// both modes without touching the process environment.
+fn saved_scripts_dir_with(config: &std::path::Path, enabled: bool) -> Option<String> {
+    if !enabled {
         return None;
     }
     let bytes = std::fs::read(config.join("prefs.json")).ok()?;
@@ -835,20 +841,17 @@ mod tests {
 
     #[test]
     fn a_saved_scripts_folder_is_what_the_cli_uses() {
-        if std::env::var_os("GRIDCRAFT_NO_PREFS").is_some() {
-            // The reader deliberately hides preferences in this mode; the policy is tested above.
-            return;
-        }
         let config = std::env::temp_dir().join(format!("gridcraft-cli-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&config);
         std::fs::create_dir_all(&config).unwrap();
-        // No prefs.json: the default folder stands.
-        assert_eq!(saved_scripts_dir(&config), None);
+        // No prefs.json: the default folder stands, and preferences-off never reads the file.
+        assert_eq!(saved_scripts_dir_with(&config, true), None);
         std::fs::write(config.join("prefs.json"), br#"{"scriptsDir":"/shared/scripts"}"#).unwrap();
-        assert_eq!(saved_scripts_dir(&config), Some("/shared/scripts".to_string()));
+        assert_eq!(saved_scripts_dir_with(&config, true), Some("/shared/scripts".to_string()));
+        assert_eq!(saved_scripts_dir_with(&config, false), None);
         // Reset in the app: the field is absent and the default folder is used again.
         std::fs::write(config.join("prefs.json"), br#"{}"#).unwrap();
-        assert_eq!(saved_scripts_dir(&config), None);
+        assert_eq!(saved_scripts_dir_with(&config, true), None);
         let _ = std::fs::remove_dir_all(&config);
     }
 

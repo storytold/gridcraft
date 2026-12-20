@@ -144,7 +144,10 @@ const COLS = /^\$?([A-Za-z]{1,3}):\$?([A-Za-z]{1,3})$/;
 const ROWS = /^\$?(\d+):\$?(\d+)$/;
 
 function parseAddress(address: string): Address {
-  const text = String(address ?? "").trim();
+  let text = String(address ?? "").trim();
+  // `getAddress()` returns a sheet-qualified address; range constructors accept it too.
+  const bang = text.lastIndexOf("!");
+  if (bang >= 0) text = text.slice(bang + 1).trim();
   if (text === "") throw new Error('a range needs an address such as "A1:B2"');
   const parts = text.split(":");
   if (parts.length > 2) throw new Error("bad range address " + text);

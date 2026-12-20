@@ -129,21 +129,21 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             let values_only = params.get("valuesOnly").and_then(Json::as_bool).unwrap_or(false);
             let used = if values_only {
                 // Formatting-only cells do not count: bound the cells that hold a value/formula.
-                s.doc()
-                    .ok()
-                    .and_then(|d| d.wb.sheet_index(&sheet))
-                    .and_then(|index| {
-                        let sh = d.wb.sheets.get(index)?;
-                        let mut bounds: Option<RangeRef> = None;
-                        for (c, cell) in sh.cells.iter() {
-                            if cell.value != gridcraft_core::Value::Empty || cell.formula.is_some() || cell.py.is_some() {
-                                let one = RangeRef::new(c, c);
-                                bounds = Some(bounds.map_or(one, |b| b.union(&one)));
-                            }
+                let mut address = None;
+                if let Ok(d) = s.doc()
+                    && let Some(index) = d.wb.sheet_index(&sheet)
+                    && let Some(sh) = d.wb.sheets.get(index)
+                {
+                    let mut bounds: Option<RangeRef> = None;
+                    for (c, cell) in sh.cells.iter() {
+                        if cell.value != gridcraft_core::Value::Empty || cell.formula.is_some() || cell.py.is_some() {
+                            let one = RangeRef::new(c, c);
+                            bounds = Some(bounds.map_or(one, |b| b.union(&one)));
                         }
-                        bounds.map(|b| b.a1())
-                    })
-                    .unwrap_or_else(|| "A1".to_string())
+                    }
+                    address = bounds.map(|b| b.a1());
+                }
+                address.unwrap_or_else(|| "A1".to_string())
             } else {
                 let sheets = command(s, "script.sheets", json!({}))?;
                 sheets["sheets"]
@@ -372,7 +372,7 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             }
             // Validate the whole matrix before the first write: a bad entry must not leave the
             // earlier cells changed when the script catches the error.
-            for row in &rows {
+            for row in rows {
                 let Some(row) = row.as_array() else { return Err(BridgeError::invalid_argument("setNumberFormats takes rows of formats")) };
                 if row.iter().any(|code| !code.is_string()) {
                     return Err(BridgeError::invalid_argument("a number format is text"));
@@ -1208,7 +1208,10 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                 }
                 Json::Array(out)
             };
-            command(s, "range.setValues", json!({"sheet": sheet, "range": range, "values": values, "parse": false}))?;
+            let verbatim = values.as_array().is_some_and(|rows| {
+                rows.iter().any(|row| row.as_array().is_some_and(|cells| cells.iter().any(|c| c.as_str().is_some_and(|t| !t.starts_with('=')))))
+            });
+            command(s, "range.setValues", json!({"sheet": sheet, "range": range, "values": values, "parse": false, "verbatim": verbatim}))?;
         }
         _ => {
             // setText / setTexts: the text exactly as given. A leading apostrophe is text here,

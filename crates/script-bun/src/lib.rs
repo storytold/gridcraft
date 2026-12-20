@@ -205,7 +205,7 @@ fn pump(mut reader: impl BufRead, stdin: &mut impl Write, exec: &mut dyn BridgeE
         }
         // Every read line ended with the newline `read_bounded_line` removed; count it so blank
         // lines cannot exceed the wire bound without being seen.
-        wire_bytes = wire_bytes.saturating_add(line.len() as u64).saturating_add(1);
+        wire_bytes = wire_bytes.saturating_add(line.len()).saturating_add(1);
         if wire_bytes > MAX_WIRE_BYTES {
             return Err(ScriptError::limit(format!("the script sent more than {MAX_WIRE_BYTES} bytes to GridCraft")));
         }

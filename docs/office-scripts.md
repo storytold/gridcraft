@@ -215,7 +215,8 @@ editor, where it can be edited, run, saved and exported.
   `xl/calcChain.xml` (follow-up issue #3565).
 - Known limits: no events, no `getUsedRange` outside the worksheet, no async API; chart and table
   operations are on the active worksheet; `setValue` fills every cell of the range (use a
-  single-cell range to change only its top-left cell); runtime-reported line numbers can be off
+  single-cell range to change only its top-left cell), while `setValue(null)` is ignored — use
+  `clear(ExcelScript.ClearApplyTo.contents)` to clear; runtime-reported line numbers can be off
   by the transpiler wrapper's few
   lines; the web build has no child processes and disables Office Scripts.
 
