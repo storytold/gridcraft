@@ -1350,6 +1350,11 @@ fn recommended_pivot_tables_dialog(app: &mut SheetApp) -> Option<Dialog> {
     // suggestion the user saw instead of one from a different list.
     let source = recs.get("source").cloned().unwrap_or(Json::Null);
     let mut d = Dialog::custom("recommendedPivotTables", "Recommended PivotTables", json!({"apply": 0, "source": source}));
+    // Pin the suggestion that is shown, not only its index: OK must apply what the list displays
+    // even when a value changes type while the dialog stays open.
+    if let Some(first) = recs.get("suggestions").and_then(Json::as_array).and_then(|l| l.first()).cloned() {
+        d.values.insert("suggestion".into(), first);
+    }
     d.command = Some("insert.recommendedPivotTables");
     d.result = Some(recs);
     Some(d)
