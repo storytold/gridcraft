@@ -43,6 +43,17 @@ fn wordart_3d_round_trips_through_the_drawing() {
 }
 
 #[test]
+fn explicit_text_frame_false_survives_the_drawing() {
+    // Omitting txBox for Some(false) reopens as None, which both renderers read as a text frame.
+    let mut wb = Workbook::new();
+    let mut shape = word_art(None);
+    shape.format.tx_box = Some(false);
+    wb.sheet_mut(0).unwrap().shapes.push(shape);
+    let (back, _) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.sheet(0).unwrap().shapes[0].format.tx_box, Some(false));
+}
+
+#[test]
 fn shape_without_3d_writes_none() {
     let mut wb = Workbook::new();
     wb.sheet_mut(0).unwrap().shapes.push(word_art(None));

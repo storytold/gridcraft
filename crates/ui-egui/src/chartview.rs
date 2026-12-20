@@ -528,7 +528,16 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
     let doc = app.session.active().map_or(0, |d| d.uid);
     for sp in &sh.shapes {
         let r = anchor_rect(geo, sh, &sp.anchor);
-        if !r.intersects(p.clip_rect()) {
+        // A rotated camera projects the card and letters outside the anchor, so the anchor alone
+        // cannot cull it: a shape just outside the band can still paint into it.
+        let rotated_3d = sp
+            .format
+            .three_d
+            .as_ref()
+            .and_then(|td| td.scene.as_ref())
+            .and_then(|s| s.camera.rotation.as_ref())
+            .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+        if !rotated_3d && !r.intersects(p.clip_rect()) {
             continue;
         }
         let start = p.add(egui::Shape::Noop);
