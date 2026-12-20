@@ -30,7 +30,9 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
     if input.is_empty() {
         let c = Cell { value: Value::Empty, formula: None, style, py: None };
-        return Ok(if c.is_blank() { None } else { Some(c) });
+        // Keep the empty cell when it overrides an inherited row/column style: removing it
+        // would make the cell inherit that style again. A default style needs no cell.
+        return Ok(if style == StyleId::DEFAULT { None } else { Some(c) });
     }
     let fmt_is_text = wb.styles.get(style).num_fmt.as_str() == "@";
     if fmt_is_text {

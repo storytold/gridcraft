@@ -156,8 +156,26 @@ impl Scan {
         let mut at = self.at;
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
-            while at > 0 && self.chars[at - 1].is_whitespace() {
-                at -= 1;
+            loop {
+                while at > 0 && self.chars[at - 1].is_whitespace() {
+                    at -= 1;
+                }
+                // A comment between two words is not a word: step over a block comment's `*/`
+                // and a line comment's text before looking for the previous identifier.
+                if at >= 2 && self.chars[at - 2] == '*' && self.chars[at - 1] == '/' {
+                    let mut start = at - 2;
+                    while start > 1 && !(self.chars[start - 2] == '/' && self.chars[start - 1] == '*') {
+                        start -= 1;
+                    }
+                    at = start.saturating_sub(2);
+                    continue;
+                }
+                let line = self.chars[..at].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+                if let Some(rel) = self.chars[line..at].windows(2).position(|w| w == ['/', '/']) {
+                    at = line + rel;
+                    continue;
+                }
+                break;
             }
             let end = at;
             while at > 0 && (self.chars[at - 1].is_alphanumeric() || matches!(self.chars[at - 1], '_' | '$')) {
@@ -369,7 +387,7 @@ impl Scan {
             '(' | '[' | '{' => {
                 // Read before the bump: `at` still points at the delimiter, so the words before
                 // it can be recognised.
-                let words = self.words_before(3);
+                let words = self.words_before(4);
                 self.bump();
                 let control = c == '(' && !self.word_property && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
                 let for_header = c == '(' && self.word == "for";
@@ -378,8 +396,12 @@ impl Scan {
                     && (self.previous.is_none_or(|p| matches!(p, ')' | ';' | '{' | '}'))
                         || matches!(self.word.as_str(), "else" | "do" | "try" | "finally"));
                 // An anonymous function is an expression unless it is a default export
-                // (`export default function () {}`), whose body is a declaration block.
-                let function_params = c == '(' && !self.word_property && self.word == "function" && !words.iter().skip(1).any(|w| w == "default");
+                // (`export default [async] function () {}`), whose body is a declaration block.
+                let declaration = (words.get(1).is_some_and(|w| w == "default") && words.get(2).is_some_and(|w| w == "export"))
+                    || (words.get(1).is_some_and(|w| w == "async")
+                        && words.get(2).is_some_and(|w| w == "default")
+                        && words.get(3).is_some_and(|w| w == "export"));
+                let function_params = c == '(' && !self.word_property && self.word == "function" && !declaration;
                 self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal, control, for_header, block, function_params });
                 self.saw_code = true;
                 self.note(c);
@@ -515,8 +537,12 @@ mod tests {
         assert!(check("function main(){ const n = {} / 2; }").is_ok());
         // An anonymous function body is an expression too.
         assert!(check("function main(){ const n = function() {} / 2; }").is_ok());
-        // A default-exported function is a declaration, so a following regex is a statement.
+        // A default-exported function is a declaration, so a following regex is a statement,
+        // even with a comment in its header.
         assert!(check("function main() {}\nexport default function() {}\n/\"/.test(\"x\");").is_ok());
+        assert!(check("function main() {}\nexport default /*gap*/ function() {}\n/\"/.test(\"x\");").is_ok());
+        // A function inside the default export expression still divides.
+        assert!(check("function main() {}\nexport default typeof function() {} / 2;").is_ok());
     }
 
     #[test]
