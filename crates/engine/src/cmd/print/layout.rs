@@ -129,8 +129,9 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         let y = sh.row_top(a.cell.row) + a.dy as f64;
         // The extrusion offset rotates with the shape, so it can reach above or left of the
         // anchor as well as below; grow both ends by the depth when there is one.
-        let start = if depth > 0.0 { CellRef::new(sh.row_at((y - depth).max(0.0)), sh.col_at((x - depth * 0.35).max(0.0))) } else { a.cell };
-        let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64 + depth), sh.col_at(x + a.width.max(0.0) as f64 + depth * 0.35));
+        // The rotated offset can point anywhere, so allow the full depth on both axes and ends.
+        let start = if depth > 0.0 { CellRef::new(sh.row_at((y - depth).max(0.0)), sh.col_at((x - depth).max(0.0))) } else { a.cell };
+        let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64 + depth), sh.col_at(x + a.width.max(0.0) as f64 + depth));
         let ar = RangeRef::new(start, end);
         r = Some(r.map_or(ar, |u| u.union(&ar)));
     };
