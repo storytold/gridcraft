@@ -184,7 +184,13 @@ pub(crate) fn set_text_color(format: &mut ChartFormat, element: ChartElement, co
         return true;
     }
     let Some(role) = text_role(element) else { return false };
-    format.text.entry(role.into()).or_default().color = Some(color);
+    let style = format.text.entry(role.into()).or_default();
+    // `TextFill::from_format` prefers a gradient/pattern/picture over the solid colour, so an
+    // explicit colour has to clear them or the painted text would not change.
+    style.color = Some(color);
+    style.gradient = None;
+    style.pattern = None;
+    style.picture = None;
     true
 }
 

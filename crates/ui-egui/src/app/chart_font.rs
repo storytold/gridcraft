@@ -119,6 +119,28 @@ impl SheetApp {
             }
             _ => return Some(Err("This text decoration is not supported for charts yet.".into())),
         }
+        // The renderer overlays `data_label_options.text` on the `data_labels` role, so a Home
+        // edit made while that block exists must land in the block as well.
+        if role == "data_labels"
+            && let Some(role_style) = format.text.get("data_labels").cloned()
+            && let Some(options) = format.data_label_options.as_mut()
+        {
+            match command {
+                "home.fontName" => options.text.name = role_style.name,
+                "home.fontSize" | "home.increaseFontSize" | "home.decreaseFontSize" => options.text.size = role_style.size,
+                "home.fontColor" => {
+                    options.text.color = role_style.color;
+                    if role_style.color.is_some() {
+                        options.text.gradient = None;
+                        options.text.pattern = None;
+                        options.text.picture = None;
+                    }
+                }
+                "home.bold" => options.text.bold = role_style.bold,
+                "home.italic" => options.text.italic = role_style.italic,
+                _ => {}
+            }
+        }
         Some(self.run_command("chart.set", json!({"chart":id,"format":format})))
     }
 }
