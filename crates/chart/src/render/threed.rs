@@ -818,7 +818,7 @@ fn pie3d(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 x as f64,
                 y as f64,
                 colors.get(j).copied().unwrap_or(TEXT),
-                Some(sweep * rx as f32 * 0.65 * 0.9),
+                Some(sweep * rx * 0.65 * 0.9),
             );
         }
     }
