@@ -675,7 +675,7 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
                 new.fill.pattern = PatternType::None;
                 new.fill.fg = Color::Auto;
                 new.fill.bg = Color::Auto;
-            } else if patch.get("fill").is_none_or(|f| f.get("pattern").is_none()) {
+            } else if patch.get("fill").is_none_or(|f| f.get("pattern").is_none() && f.get("gradient").is_none()) {
                 // The patch leaves the fill alone (or changes only fg/bg), so the cell keeps the
                 // gradient it had: retain the original shared handle instead of the fresh one the
                 // per-cell JSON parse built.

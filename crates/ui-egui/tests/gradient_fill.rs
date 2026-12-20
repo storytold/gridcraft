@@ -403,7 +403,7 @@ fn an_external_style_update_refreshes_the_format_cells_draft() {
 }
 
 #[test]
-fn tab_to_delete_removes_the_stop_its_row_shows() {
+fn focused_delete_removes_the_stop_its_row_shows() {
     let mut h = harness();
     h.state_mut()
         .run(

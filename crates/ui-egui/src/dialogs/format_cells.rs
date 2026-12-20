@@ -64,14 +64,15 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
         0
     };
     let mut mode = was;
+    let mut solid_clicked = false;
     ui.horizontal(|ui| {
         ui.selectable_value(&mut mode, 0, lang.tr("No Fill"));
-        ui.selectable_value(&mut mode, 1, lang.tr("Solid"));
+        solid_clicked = ui.selectable_value(&mut mode, 1, lang.tr("Solid")).clicked();
         ui.selectable_value(&mut mode, 2, lang.tr("Gradient"));
     });
     // Selecting Solid while a patterned fill is active must convert it even though both count as
     // mode 1; merely opening the tab (same mode) leaves the pattern alone.
-    if mode != was || (mode == 1 && fill.pattern != PatternType::None && fill.pattern != PatternType::Solid) {
+    if mode != was || (solid_clicked && fill.pattern != PatternType::None && fill.pattern != PatternType::Solid) {
         match mode {
             0 => *fill = Fill::default(),
             1 => {
@@ -225,6 +226,7 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
                                 if let Some(color) = color {
                                     color_edits.push((i, color));
                                 }
+                                super::show::enter_activated(ui, &color_resp);
                                 // A focused colour control keeps its row bound to this stop too.
                                 editing |= color_resp.has_focus();
                                 let color_id = color_resp.id;
