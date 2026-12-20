@@ -334,6 +334,9 @@ fn draw_chart_picture(
     pg.image_rgba(Rect::new(px, py, dw, dh), &rgba, [pw, ph]);
 }
 
+/// A page-cropped picture: its RGBA pixels, pixel size and destination rectangle.
+type CroppedPicture = (Vec<u8>, u32, u32, (f32, f32, f32, f32));
+
 /// Crops a picture's pixels to the page rectangle. Returns the cropped RGBA, its pixel size and
 /// the destination rectangle that keeps the remaining pixels at the same scale, or `None` when
 /// nothing of the picture falls on the page.
@@ -342,7 +345,7 @@ fn crop_picture_to_page(
     (pw, ph): (u32, u32),
     (px, py, dw, dh): (f32, f32, f32, f32),
     (page_w, page_h): (f32, f32),
-) -> Option<(Vec<u8>, u32, u32, (f32, f32, f32, f32))> {
+) -> Option<CroppedPicture> {
     if pw == 0 || ph == 0 || !(dw > 0.0 && dh > 0.0) {
         return None;
     }
