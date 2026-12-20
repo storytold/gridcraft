@@ -259,7 +259,9 @@ fn path_mesh(
                 // keeps the per-stop work logarithmic, so a long imported stop list stays linear
                 // overall before the mesh cap applies.
                 let is_step = steps.binary_search_by(|s| s.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
-                let changes_colour = colour_changes.iter().any(|c| (*c - position).abs() <= 1e-12);
+                // `colour_changes` is in stop order (sorted): binary search keeps the per-stop
+                // work logarithmic, so a long imported stop list stays linear before the cap.
+                let changes_colour = colour_changes.binary_search_by(|c| c.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
                 for t in [left, right] {
                     if t > 0.0 && t < 1.0 {
                         transitions.push(t);
@@ -271,6 +273,9 @@ fn path_mesh(
                                 let near = t + side;
                                 if near > 0.0 && near < 1.0 {
                                     transitions.push(near);
+                                    // The cap must keep the hair of each side that makes the step
+                                    // hard, or a dropped sample turns it back into a gradient.
+                                    keep.push(near);
                                 }
                             }
                         }
