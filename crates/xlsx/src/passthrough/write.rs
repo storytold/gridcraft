@@ -1,3 +1,6 @@
+use quick_xml::NsReader;
+use quick_xml::name::ResolveResult;
+
 use super::read::{map_rel_ids, vml_block_max};
 use super::*;
 
@@ -19,6 +22,8 @@ pub struct KeptOut {
     /// only by id is written only when its cache is among them.
     pub(super) cache_ids: HashSet<u32>,
     patches: StylePatches,
+    /// One point budget for rechecking kept PivotChart caches throughout this save.
+    chart_cache_budget: Option<crate::chart::ChartReadBudget>,
 }
 
 impl KeptOut {
@@ -44,7 +49,7 @@ impl KeptOut {
 
     /// A part name for a kept part: its original name when that can't collide with anything
     /// written, otherwise a fresh one in the same folder.
-    pub(super) fn claim(&mut self, original: &str) -> String {
+    pub(crate) fn claim(&mut self, original: &str) -> String {
         let lower = original.to_ascii_lowercase();
         let own = OWN_DIRS.iter().any(|d| lower.starts_with(d));
         if own && self.used.insert(lower) {
@@ -184,7 +189,17 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
         if !own.contains(&new) || !written.insert(new.clone()) {
             continue;
         }
-        out.part(&new, Some(&p.content_type), p.data.to_vec());
+        // The model database is found by extension, as Excel writes it (`Default
+        // Extension="data"`). Another `.data` part with a different content type keeps its own
+        // `Override`, because only one default per extension exists.
+        if p.content_type.eq_ignore_ascii_case(crate::pivot_model::CT_MODEL_DATA)
+            && new.to_ascii_lowercase().ends_with(".data")
+            && out.default_type("data", &p.content_type)
+        {
+            out.part(&new, None, p.data.to_vec());
+        } else {
+            out.part(&new, Some(&p.content_type), p.data.to_vec());
+        }
         if !p.dxfs.is_empty() || !p.num_fmts.is_empty() {
             let dxfs = p.dxfs.iter().map(|(old, s)| (*old, crate::styles::dxf_id(&mut out.dxfs, s))).collect();
             out.kept.patches.list.push((new.clone(), p.data.clone(), dxfs, p.num_fmts.clone()));
@@ -201,15 +216,15 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
 ///
 /// `columns` maps the `id` each table column had in the file to the id the table is written with
 /// (GridCraft numbers them 1..n), so a query field keeps naming its own column after an insert, a
-/// delete or a reordering; a field whose column is gone is left naming none (`0`, the attribute's
-/// default). `None` when the file did not number all of the table's columns, which leaves the part
-/// passed through as it was.
-pub fn write_table_rels(out: &mut Out, p: &Preserved, columns: Option<&HashMap<u32, u32>>) -> String {
+/// delete or a reordering. `None` when the file did not number the table's columns, which leaves
+/// the part passed through as it was. `field_ids` maps a column's `queryTableFieldId` to its
+/// written id, for a file whose query fields link through that attribute.
+pub fn write_table_rels(out: &mut Out, p: &Preserved, columns: Option<&HashMap<u32, u32>>, field_ids: &HashMap<u32, u32>) -> String {
     let parts: Vec<PreservedPart> = p
         .parts
         .iter()
         .map(|q| match columns {
-            Some(ids) if q.content_type.eq_ignore_ascii_case(CT_QUERY_TABLE) => match map_query_table_columns(&q.data, ids) {
+            Some(ids) if q.content_type.eq_ignore_ascii_case(CT_QUERY_TABLE) => match remap_query_table_part(&q.data, Some(ids), field_ids) {
                 Some(x) => PreservedPart { data: Arc::from(x), ..q.clone() },
                 None => q.clone(),
             },
@@ -220,50 +235,143 @@ pub fn write_table_rels(out: &mut Out, p: &Preserved, columns: Option<&HashMap<u
     part_rels_xml(&p.rels, &names)
 }
 
-/// Rewrites the query field's `tableColumnId` attribute through `columns`, naming no column (`0`)
-/// where the column is gone; an attribute of the same name in another namespace is left alone.
-/// `None` when the XML is damaged, which leaves the kept part unchanged.
-fn map_query_table_columns(data: &[u8], columns: &HashMap<u32, u32>) -> Option<Vec<u8>> {
+/// Rewrites a kept query table part's `queryTableField` elements for the columns as saved: each
+/// field keeps naming its own column through `field_ids` (the query field id a column keeps) or
+/// `columns` (the file's column id), whichever links it. A field whose column is gone is dropped
+/// and its `queryTableFields` count follows; extension elements with the same local names are
+/// left untouched. `None` when the XML is damaged, which leaves the kept part unchanged.
+pub fn remap_query_table_part(data: &[u8], columns: Option<&HashMap<u32, u32>>, field_ids: &HashMap<u32, u32>) -> Option<Vec<u8>> {
     // A kept part can be written in UTF-16: quick-xml reads UTF-8 only, so the part is decoded
     // first, as the sibling rewrites do.
     let data = crate::xml::to_utf8(data);
-    let mut reader = Reader::from_reader(data.as_ref());
-    let mut writer = Writer::new(Vec::with_capacity(data.len()));
-    let mut buf = vec![];
-    let fix = |e: &BytesStart<'_>| -> Option<BytesStart<'static>> {
-        let name = e.name().as_ref().to_owned();
-        let mut out = BytesStart::new(name);
-        for a in e.attributes().with_checks(false) {
-            let a = a.ok()?;
-            // The value is decoded before it is read: a character reference (`&#50;`) is a
-            // number in the file, and the decoded value is escaped again when it is written
-            // back, so an attribute holding a quote stays well-formed.
-            let value = a.normalized_value(quick_xml::XmlVersion::Explicit1_0).ok()?;
-            // Only the query field's own attribute: an extension attribute with the same local
-            // name (`x:tableColumnId`) is not a column reference and keeps its value.
-            let new = if a.key.into_inner() == "tableColumnId" {
-                value.trim().parse::<u32>().ok().map(|id| *columns.get(&id).unwrap_or(&0))
-            } else {
-                None
-            };
-            let value = match new {
-                Some(id) => id.to_string(),
-                None => value.into_owned(),
-            };
-            out.push_attribute(Attribute { key: a.key, value: Cow::Owned(crate::xml::esc_attr(&value)) });
-        }
-        Some(out)
-    };
-    loop {
-        match reader.read_event_into(&mut buf).ok()? {
-            Event::Eof => break,
-            Event::Start(e) => writer.write_event(Event::Start(fix(&e)?)).ok()?,
-            Event::Empty(e) => writer.write_event(Event::Empty(fix(&e)?)).ok()?,
-            ev => writer.write_event(ev).ok()?,
-        }
-        buf.clear();
+    let Some((_, counts)) = walk_query_fields(data.as_ref(), columns, field_ids, None) else { return None };
+    walk_query_fields(data.as_ref(), columns, field_ids, Some(&counts)).map(|(xml, _)| xml)
+}
+
+/// The only elements we edit are direct SpreadsheetML children of the query-table hierarchy.
+/// Extensions can contain unrelated elements with exactly the same local names.
+fn query_level(parent: Option<u8>, local: &str, spreadsheet: bool) -> u8 {
+    if !spreadsheet {
+        return 0;
     }
-    Some(writer.into_inner())
+    match (parent, local) {
+        (None, "queryTable") => 1,
+        (Some(1), "queryTableRefresh") => 2,
+        (Some(2), "queryTableFields") => 3,
+        (Some(3), "queryTableField") => 4,
+        _ => 0,
+    }
+}
+
+/// First pass counts retained fields in each container; the second writes those counts and fields.
+fn walk_query_fields(
+    query: &[u8],
+    columns: Option<&HashMap<u32, u32>>,
+    field_ids: &HashMap<u32, u32>,
+    counts: Option<&[usize]>,
+) -> Option<(Vec<u8>, Vec<usize>)> {
+    let mut reader = NsReader::from_reader(query);
+    let mut writer = Writer::new(Vec::with_capacity(query.len()));
+    let mut buf = Vec::new();
+    let mut ancestors = Vec::new();
+    let mut found = Vec::new();
+    let mut container = 0usize;
+    let mut dropped = 0usize;
+    loop {
+        buf.clear();
+        let (namespace, event) = reader.read_resolved_event_into(&mut buf).ok()?;
+        let spreadsheet = matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == crate::write::NS_MAIN);
+        if matches!(event, Event::Eof) {
+            break;
+        }
+        if dropped > 0 {
+            match event {
+                Event::Start(_) => dropped += 1,
+                Event::End(_) => dropped -= 1,
+                _ => {}
+            }
+            continue;
+        }
+        let empty = matches!(&event, Event::Empty(_));
+        let out = match event {
+            Event::Start(e) | Event::Empty(e) => {
+                let level = query_level(ancestors.last().copied(), e.local_name().as_ref(), spreadsheet);
+                let mut element = e.to_owned();
+                if level == 3 {
+                    found.push(0usize);
+                    if let Some(counts) = counts {
+                        element = set_attr(&e, "count", &counts.get(container)?.to_string());
+                    }
+                    container += 1;
+                } else if level == 4 {
+                    match query_field_el(&e, columns, field_ids) {
+                        Some(field) => {
+                            *found.last_mut()? += 1;
+                            element = field;
+                        }
+                        None => {
+                            if !empty {
+                                dropped = 1;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if empty {
+                    Event::Empty(element)
+                } else {
+                    ancestors.push(level);
+                    Event::Start(element)
+                }
+            }
+            Event::End(e) => {
+                ancestors.pop()?;
+                Event::End(e)
+            }
+            other => other,
+        };
+        writer.write_event(out).ok()?;
+    }
+    if !ancestors.is_empty() {
+        return None;
+    }
+    Some((writer.into_inner(), found))
+}
+
+/// A `queryTableField` with its `tableColumnId` set to its column's new id; None when the column is gone.
+fn query_field_el(e: &BytesStart, columns: Option<&HashMap<u32, u32>>, field_ids: &HashMap<u32, u32>) -> Option<BytesStart<'static>> {
+    let attr = |name: &str| {
+        e.attributes()
+            .flatten()
+            .find(|a| a.key.as_ref() == name)
+            .and_then(|a| a.normalized_value(quick_xml::XmlVersion::Explicit1_0).ok())
+            .and_then(|v| v.trim().parse::<u32>().ok())
+    };
+    let new = attr("id")
+        .and_then(|f| field_ids.get(&f).copied())
+        .or_else(|| attr("tableColumnId").and_then(|c| columns.and_then(|m| m.get(&c).copied())))?;
+    Some(set_attr(e, "tableColumnId", &new.to_string()))
+}
+
+/// The element with attribute `key` set to `value`, every other attribute kept in order. Values
+/// are decoded before they are written back so a quote or a character reference stays well-formed.
+fn set_attr(e: &BytesStart, key: &str, value: &str) -> BytesStart<'static> {
+    let mut out = e.to_owned();
+    out.clear_attributes();
+    let mut set = false;
+    for a in e.attributes().flatten() {
+        if a.key.as_ref() == key {
+            out.push_attribute((key, value));
+            set = true;
+        } else {
+            let decoded = a.normalized_value(quick_xml::XmlVersion::Explicit1_0).unwrap_or_default();
+            out.push_attribute(Attribute { key: a.key, value: Cow::Owned(crate::xml::esc_attr(&decoded)) });
+        }
+    }
+    if !set {
+        out.push_attribute((key, value));
+    }
+    out
 }
 
 /// Adds the owner's relationships; returns old id → new id.
@@ -324,6 +432,8 @@ pub struct WorkbookKept {
     /// Workbook XML elements that go right after `<sheets>` (`<externalReferences>`).
     pub elements: String,
     sheets: Vec<KeptSheet>,
+    /// The imported active chart's final file index if it has survived filtering.
+    pub active_chart_tab: Option<usize>,
     /// Kept pivot caches: (`cacheId`, new relationship id).
     pivot_caches: Vec<(u32, String)>,
 }
@@ -412,6 +522,19 @@ fn chart_formulas(el: &xml::El, out: &mut Vec<String>) {
 /// The sheet names a formula such as `'My Sheet'!$A$1:$A$9,Data!$B$1` refers to. References to
 /// other workbooks (`[1]Sheet!A1`) are not sheets of this one and are left out.
 pub(crate) fn sheet_names_in(formula: &str) -> Vec<String> {
+    let mut names = qualifiers_in(formula);
+    names.retain(|name| !name.starts_with('['));
+    names
+}
+
+/// Whether a formula refers into a linked workbook (`[1]Sheet!A1`, `[1]!Name`); `[0]` is the
+/// workbook itself.
+fn names_linked_workbook(formula: &str) -> bool {
+    qualifiers_in(formula).iter().any(|q| q.starts_with('[') && !q.starts_with("[0]"))
+}
+
+/// What stands before each `!` of a formula, without its quotes.
+fn qualifiers_in(formula: &str) -> Vec<String> {
     let mut names = vec![];
     let chars: Vec<char> = formula.chars().collect();
     let at = |i: usize| chars.get(i).copied();
@@ -441,7 +564,7 @@ pub(crate) fn sheet_names_in(formula: &str) -> Vec<String> {
             }
         }
         if at(i) == Some('!') {
-            if !name.is_empty() && !name.starts_with('[') {
+            if !name.is_empty() {
                 names.push(name);
             }
             i += 1;
@@ -466,30 +589,91 @@ fn chart_sheet_usable(wb: &Workbook, p: &Preserved, s: &PreservedSheet, usable: 
         return false;
     }
     let Some(root) = p.rels.iter().find(|r| r.id == s.rel_id) else { return false };
-    *usable.entry(normalize(&root.target)).or_insert_with(|| {
-        let parts = reachable(p, root);
-        let mut formulas = vec![];
-        for q in p.parts.iter().filter(|q| parts.contains(&normalize(&q.name)) && q.content_type.contains("chart")) {
-            if let Ok(x) = xml::parse(&q.data) {
-                chart_formulas(&x, &mut formulas);
-            }
+    *usable
+        .entry(normalize(&root.target))
+        .or_insert_with(|| chart_sheet_formulas(p, root).iter().flat_map(|f| sheet_names_in(f)).all(|n| wb.sheets.iter().any(|w| same(&w.name, &n))))
+}
+
+/// The formulas of the chart parts a chart sheet's relationship reaches.
+fn chart_sheet_formulas(p: &Preserved, root: &PreservedRel) -> Vec<String> {
+    let parts = reachable(p, root);
+    let mut formulas = vec![];
+    for q in p.parts.iter().filter(|q| parts.contains(&normalize(&q.name)) && q.content_type.contains("chart")) {
+        if let Ok(x) = xml::parse(&q.data) {
+            chart_formulas(&x, &mut formulas);
         }
-        formulas.iter().flat_map(|f| sheet_names_in(f)).all(|n| wb.sheets.iter().any(|w| same(&w.name, &n)))
-    })
+    }
+    formulas
+}
+
+/// Whether a chart of the chart sheet plots a linked workbook. `linked` caches the verdict by the
+/// normalized target of the chart sheet's relationship, as in [`chart_sheet_usable`].
+fn chart_sheet_linked(p: &Preserved, s: &PreservedSheet, linked: &mut HashMap<String, bool>) -> bool {
+    let Some(root) = p.rels.iter().find(|r| r.id == s.rel_id) else { return false };
+    *linked.entry(normalize(&root.target)).or_insert_with(|| chart_sheet_formulas(p, root).iter().any(|f| names_linked_workbook(f)))
+}
+
+/// The chart sheets an XLSX save of `wb` keeps and a native JSON save can't: their charts plot a
+/// linked workbook, and the native format doesn't keep the links their `[n]` references go through.
+pub fn native_chart_sheet_omissions(wb: &Workbook) -> Vec<&PreservedSheet> {
+    let Some(p) = wb.preserved.as_deref() else { return vec![] };
+    let (mut usable, mut linked) = (HashMap::new(), HashMap::new());
+    p.sheets.iter().filter(|s| chart_sheet_usable(wb, p, s, &mut usable) && chart_sheet_linked(p, s, &mut linked)).collect()
+}
+
+/// `wb` as a native JSON save writes it: without the chart sheets an XLSX save drops (see
+/// [`chart_sheet_usable`]) and without those in [`native_chart_sheet_omissions`]. `None` when it
+/// keeps them all.
+pub fn native_workbook(wb: &Workbook) -> Option<Workbook> {
+    let p = wb.preserved.as_deref()?;
+    let (mut usable, mut linked) = (HashMap::new(), HashMap::new());
+    let sheets: Vec<PreservedSheet> =
+        p.sheets.iter().filter(|s| chart_sheet_usable(wb, p, s, &mut usable) && !chart_sheet_linked(p, s, &mut linked)).cloned().collect();
+    if sheets.len() == p.sheets.len() {
+        return None;
+    }
+    let mut out = wb.clone();
+    out.preserved = Some(Arc::new(Preserved { sheets, ..p.clone() }));
+    Some(out)
 }
 
 /// The kept original of the embedded chart `ch` of `sheet`, when it can be written in place of
 /// GridCraft's chart part: the chart is unchanged since it was read (moving or resizing it only
 /// changes the drawing, which GridCraft writes), every sheet the kept formulas name still exists
 /// under the same name (a rename or delete would leave them pointing at nothing), and the kept
-/// XML still parses. `None` means: write the chart from the model.
-pub fn kept_chart<'a>(wb: &Workbook, sheet: &'a Sheet, ch: &Chart) -> Option<&'a PreservedChart> {
+/// XML still parses. When its caches can be fully compared within the cache budget, a
+/// PivotChart's caches must also still match its live source cells: reopening stale caches
+/// would replace the edited data with literals. `None` means: write the chart from the model,
+/// with fresh caches. An incomplete comparison keeps the original XML.
+pub fn kept_chart<'a>(wb: &Workbook, si: usize, sheet: &'a Sheet, ch: &Chart, out: &mut KeptOut) -> Option<&'a PreservedChart> {
     let k = sheet.preserved.as_deref()?.charts.iter().find(|k| k.id == ch.id)?;
     if unplaced(ch) != k.chart || !k.parts.iter().any(|q| normalize(&q.name) == normalize(&k.part)) {
         return None;
     }
     let names: Vec<Vec<String>> = k.parts.iter().map(plotted_sheets).collect::<Option<_>>()?;
-    names.iter().flatten().all(|n| wb.sheets.iter().any(|w| same_sheet(&w.name, n))).then_some(k)
+    if !names.iter().flatten().all(|n| wb.sheets.iter().any(|w| same_sheet(&w.name, n))) {
+        return None;
+    }
+    if ch.pivot.is_some() {
+        let budget = out.chart_cache_budget.get_or_insert_with(crate::chart::ChartReadBudget::new);
+        if budget.exceeded {
+            return Some(k);
+        }
+        let part = k.parts.iter().find(|q| normalize(&q.name) == normalize(&k.part))?;
+        let root = xml::parse(&part.data).ok()?;
+        let (_, caches) = crate::chart::read_chart_with_budget(&root, budget)?;
+        // A shortened cache can appear stale only because it no longer covers its range.
+        // Keep the original when the bounded comparison could not read every cached point.
+        if budget.exceeded {
+            return Some(k);
+        }
+        let mut plotted = ch.clone();
+        crate::chart::plot_cached(wb, si, &mut plotted, &caches);
+        if plotted != *ch {
+            return None;
+        }
+    }
+    Some(k)
 }
 
 /// Writes a kept chart (see [`kept_chart`]): the chart part as `name` (the name GridCraft's writer
@@ -509,9 +693,26 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         p.sheets.iter().partition(|s| chart_sheet_usable(wb, p, s, &mut refs))
     };
     let root_of = |s: &PreservedSheet| p.rels.iter().find(|r| r.id == s.rel_id);
-    // Pivot caches no kept PivotTable of a sheet uses any more (their sheets were deleted).
-    let sheet_parts = || wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter());
-    let mut used_caches: HashSet<String> = sheet_parts()
+    // Pivot caches no kept PivotTable uses any more (their sheets were deleted). A kept PivotTable
+    // is normally the sheet's, but the data-model writer keeps its definition at the workbook
+    // level with a sheet relationship, so both owners count — and a workbook-level definition
+    // only counts while a surviving sheet still relates to it.
+    let sheet_owned = |name: &str| {
+        let wanted = normalize(name);
+        wb.sheets.iter().any(|sheet| {
+            sheet
+                .preserved
+                .as_deref()
+                .is_some_and(|q| q.rels.iter().any(|rel| !rel.external && rel.rel_type.ends_with("/pivotTable") && normalize(&rel.target) == wanted))
+        })
+    };
+    let kept_parts = || {
+        p.parts
+            .iter()
+            .filter(|part| part.content_type != CT_PIVOT_TABLE || sheet_owned(&part.name))
+            .chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()))
+    };
+    let mut used_caches: HashSet<String> = kept_parts()
         .flat_map(|part| part.rels.iter())
         .filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]))
         .map(|r| normalize(&r.target))
@@ -528,7 +729,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         })
         .collect();
     used_caches.extend(
-        sheet_parts()
+        kept_parts()
             .filter(|part| part.content_type == CT_PIVOT_TABLE)
             .filter_map(|part| xml::parse(&part.data).ok()?.attr_u32("cacheId"))
             .filter_map(|id| cache_of_id.get(&id).cloned()),
@@ -540,6 +741,12 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
     // Parts reached only by dropped chart sheets and pivot caches go with them.
     let mut gone: HashSet<String> =
         dropped.iter().filter_map(|s| root_of(s)).chain(unused_caches.iter().copied()).flat_map(|r| reachable(p, r)).collect();
+    // A workbook-level PivotTable definition whose sheet was deleted is an orphan: it stays out
+    // of the cache scans above and its parts go with it.
+    for part in p.parts.iter().filter(|part| part.content_type == CT_PIVOT_TABLE && !sheet_owned(&part.name)) {
+        let root = PreservedRel { id: String::new(), rel_type: String::new(), target: part.name.clone(), external: false };
+        gone.extend(reachable(p, &root));
+    }
     if !gone.is_empty() {
         let others = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).flat_map(|r| reachable(p, r));
         for n in others {
@@ -566,21 +773,31 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         .collect();
     out.kept.wb_names = names;
     out.kept.cache_ids = pivot_caches.iter().map(|(id, _)| *id).collect();
+    let sheets: Vec<_> = live
+        .iter()
+        .filter_map(|s| {
+            Some(KeptSheet {
+                before: s.before,
+                name: s.name.clone(),
+                visibility: s.visibility,
+                rid: ids.get(&s.rel_id)?.clone(),
+                sheet_id: s.sheet_id,
+            })
+        })
+        .collect();
+    let imported_rid = wb.active_sheet.imported_chart().and_then(|i| p.sheets.get(i)).and_then(|s| ids.get(&s.rel_id));
+    let active_chart_tab = imported_rid.and_then(|rid| {
+        sheets
+            .iter()
+            .enumerate()
+            .find(|(_, sheet)| &sheet.rid == rid && sheet.visibility == Visibility::Visible)
+            .map(|(i, sheet)| sheet.before.min(wb.sheets.len()) + i)
+    });
     WorkbookKept {
         pivot_caches,
         elements: p.elements.iter().filter(|e| e.slot == "externalReferences").filter_map(|e| remap(&e.xml, &ids)).collect(),
-        sheets: live
-            .iter()
-            .filter_map(|s| {
-                Some(KeptSheet {
-                    before: s.before,
-                    name: s.name.clone(),
-                    visibility: s.visibility,
-                    rid: ids.get(&s.rel_id)?.clone(),
-                    sheet_id: s.sheet_id,
-                })
-            })
-            .collect(),
+        sheets,
+        active_chart_tab,
     }
 }
 
@@ -591,7 +808,8 @@ pub fn workbook_elements(wb: &Workbook, slot: &str) -> String {
 }
 
 /// Adds the kept package-root relationships (custom properties…) to `_rels/.rels`.
-pub fn write_package_rels(root: &mut Rels, out: &mut Out) {
+pub fn write_package_rels(wb: &Workbook, root: &mut Rels, out: &mut Out) {
+    crate::document_properties::write(wb, root, out);
     for (ty, target, external) in std::mem::take(&mut out.kept.root) {
         root.add_raw(&ty, &target, external);
     }

@@ -25,6 +25,7 @@ fn table(range: &str, cols: &[&str]) -> Table {
                 totals_label: None,
                 formula: None,
                 unique_name: None,
+                query_field_id: None,
                 xml: None,
                 file_id: None,
             })
@@ -38,8 +39,8 @@ fn table(range: &str, cols: &[&str]) -> Table {
         filter: vec![],
         table_type: None,
         connection_id: None,
-
         preserved: None,
+        query_table: None,
     }
 }
 

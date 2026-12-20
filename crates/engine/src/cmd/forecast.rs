@@ -202,6 +202,10 @@ fn col_letters(c: u32) -> String {
     gridcraft_core::col_to_letters(c)
 }
 
+/// Creates a Forecast Sheet from the selected time series.
+///
+/// Builds the forecast worksheet, supporting table and chart.
+/// Newly created forecast charts use Excel-compatible style 2.
 fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let opts = options(p)?;
     let (si, tcells, vcells) = source(s, p)?;
@@ -419,6 +423,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                     totals_label: None,
                     formula: None,
                     unique_name: None,
+                    query_field_id: None,
                     xml: None,
                     file_id: None,
                 })
@@ -433,6 +438,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             table_type: None,
             connection_id: None,
             preserved: None,
+            query_table: None,
         });
         let q = gridcraft_formula::quote_sheet(&sheet_name);
         let col_ref = |c: u32| format!("{q}!${0}$2:${0}${end_row}", col_letters(c));
@@ -462,7 +468,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             data_labels: false,
             data_table: None,
             gridlines: true,
-            style: 1,
+            style: 2,
             hole_size: 75,
             first_slice_angle: 0,
             x_title: None,
@@ -472,7 +478,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             pivot: None,
         });
         cx.wb.sheets.insert(at, Arc::new(sheet));
-        for nm in cx.wb.names.iter_mut() {
+        for nm in cx.wb.names_mut().iter_mut() {
             if let Some(sc) = nm.scope.as_mut()
                 && *sc >= at
             {

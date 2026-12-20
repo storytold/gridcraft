@@ -72,6 +72,8 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
             } else {
                 None
             };
+            // Query field identity follows the surviving physical column, even if its header was renamed.
+            let query_field_id = c.checked_sub(old.start.col).and_then(|i| old_cols.get(i as usize)).and_then(|x| x.query_field_id);
             cols.push(match existing {
                 Some(x) => {
                     // The file's column id belongs to the column that survives at its address: a
@@ -82,7 +84,7 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
                         (Some(p), Some(id)) => p.file_id == Some(id),
                         _ => false,
                     };
-                    TableColumn { file_id: keeps_id.then_some(x.file_id).flatten(), name: name.clone(), ..x.clone() }
+                    TableColumn { file_id: keeps_id.then_some(x.file_id).flatten(), query_field_id, name: name.clone(), ..x.clone() }
                 }
                 None => TableColumn {
                     name: name.clone(),
@@ -90,6 +92,7 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
                     totals_label: None,
                     formula: None,
                     unique_name: None,
+                    query_field_id,
                     xml: None,
                     file_id: None,
                 },

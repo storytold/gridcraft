@@ -606,6 +606,7 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             totals_label: None,
             formula: None,
             unique_name: None,
+            query_field_id: None,
             xml: None,
             file_id: None,
         };
@@ -626,6 +627,7 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             table_type: None,
             connection_id: None,
             preserved: None,
+            query_table: None,
         });
         sh.tables.push(Table {
             id: 2,
@@ -644,6 +646,7 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             table_type: None,
             connection_id: None,
             preserved: None,
+            query_table: None,
         });
         sh.rows.entry(1).or_default().hidden = true;
         sh.rows.entry(2).or_default().hidden = true;
