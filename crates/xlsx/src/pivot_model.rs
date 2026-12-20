@@ -406,9 +406,9 @@ pub fn write_model_pivot(
 fn write_report(wb: &mut Workbook, sheet_index: usize, location: CellRef, report: &[Vec<Value>]) -> Result<(), IoError> {
     let sheet = wb.sheet_mut(sheet_index).ok_or_else(|| IoError::Format("missing worksheet".into()))?;
     let cols = report.iter().map(Vec::len).max().unwrap_or(0);
-    if report.is_empty() {
-        // An empty report writes no cell, but its location still names one; writing the blank
-        // establishes the ownership the later rectangle cleanup assumes.
+    if cols == 0 {
+        // A zero-width report (including `[[]]`) writes no cell, but its location still names one;
+        // writing the blank establishes the ownership the later rectangle cleanup assumes.
         sheet.set_value(location, Value::default());
     }
     for (r, cells) in report.iter().enumerate() {
