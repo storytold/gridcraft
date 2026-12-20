@@ -1727,6 +1727,23 @@ fn numberstring_in_a_shared_lambda_resolves_names_on_the_calling_sheet() {
 }
 
 #[test]
+fn numberstring_saved_scalar_does_not_replace_a_mixed_map_spill() {
+    let mut t = T::new();
+    t.wb.region = gridcraft_core::region::lookup("ko-KR");
+    names::define(&mut t, "Spell", None, "LAMBDA(x,IF(x=0,1/0,NUMBERSTRING(30000,x)))");
+    let sh = t.wb.sheet_mut(0).unwrap();
+    for (at, formula) in [("A1", "=MAP({2,0,1,2},Spell)"), ("A2", "=MAP(2,Spell)")] {
+        sh.cells.set(c(at), Cell { value: Value::text("saved"), ..Cell::formula(Formula::new(formula)) });
+    }
+    assert_eq!(t.calc.recalc_all_with_saved_unavailable(&mut t.wb), [((0, c("A2")), crate::SavedFormulaReason::UnknownFunction)]);
+    assert_eq!(t.get("A1"), Value::Error(CellError::Name));
+    assert_eq!(t.get("B1"), Value::Error(CellError::Div0));
+    assert_eq!(t.get("C1"), Value::from("삼만"));
+    assert_eq!(t.get("D1"), Value::Error(CellError::Name));
+    assert_eq!(t.get("A2"), Value::from("saved"));
+}
+
+#[test]
 fn numberstring_alias_keeps_the_custom_lambda_and_its_precedents() {
     let mut t = T::new();
     t.wb.region = gridcraft_core::region::lookup("ko-KR");

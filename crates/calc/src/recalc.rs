@@ -262,10 +262,7 @@ impl Calc {
     pub fn recalc_all_with_saved_unavailable(&mut self, wb: &mut Workbook) -> Vec<(Key, SavedFormulaReason)> {
         self.saved_formulas.clear();
         let mut retained = HashMap::default();
-        // A named LAMBDA can run on a different sheet from its definition. Check for a
-        // possible regional call once, then let evaluation resolve names in the right scope.
-        const FUNCTION: &[u8] = b"NUMBERSTRING";
-        let regional_names = wb.names.iter().any(|d| d.formula.as_bytes().windows(FUNCTION.len()).any(|s| s.eq_ignore_ascii_case(FUNCTION)));
+        let regional_names = saved_formulas::has_regional_names(wb);
         for (sheet, sh) in wb.sheets.iter().enumerate() {
             for (at, cell) in sh.cells.iter() {
                 if let Some(saved) = SavedFormula::capture(wb, sheet, at, cell, regional_names) {

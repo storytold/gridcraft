@@ -44,9 +44,25 @@ impl SavedFormula {
         wb.sheet(sheet).and_then(|sh| sh.cell(at)).and_then(|cell| cell.formula.as_ref()).is_some_and(|f| Arc::ptr_eq(f, &self.formula))
     }
 
-    pub(super) fn resolve(&self, value: Value) -> (Value, Option<SavedFormulaReason>) {
-        let reason = unavailable_error(&value);
-        if reason.is_some() { (self.value.clone(), reason) } else { (value, None) }
+    pub(super) fn resolve(&self, mut value: Value) -> (Value, Option<SavedFormulaReason>) {
+        let Some(reason) = unavailable_error(&value) else { return (value, None) };
+        // A saved scalar cannot replace a regional spill: other elements may be
+        // calculated values or genuine errors. A one-cell result can still use it.
+        if self.inputs == SavedInputs::RegionalOnly && matches!(&value, Value::Array(a) if a.data.len() > 1) {
+            restore_spill_errors(&mut value);
+            return (value, None);
+        }
+        (self.value.clone(), Some(reason))
+    }
+}
+
+/// Evaluation-only errors must not escape into the sheet or its dependents.
+fn restore_spill_errors(value: &mut Value) {
+    match value {
+        Value::Error(CellError::UnavailableFunction) => *value = Value::Error(CellError::Name),
+        Value::Error(CellError::UnavailableWorkbook) => *value = Value::Error(CellError::Ref),
+        Value::Array(a) => Arc::make_mut(a).data.iter_mut().for_each(restore_spill_errors),
+        _ => {}
     }
 }
 
@@ -57,6 +73,26 @@ fn unavailable_error(value: &Value) -> Option<SavedFormulaReason> {
         Value::Array(a) => a.data.iter().find_map(unavailable_error),
         _ => None,
     }
+}
+
+/// Check once per load. Only inspect the stored parse of a matching definition:
+/// a quoted mention alone shouldn't keep a copy of every name reader's result.
+/// Evaluation resolves the actual names on the LAMBDA's calling sheet.
+pub(super) fn has_regional_names(wb: &Workbook) -> bool {
+    const FUNCTION: &[u8] = b"NUMBERSTRING";
+    wb.names.iter().enumerate().any(|(i, def)| {
+        if !def.formula.as_bytes().windows(FUNCTION.len()).any(|s| s.eq_ignore_ascii_case(FUNCTION)) {
+            return false;
+        }
+        let Some(body) = wb.names.parsed(i) else { return false };
+        let mut found = false;
+        body.walk(&mut |expr| {
+            if let Expr::Call(name, _) | Expr::Name(name) = expr {
+                found |= gridcraft_functions::lookup(name).is_some_and(|f| f.name == "NUMBERSTRING");
+            }
+        });
+        found
+    })
 }
 
 /// Walk in evaluation scope order. A LET value can use only earlier bindings; a LAMBDA's
