@@ -112,7 +112,6 @@ pub(crate) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) -> bo
             if ui.button(lang.tr(label)).clicked() {
                 app.run_or_alert("chart.set", json!({"chart":id,"type":kind}));
                 close = true;
-                close = true;
                 ui.close();
             }
         }

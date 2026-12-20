@@ -1270,13 +1270,13 @@ fn read_data_label_options(
     let group = visible_group.or_else(|| groups.iter().find_map(|g| g.child("dLbls")));
     let hidden_only = visible_group.is_none();
     let mut points = std::collections::BTreeMap::new();
-    if groups.len() == 1 {
-        if let Some(dl) = groups[0].child("dLbls") {
-            // Hidden content flags do not erase explicit point overrides (they can enable a
-            // single point independently of the group), but their disabled flags are not copied.
-            if !hidden_only || dl.child("dLbl").is_some() {
-                read_point_labels(&mut points, dl, pictures);
-            }
+    if groups.len() == 1
+        && let Some(dl) = groups[0].child("dLbls")
+    {
+        // Hidden content flags do not erase explicit point overrides (they can enable a
+        // single point independently of the group), but their disabled flags are not copied.
+        if !hidden_only || dl.child("dLbl").is_some() {
+            read_point_labels(&mut points, dl, pictures);
         }
     }
     let xml_series: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).flat_map(|g| g.kids("ser")).collect();
@@ -1967,7 +1967,7 @@ pub(crate) fn reconcile_label_role(
                 role.gradient = None;
                 role.pattern = None;
             }
-            if let Some(options) = options.as_deref_mut() {
+            if let Some(options) = &mut options {
                 options.picture = None;
                 options.pattern = None;
                 options.gradient = None;
@@ -1978,13 +1978,13 @@ pub(crate) fn reconcile_label_role(
     if !native.effects.is_default() {
         if effective.effects != native.effects {
             role.effects = native.effects.clone();
-            if let Some(options) = options.as_deref_mut() {
+            if let Some(options) = &mut options {
                 options.effects = gridcraft_model::ChartEffects::default();
             }
         }
     } else if states_effects {
         role.effects = gridcraft_model::ChartEffects::default();
-        if let Some(options) = options.as_deref_mut() {
+        if let Some(options) = &mut options {
             options.effects = gridcraft_model::ChartEffects::default();
         }
     }
@@ -3550,6 +3550,7 @@ struct SeriesStyle<'a> {
 
 /// Series `s` in group `g`, drawn as `style.own`: a line or scatter series keeps its own markers
 /// or lines within its group.
+#[allow(clippy::cognitive_complexity)]
 fn series_xml(s: &Series, idx: usize, g: G, style: SeriesStyle<'_>, sink: &mut dyn PictureSink) -> String {
     let SeriesStyle { own, wb, si, spec, stock_close } = style;
     let g = match (g, group_for(own)) {
