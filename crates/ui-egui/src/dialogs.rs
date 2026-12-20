@@ -138,7 +138,7 @@ impl Dialog {
 
     /// The worksheet the dialog was opened on, when it targets one: a picture dialog must not be
     /// confirmed after the user switches sheets.
-    pub(crate) fn targets_view(&self) -> Option<(u64, usize)> {
+    pub(crate) fn targets_view(&self) -> Option<(u64, u64)> {
         self.view_target
     }
 
