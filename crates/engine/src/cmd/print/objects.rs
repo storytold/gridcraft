@@ -356,47 +356,17 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     *reserve = reserve.saturating_sub(required_text_room(shp, w, b.scale, b.k));
     let mut card_front = None;
     if let Some(td) = card {
-        let (shape, scene) = drawing_3d(td);
         let base = fill.unwrap_or([0xC8, 0xC8, 0xC8]);
         // The card's face exists at every depth, an explicit 0 included.
         card_front = Some(base);
         let depth = (td.format.extrusion_height.unwrap_or(6.0) * b.scale).clamp(0.0, 200.0);
         let (rx, ry, rz) = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).map_or((0.0, 0.0, 0.0), |r| (r.x, r.y, r.z));
-        let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
         let mut outline = vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
         for q in &mut outline {
             *q = turn(rotate_card(*q, [cx, cy], (rx, ry, rz)));
         }
-        if depth > 0.0 {
-            let outline64: Vec<[f64; 2]> = outline.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]).collect();
-            let mesh = craft_drawingml::chart3d::render::extrude_outline(
-                &outline64,
-                f64::from(depth),
-                Some(&shape),
-                scene.as_ref(),
-                [base[0], base[1], base[2], 255],
-            );
-            // Sides and front first, the bevel rim last: `extrude_outline` emits the rim inset
-            // inside the front polygon, so a front painted after it would hide the bevel.
-            let mut rim = Vec::new();
-            for face in mesh.faces {
-                if let craft_drawingml::chart3d::render::Face::Polygon { points, fill, depth: d, .. } = face {
-                    let pts: Vec<[f32; 2]> = points.iter().map(|q| [q[0] as f32, q[1] as f32]).collect();
-                    if d > 0.0 && d < 1.0 {
-                        rim.push((pts, fill));
-                    } else {
-                        pg.polygon(&pts, Some([fill[0], fill[1], fill[2]]), None);
-                    }
-                }
-            }
-            for (pts, fill) in rim {
-                pg.polygon(&pts, Some([fill[0], fill[1], fill[2]]), None);
-            }
-        } else if rotated {
-            // The face exists at zero depth too. The front text is camera-projected, so the flat
-            // card would sit under letters that no longer line up with it; draw the same projection.
-            pg.polygon(&outline, Some(base), None);
-        }
+        let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
+        draw_card_3d(pg, td, base, depth, rotated, &outline);
     }
     if shp.text.is_empty() {
         return;
@@ -503,6 +473,42 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         yy += size * 1.2;
     }
 }
+/// A shape's card solid: sides, bevel rim and front at positive depth, the camera-projected face
+/// alone at zero depth (the front text is projected too), and nothing when the card is flat.
+fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], depth: f32, rotated: bool, outline: &[[f32; 2]]) {
+    if depth <= 0.0 {
+        if rotated {
+            pg.polygon(outline, Some(base), None);
+        }
+        return;
+    }
+    let (shape, scene) = drawing_3d(td);
+    let outline64: Vec<[f64; 2]> = outline.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]).collect();
+    let mesh = craft_drawingml::chart3d::render::extrude_outline(
+        &outline64,
+        f64::from(depth),
+        Some(&shape),
+        scene.as_ref(),
+        [base[0], base[1], base[2], 255],
+    );
+    // Sides and front first, the bevel rim last: `extrude_outline` emits the rim inset inside the
+    // front polygon, so a front painted after it would hide the bevel.
+    let mut rim = Vec::new();
+    for face in mesh.faces {
+        if let craft_drawingml::chart3d::render::Face::Polygon { points, fill, depth: d, .. } = face {
+            let pts: Vec<[f32; 2]> = points.iter().map(|q| [q[0] as f32, q[1] as f32]).collect();
+            if d > 0.0 && d < 1.0 {
+                rim.push((pts, fill));
+            } else {
+                pg.polygon(&pts, Some([fill[0], fill[1], fill[2]]), None);
+            }
+        }
+    }
+    for (pts, fill) in rim {
+        pg.polygon(&pts, Some([fill[0], fill[1], fill[2]]), None);
+    }
+}
+
 /// Upper bound on the content-stream bytes a text run can add: every character may start its own
 /// font run (font selection, text matrix, string and `Tj`), plus the fill colour and `BT`/`ET`.
 fn text_room(text: &str) -> usize {
