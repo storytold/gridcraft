@@ -90,6 +90,9 @@ pub struct GroupToken {
     doc: u64,
 }
 
+/// The session Data Model state captured before a model write: model, metadata and view.
+type DaxSnapshot = (Option<gridcraft_dax::DataModel>, gridcraft_dax::model::ModelMetadata, cmd::dax::ModelView);
+
 impl GroupToken {
     /// The uid of the document the group belongs to.
     pub fn doc(&self) -> u64 {
@@ -779,22 +782,7 @@ impl Session {
         }
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
         let active_doc = before.as_ref().map(|(uid, ..)| *uid);
-        // Every successful `dataModel.*` write command (`noundo`/`cmd!` specs; the read-only ones
-        // are queries) changes the shared session Data Model. While a group on another document
-        // holds model changes, another document's model write is refused until that group is
-        // resolved, so its rollback cannot discard an independent accepted change.
-        let mutates_dax = spec.journal && id.starts_with("dataModel.");
-        if mutates_dax && let Some(owner) = self.groups.iter().chain(self.closed_groups.iter()).find(|g| g.dax_changed && Some(g.doc) != active_doc) {
-            return Err(EngineError::Disabled(
-                id.to_string(),
-                format!("the action `{}` is holding Data Model changes; finish or stop it first", owner.label),
-            ));
-        }
-        // A group on the active document that has not changed the model yet snapshots the model
-        // just before its first model write, so it restores the state after any accepted change
-        // another document made while the group was open.
-        let dax_before = (mutates_dax && self.groups.iter().any(|g| Some(g.doc) == active_doc && !g.dax_changed))
-            .then(|| (self.dax_model.clone(), self.dax_metadata.clone(), self.dax_view.clone()));
+        let dax_before = self.dax_mutation_state(id, active_doc)?;
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
@@ -891,14 +879,7 @@ impl Session {
             self.rollback_groups_from(first_group);
         }
         if spec.journal && result.is_ok() {
-            if let Some((model, metadata, view)) = &dax_before {
-                for group in self.groups.iter_mut().filter(|group| Some(group.doc) == active_doc && !group.dax_changed) {
-                    group.dax_model = model.clone();
-                    group.dax_metadata = metadata.clone();
-                    group.dax_view = view.clone();
-                    group.dax_changed = true;
-                }
-            }
+            self.note_dax_group_change(active_doc, &dax_before);
             // A command that started recording is not part of the recording; one that stopped it
             // finds no recorder. A menu-style call that only opened a dialog (`file.open` with no
             // file, `home.formatCells` with no style) is not recorded either: the dialog's own
@@ -1036,6 +1017,36 @@ impl Session {
                 }
                 std::panic::resume_unwind(panic)
             }
+        }
+    }
+
+    /// Prepares a `dataModel.*` write: refuses it while a group on another document owns model
+    /// changes (serializing writers), and captures the model state before a group on the active
+    /// document changes it for the first time, so that rollback restores the state after any
+    /// accepted change another document made while the group was open.
+    fn dax_mutation_state(&self, id: &str, active_doc: Option<u64>) -> Result<Option<DaxSnapshot>> {
+        if !(id.starts_with("dataModel.") && find_command(id).is_some_and(|spec| spec.journal)) {
+            return Ok(None);
+        }
+        if let Some(owner) = self.groups.iter().chain(self.closed_groups.iter()).find(|g| g.dax_changed && Some(g.doc) != active_doc) {
+            return Err(EngineError::Disabled(
+                id.to_string(),
+                format!("the action `{}` is holding Data Model changes; finish or stop it first", owner.label),
+            ));
+        }
+        Ok((self.groups.iter().any(|g| Some(g.doc) == active_doc && !g.dax_changed))
+            .then(|| (self.dax_model.clone(), self.dax_metadata.clone(), self.dax_view.clone())))
+    }
+
+    /// Marks a group on the active document as owning its first Data Model change, keeping the
+    /// state from just before that change as its rollback point.
+    fn note_dax_group_change(&mut self, active_doc: Option<u64>, snapshot: &Option<DaxSnapshot>) {
+        let Some((model, metadata, view)) = snapshot else { return };
+        for group in self.groups.iter_mut().filter(|group| Some(group.doc) == active_doc && !group.dax_changed) {
+            group.dax_model = model.clone();
+            group.dax_metadata = metadata.clone();
+            group.dax_view = view.clone();
+            group.dax_changed = true;
         }
     }
 
