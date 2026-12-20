@@ -337,9 +337,11 @@ impl Ctx for FnCtx<'_, '_> {
     fn date_system(&self) -> gridcraft_core::DateSystem {
         self.ev.host.workbook().date_system
     }
-    /// Expose the workbook runtime region to DATEVALUE and TIMEVALUE.
     fn region(&self) -> &gridcraft_core::Region {
         self.ev.host.workbook().region
+    }
+    fn unavailable_function(&self) -> CellError {
+        self.ev.unavailable_function()
     }
     fn now_serial(&self) -> f64 {
         self.ev.host.now_serial()
@@ -435,6 +437,10 @@ impl<'h> Evaluator<'h> {
 
     pub(crate) fn track_unavailable(&mut self) {
         self.track_unavailable = true;
+    }
+
+    fn unavailable_function(&self) -> CellError {
+        if self.track_unavailable { CellError::UnavailableFunction } else { CellError::Name }
     }
 
     /// Gives this evaluation `work` units instead of [`EVAL_WORK`] (never more than that).

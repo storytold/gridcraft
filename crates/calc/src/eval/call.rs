@@ -340,8 +340,7 @@ impl<'h> Evaluator<'h> {
         let Some(spec) = gridcraft_functions::lookup(name) else {
             // A defined name holding a LAMBDA, or a LET-bound lambda. `Walk::collect` in
             // `eval/special.rs` follows such a call as a name lookup by the same rule.
-            let missing = if self.track_unavailable { CellError::UnavailableFunction } else { CellError::Name };
-            return match self.name_or_error(name, missing) {
+            return match self.name_or_error(name, self.unavailable_function()) {
                 Ev::L(l) => self.apply_lambda(&l, args),
                 Ev::V(Value::Error(x)) => err(x),
                 _ => err(CellError::Name),

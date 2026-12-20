@@ -1618,6 +1618,33 @@ fn text_function() {
 }
 
 #[test]
+fn numberstring_recalculates_korean_invoice() {
+    let mut t = T::new();
+    t.wb.region = gridcraft_core::region::lookup("ko-KR");
+    t.set("E36", "0");
+    t.set("A1", r##"=IF(E36=0,"","금액 : "&NUMBERSTRING(E36,1)&"원정 (￦ "&TEXT(E36,"#,##0")&")")"##);
+    assert_eq!(t.get("A1"), Value::from(""));
+    t.set("E36", "5273");
+    assert_eq!(t.get("A1"), Value::from("금액 : 오천이백칠십삼원정 (￦ 5,273)"));
+}
+
+#[test]
+fn numberstring_retains_saved_text_only_for_unavailable_variants() {
+    let mut t = T::new();
+    t.wb.region = gridcraft_core::region::lookup("zh-CN");
+    t.set("A1", "1");
+    let cell = Cell { value: Value::text("saved"), ..Cell::formula(Formula::new("=NUMBERSTRING(30000,A1)")) };
+    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), cell);
+    assert_eq!(t.calc.recalc_all_with_saved_unavailable(&mut t.wb), [((0, c("B1")), crate::SavedFormulaReason::UnknownFunction)]);
+    assert_eq!(t.get("B1"), Value::from("saved"));
+    t.wb.region = gridcraft_core::region::lookup("ko-KR");
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("B1"), Value::from("삼만"));
+    t.set("A1", "2");
+    assert_eq!(t.get("B1"), Value::from("saved"));
+}
+
+#[test]
 fn long_operator_chains() {
     let mut t = T::new();
     t.set("A1", "1");
