@@ -411,12 +411,13 @@ fn store_cached_layers(p: &Painter, key: u64, layers: Vec<CachedLayer>, pixels: 
         projected <= CACHE_SIZE && total + pixels <= MAX_CACHE_PIXELS
     };
     while !fits(count, total) {
-        // Only layers from an earlier frame are reclaimable: evicting one this frame still
-        // draws makes the working set alternate between effect and plain text on identical frames.
+        // Only layers untouched since the previous frame are reclaimable: the previous frame's
+        // layers may still be visited in this frame, so evicting one would make identical frames
+        // alternate between effect and plain text.
         let Some(old) = cache
             .entries
             .iter()
-            .filter(|(entry_key, entry)| **entry_key != key && entry.last_frame < frame)
+            .filter(|(entry_key, entry)| **entry_key != key && entry.last_frame + 1 < frame)
             .min_by_key(|(_, entry)| entry.last_frame)
             .map(|(entry_key, _)| *entry_key)
         else {
@@ -851,6 +852,85 @@ mod tests {
         );
         assert_eq!(frames[2], frames[3], "identical frames draw the same labels with effects");
         assert!(frames[2].iter().any(|drawn| *drawn), "effects paint");
+    }
+
+    #[test]
+    fn previous_frame_layers_are_not_evicted_before_the_frame_visits_they_might_be_used() {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let mut out = ctx.run_ui(input, |ui| {
+            let p = ui.painter().clone();
+            let frame = p.ctx().cumulative_frame_nr();
+            for key in 0..CACHE_SIZE as u64 {
+                store_cached_layers(&p, key, Vec::new(), 0, frame);
+            }
+        });
+        out.textures_delta.clear();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let mut out = ctx.run_ui(input, |ui| {
+            let p = ui.painter().clone();
+            let frame = p.ctx().cumulative_frame_nr();
+            store_cached_layers(&p, 100, Vec::new(), 0, frame);
+            assert!(
+                (0..CACHE_SIZE as u64).all(|key| cached_layers(&p, key, frame).is_some()),
+                "last frame's layers stay cached for the rest of this frame"
+            );
+            assert!(cached_layers(&p, 100, frame).is_none(), "a new layer does not evict a previous-frame layer");
+        });
+        out.textures_delta.clear();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let mut out = ctx.run_ui(input, |ui| {
+            let p = ui.painter().clone();
+            let frame = p.ctx().cumulative_frame_nr();
+            store_cached_layers(&p, 100, Vec::new(), 0, frame);
+        });
+        out.textures_delta.clear();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+        let mut out = ctx.run_ui(input, |ui| {
+            let p = ui.painter().clone();
+            let frame = p.ctx().cumulative_frame_nr();
+            store_cached_layers(&p, 100, Vec::new(), 0, frame);
+            assert!(cached_layers(&p, 100, frame).is_some(), "a layer untouched for a full frame is reclaimable");
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn mixed_cost_labels_stay_stable_when_a_large_label_is_admitted() {
+        let ctx = egui::Context::default();
+        let specs: Vec<(u64, u64)> = vec![(0x6b01, 2_000_000), (0x6b02, 63_000_000), (0x6b03, 1_500_000)]
+            .into_iter()
+            .chain((0..30).map(|i| (0x6b10 + i, 100_000)))
+            .collect();
+        let mut frames: Vec<Vec<bool>> = Vec::new();
+        for _ in 0..4 {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+            let mut out = ctx.run_ui(input, |ui| {
+                let p = ui.painter().clone();
+                let frame = p.ctx().cumulative_frame_nr();
+                let mut drawn = Vec::new();
+                for (key, work) in &specs {
+                    if cached_layers(&p, *key, frame).is_some() {
+                        drawn.push(true);
+                    } else if spend_frame_budget(&p, frame, *work) {
+                        store_cached_layers(&p, *key, Vec::new(), 0, frame);
+                        drawn.push(true);
+                    } else {
+                        drawn.push(false);
+                    }
+                }
+                frames.push(drawn);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(frames[1].iter().all(|drawn| *drawn), "every mixed-cost label draws with its effect once the cache warmed: {:?}", frames[1]);
+        assert_eq!(frames[1], frames[2], "admitted large labels do not evict a cheaper label before it is visited");
+        assert_eq!(frames[2], frames[3], "identical mixed-cost frames draw the same labels");
     }
 
     #[test]

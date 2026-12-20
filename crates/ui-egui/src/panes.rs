@@ -245,6 +245,7 @@ fn chart_data_label_point_controls(
     ui: &mut Ui,
     chart: &gridcraft_engine::model::Chart,
     options: &mut gridcraft_engine::model::ChartDataLabels,
+    series: &mut std::collections::BTreeMap<usize, gridcraft_engine::model::ChartSeriesFormat>,
     point: usize,
 ) -> bool {
     let index = (point - 1) as u16;
@@ -308,7 +309,13 @@ fn chart_data_label_point_controls(
                 &hint,
                 crate::widgets::tr(ui, "Number Format"),
             ) {
-                spec.number_format = if code.trim().is_empty() { None } else { Some(code) };
+                if code.trim().is_empty() {
+                    spec.number_format = None;
+                } else {
+                    spec.number_format = Some(code);
+                    // An explicit format unlinks the point from its source cells.
+                    spec.number_format_linked = false;
+                }
                 changed = true;
             }
             ui.small(crate::widgets::tr(ui, "Examples: 0.00; 0%; 0.00E+00."));
@@ -318,6 +325,10 @@ fn chart_data_label_point_controls(
     }
     if clear {
         options.points.remove(&index);
+        for style in series.values_mut() {
+            style.label_points.remove(&index);
+        }
+        series.retain(|_, style| *style != gridcraft_engine::model::ChartSeriesFormat::default());
         changed = true;
     }
     changed
@@ -1450,7 +1461,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 ChartElement::DataLabels if page == 1 => {
                     if label_point > 0 {
                         let options = format.data_label_options.get_or_insert_default();
-                        changed |= chart_data_label_point_controls(ui, chart, options, label_point);
+                        changed |= chart_data_label_point_controls(ui, chart, options, &mut format.series, label_point);
                     } else {
                         chart_section(ui, "Label Options", |ui| {
                             let mut on = chart.data_labels;
@@ -1572,6 +1583,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         }
     });
     if changed {
+        crate::chart_tools::sync_series_point_labels(&chart.format, &mut format);
         app.run_or_alert("chart.set", json!({"chart": id, "format": format}));
     }
     ui.separator();

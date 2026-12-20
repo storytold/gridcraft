@@ -297,7 +297,16 @@ pub(super) fn move_chart(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn format_series(s: &mut Session, p: &Json) -> Result<Json> {
     let idx = u32_param(p, "series").unwrap_or(0) as usize;
     let color = str_param(p, "color").and_then(Color::from_hex);
+    let reset = bool_param(p, "reset").unwrap_or(false);
     with_chart(s, p, |c| {
+        if reset {
+            // Reset Series clears the format overrides and the standalone colour in one edit.
+            c.format.series.remove(&idx);
+            if let Some(se) = c.series.get_mut(idx) {
+                se.color = None;
+            }
+            return Ok(());
+        }
         if let Some(se) = c.series.get_mut(idx) {
             se.color = color;
         }

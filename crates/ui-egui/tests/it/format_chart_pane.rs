@@ -952,6 +952,8 @@ fn deleting_a_data_label_point_writes_delete_true() {
 
 #[test]
 fn clearing_a_data_label_point_removes_its_override() {
+
+
     let (mut h, id) = open_pane();
     select_element(&mut h, "Chart Area", "Data Labels");
     pick_point(&mut h, "Point 2");
@@ -969,6 +971,82 @@ fn clearing_a_data_label_point_removes_its_override() {
     h.run_steps(2);
     let options = chart_format(&h, id).data_label_options.expect("the options remain");
     assert!(!options.points.contains_key(&1), "the point override is gone");
+    assert_eq!(chart_set_count(&h), sets + 1, "clearing is one chart.set");
+}
+
+#[test]
+fn committing_a_point_number_format_unlinks_it_from_the_source() {
+    let (mut session, id) = chart_session("line");
+    session
+        .execute(
+            "chart.set",
+            json!({"chart": id, "format": {
+                "data_label_options": {"number_format": "0.0", "points": {"1": {"number_format_linked": true}}}
+            }}),
+        )
+        .unwrap();
+    let mut h = crate::support::harness(session, 4);
+    open_pane_on(&mut h, id);
+    select_element(&mut h, "Chart Area", "Data Labels");
+    pick_point(&mut h, "Point 2");
+    retype_focused(&mut h, "Number Format", "0.00");
+    let point = chart_format(&h, id)
+        .data_label_options
+        .expect("the point options stay")
+        .points
+        .get(&1)
+        .cloned()
+        .expect("point 2 keeps its override");
+    assert_eq!(point.number_format.as_deref(), Some("0.00"), "the explicit code is written");
+    assert!(!point.number_format_linked, "committing an explicit format clears source linkage");
+}
+
+#[test]
+fn point_label_edits_and_clears_remove_series_local_overrides() {
+    let (mut session, id) = chart_session("line");
+    session
+        .execute(
+            "chart.set",
+            json!({"chart": id, "format": {
+                "data_label_options": {"show_value": true},
+                "series": {
+                    "0": {"label_points": {"1": {"show_value": false, "position": "above"}}},
+                    "1": {"label_points": {"1": {"position": "above"}}}
+                }
+            }}),
+        )
+        .unwrap();
+    let mut h = crate::support::harness(session, 4);
+    open_pane_on(&mut h, id);
+    select_element(&mut h, "Chart Area", "Data Labels");
+    pick_point(&mut h, "Point 2");
+    h.get_all_by_role(Role::ComboBox)
+        .find(|node| node.rect().left() > 800.0 && node.value().as_deref() == Some("Automatic"))
+        .expect("the point page offers a Position selector")
+        .click_accesskit();
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Button, "Above")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the position list offers Above")
+        .click_accesskit();
+    h.run_steps(3);
+    let format = chart_format(&h, id);
+    let options = format.data_label_options.expect("the point options stay");
+    assert_eq!(options.points[&1].position.as_deref(), Some("above"), "the edited position is written");
+    let series0 = format.series.get(&0).expect("series 0 keeps its untouched show flag");
+    assert_eq!(series0.label_points[&1].position, None, "the edited position clears the stale series-local position");
+    assert_eq!(series0.label_points[&1].show_value, Some(false), "untouched series-local fields stay isolated");
+    assert!(format.series.get(&1).is_none(), "a series override emptied by the edit disappears");
+
+    let sets = chart_set_count(&h);
+    h.get_all_by_role_and_label(Role::Button, "Clear point label")
+        .find(|node| node.rect().left() > 800.0)
+        .expect("the point page offers Clear point label")
+        .click_accesskit();
+    h.run_steps(2);
+    let format = chart_format(&h, id);
+    assert!(!format.data_label_options.expect("the options remain").points.contains_key(&1), "the chart-wide point override is gone");
+    assert!(format.series.get(&0).is_none_or(|style| !style.label_points.contains_key(&1)), "clear drops the series-local override too");
     assert_eq!(chart_set_count(&h), sets + 1, "clearing is one chart.set");
 }
 

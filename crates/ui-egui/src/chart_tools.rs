@@ -1,7 +1,7 @@
 //! Chart tools facade: shared selection snapshot and stable crate-level entry points.
 use crate::SheetApp;
 use crate::chartview::ChartElement;
-use gridcraft_engine::model::{Chart, ChartFormat, ChartKind, LegendPos};
+use gridcraft_engine::model::{Chart, ChartFormat, ChartKind, ChartPointLabels, ChartSeriesFormat, LegendPos};
 
 mod menus;
 
@@ -38,6 +38,91 @@ pub(crate) fn text_role(element: ChartElement) -> Option<&'static str> {
     }
 }
 
+/// Clears one point label's style while keeping its content switches and delete decision.
+fn reset_point_label_style(label: &mut ChartPointLabels) {
+    label.position = None;
+    label.number_format = None;
+    label.number_format_linked = false;
+    label.fill = Default::default();
+    label.text = Default::default();
+}
+
+/// Clears the formatting of data labels (chart-wide, per-point and series-local overrides) while
+/// preserving content settings: the show switches and each point's delete decision.
+pub(crate) fn reset_data_labels(format: &mut ChartFormat) {
+    format.text.remove("data_labels");
+    if let Some(options) = format.data_label_options.as_mut() {
+        options.fill = Default::default();
+        options.text = Default::default();
+        options.position = None;
+        options.number_format = None;
+        options.points.retain(|_, label| {
+            reset_point_label_style(label);
+            *label != ChartPointLabels::default()
+        });
+        if options.is_default() {
+            format.data_label_options = None;
+        }
+    }
+    format.series.retain(|_, style| {
+        style.label_points.retain(|_, label| {
+            reset_point_label_style(label);
+            *label != ChartPointLabels::default()
+        });
+        *style != ChartSeriesFormat::default()
+    });
+}
+
+/// Clears the series-local point overrides whose chart-wide value the user changed, so a
+/// chart-wide edit takes effect while untouched series-local fields stay isolated.
+pub(crate) fn sync_series_point_labels(before: &ChartFormat, after: &mut ChartFormat) {
+    let before_points = before.data_label_options.as_ref().map(|options| &options.points);
+    let Some(options) = after.data_label_options.as_ref() else { return };
+    for (index, point) in &options.points {
+        let previous = before_points.and_then(|points| points.get(index));
+        if previous == Some(point) {
+            continue;
+        }
+        let old = previous.cloned().unwrap_or_default();
+        for style in after.series.values_mut() {
+            let Some(local) = style.label_points.get_mut(index) else { continue };
+            if old.delete != point.delete {
+                local.delete = None;
+            }
+            if old.show_value != point.show_value {
+                local.show_value = None;
+            }
+            if old.show_series_name != point.show_series_name {
+                local.show_series_name = None;
+            }
+            if old.show_category_name != point.show_category_name {
+                local.show_category_name = None;
+            }
+            if old.show_percentage != point.show_percentage {
+                local.show_percentage = None;
+            }
+            if old.show_legend_key != point.show_legend_key {
+                local.show_legend_key = None;
+            }
+            if old.position != point.position {
+                local.position = None;
+            }
+            if old.number_format != point.number_format || old.number_format_linked != point.number_format_linked {
+                local.number_format = None;
+                local.number_format_linked = false;
+            }
+            if old.fill != point.fill {
+                local.fill = Default::default();
+            }
+            if old.text != point.text {
+                local.text = Default::default();
+            }
+            style.label_points.retain(|_, label| *label != ChartPointLabels::default());
+        }
+    }
+    after.series.retain(|_, style| *style != ChartSeriesFormat::default());
+}
+
 /// Discards the selected element's explicit formatting, leaving every other element untouched.
 pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartElement) {
     match element {
@@ -53,10 +138,7 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
         ChartElement::Series(i) => {
             format.series.remove(&i);
         }
-        ChartElement::DataLabels => {
-            format.data_label_options = None;
-            format.text.remove("data_labels");
-        }
+        ChartElement::DataLabels => reset_data_labels(format),
         ChartElement::XAxis => {
             format.x_axis.line = Default::default();
             format.x_axis.tick_line = Default::default();

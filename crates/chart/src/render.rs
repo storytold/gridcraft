@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
 use gridcraft_model::{
-    Chart, ChartGradient, ChartKind, ChartPattern, ChartPictureFill, ChartSurface, ChartTextFormat, LegendPos, LineDash, QuartileMethod, Theme,
-    TrendlineKind,
+    Chart, ChartDataLabels, ChartGradient, ChartKind, ChartPattern, ChartPictureFill, ChartSurface, ChartTextFormat, LegendPos, LineDash, QuartileMethod,
+    Theme, TrendlineKind,
 };
 
 use crate::axis::{Fmt, Scale, clean, configured_scale, fixed_scale, nice_scale};
@@ -105,6 +105,39 @@ pub(crate) struct PointLabel<'a> {
     pub text_format: Option<&'a ChartTextFormat>,
     /// Whether a legend-key swatch precedes the text.
     pub legend_key: bool,
+}
+
+/// The label backdrop a point draws: the point's own surface merged over the chart-wide label
+/// surface, so a point that only adds an effect keeps the inherited fill and border. A point's
+/// fill family replaces the inherited one as a whole; its effects replace the inherited effects
+/// when it sets any.
+fn label_surface(point: Option<&PointLabel>, options: Option<&ChartDataLabels>) -> Option<ChartSurface> {
+    let inherited = options.map(|o| &o.fill).filter(|surface| !surface.is_default());
+    let own = point.and_then(|label| label.fill);
+    match (inherited, own) {
+        (None, None) => None,
+        (Some(base), None) => Some(base.clone()),
+        (None, Some(own)) => Some(own.clone()),
+        (Some(base), Some(own)) => {
+            let mut merged = base.clone();
+            if own.fill.is_some() || own.gradient.is_some() || own.pattern.is_some() || own.picture.is_some() {
+                merged.fill = own.fill;
+                merged.gradient = own.gradient.clone();
+                merged.pattern = own.pattern.clone();
+                merged.picture = own.picture.clone();
+            }
+            if own.border.is_some() {
+                merged.border = own.border;
+            }
+            if own.border_width.is_some() {
+                merged.border_width = own.border_width;
+            }
+            if !own.effects.is_default() {
+                merged.effects = own.effects.clone();
+            }
+            Some(merged)
+        }
+    }
 }
 
 /// Joins the data-label parts the effective (chart-wide plus point) options enable. `None` means
@@ -359,9 +392,10 @@ impl Ctx<'_> {
         let text = if style.caps { s.to_uppercase() } else { s.to_string() };
         let size = style.size.unwrap_or(size);
         let bold = style.bold.unwrap_or(false);
-        let surface = point
-            .and_then(|label| label.fill)
-            .or_else(|| self.format.data_label_options.as_ref().map(|o| &o.fill).filter(|surface| !surface.is_default()));
+        // A point's label surface is merged over the chart-wide label surface field by field, so a
+        // point that only adds an effect keeps the inherited backdrop and border.
+        let merged_surface = label_surface(point, self.format.data_label_options.as_ref());
+        let surface = merged_surface.as_ref();
         // An explicit text colour wins; otherwise an opaque label fill decides the readable colour
         // instead of the caller's default (an outside label's grey would vanish on a grey fill).
         let color = style.color.unwrap_or_else(|| {

@@ -4168,6 +4168,42 @@ fn point_flags_replace_the_chart_wide_parts() {
 }
 
 #[test]
+fn a_point_label_effect_keeps_the_chart_wide_label_backdrop() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.format.data_label_options = Some(ChartDataLabels {
+        number_format: Some("0".into()),
+        fill: ChartSurface { fill: Some([255, 0, 0, 255]), ..Default::default() },
+        points: [(
+            1,
+            ChartPointLabels {
+                fill: ChartSurface {
+                    effects: gridcraft_model::ChartEffects {
+                        outer_shadow: Some(gridcraft_model::ChartShadow {
+                            color: Some([0, 0, 0, 128]),
+                            blur: Some(2.0),
+                            distance: Some(2.0),
+                            direction: Some(45.0),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    });
+    let prims = render(&c, &column_data(), 640.0, 400.0, &ApproxMeasure);
+    let red = prims.iter().filter(|p| matches!(p, Prim::Rect { fill: Some([255, 0, 0, 255]), .. })).count();
+    assert_eq!(red, 3, "the point's effect-only surface keeps the inherited red backdrop on all three labels");
+}
+
+#[test]
 fn point_number_format_position_and_fill_override_the_chart() {
     let mut c = chart(ChartKind::ColumnClustered);
     c.title = None;

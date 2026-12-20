@@ -474,6 +474,94 @@ fn size_fields_read_and_write_inches() {
     assert_eq!(edit.1["height"], json!(200.0), "the untouched Height travels with it");
 }
 
+/// Selects a chart element in the ribbon's Current Selection combo.
+fn select_current_selection(h: &mut Harness, label: &str) {
+    h.get_all_by_role(Role::ComboBox)
+        .find(|node| node.value().as_deref() == Some("Chart Area"))
+        .expect("the Current Selection combo starts on the chart area")
+        .click();
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Button, label)
+        .find(|node| node.rect().top() < 200.0)
+        .unwrap_or_else(|| panic!("Current Selection offers {label}"))
+        .click_accesskit();
+    h.run_steps(3);
+}
+
+/// The chart `id` in `session`'s active sheet.
+fn h_state_chart(session: &Session, id: u32) -> gridcraft_engine::model::Chart {
+    session.active().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().clone()
+}
+
+#[test]
+fn reset_to_match_style_resets_a_series_in_one_undo_step() {
+    let (mut session, id) = session_with_chart();
+    session.execute("chart.set", json!({"chart": id, "format": {"series": {"0": {"line_width": 3.0}}}})).unwrap();
+    session.execute("chart.formatSelection", json!({"chart": id, "series": 0, "color": "#123456"})).unwrap();
+    let before = h_state_chart(&session, id);
+    let mut h = harness(session);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    select_current_selection(&mut h, "Series 1 — Sales");
+    h.state_mut().session.journal.clear();
+    h.get_by_label("Reset to Match Style").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.journal.len(), 1, "the complete series reset is one undoable edit");
+    assert!(
+        h.state().session.journal.iter().any(|(cmd, p)| cmd == "chart.formatSelection" && p["reset"] == json!(true)),
+        "the reset runs as the series reset command"
+    );
+    let after = h_state_chart(&h.state().session, id);
+    assert_eq!(after.series[0].color, None, "the standalone color is cleared");
+    assert!(after.format.series.get(&0).is_none(), "the series format overrides are cleared");
+    h.state_mut().session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(h_state_chart(&h.state().session, id), before, "one Undo restores the whole series");
+}
+
+#[test]
+fn resetting_data_labels_clears_styles_but_keeps_content_settings() {
+    let (mut session, id) = session_with_chart();
+    session
+        .execute(
+            "chart.set",
+            json!({"chart": id, "format": {
+                "data_label_options": {
+                    "show_category_name": true,
+                    "position": "above",
+                    "fill": {"fill": [255, 0, 0, 255]},
+                    "points": {"1": {"delete": true, "position": "above", "fill": {"fill": [0, 0, 255, 255]}}}
+                },
+                "series": {"0": {"label_points": {
+                    "1": {"position": "above", "fill": {"fill": [0, 0, 255, 255]}},
+                    "2": {"delete": false}
+                }}}
+            }}),
+        )
+        .unwrap();
+    let mut h = harness(session);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    select_current_selection(&mut h, "Data Labels");
+    h.state_mut().session.journal.clear();
+    h.get_by_label("Reset to Match Style").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.journal.len(), 1, "label reset is one undoable edit");
+    let format = h_state_chart(&h.state().session, id).format;
+    let options = format.data_label_options.expect("content settings keep the options alive");
+    assert!(options.show_category_name, "content switches survive the reset");
+    assert_eq!(options.position, None, "the chart-wide position style is cleared");
+    assert!(options.fill.is_default(), "the chart-wide label backdrop is cleared");
+    let point = options.points.get(&1).expect("the point's delete decision keeps its entry");
+    assert_eq!(point.delete, Some(true), "per-point delete decisions survive the reset");
+    assert_eq!(point.position, None, "per-point label styles are cleared");
+    assert!(point.fill.is_default(), "per-point label backdrops are cleared");
+    let series = format.series.get(&0).expect("the series keeps its per-point content setting");
+    assert!(!series.label_points.contains_key(&1), "style-only series-local overrides are dropped");
+    assert_eq!(series.label_points.get(&2).and_then(|label| label.delete), Some(false), "series-local delete decisions survive");
+}
+
 #[test]
 fn reset_to_match_style_sends_one_chart_set() {
     let (mut session, id) = session_with_chart();
@@ -489,6 +577,7 @@ fn reset_to_match_style_sends_one_chart_set() {
     let chart = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap();
     assert_eq!(chart.format.chart_area.fill, None, "the selected element's explicit fill is cleared");
 }
+
 
 /// The Format tab at `width`, with its chart selected and the Format tab open.
 fn format_at(width: f32) -> Harness {

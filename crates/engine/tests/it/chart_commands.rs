@@ -208,6 +208,22 @@ fn rebuilding_series_resets_only_series_formats() {
 }
 
 #[test]
+fn resetting_a_series_clears_its_format_and_standalone_color_in_one_undo_step() {
+    let mut s = source();
+    styled(&mut s);
+    s.execute("chart.formatSelection", json!({"series":1,"color":"#123456"})).unwrap();
+    let before = chart(&s).clone();
+    assert_eq!(before.series[1].color, gridcraft_engine::model::Color::from_hex("#123456"));
+    assert_eq!(before.format.series.get(&1).and_then(|style| style.line_width), Some(2.0));
+    s.execute("chart.formatSelection", json!({"series":1,"reset":true})).unwrap();
+    let after = chart(&s).clone();
+    assert_eq!(after.series[1].color, None, "reset clears the standalone series color");
+    assert!(after.format.series.get(&1).is_none(), "reset clears the series format overrides");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(chart(&s), &before, "one Undo restores both the color and the format overrides");
+}
+
+#[test]
 fn format_selection_and_element_deletion_preserve_whole_chart_until_explicit_delete() {
     let mut s = source();
     styled(&mut s);
