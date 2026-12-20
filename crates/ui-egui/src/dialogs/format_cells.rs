@@ -55,7 +55,9 @@ fn gradient_color_button(ui: &mut egui::Ui, color: CellColor, theme: &Theme, nam
     (resp, picked)
 }
 
-fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n::Language, draft: &mut Draft) {
+/// Draws the No Fill/Solid/Gradient selector and applies the chosen mode, including an explicit
+/// click on Solid while a patterned fill is active. Returns the mode the body below should show.
+fn fill_mode_selector(ui: &mut egui::Ui, fill: &mut Fill, lang: crate::i18n::Language) -> usize {
     let was = if fill.is_gradient() {
         2
     } else if fill.pattern != PatternType::None {
@@ -100,6 +102,11 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             }
         }
     }
+    mode
+}
+
+fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n::Language, draft: &mut Draft) {
+    let mode = fill_mode_selector(ui, fill, lang);
     ui.add_space(4.0);
     match mode {
         0 => {
