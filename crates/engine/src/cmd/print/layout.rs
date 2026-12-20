@@ -123,35 +123,25 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     // at the object's own cell would print it at the page origin instead of at its column/row.
     let has_objects = !sh.charts.is_empty() || !sh.images.is_empty() || !sh.shapes.is_empty();
     let mut r = sh.used_range().or_else(|| has_objects.then(|| RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0))));
-    let mut grow = |a: &Anchor| {
+    // `depth` is the extrusion reach in view space (down and slightly right), zero for flat objects.
+    let mut grow = |a: &Anchor, depth: f64| {
         let x = sh.col_left(a.cell.col) + a.dx as f64;
         let y = sh.row_top(a.cell.row) + a.dy as f64;
-        let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64), sh.col_at(x + a.width.max(0.0) as f64));
+        let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64 + depth), sh.col_at(x + a.width.max(0.0) as f64 + depth * 0.35));
         let ar = RangeRef::new(a.cell, end);
         r = Some(r.map_or(ar, |u| u.union(&ar)));
     };
     for c in &sh.charts {
-        grow(&c.anchor);
+        grow(&c.anchor, 0.0);
     }
     for i in &sh.images {
-        grow(&i.anchor);
+        grow(&i.anchor, 0.0);
     }
     for s in &sh.shapes {
-        grow(&s.anchor);
         // A 3-D shape paints its extrusion beyond the anchor; the automatic range has to reach
         // it, or the body clip cuts the sides off. An explicit print area still wins above.
-        let Some(td) = &s.format.three_d else { continue };
-        let depth = f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0;
-        if depth <= 0.0 {
-            continue;
-        }
-        let a = &s.anchor;
-        let x = sh.col_left(a.cell.col) + a.dx as f64;
-        let y = sh.row_top(a.cell.row) + a.dy as f64;
-        // The extruder sends the copies down and slightly right in view space.
-        let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64 + depth), sh.col_at(x + a.width.max(0.0) as f64 + depth * 0.35));
-        let ar = RangeRef::new(a.cell, end);
-        r = Some(r.map_or(ar, |u| u.union(&ar)));
+        let depth = s.format.three_d.as_ref().map_or(0.0, |td| (f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0).max(0.0));
+        grow(&s.anchor, depth);
     }
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.
