@@ -152,7 +152,7 @@ function parseAddress(address: string): Address {
   let sheet: string | undefined;
   const bang = text.lastIndexOf("!");
   if (bang >= 0) {
-    sheet = text.slice(0, bang).trim().replace(/^'(.*)'$/, "$1");
+    sheet = text.slice(0, bang).trim().replace(/^'(.*)'$/, "$1").replace(/''/g, "'");
     text = text.slice(bang + 1).trim();
   }
   if (text === "") throw new Error('a range needs an address such as "A1:B2"');

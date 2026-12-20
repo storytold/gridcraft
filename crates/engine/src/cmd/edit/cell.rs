@@ -143,6 +143,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     // Both spellings take a string, number or boolean, as typed (#697).
     let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
+    let verbatim = bool_param(p, "verbatim").unwrap_or(false);
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
         && sh.is_protected()
@@ -221,7 +222,14 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             return Ok(Json::Null);
         }
-        let cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+        // `verbatim` keeps the text exactly as given, including a leading apostrophe (a mixed
+        // `setFormulas` matrix writes its constants this way).
+        let cell = if verbatim {
+            let style = cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
+            Some(Cell { value: gridcraft_core::cap_value(Value::text(input.as_str())), formula: None, style, py: None })
+        } else {
+            input_to_cell(&input, sheet, at, &mut cx.wb)?
+        };
         let sh = cx.sheet_mut(sheet)?;
         match cell {
             Some(c) => sh.set_cell(at, c),

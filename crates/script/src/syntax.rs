@@ -388,7 +388,7 @@ impl Scan {
             self.mode = top.return_mode;
             self.note('}');
         }
-        Ok((top.ch == '(' && top.control, top.ch == '}' && top.block))
+        Ok((top.ch == '(' && top.control, c == '}' && top.block))
     }
 
     fn finish(&mut self) -> Result<(), SyntaxError> {
@@ -473,6 +473,8 @@ mod tests {
         assert!(check("function main(){ for (const s of /\"/.exec(\"x\") || []) {} }").is_ok());
         // A statement block may be followed by a regex statement.
         assert!(check("function main(){ if(true) {} /\"/.test(\"x\"); }").is_ok());
+        // An object literal is an expression, so a following slash divides.
+        assert!(check("function main(){ const n = {} / 2; }").is_ok());
     }
 
     #[test]
