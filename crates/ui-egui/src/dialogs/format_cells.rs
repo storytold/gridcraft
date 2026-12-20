@@ -66,7 +66,9 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
         ui.selectable_value(&mut mode, 1, lang.tr("Solid"));
         ui.selectable_value(&mut mode, 2, lang.tr("Gradient"));
     });
-    if mode != was {
+    // Selecting Solid while a patterned fill is active must convert it even though both count as
+    // mode 1; merely opening the tab (same mode) leaves the pattern alone.
+    if mode != was || (mode == 1 && fill.pattern != PatternType::None && fill.pattern != PatternType::Solid) {
         match mode {
             0 => *fill = Fill::default(),
             1 => {

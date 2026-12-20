@@ -331,14 +331,18 @@ fn gradient_axis_samples(tiles: usize, knots: &[GradientStop], reverse: bool, mi
     // the cell. Dedupe first, then keep the `tiles` stops nearest a centre — the ones a centre
     // sample misrepresents most — so the sample count stays bounded at twice the tile count.
     let mut distances: Vec<(f64, f64)> = Vec::new();
+    // `stops` is sorted by position, so equal positions are adjacent: dedupe in one pass instead
+    // of scanning every earlier stop (which made a 400,000-stop import quadratic).
+    let mut last: Option<f64> = None;
     for stop in knots {
         let knot = if reverse { 1.0 - stop.position } else { stop.position };
         if knot <= 0.0 || knot >= 1.0 {
             continue;
         }
-        if distances.iter().any(|(_, k)| (*k - knot).abs() <= f64::EPSILON * 8.0) {
+        if last.is_some_and(|prev| (prev - knot).abs() <= f64::EPSILON * 8.0) {
             continue;
         }
+        last = Some(knot);
         let nearest = centre_at.iter().map(|c| (c - knot).abs()).fold(f64::INFINITY, f64::min);
         distances.push((nearest, knot));
     }

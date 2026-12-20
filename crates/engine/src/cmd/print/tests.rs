@@ -2027,7 +2027,7 @@ fn a_gradient_stop_just_past_a_centre_keeps_its_colour() {
         ],
     );
     let mut s = s();
-    s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+    // A blank cell: the text's own black must not stand in for the gradient's black band.
     s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": fill}})).unwrap();
     let (pdf, _) = pdf_of(&mut s, json!({"range": "A1"}));
     assert!(fill_colours(&pdf).contains(&[0.0, 0.0, 0.0]), "the 0.51 black band is painted");
