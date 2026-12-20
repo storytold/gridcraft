@@ -265,7 +265,8 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         let wrapper = xml.match_indices("AlternateContent").find_map(|(i, _)| {
             let lt = xml[..i].rfind('<')?;
             let name = &xml[lt + 1..i];
-            let element = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_' || c == '-');
+            // An unprefixed element has an empty name; a cell text leaves spaces or quotes here.
+            let element = name.chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_' || c == '-');
             (element && xml[..lt].trim_end().ends_with('>')).then_some(lt)
         });
         let pos = ["<oleObjects", "<controls", "<tableParts", "<extLst", "</worksheet>"]
