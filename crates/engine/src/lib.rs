@@ -897,9 +897,7 @@ impl Session {
         self.check_enabled(id, spec)?;
         // A debugger whose undo group something else ended locks nothing any more (`macro.debug`
         // itself says that the run had ended).
-        if id != "macro.debug" {
-            macros::debug::drop_if_ended(self);
-        }
+        self.drop_ended_debugger(id);
         let query = !spec.journal && !spec.undoable;
         // While a macro is being debugged its undo group is open, and its workbook is locked:
         // between steps only the debugger, queries and commands that look around run there
@@ -940,14 +938,11 @@ impl Session {
         });
         let doc_uid = before.as_ref().map(|(uid, ..)| *uid);
         let requests_before = self.ui_requests.len();
-        let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
-        self.marks.extend(marked);
+        let marked = self.push_command_mark(doc_uid, start);
         self.depth = self.depth.saturating_add(1);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &params)));
         self.depth = self.depth.saturating_sub(1);
-        if marked.is_some() {
-            self.marks.pop();
-        }
+        self.pop_command_mark(marked);
         let result = match result {
             Ok(r) => r,
             Err(p) => {
@@ -1001,9 +996,7 @@ impl Session {
         // A command that fails leaves none of its own undo groups open (a `?` between
         // `group_begin` and `group_end`): each is rolled back as `group_rollback` does. Only a
         // command that succeeds keeps a group it opened (a debugger's start).
-        if result.is_err() {
-            self.rollback_groups_from(first_group);
-        }
+        self.rollback_if_failed(&result, first_group);
         if spec.journal && result.is_ok() {
             // A command that started recording is not part of the recording; one that stopped it
             // finds no recorder. A menu-style call that only opened a dialog (`file.open` with no
@@ -1257,6 +1250,34 @@ impl Session {
         let groups = &self.groups;
         for d in self.docs.iter_mut().filter(|d| !groups.iter().any(|g| g.doc == d.uid)) {
             trim_to_budget(&mut d.undo, UNDO_BYTES_LIMIT);
+        }
+    }
+
+    /// Drops a debugger whose undo group something else ended.
+    fn drop_ended_debugger(&mut self, id: &str) {
+        if id != "macro.debug" {
+            macros::debug::drop_if_ended(self);
+        }
+    }
+
+    /// Pushes the command's history mark; returns whether one was pushed.
+    fn push_command_mark(&mut self, doc: Option<u64>, start: Option<(bool, usize)>) -> bool {
+        let Some((doc, (_, len))) = doc.zip(start) else { return false };
+        self.marks.push((doc, len));
+        true
+    }
+
+    /// Pops the command's history mark when [`Self::push_command_mark`] pushed one.
+    fn pop_command_mark(&mut self, marked: bool) {
+        if marked {
+            self.marks.pop();
+        }
+    }
+
+    /// Rolls back the groups a failed command opened.
+    fn rollback_if_failed(&mut self, result: &Result<Json>, first_group: u64) {
+        if result.is_err() {
+            self.rollback_groups_from(first_group);
         }
     }
 
