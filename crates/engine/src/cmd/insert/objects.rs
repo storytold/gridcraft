@@ -82,7 +82,9 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     // that one when the picture does not decode or is larger than the renderer decodes (60 MP).
     if background {
         let decodes = image::load_from_memory(&data).is_ok();
-        let fits = crate::io::image_size(&data).is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= 60_000_000);
+        // The grid's texture decoder accepts 64 MP (floating_pictures::MAX_PIXELS): a picture it
+        // would refuse must not replace a background it can paint.
+        let fits = crate::io::image_size(&data).is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= 64_000_000);
         if !decodes || !fits {
             return Err(bad("insert.picture", "the background picture is not a valid image"));
         }

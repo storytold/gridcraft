@@ -308,6 +308,11 @@ fn worksheet_child_at(xml: &str, names: &[&str]) -> Option<usize> {
             continue;
         }
         let end = xml[p..].find('>').map(|e| p + e)?;
+        // The XML declaration `<?xml …?>` and comments `<!-- … -->` are not elements.
+        if xml[p..].starts_with("<?") || xml[p..].starts_with("<!") {
+            i = end + 1;
+            continue;
+        }
         let tag = &xml[p + 1..end];
         let self_closing = tag.ends_with('/');
         let name = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");

@@ -1327,7 +1327,9 @@ fn pivot_chart_dialog(app: &mut SheetApp) -> Dialog {
     // selection; preselect the active report here, else the first, so OK has a target.
     // The value submitted is always the row's numeric `id`: the engine reads a string
     // `pivot` as a name or a cell, so a report named `A1` would be taken for a cell.
-    if let Some(pivots) = list.as_array() {
+    // An empty list registers no report: the command then says it needs one instead of applying a
+    // chooser entry that was never offered.
+    if let Some(pivots) = list.as_array().filter(|l| !l.is_empty()) {
         // A recorded numeric choice is an id: comparing it with a row's name first could match a
         // row that has no name at all. Ids govern; a name is only for a caller that sent one.
         let matched = d.values.get("pivot").and_then(|sel| match sel {
@@ -1376,11 +1378,15 @@ fn recommended_pivot_tables_dialog(app: &mut SheetApp) -> Option<Dialog> {
     // the dialog pins that range: a selection change while it stays open then applies the same
     // suggestion the user saw instead of one from a different list.
     let source = recs.get("source").cloned().unwrap_or(Json::Null);
-    let mut d = Dialog::custom("recommendedPivotTables", "Recommended PivotTables", json!({"apply": 0, "source": source}));
-    // Pin the suggestion that is shown, not only its index: OK must apply what the list displays
-    // even when a value changes type while the dialog stays open.
-    if let Some(first) = recs.get("suggestions").and_then(Json::as_array).and_then(|l| l.first()).cloned() {
-        d.values.insert("suggestion".into(), first);
+    let mut d = Dialog::custom("recommendedPivotTables", "Recommended PivotTables", json!({"source": source}));
+    // A list with no suggestion registers no choice: OK then asks the engine for the list instead
+    // of applying index 0, which names nothing. Otherwise the dialog pins what it shows, not only
+    // its index, so a type change while it stays open cannot make OK apply another suggestion.
+    if let Some(suggestions) = recs.get("suggestions").and_then(Json::as_array).filter(|l| !l.is_empty()) {
+        d.values.insert("apply".into(), json!(0));
+        if let Some(first) = suggestions.first().cloned() {
+            d.values.insert("suggestion".into(), first);
+        }
     }
     d.command = Some("insert.recommendedPivotTables");
     d.result = Some(recs);

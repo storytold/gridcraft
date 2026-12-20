@@ -50,15 +50,13 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
                 }
             }
         });
-        let effects = small_button(ui, Icon::Sparkline, "Effects", "Theme effects", true);
+        // `pageLayout.themeEffects` records a preset name but no chart style follows it yet: the
+        // control is shown unavailable with the reason instead of pretending to work (AGENTS.md:
+        // no placeholder behaviour presented as supported).
+        let effects = ui
+            .add_enabled(false, egui::Button::new(app.ui.language.tr("Effects")))
+            .on_disabled_hover_text(app.ui.language.tr("Chart style presets are not available yet"));
         control_keytip(app, ui, &effects, "pageLayout.themeEffects");
-        // `pageLayout.themeEffects` records the preset name but no chart style follows it yet, so
-        // the button does not offer Subtle/Medium/Intense: a choice that changes nothing is worse
-        // than no choice. Its keytip (PTE) still reaches the control, which runs the command.
-        let forced = invoke(app, "pageLayout.themeEffects");
-        if effects.clicked() || forced {
-            act(app, "pageLayout.themeEffects", json!({}));
-        }
     });
     sep(ui);
     let m = big_button(ui, Icon::Margins, "Margins", "Margins", true);
