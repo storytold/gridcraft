@@ -11,6 +11,7 @@ use gridcraft_dax::{Binder, BoundExpr, Evaluator, FilterContext, Literal, Scalar
 const DATE_TABLE: usize = 0;
 const DATE_COLUMN: usize = 0;
 const YEAR_COLUMN: usize = 1;
+const MONTH_COLUMN: usize = 3;
 const SALES_TABLE: usize = 1;
 const AMOUNT_COLUMN: usize = 1;
 
@@ -377,6 +378,24 @@ fn range_filters_override_other_filters_on_the_date_table() {
     assert_eq!(eval_with("CALCULATE([Sales Amount], PREVIOUSYEAR('Date'[Date]))", year(2024)), Scalar::Decimal(150.0));
     // The replacement clears only inherited filters: a sibling argument of the same call stays.
     assert_eq!(eval_with("CALCULATE([Sales Amount], SAMEPERIODLASTYEAR('Date'[Date]), 'Date'[Quarter] = 1)", year(2024)), Scalar::Decimal(30.0));
+}
+
+#[test]
+fn range_filters_override_other_date_filters_when_the_columns_have_no_declared_type() {
+    // A model document may omit column types. The date key is then judged by its stored values,
+    // so the shifted window still replaces the Year and Month slicers instead of intersecting.
+    let mut untyped = model();
+    for table in &mut untyped.tables {
+        for column in &mut table.columns {
+            column.data_type = None;
+        }
+    }
+    untyped.parse_formulas().expect("model parses");
+    let run = |source: &str, filters: FilterContext| evaluate_in(&untyped, source, filters).expect("expression evaluates");
+    assert_eq!(run("CALCULATE([Sales Amount], SAMEPERIODLASTYEAR('Date'[Date]))", year(2024)), Scalar::Decimal(150.0));
+    let mut march_2024 = year(2024);
+    march_2024.set(DATE_TABLE, MONTH_COLUMN, [ScalarKey::from(&Scalar::Integer(3))]);
+    assert_eq!(run("CALCULATE([Sales Amount], PREVIOUSMONTH('Date'[Date]))", march_2024), Scalar::Decimal(300.0));
 }
 
 #[test]
