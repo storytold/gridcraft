@@ -1416,7 +1416,13 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
         if let Some(orientation) = scale.child_val("orientation") {
             options.reversed = orientation == "maxMin";
         }
-        options.logarithmic = scale.child("logBase").is_some();
+        // `logBase` is only meaningful on a value axis. Omitted on one, the native linear
+        // scaling clears the stored flag; a category axis keeps the extension value.
+        if scale.child("logBase").is_some() {
+            options.logarithmic = true;
+        } else if a.name == "valAx" {
+            options.logarithmic = false;
+        }
     }
     options.major_unit = a.child_val("majorUnit").and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).or(options.major_unit);
     if let Some(v) = a.child_val("majorTickMark") {
