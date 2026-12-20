@@ -1156,7 +1156,23 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
         }
         merge_native_surface_with(&mut label.fill, d.child("spPr"), pictures);
         let native = text_props_from_part_with(d, pictures);
-        merge_text_props(&mut label.text, &native);
+        let mut overlay = native.clone();
+        // A native gradient with scheme-colour stops resolves against the default theme here
+        // (the chart reader has no workbook theme). When a stored gradient exists it carries the
+        // workbook's real colours, so keep it rather than overlaying that approximation.
+        if label.text.gradient.is_some() && text_gradient_uses_scheme(d) {
+            overlay.gradient = None;
+        }
+        merge_text_props(&mut label.text, &overlay);
+        // `cap` is a presence-sensitive property: an explicit `cap="none"` must clear a stored
+        // `caps=true`, while an absent attribute preserves it.
+        if let Some(caps) = stated_caps(d) {
+            label.text.caps = caps;
+        }
+        // An explicit empty `a:effectLst` clears stored effects; an absent list preserves them.
+        if part_states_effects(d) && native.effects.is_default() {
+            label.text.effects = Default::default();
+        }
     }
 }
 
@@ -1687,6 +1703,38 @@ pub(crate) fn merge_text_props(target: &mut gridcraft_model::ChartTextFormat, na
     if !native.effects.is_default() {
         target.effects = native.effects.clone();
     }
+}
+
+/// The capitalization a part's text properties explicitly state, when a layer carries `cap`.
+fn stated_caps(part: &El) -> Option<bool> {
+    let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
+    [
+        part.path(&["tx", "rich", "p", "r", "rPr"]),
+        part.path(&["tx", "rich", "p", "pPr", "defRPr"]),
+        txpr.and_then(|t| t.path(&["p", "pPr", "defRPr"])),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|rpr| rpr.attr("cap").map(|cap| cap == "all"))
+}
+
+/// Recursively looks for a `schemeClr` under a DrawingML colour element.
+fn contains_scheme_color(el: &El) -> bool {
+    el.children.iter().any(|child| child.name == "schemeClr" || contains_scheme_color(child))
+}
+
+/// Whether a part's nearest explicit text fill is a gradient with scheme-colour stops.
+fn text_gradient_uses_scheme(part: &El) -> bool {
+    let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
+    [
+        part.path(&["tx", "rich", "p", "r", "rPr"]),
+        part.path(&["tx", "rich", "p", "pPr", "defRPr"]),
+        txpr.and_then(|t| t.path(&["p", "pPr", "defRPr"])),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|rpr| rpr.child("gradFill"))
+    .is_some_and(contains_scheme_color)
 }
 
 /// Whether any text-property layer of a part states an `a:effectLst`, even an empty one.

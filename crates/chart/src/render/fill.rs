@@ -415,12 +415,16 @@ pub(crate) fn picture_prims_within(
     let (ax, ay) = tile_align(tile.align.as_deref());
     let ox = rect.x + ax * (rect.w - tw) + tile.offset_x.unwrap_or(0.0) / 100.0 * tw;
     let oy = rect.y + ay * (rect.h - th) + tile.offset_y.unwrap_or(0.0) / 100.0 * th;
-    // Tile indices whose box intersects the shape. Float-to-int casts saturate, and the budget
-    // stops a grid the shape cannot reasonably need.
-    let k0 = (((rect.x - ox) / tw).floor() as i64).max(-MAX_IMAGE_TILES);
-    let k1 = (((rect.right() - ox) / tw).ceil() as i64).min(MAX_IMAGE_TILES);
-    let l0 = (((rect.y - oy) / th).floor() as i64).max(-MAX_IMAGE_TILES);
-    let l1 = (((rect.bottom() - oy) / th).ceil() as i64).min(MAX_IMAGE_TILES);
+    // Tile indices whose box intersects the shape. Float-to-int casts saturate. The grid is
+    // refused as a whole when it needs more tiles than the limit: clamping the indices would
+    // silently drop the tail and leave the rest of the slice blank.
+    let k0 = ((rect.x - ox) / tw).floor() as i64;
+    let k1 = ((rect.right() - ox) / tw).ceil() as i64;
+    let l0 = ((rect.y - oy) / th).floor() as i64;
+    let l1 = ((rect.bottom() - oy) / th).ceil() as i64;
+    if k1 - k0 > MAX_IMAGE_TILES as i64 || l1 - l0 > MAX_IMAGE_TILES as i64 {
+        return None;
+    }
     let cap = (*remaining).min(MAX_IMAGE_TILES as usize);
     let mut out = Vec::new();
     for j in l0..l1 {
@@ -433,11 +437,6 @@ pub(crate) fn picture_prims_within(
         let v0 = ((y0 - ty) / th).clamp(0.0, 1.0);
         let v1 = ((y1 - ty) / th).clamp(0.0, 1.0);
         for k in k0..k1 {
-            if out.len() >= cap {
-                // A slice's picture fill is one unit: a partial tile set would leave the rest of
-                // the slice blank, so the caller keeps its solid fill instead.
-                return None;
-            }
             let tx = ox + k as f32 * tw;
             let x0 = tx.max(rect.x);
             let x1 = (tx + tw).min(rect.right());
@@ -465,9 +464,20 @@ pub(crate) fn picture_prims_within(
                 poly
             });
             // A tile outside the shape clips to nothing; emitting it would paint outside the
-            // slice once finalisation drops the empty clip.
-            if tile_clip.as_ref().is_some_and(|poly| poly.len() < 3) {
-                continue;
+            // slice once finalisation drops the empty clip. A three-point clip can still have no
+            // area (a tile corner touching a shape vertex), so test the area too.
+            if let Some(poly) = tile_clip.as_ref() {
+                let area: f32 = poly.iter().zip(poly.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+                if poly.len() < 3 || area.abs() <= 1e-6 {
+                    continue;
+                }
+            }
+            // Checked only for tiles that will actually be emitted, so an exact fit that ends in
+            // an out-of-slice cell is not rejected.
+            if out.len() >= cap {
+                // A slice's picture fill is one unit: a partial tile set would leave the rest of
+                // the slice blank, so the caller keeps its solid fill instead.
+                return None;
             }
             out.push(image(x0, y0, x1 - x0, y1 - y0, cropped.then_some(source), tile_clip));
         }
