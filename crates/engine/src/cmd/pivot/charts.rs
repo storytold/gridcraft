@@ -166,9 +166,15 @@ pub(super) fn recommended(s: &mut Session, p: &Json) -> Result<Json> {
     // The dialog sends the suggestion it showed: a value that changes type while it stays open
     // would otherwise make the index name a different suggestion.
     let pick = match p.get("suggestion") {
-        // A pinned suggestion applies while it is still one the list shows; otherwise the index is
-        // the only thing left that names what the user saw.
-        Some(sug) if sug.is_object() && list.iter().any(|s| s == sug) => sug.clone(),
+        // A pinned suggestion must still be one the list shows: falling back to the index would
+        // insert a recipe the caller never saw.
+        Some(sug) if sug.is_object() => {
+            if list.iter().any(|s| s == sug) {
+                sug.clone()
+            } else {
+                return Err(bad("insert.recommendedPivotTables", "the suggestion is no longer available; open Recommended PivotTables again"));
+            }
+        }
         _ => list.get(apply as usize).cloned().ok_or_else(|| bad("insert.recommendedPivotTables", "no suggestion with that index"))?,
     };
     let mut q = json!({
