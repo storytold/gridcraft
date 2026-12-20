@@ -435,7 +435,10 @@ fn read_sheet_background(cx: &mut Ctx<'_>, root: &crate::xml::El, rels: &[crate:
         id,
         anchor: gridcraft_model::Anchor::default(),
         data: data.into(),
-        mime: crate::drawing::mime_for(&rel.target).to_string(),
+        mime: match crate::drawing::mime_for(&rel.target) {
+            "application/octet-stream" => crate::drawing::mime_from_bytes(&data).to_string(),
+            mime => mime.to_string(),
+        },
         alt: "Sheet background".into(),
     });
     sheet.background = Some(id);

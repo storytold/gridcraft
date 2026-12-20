@@ -126,6 +126,24 @@ pub fn dml_color(e: &El) -> Option<Color> {
     None
 }
 
+/// The type the bytes themselves declare, for a part whose name does not say it (`background.bin`
+/// with an `image/bmp` content type): the writer must not rename BMP bytes to a `.png` part.
+pub(crate) fn mime_from_bytes(data: &[u8]) -> &'static str {
+    if data.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if data.starts_with(&[0xFF, 0xD8]) {
+        "image/jpeg"
+    } else if data.starts_with(b"GIF8") {
+        "image/gif"
+    } else if data.starts_with(b"BM") {
+        "image/bmp"
+    } else if data.starts_with(b"RIFF") {
+        "image/webp"
+    } else {
+        "application/octet-stream"
+    }
+}
+
 pub(crate) fn mime_for(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {

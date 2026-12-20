@@ -428,6 +428,12 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                         app.dialog = Some(d);
                         return err(e);
                     }
+                    // A picture dialog names the worksheet it was opened on: confirming it after
+                    // switching sheets must not insert the picture (or the background) elsewhere.
+                    if d.view_target.is_some() && d.view_target != app.view_key() {
+                        app.dialog = Some(d);
+                        return err("the dialog was opened on another sheet: open it again there");
+                    }
                     let params = crate::dialogs::build_params(&d);
                     let home = app.ui_window();
                     let r = d.validate_page_setup_target(app).and_then(|()| app.run(cmd, params));
