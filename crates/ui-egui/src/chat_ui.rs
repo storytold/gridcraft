@@ -509,7 +509,7 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
         let line = match typing.as_slice() {
             [] => String::new(),
             [one] => format!("{} {}", one, lang.tr("is typing…")),
-            [a, _b] => format!("{} {} {}", a, lang.tr("and"), lang.tr("are typing…")),
+            [a, b] => format!("{} {} {} {}", a, lang.tr("and"), b, lang.tr("are typing…")),
             _ => lang.tr("Several people are typing…").to_string(),
         };
         ui.label(egui::RichText::new(line).font(theme::ui_font(11.5)).italics().color(t.text_dim));

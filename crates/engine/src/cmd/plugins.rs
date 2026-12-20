@@ -475,7 +475,7 @@ pub fn emit_opened_before_calc(path: &str, id: &str) {
 /// 5 s for the plugins (best effort).
 pub fn quitting(s: &Session) {
     for d in s.documents() {
-        if let Some(p) = &d.path {
+        if let Some(p) = d.path.as_ref().or(d.open_source.as_ref()) {
             emit(gridcraft_plugin::events::DOCUMENT_CLOSED, p, None, Some(&d.session_id()));
         }
     }

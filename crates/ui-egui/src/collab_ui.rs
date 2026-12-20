@@ -671,7 +671,7 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
         ui.add_space(10.0);
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let add_ins = ui
-                .add(egui::Button::new(egui::RichText::new(format!("  {}  ", lang.tr("Add-ins…"))).color(Color32::WHITE)).fill(t.accent))
+                .add(egui::Button::new(egui::RichText::new(format!("  {}  ", lang.tr("Add-ins…"))).color(t.on_accent)).fill(t.accent))
                 .on_hover_text("Automate › Add-ins: install an add-in from GitHub or a folder");
             if add_ins.clicked() {
                 *open = false;
@@ -715,7 +715,7 @@ pub fn share_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut crate::dialogs::Dia
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let primary =
-                |ui: &mut Ui, text: &str| ui.add(egui::Button::new(egui::RichText::new(format!("  {text}  ")).color(Color32::WHITE)).fill(t.accent));
+                |ui: &mut Ui, text: &str| ui.add(egui::Button::new(egui::RichText::new(format!("  {text}  ")).color(t.on_accent)).fill(t.accent));
             let (first, second) = if join { ("join", "share") } else { ("share", "join") };
             for (i, which) in [first, second].into_iter().enumerate() {
                 let ok = if which == "share" { can_share } else { can_join };

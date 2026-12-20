@@ -3838,6 +3838,9 @@ fn external_functions_are_called_with_values_and_tracked_as_dependents() {
     let calls = f.calls.load(std::sync::atomic::Ordering::Relaxed);
     t.set("D9", "1");
     assert_eq!(f.calls.load(std::sync::atomic::Ordering::Relaxed), calls);
+    // A LAMBDA tail call reaches the same external registry as a direct call.
+    t.set("B4", "=LAMBDA(x,TEST.EXTSUM(x))(4)");
+    assert_eq!(t.num("B4"), 4.0);
     // Too many arguments, and an unregistered name.
     t.set("B2", "=TEST.EXTSUM(1,2,3,4)");
     assert_eq!(t.get("B2"), Value::Error(CellError::Value));

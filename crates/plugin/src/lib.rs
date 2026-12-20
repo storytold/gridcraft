@@ -1226,11 +1226,11 @@ pub fn install(manifest: Manifest, dir: PathBuf) -> Result<Arc<Plugin>, String> 
     for f in &manifest.functions {
         let ours = previous.as_ref().is_some_and(|p| p.manifest.functions.iter().any(|g| g.name == f.name));
         let taken = list().into_iter().find(|p| p.manifest.id != manifest.id && p.enabled() && p.manifest.functions.iter().any(|g| g.name == f.name));
-        if !ours && (gridcraft_calc::is_known_function(&f.name) || taken.is_some()) {
-            return Err(match taken {
-                Some(p) => format!("function {} is already provided by plugin {}", f.name, p.manifest.id),
-                None => format!("function {} is a built-in function", f.name),
-            });
+        if let Some(p) = taken {
+            return Err(format!("function {} is already provided by plugin {}", f.name, p.manifest.id));
+        }
+        if !ours && gridcraft_calc::is_known_function(&f.name) {
+            return Err(format!("function {} is a built-in function", f.name));
         }
     }
     if previous.is_some() {
