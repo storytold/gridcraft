@@ -382,6 +382,7 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
         source,
         clip,
         fallback: None,
+        decorative: false,
     };
     let Some(tile) = picture.tile.as_ref() else {
         return Some(vec![image(rect.x, rect.y, rect.w, rect.h, (crop != full).then_some(crop), clip)]);

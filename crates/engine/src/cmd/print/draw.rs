@@ -193,7 +193,7 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 let (px, py) = xf.p(*cx, *cy);
                 pg.circle(px, py, r * k, fill.map(blend), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
             }
-            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback } => {
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback, decorative: _ } => {
                 // The PDF backend clips rectangles only, so a polygon mask is baked into the
                 // picture's alpha plane at print resolution; note it once per chart.
                 if clip.as_ref().is_some_and(|c| c.len() >= 3) && !clip_note {
@@ -832,7 +832,19 @@ mod image_tests {
     }
 
     fn image_prim_bytes(data: std::sync::Arc<Vec<u8>>, mime: &str, alpha: f32, source: Option<[f32; 4]>) -> gridcraft_chart::Prim {
-        gridcraft_chart::Prim::Image { x: 10.0, y: 20.0, w: 50.0, h: 50.0, data, mime: mime.into(), alpha, source, clip: None, fallback: None }
+        gridcraft_chart::Prim::Image {
+            x: 10.0,
+            y: 20.0,
+            w: 50.0,
+            h: 50.0,
+            data,
+            mime: mime.into(),
+            alpha,
+            source,
+            clip: None,
+            fallback: None,
+            decorative: false,
+        }
     }
 
     fn image_prim(mime: &str, alpha: f32, source: Option<[f32; 4]>) -> gridcraft_chart::Prim {
@@ -885,6 +897,7 @@ mod image_tests {
             source: None,
             clip: Some(vec![[10.0, 20.0], [60.0, 20.0], [10.0, 70.0]]),
             fallback: None,
+            decorative: false,
         };
         let text = String::from_utf8_lossy(&render(&[clipped])).into_owned();
         // The picture and the soft mask built from its polygon are both image objects; the
@@ -906,6 +919,7 @@ mod image_tests {
             source: None,
             clip: Some(vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]),
             fallback: None,
+            decorative: false,
         };
         let text = String::from_utf8_lossy(&render(&[covered])).into_owned();
         assert_eq!(text.matches("/Subtype /Image").count(), 1, "no pixel loses opacity: {text}");

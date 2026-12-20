@@ -246,6 +246,7 @@ impl Mask {
             source: None,
             clip: None,
             fallback,
+            decorative: fallback.is_none(),
         })
     }
 }

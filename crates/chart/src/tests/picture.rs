@@ -60,7 +60,7 @@ fn a_bar_picture_is_one_image_prim_for_the_bar_rect() {
     let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
     let found = images(&prims);
     assert_eq!(found.len(), 1, "one picture, one image primitive: {found:?}");
-    let Prim::Image { x, y, w, h, data: bytes, mime, alpha, source, clip, fallback: _ } = found[0] else { return };
+    let Prim::Image { x, y, w, h, data: bytes, mime, alpha, source, clip, fallback: _, decorative: _ } = found[0] else { return };
     let eps = 0.01;
     assert!((x - expected[0]).abs() < eps && (y - expected[1]).abs() < eps, "{x},{y} vs {expected:?}");
     assert!((w - expected[2]).abs() < eps && (h - expected[3]).abs() < eps, "{w},{h} vs {expected:?}");
@@ -120,6 +120,7 @@ fn raster_masks_a_picture_by_its_clip_polygon() {
         source: None,
         clip: Some(clip),
         fallback: None,
+        decorative: false,
     };
     let background = [0, 0, 255, 255];
     let pixels = rasterize(&[prim], 10, 10, background);
@@ -216,6 +217,7 @@ fn raster_paints_the_picture_into_the_centre_pixel() {
         source: None,
         clip: None,
         fallback: None,
+        decorative: false,
     };
     let pixels = rasterize(&[prim], 10, 10, [0, 0, 0, 255]);
     assert_eq!(pixels.len(), 10 * 10 * 4);
@@ -237,6 +239,7 @@ fn raster_composites_the_picture_alpha_over_the_background() {
         source: None,
         clip: None,
         fallback: None,
+        decorative: false,
     };
     let pixels = rasterize(&[prim], 4, 4, [255, 255, 255, 255]);
     assert_eq!(pixels.first(), Some(&255), "red stays");
@@ -273,7 +276,19 @@ fn raster_decodes_gif_bmp_and_tiff_pictures() {
     ] {
         assert!(format.reading_enabled(), "{mime} decoding is not compiled in");
         let data = Arc::new(gridcraft_model::b64::decode(b64).unwrap_or_default());
-        let prim = Prim::Image { x: 0.0, y: 0.0, w: 4.0, h: 4.0, data, mime: mime.into(), alpha: 1.0, source: None, clip: None, fallback: None };
+        let prim = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 4.0,
+            h: 4.0,
+            data,
+            mime: mime.into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
+            fallback: None,
+            decorative: false,
+        };
         let pixels = rasterize(&[prim], 4, 4, [0, 0, 0, 255]);
         let centre = (2 * 4 + 2) * 4;
         assert_eq!(pixels.get(centre..centre + 4), Some(&[255, 0, 0, 255][..]), "{mime}");
@@ -294,6 +309,7 @@ fn raster_skips_pictures_in_formats_it_cannot_decode() {
         source: None,
         clip: None,
         fallback: None,
+        decorative: false,
     };
     let pixels = rasterize(&[prim], 2, 2, [7, 8, 9, 255]);
     assert!(pixels.chunks(4).all(|p| p == [7, 8, 9, 255]), "the background is untouched: {pixels:?}");
@@ -314,6 +330,7 @@ fn a_clipped_image_shows_the_matching_part_of_its_source() {
         source: None,
         clip: None,
         fallback: None,
+        decorative: false,
     };
     let clipped = crate::render::finalize(vec![left], 10.0, 10.0);
     let Prim::Image { source, w, .. } = &clipped[0] else { panic!("the image survives clipping: {:?}", clipped[0]) };

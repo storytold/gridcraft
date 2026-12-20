@@ -117,6 +117,9 @@ pub enum Prim {
         /// Solid colour to use when the PDF image budget refuses a replacement-filter image.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fallback: Option<Rgba>,
+        /// A raster effect overlay (shadow/glow/reflection) whose padded canvas is not a hit target.
+        #[serde(default)]
+        decorative: bool,
     },
     /// Text anchored at `(x, y)` per `align`/`valign`, rotated by `rotation` radians about the anchor.
     Text {

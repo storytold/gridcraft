@@ -163,9 +163,9 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
         style.solid_fill().or_else(|| style.pattern.as_ref().and_then(pattern::mid_color)).or_else(|| style.gradient.as_ref().map(fill::mid_color));
     // An unfilled plot area stays transparent; filtering must not turn it into a white panel.
     let fill_color = solid.unwrap_or([0, 0, 0, 0]);
-    // An automatic glow still needs a visible colour when the plot itself has no fill.
-    let effect_fill =
-        if fill_color[3] == 0 && style.effects.reflection.is_none() { style.effects.glow.as_ref().map_or(fill_color, |_| WHITE) } else { fill_color };
+    // An automatic glow/reflection on an unfilled plot uses the chart background colour, so it
+    // stays visible without painting a white panel inside the plot.
+    let effect_fill = if fill_color[3] == 0 { chart.format.chart_area.fill.unwrap_or(WHITE) } else { fill_color };
     let shape = effects::Shape::Rect { x: plot.x, y: plot.y, w: plot.w, h: plot.h };
     ctx.out.extend(effects::backdrop(&shape, effect_fill, &style.effects, &mut ctx.raster));
     let stroke = (width > 0.0).then_some((style.border.unwrap_or(GRID), width));
