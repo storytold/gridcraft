@@ -1159,9 +1159,20 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
         let mut overlay = native.clone();
         // A native gradient with scheme-colour stops resolves against the default theme here
         // (the chart reader has no workbook theme). When a stored gradient exists it carries the
-        // workbook's real colours, so keep it rather than overlaying that approximation.
-        if label.text.gradient.is_some() && text_gradient_uses_scheme(d) {
-            overlay.gradient = None;
+        // workbook's real colours: keep those stops but take the native angle/path, which are
+        // theme-independent.
+        if text_gradient_uses_scheme(d)
+            && let Some(stored) = label.text.gradient.take()
+        {
+            match overlay.gradient.take().filter(|gradient| gradient.stops.len() == stored.stops.len()) {
+                Some(mut gradient) => {
+                    for (stop, old) in gradient.stops.iter_mut().zip(&stored.stops) {
+                        stop.color = old.color;
+                    }
+                    overlay.gradient = Some(gradient);
+                }
+                None => label.text.gradient = Some(stored),
+            }
         }
         merge_text_props(&mut label.text, &overlay);
         // `cap` is a presence-sensitive property: an explicit `cap="none"` must clear a stored

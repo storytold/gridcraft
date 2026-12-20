@@ -467,8 +467,11 @@ pub(crate) fn picture_prims_within(
             // slice once finalisation drops the empty clip. A three-point clip can still have no
             // area (a tile corner touching a shape vertex), so test the area too.
             if let Some(poly) = tile_clip.as_ref() {
-                let area: f32 = poly.iter().zip(poly.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
-                if poly.len() < 3 || area.abs() <= 1e-6 {
+                // Absolute terms: a self-intersecting mask whose lobes cancel has zero signed
+                // area but still paints (even-odd fill), so only a degenerate point/line mask
+                // is rejected.
+                let area: f32 = poly.iter().zip(poly.iter().cycle().skip(1)).map(|(a, b)| (a[0] * b[1] - b[0] * a[1]).abs()).sum();
+                if poly.len() < 3 || area <= 1e-6 {
                     continue;
                 }
             }
