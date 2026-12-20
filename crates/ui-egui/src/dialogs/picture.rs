@@ -108,6 +108,11 @@ pub(super) fn from_picture(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, co
     d.values.insert("at".into(), json!(at));
     d.command = Some("data.insertPictureTable");
     ok_cancel(ui, confirm, open);
+    // A controller batch injected before this preview was installed may contain Enter/OK; do
+    // not let it confirm the uncommitted cells on the frame that opens them.
+    if app.picture_confirm_blocked {
+        *confirm = false;
+    }
 }
 
 /// The rows OK sends: empty edges are trimmed here, not while the person edits, so unused cells

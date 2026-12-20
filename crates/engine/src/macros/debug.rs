@@ -298,7 +298,7 @@ fn start(s: &mut Session, p: &Json, only_listed: bool) -> Result<Json> {
     }
     let name = p.get("name").and_then(Json::as_str).filter(|n| !n.trim().is_empty()).ok_or_else(|| bad("missing `name`"))?;
     let b = super::run::begin(s, name, p)?;
-    if crate::file_access::current().is_some() && crate::macros::command_steps(&b.mac.steps).iter().any(|(id, _, _)| *id == "data.fromPicture") {
+    if crate::file_access::current().is_some() && crate::macros::command_steps(&b.mac.steps).iter().any(|(_, id, _)| *id == "data.fromPicture") {
         if let Some(key) = &b.new_approval {
             s.macro_approvals.remove(key);
         }

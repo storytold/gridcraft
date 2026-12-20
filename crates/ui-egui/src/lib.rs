@@ -292,6 +292,9 @@ pub struct SheetApp {
     /// Whether the control channel queued synthetic input still being applied (a controller's
     /// click or key): clipboard acquisition may not ride on it.
     pub control_input: bool,
+    /// The preview opened this frame: its OK/Enter must wait for the next frame when a
+    /// controller batch was already injected.
+    pub(crate) picture_confirm_blocked: bool,
     /// Agents in this window through the ArtCraft Launcher's switch; `None` without a settings
     /// folder, in a nightly and in tests.
     #[cfg(not(target_arch = "wasm32"))]

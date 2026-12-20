@@ -108,6 +108,11 @@ impl SheetApp {
     /// Show the preview, or ask for a picture when the command ran without one.
     pub(crate) fn show_picture_dialog(&mut self, params: Json) -> Result<(), String> {
         if params.get("rows").and_then(Json::as_array).is_some() {
+            // Do not open the preview over controller input already in flight: its release could
+            // otherwise be consumed as a click after the queue is cleared.
+            if self.control_input || !self.synthetic.is_empty() {
+                return Err("Wait for the pending controller input to finish before opening From Picture's preview.".into());
+            }
             // A control request can switch the engine's target without loading that window's
             // interface: a preview then belongs to a window this app is not showing, and must
             // not replace its dialog from here.
@@ -135,6 +140,7 @@ impl SheetApp {
             self.synthetic_pending = false;
             self.control_input = false;
             self.shots.reject_all("screenshot failed: the From Picture preview holds uncommitted cells");
+            self.picture_confirm_blocked = true;
             self.dialog = Some(crate::dialogs::Dialog::custom("fromPicture", "From Picture", params));
             Ok(())
         } else {
