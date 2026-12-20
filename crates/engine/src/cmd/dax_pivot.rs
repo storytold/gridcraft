@@ -569,7 +569,7 @@ fn read_generated_measures(s: &Session, pivot: &str) -> std::collections::BTreeS
         let at = from + found + "<gc:generated name=\"".len();
         let Some(value) = body.get(at..).and_then(|rest| rest.split('"').next()) else { break };
         if !value.is_empty() {
-            out.insert(value.to_ascii_lowercase());
+            out.insert(decode_entities(value).to_ascii_lowercase());
         }
         from = at + value.len();
     }
@@ -1876,19 +1876,25 @@ fn measures_identify_embedded(
     model: &DataModel,
     measure_count: usize,
     embedded: &gridcraft_dax::model_file::ModelData,
-    generated: &std::collections::BTreeSet<String>,
+    generated: &BTreeMap<String, (String, String)>,
 ) -> bool {
     let session = model.measures.get(..measure_count.min(model.measures.len())).unwrap_or(&model.measures);
     let session_has = |name: &str| session.iter().any(|measure| measure.name.trim().eq_ignore_ascii_case(name));
+    let formula = |text: &str| normalize_formula(text.trim().trim_start_matches('='));
     let embedded_measures: Vec<_> = embedded
         .measures
         .iter()
-        .filter(|measure| !(generated.iter().any(|name| name.eq_ignore_ascii_case(&measure.name)) && !session_has(&measure.name)))
+        .filter(|measure| {
+            let Some((table, generated_formula)) = generated.get(&measure.name.to_ascii_lowercase()) else {
+                return true;
+            };
+            session_has(&measure.name)
+                || !(measure.table.trim().eq_ignore_ascii_case(table.trim()) && formula(&measure.formula) == formula(generated_formula))
+        })
         .collect();
     if session.len() != embedded_measures.len() {
         return false;
     }
-    let formula = |text: &str| normalize_formula(text.trim().trim_start_matches('='));
     session.iter().all(|measure| {
         let Some(embedded) = embedded_measures.iter().find(|candidate| candidate.name.eq_ignore_ascii_case(measure.name.trim())) else {
             return false;
@@ -1902,10 +1908,23 @@ fn measures_identify_embedded(
 /// out of the session model. A saved pivot's cache names them and stores their SUM/COUNT/… formula,
 /// so a reload of the original JSON can still bind to the workbook by excluding exactly these
 /// definitions from the measure-identity check.
-fn generated_implicit_measures(s: &Session, parts: &[ModelPivotPartInfo]) -> std::collections::BTreeSet<String> {
-    let mut out = std::collections::BTreeSet::new();
+fn generated_implicit_measures(s: &Session, parts: &[ModelPivotPartInfo]) -> BTreeMap<String, (String, String)> {
+    let mut out = BTreeMap::new();
     for part in parts {
-        out.extend(read_generated_measures(s, &part.spec.name));
+        let marked = read_generated_measures(s, &part.spec.name);
+        if marked.is_empty() {
+            continue;
+        }
+        let formulas = measure_formulas(s, &part.spec.name);
+        for name in marked {
+            let Some(measure) = part.spec.measures.iter().find(|measure| measure.name.eq_ignore_ascii_case(&name)) else {
+                continue;
+            };
+            let Some(formula) = formulas.get(&name.to_ascii_lowercase()) else {
+                continue;
+            };
+            out.insert(name, (measure.table.clone(), formula.clone()));
+        }
     }
     out
 }
