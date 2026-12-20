@@ -55,8 +55,15 @@ fn mark_manual_hides(wb: &mut Workbook) {
         }
         // A collapsed outline owns its hidden detail rows too: clearing a filter must not reveal
         // them while the outline stays collapsed, as the in-session outline commands already say.
-        let outline_hidden: HashSet<u32> =
-            crate::outline::groups_with(&sh.rows, !sh.summary_below).into_iter().filter(|g| g.collapsed).flat_map(|g| g.start..=g.end).collect();
+        let outline_hidden: HashSet<u32> = crate::outline::groups_with(&sh.rows, !sh.summary_below)
+            .into_iter()
+            .filter(|g| {
+                // `collapsed` on the group only means every detail row is hidden; the summary
+                // row's marker is what says the outline hid them.
+                if g.has_summary() { sh.rows.get(&g.summary()).is_some_and(|s| s.collapsed) } else { g.collapsed }
+            })
+            .flat_map(|g| g.start..=g.end)
+            .collect();
         let manual: Vec<u32> = hidden.into_iter().filter(|r| !by_filter.contains(r) || outline_hidden.contains(r)).collect();
         if let Some(sh) = wb.sheet_mut(si) {
             for row in manual {

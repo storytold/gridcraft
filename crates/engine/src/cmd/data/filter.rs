@@ -56,14 +56,32 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
 
     if has {
         return edit(s, |cx| {
+            // Reveal only rows the removed sheet filter hid. Rows a retained table filter excludes
+            // and rows hidden by hand stay hidden.
+            let af = cx.wb.sheet(sheet).and_then(|sh| sh.autofilter.clone());
+            let retained: Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> = cx
+                .wb
+                .sheet(sheet)
+                .map(|sh| sh.tables.iter().filter(|t| !t.filter.is_empty()).filter_map(|t| t.filter_range().map(|r| (r, t.filter.clone()))).collect())
+                .unwrap_or_default();
+            let excluded: HashSet<u32> = match cx.wb.sheet(sheet) {
+                Some(sh) => retained.iter().flat_map(|(r, c)| criteria_hide_rows(&cx.wb, sh, *r, c)).collect(),
+                None => HashSet::new(),
+            };
+            let reveal: Vec<u32> = af
+                .as_ref()
+                .map(|a| {
+                    (a.range.start.row.saturating_add(1)..=a.range.end.row)
+                        .filter(|r| {
+                            cx.wb.sheet(sheet).is_some_and(|sh| sh.rows.get(r).is_some_and(|i| i.hidden && !i.manual)) && !excluded.contains(r)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let sh = cx.sheet_mut(sheet)?;
-            // Reveal only rows the filter hid; rows hidden by hand or by a collapsed group stay hidden.
-            let filtered: Vec<u32> = sh.rows.keys().copied().filter(|r| sh.is_row_filtered(*r)).collect();
             sh.autofilter = None;
-            for r in filtered {
-                if let Some(info) = sh.rows.get_mut(&r)
-                    && !info.manual
-                {
+            for r in reveal {
+                if let Some(info) = sh.rows.get_mut(&r) {
                     info.hidden = false;
                 }
             }
@@ -727,13 +745,31 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     apply_criteria_range(wb, sheet, af.range, &af.criteria);
 }
 
-/// Re-evaluates every active filter on the sheet (the sheet AutoFilter and each table's criteria)
-/// after a structural edit moved its rows: filter-held visibility follows the records, not the row
-/// numbers they used to have. Manually hidden rows stay hidden.
-pub(crate) fn reapply_sheet_filters(wb: &mut Workbook, sheet: usize) {
-    let Some(specs) = wb.sheet(sheet).map(collect_sheet_filters) else { return };
-    for (range, criteria) in specs {
-        apply_criteria_range(wb, sheet, range, &criteria);
+/// Re-evaluates the filters an inserted row block moved (columns `c0..=c1`, rows at or below
+/// `start`): filter-held visibility follows the records, not the row numbers they used to have.
+/// Exclusions are combined before any row changes, so a later filter cannot reveal a row an
+/// earlier one excludes; manually hidden rows stay hidden.
+pub(crate) fn reapply_moved_sheet_filters(wb: &mut Workbook, sheet: usize, c0: u32, c1: u32, start: u32) {
+    let Some(mut specs) = wb.sheet(sheet).map(collect_sheet_filters) else { return };
+    specs.retain(|(r, _)| r.start.col <= c1 && r.end.col >= c0 && r.end.row >= start);
+    if specs.is_empty() {
+        return;
+    }
+    let Some((hide, covered)) = wb.sheet(sheet).map(|sh| {
+        let hide: HashSet<u32> = specs.iter().flat_map(|(r, c)| criteria_hide_rows(wb, sh, *r, c)).collect();
+        let covered: HashSet<u32> = specs.iter().flat_map(|(r, _)| r.start.row.saturating_add(1)..=r.end.row).collect();
+        (hide, covered)
+    }) else {
+        return;
+    };
+    let Some(sh) = wb.sheet_mut(sheet) else { return };
+    for row in covered {
+        if let Some(info) = sh.rows.get_mut(&row) {
+            if info.manual {
+                continue;
+            }
+            info.hidden = hide.contains(&row);
+        }
     }
 }
 

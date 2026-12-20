@@ -117,6 +117,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
                     && af.range.start.row == t.range.start.row
                     && t.range.contains_range(&af.range)
                     && t.range.start.col == af.range.start.col
+                    && t.range.end.col == af.range.end.col
                     && t.data_range().is_none_or(|data| af.range.end.row >= data.end.row)
                 {
                     t.filter = af.criteria.clone();

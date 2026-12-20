@@ -306,7 +306,12 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                 }
                 // The shift moved other records (and any filtered table below) down: their filters
                 // must hide the same records again, not the rows those records used to sit on.
-                crate::cmd::data::reapply_sheet_filters(&mut cx.wb, si);
+                // Without the Filtering grant the reapply would change row visibility the sheet
+                // owner did not allow, so it is left as the merge base had it.
+                let may_filter = cx.wb.sheet(si).and_then(|sh| sh.protection.as_ref()).is_none_or(|p| p.autofilter);
+                if may_filter {
+                    crate::cmd::data::reapply_moved_sheet_filters(&mut cx.wb, si, c0, c1, start);
+                }
                 inserted = true;
             }
         } else {

@@ -2982,6 +2982,32 @@ fn a_reopened_file_keeps_an_outline_hidden_row_a_filter_also_hides() {
     assert!(sh.is_row_hidden(2) && sh.is_row_hidden(3), "the collapsed outline keeps its detail hidden");
 }
 
+/// An outline group that is not collapsed does not own detail rows a filter hid: clearing the
+/// filter must reveal them.
+#[test]
+fn a_reopened_file_does_not_treat_a_filters_hidden_outline_rows_as_manual() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"], ["c"], ["d"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A5", "header": true, "name": "T"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.tables[0].filter = vec![(0, gridcraft_model::FilterCriterion::Values { values: vec!["a".into()], blanks: false, identities: vec![] })];
+        // Rows 3 and 4 are grouped but the group is open; the filter hid them.
+        for row in 2..=3 {
+            let e = sh.rows.entry(row).or_default();
+            e.hidden = true;
+            e.outline = 1;
+        }
+    }
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    s.execute("file.open", json!({"name": "t.xlsx", "base64": r["base64"].as_str().unwrap()})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(2) && !sh.is_row_hidden(3), "the filter's own rows come back");
+}
+
 /// A filter only claims the hidden rows inside its own range: a row the user hid by hand in
 /// another table's rows stays the user's, so clearing that table's filter leaves it hidden.
 #[test]
@@ -3036,6 +3062,13 @@ fn data_filter_with_a_range_outside_the_selected_table_keeps_that_tables_filter(
     assert_eq!(sh.tables[0].filter.len(), 1, "the table's filter is not the range's target");
     assert!(sh.is_row_hidden(2), "the row it hid stays hidden");
     assert_eq!(sh.autofilter.as_ref().map(|a| a.range.a1()), Some("D1:D3".into()));
+    // Toggling the sheet filter off reveals only the rows it hid, not T's retained exclusion.
+    s.execute("data.filter", json!({"range": "D1:D3"})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert!(sh.autofilter.is_none(), "the sheet filter is off");
+    assert_eq!(sh.tables[0].filter.len(), 1, "the table's filter stays");
+    assert!(sh.is_row_hidden(2), "the row T excludes stays hidden");
 }
 
 /// A Top10 filter's threshold comes from every row it covers, so the row it hid is not read back

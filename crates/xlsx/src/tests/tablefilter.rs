@@ -102,6 +102,20 @@ fn sheet_autofilter_not_on_the_header_row_is_not_folded() {
 }
 
 #[test]
+fn a_sheet_filter_narrower_than_the_table_is_not_folded() {
+    // A filter over part of the table's columns has no table AutoFilter that covers the same
+    // columns: folding it would show buttons over columns the sheet filter never covered.
+    let mut wb = filtered("B2:B6", 0);
+    {
+        let s = wb.sheet_mut(0).unwrap();
+        s.tables[0].filter.clear();
+        s.tables[0].filter_button = false;
+    }
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert!(back.sheet(0).unwrap().tables[0].filter.is_empty(), "the narrower filter is not folded");
+}
+
+#[test]
 fn a_manual_hide_inside_a_filter_span_keeps_its_owner() {
     // A row hidden by hand that also fails the table's criteria has one `hidden` bit in the sheet;
     // the extension keeps the owner so a later filter clear does not reveal the user's hide.
