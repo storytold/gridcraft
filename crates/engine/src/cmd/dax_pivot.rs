@@ -199,9 +199,10 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
     // A named `replace` re-applies the pivot the workbook keeps under that name: find what its
     // previous report occupied so the edit can clear it before writing a report of another shape.
     let previous = match (replace, name) {
-        (true, Some(name)) => previous_report(s, name, &sheet, &new_cells)?,
+        (true, Some(name)) => previous_report(s, name)?,
         _ => None,
     };
+    let previous_fingerprint = report_fingerprint(&new_cells, |at| new_cells.value_at(at, &report));
 
     let (reply, package) = edit(s, |cx| {
         let sheet_index = cx.wb.sheet_index(&sheet).ok_or_else(|| bad(CMD, format!("no sheet named `{sheet}`")))?;
@@ -221,6 +222,15 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
             // are displayed values with no stored cell of their own. The commit is structural (a
             // full recalc), so its own `check_arrays` does not run: refuse an overlapping area
             // here, as editing one of those cells directly would be refused.
+            // A worksheet table owns its range structurally, whatever its cells contain: the
+            // ordinary PivotTable writer refuses this overlap too.
+            if let Some(table) = existing.tables.iter().find(|table| table.range.intersects(&area)) {
+                return Err(other(format!(
+                    "The PivotTable would overlap the table `{}` in {}. Choose a destination outside the table.",
+                    table.name,
+                    crate::pivot::quote_sheet(&sheet)
+                )));
+            }
             refuse_legacy_array(existing, &sheet, area)?;
             if let Some((cell, _)) = existing.cells.iter_range(area).find(|(at, cell)| new_cells.contains(*at) && !own(*at) && cell.has_content()) {
                 // `replace` overwrites only the cells of the PivotTable's own previous report, so
@@ -245,30 +255,23 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
             let old_sheet = cx.wb.sheet(index).ok_or_else(|| bad(CMD, format!("no sheet named `{}`", previous.sheet)))?;
             refuse_legacy_array(old_sheet, &previous.sheet, previous.area)?;
             let same_sheet = previous.sheet.eq_ignore_ascii_case(&sheet);
-            for (at, cell) in old_sheet.cells.iter_range(previous.area) {
-                // Cells the old report did not write, or same-sheet cells this replacement
-                // overwrites, need no verification. A move to another sheet overwrites nothing on
-                // this one, even at the same coordinates.
-                if !previous.cells.contains(at) || (same_sheet && new_cells.contains(at)) {
-                    continue;
-                }
-                let expected = previous.expected.as_ref().and_then(|grid| {
-                    let row = at.row.saturating_sub(previous.area.start.row) as usize;
-                    let col = at.col.saturating_sub(previous.area.start.col) as usize;
-                    grid.get(row).and_then(|row| row.get(col))
-                });
-                let Some(expected) = expected else {
+            let needs_clear =
+                old_sheet.cells.iter_range(previous.area).any(|(at, _)| previous.cells.contains(at) && !(same_sheet && new_cells.contains(at)));
+            if needs_clear {
+                // Verify against the fingerprint the writer stored with the report, never against a
+                // render with today's model: an unchanged report must stay replaceable after a
+                // measure edit, and a user edit must never be approved by a coincidental re-render.
+                let Some(stored) = previous.fingerprint else {
                     return Err(other(format!(
-                        "The previous PivotTable report in {} can't be verified against the current data model, so its cell {} can't be cleared safely. Clear the old report or restore the model and try again.",
-                        crate::pivot::quote_sheet(&previous.sheet),
-                        at.a1()
+                        "The previous PivotTable report in {} has no stored write evidence, so it can't be cleared safely. Clear the old report or restore the model and try again.",
+                        crate::pivot::quote_sheet(&previous.sheet)
                     )));
                 };
-                if !report_cell_matches(cell, expected) {
+                let actual = report_fingerprint(&previous.cells, |at| old_sheet.cell(at).map(|cell| cell.value.clone()).unwrap_or(CoreValue::Empty));
+                if actual != stored {
                     return Err(other(format!(
-                        "{}!{} in the previous PivotTable report changed since it was written, so re-applying the PivotTable can't clear it safely. Clear that cell or restore the report, then try again.",
-                        crate::pivot::quote_sheet(&previous.sheet),
-                        at.a1()
+                        "{} in the previous PivotTable report changed since it was written, so re-applying the PivotTable can't clear it safely. Clear those cells or restore the report, then try again.",
+                        crate::pivot::quote_sheet(&previous.sheet)
                     )));
                 }
             }
@@ -310,6 +313,7 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
         // cache field, where Office forbids `formula`): the readback can prove which column an
         // implicit measure summarizes even when the workbook has no model database.
         store_measure_formulas(&mut cx.wb, &spec);
+        store_report_fingerprint(&mut cx.wb, &spec, previous_fingerprint);
         let bytes = if package {
             Some(gridcraft_xlsx::write_xlsx(&cx.wb).map_err(|error| other(format!("the workbook could not be written: {error}")))?)
         } else {
@@ -481,6 +485,54 @@ fn store_measure_formulas(wb: &mut Workbook, spec: &ModelPivotSpec) {
 
 /// Inserts the measure-formula extension into the cache definition's `<extLst>`; `None` when the
 /// XML already carries it unchanged.
+const REPORT_FINGERPRINT_EXT_URI: &str = "{2D2C8F1B-6A4E-4B7A-9D3E-5F8C1A7B4E62}";
+
+/// Stores the fingerprint of the values this report wrote in its cache definition, so a later
+/// replacement can prove the cells are still the report's without re-rendering today's model.
+fn store_report_fingerprint(wb: &mut Workbook, spec: &ModelPivotSpec, fingerprint: u64) {
+    let Some(cache_part) = pivot_cache_part_for(wb, &spec.name) else { return };
+    let Some(preserved) = wb.preserved.as_mut() else { return };
+    let preserved = Arc::make_mut(preserved);
+    let Some(part) = preserved.parts.iter_mut().find(|part| part.name.eq_ignore_ascii_case(&cache_part)) else { return };
+    let Ok(xml) = std::str::from_utf8(&part.data) else { return };
+    if let Some(rewritten) = with_report_fingerprint(xml, fingerprint) {
+        part.data = Arc::from(rewritten.into_bytes());
+    }
+}
+
+/// The fingerprint stored in the named pivot's cache definition, when it carries one.
+fn read_report_fingerprint(s: &Session, pivot: &str) -> Option<u64> {
+    let d = s.doc().ok()?;
+    let cache_part = pivot_cache_part_for(&d.wb, pivot)?;
+    let preserved = d.wb.preserved.as_ref()?;
+    let part = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(&cache_part))?;
+    let xml = std::str::from_utf8(&part.data).ok()?;
+    let open = format!("<ext uri=\"{REPORT_FINGERPRINT_EXT_URI}\"");
+    let start = xml.find(&open)?;
+    let end = xml.get(start..)?.find("</ext>").map(|offset| start + offset)?;
+    let body = &xml[start..end];
+    let at = body.find("fingerprint=\"")? + "fingerprint=\"".len();
+    let value = body.get(at..)?.split('"').next()?;
+    value.parse().ok()
+}
+
+fn with_report_fingerprint(xml: &str, fingerprint: u64) -> Option<String> {
+    let ext = format!(
+        "<ext uri=\"{REPORT_FINGERPRINT_EXT_URI}\" xmlns:gc=\"https://gridcraft.app/xml/pivot-cache/report\"><gc:report fingerprint=\"{fingerprint}\"/></ext>"
+    );
+    let open = format!("<ext uri=\"{REPORT_FINGERPRINT_EXT_URI}\"");
+    let rewritten = if let Some(start) = xml.find(&open) {
+        let end = start + xml.get(start..)?.find("</ext>")? + "</ext>".len();
+        format!("{}{}{}", &xml[..start], ext, &xml[end..])
+    } else if let Some(close) = xml.rfind("</extLst>") {
+        format!("{}{}{}", &xml[..close], ext, &xml[close..])
+    } else {
+        let close = xml.rfind("</pivotCacheDefinition>")?;
+        format!("{}<extLst>{ext}</extLst>{}", &xml[..close], &xml[close..])
+    };
+    (rewritten != xml).then_some(rewritten)
+}
+
 fn with_measure_formulas(xml: &str, measures: &[(String, String)]) -> Option<String> {
     let mut ext = format!("<ext uri=\"{MEASURE_FORMULAS_EXT_URI}\" xmlns:gc=\"{MEASURE_FORMULAS_NS}\">");
     for (name, formula) in measures {
@@ -602,6 +654,7 @@ fn refuse_legacy_array(sheet: &Sheet, sheet_name: &str, area: RangeRef) -> Resul
 /// Whether a cell still holds the constant value the previous report wrote at its position: an
 /// empty expected cell has no content, and any other cell is that same value with no formula or
 /// Python code the user put there instead.
+#[allow(dead_code)]
 fn report_cell_matches(cell: &Cell, expected: &CoreValue) -> bool {
     if matches!(expected, CoreValue::Empty) {
         return !cell.has_content();
@@ -621,7 +674,9 @@ fn report_cell_matches(cell: &Cell, expected: &CoreValue) -> bool {
 struct PreviousReport {
     sheet: String,
     area: RangeRef,
-    expected: Option<Vec<Vec<CoreValue>>>,
+    /// Fingerprint of the values the previous report wrote, stored with its cache. `None` for a
+    /// foreign pivot: its cells cannot be proven safe to clear.
+    fingerprint: Option<u64>,
     cells: ReportCells,
 }
 
@@ -639,6 +694,36 @@ impl ReportCells {
         ReportCells { page_top, pages, body }
     }
 
+    /// Every cell the report wrote, in a stable order (page rows first, then the body).
+    fn for_each_cell(&self, mut visit: impl FnMut(CellRef)) {
+        for (row, cells) in self.pages.iter().enumerate() {
+            for (col, text) in cells.iter().enumerate() {
+                if !text.is_empty() {
+                    visit(CellRef::new(self.page_top.row + row as u32, self.page_top.col + col as u32));
+                }
+            }
+        }
+        for row in self.body.start.row..=self.body.end.row {
+            for col in self.body.start.col..=self.body.end.col {
+                visit(CellRef::new(row, col));
+            }
+        }
+    }
+
+    /// The value the report wrote at `at`, from its page rows and `body` grid.
+    fn value_at(&self, at: CellRef, body: &[Vec<CoreValue>]) -> CoreValue {
+        if let Some(row) = self.pages.get(at.row.saturating_sub(self.page_top.row) as usize)
+            && let Some(text) = row.get(at.col.saturating_sub(self.page_top.col) as usize)
+            && !text.is_empty()
+        {
+            return CoreValue::text(text.as_str());
+        }
+        body.get(at.row.saturating_sub(self.body.start.row) as usize)
+            .and_then(|row| row.get(at.col.saturating_sub(self.body.start.col) as usize))
+            .cloned()
+            .unwrap_or(CoreValue::Empty)
+    }
+
     fn contains(&self, at: CellRef) -> bool {
         if self.body.contains(at) {
             return true;
@@ -654,6 +739,7 @@ impl ReportCells {
 
     /// Whether every cell of `self` is overwritten by `new`: used to skip rendering the old report
     /// when the replacement covers all of it.
+    #[allow(dead_code)]
     fn covered_by(&self, new: &ReportCells) -> bool {
         new.body.contains(self.body.start)
             && new.body.contains(self.body.end)
@@ -668,7 +754,7 @@ impl ReportCells {
 /// The previous report of the named model PivotTable, from its kept definition's `<location ref>`
 /// (the reader only reports the body's top-left; the page fields above it take two rows each, as
 /// the writer lays them out) and a render of that definition against the session model.
-fn previous_report(s: &mut Session, name: &str, destination_sheet: &str, new_cells: &ReportCells) -> Result<Option<PreviousReport>> {
+fn previous_report(s: &mut Session, name: &str) -> Result<Option<PreviousReport>> {
     let Some(part) = read_pivots(s)?.into_iter().find(|part| part.spec.name.eq_ignore_ascii_case(name)) else {
         return Ok(None);
     };
@@ -683,18 +769,27 @@ fn previous_report(s: &mut Session, name: &str, destination_sheet: &str, new_cel
         return Ok(None);
     }
     let cells = ReportCells::new(CellRef::new(body.start.row.saturating_sub(page_rows), body.start.col), page_rows_for(&part.spec), body);
-    // When the new report covers every cell the old one wrote, nothing needs verification, so
-    // skip the render. A destination rectangle is not enough: it can cover cells beside the page
-    // captions that neither report writes.
-    let covered = part.sheet.eq_ignore_ascii_case(destination_sheet) && cells.covered_by(new_cells);
-    let expected = if covered { None } else { previous_grid(s, &part.spec, area) };
-    Ok(Some(PreviousReport { sheet: part.sheet, area, expected, cells }))
+    let fingerprint = read_report_fingerprint(s, &part.spec.name);
+    Ok(Some(PreviousReport { sheet: part.sheet, area, fingerprint, cells }))
+}
+
+/// FNV-1a over the report's written cells; the same walk over today's cells proves they are
+/// unchanged since the write, independent of any later model edit.
+fn report_fingerprint(cells: &ReportCells, value: impl Fn(CellRef) -> CoreValue) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    cells.for_each_cell(|at| mix(format!("{:?}", value(at)).as_bytes()));
+    hash
 }
 
 /// The content the previous report wrote over `area`: its page rows above the body, then the
-/// rendered grid. `None` when the kept definition can no longer be rendered against the session
-/// model — an implicit measure without cache metadata, a field or measure the model no longer has,
-/// or a render failure — so the caller never assumes cells it cannot verify are its own.
+/// rendered grid. Kept for the unit tests that exercise the renderer directly.
+#[allow(dead_code)]
 fn previous_grid(s: &mut Session, spec: &ModelPivotSpec, area: RangeRef) -> Option<Vec<Vec<CoreValue>>> {
     let pivot = pivot_from_spec(s.dax_model.as_ref()?, spec)?;
     let base = s.dax_model.as_ref()?.measures.len();
@@ -753,12 +848,23 @@ fn previous_grid(s: &mut Session, spec: &ModelPivotSpec, area: RangeRef) -> Opti
 fn pivot_from_spec(model: &DataModel, spec: &ModelPivotSpec) -> Option<PivotTable> {
     let values: Vec<String> = spec.values.iter().map(|value| value.measure.clone()).collect();
     let source = values.first()?.clone();
+    // The grouping table is the one the axes are bound against, not necessarily the table of the
+    // first Values measure (Power Pivot lets a constant measure over one table supply Values while
+    // another table's measure supplies grouping). Prefer an axis field's table, then the source
+    // measure's own table.
     let source_table = spec
-        .measures
-        .iter()
-        .find(|measure| measure.name.eq_ignore_ascii_case(&source))
-        .map(|measure| measure.table.clone())
-        .filter(|table| !table.trim().is_empty());
+        .row_fields
+        .first()
+        .or_else(|| spec.column_fields.first())
+        .map(|field| field.table.clone())
+        .filter(|table| !table.trim().is_empty())
+        .or_else(|| {
+            spec.measures
+                .iter()
+                .find(|measure| measure.name.eq_ignore_ascii_case(&source))
+                .map(|measure| measure.table.clone())
+                .filter(|table| !table.trim().is_empty())
+        });
     let mut pivot = PivotTable::new(spec.name.clone(), source);
     pivot.values = values;
     pivot.source_table = source_table;
@@ -783,32 +889,50 @@ fn spec_filter(model: &DataModel, filter: &ModelPivotFilter) -> PivotFilter {
     if filter.all {
         return PivotFilter::all(field);
     }
-    let mut allowed: Vec<Scalar> = filter.allowed.iter().map(|value| filter_value(model, &filter.field, value)).collect();
+    let lookup = numeric_lookup(model, &filter.field);
+    let mut allowed: Vec<Scalar> = filter.allowed.iter().map(|value| filter_value(&lookup, value)).collect();
     if filter.include_blank && !allowed.iter().any(|value| matches!(value, Scalar::Blank)) {
         allowed.push(Scalar::Blank);
     }
     PivotFilter { field, allowed, all: false }
 }
 
+/// One indexed pass over a numeric column, keyed by the `f64` the cache stores.
+///
+/// `None` means the rounded key names more than one distinct model scalar, so the cache alone
+/// cannot recover which variant the column held; the caller keeps the cached number in that case.
+fn numeric_lookup(model: &DataModel, field: &ModelPivotFieldRef) -> BTreeMap<u64, Option<Scalar>> {
+    let mut out = BTreeMap::new();
+    let Some(table_index) = model.table_index(&field.table) else {
+        return out;
+    };
+    let Some(column) = model.column_index(table_index, &field.column) else {
+        return out;
+    };
+    let Some(table) = model.tables.get(table_index) else {
+        return out;
+    };
+    for candidate in table.rows.iter().filter_map(|row| row.get(column)).filter(|value| scalar_number(value).is_some()) {
+        let key = scalar_number(candidate).unwrap_or_default().to_bits();
+        out.entry(key)
+            .and_modify(|slot: &mut Option<Scalar>| {
+                if slot.as_ref() != Some(candidate) {
+                    *slot = None;
+                }
+            })
+            .or_insert_with(|| Some(candidate.clone()));
+    }
+    out
+}
+
 /// A cache scalar as a model scalar. The cache stores every number as `f64`; recover the variant
-/// the column holds so the filter compares equal to its rows.
-fn filter_value(model: &DataModel, field: &ModelPivotFieldRef, value: &ModelPivotScalar) -> Scalar {
+/// the column holds when the rounded key is unambiguous, otherwise keep the cached number.
+fn filter_value(lookup: &BTreeMap<u64, Option<Scalar>>, value: &ModelPivotScalar) -> Scalar {
     match value {
         ModelPivotScalar::Blank => Scalar::Blank,
         ModelPivotScalar::Boolean(flag) => Scalar::Boolean(*flag),
         ModelPivotScalar::Text(text) => Scalar::String(text.clone()),
-        ModelPivotScalar::Number(number) => {
-            let numeric = Scalar::Decimal(*number);
-            model
-                .table_index(&field.table)
-                .and_then(|table| model.column_index(table, &field.column).map(|column| (table, column)))
-                .and_then(|(table, column)| {
-                    model.tables.get(table).and_then(|table| {
-                        table.rows.iter().filter_map(|row| row.get(column)).find(|candidate| same_scalar(candidate, &numeric)).cloned()
-                    })
-                })
-                .unwrap_or(numeric)
-        }
+        ModelPivotScalar::Number(number) => lookup.get(&number.to_bits()).and_then(|slot| slot.clone()).unwrap_or(Scalar::Decimal(*number)),
     }
 }
 
@@ -1544,6 +1668,7 @@ fn model_data(s: &mut Session, measure_count: usize) -> Result<Option<Arc<[u8]>>
         let (parts, _) = gridcraft_xlsx::read_kept_model_pivots(&d.wb).unwrap_or_default();
         (d.uid, Arc::clone(&part.data), parts)
     };
+    let generated = generated_implicit_measures(s, &kept_pivots);
     let Some(model) = s.dax_model.as_ref() else { return Ok(Some(bytes)) };
     let mut measures: Vec<gridcraft_dax::model_file::ModelMeasure> = model
         .measures
@@ -1569,7 +1694,7 @@ fn model_data(s: &mut Session, measure_count: usize) -> Result<Option<Arc<[u8]>>
         .map_err(|error| other(format!("the workbook's embedded data model could not be read: {error}")))?;
     let tables_match = model_matches_embedded(model, &embedded);
     let already_bound = s.dax_model_binding == Some(doc_uid);
-    let identifies = already_bound || measures_identify_embedded(model, measure_count, &embedded);
+    let identifies = already_bound || measures_identify_embedded(model, measure_count, &embedded, &generated);
     if !tables_match {
         return Err(other(
             "the loaded data model does not match the workbook's embedded model's tables, columns and data, so its measures cannot be rewritten; load the workbook's own model before creating a PivotTable",
@@ -1616,8 +1741,10 @@ pub(crate) fn bind_model_to_workbook(s: &mut Session) {
         let Some(preserved) = d.wb.preserved.as_ref() else { return };
         let Some(part) = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(MODEL_DATA_PART)) else { return };
         let Ok(embedded) = gridcraft_dax::model_file::read_model(&part.data) else { return };
+        let (parts, _) = gridcraft_xlsx::read_kept_model_pivots(&d.wb).unwrap_or_default();
+        let generated = generated_implicit_measures(s, &parts);
         let count = model.measures.len();
-        model_matches_embedded(model, &embedded) && measures_identify_embedded(model, count, &embedded)
+        model_matches_embedded(model, &embedded) && measures_identify_embedded(model, count, &embedded, &generated)
     };
     if bound {
         s.dax_model_binding = Some(doc_uid);
@@ -1628,19 +1755,62 @@ pub(crate) fn bind_model_to_workbook(s: &mut Session) {
 /// measures are appended for the call) are exactly the workbook's embedded measures: every name,
 /// table and DAX formula matches. This is the initial identity proof for
 /// [`Session::dax_model_binding`]; once bound, later measure edits are the changes being written.
-fn measures_identify_embedded(model: &DataModel, measure_count: usize, embedded: &gridcraft_dax::model_file::ModelData) -> bool {
+fn measures_identify_embedded(
+    model: &DataModel,
+    measure_count: usize,
+    embedded: &gridcraft_dax::model_file::ModelData,
+    generated: &std::collections::BTreeSet<String>,
+) -> bool {
     let session = model.measures.get(..measure_count.min(model.measures.len())).unwrap_or(&model.measures);
-    if session.len() != embedded.measures.len() {
+    let embedded_measures: Vec<_> =
+        embedded.measures.iter().filter(|measure| !generated.iter().any(|name| name.eq_ignore_ascii_case(&measure.name))).collect();
+    if session.len() != embedded_measures.len() {
         return false;
     }
     let formula = |text: &str| normalize_formula(text.trim().trim_start_matches('='));
     session.iter().all(|measure| {
-        let Some(embedded) = embedded.measures.iter().find(|candidate| candidate.name.eq_ignore_ascii_case(measure.name.trim())) else {
+        let Some(embedded) = embedded_measures.iter().find(|candidate| candidate.name.eq_ignore_ascii_case(measure.name.trim())) else {
             return false;
         };
         embedded.table.trim().eq_ignore_ascii_case(measure.table.as_deref().unwrap_or("").trim())
             && formula(&measure.formula) == formula(&embedded.formula)
     })
+}
+
+/// The implicit measures the pivot writer generated and saved in `item.data` but deliberately kept
+/// out of the session model. A saved pivot's cache names them and stores their SUM/COUNT/… formula,
+/// so a reload of the original JSON can still bind to the workbook by excluding exactly these
+/// definitions from the measure-identity check.
+fn generated_implicit_measures(s: &Session, parts: &[ModelPivotPartInfo]) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let Some(model) = s.dax_model.as_ref() else {
+        return out;
+    };
+    for part in parts {
+        let formulas = measure_formulas(s, &part.spec.name);
+        for value in &part.spec.values {
+            if model.measure_index(&value.measure).is_some() {
+                continue;
+            }
+            let Some(formula) = formulas.get(&value.measure.to_ascii_lowercase()) else {
+                continue;
+            };
+            let target = normalize_formula(formula);
+            let is_aggregate = model.tables.iter().any(|table| {
+                table.columns.iter().any(|column| {
+                    ["Sum", "Average", "Count", "Min", "Max"].iter().any(|label| {
+                        Aggregate::parse(label)
+                            .and_then(|aggregate| aggregate.formula(&table.name, &column.name))
+                            .is_some_and(|expected| normalize_formula(&expected) == target)
+                    })
+                })
+            });
+            if is_aggregate {
+                out.insert(value.measure.to_lowercase());
+            }
+        }
+    }
+    out
 }
 
 /// Whether the session model has the workbook's embedded tables, columns and row data.

@@ -1289,15 +1289,14 @@ fn a_valid_embedded_model_keeps_both_pivots_implicit_formulas() {
     // With a real `xl/model/item.data`, the second pivot's implicit measure over `Amount2` would
     // have reused the first pivot's `Sum of Amount2` (same table) and rewritten its formula in
     // the model database. It must get its own name so both definitions stay in the workbook.
-    let mut s = load_json(
-        r##"{
+    let model_json = r##"{
         "tables": [{"name":"Sales",
                     "columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Amount2","data_type":"Double"}],
                     "rows":[]}],
         "relationships": [],
         "measures": [{"name":"Sum of Amount","formula":"1","table":"Sales"}]
-    }"##,
-    );
+    }"##;
+    let mut s = load_json(model_json);
     {
         let embedded = gridcraft_dax::model_file::write_measures(
             &embedded_model_file(),
@@ -1341,6 +1340,9 @@ fn a_valid_embedded_model_keeps_both_pivots_implicit_formulas() {
     let formula = |s: &Session, name: &str| embedded_measures(s).into_iter().find(|measure| measure.name == name).map(|measure| measure.formula);
     assert_eq!(formula(&s, "Sum of Amount2").as_deref(), Some("SUM(Sales[Amount])"), "the first pivot's embedded formula survives");
     assert_eq!(formula(&s, "Sum of Amount22").as_deref(), Some("SUM(Sales[Amount2])"), "the second pivot's formula is added beside it");
+    // Reloading the original JSON must still bind: the extra embedded measures are exactly the
+    // generated implicit ones the kept pivots declare, not unrelated definitions.
+    s.execute("dataModel.load", json!({"json": model_json})).expect("reload the original model");
     // Re-applying each pivot from its field list keeps both embedded definitions.
     let first_listing = fields(&mut s, json!({"name": "First"}));
     assert_eq!(first_listing["selected"]["values"], json!([{"column": "Sales[Amount]", "aggregate": "Sum"}]));
