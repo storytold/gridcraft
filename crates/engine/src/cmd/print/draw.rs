@@ -242,6 +242,15 @@ fn decode_chart_picture(data: &[u8], mime: &str, format: Option<image::ImageForm
         log::warn!("chart picture {mime} is not supported by this build; leaving it out");
         return None;
     }
+    let probe = image::ImageReader::with_format(std::io::Cursor::new(data), format);
+    let Some((width, height)) = probe.into_dimensions().ok() else {
+        log::warn!("chart picture {mime} has unreadable dimensions; leaving it out");
+        return None;
+    };
+    if u64::from(width).saturating_mul(u64::from(height)) > gridcraft_chart::MAX_PICTURE_PIXELS {
+        log::warn!("chart picture {mime} exceeds the chart pixel limit; leaving it out");
+        return None;
+    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
     let mut limits = image::Limits::default();
     // The same bounds the chart view decodes with, so a picture the UI shows also reaches the PDF.

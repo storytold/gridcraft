@@ -384,9 +384,10 @@ pub(super) fn draw_point_segments(
                 .filter(|(_, w)| (same(w[0], a) && same(w[1], b)) || (same(w[0], b) && same(w[1], a)))
                 .map(|(k, _)| k)
                 .collect();
-            // A decimated run can omit earlier occurrences; use the last surviving match instead
-            // of appending an override over a still-series-coloured base edge.
-            let Some(&k) = matches.get(wanted).or_else(|| matches.last()) else {
+            // A decimated run can omit earlier occurrences; only the final primitive may use its
+            // last surviving match, so an earlier repeated edge is not recoloured twice.
+            let last_primitive = idx + 1 == ctx.out.len();
+            let Some(&k) = matches.get(wanted).or_else(|| if last_primitive { matches.last() } else { None }) else {
                 wanted -= matches.len();
                 idx += 1;
                 continue;

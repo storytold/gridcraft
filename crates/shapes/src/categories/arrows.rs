@@ -290,7 +290,7 @@ fn striped_right_arrow(w: f32, h: f32) -> Vec<Path> {
     let head = horizontal_head(w, h);
     let top = h * 0.25;
     let bottom = h * 0.75;
-    let tail = (w - head).max(1.0);
+    let tail = w - head;
     let gap = ((bottom - top) * 0.08).min(tail * 0.06).max(0.0);
     let (x1, x2) = (tail * 0.18, tail * 0.4);
     // Filled bands with real gaps: the sheet shows through instead of the fill being covered by
