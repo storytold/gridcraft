@@ -356,6 +356,14 @@ fn previous_month_overrides_a_month_slicer_for_untyped_date_keys() {
 }
 
 #[test]
+fn previous_month_overrides_the_month_slicer_through_a_filter_wrapper() {
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = eval_with("CALCULATE(COUNTROWS('Date'), FILTER(PREVIOUSMONTH('Date'[Date]), TRUE()))", filters);
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "wrapped date table must override the Month slicer, got {count:?}");
+}
+
+#[test]
 fn nonblank_scan_uses_the_value_expression() {
     assert_eq!(eval_with("FIRSTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 1, 10)));
     assert_eq!(eval_with("LASTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 12, 31)));

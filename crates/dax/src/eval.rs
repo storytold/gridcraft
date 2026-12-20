@@ -1924,13 +1924,13 @@ impl<'a> Evaluator<'a> {
 
     /// Records a same-table tuple constraint; per-column key sets cannot express it exactly,
     /// so it is validated against the final context after every filter argument is applied.
-    fn record_tuple_filter(&self, targets: &[(usize, usize)], rows: &[Vec<Scalar>], filters: &mut FilterContext) {
+    fn record_tuple_filter(&self, targets: &[(usize, usize, usize)], rows: &[Vec<Scalar>], filters: &mut FilterContext) {
         if rows.len() <= 1 {
             return;
         }
         let mut grouped: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-        for (position, (table, column)) in targets.iter().enumerate() {
-            grouped.entry(*table).or_default().push((position, *column));
+        for (position, table, column) in targets {
+            grouped.entry(*table).or_default().push((*position, *column));
         }
         for (table, columns) in grouped {
             if columns.len() <= 1 {
@@ -2128,7 +2128,9 @@ impl<'a> Evaluator<'a> {
                     })
                     .cloned()
                     .collect();
-                self.record_tuple_filter(&resolved, &kept, filters);
+                let positioned: Vec<(usize, usize, usize)> =
+                    resolved.iter().enumerate().map(|(position, (table, column))| (position, *table, *column)).collect();
+                self.record_tuple_filter(&positioned, &kept, filters);
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
                         return Err(EvalError::new("TREATAS needs column references"));
@@ -2229,27 +2231,22 @@ impl<'a> Evaluator<'a> {
                     })
                     .collect();
                 let ordered_targets: Vec<(usize, usize)> = projected.iter().flatten().copied().collect();
+                let positioned_targets: Vec<(usize, usize, usize)> =
+                    projected.iter().enumerate().filter_map(|(position, mapped)| mapped.map(|(table, column)| (position, table, column))).collect();
                 // A time-intelligence filter emits the date-dimension key but must override every
                 // filter on the date table (a Month slicer); other table filters replace only the
                 // model columns they actually emit, keeping sibling restrictions.
-                let time_intelligence =
-                    matches!(expr, BoundExpr::Call { spec, .. } if spec.category == crate::functions::FunctionCategory::TimeIntelligence);
-                let dimension_key = time_intelligence
-                    && ordered_targets.iter().any(|(target_table, target_column)| {
-                        let is_date_column = self
-                            .model
-                            .tables
-                            .get(*target_table)
-                            .and_then(|model_table| model_table.columns.get(*target_column))
-                            .is_some_and(|column| {
-                                column.data_type.as_deref().is_none_or(|ty| ty.eq_ignore_ascii_case("date") || ty.eq_ignore_ascii_case("datetime"))
-                            });
-                        is_date_column
-                            && self.model.relationships.iter().any(|relationship| {
-                                self.model.table_index(&relationship.to_table) == Some(*target_table)
-                                    && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
-                            })
-                    });
+                let dimension_key = ordered_targets.iter().any(|(target_table, target_column)| {
+                    let is_date_column =
+                        self.model.tables.get(*target_table).and_then(|model_table| model_table.columns.get(*target_column)).is_some_and(|column| {
+                            column.data_type.as_deref().is_none_or(|ty| ty.eq_ignore_ascii_case("date") || ty.eq_ignore_ascii_case("datetime"))
+                        });
+                    is_date_column
+                        && self.model.relationships.iter().any(|relationship| {
+                            self.model.table_index(&relationship.to_table) == Some(*target_table)
+                                && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
+                        })
+                });
                 if dimension_key {
                     filters.remove_table(table_index);
                 } else {
@@ -2260,7 +2257,7 @@ impl<'a> Evaluator<'a> {
                         filters.remove_inherited_tuple_column(table_index, *column);
                     }
                 }
-                self.record_tuple_filter(&ordered_targets, &table.rows, filters);
+                self.record_tuple_filter(&positioned_targets, &table.rows, filters);
                 for (position, column) in table.columns.iter().enumerate() {
                     // A table expression may expose a subset/reordering of the model columns
                     // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
