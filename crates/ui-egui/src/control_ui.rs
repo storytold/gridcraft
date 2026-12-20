@@ -150,6 +150,9 @@ fn press_binding(app: &SheetApp, params: &Json) -> Option<String> {
             "action": c.action,
             "macro": mac,
             "selection": d.selection,
+            // A button's approved action may edit the session Data Model: bind the answer to the
+            // model it asked about too, so a replacement model cannot receive the stale edit.
+            "model": {"loaded": app.session.dax_model.is_some(), "revision": app.session.dax_revision},
         })
         .to_string(),
     )
