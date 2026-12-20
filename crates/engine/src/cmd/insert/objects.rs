@@ -76,7 +76,14 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     let mime = str_param(p, "mime")
         .map(str::to_string)
         .unwrap_or_else(|| if data.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png".into() } else { "image/jpeg".into() });
-    let (w, h) = crate::io::image_size(&data).unwrap_or((320, 240));
+    let background = bool_param(p, "background").unwrap_or(false);
+    let size = crate::io::image_size(&data);
+    // A background with bytes the renderer cannot decode would leave the sheet with no usable
+    // background at all: keep the previous one and refuse the file.
+    if background && size.is_none() {
+        return Err(bad("insert.picture", "the background picture is not a valid image"));
+    }
+    let (w, h) = size.unwrap_or((320, 240));
     let d = s.doc()?;
     // Sheet protection locks drawing objects, as for a text box's text.
     if d.wb.active().is_some_and(|sh| sh.is_protected()) {
@@ -101,7 +108,6 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
         alt: str_param(p, "alt").unwrap_or("").into(),
     };
     let sheet = d.wb.active_sheet();
-    let background = bool_param(p, "background").unwrap_or(false);
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         sh.images.push(img);

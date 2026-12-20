@@ -5878,10 +5878,14 @@ fn a_new_background_replaces_the_previous_one() {
     let mut s = s();
     s.execute("insert.picture", json!({"base64": crate::io::base64_encode(&tiny_png()), "at": "C3"})).unwrap();
     let png = crate::io::base64_encode(&tiny_png());
-    s.execute("pageLayout.background", json!({"base64": png.clone()})).unwrap();
-    s.execute("pageLayout.background", json!({"base64": png})).unwrap();
+    let first =
+        s.execute("pageLayout.background", json!({"base64": png.clone()})).unwrap()["image"].as_u64().expect("the first background is stored");
+    let second = s.execute("pageLayout.background", json!({"base64": png})).unwrap()["image"].as_u64().expect("the second background is stored");
+    assert_ne!(first, second);
     let sh = s.doc().unwrap().wb.active().unwrap();
-    assert_eq!(sh.images.iter().filter(|i| i.alt == "Sheet background").count(), 1, "one background at a time");
+    let backgrounds: Vec<u64> = sh.images.iter().filter(|i| i.alt == "Sheet background").map(|i| u64::from(i.id)).collect();
+    assert_eq!(backgrounds, vec![second], "the new background is the one kept");
+    assert_eq!(sh.background, Some(second as u32));
     assert_eq!(sh.images.iter().filter(|i| i.alt != "Sheet background").count(), 1, "floating pictures stay");
 }
 

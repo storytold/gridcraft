@@ -99,6 +99,9 @@ pub(super) fn background(s: &mut Session, p: &Json) -> Result<Json> {
         params["alt"] = json!("Sheet background");
     }
     params["at"] = json!("A1");
+    // A background is always a floating picture at A1: a caller's `placement: "cell"` would store it
+    // in a cell instead, where the sheet's `background` field and Clear Background cannot see it.
+    params["placement"] = json!("overCells");
     // The picture dialog this request opens has to confirm through this command again, or the
     // picture never becomes the sheet's background and `clear` cannot remove it.
     params["background"] = json!(true);
