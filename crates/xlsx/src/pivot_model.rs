@@ -405,19 +405,26 @@ pub fn write_model_pivot(
 
 fn write_report(wb: &mut Workbook, sheet_index: usize, location: CellRef, report: &[Vec<Value>]) -> Result<(), IoError> {
     let sheet = wb.sheet_mut(sheet_index).ok_or_else(|| IoError::Format("missing worksheet".into()))?;
+    let cols = report.iter().map(Vec::len).max().unwrap_or(0);
+    if report.is_empty() {
+        // An empty report writes no cell, but its location still names one; writing the blank
+        // establishes the ownership the later rectangle cleanup assumes.
+        sheet.set_value(location, Value::default());
+    }
     for (r, cells) in report.iter().enumerate() {
         let row = u32::try_from(r)
             .ok()
             .and_then(|r| location.row.checked_add(r))
             .filter(|row| *row < MAX_ROWS)
             .ok_or_else(|| IoError::Format("the PivotTable report does not fit on the sheet".into()))?;
-        for (c, value) in cells.iter().enumerate() {
+        for c in 0..cols {
+            let value = cells.get(c).cloned().unwrap_or_default();
             let col = u32::try_from(c)
                 .ok()
                 .and_then(|c| location.col.checked_add(c))
                 .filter(|col| *col < MAX_COLS)
                 .ok_or_else(|| IoError::Format("the PivotTable report does not fit on the sheet".into()))?;
-            sheet.set_value(CellRef::new(row, col), value.clone());
+            sheet.set_value(CellRef::new(row, col), value);
         }
     }
     Ok(())
@@ -1527,8 +1534,12 @@ fn existing_pivot(wb: &Workbook, name: &str) -> Option<ExistingPivot> {
     else {
         return Some(ExistingPivot::Stale { table_part });
     };
-    let text = String::from_utf8_lossy(&cache.data);
-    if !text.contains("x14:pivotCacheDefinition") || !text.contains("supportSubquery=\"1\"") {
+    let Ok(cache_xml) = crate::xml::parse(&cache.data) else { return Some(ExistingPivot::Conflict { table_part }) };
+    let is_model = cache_xml.child("cacheSource").is_some_and(|source| {
+        source.attr("type") == Some("external")
+            && source.attr_u32("connectionId").is_some_and(|id| kept_connections(wb).is_ok_and(|connections| connections.names_model(id)))
+    });
+    if !is_model {
         return Some(ExistingPivot::Conflict { table_part });
     }
     let Some(cache_id) = cache_id else { return Some(ExistingPivot::Stale { table_part }) };
@@ -1605,6 +1616,27 @@ fn drop_pivot_cache_entries(p: &mut Preserved, ids: &[String]) {
     if !element.xml.contains("<pivotCache ") {
         p.elements.retain(|e| e.slot != SLOT_PIVOT_CACHES);
     }
+}
+
+/// Moves a kept definition part to the sheet that now owns its relationship.
+fn move_kept_part(wb: &mut Workbook, name: &str, to: usize) {
+    let Some(owner) = kept_part_owner(wb, name) else { return };
+    if owner == to {
+        return;
+    }
+    let part = if owner == OWNER_WORKBOOK {
+        let Some(preserved) = wb.preserved.as_mut().map(Arc::make_mut) else { return };
+        let Some(index) = preserved.parts.iter().position(|part| part.name.eq_ignore_ascii_case(name)) else { return };
+        preserved.parts.remove(index)
+    } else {
+        let Some(sheet) = wb.sheet_mut(owner) else { return };
+        let Some(preserved) = sheet.preserved.as_mut().map(Arc::make_mut) else { return };
+        let Some(index) = preserved.parts.iter().position(|part| part.name.eq_ignore_ascii_case(name)) else { return };
+        preserved.parts.remove(index)
+    };
+    let Some(sheet) = wb.sheet_mut(to) else { return };
+    let preserved = sheet.preserved.get_or_insert_with(Default::default);
+    Arc::make_mut(preserved).parts.push(part);
 }
 
 /// Drops the `pivotTable` relationship of every sheet other than `keep` that points at
@@ -1847,6 +1879,9 @@ fn stage_model_pivot(
     let resolved = resolve_connections(p, built);
     set_data_model_ext(p, &resolved);
     if updating {
+        // A definition kept with the old sheet must move with the relationship; otherwise the
+        // destination's relationship names a part its own preserved set cannot resolve.
+        move_kept_part(wb, &table_part, sheet_index);
         // One PivotTable part is related from one sheet only.
         remove_other_sheet_rels(wb, &table_part, sheet_index);
     }
