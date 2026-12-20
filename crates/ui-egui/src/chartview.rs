@@ -307,17 +307,23 @@ pub(crate) fn paint_sheet_background(app: &SheetApp, p: &Painter, sh: &Sheet) {
     let doc = app.session.active().map_or(0, |d| d.uid);
     let area = p.clip_rect();
     let Some(tex) = crate::floating_pictures::texture(p.ctx(), doc, bg, area) else { return };
+    // A tile is the picture's own pixel size, not the anchor's: the anchor can be resized or cloned
+    // from another sheet, and the background must keep its proportions.
     let native = tex.size_vec2();
-    let (tw, th) = if bg.anchor.width > 1.0 && bg.anchor.height > 1.0 { (bg.anchor.width, bg.anchor.height) } else { (native.x, native.y) };
-    let (tw, th) = (tw.max(1.0), th.max(1.0));
+    let (tw, th) = (native.x.max(1.0), native.y.max(1.0));
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    let mut tiles = 0;
+    let (cols, rows) = ((area.width() / tw).ceil().max(1.0), (area.height() / th).ceil().max(1.0));
+    if cols * rows > 4096.0 {
+        // Too many tiles to draw: show the picture over the whole viewport instead of leaving part
+        // of it empty.
+        p.image(tex.id(), area, uv, Color32::WHITE);
+        return;
+    }
     let mut y = area.top();
-    while y < area.bottom() && tiles < 256 {
+    while y < area.bottom() {
         let mut x = area.left();
-        while x < area.right() && tiles < 256 {
+        while x < area.right() {
             p.image(tex.id(), Rect::from_min_size(pos2(x, y), vec2(tw, th)), uv, Color32::WHITE);
-            tiles += 1;
             x += tw;
         }
         y += th;
