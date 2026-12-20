@@ -1,8 +1,8 @@
 //! Evaluator tests for table functions outside the DATATABLE constructor.
 
 use gridcraft_dax::model::{DataModel, ModelColumn, ModelTable, Relationship};
-use gridcraft_dax::value::{Scalar, TableValue};
-use gridcraft_dax::{Binder, Evaluator, parse_expression};
+use gridcraft_dax::value::{Scalar, ScalarKey, TableValue};
+use gridcraft_dax::{Binder, Evaluator, FilterContext, TupleFilter, parse_expression};
 
 fn model() -> DataModel {
     let mut model = DataModel {
@@ -318,6 +318,43 @@ fn calculate_rejects_multi_column_same_table_tuple_filters() {
     )
     .expect_err("tuple membership is not representable");
     assert!(error.contains("tuple membership"), "{error}");
+}
+
+#[test]
+fn a_nested_treatas_retires_the_inherited_tuple_proof() {
+    // The inner TREATAS replaces every target column, so the outer proof (1,10)/(2,20) must be
+    // retired; the successor (1,30)/(2,20) is independently exact and counts 2, not an error.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 30}, {2, 20}}), Sales[ProductId], Sales[Amount])), TREATAS(DATATABLE("Q", INTEGER, "B", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("a complete replacement retires the inherited proof");
+    assert_eq!(count.to_number(), Some(2.0));
+}
+
+#[test]
+fn caller_set_tuple_constraints_are_validated_on_entry() {
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let mut filters = FilterContext::default();
+    filters.set(0, 0, [ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(2))]);
+    filters.set(0, 1, [ScalarKey::from(&Scalar::Integer(10)), ScalarKey::from(&Scalar::Integer(20))]);
+    filters.tuple_filters.push(TupleFilter {
+        table: 0,
+        columns: vec![0, 1],
+        tuples: [
+            vec![ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(10))],
+            vec![ScalarKey::from(&Scalar::Integer(2)), ScalarKey::from(&Scalar::Integer(20))],
+        ]
+        .into_iter()
+        .collect(),
+    });
+    let expr = parse_expression("COUNTROWS(Sales)").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let error = evaluator.evaluate_with(&bound, filters).expect_err("caller-set constraint is validated");
+    assert!(error.message.contains("tuple membership"), "{}", error.message);
 }
 
 #[test]

@@ -205,19 +205,6 @@ impl FilterContext {
         self.tuple_filters.retain(|tuple| tuple.table != table);
     }
 
-    /// Whether a model row survives every direct filter this context holds on `table`.
-    fn rows_keep(&self, table: usize, row: &[Scalar]) -> bool {
-        self.filters.iter().filter(|((filter_table, _), _)| *filter_table == table).all(|((_, column), values)| {
-            // A short caller-built row reads a missing cell as BLANK, matching table evaluation.
-            let value = row.get(*column).cloned().unwrap_or(Scalar::Blank);
-            let exact = ScalarKey::from(&value);
-            values.contains(&exact) || {
-                let wanted = folded_key(&exact);
-                values.iter().any(|allowed| folded_key(allowed) == wanted)
-            }
-        })
-    }
-
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
         match self.filters.get(&(table, column)) {
             // Both sides fold through the same rule, so text ignores case and a numeric key
@@ -473,17 +460,20 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn evaluate_with(&self, expr: &BoundExpr, filters: FilterContext) -> Result<Scalar, EvalError> {
+        self.validate_tuple_filters(&filters)?;
         let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0 };
         self.eval(expr, &mut ctx)
     }
 
     pub fn evaluate_table(&self, expr: &BoundExpr) -> Result<TableValue, EvalError> {
         let mut ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0 };
+        self.validate_tuple_filters(&ctx.filters)?;
         self.eval_table(expr, &mut ctx)
     }
 
     pub fn evaluate_measure(&self, name: &str, filters: FilterContext) -> Result<Scalar, EvalError> {
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
+        self.validate_tuple_filters(&filters)?;
         let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0 };
         self.eval_measure(index, &mut ctx)
     }
@@ -1859,15 +1849,10 @@ impl<'a> Evaluator<'a> {
     /// by the per-column sets but absent from the projection means the filter widened.
     fn validate_tuple_filters(&self, filters: &FilterContext) -> Result<(), EvalError> {
         for tuple_filter in &filters.tuple_filters {
-            let Some(model_table) = self.model.tables.get(tuple_filter.table) else { continue };
-            // Storage may decline the scan (a model it cannot faithfully serve); fall back to a
-            // direct per-column check so the constraint is still validated.
-            let row_ids: Vec<usize> = match self.filtered_row_ids(tuple_filter.table, filters) {
-                Some(ids) => ids,
-                None => (0..model_table.rows.len()).filter(|row_id| filters.rows_keep(tuple_filter.table, &model_table.rows[*row_id])).collect(),
-            };
-            for row_id in row_ids {
-                let Some(row) = model_table.rows.get(row_id) else { continue };
+            // Use the same filtered-table evaluation as the result path: it applies relationship
+            // propagation and BLANK padding whether or not storage serves the scan.
+            let table = self.table(tuple_filter.table, filters);
+            for row in &table.rows {
                 let tuple: Vec<ScalarKey> =
                     tuple_filter.columns.iter().map(|column| folded_key(&ScalarKey::from(row.get(*column).unwrap_or(&Scalar::Blank)))).collect();
                 if !tuple_filter.tuples.contains(&tuple) {
@@ -1953,6 +1938,11 @@ impl<'a> Evaluator<'a> {
                     .iter()
                     .map(|column_expr| self.resolve_column(column_expr).ok_or_else(|| EvalError::new("TREATAS needs column references")))
                     .collect::<Result<_, _>>()?;
+                // Plain TREATAS replaces its target columns; inherited proofs that touch them no
+                // longer describe the selection. KEEPFILTERS re-adds the outer proofs on merge.
+                filters.tuple_filters.retain(|tuple| {
+                    !resolved.iter().any(|(target_table, target_column)| tuple.table == *target_table && tuple.columns.contains(target_column))
+                });
                 self.record_tuple_filter(&resolved, &table.rows, filters);
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
@@ -2013,7 +2003,11 @@ impl<'a> Evaluator<'a> {
                 for (key, state) in narrowed.relationships {
                     filters.relationships.insert(key, state);
                 }
-                filters.tuple_filters = narrowed.tuple_filters;
+                for tuple in narrowed.tuple_filters {
+                    if !filters.tuple_filters.contains(&tuple) {
+                        filters.tuple_filters.push(tuple);
+                    }
+                }
                 Ok(())
             }
             _ => {
