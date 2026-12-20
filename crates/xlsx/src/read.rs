@@ -497,6 +497,25 @@ fn keep_table_queries(
     }
 }
 
+/// Keeps the pending table query graphs once the workbook's and sheets' independently owned
+/// passthrough content is in place, and clears a binding whose connections were not kept.
+fn restore_table_queries(
+    kept: &mut crate::passthrough::KeptReader,
+    cx: &mut Ctx<'_>,
+    wb: &mut Workbook,
+    pending: Vec<(usize, Vec<crate::sheet_read::TablePartInfo>)>,
+) {
+    let connections_kept = wb
+        .preserved
+        .as_deref()
+        .is_some_and(|p| p.rels.iter().any(|r| r.rel_type.ends_with("/connections") && p.parts.iter().any(|q| q.name == r.target)));
+    for (si, parts) in pending {
+        if let Some(sheet) = wb.sheet_mut(si) {
+            keep_table_queries(kept, cx, sheet, &parts, connections_kept);
+        }
+    }
+}
+
 /// The grid opens on a worksheet. Keep a valid source chart tab for passive save when there
 /// is a visible worksheet. The all-worksheets-hidden choice is left to the writer.
 fn remember_imported_chart_tab(wb: &Workbook, active_rel: Option<&str>) {
@@ -659,9 +678,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             _ => Visibility::Visible,
         };
         let model_index = wb.sheets.len();
-        if !table_parts.is_empty() {
-            pending_table_parts.push((model_index, table_parts));
-        }
+        pending_table_parts.push((model_index, table_parts));
         file_to_model.push(Some(model_index));
         wb.sheets.push(Arc::new(sheet));
     }
