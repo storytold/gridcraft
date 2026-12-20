@@ -1703,6 +1703,7 @@ fn hollow_wordart_without_a_card_leaves_the_cell_visible() {
     }
     let page = pdf_pages(&mut s).remove(0);
     assert!(contains(page.as_bytes(), "HOLLOW"), "the WordArt still prints: {page}");
+    assert!(contains(page.as_bytes(), "3 Tr"), "the hollow front keeps one logical run: {page}");
     assert!(!contains(page.as_bytes(), "1 1 1 rg"), "a hollow front with no card keeps the cell visible: {page}");
 }
 

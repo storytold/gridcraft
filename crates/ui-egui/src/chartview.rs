@@ -424,7 +424,12 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     }
     // The configured outline colour, when it resolves: the copies below and the hollow front
     // styling both depend on those copies actually drawing.
-    let outline = f.text_outline.and_then(|(c, w)| c.resolve(&wb.theme).map(theme::color32).map(|c| (c, w)));
+    // A 3-D WordArt always saves with a text outline (Excel needs it to extrude the letters), so
+    // the renderers use the same effective outline instead of showing solid text until a save.
+    let outline = f
+        .text_outline
+        .or_else(|| f.three_d.is_some().then_some((Color::Rgb(0x1F3864), 1.5)))
+        .and_then(|(c, w)| c.resolve(&wb.theme).map(theme::color32).map(|c| (c, w)));
     if let Some((oc, w)) = outline {
         let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
         for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {

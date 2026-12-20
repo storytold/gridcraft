@@ -482,7 +482,16 @@ fn sanitize_backdrop(inner: &str) -> Option<String> {
         return None;
     }
     let el = crate::xml::parse(wrapped.as_bytes()).ok()?;
-    Some(backdrop_xml(el.child("backdrop")?))
+    let backdrop = el.child("backdrop")?;
+    // The parser keeps local names only, so `x` and `q:x` become duplicate `x` attributes on
+    // emission; validate the normalized names, not just the raw text.
+    for c in &backdrop.children {
+        let mut seen = std::collections::HashSet::new();
+        if !c.attrs.iter().all(|(k, _)| seen.insert(k.as_str())) {
+            return None;
+        }
+    }
+    Some(backdrop_xml(backdrop))
 }
 
 /// Writes `a:scene3d` then `a:sp3d` in schema order inside a shape's `a:spPr`.

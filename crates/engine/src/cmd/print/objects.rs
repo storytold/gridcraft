@@ -413,7 +413,12 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     };
     // The configured outline colour, when both the colour and the copies exist: the hollow
     // front styling below applies only while these copies will draw.
-    let outline = fm.text_outline.and_then(|(c, w)| rgb_of(c, wb).map(|c| (c, w)));
+    // The writer gives a 3-D WordArt a text outline when it has none (Excel needs it to extrude
+    // the letters), so print uses that effective outline too rather than solid text.
+    let outline = fm
+        .text_outline
+        .or_else(|| shp.format.three_d.is_some().then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)))
+        .and_then(|(c, w)| rgb_of(c, wb).map(|c| (c, w)));
     for l in lines.iter().take(500) {
         let lw = gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction);
         let lx = match align {
@@ -470,9 +475,11 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
         // With no card there is nothing opaque to put inside the hollow letters: leave their
         // interior unpainted so the cell behind shows through, as Excel's a:noFill run text does.
-        let front = if hollow { card_front } else { Some(color) };
-        if let Some(front) = front {
-            pg.text_transformed(at(0.0, 0.0), size, font, front, &l.text, l.direction);
+        match (hollow, card_front) {
+            // Keep one logical (non-artifact) run for extraction without painting over the cell.
+            (true, None) => pg.text_transformed_invisible(at(0.0, 0.0), size, font, &l.text, l.direction),
+            (true, Some(base)) => pg.text_transformed(at(0.0, 0.0), size, font, base, &l.text, l.direction),
+            (false, _) => pg.text_transformed(at(0.0, 0.0), size, font, color, &l.text, l.direction),
         }
         yy += size * 1.2;
     }

@@ -994,6 +994,18 @@ impl Page {
         self.op("EMC");
     }
 
+    /// Logical text with no paint (`3 Tr`): extraction sees one real run while nothing is drawn.
+    /// A hollow front with no card used to skip its only non-artifact run, leaving only the
+    /// outline/shadow/extrusion copies for artifact-aware consumers.
+    pub fn text_transformed_invisible(&mut self, at: Affine, size: f32, font: Font, text: &str, direction: TextDirection) {
+        if text.is_empty() {
+            return;
+        }
+        self.op("3 Tr");
+        self.text_transformed(at, size, font, [0, 0, 0], text, direction);
+        self.op("0 Tr");
+    }
+
     /// Bytes left in this page's content stream before the hard size limit.
     pub fn content_room(&self) -> usize {
         MAX_PAGE_CONTENT.saturating_sub(self.content.len())
