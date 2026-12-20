@@ -619,6 +619,8 @@ pub struct Page {
     image_room: u64,
     /// Bytes of image data this page keeps, counted as images are added.
     image_kept: u64,
+    /// Bytes of the remaining room reserved for worksheet pictures when drawing chart images.
+    chart_reserve: u64,
     /// Indexes into `images`, by content hash; a hash match is confirmed with [`ImageData::same`].
     image_index: HashMap<u64, Vec<usize>>,
     /// Pixel comparisons made while looking up duplicate pictures (test instrumentation).
@@ -1082,6 +1084,15 @@ impl Page {
     /// refused, and so are images that do not fit in what is left of the document's image budget
     /// ([`Page::image_room`]).
     pub fn image_rgba(&mut self, destination: Rect, rgba: &[u8], pixel_size: [u32; 2]) -> bool {
+        self.image_rgba_with_reserve(destination, rgba, pixel_size, 0)
+    }
+
+    /// Draws a chart image, refusing it once only the worksheet-picture reserve remains.
+    pub fn image_rgba_chart(&mut self, destination: Rect, rgba: &[u8], pixel_size: [u32; 2]) -> bool {
+        self.image_rgba_with_reserve(destination, rgba, pixel_size, self.chart_reserve)
+    }
+
+    fn image_rgba_with_reserve(&mut self, destination: Rect, rgba: &[u8], pixel_size: [u32; 2], reserve: u64) -> bool {
         let Rect { x, y, width: w, height: h } = destination;
         let [pw, ph] = pixel_size;
         let px = pw as u64 * ph as u64;
@@ -1098,7 +1109,8 @@ impl Page {
         // built for the lookup when the page holds one of the same size, so the temporary copy
         // made to compare is bounded by pixel dimensions the page already accepted (up to
         // `px * 4` bytes) and is dropped when nothing matches.
-        let over_budget = px * 4 > self.image_room;
+        let effective_room = self.image_room.saturating_sub(reserve);
+        let over_budget = px * 4 > effective_room;
         if over_budget && !self.images.iter().any(|o| o.width == pw && o.height == ph) {
             return false;
         }
@@ -1176,6 +1188,8 @@ pub struct PdfDoc {
     /// The page last handed out by [`PdfDoc::add_page`] or [`PdfDoc::page_mut`], whose images
     /// may have grown since; its bytes are folded into `image_used` when another page is handed out.
     open_page: Option<usize>,
+    /// Room held back from chart images so later worksheet pictures still have document budget.
+    chart_reserve: u64,
 }
 
 /// PackBits-style run-length encoding (PDF `RunLengthDecode`).
@@ -1222,6 +1236,7 @@ impl PdfDoc {
             images: Vec::new(),
             image_room,
             image_kept: 0,
+            chart_reserve: self.chart_reserve,
             image_index: HashMap::new(),
             #[cfg(test)]
             image_comparisons: 0,
@@ -1242,6 +1257,12 @@ impl PdfDoc {
     pub fn set_image_budget(&mut self, bytes: u64) {
         let cap = self.image_budget.unwrap_or(MAX_DOC_IMAGE_BYTES);
         self.image_budget = Some(bytes.min(cap));
+    }
+
+    /// Reserves `bytes` of the remaining document image room for worksheet pictures: chart images
+    /// are refused once only that reserve remains.
+    pub fn set_chart_image_reserve(&mut self, bytes: u64) {
+        self.chart_reserve = bytes.min(self.image_budget.unwrap_or(MAX_DOC_IMAGE_BYTES));
     }
 
     /// Image bytes the document may still keep: its budget minus what every closed page holds
@@ -1274,6 +1295,7 @@ impl PdfDoc {
         self.open_page = Some(i);
         let page = self.pages.get_mut(i)?;
         page.image_room = room;
+        page.chart_reserve = self.chart_reserve;
         Some(page)
     }
 

@@ -1450,3 +1450,14 @@ fn image_admission_reports_refusal_and_acceptance() {
     assert!(p.image_rgba(Rect::new(0.0, 0.0, 10.0, 10.0), &held, [4, 4]), "a picture in budget is admitted");
     assert!(!p.image_rgba(Rect::new(10.0, 0.0, 10.0, 10.0), &[7u8; 4 * 4 * 4], [4, 4]), "a new picture over budget is refused");
 }
+
+#[test]
+fn chart_images_leave_the_reserved_room_for_worksheet_pictures() {
+    let mut d = PdfDoc::new();
+    d.set_image_budget(64);
+    d.set_chart_image_reserve(32);
+    let p = d.add_page(100.0, 100.0);
+    let image = [9u8; 4 * 4 * 4];
+    assert!(!p.image_rgba_chart(Rect::new(0.0, 0.0, 10.0, 10.0), &image, [4, 4]), "a chart image larger than the unreserved room is refused");
+    assert!(p.image_rgba(Rect::new(10.0, 0.0, 10.0, 10.0), &image, [4, 4]), "a worksheet picture can still use the reserved room");
+}

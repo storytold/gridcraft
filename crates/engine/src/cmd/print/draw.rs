@@ -318,7 +318,7 @@ fn draw_chart_picture(
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
         mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
     }
-    if pg.image_rgba(Rect::new(px, py, dw, dh), &rgba, [pw, ph]) {
+    if pg.image_rgba_chart(Rect::new(px, py, dw, dh), &rgba, [pw, ph]) {
         return;
     }
     // The document image budget rejected a replacement-filter mark. Its solid fallback keeps a
