@@ -1258,13 +1258,15 @@ impl Dialog {
             "pivotChart" => pivot_chart_dialog(app),
             "consolidate" => {
                 // The destination is written on the active sheet, so it is qualified: a bare `E5`
-                // would be taken for whichever sheet is active when OK runs, not the one shown.
+                // would be taken for whichever sheet is active when OK runs, not the one shown. The
+                // source references have no home of their own, so the dialog names its sheet: a
+                // confirmation after switching sheets is refused instead of reading the other one.
                 let cell = app
                     .session
                     .active()
                     .and_then(|d| d.wb.active().map(|sh| format!("{}!{}", gridcraft_engine::formula::quote_sheet(&sh.name), d.selection.active.a1())))
                     .unwrap_or_else(|| "A1".into());
-                Dialog::form(
+                let mut d = Dialog::form(
                     "consolidate",
                     "Consolidate",
                     "data.consolidate",
@@ -1288,7 +1290,9 @@ impl Dialog {
                         Check { key: "leftColumn", label: "Left column" },
                     ],
                     json!({"function": "sum", "sources": "", "destination": cell, "topRow": false, "leftColumn": false}),
-                )
+                );
+                d.view_target = app.sheet_key();
+                d
             }
             "comments" => {
                 app.grid.pane = None;

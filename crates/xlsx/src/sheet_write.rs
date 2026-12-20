@@ -333,6 +333,13 @@ fn find_picture(xml: &str) -> Option<usize> {
     let mut at = 0;
     while let Some(p) = xml[at..].find("picture") {
         let i = at + p;
+        // A commented-out picture is not an element: skip to the end of the comment.
+        if let Some(c) = xml[..i].rfind("<!--")
+            && xml[c..i].find("-->").is_none()
+        {
+            at = xml[i..].find("-->").map(|e| i + e + 3).unwrap_or(xml.len());
+            continue;
+        }
         if let Some(lt) = xml[..i].rfind('<') {
             let name = &xml[lt + 1..i];
             if xml[i..].starts_with("picture") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_' || c == '-') {
