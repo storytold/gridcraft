@@ -911,8 +911,16 @@ impl Session {
             self.journal_bytes = kept;
             if let Some(start) = self.recording {
                 // The dropped range is [0, n): the recorded part of it is what lies at or after the
-                // start. A recording begun on an empty journal (start 0) loses all n.
-                self.recording_lost = self.recording_lost.saturating_add(n.saturating_sub(start) as u32);
+                // start, and only entries that would have been script steps count — trimming the
+                // recorder's own start entry or a selection change loses nothing from the script.
+                let lost = self
+                    .journal
+                    .iter()
+                    .skip(start)
+                    .take(n.saturating_sub(start))
+                    .filter(|(id, _)| !id.starts_with("automate.") && !crate::record::NOT_RECORDED.contains(&id.as_str()))
+                    .count() as u32;
+                self.recording_lost = self.recording_lost.saturating_add(lost);
             }
             self.recording = self.recording.map(|r| r.saturating_sub(n));
         }
