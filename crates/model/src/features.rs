@@ -2381,6 +2381,8 @@ mod tests {
                 scale_y: Some(75.0),
                 align: Some("ctr".into()),
                 mirror: Some("xy".into()),
+                native_offset_x: None,
+                native_offset_y: None,
             }),
             source_rect: Some([5.0, 10.0, 90.0, 80.0]),
         };
@@ -2405,6 +2407,8 @@ mod tests {
             scale_y: Some(25.0),
             align: Some(" CTR ".into()),
             mirror: Some(String::new()),
+            native_offset_x: None,
+            native_offset_y: None,
         };
         let sanitized = tile.sanitized().expect("tile");
         assert_eq!(sanitized.offset_x, Some(-100.0));

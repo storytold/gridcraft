@@ -2062,12 +2062,13 @@ fn merge_native_text(
     merge(format, "chart", root.child("txPr"), pictures);
     merge(format, "title", root.path(&["chart", "title"]), pictures);
     merge(format, "legend", root.path(&["chart", "legend"]), pictures);
-    merge(
-        format,
-        "data_labels",
-        plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls").filter(|dl| d_lbls_shows(dl))),
-        pictures,
-    );
+    let label_block = plot
+        .children
+        .iter()
+        .filter(|g| group_kind(g).is_some())
+        .find_map(|g| g.child("dLbls").filter(|dl| d_lbls_shows(dl)))
+        .or_else(|| plot.children.iter().filter(|g| group_kind(g).is_some()).find_map(|g| g.child("dLbls")));
+    merge(format, "data_labels", label_block, pictures);
     // The category axis is the chart's x role wherever it is drawn (a bar chart puts it on the
     // left); a value axis is x only as a scatter chart's horizontal axis.
     let scatter_axes = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);

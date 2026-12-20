@@ -539,12 +539,12 @@ fn draw_area_series<'a>(
     let pattern = style.and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p));
     let fx = style.map(|f| &f.effects);
     let (fill, stroke) = points::fill(chart, series_index, None, s.color, None);
+    let protect_from = ctx.out.len();
     let mut top = Vec::with_capacity(row.len() * 2);
     let mut base = Vec::with_capacity(row.len());
     for (j, sp) in row.iter().enumerate() {
         let (b, t) = sp.unwrap_or((0.0, 0.0));
         if sc.logarithmic && !(t.is_finite() && t > 0.0) {
-            let from = ctx.out.len();
             draw_area_run_pattern(
                 ctx,
                 std::mem::take(&mut top),
@@ -558,8 +558,6 @@ fn draw_area_series<'a>(
                 gradient,
                 fx,
             );
-            // A run flushed at a logarithmic gap needs the same protection as the final run.
-            ctx.pattern_ranges.push((from, ctx.out.len()));
             continue;
         }
         let c = cat_center(g, j);
@@ -584,10 +582,9 @@ fn draw_area_series<'a>(
             area_labels.push((c, y, label, valign, s.color));
         }
     }
-    let from = ctx.out.len();
     draw_area_run_pattern(ctx, top, base, g.cw, s.color, fill, stroke, picture, pattern, gradient, fx);
-    // The series style pass must not recolour the shadow, overlay or the fill we just resolved.
-    ctx.pattern_ranges.push((from, ctx.out.len()));
+    // The series style pass must not recolour any flushed run's shadow, overlay or fill.
+    ctx.pattern_ranges.push((protect_from, ctx.out.len()));
 }
 
 /// Per-point overrides a bar series takes from its format.

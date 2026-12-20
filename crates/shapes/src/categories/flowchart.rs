@@ -201,8 +201,8 @@ fn magnetic_tape(w: f32, h: f32) -> Vec<Path> {
     push_arc(&mut points, cx, cy, rx, ry, FRAC_PI_2, FRAC_PI_2);
     push_arc(&mut points, cx, cy, rx, ry, PI, FRAC_PI_2);
     push_arc(&mut points, cx, cy, rx, ry, 3.0 * FRAC_PI_2, FRAC_PI_2);
-    // `at2 w h` locates the point where the tail leaves the circle.
-    let tail = (h / w).atan();
+    // `at2 w h` locates the point where the tail leaves the circle; atan2 keeps (0,0) finite.
+    let tail = h.atan2(w);
     push_arc(&mut points, cx, cy, rx, ry, TAU, tail);
     let shoulder = (h / 2.0) * (1.0 + FRAC_PI_4.cos());
     line_to(&mut points, w, shoulder);

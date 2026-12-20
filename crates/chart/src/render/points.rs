@@ -72,7 +72,10 @@ fn paint_only(p: &gridcraft_model::ChartPointFormat) -> bool {
 }
 
 fn marker_visible(chart: &Chart, si: usize, p: &gridcraft_model::ChartPointFormat) -> bool {
-    p.marker.as_deref().or_else(|| chart.format.series.get(&si).and_then(|s| s.marker.as_deref())).is_some_and(|symbol| symbol != "none")
+    if p.marker.is_some() || p.marker_size.is_some() {
+        return true;
+    }
+    super::cartesian::marker_visible(chart, si, chart.series_kind(si))
 }
 
 /// Whether point `j` replaces its marker with its own shape or size.
