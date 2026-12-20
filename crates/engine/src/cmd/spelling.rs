@@ -59,7 +59,14 @@ fn dictionary() -> &'static HashSet<String> {
                 paths.push(format!("{localappdata}/Microsoft/Spelling/pt_PT/default.dic"));
             }
             for path in paths {
-                if let Ok(text) = std::fs::read_to_string(path) {
+                let text = std::fs::read(path).ok().and_then(|bytes| {
+                    if let Some(le) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+                        String::from_utf16(&le.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).ok()
+                    } else {
+                        String::from_utf8(bytes).ok()
+                    }
+                });
+                if let Some(text) = text {
                     for (line, w) in text.lines().enumerate().take(2_000_000) {
                         // Hunspell dictionaries start with a word count and may append affixes
                         // after `/`; Windows custom dictionaries are one plain word per line.
@@ -81,11 +88,23 @@ fn dictionary() -> &'static HashSet<String> {
 fn known(s: &Session, w: &str) -> bool {
     let l = w.to_lowercase();
     let dict = dictionary();
-    if dict.contains(&l) || s.prefs.user_dictionary.iter().any(|u| u.eq_ignore_ascii_case(w)) {
+    if dict.contains(&l) || s.prefs.user_dictionary.iter().any(|u| u.to_lowercase() == l) {
         return true;
     }
-    // Simple inflections the list doesn't spell out.
-    for suf in ["s", "es", "ed", "ing", "ly", "er", "ers", "'s"] {
+    // Common Portuguese inflections whose stems carry Hunspell flags in the source dictionary.
+    for suf in [
+        "?es", "?o", "mente", "inhos", "inhas", "inho", "inha", "ando", "endo", "indo", "avam", "ariam", "eriam", "iriam", "amos", "emos", "imos",
+        "ou", "ei", "em", "am", "es", "as", "os", "s", "a", "o", "e",
+    ] {
+        if let Some(stem) = l.strip_suffix(suf)
+            && stem.chars().count() > 2
+            && (dict.contains(stem) || dict.contains(&format!("{stem}e")) || dict.contains(&format!("{stem}o")) || dict.contains(&format!("{stem}a")))
+        {
+            return true;
+        }
+    }
+    // English rules remain useful for mixed-language workbooks.
+    for suf in ["ed", "ing", "ly", "er", "ers", "'s"] {
         if let Some(stem) = l.strip_suffix(suf)
             && stem.len() > 2
             && (dict.contains(stem) || dict.contains(&format!("{stem}e")))
@@ -152,7 +171,7 @@ fn distance_at_most(a: &str, b: &str, limit: usize) -> Option<usize> {
         let mut current = vec![i + 1; b.len() + 1];
         for (j, &cb) in b.iter().enumerate() {
             let substitution = previous[j] + usize::from(ca != cb);
-            current[j + 1] = (current[j + 1].min(current[j] + 1)).min(substitution);
+            current[j + 1] = (previous[j + 1] + 1).min(current[j] + 1).min(substitution);
             if i > 0 && j > 0 && ca == b[j - 1] && a[i - 1] == cb {
                 current[j + 1] = current[j + 1].min(previous_previous[j - 1] + 1);
             }
@@ -169,6 +188,9 @@ fn suggestions(w: &str) -> Vec<String> {
     let dict = dictionary();
     let l = w.to_lowercase();
     let length = l.chars().count();
+    if length > MAX_SUGGEST_LEN {
+        return Vec::new();
+    }
     let prefix: String = l.chars().take(2).collect();
     let mut ranked: Vec<(usize, usize, String)> = Vec::new();
 
@@ -243,7 +265,7 @@ fn spelling(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn add_word(s: &mut Session, p: &Json) -> Result<Json> {
     let w = str_param(p, "word").ok_or_else(|| bad("review.addToDictionary", "missing `word`"))?.to_string();
-    if !s.prefs.user_dictionary.iter().any(|u| u.eq_ignore_ascii_case(&w)) {
+    if !s.prefs.user_dictionary.iter().any(|u| u.to_lowercase() == w.to_lowercase()) {
         s.prefs.user_dictionary.push(w);
     }
     ok()
