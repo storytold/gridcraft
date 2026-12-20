@@ -1129,12 +1129,26 @@ impl Session {
     pub(crate) fn set_dax_model_load(&mut self, model: Option<gridcraft_dax::DataModel>) {
         self.begin_dax_edit();
         let before = std::mem::replace(&mut self.dax_model, model);
-        // Keep the entity-level inverses a replacement load can express (a table's rows roll back
-        // while another document's later measure stays), and record a whole-model write as well
-        // so a following equal load owns the model (CodeRabbit, #3412).
-        let mut changes = daxstate::model_changes(&before, self.dax_model.as_ref());
+        // Keep entity-level inverses only when the table layout is unchanged: restoring a table
+        // layout independently of the metadata inverse could leave metadata and model disagreeing.
+        // A layout-changing load is restored as a whole model, and records that whole-model write
+        // even when equal so a following equal load owns it (CodeRabbit, #3412).
+        let mut changes =
+            if same_model_layout(&before, self.dax_model.as_ref()) { daxstate::model_changes(&before, self.dax_model.as_ref()) } else { Vec::new() };
         changes.push(daxstate::load_model_change(&before, self.dax_model.as_ref()));
         self.record_dax(changes);
+    }
+
+    /// The tables and their columns are named the same on both sides, so entity-level inverses
+    /// cannot restore a different model layout.
+    fn same_model_layout(before: &Option<gridcraft_dax::DataModel>, after: Option<&gridcraft_dax::DataModel>) -> bool {
+        let (Some(before), Some(after)) = (before.as_ref(), after) else { return false };
+        before.tables.len() == after.tables.len()
+            && before.tables.iter().zip(&after.tables).all(|(was, is)| {
+                was.name.eq_ignore_ascii_case(&is.name)
+                    && was.columns.len() == is.columns.len()
+                    && was.columns.iter().zip(&is.columns).all(|(was, is)| was.name.eq_ignore_ascii_case(&is.name))
+            })
     }
 
     /// Replaces the model metadata as `dataModel.load` does, recording the whole-metadata write
