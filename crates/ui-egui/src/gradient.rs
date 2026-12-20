@@ -132,19 +132,38 @@ fn capped_columns(columns: Vec<(f64, [u8; 3])>, max: usize) -> Vec<(f64, [u8; 3]
     if columns.len() <= max {
         return columns;
     }
-    let mut chosen: Vec<usize> = (0..columns.len()).filter(|&i| i == 0 || i + 1 == columns.len() || columns[i].1 != columns[i - 1].1).collect();
-    if chosen.len() >= max {
-        let step = (chosen.len() - 1) as f64 / (max - 1) as f64;
-        chosen = (0..max).map(|i| chosen[(i as f64 * step).round() as usize]).collect();
-    } else {
-        let need = max.saturating_sub(chosen.len());
-        let step = (columns.len() - 1) as f64 / (need.max(2) - 1) as f64;
+    let n = columns.len();
+    let mut chosen: Vec<usize> = vec![0];
+    // A hard transition is the pair (left colour, right colour); keep both or neither, so the
+    // cap never leaves only the B column and blends A into B across the preceding span.
+    for i in 1..n {
+        if columns[i].1 == columns[i - 1].1 {
+            continue;
+        }
+        let mut pair = vec![i - 1, i];
+        pair.retain(|idx| !chosen.contains(idx));
+        pair.dedup();
+        if !pair.is_empty() && chosen.len() + pair.len() < max {
+            chosen.extend(pair);
+        }
+    }
+    if chosen.len() < max {
+        let need = max.saturating_sub(chosen.len() + 1);
+        let step = (n - 1) as f64 / (need.max(1)) as f64;
         for i in 0..need {
             chosen.push((i as f64 * step).round() as usize);
         }
     }
+    chosen.push(n - 1);
     chosen.sort_unstable();
     chosen.dedup();
+    if chosen.len() > max {
+        let last = n - 1;
+        chosen.truncate(max);
+        if chosen.last() != Some(&last) {
+            chosen[max - 1] = last;
+        }
+    }
     chosen.into_iter().map(|i| columns[i]).collect()
 }
 
