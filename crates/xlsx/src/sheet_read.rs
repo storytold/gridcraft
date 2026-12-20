@@ -431,14 +431,15 @@ fn read_sheet_background(cx: &mut Ctx<'_>, root: &crate::xml::El, rels: &[crate:
     let Some(rel) = rels.iter().find(|r| r.id == rid && !r.external && r.kind == "image") else { return };
     let Ok(Some(data)) = cx.pkg.read(&rel.target) else { return };
     let id = cx.next_object_id();
+    let mime = match crate::drawing::mime_for(&rel.target) {
+        "application/octet-stream" => crate::drawing::mime_from_bytes(&data).to_string(),
+        mime => mime.to_string(),
+    };
     sheet.images.push(gridcraft_model::Image {
         id,
         anchor: gridcraft_model::Anchor::default(),
         data: data.into(),
-        mime: match crate::drawing::mime_for(&rel.target) {
-            "application/octet-stream" => crate::drawing::mime_from_bytes(&data).to_string(),
-            mime => mime.to_string(),
-        },
+        mime,
         alt: "Sheet background".into(),
     });
     sheet.background = Some(id);
