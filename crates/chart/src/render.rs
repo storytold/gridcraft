@@ -153,6 +153,7 @@ fn label_surface(point: Option<&PointLabel>, options: Option<&ChartDataLabels>) 
 
 /// Joins the data-label parts the effective (chart-wide plus point) options enable. `None` means
 /// the point deletes its label or every shown part is empty, so nothing is drawn.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn point_label<'a>(
     chart: &'a Chart,
     series_index: usize,
