@@ -431,11 +431,11 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
 /// clears the description, matching the engine's rule that the two cannot both be set.
 fn alt_text(app: &mut SheetApp, ui: &mut Ui) {
     let Some(id) = app.selected_chart() else {
-        ui.label(egui::RichText::new("Select a chart to set its alt text.").italics());
+        ui.label(egui::RichText::new(crate::widgets::tr(ui, "Select a chart to set its alt text.")).italics());
         return;
     };
     let Some(chart) = app.session.active().and_then(|d| d.wb.active().and_then(|s| s.charts.iter().find(|c| c.id == id).cloned())) else {
-        ui.label("The chart no longer exists.");
+        ui.label(crate::widgets::tr(ui, "The chart no longer exists."));
         return;
     };
     ui.label(crate::widgets::tr(

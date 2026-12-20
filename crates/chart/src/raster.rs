@@ -806,6 +806,9 @@ fn draw_picture(
     let x1 = ((x + w - 0.5).ceil().max(0.0) as usize).min(cv.w);
     let y0 = ((y - 0.5).ceil().max(0.0) as usize).min(cv.h);
     let y1 = ((y + h - 0.5).ceil().max(0.0) as usize).min(cv.h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let raw = image.as_raw();
     let alpha = alpha.clamp(0.0, 1.0);
     for py in y0..y1 {
@@ -944,6 +947,9 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
                     continue;
                 }
                 cv.flush_cover();
+                if cv.work == 0 || cv.scan_refused {
+                    continue;
+                }
                 let key = (std::sync::Arc::as_ptr(data) as usize, mime.clone());
                 let decoded = pictures.entry(key).or_insert_with(|| {
                     let image = decode_picture(data, mime)?;

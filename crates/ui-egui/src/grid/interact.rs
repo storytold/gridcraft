@@ -984,6 +984,7 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
                     && let Some(p) = pos
                 {
                     move_chart_label(app, sh, &drag, p);
+                    app.grid.drag = Drag::None;
                 }
             }
             _ => {}

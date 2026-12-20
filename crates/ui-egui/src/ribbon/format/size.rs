@@ -91,10 +91,11 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
 
         let inc_rect = Rect::from_min_max(pos2(split, rect.top()), pos2(rect.right(), rect.center().y));
         let dec_rect = Rect::from_min_max(pos2(split, rect.center().y), rect.right_bottom());
-        for (id, r, icon, name, delta) in [
-            (("inc", tag), inc_rect, Icon::ChevronUp, format!("Increase {label}"), STEP_POINTS),
-            (("dec", tag), dec_rect, Icon::Chevron, format!("Decrease {label}"), -STEP_POINTS),
-        ] {
+        let increase = crate::widgets::tr(ui, "Increase {label}").replace("{label}", label);
+        let decrease = crate::widgets::tr(ui, "Decrease {label}").replace("{label}", label);
+        for (id, r, icon, name, delta) in
+            [(("inc", tag), inc_rect, Icon::ChevronUp, increase, STEP_POINTS), (("dec", tag), dec_rect, Icon::Chevron, decrease, -STEP_POINTS)]
+        {
             let button = ui.interact(r, ui.scope_id().with(id), Sense::click());
             if button.is_pointer_button_down_on() {
                 ui.painter().rect_filled(r.shrink(1.0), 2.0, t.pressed);

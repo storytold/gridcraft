@@ -27,8 +27,13 @@ impl Scale {
     pub fn ticks(&self) -> Vec<f64> {
         if self.logarithmic {
             let first = self.min.log10().ceil() as i32;
-            let last = (self.max.log10().floor() as i32).min(first.saturating_add(50));
-            let ticks: Vec<_> = (first..=last).map(|e| 10f64.powi(e)).collect();
+            let last = self.max.log10().floor() as i32;
+            let stride = (last.saturating_sub(first).max(0) as usize).div_ceil(50).max(1);
+            let mut ticks: Vec<_> = (first..=last).step_by(stride).map(|e| 10f64.powf(e as f64)).collect();
+            let upper = 10f64.powf(last as f64);
+            if ticks.last().is_none_or(|t| *t < upper) {
+                ticks.push(upper);
+            }
             return if ticks.is_empty() { vec![self.min, self.max] } else { ticks };
         }
         let span = self.max - self.min;

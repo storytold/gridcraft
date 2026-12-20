@@ -897,6 +897,19 @@ fn a_trimmed_reference_uses_the_evaluated_width_for_point_formats() {
 }
 
 #[test]
+fn logarithmic_ticks_cover_the_whole_bounded_range() {
+    let wide = Scale { min: 1.0, max: 1e100, step: 1.0, logarithmic: true, reversed: false };
+    let ticks = wide.ticks();
+    assert!(ticks.len() <= 51, "the tick cap holds: {}", ticks.len());
+    assert_eq!(ticks.first(), Some(&1.0));
+    assert_eq!(ticks.last(), Some(&1e100), "the upper bound keeps a tick");
+    assert!(ticks.windows(2).all(|w| w[1] > w[0]));
+    let sub = Scale { min: 1e-310, max: 1e-309, step: 1.0, logarithmic: true, reversed: false };
+    let ticks = sub.ticks();
+    assert_eq!(ticks.len(), 2);
+    assert!(ticks.iter().all(|v| *v > 0.0), "subnormal decades stay positive: {ticks:?}");
+}
+#[test]
 fn chart_trendline_labels_fit_using_effective_font_size() {
     let mut c = chart(ChartKind::ScatterLines);
     c.title = None;
