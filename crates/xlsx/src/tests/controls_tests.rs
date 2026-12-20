@@ -18,9 +18,11 @@ fn anchor(cell: &str, width: f32, height: f32) -> Anchor {
 
 fn note(author: &str, text: &str) -> Comment {
     Comment {
+        uid: Default::default(),
         author: author.into(),
         text: text.into(),
         replies: vec![],
+        other_threads: vec![],
         threaded: false,
         resolved: false,
         visible: false,

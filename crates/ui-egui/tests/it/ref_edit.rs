@@ -1859,13 +1859,13 @@ fn while_picking_a_click_on_a_link_or_checkbox_picks_its_cell_only() {
 
 #[test]
 fn a_second_quick_click_on_a_cell_picks_it_instead_of_editing() {
-    let mut h = harness(workbook());
+    let mut h = crate::support::stepped_harness(workbook());
     open_goal_seek(&mut h);
     let boxes = dialog_boxes(&h);
     click_at(&mut h, boxes[2].center());
     // The last click on the grid was on B5 a moment ago (before the box was clicked into), so
     // this click would be a double-click.
-    let now = gridcraft_engine::core::date::unix_now_ms().unwrap();
+    let now = h.ctx.input(|i| i.time);
     h.state_mut().grid.last_click = Some((CellRef::parse("B5").unwrap(), now));
     let pos = cell_pos(&h, "B5");
     click_at(&mut h, pos);
