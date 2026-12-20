@@ -578,16 +578,18 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
 }
 
 /// Drain between frames in a hidden browser tab, refusing input that needs a UI pass.
-pub fn poll_hidden_tab(app: &mut SheetApp, ctx: &egui::Context) {
-    poll_queue(app, ctx, true);
+/// Return whether a command ran, so screenshot deadline checks alone need no host sync.
+pub fn poll_hidden_tab(app: &mut SheetApp, ctx: &egui::Context) -> bool {
+    poll_queue(app, ctx, true)
 }
 
-fn poll_queue(app: &mut SheetApp, ctx: &egui::Context, hidden_tab: bool) {
-    let Some(rx) = app.control_rx.take() else { return };
+fn poll_queue(app: &mut SheetApp, ctx: &egui::Context, hidden_tab: bool) -> bool {
+    let Some(rx) = app.control_rx.take() else { return false };
     // A hidden browser tab can poll the queue without a frame to drain screenshots.
     if app.shots.in_flight() {
         screenshots::expire_screenshots(app);
     }
+    let mut dispatched = false;
     while let Ok(req) = rx.try_recv() {
         // A request whose sender stopped waiting is dropped unrun: running it would apply a
         // command the client was told had failed, and its reply would go nowhere (#1914).
@@ -596,11 +598,16 @@ fn poll_queue(app: &mut SheetApp, ctx: &egui::Context, hidden_tab: bool) {
         }
         // Check at dispatch: the tab may have been visible when this request was sent.
         // Raw events wait for a UI pass and would follow a later workbook switch.
-        let outcome = if hidden_tab
+        let outcome = if hidden_tab && (app.synthetic_pending || !app.synthetic.is_empty()) {
+            // An earlier frame already acknowledged a gesture. Until a UI pass applies it,
+            // even a command changing only the selection could redirect the gesture.
+            err("Earlier input is waiting for a frame. Show the tab, let the input finish and retry.")
+        } else if hidden_tab
             && matches!(req.method.as_str(), "ui.key" | "ui.text" | "ui.move" | "ui.click" | "ui.drag" | "ui.cell.click" | "ui.cell.drag")
         {
             err("Input cannot be queued in a hidden tab. Show the tab and retry on the intended workbook.")
         } else {
+            dispatched = true;
             handle(app, ctx, &req.method, &req.params)
         };
         match outcome {
@@ -614,6 +621,7 @@ fn poll_queue(app: &mut SheetApp, ctx: &egui::Context, hidden_tab: bool) {
     if !app.synthetic.is_empty() {
         ctx.request_repaint();
     }
+    dispatched
 }
 
 /// Runs the requests agents sent through the ArtCraft Launcher's switch (`crate::agents`): the same

@@ -217,6 +217,13 @@ fn polling_without_a_frame_releases_expired_screenshots_before_admission() {
     assert_eq!(app.shots.requests.len(), SCREENSHOT_MAX_REQUESTS);
     assert!(replies[1..].iter().chain([&next]).all(|rx| matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))));
     assert!(app.shots.requests.iter().all(|shot| !shot.issued), "capturing still requires paint");
+
+    // A waiting page call can also wake the app after its own deadline, with no new requests.
+    app.shots.requests.last_mut().unwrap().deadline = 0.0;
+    assert!(!poll_hidden_tab(&mut app, &ctx), "deadline checks alone do not dispatch commands");
+    let expired = next.try_recv().expect("an idle hidden poll must release the waiting screenshot");
+    assert!(expired["error"].as_str().is_some_and(|e| e.contains("timeout")), "{expired}");
+    assert_eq!(app.shots.requests.len(), SCREENSHOT_MAX_REQUESTS - 1);
 }
 
 #[test]

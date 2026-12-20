@@ -8,10 +8,10 @@
 //! started it, instead of applying a command the page was told had failed.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::AtomicU8;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
-use gridcraft_ui_egui::{ControlRequest, control};
+use gridcraft_ui_egui::ControlRequest;
 use serde_json::{Value, json};
 
 /// How often a waiting call looks for the app's reply, in milliseconds (about a frame).
@@ -36,12 +36,15 @@ impl Pending {
 
     /// Hidden tabs can lose both animation frames and timely timers. Drain before the first
     /// sleep, and recheck on retry in case the tab was hidden with a call already in flight.
-    /// A taken request (e.g. a screenshot waiting for paint) only needs its reply checked.
+    /// A screenshot already taken by the app still needs its deadline serviced until it
+    /// gets a reply, even if no frame or other command arrives.
     fn poll_page(&mut self, hidden: bool, drain: impl FnOnce()) -> Option<Value> {
-        if hidden && self.state.load(Ordering::SeqCst) == control::PENDING {
+        let reply = self.poll();
+        if hidden && reply.is_none() {
             drain();
+            return self.poll();
         }
-        self.poll()
+        reply
     }
 
     /// `Some` once the app has answered or gone away; `None` while the request is still waiting.
@@ -126,8 +129,10 @@ mod web {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use gridcraft_engine::Session;
-    use gridcraft_ui_egui::SheetApp;
+    use gridcraft_ui_egui::{SheetApp, control};
 
     use super::*;
 
@@ -149,7 +154,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (queue, requests) = std::sync::mpsc::channel();
         app.control_rx = Some(requests);
-        let mut poll = |call: &mut Pending, hidden| call.poll_page(hidden, || control::poll_hidden_tab(&mut app, &ctx));
+        let mut poll = |call: &mut Pending, hidden| call.poll_page(hidden, || assert!(control::poll_hidden_tab(&mut app, &ctx)));
         let write =
             |input: &str| Pending::enqueue(&queue, "engine.execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": input}}));
 
@@ -183,10 +188,10 @@ mod tests {
 
         // The tab hides before the next frame. A later command drains the same queue.
         let mut delete = send("ui.key", json!({"key": "Delete"}))?;
-        assert_eq!(delete.poll_page(false, || control::poll_hidden_tab(&mut app, &ctx)), None);
+        assert_eq!(delete.poll_page(false, || panic!("a visible call waits for its frame")), None);
         let click = send("ui.click", json!({"x": 20, "y": 30}))?;
         let mut switch = send("window.activate", json!({"index": 0}))?;
-        let reply = switch.poll_page(true, || control::poll_hidden_tab(&mut app, &ctx)).ok_or("switch waited for a frame")?;
+        let reply = switch.poll_page(true, || assert!(control::poll_hidden_tab(&mut app, &ctx))).ok_or("switch waited for a frame")?;
         assert_eq!(reply["ok"], true);
         assert_eq!(app.session.active_index(), 0);
         for mut input in [delete, click] {
@@ -201,8 +206,28 @@ mod tests {
         let mut visible = send("ui.key", json!({"key": "Delete"}))?;
         control::poll(&mut app, &ctx);
         assert_eq!(visible.poll().ok_or("missing visible reply")?["ok"], true);
+        // The tab hides after acceptance but before the key reaches the UI.
+        let mut overtake = send("window.activate", json!({"index": 1}))?;
+        let refused = overtake.poll_page(true, || assert!(!control::poll_hidden_tab(&mut app, &ctx))).ok_or("missing switch reply")?;
+        assert_eq!(refused["ok"], false);
+        assert!(refused["error"].as_str().is_some_and(|e| e.contains("retry")), "{refused}");
+        assert_eq!(app.session.active_index(), 0, "the acknowledged key must keep its target");
         app.raw_input_hook(&ctx, &mut raw);
         assert!(raw.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Delete, pressed: true, .. })));
+        Ok(())
+    }
+
+    #[test]
+    fn a_taken_screenshot_still_checks_its_deadline_while_hidden() -> Result<(), &'static str> {
+        let (queue, requests) = std::sync::mpsc::channel();
+        let mut shot = Pending::enqueue(&queue, "ui.screenshot", json!({})).ok_or("queue closed")?;
+        let request = requests.try_recv().map_err(|_| "missing screenshot")?;
+        assert!(request.take());
+        // No subsequent command or frame wakes the app. The next hidden poll must do so.
+        let reply = shot.poll_page(true, || {
+            request.reply.send(json!({"ok": false, "error": "screenshot timeout"})).unwrap();
+        });
+        assert_eq!(reply.ok_or("deadline not serviced")?["error"], "screenshot timeout");
         Ok(())
     }
 
