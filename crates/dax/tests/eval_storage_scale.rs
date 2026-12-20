@@ -18,7 +18,6 @@
 //!
 //! This is an integration-test binary: it is never compiled for wasm, so reading the clock here
 //! cannot hit the trap the workspace `disallowed_methods` lint guards against.
-#![allow(clippy::disallowed_methods)]
 
 use std::time::Instant;
 
@@ -89,6 +88,7 @@ fn evaluate(evaluator: &Evaluator<'_>, model: &DataModel, formula: &str) -> Scal
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "integration test never compiled for wasm")]
 fn hundred_thousand_rows_evaluate_within_the_budget() {
     let model = model();
     // Independent expectations from the generator, not from the DAX engine.
@@ -174,6 +174,7 @@ fn hundred_thousand_rows_evaluate_within_the_budget() {
 
 /// The filters path at scale: a single-group pivot restricted to one region.
 #[test]
+#[expect(clippy::disallowed_methods, reason = "integration test never compiled for wasm")]
 fn filtered_pivot_at_scale_counts_one_region() {
     let model = model();
     let mut expected = 0i64;
