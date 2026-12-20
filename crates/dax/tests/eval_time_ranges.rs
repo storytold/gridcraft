@@ -399,6 +399,74 @@ fn range_filters_override_other_date_filters_when_the_columns_have_no_declared_t
 }
 
 #[test]
+fn nested_time_intelligence_predicate_does_not_clear_non_date_key_filters() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Date".into(),
+                columns: vec![
+                    ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                    ModelColumn { name: "Year".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::DateTime(serial(2023, 1, 1)), Scalar::Integer(2023)],
+                    vec![Scalar::DateTime(serial(2024, 1, 1)), Scalar::Integer(2024)],
+                ],
+            },
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Color".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("Red".into())], vec![Scalar::Integer(2), Scalar::String("Blue".into())]],
+            },
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::DateTime(serial(2023, 1, 1)), Scalar::Decimal(5.0)],
+                    vec![Scalar::Integer(2), Scalar::DateTime(serial(2023, 1, 1)), Scalar::Decimal(5.0)],
+                    vec![Scalar::Integer(1), Scalar::DateTime(serial(2024, 1, 1)), Scalar::Decimal(10.0)],
+                    vec![Scalar::Integer(2), Scalar::DateTime(serial(2024, 1, 1)), Scalar::Decimal(20.0)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "Date".into(),
+                to_table: "Date".into(),
+                to_column: "Date".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "ProductKey".into(),
+                to_table: "Products".into(),
+                to_column: "ProductKey".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let mut filters = FilterContext::default();
+    filters.set(1, 1, [ScalarKey::from(&Scalar::String("Red".into()))]);
+    filters.set(0, 1, [ScalarKey::from(&Scalar::Integer(2024))]);
+    let source = "CALCULATE(SUM(Fact[Amount]), FILTER(ALL(Products[ProductKey]), \
+        CALCULATE(SUM(Fact[Amount]), PREVIOUSYEAR('Date'[Date])) > 0))";
+    let value = evaluate_in(&model, source, filters).expect("evaluates");
+    assert_eq!(value, Scalar::Decimal(10.0), "the inherited Color filter must survive a nested time-intelligence predicate");
+}
+
+#[test]
 fn filtered_treatas_calendar_filter_matches_direct_treatas() {
     let model = model();
     let direct = evaluate_in(&model, "CALCULATE([Sales Amount], TREATAS({DATE(2023, 1, 10)}, 'Date'[Date]))", year(2024)).expect("direct TREATAS");
