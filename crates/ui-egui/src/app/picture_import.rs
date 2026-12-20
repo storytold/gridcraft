@@ -20,7 +20,7 @@ impl SheetApp {
                 return Err("The clipboard holds no picture.".into());
             };
             (super::clipboard::encode_png(&image)?, "image/png")
-        } else if let Some(pick) = self.services.pick_picture.as_ref() {
+        } else if let Some(pick) = self.services.pick_picture_webp.as_ref().or(self.services.pick_picture.as_ref()) {
             let Some(path) = pick() else { return Err("No picture was chosen.".into()) };
             // Hand the path to the engine rather than opening it here: the engine reads it
             // through the caller's file-access scope (the automation read root when confined)

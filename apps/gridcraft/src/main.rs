@@ -346,6 +346,12 @@ fn services() -> Services {
         })),
         pick_picture: Some(Box::new(|| {
             rfd::FileDialog::new()
+                .add_filter("Pictures (PNG, JPEG)", &["png", "jpg", "jpeg"])
+                .pick_file()
+                .and_then(|p| p.to_str().map(str::to_string))
+        })),
+        pick_picture_webp: Some(Box::new(|| {
+            rfd::FileDialog::new()
                 .add_filter("Pictures (PNG, JPEG, WebP)", &["png", "jpg", "jpeg", "webp"])
                 .pick_file()
                 .and_then(|p| p.to_str().map(str::to_string))

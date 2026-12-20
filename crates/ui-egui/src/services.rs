@@ -15,8 +15,11 @@ pub struct Services {
     pub print_native: Option<printing::Submit>,
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
     pub pick_save: Option<PickSave>,
-    /// Native picture picker (PNG/JPEG), separate from workbook opening.
+    /// Native picture picker (PNG/JPEG), separate from workbook opening. Insert Picture's
+    /// receivers accept only those formats.
     pub pick_picture: Option<Box<dyn Fn() -> Option<String>>>,
+    /// From Picture's native picker: PNG/JPEG/WebP, since recognition accepts all three.
+    pub pick_picture_webp: Option<Box<dyn Fn() -> Option<String>>>,
     /// Browser picture picker. Each dialog owns its inbox, so canceled picks cannot
     /// insert into a subsequent dialog or open the image as a workbook.
     pub pick_picture_async: Option<Box<dyn Fn(Inbox)>>,
