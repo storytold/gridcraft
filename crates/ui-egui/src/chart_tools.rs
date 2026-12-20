@@ -246,6 +246,18 @@ mod tests {
     use gridcraft_engine::model::{ChartEffects, ChartPointLabels, ChartShadow};
 
     #[test]
+    fn text_colour_clears_competing_text_fills() {
+        let mut format = ChartFormat::default();
+        let text = format.text.entry("title".to_owned()).or_default();
+        text.gradient = Some(gridcraft_engine::model::ChartGradient { stops: Vec::new(), angle: Some(0.0), path: None });
+        text.pattern = Some(gridcraft_engine::model::ChartPattern::default());
+        assert!(set_text_color(&mut format, ChartElement::Title, [1, 2, 3, 255]));
+        let text = &format.text["title"];
+        assert_eq!(text.color, Some([1, 2, 3, 255]));
+        assert!(text.gradient.is_none() && text.pattern.is_none() && text.picture.is_none());
+    }
+
+    #[test]
     fn point_label_sync_keeps_unrelated_series_local_properties() {
         let mut before = ChartFormat::default();
         let shadow = ChartShadow { color: Some([0, 0, 0, 128]), blur: Some(2.0), ..Default::default() };
@@ -417,7 +429,12 @@ pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement) -> boo
 /// Sets the selected element's text colour; returns whether the element has modelled text.
 pub(crate) fn set_text_color(format: &mut ChartFormat, element: ChartElement, color: [u8; 4]) -> bool {
     let Some(role) = text_role(element) else { return false };
-    format.text.entry(role.into()).or_default().color = Some(color);
+    let text = format.text.entry(role.into()).or_default();
+    text.color = Some(color);
+    // A solid colour replaces any gradient, pattern or picture fill that would override it.
+    text.gradient = None;
+    text.pattern = None;
+    text.picture = None;
     true
 }
 
