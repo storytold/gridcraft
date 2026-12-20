@@ -415,8 +415,11 @@ pub fn write_model_pivot(
     report: &[Vec<Value>],
     model_data: Option<&[u8]>,
 ) -> Result<Vec<u8>, IoError> {
-    attach_model_pivot(wb, sheet, location, spec, report, model_data)?;
-    crate::write_xlsx(wb)
+    let mut candidate = wb.clone();
+    attach_model_pivot(&mut candidate, sheet, location, spec, report, model_data)?;
+    let bytes = crate::write_xlsx(&candidate)?;
+    *wb = candidate;
+    Ok(bytes)
 }
 
 /// [`write_model_pivot`] with the structured report metadata a compact layout needs.
@@ -428,8 +431,11 @@ pub fn write_model_pivot_report(
     report: &ModelPivotReport,
     model_data: Option<&[u8]>,
 ) -> Result<Vec<u8>, IoError> {
-    attach_model_pivot_report(wb, sheet, location, spec, report, model_data)?;
-    crate::write_xlsx(wb)
+    let mut candidate = wb.clone();
+    attach_model_pivot_report(&mut candidate, sheet, location, spec, report, model_data)?;
+    let bytes = crate::write_xlsx(&candidate)?;
+    *wb = candidate;
+    Ok(bytes)
 }
 
 fn write_report(wb: &mut Workbook, sheet_index: usize, location: CellRef, report: &[Vec<Value>]) -> Result<(), IoError> {

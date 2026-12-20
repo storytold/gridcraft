@@ -751,6 +751,23 @@ fn a_supplied_model_replaces_the_declared_noncanonical_target() {
 }
 
 #[test]
+fn combined_writer_leaves_the_workbook_unchanged_when_serialization_refuses() {
+    let mut wb = workbook();
+    wb.dropped_model = Some(gridcraft_model::preserved::DroppedPart {
+        name: crate::pivot_model::MODEL_DATA_PART.into(),
+        reason: DroppedReason::Unpreservable("missing".into()),
+    });
+    let before_dropped = wb.dropped_model.clone();
+    let before_preserved = wb.preserved.clone();
+    let before_cell = wb.sheet(0).unwrap().value(at("A3"));
+    let error = write_model_pivot(&mut wb, "Data", at("A3"), &spec(), &report(), None).expect_err("the save marker refuses");
+    assert!(matches!(error, IoError::DroppedPart { .. }), "unexpected error: {error:?}");
+    assert_eq!(wb.dropped_model, before_dropped);
+    assert_eq!(wb.preserved, before_preserved, "the refused write must not keep parts");
+    assert_eq!(wb.sheet(0).unwrap().value(at("A3")), before_cell, "the refused write must not place report cells");
+}
+
+#[test]
 fn attaching_a_model_that_breaks_the_keep_budget_refuses_before_changing_the_workbook() {
     let mut wb = workbook();
     let preserved = wb.preserved.get_or_insert_with(|| Arc::new(Preserved::default()));

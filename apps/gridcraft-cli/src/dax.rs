@@ -288,8 +288,11 @@ struct ExistingAccess {
 fn open_destination_nofollow(target: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
     use std::os::unix::fs::OpenOptionsExt;
     // Linux O_NOFOLLOW: an open of a symlink fails with ELOOP instead of resolving its target.
+    // O_NONBLOCK makes a FIFO open return at once so its type can be refused without waiting for
+    // a writer.
     const O_NOFOLLOW: i32 = 0o400000;
-    match std::fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(target) {
+    const O_NONBLOCK: i32 = 0o4000;
+    match std::fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(target) {
         Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) if error.raw_os_error() == Some(40) => {
@@ -880,6 +883,24 @@ mod tests {
         assert!(error.contains("not a regular file"), "{error}");
         assert_eq!(std::fs::read(&target)?, b"old", "the symlink target is untouched");
         assert!(std::fs::symlink_metadata(&link)?.file_type().is_symlink(), "the link is not replaced");
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fifo_output_is_refused_without_blocking() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::FileTypeExt;
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-fifo-output-{}", std::process::id()));
+        std::fs::create_dir_all(&directory)?;
+        let fifo = directory.join("pipe.xlsx");
+        if !std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|status| status.success()) {
+            let _ = std::fs::remove_dir_all(&directory);
+            return Ok(());
+        }
+        let error = write_atomically(fifo.to_str().ok_or("FIFO path is not UTF-8")?, b"new").expect_err("a FIFO output is refused");
+        assert!(error.contains("not a regular file"), "{error}");
+        assert!(std::fs::symlink_metadata(&fifo)?.file_type().is_fifo(), "the FIFO is untouched");
         std::fs::remove_dir_all(&directory)?;
         Ok(())
     }
