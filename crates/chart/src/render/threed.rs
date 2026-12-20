@@ -102,6 +102,34 @@ fn labels(data: &ChartData, n: usize) -> Vec<String> {
     (0..n).map(|j| cat_label(data, j)).collect()
 }
 
+/// Attributes the faces emitted in `from..ctx.out.len()` to the series whose colour they carry, so
+/// 3-D selection uses ownership instead of the ambiguous colour fallback. A colour shared by two
+/// series stays unowned: guessing one would select the wrong series.
+fn mark_owners(ctx: &mut Ctx, from: usize, colors: &[Rgba], shading: Option<&render::Shading>) {
+    let kinds = [render::FaceKind::Front, render::FaceKind::Top, render::FaceKind::Side];
+    let mut found = Vec::new();
+    for (i, prim) in ctx.out.iter().enumerate().skip(from) {
+        let Some(color) = (match prim {
+            Prim::Polygon { fill, .. } => Some(*fill),
+            Prim::Line { color, .. } => Some(*color),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let mut owners = colors
+            .iter()
+            .enumerate()
+            .filter(|(_, base)| **base == color || shading.is_some_and(|shading| kinds.iter().any(|kind| shading.color(**base, *kind) == color)));
+        let Some((si, _)) = owners.next() else { continue };
+        if owners.next().is_none() {
+            found.push((i, si));
+        }
+    }
+    for (i, si) in found {
+        ctx.series_ranges.push((i, i + 1, si));
+    }
+}
+
 fn is_stacked(kind: ChartKind) -> bool {
     matches!(
         kind,
@@ -436,8 +464,10 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
     // The shared cylinder assumes Excel's vertical bar: its ellipse lives in the category/depth
     // plane and its body runs along the value axis. A horizontal bar's value is the `u` axis, so
     // use the mirrored geometry there rather than stretching the shared cap along the bar.
+    let start = ctx.out.len();
     let mesh = if horizontal && bar_shape == render::BarShape::Cylinder { horizontal_cylinder_faces(&spec) } else { render::bar_faces(&spec) };
     emit(ctx, mesh);
+    mark_owners(ctx, start, &colors, Some(&spec.shading));
     // Data labels ride on the end face's centre.
     if chart.data_labels && n <= 200 {
         let depth = projection.depth_extent(&model_view);
@@ -494,10 +524,10 @@ fn horizontal_cylinder_faces(spec: &render::Bars<'_>) -> render::Mesh {
         for (j, &(base, top)) in spans.iter().enumerate() {
             let (c0, c1) = ((j as f64 + 0.16) / n as f64, (j as f64 + 0.84) / n as f64);
             // `top` is the value endpoint even when it is below `base` (a negative value or a
-            // reversed value axis); the cap belongs there and the body starts at `base`.
-            let (u0, u1) = (base, top);
+            // reversed value axis); the band and body keep ordered coordinates.
+            let (u0, u1) = (base.min(top), base.max(top));
             let (w0, w1) = (c0, c1);
-            if (u1 - u0).abs() <= 0.0 || w1 - w0 <= 0.0 {
+            if u1 - u0 <= 0.0 || w1 - w0 <= 0.0 {
                 continue;
             }
             let (wc, zc) = ((w0 + w1) / 2.0, (z0 + z1) / 2.0);
@@ -512,7 +542,7 @@ fn horizontal_cylinder_faces(spec: &render::Bars<'_>) -> render::Mesh {
                     .collect()
             };
             // The cap at the value endpoint, mirrored around the bar's thickness and depth.
-            mesh.push(render::Face::Polygon { points: arc(0.0, TAU, u1, 24), fill: top_fill, stroke: None, depth: projection.depth(u1, wc, z1) });
+            mesh.push(render::Face::Polygon { points: arc(0.0, TAU, top, 24), fill: top_fill, stroke: None, depth: projection.depth(top, wc, z1) });
             // The far sliver of the curved wall, from the top silhouette to the back.
             let mut band = arc(0.0, FRAC_PI_2, u1, 6);
             band.push(projection.project(u0, wc, z1));
@@ -546,12 +576,14 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     // A gap starts a new run. Every run keeps its source series' depth: the shared line_faces
     // assigns depth by entry index, so submitting two runs would move the second one to a
     // different series' layer.
+    let colors: Vec<Rgba> = data.series.iter().take(nser).map(|s| s.color).collect();
+    let start = ctx.out.len();
+    let mut marker_points: Vec<([f64; 2], Rgba)> = Vec::new();
     let mut mesh = render::Mesh::default();
     for (si, s) in data.series.iter().take(nser).enumerate() {
         let depth = if nser == 1 { 0.45 } else { 0.1 + 0.8 * si as f64 / (nser - 1) as f64 };
         let face_depth = projection.depth(0.0, 0.0, depth);
         let markers = matches!(chart.kind, ChartKind::LineMarkers | ChartKind::LineStacked100Markers);
-        let mut marker_points: Vec<([f64; 2], Rgba)> = Vec::new();
         let mut points = Vec::with_capacity(n);
         for j in 0..n {
             let value = s.values.get(j).copied().flatten();
@@ -589,6 +621,31 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     for ([x, y], color) in marker_points {
         ctx.out.push(Prim::Circle { cx: x as f32, cy: y as f32, r: 3.0, fill: Some(color), stroke: None });
     }
+    if chart.data_labels && n <= 200 {
+        let pct = is_100(chart.kind);
+        let raw = spans(data, n, chart.kind).0;
+        for (si, s) in data.series.iter().take(nser).enumerate() {
+            let depth = if nser == 1 { 0.45 } else { 0.1 + 0.8 * si as f64 / (nser - 1) as f64 };
+            for j in 0..n {
+                let Some(value) = s.values.get(j).copied().flatten() else { continue };
+                let v = stacked_spans
+                    .as_ref()
+                    .and_then(|rows| rows.get(si).and_then(|row| row.get(j)).map(|&(_, top)| top))
+                    .unwrap_or_else(|| f64::from(scale.frac(clean(value))))
+                    .clamp(0.0, 1.0);
+                let at = if chart.format.x_axis.reversed { n - 1 - j } else { j };
+                let [x, y] = projection.project((at as f64 + 0.5) / n as f64, v, depth);
+                let label = if pct {
+                    let (base, top) = raw.get(si).and_then(|row| row.get(j)).copied().unwrap_or((0.0, 0.0));
+                    fmt.format(top - base, None)
+                } else {
+                    fmt.format(clean(value), Some(scale.step))
+                };
+                ctx.text(x as f32, y as f32 - 4.0, &label, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+            }
+        }
+    }
+    mark_owners(ctx, start, &colors, None);
 }
 
 fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) {
@@ -607,11 +664,35 @@ fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     let model_view = view(td);
     let model_scene = scene(td);
     let model_shape = shape(td);
-    let spans = normalized(data, chart, n, &scale);
-    let spans: Vec<Vec<(f64, f64)>> =
-        if chart.format.x_axis.reversed { spans.iter().map(|row| row.iter().rev().copied().collect()).collect() } else { spans };
+    let face_spans = normalized(data, chart, n, &scale);
+    let face_spans: Vec<Vec<(f64, f64)>> =
+        if chart.format.x_axis.reversed { face_spans.iter().map(|row| row.iter().rev().copied().collect()).collect() } else { face_spans };
     let colors: Vec<Rgba> = data.series.iter().take(nser).map(|s| s.color).collect();
-    emit(ctx, render::area_faces(rect(plot), &model_view, &spans, &colors, render::Shading::new(model_shape.as_ref(), model_scene.as_ref())));
+    let shading = render::Shading::new(model_shape.as_ref(), model_scene.as_ref());
+    let start = ctx.out.len();
+    emit(ctx, render::area_faces(rect(plot), &model_view, &face_spans, &colors, shading));
+    mark_owners(ctx, start, &colors, Some(&shading));
+    if chart.data_labels && n <= 200 {
+        let pct = is_100(chart.kind);
+        let raw = spans(data, n, chart.kind).0;
+        let model_view = view(td);
+        let projection = render::Projection::new(&model_view, rect(plot));
+        for (si, s) in data.series.iter().take(nser).enumerate() {
+            let depth = if nser == 1 { 0.45 } else { 0.1 + 0.8 * si as f64 / (nser - 1) as f64 };
+            for j in 0..n {
+                let Some((_, top)) = face_spans.get(si).and_then(|row| row.get(j)).copied() else { continue };
+                let [x, y] = projection.project((j as f64 + 0.5) / n as f64, top, depth);
+                let label = if pct {
+                    let (base, top) = raw.get(si).and_then(|row| row.get(j)).copied().unwrap_or((0.0, 0.0));
+                    fmt.format(top - base, None)
+                } else {
+                    let Some(value) = s.values.get(j).copied().flatten() else { continue };
+                    fmt.format(clean(value), Some(scale.step))
+                };
+                ctx.text(x as f32, y as f32 - 4.0, &label, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+            }
+        }
+    }
 }
 
 fn pie3d(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) {
@@ -620,7 +701,23 @@ fn pie3d(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
     let values: Vec<f64> = (0..n).map(|j| s.values.get(j).copied().flatten().unwrap_or(0.0).max(0.0)).collect();
     let colors: Vec<Rgba> = (0..n).map(|j| super::legend::point_color(data, j)).collect();
     let model_view = view(td);
+    let start = ctx.out.len();
     emit(ctx, render::pie_faces(rect(area), &model_view, &values, &colors, f64::from(chart.first_slice_angle)));
+    mark_owners(ctx, start, &colors, None);
+    if chart.data_labels {
+        let total: f64 = values.iter().sum();
+        let fmt = Fmt::new(s.number_format.as_str());
+        let mut a = (chart.first_slice_angle as f32 % 360.0) * std::f32::consts::TAU / 360.0;
+        let r = area.w.min(area.h) / 2.0 * 0.6;
+        for (j, v) in values.iter().enumerate() {
+            let sweep = if total > 0.0 { (*v / total) as f32 * std::f32::consts::TAU } else { 0.0 };
+            let mid = a + sweep / 2.0;
+            let (x, y) = (area.cx() + r * mid.sin(), area.cy() - r * mid.cos());
+            let raw = s.values.get(j).copied().flatten().unwrap_or(0.0);
+            ctx.text(x, y, &fmt.format(clean(raw), None), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Middle));
+            a += sweep;
+        }
+    }
 }
 
 fn notice(ctx: &mut Ctx, area: Bx, text: &str) {
@@ -775,5 +872,123 @@ mod tests {
         let body = mesh.faces.iter().map(width).fold(0.0f64, f64::max);
         assert!(body > 300.0, "the body spans the value axis: {body}");
         assert!(cap < body * 0.25, "the cap sits across the bar, not along it: cap {cap}, body {body}");
+    }
+
+    #[test]
+    fn a_negative_cylinder_caps_its_value_endpoint() {
+        let view = craft_drawingml::chart3d::View3D::default();
+        let spans = vec![vec![(0.0, -1.0)]];
+        let colors = vec![[20, 96, 130, 255]];
+        let plot = render::Rect::new(0.0, 0.0, 400.0, 300.0);
+        let spec = render::Bars {
+            plot,
+            view: &view,
+            shading: render::Shading::new(None, None),
+            spans: &spans,
+            colors: &colors,
+            horizontal: true,
+            shape: render::BarShape::Cylinder,
+        };
+        let mesh = horizontal_cylinder_faces(&spec);
+        let projection = render::Projection::new(&view, plot);
+        let depth = projection.depth_extent(&view);
+        let center = projection.project(-1.0, 0.5, 0.02 + depth * 0.8)[0];
+        let render::Face::Polygon { points, .. } = mesh.faces.first().expect("the value-end cap") else { panic!("cap is a polygon") };
+        let min = points.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        let max = points.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+        assert!((min..=max).contains(&center), "the negative cap is at the value endpoint: {min}..{max}, want {center}");
+    }
+
+    #[test]
+    fn distinct_series_own_their_3d_faces() {
+        let chart = Chart {
+            id: 1,
+            kind: ChartKind::ColumnClustered,
+            anchor: gridcraft_model::Anchor::default(),
+            title: None,
+            series: Vec::new(),
+            legend: gridcraft_model::LegendPos::None,
+            data_labels: false,
+            data_table: None,
+            gridlines: false,
+            style: 0,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: gridcraft_model::ChartFormat::default(),
+            three_d: None,
+        };
+        let measure = crate::ApproxMeasure;
+        let mut ctx = Ctx {
+            out: Vec::new(),
+            m: &measure,
+            format: &chart.format,
+            size: [400.0, 300.0],
+            plot: None,
+            pattern_ranges: Vec::new(),
+            series_ranges: Vec::new(),
+            ticks: Vec::new(),
+        };
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        ctx.out.push(Prim::Polygon { pts: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], fill: red, stroke: None });
+        ctx.out.push(Prim::Polygon { pts: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], fill: blue, stroke: None });
+        mark_owners(&mut ctx, 0, &[red, blue], None);
+        assert_eq!(ctx.series_ranges, vec![(0, 1, 0), (1, 2, 1)]);
+        // A colour shared by two series cannot name one of them.
+        let mut shared = Ctx { out: Vec::new(), series_ranges: Vec::new(), ..ctx };
+        shared.out.push(Prim::Polygon { pts: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], fill: red, stroke: None });
+        mark_owners(&mut shared, 0, &[red, red], None);
+        assert!(shared.series_ranges.is_empty());
+    }
+
+    #[test]
+    fn three_d_data_labels_follow_the_enabled_switch() {
+        let chart_for = |kind, data_labels| Chart {
+            id: 1,
+            kind,
+            anchor: gridcraft_model::Anchor::default(),
+            title: None,
+            series: Vec::new(),
+            legend: gridcraft_model::LegendPos::None,
+            data_labels,
+            data_table: None,
+            gridlines: false,
+            style: 0,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: gridcraft_model::ChartFormat::default(),
+            three_d: Some(Chart3d::default()),
+        };
+        let data = data(&[&[Some(10.0), Some(20.0)]]);
+        for kind in [ChartKind::Pie, ChartKind::LineMarkers, ChartKind::Area] {
+            let measure = crate::ApproxMeasure;
+            let count = |data_labels| {
+                let chart = chart_for(kind, data_labels);
+                let mut ctx = Ctx {
+                    out: Vec::new(),
+                    m: &measure,
+                    format: &chart.format,
+                    size: [400.0, 300.0],
+                    plot: None,
+                    pattern_ranges: Vec::new(),
+                    series_ranges: Vec::new(),
+                    ticks: Vec::new(),
+                };
+                render(&mut ctx, &chart, &data, Bx { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }, chart.three_d.as_ref().unwrap());
+                ctx.out.iter().filter(|p| matches!(p, Prim::Text { role, .. } if role == "data_labels")).count()
+            };
+            assert!(count(true) > count(false), "{kind:?} only draws labels when enabled");
+            assert_eq!(count(false), 0, "{kind:?} must not draw labels when disabled");
+        }
     }
 }
