@@ -210,18 +210,17 @@ fn magnetic_tape(w: f32, h: f32) -> Vec<Path> {
     closed(points)
 }
 
-/// `flowChartPunchedTape`: a tape strip with rounded ends.
+/// `flowChartPunchedTape`: a tape strip whose top and bottom edges each undulate through two
+/// opposing half-ellipses.
 fn punched_tape(w: f32, h: f32) -> Vec<Path> {
     let rx = w / 4.0;
     let ry = h / 10.0;
     let mut points = vec![[0.0, ry]];
-    push_arc(&mut points, rx, ry, rx, ry, PI, FRAC_PI_2);
-    line_to(&mut points, w - rx, 0.0);
-    push_arc(&mut points, w - rx, ry, rx, ry, 3.0 * FRAC_PI_2, FRAC_PI_2);
+    push_arc(&mut points, rx, ry, rx, ry, PI, PI);
+    push_arc(&mut points, w - rx, ry, rx, ry, PI, PI);
     line_to(&mut points, w, h - ry);
-    push_arc(&mut points, w - rx, h - ry, rx, ry, 0.0, FRAC_PI_2);
-    line_to(&mut points, rx, h);
-    push_arc(&mut points, rx, h - ry, rx, ry, FRAC_PI_2, FRAC_PI_2);
+    push_arc(&mut points, w - rx, h - ry, rx, ry, 0.0, PI);
+    push_arc(&mut points, rx, h - ry, rx, ry, 0.0, PI);
     closed(points)
 }
 
