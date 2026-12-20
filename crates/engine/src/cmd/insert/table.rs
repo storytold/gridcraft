@@ -251,7 +251,7 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                 cx.wb.sheet(si).is_some_and(|sh| {
                     (c0..=c1).all(|c| {
                         !sh.tables.iter().enumerate().any(|(i, o)| i != ti && o.range.contains(CellRef::new(row, c)))
-                            && sh.cell(CellRef::new(row, c)).is_none_or(|x| x.formula.is_none() && x.value.is_empty())
+                            && sh.cell(CellRef::new(row, c)).is_none_or(|x| x.formula.is_none() && x.py.is_none() && x.value.is_empty())
                             && sh.spill_anchor(CellRef::new(row, c)).is_none()
                     }) && !sh.merges.iter().any(|m| m.start.row <= row && row <= m.end.row && m.start.col <= c1 && c0 <= m.end.col)
                 })
@@ -274,7 +274,7 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                     let sh = cx.wb.sheet(si).ok_or(EngineError::NoDocument)?;
                     check_table_shift(sh, &e)?;
                     let bottom = RangeRef::new(CellRef::new(MAX_ROWS - 1, c0), CellRef::new(MAX_ROWS - 1, c1));
-                    if sh.cells.iter_range(bottom).any(|(_, x)| x.formula.is_some() || !x.value.is_empty()) {
+                    if sh.cells.iter_range(bottom).any(|(_, x)| x.formula.is_some() || x.py.is_some() || !x.value.is_empty()) {
                         return Err(EngineError::Other(
                             "To prevent possible loss of data, Excel cannot shift nonblank cells off of the worksheet.".into(),
                         ));
