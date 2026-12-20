@@ -204,11 +204,11 @@ impl Ctx {
         }
         if !own.is_empty() || nested.is_empty() {
             self.loads.push((self.queue.len(), self.pending_path(path)));
-            self.queue.push(json!({"op": "load", "path": self.with_current_names(path), "props": own}));
+            self.queue.push(json!({"op": "load", "path": self.with_current_names(path), "props": own, "_path_raw": path}));
         }
         for (sub, list) in nested {
             self.loads.push((self.queue.len(), self.pending_path(&sub)));
-            self.queue.push(json!({"op": "load", "path": self.with_current_names(&sub), "props": list}));
+            self.queue.push(json!({"op": "load", "path": self.with_current_names(&sub), "props": list, "_path_raw": &sub}));
         }
     }
 
@@ -237,6 +237,7 @@ impl Ctx {
     /// Queues setting a property; the new value is known at once.
     pub fn set(&mut self, path: &[Json], prop: &str, value: Json) {
         let base = renamed_table(path);
+        let raw_path = path.to_vec();
         let path = self.with_current_names(path);
         let path = path.as_slice();
         let at = self.queue.len();
@@ -287,7 +288,7 @@ impl Ctx {
         let cache_path = renamed_to.as_deref().unwrap_or(path);
         self.write_gen = self.write_gen.saturating_add(1);
         let generation = self.write_gen;
-        let mut action = json!({"op": "set", "path": path, "prop": prop, "value": value.clone()});
+        let mut action = json!({"op": "set", "path": path, "prop": prop, "value": value.clone(), "_path_raw": raw_path});
         if let Some(o) = renamed_to.as_ref().and_then(|_| self.rename_log.last()).map(|o| o.id) {
             action["_rename"] = json!(o);
         }
@@ -353,6 +354,35 @@ impl Ctx {
         let generation = self.next_cache_gen;
         self.cache_gen.insert(format!("{}::{}", key(path), prop), generation);
         generation
+    }
+
+    /// Recomputes still-queued action paths from their pre-rename paths after a rejection, so a
+    /// load queued through a rejected proxy doesn't fetch the rejected destination table.
+    fn rebase_queued_paths(&mut self) {
+        let updates: Vec<(usize, Path)> = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter_map(|(i, action)| {
+                if action.get("_rename").is_some() {
+                    return None;
+                }
+                action.get("_path_raw").and_then(Json::as_array).map(|raw| (i, self.with_current_names(raw)))
+            })
+            .collect();
+        for (i, path) in &updates {
+            self.queue[*i]["path"] = json!(path);
+        }
+        for (i, path) in &mut self.loads {
+            if let Some((_, new)) = updates.iter().find(|(j, _)| j == i) {
+                *path = new.clone();
+            }
+        }
+        for (i, path, _, _, _) in &mut self.sets {
+            if let Some((_, new)) = updates.iter().find(|(j, _)| j == i) {
+                *path = new.clone();
+            }
+        }
     }
 
     /// Puts the properties a refused rename moved back under the original table, without
@@ -459,7 +489,7 @@ impl Ctx {
 
     /// Queues a method called for its effect.
     pub fn call(&mut self, path: &[Json], method: &str, args: Vec<Json>) {
-        self.queue.push(json!({"op": "call", "path": path, "method": method, "args": args}));
+        self.queue.push(json!({"op": "call", "path": path, "method": method, "args": args, "_path_raw": path}));
     }
 
     /// A property known so far (loaded, or set since).
@@ -478,6 +508,7 @@ impl Ctx {
         for action in &mut queue {
             if let Some(o) = action.as_object_mut() {
                 o.remove("_rename");
+                o.remove("_path_raw");
             }
         }
         (queue, Pending { loads: std::mem::take(&mut self.loads), sets: std::mem::take(&mut self.sets), actions, write_gen: self.write_gen, renames })
@@ -532,6 +563,7 @@ impl Ctx {
                     }
                 }
                 self.finish_renames(&rename_ids, true);
+                self.rebase_queued_paths();
                 for (_, path, prop, set_gen, _) in &pending.sets {
                     // A later set to the same path and property (queued while this sync was in
                     // flight) owns the cached value now.
@@ -877,6 +909,23 @@ mod tests {
         c.apply(p, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
         let revenue = child(&tables, method("getItem", vec![json!("Revenue")]));
         assert!(c.get(&revenue, "name").is_none(), "no speculative name remains after the rejected batch");
+    }
+
+    #[test]
+    fn a_load_queued_through_a_rejected_rename_targets_the_original_table() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        c.set(&sales, "name", json!("Revenue"));
+        let (_, pending) = c.take();
+        c.load(&sales, &["name".into()]);
+        c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
+        let (actions, _) = c.take();
+        assert_eq!(
+            actions[0]["path"],
+            json!(child(&tables, method("getItem", vec![json!("Sales")]))),
+            "the pending load stays on the host table after the rejection"
+        );
     }
 
     #[test]
