@@ -142,6 +142,8 @@ impl Canvas {
         }
         bounds.sort_unstable();
         bounds.dedup();
+        let kept_entries = self.carry_entries.saturating_sub(removed_entries);
+        let mut staged_entries = 0usize;
         let mut pieces: Vec<(usize, usize, RowSpans)> = Vec::new();
         // `overlaps` are disjoint runs sorted by start: advance one cursor as the partitions
         // advance instead of rescanning every overlap for each partition (which is quadratic
@@ -180,6 +182,14 @@ impl Canvas {
                 last.1 = b;
                 continue;
             }
+            let entries = carry_entries(&piece);
+            if kept_entries.saturating_add(staged_entries).saturating_add(entries) > MAX_CARRY_ENTRIES {
+                for (ra, rb, rs) in overlaps {
+                    self.carry.insert(ra, (rb, rs));
+                }
+                return false;
+            }
+            staged_entries += entries;
             pieces.push((a, b, piece));
         }
         for (ra, rb, rs) in &overlaps {
@@ -212,7 +222,6 @@ impl Canvas {
             coalesced.push((a, b, piece));
         }
         let added_entries: usize = coalesced.iter().map(|(_, _, piece)| carry_entries(piece)).sum();
-        let kept_entries = self.carry_entries.saturating_sub(removed_entries);
         if kept_entries.saturating_add(added_entries) > MAX_CARRY_ENTRIES {
             for (ra, rb, rs) in overlaps {
                 self.carry.insert(ra, (rb, rs));

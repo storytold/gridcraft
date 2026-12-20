@@ -45,7 +45,8 @@ impl Scale {
         }
         let count = (span / self.step + 1e-9).floor();
         if !(count.is_finite() && count > 0.0) {
-            return vec![self.min];
+            // Overflowed interval count: keep a bounded endpoint fallback instead of a single tick.
+            return vec![self.min, self.max];
         }
         let stride = (count / 50.0).ceil().max(1.0);
         let n = (count / stride).ceil().min(50.0) as u64;

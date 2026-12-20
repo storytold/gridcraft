@@ -4716,7 +4716,8 @@ fn a_series_label_block_supplies_fill_and_text_when_the_point_does_not() {
     );
     let label = crate::render::point_label(&c, 0, 0, 12.0, ("0", "North", None, None)).expect("series label");
     assert_eq!(label.fill, Some(&fill));
-    assert_eq!(label.text_format, Some(&text));
+    assert_eq!(label.text_format, None);
+    assert_eq!(label.series_text_format, Some(&text));
 }
 
 #[test]
