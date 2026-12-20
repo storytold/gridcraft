@@ -513,12 +513,15 @@ fn draw_area_series<'a>(
     let gradient = style.and_then(|f| f.gradient.as_ref());
     let pattern = style.and_then(|f| f.pattern.as_ref()).filter(|p| pattern::renderable(p));
     let fx = style.map(|f| &f.effects);
+    // Resolve the solid fill before encoding it in an image: `style_series` cannot recolour a
+    // rasterised area, so a later fill override would otherwise be lost with effects present.
+    let color = style.and_then(|f| f.fill_color).unwrap_or(s.color);
     let mut top = Vec::with_capacity(row.len() * 2);
     let mut base = Vec::with_capacity(row.len());
     for (j, sp) in row.iter().enumerate() {
         let (b, t) = sp.unwrap_or((0.0, 0.0));
         if sc.logarithmic && !(t.is_finite() && t > 0.0) {
-            draw_area_run_pattern(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, s.color, picture, pattern, gradient, fx);
+            draw_area_run_pattern(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, color, picture, pattern, gradient, fx);
             continue;
         }
         let c = cat_center(g, j);
@@ -540,10 +543,10 @@ fn draw_area_series<'a>(
                 Some("below") => (by + 5.0, VAlign::Top),
                 _ => (ty - 5.0, VAlign::Bottom),
             };
-            area_labels.push((c, y, label, valign, s.color));
+            area_labels.push((c, y, label, valign, color));
         }
     }
-    draw_area_run_pattern(ctx, top, base, g.cw, s.color, picture, pattern, gradient, fx);
+    draw_area_run_pattern(ctx, top, base, g.cw, color, picture, pattern, gradient, fx);
 }
 
 /// Per-point overrides a bar series takes from its format.
