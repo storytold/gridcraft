@@ -171,10 +171,23 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
         None => spin(p),
     };
     let flat = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
-    // A shape that keeps its flat face (anything but the card-replacing text kinds) still paints
-    // its anchor rectangle, so the projected corners alone would not cover it.
-    let mut pts: Vec<[f64; 2]> = flat.into_iter().collect();
-    pts.extend(flat.into_iter().map(&project));
+    // The renderer replaces the flat face only for a card-bearing text shape with a camera
+    // rotation; every other shape paints `turn(flat)` as well, so include that spin-only outline.
+    let frame = s.format.tx_box.unwrap_or(matches!(
+        s.kind,
+        gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox | gridcraft_model::ShapeKind::Equation
+    ));
+    let card = s.format.three_d.is_some() && (!matches!(s.fill, gridcraft_model::Color::Auto) || !frame);
+    let replaced = camera.is_some() && card && matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
+    let mut pts: Vec<[f64; 2]> = Vec::new();
+    if camera.is_some() {
+        pts.extend(flat.into_iter().map(&project));
+        if !replaced {
+            pts.extend(flat.into_iter().map(&spin));
+        }
+    } else {
+        pts.extend(flat.into_iter().map(&spin));
+    }
     if let Some(td) = &s.format.three_d {
         let depth = (f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0).max(0.0);
         if depth > 0.0 {
