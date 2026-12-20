@@ -66,9 +66,13 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
     let mut mode = was;
     let mut solid_clicked = false;
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut mode, 0, lang.tr("No Fill"));
-        solid_clicked = ui.selectable_value(&mut mode, 1, lang.tr("Solid")).clicked();
-        ui.selectable_value(&mut mode, 2, lang.tr("Gradient"));
+        let no_fill = ui.selectable_value(&mut mode, 0, lang.tr("No Fill"));
+        super::show::enter_activated(ui, &no_fill);
+        let solid = ui.selectable_value(&mut mode, 1, lang.tr("Solid"));
+        solid_clicked = solid.clicked();
+        super::show::enter_activated(ui, &solid);
+        let gradient = ui.selectable_value(&mut mode, 2, lang.tr("Gradient"));
+        super::show::enter_activated(ui, &gradient);
     });
     // Selecting Solid while a patterned fill is active must convert it even though both count as
     // mode 1; merely opening the tab (same mode) leaves the pattern alone.
@@ -112,8 +116,10 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             let mut kind = g.kind;
             let mut linear = g.is_linear();
             ui.horizontal(|ui| {
-                ui.radio_value(&mut linear, true, lang.tr("Linear"));
-                ui.radio_value(&mut linear, false, lang.tr("Path"));
+                let linear_radio = ui.radio_value(&mut linear, true, lang.tr("Linear"));
+                super::show::enter_activated(ui, &linear_radio);
+                let path_radio = ui.radio_value(&mut linear, false, lang.tr("Path"));
+                super::show::enter_activated(ui, &path_radio);
             });
             if linear != g.is_linear() {
                 kind =
@@ -290,11 +296,22 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             // Sorting while a stop is being dragged, keyboard-edited or has its colour popup open
             // would move a different stop under that control (the popup is bound to its row).
             editing |= ui.ctx().any_popup_open();
-            if let Some((i, _)) = color_edits.first().or_else(|| position_edits.first()) {
+            if let Some((i, _)) = color_edits.first() {
+                draft.preview_stop = Some(*i);
+            } else if let Some((i, _)) = position_edits.first() {
                 draft.preview_stop = Some(*i);
             }
             if !editing {
                 draft.preview_stop = None;
+            }
+            // Deleting an earlier row shifts every later stop: remap the retained preview index
+            // before it is used to sample this frame.
+            if let Some(i) = remove {
+                draft.preview_stop = match draft.preview_stop {
+                    Some(p) if p == i => None,
+                    Some(p) if p > i => Some(p - 1),
+                    other => other,
+                };
             }
             let changed = kind != g.kind || !color_edits.is_empty() || !position_edits.is_empty() || remove.is_some() || add_stop;
             let mut focus: Vec<usize> = color_edits.iter().map(|&(i, _)| i).chain(position_edits.iter().map(|&(i, _)| i)).collect();
