@@ -346,8 +346,40 @@ fn clip_polygon(pts: &[[f32; 2]]) -> Option<Vec<[f32; 2]>> {
         pts.pop();
     }
     if pts.len() > MAX_CLIP_POINTS {
-        let last = pts.len() - 1;
-        pts = (0..MAX_CLIP_POINTS).map(|k| pts[k * last / (MAX_CLIP_POINTS - 1)]).collect();
+        // Keep each bucket's endpoints and vertical extrema: an isolated peak must survive the
+        // reduction, or the picture mask would cut it off from the area it fills.
+        let mut bucket = 2;
+        loop {
+            let mut sampled = Vec::with_capacity(MAX_CLIP_POINTS);
+            for chunk in pts.chunks(bucket) {
+                let base = sampled.len();
+                let mut picks = [0, chunk.len() - 1];
+                if let Some((low, _)) = chunk.iter().enumerate().min_by(|a, b| a.1[1].total_cmp(&b.1[1])) {
+                    picks[0] = low;
+                }
+                picks[1] = chunk.iter().enumerate().max_by(|a, b| a.1[1].total_cmp(&b.1[1])).map_or(picks[1], |(i, _)| i);
+                picks.sort_unstable();
+                for i in picks {
+                    let point = chunk[i];
+                    if sampled.len() == base || sampled.last() != Some(&point) {
+                        sampled.push(point);
+                    }
+                }
+                if sampled.len() > MAX_CLIP_POINTS {
+                    break;
+                }
+            }
+            if sampled.len() <= MAX_CLIP_POINTS {
+                pts = sampled;
+                break;
+            }
+            bucket += 1;
+            if bucket >= pts.len() {
+                let last = pts.len() - 1;
+                pts = (0..MAX_CLIP_POINTS).map(|k| pts[k * last / (MAX_CLIP_POINTS - 1)]).collect();
+                break;
+            }
+        }
     }
     (pts.len() >= 3).then_some(pts)
 }
