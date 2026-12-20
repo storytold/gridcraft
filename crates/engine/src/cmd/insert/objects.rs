@@ -101,8 +101,16 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
         alt: str_param(p, "alt").unwrap_or("").into(),
     };
     let sheet = d.wb.active_sheet();
+    let background = bool_param(p, "background").unwrap_or(false);
     edit(s, |cx| {
-        cx.sheet_mut(sheet)?.images.push(img);
+        let sh = cx.sheet_mut(sheet)?;
+        sh.images.push(img);
+        // A sheet background is the one image the sheet names in `background`: a new one replaces
+        // the previous picture here, so the old background never shows around a smaller new one,
+        // and it is only dropped once the new picture is in the sheet.
+        if background && let Some(previous) = sh.background.replace(id) {
+            sh.images.retain(|i| i.id != previous);
+        }
         Ok(json!({"image": id}))
     })
 }

@@ -5846,10 +5846,29 @@ fn background_stores_a_marked_picture_at_a1_and_clear_removes_it() {
     s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert_eq!(sh.images.len(), 1);
+    assert_eq!(sh.background, Some(sh.images[0].id), "the sheet names its background picture");
     assert_eq!(sh.images[0].alt, "Sheet background");
     assert_eq!(sh.images[0].anchor.cell, CellRef::parse("A1").unwrap());
     s.execute("pageLayout.background", json!({"clear": true})).unwrap();
     assert!(s.doc().unwrap().wb.active().unwrap().images.is_empty(), "clear removes the sheet background");
+}
+
+/// Clearing a background removes only the picture the sheet names as its background: an ordinary
+/// picture whose description happens to read "Sheet background" is untouched.
+#[test]
+fn clear_keeps_an_ordinary_picture_with_the_same_description() {
+    let mut s = s();
+    let png = crate::io::base64_encode(&tiny_png());
+    s.execute("insert.picture", json!({"base64": png.clone(), "at": "C3", "alt": "Sheet background"})).unwrap();
+    s.execute("pageLayout.background", json!({"base64": png})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let background = sh.background.expect("the background is recorded");
+    assert_eq!(sh.images.len(), 2);
+    s.execute("pageLayout.background", json!({"clear": true})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.background.is_none());
+    assert_eq!(sh.images.len(), 1, "the ordinary picture stays");
+    assert_ne!(sh.images[0].id, background);
 }
 
 /// A second picture replaces the sheet background instead of stacking on top of it, and the
@@ -8812,7 +8831,9 @@ fn rotate_rejects_flip_param_instead_of_swapping_size() {
         assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before));
     }
     s.execute("arrange.rotate", json!({"kind": "shape", "id": id})).unwrap();
-    assert_eq!(size(&s), (h, w));
+    let sh = &s.doc().unwrap().wb.active().unwrap().shapes[0];
+    assert_eq!(sh.rotation, 90.0, "Rotate turns the shape");
+    assert_eq!((sh.anchor.width, sh.anchor.height), (w, h), "the turn is the shape's rotation, not a resize");
 }
 
 #[test]

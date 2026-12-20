@@ -235,6 +235,9 @@ impl SheetApp {
             "review.thesaurus" => Some("thesaurus"),
             "view.customViews" => Some("customViews"),
             "automate.allScripts" => Some("allScripts"),
+            // Command search runs Error Checking with no parameters: the dialog lists where the
+            // errors are, instead of the generic message that only names the error codes.
+            "formulas.errorChecking" => Some("errorChecking"),
             _ => None,
         };
         if let Some(name) = result_dialog.filter(|_| params.as_object().is_none_or(|m| m.is_empty())) {

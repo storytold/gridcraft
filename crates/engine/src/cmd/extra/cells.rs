@@ -85,27 +85,24 @@ pub(super) fn background(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "clear").unwrap_or(false) {
         let si = s.doc()?.wb.active_sheet();
         return edit(s, |cx| {
-            cx.sheet_mut(si)?.images.retain(|i| i.alt != "Sheet background");
+            let sh = cx.sheet_mut(si)?;
+            // Only the picture the sheet names as its background goes: an ordinary picture keeps
+            // whatever description it has, even one that reads "Sheet background".
+            let previous = sh.background.take();
+            sh.images.retain(|i| Some(i.id) != previous);
             Ok(Json::Null)
         });
     }
     let mut params = object_params(p);
-    params["alt"] = json!("Sheet background");
+    // The description stays the person's text; the sheet's `background` field is the identity.
+    if params.get("alt").and_then(Json::as_str).is_none_or(|a| a.trim().is_empty()) {
+        params["alt"] = json!("Sheet background");
+    }
     params["at"] = json!("A1");
     // The picture dialog this request opens has to confirm through this command again, or the
-    // picture lands unmarked and `clear` cannot remove it.
+    // picture never becomes the sheet's background and `clear` cannot remove it.
     params["background"] = json!(true);
-    let inserted = s.execute("insert.picture", params)?;
-    // A confirmed picture replaces the sheet's previous background: keeping both would show the
-    // old picture around a smaller new one. Dropping it only after the new one is stored keeps the
-    // old background when the insertion fails, and the dialog request (no picture yet) changes
-    // nothing.
-    let Some(keep) = inserted.get("image").and_then(Json::as_u64) else { return Ok(inserted) };
-    let si = s.doc()?.wb.active_sheet();
-    edit(s, |cx| {
-        cx.sheet_mut(si)?.images.retain(|i| i.alt != "Sheet background" || u64::from(i.id) == keep);
-        Ok(inserted)
-    })
+    s.execute("insert.picture", params)
 }
 
 pub(super) fn draw_border(s: &mut Session, p: &Json) -> Result<Json> {

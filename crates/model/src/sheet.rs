@@ -201,6 +201,11 @@ pub struct Sheet {
     pub hyperlinks: BTreeMap<CellRef, Hyperlink>,
     pub charts: Vec<Chart>,
     pub images: Vec<Image>,
+    /// The sheet background picture (Page Layout › Background), named by its id in `images`. The
+    /// field is the background's identity: the picture's description stays the person's text and
+    /// clearing a background leaves ordinary pictures alone, whatever their description says.
+    #[serde(default)]
+    pub background: Option<u32>,
     pub shapes: Vec<Shape>,
     pub sparklines: Vec<Sparkline>,
     /// On-sheet slicer widgets (filter a table column by clicking value tiles).
@@ -285,6 +290,7 @@ impl Sheet {
             hyperlinks: BTreeMap::new(),
             charts: vec![],
             images: vec![],
+            background: None,
             shapes: vec![],
             sparklines: vec![],
             slicers: vec![],

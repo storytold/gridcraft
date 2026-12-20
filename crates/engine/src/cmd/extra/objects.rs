@@ -192,5 +192,7 @@ pub(super) fn rotate(s: &mut Session, p: &Json) -> Result<Json> {
     if p.get("flip").is_some_and(|f| !f.is_null()) {
         return Err(bad("arrange.rotate", "`flip` is not supported: shapes have no flip state"));
     }
-    with_shape(s, p, |sh| std::mem::swap(&mut sh.anchor.width, &mut sh.anchor.height))
+    // Turn the shape itself, as the rotation handle does: swapping the box alone left the content
+    // upright, so a 90° turn looked like a resize and a square shape did not change at all.
+    with_shape(s, p, |sh| sh.rotation = (sh.rotation + 90.0) % 360.0)
 }
