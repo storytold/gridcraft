@@ -456,6 +456,7 @@ fn keep_table_queries(
     cx: &mut Ctx<'_>,
     sheet: &mut Sheet,
     table_parts: &[crate::sheet_read::TablePartInfo],
+    connections_kept: bool,
 ) {
     for (i, (part, numbered)) in table_parts.iter().enumerate() {
         let Some(t) = sheet.tables.get_mut(i) else { continue };
@@ -478,7 +479,13 @@ fn keep_table_queries(
             }
         }
         t.preserved = preserved;
-        if let Some(text) = query_text {
+        if t.connection_id.is_some() && !connections_kept {
+            cx.warn(format!("table \"{}\": its data connections were not kept; the table was kept as a plain table", t.name));
+            t.table_type = None;
+            t.connection_id = None;
+            t.query_table = None;
+            t.preserved = None;
+        } else if let Some(text) = query_text {
             t.query_table = Some(text);
         } else if t.table_type.as_deref() == Some("queryTable") {
             cx.warn(format!("table \"{}\": its query table could not be kept; the table was kept as a plain table", t.name));
@@ -600,6 +607,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         rel_by_id.entry(r.id.as_str()).or_insert(r);
     }
     let mut names = SheetNames::default();
+    // Table query graphs are kept after the workbook's and sheets' independently owned parts
+    // (connections, worksheet queries, charts), so a table cannot take their passthrough budget.
+    let mut pending_table_parts: Vec<(usize, Vec<crate::sheet_read::TablePartInfo>)> = Vec::new();
     for (i, se) in sheet_els.iter().enumerate() {
         let name = se.attr("name").unwrap_or("").to_string();
         let rel = se.attr("id").and_then(|id| rel_by_id.get(id).copied()).cloned();
@@ -629,7 +639,6 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                 (Sheet::new(name.clone()), Default::default(), Vec::new())
             }
         };
-        keep_table_queries(&mut kept, &mut cx, &mut sheet, &table_parts);
         let mut external_pivots = vec![];
         legacy_formulas.push((wb.sheets.len(), std::mem::take(&mut cx.legacy_formulas)));
         match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {
@@ -649,7 +658,11 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             Some("veryHidden") => Visibility::VeryHidden,
             _ => Visibility::Visible,
         };
-        file_to_model.push(Some(wb.sheets.len()));
+        let model_index = wb.sheets.len();
+        if !table_parts.is_empty() {
+            pending_table_parts.push((model_index, table_parts));
+        }
+        file_to_model.push(Some(model_index));
         wb.sheets.push(Arc::new(sheet));
     }
     if wb.sheets.is_empty() {
@@ -762,6 +775,15 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     let (preserved, custom_properties) =
         kept.workbook(&mut cx, &wb_part, data_model.as_deref(), &wb_xml, &file_to_model, libreoffice_ref_syntax.is_some());
     wb.preserved = preserved;
+    let connections_kept = wb
+        .preserved
+        .as_deref()
+        .is_some_and(|p| p.rels.iter().any(|r| r.rel_type.ends_with("/connections") && p.parts.iter().any(|q| q.name == r.target)));
+    for (si, parts) in pending_table_parts {
+        if let Some(sheet) = wb.sheet_mut(si) {
+            keep_table_queries(&mut kept, &mut cx, sheet, &parts, connections_kept);
+        }
+    }
     // A model part too large to keep makes saving refuse: losing it silently is never acceptable.
     wb.dropped_model = kept.dropped_model();
     crate::document_properties::promote(&mut wb, custom_properties);

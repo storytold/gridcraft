@@ -385,16 +385,6 @@ fn sample() -> Workbook {
                 file_id: None,
             },
             TableColumn {
-                name: "Amount".into(),
-                totals: TotalsFn::Sum,
-                totals_label: None,
-                formula: None,
-                unique_name: None,
-                query_field_id: None,
-                xml: None,
-                file_id: None,
-            },
-            TableColumn {
                 name: "Tax".into(),
                 totals: TotalsFn::Custom,
                 totals_label: Some("SUM(R2:R4)".into()),
@@ -1975,16 +1965,6 @@ fn header_and_totals_table_without_data_row_survives() {
                 query_field_id: None,
                 xml: None,
 
-                file_id: None,
-            },
-            TableColumn {
-                name: "Amount".into(),
-                totals: TotalsFn::Sum,
-                totals_label: None,
-                formula: None,
-                unique_name: None,
-                query_field_id: None,
-                xml: None,
                 file_id: None,
             },
         ],

@@ -223,12 +223,15 @@ pub fn write_table_rels(out: &mut Out, p: &Preserved, columns: Option<&HashMap<u
     let parts: Vec<PreservedPart> = p
         .parts
         .iter()
-        .map(|q| match columns {
-            Some(ids) if q.content_type.eq_ignore_ascii_case(CT_QUERY_TABLE) => match remap_query_table_part(&q.data, Some(ids), field_ids) {
-                Some(x) => PreservedPart { data: Arc::from(x), ..q.clone() },
-                None => q.clone(),
-            },
-            _ => q.clone(),
+        .map(|q| {
+            if q.content_type.eq_ignore_ascii_case(CT_QUERY_TABLE) && (columns.is_some() || !field_ids.is_empty()) {
+                match remap_query_table_part(&q.data, columns, field_ids) {
+                    Some(x) => PreservedPart { data: Arc::from(x), ..q.clone() },
+                    None => q.clone(),
+                }
+            } else {
+                q.clone()
+            }
         })
         .collect();
     let names = write_parts(out, &parts);
