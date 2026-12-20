@@ -85,6 +85,11 @@ impl gridcraft_chart::Measure for PdfMeasure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
         gridcraft_pdf::text_width(if bold { Font::HelveticaBold } else { Font::Helvetica }, size, text)
     }
+
+    fn text_width_styled(&self, text: &str, size: f32, bold: bool, format: &gridcraft_model::ChartTextFormat) -> f32 {
+        let family = Font::family_for(format.name.as_deref().unwrap_or("Helvetica"));
+        gridcraft_pdf::text_width(Font::styled(family, bold, format.italic.unwrap_or(false)), size, text)
+    }
 }
 
 /// Maps chart-space coordinates to the page.
