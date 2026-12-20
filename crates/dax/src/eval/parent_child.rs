@@ -152,6 +152,10 @@ pub(crate) struct ParentScratchCache {
     /// Successful scratch entries served during the current render attempt, used to verify that
     /// a saved intrinsic refusal matches the working set this cell actually requested.
     entry_hits: BTreeSet<ParentKey>,
+    /// Distinct hierarchy keys touched in first-touch order during the current attempt; a saved
+    /// intrinsic refusal is reusable only for a cell that requests the same order.
+    touched: BTreeSet<ParentKey>,
+    touch_order: Vec<ParentKey>,
 }
 
 /// A movable snapshot of one thread's PATH scratch cache, used by the render helper to keep a
@@ -179,6 +183,7 @@ pub(crate) struct ParentScratchSnapshot {
     pub(crate) refused: BTreeSet<ParentKey>,
     pub(crate) entries: BTreeSet<ParentKey>,
     pub(crate) entry_hits: BTreeSet<ParentKey>,
+    pub(crate) touches: Vec<ParentKey>,
 }
 
 impl ParentScratchCache {
@@ -189,6 +194,8 @@ impl ParentScratchCache {
 
     pub(crate) fn take_state(&mut self) -> ParentScratchState {
         self.entry_hits.clear();
+        self.touched.clear();
+        self.touch_order.clear();
         ParentScratchState {
             entries: std::mem::take(&mut self.entries),
             refused: std::mem::take(&mut self.refused),
@@ -203,10 +210,20 @@ impl ParentScratchCache {
         self.capacity_refused = state.capacity_refused;
         self.refusal_hits = state.refusal_hits;
         self.entry_hits.clear();
+        self.touched.clear();
+        self.touch_order.clear();
     }
 
     pub(crate) fn begin_attempt(&mut self) {
         self.entry_hits.clear();
+        self.touched.clear();
+        self.touch_order.clear();
+    }
+
+    fn note_touch(&mut self, key: ParentKey) {
+        if self.touched.insert(key) {
+            self.touch_order.push(key);
+        }
     }
 
     /// The current refusal-hit count, clean flag, cached-entry keys, refused keys, and served
@@ -218,6 +235,7 @@ impl ParentScratchCache {
             refused: self.refused.clone(),
             entries: self.entries.iter().map(|(key, _)| *key).collect(),
             entry_hits: self.entry_hits.clone(),
+            touches: self.touch_order.clone(),
         }
     }
 }
@@ -261,6 +279,7 @@ fn parent_map_for(
 ) -> ParentOutcome {
     {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.note_touch(key);
         if guard.refused.contains(&key) {
             guard.refusal_hits = guard.refusal_hits.saturating_add(1);
             return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));

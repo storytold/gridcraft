@@ -499,7 +499,7 @@ fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
             ModelTable {
                 name: "S".into(),
                 columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
-                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+                rows: (1..=6).map(|key| vec![Scalar::Integer(key)]).collect(),
             },
         ],
         relationships: Vec::new(),
@@ -513,8 +513,21 @@ fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
             },
             Measure {
                 name: "Lazy Path".into(),
-                formula: "IFERROR(SUMX(Node, IF(SELECTEDVALUE(S[K]) = 1, LEN(PATH(Node[Id], Node[P1])), 0) + LEN(PATH(Node[Id], Node[P2]))), -1)"
-                    .into(),
+                formula: "IFERROR(SUMX(Node, IF(SELECTEDVALUE(S[K]) = 1, LEN(PATH(Node[Id], Node[P1])), 0) + LEN(PATH(Node[Id], Node[P2]))), -1)".into(),
+                table: Some("S".into()),
+                format: None,
+                expr: None,
+            },
+            Measure {
+                name: "P2 Only".into(),
+                formula: "SUMX(Node, 0 + LEN(PATH(Node[Id], Node[P2])))".into(),
+                table: Some("Node".into()),
+                format: None,
+                expr: None,
+            },
+            Measure {
+                name: "Order Path".into(),
+                formula: "IF(SELECTEDVALUE(S[K]) = 1, IFERROR(IFERROR(LEN(PATH(Node[Id], Node[P1])), 11) + LEN(PATH(Node[Id], Node[P2])), 111), IFERROR(IFERROR(LEN(PATH(Node[Id], Node[P2])), 22) + LEN(PATH(Node[Id], Node[P1])), 222))".into(),
                 table: Some("S".into()),
                 format: None,
                 expr: None,
@@ -525,14 +538,27 @@ fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
     let table = pivot_cross(&model, "Handled Path", &[], &[]).expect("the handled fallback is preserved");
     assert_eq!(table.rows, vec![vec![Scalar::Integer(0)]]);
 
-    // K=1 uses P1 then refuses P2 and returns -1; K=2 requests only P2, which must be retried on
-    // fresh scratch instead of reusing the earlier group's refused key.
+    let expected = pivot_cross(&model, "P2 Only", &[], &[]).expect("fresh P2-only sum");
+    let expected_value = expected.rows[0][0].clone();
+    // K=1 uses P1 then refuses P2 and returns -1; K=2..6 request only P2, which must be retried
+    // on fresh scratch once and then reused without spending another retry per group.
     let rows = pivot_fields(&model, &["S[K]".into()]).expect("row fields");
     let lazy = pivot_cross(&model, "Lazy Path", &rows, &[]).expect("lazy branch retries");
-    assert_eq!(lazy.rows[0][0], Scalar::Integer(1));
-    assert_eq!(lazy.rows[0][1], Scalar::Integer(-1));
-    assert_eq!(lazy.rows[1][0], Scalar::Integer(2));
-    assert_ne!(lazy.rows[1][1], Scalar::Integer(-1), "P2 alone fits on fresh scratch");
+    assert_eq!(lazy.rows.len(), 6);
+    assert_eq!(lazy.rows[0], vec![Scalar::Integer(1), Scalar::Integer(-1)]);
+    for (index, row) in lazy.rows.iter().enumerate().skip(1) {
+        assert_eq!(row[0], Scalar::Integer(index as i64 + 1));
+        assert_eq!(row[1], expected_value, "group K={} recovers the P2-only sum", index + 1);
+    }
+
+    // The first group admits P1 then refuses P2; the second requests P2 first and P1 second with
+    // distinct fallbacks, so the saved refusal must not be reused for the reversed order.
+    let ordered = pivot_cross(&model, "Order Path", &rows, &[]).expect("evaluation order is validated");
+    assert_eq!(ordered.rows[0], vec![Scalar::Integer(1), Scalar::Integer(111)]);
+    for (index, row) in ordered.rows.iter().enumerate().skip(1) {
+        assert_eq!(row[0], Scalar::Integer(index as i64 + 1));
+        assert_eq!(row[1], Scalar::Integer(222), "group K={} retries in its own evaluation order", index + 1);
+    }
 }
 
 #[test]

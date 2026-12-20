@@ -76,7 +76,12 @@ const RENDER_INTRINSIC_SCRATCH_TAG: &str = "render_intrinsic_scratch";
 /// Aggregate ID budget for saved per-measure intrinsic scratch states. A single oversized first
 /// map may occupy it alone, matching the scratch/retained-cache exception.
 const MAX_PARKED_SCRATCH_ENTRIES: usize = 2_000_000;
-type IntrinsicScratchStates = Arc<std::sync::Mutex<BTreeMap<String, parent_child::ParentScratchState>>>;
+#[derive(Clone)]
+struct ParkedScratchState {
+    state: parent_child::ParentScratchState,
+    touches: Vec<parent_child::ParentKey>,
+}
+type IntrinsicScratchStates = Arc<std::sync::Mutex<BTreeMap<String, ParkedScratchState>>>;
 
 /// A family's scalar dispatch: `None` means "not my function", so the next family is asked.
 type ScalarDispatch = fn(&Evaluator<'_>, &str, &[BoundExpr], &mut Context) -> Option<Result<Scalar, EvalError>>;
@@ -881,90 +886,98 @@ impl<'a> Evaluator<'a> {
             map.remove(name)
         };
         let original_saved = saved.clone();
+        let saved_touches = saved.as_ref().map(|saved| saved.touches.clone()).unwrap_or_default();
         let had_saved = saved.is_some();
         let mut previous_active = None;
-        if let Some(state) = saved {
+        if let Some(saved) = saved {
             let scratch = self.parent_scratch_for_thread();
             let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
             previous_active = Some(guard.take_state());
-            guard.put_state(state);
+            guard.put_state(saved.state);
         }
-        let (result, established_intrinsic) = 'eval: {
+        let (result, established_intrinsic, recovered_fresh, parking_touches) = 'eval: {
             for attempt in 0..2 {
                 self.begin_parent_scratch_attempt();
                 let before = self.parent_scratch_attempt_snapshot();
                 let outcome = self.evaluate_measure_in_scope(name, filters.clone(), scope.clone());
                 let after = self.parent_scratch_attempt_snapshot();
                 if after.hits <= before.hits {
-                    break 'eval (outcome, false);
+                    let recovered = attempt > 0 && outcome.is_ok();
+                    break 'eval (outcome, false, recovered, if recovered { after.touches } else { Vec::new() });
                 }
-                // Only a cell that served every cached hierarchy from the saved state and
-                // refused the same keys has the same working set; a lazy branch can request a
-                // different hierarchy from the same measure and must be retried fresh.
-                let same_working_set = !before.entries.is_empty() && before.entries.is_subset(&after.entry_hits) && after.refused == before.refused;
+                // A saved intrinsic refusal belongs to the evaluation order that produced it:
+                // the cell must request the same distinct hierarchy order, serve every cached
+                // entry, and refuse the same keys before it is reused.
+                let same_working_set = !before.entries.is_empty()
+                    && before.entries.is_subset(&after.entry_hits)
+                    && after.refused == before.refused
+                    && after.touches == saved_touches;
                 if attempt == 0 && had_saved && same_working_set && outcome.is_ok() {
-                    break 'eval (outcome, true);
+                    break 'eval (outcome, true, false, after.touches);
                 }
                 if before.clean {
                     // Fresh scratch reproduces the refusal, so it is intrinsic to this formula.
                     let established = outcome.is_ok();
-                    break 'eval (outcome, established);
+                    let touches = if established { after.touches } else { Vec::new() };
+                    break 'eval (outcome, established, false, touches);
                 }
                 if *retries >= limit {
                     let result = match outcome {
                         Ok(_) => Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget")),
                         Err(error) => Err(error),
                     };
-                    break 'eval (result, false);
+                    break 'eval (result, false, false, Vec::new());
                 }
                 *retries += 1;
                 self.reset_parent_scratch();
             }
-            (Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget")), false)
+            (Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget")), false, false, Vec::new())
         };
-        let mut result = result;
-        let mut parked = true;
+        let retain_new_state = established_intrinsic || recovered_fresh;
         if had_saved {
             let scratch = self.parent_scratch_for_thread();
             let current = {
                 let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
                 guard.take_state()
             };
-            if established_intrinsic {
-                parked = self.park_intrinsic_state(&states, name, current);
+            if retain_new_state {
+                if !self.park_intrinsic_state(&states, name, current, parking_touches)
+                    && let Some(original) = original_saved
+                {
+                    states.lock().unwrap_or_else(|poison| poison.into_inner()).insert(name.to_string(), original);
+                }
             } else if let Some(original) = original_saved {
                 states.lock().unwrap_or_else(|poison| poison.into_inner()).insert(name.to_string(), original);
             }
             let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
             guard.put_state(previous_active.unwrap_or_default());
-        } else if established_intrinsic {
+        } else if retain_new_state {
             let scratch = self.parent_scratch_for_thread();
             let current = {
                 let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
                 guard.take_state()
             };
-            parked = self.park_intrinsic_state(&states, name, current);
-        }
-        if established_intrinsic && !parked {
-            if *retries < limit {
-                *retries += 1;
-            } else {
-                result = Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
-            }
+            let _ = self.park_intrinsic_state(&states, name, current, parking_touches);
         }
         result
     }
 
     /// Parks one intrinsic measure state when it fits the render-wide aggregate hierarchy budget.
-    fn park_intrinsic_state(&self, states: &IntrinsicScratchStates, name: &str, state: parent_child::ParentScratchState) -> bool {
+    fn park_intrinsic_state(
+        &self,
+        states: &IntrinsicScratchStates,
+        name: &str,
+        state: parent_child::ParentScratchState,
+        touches: Vec<parent_child::ParentKey>,
+    ) -> bool {
         let weight = state.weight();
         let mut map = states.lock().unwrap_or_else(|poison| poison.into_inner());
-        let total: usize = map.values().map(parent_child::ParentScratchState::weight).sum();
+        let total: usize = map.values().map(|parked| parked.state.weight()).sum();
         let fits = if weight > MAX_PARKED_SCRATCH_ENTRIES { total == 0 } else { total.saturating_add(weight) <= MAX_PARKED_SCRATCH_ENTRIES };
         if !fits {
             return false;
         }
-        map.insert(name.to_string(), state);
+        map.insert(name.to_string(), ParkedScratchState { state, touches });
         true
     }
 
@@ -995,6 +1008,7 @@ impl<'a> Evaluator<'a> {
             refused: BTreeSet::new(),
             entries: BTreeSet::new(),
             entry_hits: BTreeSet::new(),
+            touches: Vec::new(),
         };
         let memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG) else { return empty() };
