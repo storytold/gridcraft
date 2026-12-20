@@ -257,22 +257,37 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         if let Some(cx_xml) = cx.optional_xml(&target)? {
                             let chartex = uri.contains("chartex");
                             let was_exceeded = cx.chart_budget.exceeded;
-                            let pictures = if chartex { Default::default() } else {
+                            let pictures = if chartex {
+                                Default::default()
+                            } else {
                                 // Read only the image relationships the chart part actually references
                                 // (blip r:embed), sharing payloads by target.
                                 let mut referenced: std::collections::HashSet<String> = std::collections::HashSet::new();
                                 fn collect(el: &crate::xml::El, set: &mut std::collections::HashSet<String>) {
-                                    if let Some(rid) = el.attr("embed") { set.insert(rid.to_string()); }
-                                    for c in &el.children { collect(c, set); }
+                                    if let Some(rid) = el.attr("embed") {
+                                        set.insert(rid.to_string());
+                                    }
+                                    for c in &el.children {
+                                        collect(c, set);
+                                    }
                                 }
                                 collect(&cx_xml, &mut referenced);
                                 let mut pictures = std::collections::HashMap::new();
-                                let rels = match cx.pkg.rels(&target) { Ok(r) => r, Err(_) => Vec::new() };
+                                let rels = match cx.pkg.rels(&target) {
+                                    Ok(r) => r,
+                                    Err(_) => Vec::new(),
+                                };
                                 for rel in rels {
-                                    if rel.external || !(rel.kind == "image" || rel.kind.ends_with("/image")) { continue; }
-                                    if !referenced.contains(&rel.id) { continue; }
+                                    if rel.external || !(rel.kind == "image" || rel.kind.ends_with("/image")) {
+                                        continue;
+                                    }
+                                    if !referenced.contains(&rel.id) {
+                                        continue;
+                                    }
                                     let mime = mime_for(&rel.target);
-                                    if mime == "application/octet-stream" { continue; }
+                                    if mime == "application/octet-stream" {
+                                        continue;
+                                    }
                                     let data = if let Some(shared) = cx.chart_media.get(&rel.target) {
                                         std::sync::Arc::clone(shared)
                                     } else {
@@ -281,7 +296,10 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                                         cx.chart_media.insert(rel.target.clone(), std::sync::Arc::clone(&data));
                                         data
                                     };
-                                    pictures.insert(rel.id.clone(), gridcraft_model::ChartPictureFill { data, mime: mime.to_string(), ..Default::default() });
+                                    pictures.insert(
+                                        rel.id.clone(),
+                                        gridcraft_model::ChartPictureFill { data, mime: mime.to_string(), ..Default::default() },
+                                    );
                                 }
                                 pictures
                             };

@@ -814,11 +814,7 @@ fn drawn_role_is_x(pos: Option<&str>, name: &str) -> bool {
 /// written back to those elements — except on a scatter chart, where both axes are value axes
 /// and the drawn position tells them apart (the bottom one is the horizontal axis).
 fn title_role_is_x(pos: Option<&str>, name: &str, scatter: bool) -> bool {
-    if scatter {
-        matches!(pos.filter(|pos| !pos.is_empty()), Some("b" | "t"))
-    } else {
-        matches!(name, "catAx" | "dateAx")
-    }
+    if scatter { matches!(pos.filter(|pos| !pos.is_empty()), Some("b" | "t")) } else { matches!(name, "catAx" | "dateAx") }
 }
 
 /// Starts from saved extension overrides, then overlays supported native properties.

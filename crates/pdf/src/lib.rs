@@ -1425,7 +1425,10 @@ impl PdfDoc {
             let _ = write!(font_dict, "/F{} {} 0 R ", i + 1, id);
             if i == CID_FONT {
                 let (cid_id, desc_id) = (id + 1, id + 2);
-                out.object(*id, &format!("<< /Type /Font /Subtype /Type0 /BaseFont /{CID_BASE_FONT} /Encoding /UniGB-UTF16-H /DescendantFonts [{cid_id} 0 R] >>"))?;
+                out.object(
+                    *id,
+                    &format!("<< /Type /Font /Subtype /Type0 /BaseFont /{CID_BASE_FONT} /Encoding /UniGB-UTF16-H /DescendantFonts [{cid_id} 0 R] >>"),
+                )?;
                 out.object(cid_id, &format!("<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{CID_BASE_FONT} /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /FontDescriptor {desc_id} 0 R /DW {CID_WIDTH} >>"))?;
                 out.object(desc_id, &format!("<< /Type /FontDescriptor /FontName /{CID_BASE_FONT} /Flags 6 /FontBBox [-25 -254 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>"))?;
                 continue;

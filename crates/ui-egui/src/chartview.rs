@@ -317,7 +317,14 @@ fn wedge_contains(cx: f32, cy: f32, r_outer: f32, r_inner: f32, a0: f32, a1: f32
 /// Hit test the primitives actually painted. Returns the element and the bounds the hit test
 /// gave it, so a drag can start from the label's displayed position without re-reading storage
 /// that a concurrent `select_element` may have just cleared.
-pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcraft_engine::model::Chart, rect: Rect, point: Pos2) -> (ChartElement, Rect) {
+pub(crate) fn element_at(
+    ui: &egui::Ui,
+    wb: &Workbook,
+    si: usize,
+    chart: &gridcraft_engine::model::Chart,
+    rect: Rect,
+    point: Pos2,
+) -> (ChartElement, Rect) {
     let z = rect.width() / chart.anchor.width.max(1.0);
     let data = gridcraft_chart::resolve(wb, si, chart);
     let drawing = gridcraft_chart::render_drawing(chart, &data, chart.anchor.width, chart.anchor.height, &EguiMeasure { painter: ui.painter(), z });
