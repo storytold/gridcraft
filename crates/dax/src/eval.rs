@@ -537,6 +537,10 @@ impl<'a> Evaluator<'a> {
     /// `transitioned_filters` converts only the innermost frame, which is right for `CALCULATE`
     /// and measure references. `RELATEDTABLE` inside nested iterators must also honour outer
     /// rows: a store iterator around a product iterator otherwise counts every store's rows.
+    ///
+    /// A row frame **replaces** an existing filter on the same model column, matching
+    /// `transitioned_filters` and DAX context-transition precedence; it does not intersect with
+    /// it. The index and scan paths both consume this context, so they agree.
     fn all_row_filters(&self, ctx: &Context) -> FilterContext {
         let mut filters = ctx.filters.clone();
         for frame in &ctx.rows {
