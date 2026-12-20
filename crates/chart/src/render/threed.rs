@@ -167,7 +167,12 @@ fn axis_scale(chart: &Chart, lo: f64, hi: f64) -> Scale {
         scale.max = max;
     }
     if scale.max <= scale.min {
-        scale.max = scale.min + scale.step.max(1.0);
+        // Keep the bound the user asked for: repair the automatic end instead of overwriting it.
+        if axis.maximum.is_some() && axis.minimum.is_none() {
+            scale.min = scale.max - scale.step.max(1.0);
+        } else {
+            scale.max = scale.min + scale.step.max(1.0);
+        }
     }
     if let Some(step) = axis.major_unit.filter(|v| v.is_finite() && *v > 0.0) {
         scale.step = step;
@@ -371,7 +376,10 @@ pub(super) fn spans(data: &ChartData, n: usize, kind: ChartKind) -> (Vec<Vec<(f6
 /// The normalized (0–1) spans and a projection shared by the faces and data labels.
 fn normalized(data: &ChartData, chart: &Chart, n: usize, scale: &crate::axis::Scale) -> Vec<Vec<(f64, f64)>> {
     let (spans, _, _) = spans(data, n, chart.kind);
-    spans.into_iter().map(|row| row.into_iter().map(|(b, t)| (f64::from(scale.frac(b)), f64::from(scale.frac(t)))).collect()).collect()
+    spans
+        .into_iter()
+        .map(|row| row.into_iter().map(|(b, t)| (f64::from(scale.frac(b)).clamp(0.0, 1.0), f64::from(scale.frac(t)).clamp(0.0, 1.0))).collect())
+        .collect()
 }
 
 fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) {
@@ -381,7 +389,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
         return;
     }
     let horizontal = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
-    let (_, lo, hi) = spans(data, n, chart.kind);
+    let (raw_spans, lo, hi) = spans(data, n, chart.kind);
     let scale = axis_scale(chart, lo, hi);
     let fmt = value_format(data, chart);
     let cats = labels(data, n);
@@ -437,7 +445,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
         let pct = is_100(chart.kind);
         for si in 0..nser {
             let Some(row) = spans.get(si) else { continue };
-            for (j, &(base_span, top)) in row.iter().enumerate() {
+            for (j, &(_, top)) in row.iter().enumerate() {
                 let at = if reversed { n - 1 - j } else { j };
                 let (u0, u1) = ((at as f64 + 0.16) / n as f64, (at as f64 + 0.84) / n as f64);
                 let z0 = 0.08 + slot * si as f64;
@@ -447,7 +455,12 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
                     projection.project((u0 + u1) / 2.0, top, z0)
                 };
                 let Some(base) = data.series.get(si).and_then(|s| s.values.get(j)).copied().flatten() else { continue };
-                let label = if pct { fmt.format(top - base_span, None) } else { fmt.format(clean(base), Some(scale.step)) };
+                let label = if pct {
+                    let (raw_base, raw_top) = raw_spans.get(si).and_then(|row| row.get(j)).copied().unwrap_or((0.0, 0.0));
+                    fmt.format(raw_top - raw_base, None)
+                } else {
+                    fmt.format(clean(base), Some(scale.step))
+                };
                 ctx.text(x as f32, y as f32 - 2.0, &label, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
             }
         }
@@ -480,9 +493,11 @@ fn horizontal_cylinder_faces(spec: &render::Bars<'_>) -> render::Mesh {
         let side_fill = spec.shading.color(color, render::FaceKind::Side);
         for (j, &(base, top)) in spans.iter().enumerate() {
             let (c0, c1) = ((j as f64 + 0.16) / n as f64, (j as f64 + 0.84) / n as f64);
-            let (u0, u1) = (base.min(top), base.max(top));
+            // `top` is the value endpoint even when it is below `base` (a negative value or a
+            // reversed value axis); the cap belongs there and the body starts at `base`.
+            let (u0, u1) = (base, top);
             let (w0, w1) = (c0, c1);
-            if u1 - u0 <= 0.0 || w1 - w0 <= 0.0 {
+            if (u1 - u0).abs() <= 0.0 || w1 - w0 <= 0.0 {
                 continue;
             }
             let (wc, zc) = ((w0 + w1) / 2.0, (z0 + z1) / 2.0);
@@ -536,6 +551,7 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
         let depth = if nser == 1 { 0.45 } else { 0.1 + 0.8 * si as f64 / (nser - 1) as f64 };
         let face_depth = projection.depth(0.0, 0.0, depth);
         let markers = matches!(chart.kind, ChartKind::LineMarkers | ChartKind::LineStacked100Markers);
+        let mut marker_points: Vec<([f64; 2], Rgba)> = Vec::new();
         let mut points = Vec::with_capacity(n);
         for j in 0..n {
             let value = s.values.get(j).copied().flatten();
@@ -550,14 +566,15 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
             let v = stacked_spans
                 .as_ref()
                 .and_then(|rows| rows.get(si).and_then(|row| row.get(j)).map(|&(_, top)| top))
-                .unwrap_or_else(|| f64::from(scale.frac(clean(value.unwrap_or(0.0)))));
+                .unwrap_or_else(|| f64::from(scale.frac(clean(value.unwrap_or(0.0)))))
+                .clamp(0.0, 1.0);
             let at = if chart.format.x_axis.reversed { n - 1 - j } else { j };
             points.push(((at as f64 + 0.5) / n as f64, v));
             if markers {
                 // Marker-enabled lines keep a marker per present point, including an isolated
-                // point whose run is too short to emit a line.
-                let [x, y] = projection.project((at as f64 + 0.5) / n as f64, v, depth);
-                ctx.out.push(Prim::Circle { cx: x as f32, cy: y as f32, r: 3.0, fill: Some(s.color), stroke: None });
+                // point whose run is too short to emit a line. Emitted after the mesh below so a
+                // later series' stroke cannot cover an earlier marker.
+                marker_points.push((projection.project((at as f64 + 0.5) / n as f64, v, depth), s.color));
             }
             if points.len() > MAX_POINTS {
                 points.remove(0);
@@ -569,6 +586,9 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
         }
     }
     emit(ctx, mesh.finish());
+    for ([x, y], color) in marker_points {
+        ctx.out.push(Prim::Circle { cx: x as f32, cy: y as f32, r: 3.0, fill: Some(color), stroke: None });
+    }
 }
 
 fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) {
