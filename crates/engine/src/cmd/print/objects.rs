@@ -398,10 +398,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         for q in &mut outline {
             *q = rotate_card(*q, [cx, cy], (rx, ry, rz));
         }
-        let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
         // The shape's own rotation is applied to the extruded faces, not before they are extruded:
         // the extruder's depth offset is view-space, so rotating first would turn the offset too.
-        draw_card_3d(pg, td, base, depth, rotated, &outline, &turn);
+        draw_card_3d(pg, td, base, depth, &outline, &turn);
     }
     if let Some((pts, stroke)) = projected_stroke {
         pg.polygon(&pts, None, Some(stroke));
@@ -527,20 +526,12 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
 }
 /// A shape's card solid: sides, bevel rim and front at positive depth, the camera-projected face
 /// alone at zero depth (the front text is projected too), and nothing when the card is flat.
-fn draw_card_3d(
-    pg: &mut Page,
-    td: &gridcraft_model::Shape3d,
-    base: [u8; 3],
-    depth: f32,
-    rotated: bool,
-    outline: &[[f32; 2]],
-    turn: &impl Fn([f32; 2]) -> [f32; 2],
-) {
+fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], depth: f32, outline: &[[f32; 2]], turn: &impl Fn([f32; 2]) -> [f32; 2]) {
     if depth <= 0.0 {
-        if rotated {
-            let face: Vec<[f32; 2]> = outline.iter().map(|q| turn(*q)).collect();
-            pg.polygon(&face, Some(base), None);
-        }
+        // The face exists at every depth: paint it even when it is flat (a fallback card with an
+        // automatic fill has no flat polygon of its own).
+        let face: Vec<[f32; 2]> = outline.iter().map(|q| turn(*q)).collect();
+        pg.polygon(&face, Some(base), None);
         return;
     }
     let (shape, scene) = drawing_3d(td);

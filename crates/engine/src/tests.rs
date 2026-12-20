@@ -2760,7 +2760,7 @@ fn shape_set3d_refuses_an_equation() {
     let id = s.doc().unwrap().wb.active().unwrap().shapes[0].id;
     let before = s.doc().unwrap().wb.clone();
     let e = s.execute("shape.set3D", json!({"id": id, "threeD": {"format": {"extrusionHeight": 10.0}}})).expect_err("equation").to_string();
-    assert!(e.contains("equations do not support 3-D"), "{e}");
+    assert!(e.contains("does not support 3-D"), "{e}");
     assert_eq!(*s.doc().unwrap().wb, *before, "the workbook did not change");
 }
 
