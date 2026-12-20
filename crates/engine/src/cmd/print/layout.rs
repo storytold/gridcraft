@@ -178,21 +178,23 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
         gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox | gridcraft_model::ShapeKind::Equation
     ));
     let card = s.format.three_d.is_some() && (!matches!(s.fill, gridcraft_model::Color::Auto) || !frame);
-    let replaced = camera.is_some() && card && matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
+    let text_shape = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
+    // Only a card-bearing text shape with a camera rotation paints the projected card; every
+    // other shape paints its shape-rotated flat rectangle.
+    let replaced = camera.is_some() && card && text_shape;
     // An equation prints in its unrotated anchor rectangle (`draw_shape` is bypassed).
     let equation = s.kind == gridcraft_model::ShapeKind::Equation;
     let mut pts: Vec<[f64; 2]> = Vec::new();
     if equation {
         pts.extend(flat);
-    } else if camera.is_some() {
+    } else if replaced {
         pts.extend(flat.into_iter().map(&project));
-        if !replaced {
-            pts.extend(flat.into_iter().map(&spin));
-        }
     } else {
         pts.extend(flat.into_iter().map(&spin));
     }
+    // Only text shapes extrude; a rectangle with `three_d` paints nothing beyond its face.
     if let Some(td) = &s.format.three_d
+        && text_shape
         && !equation
     {
         let depth = (f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0).max(0.0);
