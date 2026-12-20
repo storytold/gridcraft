@@ -125,13 +125,34 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             Ok(json!({"sheet": sheet, "address": cell.a1()}))
         }
         "Worksheet.getUsedRange" => {
-            let sheets = command(s, "script.sheets", json!({}))?;
             let sheet = sheet_name(s, params)?;
-            let used = sheets["sheets"]
-                .as_array()
-                .and_then(|a| a.iter().find(|x| x["name"].as_str() == Some(sheet.as_str())))
-                .and_then(|x| x["usedRange"].as_str())
-                .unwrap_or("A1");
+            let values_only = params.get("valuesOnly").and_then(Json::as_bool).unwrap_or(false);
+            let used = if values_only {
+                // Formatting-only cells do not count: bound the cells that hold a value/formula.
+                s.doc()
+                    .ok()
+                    .and_then(|d| d.wb.sheet_index(&sheet))
+                    .and_then(|index| {
+                        let sh = d.wb.sheets.get(index)?;
+                        let mut bounds: Option<RangeRef> = None;
+                        for (c, cell) in sh.cells.iter() {
+                            if cell.value != gridcraft_core::Value::Empty || cell.formula.is_some() || cell.py.is_some() {
+                                let one = RangeRef::new(c, c);
+                                bounds = Some(bounds.map_or(one, |b| b.union(&one)));
+                            }
+                        }
+                        bounds.map(|b| b.a1())
+                    })
+                    .unwrap_or_else(|| "A1".to_string())
+            } else {
+                let sheets = command(s, "script.sheets", json!({}))?;
+                sheets["sheets"]
+                    .as_array()
+                    .and_then(|a| a.iter().find(|x| x["name"].as_str() == Some(sheet.as_str())))
+                    .and_then(|x| x["usedRange"].as_str())
+                    .unwrap_or("A1")
+                    .to_string()
+            };
             Ok(json!({"sheet": sheet, "address": used}))
         }
         "Worksheet.getName" => Ok(Json::String(sheet_name(s, params)?)),
@@ -685,15 +706,17 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             if let Some(at) = params.get("at") {
                 p.insert("at".into(), at.clone());
             }
+            // ExcelScript positions and sizes are points; the model keeps pixels.
+            let px = |points: f64| points * 4.0 / 3.0;
             if let Some(left) = params.get("left").and_then(Json::as_f64) {
-                p.insert("dx".into(), json!(left));
+                p.insert("dx".into(), json!(px(left)));
             }
             if let Some(top) = params.get("top").and_then(Json::as_f64) {
-                p.insert("dy".into(), json!(top));
+                p.insert("dy".into(), json!(px(top)));
             }
             for key in ["width", "height"] {
-                if let Some(v) = params.get(key) {
-                    p.insert(key.into(), v.clone());
+                if let Some(v) = params.get(key).and_then(Json::as_f64) {
+                    p.insert(key.into(), json!(px(v)));
                 }
             }
             command(s, "chart.set", Json::Object(p))?;
@@ -719,7 +742,7 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
                 "Chart.setWidth" => "width",
                 _ => "height",
             };
-            command(s, "chart.set", json!({"sheet": info["worksheet"], "chart": chart, key: value}))?;
+            command(s, "chart.set", json!({"sheet": info["worksheet"], "chart": chart, key: value * 4.0 / 3.0}))?;
             Ok(Json::Null)
         }
         "Chart.delete" => {

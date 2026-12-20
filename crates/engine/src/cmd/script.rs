@@ -725,10 +725,11 @@ fn charts_info(s: &mut Session, p: &Json) -> Result<Json> {
                 "name": c.title.clone().unwrap_or_else(|| format!("Chart{}", c.id)),
                 "type": crate::script::chart_type_name(c.kind),
                 "source": c.source,
-                "left": c.anchor.dx,
-                "top": c.anchor.dy,
-                "width": c.anchor.width,
-                "height": c.anchor.height,
+                // ExcelScript positions and sizes are typographic points (the model is pixels).
+                "left": f64::from(c.anchor.dx) * 0.75,
+                "top": f64::from(c.anchor.dy) * 0.75,
+                "width": f64::from(c.anchor.width) * 0.75,
+                "height": f64::from(c.anchor.height) * 0.75,
                 "worksheet": sh.name,
             })
         })

@@ -922,7 +922,12 @@ impl Session {
         let journal_sheet = params
             .get("sheet")
             .and_then(Json::as_u64)
-            .and_then(|index| self.doc().ok().and_then(|d| d.wb.sheets.get(index as usize)).map(|sh| sh.name.clone()));
+            .and_then(|index| self.doc().ok().and_then(|d| d.wb.sheets.get(index as usize)).map(|sh| sh.name.clone()))
+            .or_else(|| {
+                // A command with no numeric sheet edits the active sheet; capture it before the
+                // command runs so a recording replays onto the sheet the user was on.
+                self.doc().ok().and_then(|d| d.wb.active().map(|sh| sh.name.clone()))
+            });
         let requests_before = self.ui_requests.len();
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
         self.marks.extend(marked);

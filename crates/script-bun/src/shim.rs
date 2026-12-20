@@ -212,8 +212,8 @@ class Worksheet {
     const a: Address = { r0, c0, r1: r0 + Math.max(0, rowCount - 1), c1: c0 + Math.max(0, columnCount - 1) };
     return new Range(addressOf(a), this.sheet);
   }
-  getUsedRange(): Range {
-    const info = bridge("Worksheet.getUsedRange", sheetParams(this.sheetName));
+  getUsedRange(valuesOnly?: boolean): Range {
+    const info = bridge("Worksheet.getUsedRange", { ...sheetParams(this.sheetName), valuesOnly: !!valuesOnly });
     return new Range(String(info.address), this.sheet);
   }
   getName(): string {
