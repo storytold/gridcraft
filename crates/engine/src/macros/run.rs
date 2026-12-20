@@ -174,17 +174,17 @@ fn child_path(prefix: &str, i: usize) -> String {
 
 /// Approves the macro for this session when `approve` is set, or asks (an
 /// [`EngineError::Approve`]) when it needs approval it doesn't have.
-pub fn approve(s: &mut Session, m: &Macro, doc: u64, asks: &[String], approve: bool) -> Result<()> {
+pub fn approve(s: &mut Session, m: &Macro, doc: u64, asks: &[String], approve: bool) -> Result<Option<(u64, String)>> {
     if asks.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let key = (doc, super::fingerprint(m));
     if s.macro_approvals.contains(&key) {
-        return Ok(());
+        return Ok(None);
     }
     if approve {
-        s.macro_approvals.insert(key);
-        return Ok(());
+        s.macro_approvals.insert(key.clone());
+        return Ok(Some(key));
     }
     Err(EngineError::Approve(format!("Run macro '{}'? It {}.", m.name, join_and(asks))))
 }
@@ -1394,6 +1394,8 @@ pub struct Begun {
     pub rule: OnConflict,
     pub time_limit_ms: f64,
     pub inputs: Json,
+    /// The approval this run added, to take back if the run fails before the person relies on it.
+    pub new_approval: Option<(u64, String)>,
 }
 
 /// The checks before a run, on the active workbook: the macro exists, the policy allows it, the
@@ -1407,13 +1409,13 @@ pub fn begin(s: &mut Session, name: &str, p: &Json) -> Result<Begun> {
         .ok_or_else(|| EngineError::Other(format!("There is no macro called '{name}'.")))?;
     check_params(p, &m)?;
     let asks = gate(&m, trust)?;
-    approve(s, &m, doc, &asks, p.get("approve").and_then(Json::as_bool).unwrap_or(false))?;
+    let new_approval = approve(s, &m, doc, &asks, p.get("approve").and_then(Json::as_bool).unwrap_or(false))?;
     let m = with_output(m, p);
     let prepared = prepare(s, &m, p.get("inputs"))?;
     let rule = conflict_rule(p, &m)?;
     let time_limit_ms = time_limit(p);
     let inputs = prepared.inputs_json(&s.doc()?.wb);
-    Ok(Begun { mac: m, prepared, rule, time_limit_ms, inputs })
+    Ok(Begun { mac: m, prepared, rule, time_limit_ms, inputs, new_approval })
 }
 
 /// The footprint check and the output rule, inside the run's undo group: an error when the macro
@@ -1486,8 +1488,9 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
 /// timeLimit?}` (see `macro.run`).
 pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
     let b = begin(s, name, p)?;
+    let new_approval = b.new_approval.clone();
     let label = format!("Run Macro: {}", b.mac.name);
-    s.grouped(&label, |s| {
+    let result = s.grouped(&label, |s| {
         let (mut machine, shifted) = make_way(s, &b)?;
         let name = &b.mac.name;
         // `ran` counts the run's own steps; the budget also holds the dry runs'.
@@ -1506,7 +1509,14 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
                 Ok(out)
             }
         }
-    })
+    });
+    if result.is_err()
+        && let Some(key) = new_approval
+    {
+        // The run did not complete, so a grant this call added must not authorize a later run.
+        s.macro_approvals.remove(&key);
+    }
+    result
 }
 
 /// `m` with the run's `output` (a form button that sends the output elsewhere) in place of its own

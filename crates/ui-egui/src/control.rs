@@ -357,6 +357,9 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             ok(json!({"dialog": app.dialog.as_ref().map(|d| d.name.clone())}))
         }
         "ui.dialog.set" => match app.dialog.as_mut() {
+            Some(d) if app.control_request && d.name == "fromPicture" => {
+                err("From Picture's preview belongs to the person who acquired it; a controller cannot edit its cells or destination")
+            }
             Some(d) => {
                 let Some(field) = s("field") else { return err("missing `field`") };
                 if field == "tab" {
@@ -371,6 +374,10 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             None => err("no dialog is open"),
         },
         "ui.dialog.confirm" => match app.dialog.take() {
+            Some(d) if app.control_request && d.name == "fromPicture" => {
+                app.dialog = Some(d);
+                err("From Picture's preview is confirmed by the person, not by a controller")
+            }
             Some(mut d) => match d.command {
                 Some(cmd) => {
                     // References without a sheet name mean the sheet the dialog was opened on,

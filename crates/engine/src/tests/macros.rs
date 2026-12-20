@@ -1238,6 +1238,20 @@ fn the_policy_keeps_macros_away_from_files_and_the_app() {
 }
 
 #[test]
+fn a_failed_run_does_not_leave_a_new_macro_approval() {
+    let mut s = s();
+    let png = crate::io::base64_encode(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]);
+    put(&mut s, json!({"name": "ReadPicture", "steps": [{"command": "data.fromPicture", "params": {"base64": png, "mime": "image/png"}}]}));
+    let error = s.execute("macro.run", json!({"name": "ReadPicture", "approve": true})).unwrap_err().to_string();
+    assert!(error.contains("vision model"), "{error}");
+    let m = s.doc().unwrap().wb.macros.iter().find(|m| m.name == "ReadPicture").cloned().unwrap();
+    let key = (s.doc().unwrap().uid, crate::macros::fingerprint(&m));
+    assert!(!s.macro_approvals.contains(&key), "the failed run's grant is taken back");
+    let again = s.execute("macro.run", json!({"name": "ReadPicture"}));
+    assert!(matches!(again, Err(EngineError::Approve(_))), "a later run asks the person again: {again:?}");
+}
+
+#[test]
 fn macros_from_a_file_ask_before_running() {
     let mut s = s();
     let mut wb = gridcraft_model::Workbook::new();

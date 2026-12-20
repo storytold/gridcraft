@@ -71,6 +71,24 @@ impl SheetApp {
             ));
             return;
         }
+        // An edited From Picture preview is the person's work: a late pick must not replace it.
+        if self.dialog.as_ref().is_some_and(|d| d.name == "fromPicture") {
+            self.pending_picture = None;
+            self.message =
+                Some(("From Picture".into(), "Close the open From Picture preview before choosing another picture: its edits would be lost.".into()));
+            return;
+        }
+        // A dialog picking a reference may have another sheet and selection showing: put the
+        // person's own sheet and selection back before recognition captures the destination.
+        if let Some(mut dialog) = self.dialog.take() {
+            if let Err(error) = dialog.end_pick(self) {
+                self.dialog = Some(dialog);
+                self.pending_picture = None;
+                self.alert(error);
+                return;
+            }
+            self.dialog = Some(dialog);
+        }
         self.pending_picture = None;
         let Some((_, bytes)) = arrived.into_iter().next() else { return };
         match picture_media_type(&bytes).and_then(|media| self.recognize_picture(bytes, media)) {

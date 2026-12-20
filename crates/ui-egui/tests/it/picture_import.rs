@@ -247,3 +247,42 @@ fn a_late_picture_cannot_replace_the_macro_editor() {
     assert_eq!(dialog.name.as_str(), "macroEditor");
     assert_eq!(h.state().macros.editor.as_ref().map(|editor| editor.draft.name.as_str()), Some("Unsaved"), "the unsaved draft is kept");
 }
+
+#[test]
+fn a_late_picture_cannot_replace_an_edited_preview() {
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1))
+        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .expect("png");
+    let services = Services {
+        pick_picture_async: Some(Box::new(move |inbox| {
+            inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(("table.png".into(), bytes.clone()));
+        })),
+        ..Default::default()
+    };
+    let mut session = blank_session();
+    session.vision = Some(Arc::new(CountingVision { calls: Arc::new(AtomicUsize::new(0)) }));
+    let mut h = app_harness(prepare(SheetApp::new(session, services)), 4);
+    h.state_mut().run("data.fromPicture", json!({"source": "file"})).expect("picker started");
+    h.state_mut().open_dialog("fromPicture", json!({"rows": [["Edited", "Qty"]], "at": "A1"}));
+    h.run_steps(4);
+    let dialog = h.state().dialog.as_ref().expect("the preview is kept");
+    assert_eq!(dialog.values["rows"], json!([["Edited", "Qty"]]), "the edits are kept");
+    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains("Close the open From Picture preview")), "the late pick is refused");
+}
+
+#[test]
+fn a_controller_cannot_confirm_or_edit_the_picture_preview() {
+    let mut h = blank_harness(4);
+    h.state_mut().open_dialog("fromPicture", json!({"rows": [["Item"]], "at": "A1"}));
+    h.run_steps(4);
+    h.state_mut().control_request = true;
+    let ctx = h.ctx.clone();
+    let confirm = handle(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({}));
+    let Outcome::Done(reply) = confirm else { panic!("no reply") };
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    let edit = handle(h.state_mut(), &ctx, "ui.dialog.set", &json!({"field": "at", "value": "B2"}));
+    let Outcome::Done(reply) = edit else { panic!("no reply") };
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    assert!(h.state().dialog.is_some(), "the person's preview stays open");
+}
