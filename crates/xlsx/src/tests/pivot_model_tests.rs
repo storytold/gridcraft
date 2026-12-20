@@ -1650,8 +1650,8 @@ fn axis_members_are_read_in_the_pivot_item_order() {
     assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
     assert_eq!(
         pivots[0].spec.row_members[0],
-        vec![ModelPivotScalar::Text("West".into()), ModelPivotScalar::Text("East".into())],
-        "the pivot items are the display order"
+        vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())],
+        "the axis index maps through the field's pivot items into shared items"
     );
 }
 

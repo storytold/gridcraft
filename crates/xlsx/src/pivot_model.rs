@@ -1171,11 +1171,7 @@ fn connection_entries(xml: &str) -> Vec<ConnectionEntry> {
     root.kids("connection")
         .filter_map(|connection| {
             let id = connection.attr_u32("id")?;
-            let name = connection.attr("name").unwrap_or("");
-            let flagged = connection
-                .child("extLst")
-                .is_some_and(|exts| exts.kids("ext").any(|ext| ext.child("connection").is_some_and(|c| c.flag("model", false))));
-            Some(ConnectionEntry { id, model: name.eq_ignore_ascii_case(MODEL_CONNECTION_NAME) || flagged })
+            Some(ConnectionEntry { id, model: connection_is_model(connection) })
         })
         .collect()
 }
@@ -1213,19 +1209,8 @@ fn connection_names(p: &Preserved) -> Vec<String> {
 /// Every connection id a `xl/connections.xml` part declares. Only a `<connection` tag counts: the
 /// `<x15:connection>` entry inside one names the model, not a connection of its own.
 fn connection_ids(xml: &str) -> HashSet<u32> {
-    let mut out = HashSet::new();
-    let mut rest = xml;
-    while let Some(at) = rest.find("<connection ") {
-        let tail = rest.get(at..).unwrap_or("");
-        let Some(end) = tail.find('>') else { break };
-        let id =
-            tail.get(..end).and_then(|tag| tag.split(" id=\"").nth(1)).and_then(|v| v.split('"').next()).and_then(|v| v.trim().parse::<u32>().ok());
-        if let Some(id) = id {
-            out.insert(id);
-        }
-        rest = tail.get(end..).unwrap_or("");
-    }
-    out
+    let Ok(root) = crate::xml::parse(xml.as_bytes()) else { return HashSet::new() };
+    root.kids("connection").filter_map(|connection| connection.attr_u32("id")).collect()
 }
 
 /// A connection id no connection of `xml` uses, starting at `wanted`.
@@ -1398,7 +1383,7 @@ fn free_cache_id(p: &Preserved, wanted: u32, part: &str) -> u32 {
         return first;
     }
     // One registration per cache, so the free ids are never further apart than their count.
-    (first..first.saturating_add(registered.len() as u32 + 1)).find(|id| !registered.iter().any(|(used, _)| used == id)).unwrap_or(first)
+    (first..=u32::MAX).chain(1..first).find(|id| !registered.iter().any(|(used, _)| used == id)).unwrap_or(first)
 }
 
 /// The kept part of the workbook or of one of its sheets that is named `name`: a PivotTable
@@ -1960,7 +1945,7 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
     // A pivot this session attached is kept on the workbook; one read back from a package is kept on
     // its sheet. Both are the workbook's pivots, and both name a cache the workbook keeps.
     let kept = wb.preserved.as_deref();
-    let connections = kept_connections(wb);
+    let connections = kept_connections(wb)?;
     let mut out = Vec::new();
     for part in pivot_parts(wb) {
         let lower = part.name.to_ascii_lowercase();
@@ -2003,13 +1988,13 @@ pub fn read_kept_model_pivots(wb: &Workbook) -> Result<(Vec<ModelPivotPartInfo>,
 
 /// The workbook's `xl/connections.xml`, as its kept parts hold it (including a custom part name
 /// reached through the workbook's kept `connections` relationship, CodeRabbit, #3412).
-fn kept_connections(wb: &Workbook) -> WorkbookConnections {
-    let Some(preserved) = wb.preserved.as_deref() else { return WorkbookConnections::default() };
-    let Some(name) = connections_part(preserved) else { return WorkbookConnections::default() };
+fn kept_connections(wb: &Workbook) -> Result<WorkbookConnections, IoError> {
+    let Some(preserved) = wb.preserved.as_deref() else { return Ok(WorkbookConnections::default()) };
+    let Some(name) = connections_part(preserved) else { return Ok(WorkbookConnections::default()) };
     let Some(part) = preserved.parts.iter().find(|q| crate::package::normalize(&q.name) == crate::package::normalize(&name)) else {
-        return WorkbookConnections::default();
+        return Ok(WorkbookConnections::default());
     };
-    crate::xml::parse(&part.data).map(|x| connections_of(&x)).unwrap_or_default()
+    Ok(connections_of(&crate::xml::parse(&part.data)?))
 }
 
 /// What a workbook's connections say about its caches.
@@ -2032,14 +2017,19 @@ impl WorkbookConnections {
 /// The connections of a parsed `xl/connections.xml`: the ids it declares, and the ones that are the
 /// workbook's Data Model (named [`MODEL_CONNECTION_NAME`], or carrying an `x15:connection model="1"`
 /// entry — a server-backed OLAP connection is neither, and its pivot is not a model pivot).
+fn connection_is_model(c: &El) -> bool {
+    let named = c.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(MODEL_CONNECTION_NAME));
+    let flagged = c.child("extLst").is_some_and(|e| e.kids("ext").any(|x| x.child("connection").is_some_and(|c| c.flag("model", false))));
+    let model_command = c.attr("type") == Some("5") && c.child("dbPr").is_some_and(|db| db.attr("command") == Some("Model"));
+    named || flagged || model_command
+}
+
 fn connections_of(x: &El) -> WorkbookConnections {
     let mut out = WorkbookConnections::default();
     for c in x.kids("connection") {
         let Some(id) = c.attr_u32("id") else { continue };
         out.declared.push(id);
-        let named = c.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(MODEL_CONNECTION_NAME));
-        let flagged = c.child("extLst").is_some_and(|e| e.kids("ext").any(|x| x.child("connection").is_some_and(|c| c.flag("model", false))));
-        if named || flagged {
+        if connection_is_model(c) {
             out.model.push(id);
         }
     }
@@ -2347,12 +2337,15 @@ fn read_table(
         for item in items.kids("i").filter(|i| i.attr("t") != Some("grand")) {
             for (k, idx) in item.kids("x").enumerate() {
                 let Some(&position) = positions.get(k) else { break };
-                let value = idx
-                    .attr_i64("v")
-                    .unwrap_or(0)
-                    .try_into()
-                    .ok()
-                    .and_then(|v: usize| cache.fields.get(position).and_then(|f| f.items.get(v)).cloned().flatten());
+                let value = idx.attr_i64("v").unwrap_or(0).try_into().ok().and_then(|v: usize| {
+                    let field = cache.fields.get(position)?;
+                    let pivot_items = pivot_fields.get(position).and_then(|p| p.child("items"));
+                    let shared = match pivot_items {
+                        Some(items) => items.kids("item").filter_map(|item| item.attr_u32("x")).nth(v)? as usize,
+                        None => v,
+                    };
+                    field.items.get(shared).cloned().flatten()
+                });
                 let Some(value) = value else { continue };
                 // Membership is tracked apart from the output list, so each item is checked in
                 // constant instead of scanning the growing result (CodeRabbit, #3412).
@@ -2431,6 +2424,7 @@ fn read_table(
                     .map(|items| {
                         items
                             .kids("item")
+                            .filter(|it| it.attr("h") != Some("1") && it.attr("h") != Some("true"))
                             .filter_map(|it| it.attr_u32("x").map(|x| x as usize))
                             .filter_map(|x| field_def_items.get(x).and_then(|v| v.clone()))
                             .collect()

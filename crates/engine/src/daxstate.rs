@@ -687,6 +687,12 @@ impl Writes {
                 // still take it back; a permanent write would never release this change.
                 if self.is_live(current) {
                     self.blocked.entry(change.write).or_insert_with(|| change.clone());
+                } else {
+                    // No live group can take the current write back, so this inverse can never run:
+                    // retire it and its pending retry instead of retaining the dataset snapshot.
+                    self.history.remove(&change.write);
+                    self.blocked.remove(&change.write);
+                    self.deferred.remove(&change.write);
                 }
                 continue;
             }

@@ -1201,8 +1201,8 @@ impl Session {
     pub(crate) fn set_dax_metadata_load(&mut self, metadata: gridcraft_dax::model::ModelMetadata) {
         self.begin_dax_edit();
         let before = std::mem::replace(&mut self.dax_metadata, metadata);
-        let mut changes = daxstate::metadata_changes(&before, &self.dax_metadata);
-        changes.push(daxstate::load_metadata_change(&before, &self.dax_metadata));
+        let mut changes = vec![daxstate::load_metadata_change(&before, &self.dax_metadata)];
+        changes.extend(daxstate::metadata_changes(&before, &self.dax_metadata));
         self.record_dax(changes);
     }
 

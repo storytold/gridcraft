@@ -559,7 +559,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         Scalar::Integer(value) => CoreValue::Number(*value as f64),
         Scalar::Currency(value) => CoreValue::Number(*value as f64 / 10_000.0),
         Scalar::Decimal(value) => CoreValue::Number(*value),
-        Scalar::DateTime(value) => CoreValue::Number(*value),
+        Scalar::DateTime(value) => CoreValue::Number(if *value <= 60.0 { *value - 1.0 } else { *value }),
     };
     let Some(format) = format.map(str::trim).filter(|format| !format.is_empty()) else {
         return scalar_text(value);
@@ -2004,7 +2004,9 @@ fn validate_date_column(model: &DataModel, cmd: &str, table_index: usize, column
     for (row, values) in rows.iter().enumerate() {
         let value = values.get(column_index).cloned().unwrap_or(Scalar::Blank);
         match value {
-            Scalar::DateTime(serial) if serial.is_finite() && serial.fract() == 0.0 => serials.push((serial, row)),
+            Scalar::DateTime(serial) if serial.is_finite() && serial.fract() == 0.0 && (0.0..=2_958_465.0).contains(&serial) => {
+                serials.push((serial, row))
+            }
             Scalar::DateTime(serial) if serial.is_finite() => {
                 return Err(bad(cmd, format!("row {} of `{table}[{column}]` holds a time of day ({serial}), not a midnight date", row + 1)));
             }
