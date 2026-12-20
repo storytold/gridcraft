@@ -69,6 +69,8 @@ impl OfficeError {
 /// mappings, so an earlier rejection rebases any later rename that chained from it.
 struct RenameOp {
     id: u64,
+    /// The proxy's own table name before any speculative rename was applied.
+    base: String,
     from: String,
     to: String,
     rejected: bool,
@@ -80,6 +82,8 @@ struct SpeculativeRename {
     old_path: Path,
     new_path: Path,
     moved: Map<String, Json>,
+    /// What the destination path held before the speculative move, restored on rejection.
+    previous: Map<String, Json>,
 }
 
 /// Applies one rename to a mapping list, chaining a rename of a name already renamed.
@@ -91,6 +95,18 @@ fn apply_rename(mapping: &mut Vec<(String, String)>, from: &str, to: &str) {
             mapping.remove(0);
         }
         mapping.push((from.to_string(), to.to_string()));
+    }
+}
+
+/// Renames a table step in a queued path from a rejected name back to the host's name.
+fn rebase_path(path: &mut Path, to: &str, from: &str) {
+    for step in path.iter_mut() {
+        if step.get("m").and_then(Json::as_str) == Some("getItem")
+            && let Some(args) = step.get_mut("a").and_then(Json::as_array_mut)
+            && args.first().and_then(Json::as_str) == Some(to)
+        {
+            args[0] = json!(from);
+        }
     }
 }
 
@@ -208,6 +224,7 @@ impl Ctx {
 
     /// Queues setting a property; the new value is known at once.
     pub fn set(&mut self, path: &[Json], prop: &str, value: Json) {
+        let base = renamed_table(path);
         let path = self.with_current_names(path);
         let path = path.as_slice();
         let at = self.queue.len();
@@ -218,7 +235,8 @@ impl Ctx {
         {
             let op = self.next_rename_id;
             self.next_rename_id = self.next_rename_id.wrapping_add(1);
-            self.rename_log.push(RenameOp { id: op, from: old, to: new.to_string(), rejected: false });
+            let base = base.clone().unwrap_or_else(|| old.clone());
+            self.rename_log.push(RenameOp { id: op, base, from: old, to: new.to_string(), rejected: false });
             self.rebuild_renames();
             // The object is known by its new name from now on: move the properties loaded under
             // the old one, so a proxy obtained before the rename keeps reading them.
@@ -228,15 +246,20 @@ impl Ctx {
             {
                 *first = json!(new);
             }
+            let previous = self.cache.get(&key(&new_path)).cloned().unwrap_or_default();
             let moved = self.cache.remove(&key(path)).unwrap_or_default();
             self.cache.entry(key(&new_path)).or_default().extend(moved.clone());
-            self.batch_renames.push(SpeculativeRename { op, old_path: path.to_vec(), new_path: new_path.clone(), moved });
+            self.batch_renames.push(SpeculativeRename { op, old_path: path.to_vec(), new_path: new_path.clone(), moved, previous });
             renamed_to = Some(new_path);
         }
         let cache_path = renamed_to.as_deref().unwrap_or(path);
         self.write_gen = self.write_gen.saturating_add(1);
         let generation = self.write_gen;
-        self.queue.push(json!({"op": "set", "path": path, "prop": prop, "value": value.clone()}));
+        let mut action = json!({"op": "set", "path": path, "prop": prop, "value": value.clone()});
+        if let Some(o) = renamed_to.as_ref().and_then(|_| self.rename_log.last()).map(|o| o.id) {
+            action["_rename"] = json!(o);
+        }
+        self.queue.push(action);
         self.sets.push((at, cache_path.to_vec(), prop.to_string(), generation));
         self.latest_write.insert(format!("{}::{}", key(cache_path), prop), generation);
         self.cache.entry(key(cache_path)).or_default().insert(prop.to_string(), value);
@@ -297,10 +320,15 @@ impl Ctx {
                     entry.remove(prop);
                 }
             }
+            // A destination table's own cached properties were overwritten by the speculative
+            // move; put them back too.
+            entry.extend(rename.previous.clone());
             empty = entry.is_empty();
         }
-        if empty {
+        if empty && rename.previous.is_empty() {
             self.cache.remove(&new_key);
+        } else if !self.cache.contains_key(&new_key) && !rename.previous.is_empty() {
+            self.cache.insert(new_key.clone(), rename.previous.clone());
         }
         let old_entry = self.cache.entry(key(&rename.old_path)).or_default();
         for (prop, value) in &rename.moved {
@@ -375,10 +403,13 @@ impl Ctx {
         for rename in &renames {
             self.outstanding_renames.insert(rename.op);
         }
-        (
-            std::mem::take(&mut self.queue),
-            Pending { loads: std::mem::take(&mut self.loads), sets: std::mem::take(&mut self.sets), actions, write_gen: self.write_gen, renames },
-        )
+        let mut queue = std::mem::take(&mut self.queue);
+        for action in &mut queue {
+            if let Some(o) = action.as_object_mut() {
+                o.remove("_rename");
+            }
+        }
+        (queue, Pending { loads: std::mem::take(&mut self.loads), sets: std::mem::take(&mut self.sets), actions, write_gen: self.write_gen, renames })
     }
 
     /// Reads a sync's answer: `{"results": [...]}` fills the loaded objects; `{"error": …}` is the
@@ -405,8 +436,29 @@ impl Ctx {
                 // queued writes are not affected; they apply (or roll back) with their own sync.
                 // Only this batch's renames were refused. Replaying the rest keeps a later
                 // rename that chained from them without restoring an intermediate name.
-                for rename in pending.renames.iter().rev() {
-                    self.restore_moved(rename);
+                // Rebase renames queued while this batch was in flight: a later rename of the
+                // same proxy must keep the name the host still has after the rejection.
+                let rejected: Vec<(String, String, String)> = pending
+                    .renames
+                    .iter()
+                    .filter_map(|r| self.rename_log.iter().find(|o| o.id == r.op).map(|o| (o.base.clone(), o.to.clone(), o.from.clone())))
+                    .collect();
+                for (base, to, from) in rejected {
+                    let mut rebased = std::collections::HashSet::new();
+                    for op in self.rename_log.iter_mut().filter(|o| !o.rejected && o.base == base && o.from == to) {
+                        op.from = from.clone();
+                        rebased.insert(op.id);
+                    }
+                    for rename in self.batch_renames.iter_mut().filter(|r| rebased.contains(&r.op)) {
+                        rebase_path(&mut rename.old_path, &to, &from);
+                    }
+                    for action in &mut self.queue {
+                        if action.get("_rename").and_then(Json::as_u64).is_some_and(|id| rebased.contains(&id))
+                            && let Some(path) = action.get_mut("path").and_then(Json::as_array_mut)
+                        {
+                            rebase_path(path, &to, &from);
+                        }
+                    }
                 }
                 self.finish_renames(&rename_ids, true);
                 for (_, path, prop, set_gen) in &pending.sets {
@@ -425,6 +477,9 @@ impl Ctx {
                     if empty {
                         self.cache.remove(&k);
                     }
+                }
+                for rename in pending.renames.iter().rev() {
+                    self.restore_moved(rename);
                 }
                 return Err(e);
             }
@@ -685,6 +740,47 @@ mod tests {
         assert_eq!(c.with_current_names(&sales), sales, "A's rejection removes its mapping");
         c.apply(b, &rejection).unwrap_err();
         assert_eq!(c.with_current_names(&sales), sales, "B's rejection must not restore Revenue");
+    }
+
+    #[test]
+    fn a_failed_rename_restores_a_preloaded_destination_cache() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        let revenue = child(&tables, method("getItem", vec![json!("Revenue")]));
+        c.load(&revenue, &["name".into(), "values".into()]);
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"results": [{"name": "Revenue", "values": [[9]]}]})).unwrap();
+        c.load(&sales, &["name".into(), "values".into()]);
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"results": [{"name": "Sales", "values": [[1]]}]})).unwrap();
+        c.set(&sales, "name", json!("Revenue"));
+        let (_, pending) = c.take();
+        c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
+        assert_eq!(c.get(&revenue, "name"), Some(&json!("Revenue")), "the destination table's cached properties are restored");
+        assert_eq!(c.get(&revenue, "values"), Some(&json!([[9]])), "the destination values are not the moved table's");
+        assert_eq!(c.get(&sales, "values"), Some(&json!([[1]])), "the rejected table keeps its own cache");
+    }
+
+    #[test]
+    fn a_later_same_proxy_rename_is_rebased_after_an_earlier_rejection() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        c.set(&sales, "name", json!("Revenue"));
+        let (_, a) = c.take();
+        // The same proxy queues another rename while the first sync is in flight.
+        c.set(&sales, "name", json!("Costs"));
+        c.apply(a, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
+        assert_eq!(
+            c.with_current_names(&sales),
+            child(&tables, method("getItem", vec![json!("Costs")])),
+            "the second rename follows the rejected name back to Sales"
+        );
+        let (actions, b) = c.take();
+        assert_eq!(actions[0]["path"], json!(child(&tables, method("getItem", vec![json!("Sales")]))), "the queued action targets the host's name");
+        c.apply(b, &json!({"results": [null]})).unwrap();
+        assert_eq!(c.with_current_names(&sales), child(&tables, method("getItem", vec![json!("Costs")])));
     }
 
     #[test]
