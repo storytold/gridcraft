@@ -196,6 +196,18 @@ fn is_child_key(key: &Key) -> bool {
     )
 }
 
+/// Whether a model/metadata entity's formula references the measure `target`.
+fn entity_references_measure(model: &DataModel, entity: &Entity, target: &str) -> bool {
+    match entity {
+        Entity::Measure(Some(measure)) => measure.expr.as_ref().is_some_and(|expr| crate::cmd::dax::measure_references_target(model, expr, target)),
+        Entity::MeasureFormula(_, Some(expr)) => crate::cmd::dax::measure_references_target(model, expr, target),
+        Entity::MeasureFormula(formula, None) => {
+            gridcraft_dax::parse_expression(formula).is_ok_and(|expr| crate::cmd::dax::measure_references_target(model, &expr, target))
+        }
+        _ => false,
+    }
+}
+
 /// Whether a key records one of the collection orders rather than an entity value.
 fn is_order_key(key: &Key) -> bool {
     matches!(key, Key::TableOrder | Key::MeasureOrder | Key::RelationshipOrder)
@@ -277,18 +289,29 @@ impl Writes {
         self.prune_permanent();
     }
 
-    /// Whether a later live child write of the model or metadata prevents a whole-state change:
-    /// a load's rollback must not remove the model or its metadata while a child edit another
-    /// group made is still live (CodeRabbit, #3412).
-    fn live_child_blocker(&self, change: &Change) -> Option<u64> {
+    /// A later child write of the model or metadata prevents a whole-state change. A live child
+    /// write is waited for; a permanent one means the child survives the rollback, so the whole
+    /// metadata must stay with the model that remains (CodeRabbit, #3412).
+    fn child_blocker(&self, change: &Change) -> Option<Blocker> {
         let mut wait: Option<u64> = None;
+        let mut permanent = false;
         for (key, id) in &self.current {
-            if *id <= change.write || !is_child_key(key) || !self.is_live(*id) {
+            if *id <= change.write || !is_child_key(key) {
                 continue;
             }
-            wait = Some(wait.map_or(*id, |current| current.max(*id)));
+            if self.is_live(*id) {
+                wait = Some(wait.map_or(*id, |current| current.max(*id)));
+            } else if self.permanent.contains(id) {
+                permanent = true;
+            }
         }
-        wait
+        if let Some(id) = wait {
+            Some(Blocker::Wait(id))
+        } else if permanent {
+            Some(Blocker::Superseded)
+        } else {
+            None
+        }
     }
 
     /// A later write to `parent` (a whole model, metadata or table) supersedes a child change that
@@ -306,9 +329,9 @@ impl Writes {
     /// relationship references it, a measure removed under a dependent formula, a date mark
     /// restored on a non-date column, a column type restored into a replaced table, or a model
     /// removed while a later child edit is live (CodeRabbit, #3412).
-    fn dependency_blocker(&self, change: &Change, model: &Option<DataModel>, _metadata: &ModelMetadata) -> Option<Blocker> {
+    fn dependency_blocker(&self, change: &Change, model: &Option<DataModel>, metadata: &ModelMetadata) -> Option<Blocker> {
         match &change.key {
-            Key::Model | Key::Metadata => self.live_child_blocker(change).map(Blocker::Wait),
+            Key::Model | Key::Metadata => self.child_blocker(change),
             Key::Table(name) => {
                 // Reverting a table addition removes the table: keep it while a surviving
                 // relationship still references it.
@@ -336,11 +359,28 @@ impl Writes {
                 }
                 None
             }
-            Key::ColumnType(table, _) => {
+            Key::ColumnType(table, column) => {
                 if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
                     return Some(blocker);
                 }
-                self.parent_blocker(change, &Key::Table(table.clone()))
+                if let Some(blocker) = self.parent_blocker(change, &Key::Table(table.clone())) {
+                    return Some(blocker);
+                }
+                // Restoring a non-date type under a surviving date-table mark would leave a mark
+                // `markDateTable` refuses: wait for the mark's live write, or keep the type when
+                // the mark is permanent (CodeRabbit, #3412).
+                if let Entity::ColumnType(Some(declared)) = &change.before
+                    && !crate::cmd::dax::model_type_is_date(declared)
+                    && metadata.table(table).and_then(|table| table.date_column.as_deref()).is_some_and(|date| date.eq_ignore_ascii_case(column))
+                {
+                    if let Some(&id) = self.current.get(&Key::TableDate(table.to_ascii_lowercase()))
+                        && id > change.write
+                    {
+                        return Some(if self.is_live(id) { Blocker::Wait(id) } else { Blocker::Superseded });
+                    }
+                    return Some(Blocker::Superseded);
+                }
+                None
             }
             Key::ColumnHidden(table, _) | Key::ColumnSummarize(table, _) => {
                 if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
@@ -381,8 +421,44 @@ impl Writes {
                 }
                 None
             }
-            Key::MeasureFormula(name) | Key::MeasureFormat(name) => self.parent_blocker(change, &Key::Measure(name.to_ascii_lowercase())),
+            Key::MeasureFormula(name) | Key::MeasureFormat(name) => {
+                if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
+                    return Some(blocker);
+                }
+                let blocker = self.parent_blocker(change, &Key::Measure(name.to_ascii_lowercase()));
+                // Restoring a formula must not create a cycle with formulas another group wrote
+                // since; wait for the newest live formula write, or keep the current formula when
+                // no rollback can release the cycle (CodeRabbit, #3412).
+                if blocker.is_none()
+                    && matches!(&change.key, Key::MeasureFormula(_))
+                    && let Entity::MeasureFormula(formula, expr) = &change.before
+                    && let Some(model) = model.as_ref()
+                    && let Some(index) = model.measure_index(name)
+                {
+                    let mut candidate = model.clone();
+                    if let Some(measure) = candidate.measures.get_mut(index) {
+                        measure.formula = formula.clone();
+                        measure.expr = expr.clone();
+                    }
+                    if crate::cmd::dax::introduces_measure_cycle(&candidate, name) {
+                        let mut wait: Option<u64> = None;
+                        for (key, id) in &self.current {
+                            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_)) {
+                                continue;
+                            }
+                            if self.is_live(*id) {
+                                wait = Some(wait.map_or(*id, |current| current.max(*id)));
+                            }
+                        }
+                        return Some(wait.map_or(Blocker::Superseded, Blocker::Wait));
+                    }
+                }
+                blocker
+            }
             Key::Relationship(_) => {
+                if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
+                    return Some(blocker);
+                }
                 // Restoring a relationship needs both endpoint tables and columns in the model.
                 if let Entity::Relationship(Some(relationship)) = &change.before
                     && let Some(model) = model.as_ref()
@@ -399,6 +475,17 @@ impl Writes {
                 if matches!(change.before, Entity::Measure(None)) && matches!(change.after, Entity::Measure(Some(_))) {
                     if let Some(model) = model.as_ref() {
                         let mut wait: Option<u64> = None;
+                        let mut permanent = false;
+                        let mut consider = |id: u64, wait: &mut Option<u64>, permanent: &mut bool| {
+                            if id <= change.write {
+                                return;
+                            }
+                            if self.is_live(id) {
+                                *wait = Some(wait.map_or(id, |current| current.max(id)));
+                            } else if self.permanent.contains(&id) {
+                                *permanent = true;
+                            }
+                        };
                         for measure in &model.measures {
                             if measure.name.eq_ignore_ascii_case(name) {
                                 continue;
@@ -408,19 +495,28 @@ impl Writes {
                                 continue;
                             }
                             for key in [Key::Measure(measure.name.to_ascii_lowercase()), Key::MeasureFormula(measure.name.to_ascii_lowercase())] {
-                                if let Some(&id) = self.current.get(&key)
-                                    && id > change.write
-                                {
-                                    if self.is_live(id) {
-                                        wait = Some(wait.map_or(id, |current| current.max(id)));
-                                    } else {
-                                        return Some(Blocker::Superseded);
-                                    }
+                                if let Some(&id) = self.current.get(&key) {
+                                    consider(id, &mut wait, &mut permanent);
                                 }
+                            }
+                        }
+                        // A dependent a later group deleted still has a live inverse that will
+                        // restore it; its formula is in the write's before/after payload rather
+                        // than the current model (CodeRabbit, #3412).
+                        for (key, id) in &self.current {
+                            if !matches!(key, Key::Measure(_) | Key::MeasureFormula(_)) {
+                                continue;
+                            }
+                            let Some(written) = self.history.get(id) else { continue };
+                            if entity_references_measure(model, &written.before, name) || entity_references_measure(model, &written.after, name) {
+                                consider(*id, &mut wait, &mut permanent);
                             }
                         }
                         if let Some(id) = wait {
                             return Some(Blocker::Wait(id));
+                        }
+                        if permanent {
+                            return Some(Blocker::Superseded);
                         }
                     }
                 }
@@ -1021,6 +1117,8 @@ pub(crate) fn view_changes(before: &ModelView, after: &ModelView) -> Vec<Change>
                 columns.push(key);
             }
         }
+        let mut removed_filters: Vec<(usize, String, Option<ColumnFilter>)> = Vec::new();
+        let mut changed_filters: Vec<(usize, String, Option<ColumnFilter>, Option<ColumnFilter>)> = Vec::new();
         for column in columns {
             let find = |state: Option<&TableView>| {
                 state.and_then(|state| state.filters.iter().find(|filter| filter.column.eq_ignore_ascii_case(&column)).cloned())
@@ -1034,6 +1132,20 @@ pub(crate) fn view_changes(before: &ModelView, after: &ModelView) -> Vec<Change>
                 .and_then(|state| state.filters.iter().position(|filter| filter.column.eq_ignore_ascii_case(&column)))
                 .or_else(|| is.and_then(|state| state.filters.iter().position(|filter| filter.column.eq_ignore_ascii_case(&column))))
                 .unwrap_or(0);
+            if was_filter.is_some() && is_filter.is_none() {
+                removed_filters.push((at, column, was_filter));
+            } else {
+                changed_filters.push((at, column, was_filter, is_filter));
+            }
+        }
+        // A clear-all removes several filters; emitting the removals in reverse original order
+        // lets the rollback reinsert them at ascending indices and keeps their order
+        // (CodeRabbit, #3412).
+        removed_filters.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
+        for (at, column, was_filter) in removed_filters {
+            out.push(Change::new(Key::TableFilter(name.clone(), column), Entity::TableFilter(was_filter), Entity::TableFilter(None), at));
+        }
+        for (at, column, was_filter, is_filter) in changed_filters {
             out.push(Change::new(Key::TableFilter(name.clone(), column), Entity::TableFilter(was_filter), Entity::TableFilter(is_filter), at));
         }
     }

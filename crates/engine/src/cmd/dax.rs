@@ -20,9 +20,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use gridcraft_core::date::{datetime_from_serial, serial_from_ymd};
 use gridcraft_core::{DateSystem, Value as CoreValue};
 use gridcraft_dax::model::{ColumnMetadata, ModelMetadata, summarize_by_name};
-use gridcraft_dax::value::{compare_scalars, relationship_key_of};
+use gridcraft_dax::value::{compare_scalars, is_nan_key, relationship_key_of};
 use gridcraft_dax::{
-    Binder, DataModel, Evaluator, Expr, ExprKind, Measure, Relationship, Scalar, ScalarKey, parse_expression, pivot_cross, pivot_fields,
+    Binder, DataModel, Evaluator, Expr, ExprKind, Measure, NameRef, NameStyle, Relationship, Scalar, ScalarKey, parse_expression, pivot_cross,
+    pivot_fields,
 };
 use gridcraft_numfmt::{NumberFormat, format_value};
 use serde_json::{Value as Json, json};
@@ -523,7 +524,11 @@ fn iso_date_serial(text: &str) -> Option<f64> {
     if parsed.year != year as i32 || parsed.month != month as u32 || parsed.day != day as u32 {
         return None;
     }
-    Some(serial)
+    // The model's DateTime values use the OLE calendar while DATE()/`serial_from_ymd` uses
+    // Excel's 1900 leap-day offset: before 1900-03-01 OLE is one day ahead (1900-01-01 is 2).
+    // Converting here keeps an ISO value and a tagged `{"$dateTime":2}` the same calendar day
+    // (CodeRabbit, #3412).
+    Some(if serial < 60.0 { serial + 1.0 } else { serial })
 }
 
 // ---------------------------------------------------------------- formats
@@ -1154,25 +1159,64 @@ fn dependents(model: &DataModel, cmd: &str, target: &str) -> Result<BTreeSet<Str
     Ok(found)
 }
 
+/// Visits the names an expression resolves outside local `VAR` scopes. A bare name bound by a
+/// `VAR` declaration or a previous declaration's scope is not a measure reference; a bracketed
+/// `[Name]` stays a measure reference even when a local variable has the same spelling
+/// (CodeRabbit, #3412).
+fn walk_names_scoped(expr: &Expr, scope: &mut Vec<String>, visit: &mut impl FnMut(&NameRef)) {
+    match &expr.kind {
+        ExprKind::Literal(_) => {}
+        ExprKind::Name(reference) => {
+            let shadowed = reference.table.is_none()
+                && reference.name.style != NameStyle::Bracketed
+                && scope.iter().any(|local| local.eq_ignore_ascii_case(&reference.name.text));
+            if !shadowed {
+                visit(reference);
+            }
+        }
+        ExprKind::Call(call) => {
+            for argument in &call.args {
+                walk_names_scoped(argument, scope, visit);
+            }
+        }
+        ExprKind::Unary { expr, .. } => walk_names_scoped(expr, scope, visit),
+        ExprKind::Binary { left, right, .. } => {
+            walk_names_scoped(left, scope, visit);
+            walk_names_scoped(right, scope, visit);
+        }
+        ExprKind::Table(items) | ExprKind::Tuple(items) => {
+            for item in items {
+                walk_names_scoped(item, scope, visit);
+            }
+        }
+        ExprKind::VarReturn { vars, body } => {
+            let mut inner = scope.clone();
+            for declaration in vars {
+                walk_names_scoped(&declaration.expr, &mut inner, visit);
+                inner.push(declaration.name.text.clone());
+            }
+            walk_names_scoped(body, &mut inner, visit);
+        }
+    }
+}
+
 /// Whether a parsed expression references measure `name` the way the binder would resolve it.
 fn references_measure(expr: &Expr, name: &str, home: Option<&str>, model: &DataModel) -> bool {
     let mut found = false;
-    expr.walk(&mut |node| {
-        if let ExprKind::Name(reference) = &node.kind {
-            if let Some(table) = &reference.table {
-                if !reference.name.text.eq_ignore_ascii_case(name) {
-                    return;
-                }
-                let Some(table_index) = model.table_index(&table.text) else { return };
-                if model.column_index(table_index, &reference.name.text).is_some() {
-                    return;
-                }
-                if home.is_some_and(|home| model.table_index(home) == Some(table_index)) {
-                    found = true;
-                }
-            } else if reference.name.text.eq_ignore_ascii_case(name) {
+    walk_names_scoped(expr, &mut Vec::new(), &mut |reference| {
+        if let Some(table) = &reference.table {
+            if !reference.name.text.eq_ignore_ascii_case(name) {
+                return;
+            }
+            let Some(table_index) = model.table_index(&table.text) else { return };
+            if model.column_index(table_index, &reference.name.text).is_some() {
+                return;
+            }
+            if home.is_some_and(|home| model.table_index(home) == Some(table_index)) {
                 found = true;
             }
+        } else if reference.name.text.eq_ignore_ascii_case(name) {
+            found = true;
         }
     });
     found
@@ -1182,23 +1226,21 @@ fn references_measure(expr: &Expr, name: &str, home: Option<&str>, model: &DataM
 /// name is a column when the table has one, and otherwise a measure homed on that table.
 fn referenced_measures(model: &DataModel, expr: &Expr) -> BTreeSet<usize> {
     let mut found = BTreeSet::new();
-    expr.walk(&mut |node| {
-        if let ExprKind::Name(reference) = &node.kind {
-            if let Some(table) = &reference.table {
-                let Some(table_index) = model.table_index(&table.text) else { return };
-                if model.column_index(table_index, &reference.name.text).is_some() {
-                    return;
-                }
-                if let Some(index) = model.measure_index(&reference.name.text)
-                    && model.measures[index].table.as_deref().and_then(|home| model.table_index(home)) == Some(table_index)
-                {
-                    found.insert(index);
-                }
-            } else if let Some(index) = model.measure_index(&reference.name.text)
-                && (reference.name.style == gridcraft_dax::NameStyle::Bracketed || model.table_index(&reference.name.text).is_none())
+    walk_names_scoped(expr, &mut Vec::new(), &mut |reference| {
+        if let Some(table) = &reference.table {
+            let Some(table_index) = model.table_index(&table.text) else { return };
+            if model.column_index(table_index, &reference.name.text).is_some() {
+                return;
+            }
+            if let Some(index) = model.measure_index(&reference.name.text)
+                && model.measures[index].table.as_deref().and_then(|home| model.table_index(home)) == Some(table_index)
             {
                 found.insert(index);
             }
+        } else if let Some(index) = model.measure_index(&reference.name.text)
+            && (reference.name.style == NameStyle::Bracketed || model.table_index(&reference.name.text).is_none())
+        {
+            found.insert(index);
         }
     });
     found
@@ -1206,7 +1248,7 @@ fn referenced_measures(model: &DataModel, expr: &Expr) -> BTreeSet<usize> {
 
 /// Whether the measure `name`'s formula can reach itself through measure references: a cycle this
 /// edit introduces (or leaves) makes every later evaluation fail when the graph is validated.
-fn introduces_measure_cycle(model: &DataModel, name: &str) -> bool {
+pub(crate) fn introduces_measure_cycle(model: &DataModel, name: &str) -> bool {
     let Some(candidate) = model.measure_index(name) else { return false };
     let Some(expr) = model.measures[candidate].expr.as_ref() else { return false };
     let mut stack: Vec<usize> = referenced_measures(model, expr).into_iter().collect();
@@ -1305,7 +1347,8 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
         model.measures[index].format = format_param(p, CMD)?;
     }
     let final_name = model.measures[index].name.clone();
-    if p.get("formula").is_some() && introduces_measure_cycle(&model, &final_name) {
+    let renamed = !final_name.eq_ignore_ascii_case(&old_name);
+    if (p.get("formula").is_some() || renamed) && introduces_measure_cycle(&model, &final_name) {
         return Err(bad(CMD, format!("measure `{final_name}` has a circular dependency through its formula")));
     }
     let mut explicit = Vec::new();
@@ -1427,7 +1470,7 @@ fn view_json(model: &DataModel, view: &ModelView, metadata: &ModelMetadata, tabl
         let key_of = |row: usize| -> Option<ScalarKey> {
             let key = rows.get(row)?.get(column).map(ScalarKey::from);
             match &related {
-                Some(Some(map)) => key.map(|key| relationship_key_of(&key)).and_then(|key| map.get(&key).cloned()),
+                Some(Some(map)) => key.filter(eligible_relationship_key).map(|key| relationship_key_of(&key)).and_then(|key| map.get(&key).cloned()),
                 _ => key,
             }
         };
@@ -1492,12 +1535,21 @@ fn related_sort_map(
     let mut map = BTreeMap::new();
     for row in &model.tables[by_index].rows {
         if let (Some(key), Some(value)) = (row.get(by_key), row.get(by_column)) {
-            // Join keys follow DAX's relationship-key equality, so Integer(2) joins Decimal(2.0)
-            // exactly as the evaluator does (CodeRabbit, #3412).
-            map.insert(relationship_key_of(&ScalarKey::from(key)), ScalarKey::from(value));
+            let key = ScalarKey::from(key);
+            // Blank and NaN keys never join: the evaluator rejects them before lookup, and the
+            // related sort must leave those rows unmatched too (CodeRabbit, #3412).
+            if !eligible_relationship_key(&key) {
+                continue;
+            }
+            map.insert(relationship_key_of(&key), ScalarKey::from(value));
         }
     }
     Some(map)
+}
+
+/// Whether a relationship key can join: BLANK and NaN never do.
+fn eligible_relationship_key(key: &ScalarKey) -> bool {
+    *key != ScalarKey::Blank && !is_nan_key(key)
 }
 
 /// The column of `by_table` that joins it to `table`'s `key_column`, from the first relationship
@@ -1603,6 +1655,8 @@ fn effective_sort(model: &DataModel, view: &ModelView, table: &str) -> (Option<T
         let by_column = sort.by_column.as_deref().unwrap_or_default();
         Some(related_sort_map(model, index, column, by_table, by_column, sort.by_key_column.as_deref()))
     });
+    // A sort whose local column disappeared with a model rollback is not in force either.
+    let sort = sort.filter(|sort| model.column_index(index, &sort.column).is_some());
     let sort = sort.filter(|_| !matches!(related, Some(None)));
     (sort, related)
 }
@@ -1803,6 +1857,7 @@ fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
     let mut model = edit_model(s, CMD)?;
     let index = measure_or_error(&model, CMD, name)?;
     let current = model.measures[index].format.clone();
+    let mut explicit = true;
     let next = if p.get("format").is_some() {
         format_param(p, CMD)?
     } else if let Some(preset) = str_param(p, "preset") {
@@ -1813,15 +1868,26 @@ fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
         if !(-10..=10).contains(&decimals) {
             return Err(bad(CMD, "`decimals` is a change of at most 10 places"));
         }
-        if decimals == 0 { current } else { Some(adjust_decimals(current.as_deref().unwrap_or("0.00"), decimals as i32)) }
+        if decimals == 0 {
+            // A zero-decimal request is a no-op: it owns no format write, even when a `preset`
+            // key is present as null (CodeRabbit, #3412).
+            explicit = false;
+            current
+        } else {
+            Some(adjust_decimals(current.as_deref().unwrap_or("0.00"), decimals as i32))
+        }
     } else {
         return Err(bad(CMD, "setFormat needs `format`, `preset` or `decimals`"));
     };
+    if let Some(code) = &next
+        && code.chars().count() > MAX_FORMAT_LEN
+    {
+        return Err(bad(CMD, format!("a format code holds at most {MAX_FORMAT_LEN} characters")));
+    }
     model.measures[index].format = next;
     // `decimals: 0` changes nothing and records no write; every other assignment owns the
     // format write even when it stores the same code, so an older group's rollback cannot undo
     // a later command's explicit format (CodeRabbit, #3412).
-    let explicit = !(p.get("format").is_none() && p.get("preset").is_none() && p.get("decimals").is_some_and(|value| value.as_i64() == Some(0)));
     let measure_name = model.measures[index].name.clone();
     if explicit { commit_explicit(s, CMD, model, &[ExplicitModel::MeasureFormat(measure_name)]) } else { commit(s, CMD, model) }
 }

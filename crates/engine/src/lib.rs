@@ -964,7 +964,14 @@ impl Session {
                     // to a step another workbook's command made (CodeRabbit, #3412).
                     let closed =
                         if self.dax_writes.recorded() > dax_recorded_before { self.groups.iter().rposition(|g| g.doc_state.is_none()) } else { None };
-                    let owner = self.groups.iter().rposition(|g| g.doc == doc).or(closed).map(|index| self.groups[index].doc).unwrap_or(doc);
+                    let active_group = self.groups.iter().rposition(|g| g.doc == doc);
+                    let owner_index = match (active_group, closed) {
+                        (Some(active), Some(closed)) => Some(if self.groups[active].id >= self.groups[closed].id { active } else { closed }),
+                        (Some(active), None) => Some(active),
+                        (None, Some(closed)) => Some(closed),
+                        (None, None) => None,
+                    };
+                    let owner = owner_index.map(|index| self.groups[index].doc).unwrap_or(doc);
                     rec.set_owner(rec.steps.len() - 1, owner);
                 }
                 // A script or macro run is kept with the steps it ran, so editing or deleting the
@@ -1122,8 +1129,12 @@ impl Session {
     pub(crate) fn set_dax_model_load(&mut self, model: Option<gridcraft_dax::DataModel>) {
         self.begin_dax_edit();
         let before = std::mem::replace(&mut self.dax_model, model);
-        let change = daxstate::load_model_change(&before, self.dax_model.as_ref());
-        self.record_dax(vec![change]);
+        // Keep the entity-level inverses a replacement load can express (a table's rows roll back
+        // while another document's later measure stays), and record a whole-model write as well
+        // so a following equal load owns the model (CodeRabbit, #3412).
+        let mut changes = daxstate::model_changes(&before, self.dax_model.as_ref());
+        changes.push(daxstate::load_model_change(&before, self.dax_model.as_ref()));
+        self.record_dax(changes);
     }
 
     /// Replaces the model metadata as `dataModel.load` does, recording the whole-metadata write
@@ -1131,8 +1142,9 @@ impl Session {
     pub(crate) fn set_dax_metadata_load(&mut self, metadata: gridcraft_dax::model::ModelMetadata) {
         self.begin_dax_edit();
         let before = std::mem::replace(&mut self.dax_metadata, metadata);
-        let change = daxstate::load_metadata_change(&before, &self.dax_metadata);
-        self.record_dax(vec![change]);
+        let mut changes = daxstate::metadata_changes(&before, &self.dax_metadata);
+        changes.push(daxstate::load_metadata_change(&before, &self.dax_metadata));
+        self.record_dax(changes);
     }
 
     /// Replaces the model metadata, recording the change as [`Session::set_dax_model`] does.
@@ -1189,8 +1201,14 @@ impl Session {
             return;
         }
         let active = self.active().map(|d| d.uid);
-        let position =
-            active.and_then(|doc| self.groups.iter().rposition(|g| g.doc == doc)).or_else(|| self.groups.iter().rposition(|g| g.doc_state.is_none()));
+        let active_group = active.and_then(|doc| self.groups.iter().rposition(|g| g.doc == doc));
+        let closed_group = self.groups.iter().rposition(|g| g.doc_state.is_none());
+        let position = match (active_group, closed_group) {
+            (Some(active), Some(closed)) => Some(if self.groups[active].id >= self.groups[closed].id { active } else { closed }),
+            (Some(active), None) => Some(active),
+            (None, Some(closed)) => Some(closed),
+            (None, None) => None,
+        };
         // Every edit is a write to the shared state, whether a group takes it back or not: the
         // write's identity says which edit is the newest one to an entity (see [`daxstate`]).
         self.dax_writes.record(&mut changes);

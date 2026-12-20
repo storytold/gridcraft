@@ -380,7 +380,7 @@ pub(crate) fn fold_intersect(left: &BTreeSet<ScalarKey>, right: &BTreeSet<Scalar
 }
 
 /// Whether a key holds a NaN value, which never joins and is never a relationship key.
-pub(crate) fn is_nan_key(key: &ScalarKey) -> bool {
+pub fn is_nan_key(key: &ScalarKey) -> bool {
     match key {
         ScalarKey::Decimal(bits) | ScalarKey::DateTime(bits) => bits_order(*bits).is_nan(),
         _ => false,
@@ -464,13 +464,55 @@ impl ScalarKey {
 /// Any other pair keeps the [`ScalarKey`] variant order.
 pub fn compare_scalars(left: &Scalar, right: &Scalar) -> Ordering {
     let numeric = |value: &Scalar| matches!(value, Scalar::Integer(_) | Scalar::Currency(_) | Scalar::Decimal(_) | Scalar::DateTime(_));
-    if numeric(left)
-        && numeric(right)
-        && let Some(ordering) = numeric_compare(left, right)
-    {
-        return ordering;
+    if numeric(left) && numeric(right) {
+        let nan = |value: &Scalar| matches!(value, Scalar::Decimal(number) | Scalar::DateTime(number) if number.is_nan());
+        // NaN has one fixed position among numeric values: before every finite numeric value.
+        match (nan(left), nan(right)) {
+            (true, true) => return Ordering::Equal,
+            (true, false) => return Ordering::Less,
+            (false, true) => return Ordering::Greater,
+            (false, false) => {}
+        }
+        match (left, right) {
+            (Scalar::Currency(a), Scalar::Currency(b)) => return a.cmp(b),
+            (Scalar::Currency(currency), Scalar::Integer(integer)) | (Scalar::Integer(integer), Scalar::Currency(currency)) => {
+                let scaled = i128::from(*integer) * 10_000;
+                let ordering = i128::from(*currency).cmp(&scaled);
+                return if matches!(left, Scalar::Integer(_)) { ordering.reverse() } else { ordering };
+            }
+            (Scalar::Integer(integer), Scalar::Decimal(number) | Scalar::DateTime(number))
+            | (Scalar::Decimal(number) | Scalar::DateTime(number), Scalar::Integer(integer)) => {
+                let ordering = compare_integer_float(*integer, *number);
+                return if matches!(left, Scalar::Decimal(_) | Scalar::DateTime(_)) { ordering.reverse() } else { ordering };
+            }
+            _ => {}
+        }
+        if let Some(ordering) = numeric_compare(left, right) {
+            return ordering;
+        }
     }
     ScalarKey::from(left).cmp(&ScalarKey::from(right))
+}
+
+/// Compares an integer with a float exactly enough that an integer is never rounded onto a
+/// neighbouring float: values beyond the integer range only need a sign comparison.
+fn compare_integer_float(integer: i64, number: f64) -> Ordering {
+    if number.is_infinite() {
+        return if number.is_sign_positive() { Ordering::Less } else { Ordering::Greater };
+    }
+    let floor = number.floor();
+    if floor >= 9.3e18 {
+        return Ordering::Less;
+    }
+    if floor < -9.3e18 {
+        return Ordering::Greater;
+    }
+    let floor = floor as i128;
+    match i128::from(integer).cmp(&floor) {
+        Ordering::Equal if number == floor as f64 => Ordering::Equal,
+        Ordering::Equal => Ordering::Less,
+        ordering => ordering,
+    }
 }
 
 /// A `DateTime` serial as DAX prints it: `M/D/YYYY H:MM:SS AM/PM`.
