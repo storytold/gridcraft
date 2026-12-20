@@ -291,17 +291,23 @@ fn striped_right_arrow(w: f32, h: f32) -> Vec<Path> {
     let top = h * 0.25;
     let bottom = h * 0.75;
     let tail = (w - head).max(1.0);
-    let gap = ((bottom - top) * 0.08).max(0.25);
+    let gap = ((bottom - top) * 0.08).min(tail * 0.06).max(0.0);
     let (x1, x2) = (tail * 0.18, tail * 0.4);
     // Filled bands with real gaps: the sheet shows through instead of the fill being covered by
     // two outline-coloured lines.
-    let mut paths = Vec::with_capacity(4);
-    for (left, right) in [(0.0, x1 - gap), (x1 + gap, x2 - gap), (x2 + gap, tail)] {
-        if right > left {
-            paths.extend(polygon(vec![[left, top], [right, top], [right, bottom], [left, bottom]]));
-        }
+    let mut paths = Vec::with_capacity(3);
+    if x1 - gap > 0.0 {
+        paths.extend(polygon(vec![[0.0, top], [x1 - gap, top], [x1 - gap, bottom], [0.0, bottom]]));
     }
-    paths.extend(polygon(vec![[tail, 0.0], [w, h / 2.0], [tail, h]]));
+    if x2 - gap > x1 + gap {
+        paths.extend(polygon(vec![[x1 + gap, top], [x2 - gap, top], [x2 - gap, bottom], [x1 + gap, bottom]]));
+    }
+    // The last shaft band and the head share one contour so no internal stroke crosses the join.
+    if x2 + gap < tail {
+        paths.extend(polygon(vec![[x2 + gap, top], [tail, top], [tail, 0.0], [w, h / 2.0], [tail, h], [tail, bottom], [x2 + gap, bottom]]));
+    } else {
+        paths.extend(polygon(vec![[tail, 0.0], [w, h / 2.0], [tail, h]]));
+    }
     paths
 }
 

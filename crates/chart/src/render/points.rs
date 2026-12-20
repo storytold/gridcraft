@@ -122,9 +122,10 @@ pub(super) fn mark<'a>(chart: &'a Chart, si: usize, j: usize, r: f32, color: Rgb
         Some(c) => Some((c, p.line_width.unwrap_or(1.0))),
         None if p.line_width.is_some() => {
             // Width-only overrides keep the marker border colour the base marker draws.
+            let has_border_width = spec.and_then(|s| s.marker_border_width.or(s.border_width)).is_some();
             let color = spec
                 .and_then(|s| s.marker_border_color.or(s.line_color))
-                .unwrap_or_else(|| if spec.is_some_and(|s| s.marker_no_fill) { DARK_TEXT } else { WHITE });
+                .unwrap_or_else(|| if spec.is_some_and(|s| s.marker_no_fill) || has_border_width { DARK_TEXT } else { WHITE });
             Some((color, p.line_width.unwrap_or(1.0)))
         }
         None => {

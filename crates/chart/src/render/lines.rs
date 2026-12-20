@@ -384,7 +384,9 @@ pub(super) fn draw_point_segments(
                 .filter(|(_, w)| (same(w[0], a) && same(w[1], b)) || (same(w[0], b) && same(w[1], a)))
                 .map(|(k, _)| k)
                 .collect();
-            let Some(&k) = matches.get(wanted) else {
+            // A decimated run can omit earlier occurrences; use the last surviving match instead
+            // of appending an override over a still-series-coloured base edge.
+            let Some(&k) = matches.get(wanted).or_else(|| matches.last()) else {
                 wanted -= matches.len();
                 idx += 1;
                 continue;
