@@ -432,7 +432,7 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     // the renderers use the same effective outline instead of showing solid text until a save.
     let outline = f
         .text_outline
-        .or_else(|| f.three_d.is_some().then_some((Color::Rgb(0x1F3864), 1.5)))
+        .or_else(|| (sp.kind == ShapeKind::WordArt && f.three_d.is_some()).then_some((Color::Rgb(0x1F3864), 1.5)))
         .and_then(|(c, w)| c.resolve(&wb.theme).map(theme::color32).map(|c| (c, w)));
     if let Some((oc, w)) = outline {
         let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);

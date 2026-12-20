@@ -439,7 +439,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     // the letters), so print uses that effective outline too rather than solid text.
     let outline = fm
         .text_outline
-        .or_else(|| shp.format.three_d.is_some().then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)))
+        .or_else(|| (shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some()).then_some((gridcraft_model::Color::Rgb(0x1F3864), 1.5)))
         .and_then(|(c, w)| rgb_of(c, wb).map(|c| (c, w)));
     for l in lines.iter().take(500) {
         let lw = gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction);
@@ -574,9 +574,14 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
     let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
     let wrap_width = if fm.no_wrap { 1_000_000.0 } else { (w - 4.0 * k).max(size) };
     let lines = wrap_lines(&shp.text, font, size, wrap_width, TextDirection::Auto);
-    // A 3-D shape always draws the effective outline copies, even when none is stored.
-    let outlined = fm.text_outline.is_some() || shp.format.three_d.is_some();
-    let copies = 1 + usize::from(fm.text_shadow.is_some()) + 8 * usize::from(outlined);
+    // A 3-D WordArt always draws the effective outline, even when none is stored. With no card it
+    // is one stroked run; with a card, eight filled copies as on screen.
+    let wordart_3d = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some();
+    let outlined = fm.text_outline.is_some() || wordart_3d;
+    let frame = fm.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox | ShapeKind::Equation));
+    let card = shp.format.three_d.is_some() && (!frame || !matches!(shp.fill, gridcraft_model::Color::Auto));
+    let outline_copies = if outlined { if card { 8 } else { 1 } } else { 0 };
+    let copies = 1 + usize::from(fm.text_shadow.is_some()) + outline_copies;
     lines.iter().take(500).map(|l| text_room(&l.text).saturating_mul(copies)).sum()
 }
 
@@ -732,8 +737,15 @@ mod tests {
         };
         let plain = required_text_room(&shp, 200.0, 1.0, 1.0);
         shp.format.text_shadow = Some(gridcraft_model::Color::Rgb(0));
+        // An explicit fill makes a card, so the outline is the eight filled copies.
+        shp.fill = gridcraft_model::Color::Rgb(0x112233);
         shp.format.text_outline = Some((gridcraft_model::Color::Rgb(0), 1.0));
         let decorated = required_text_room(&shp, 200.0, 1.0, 1.0);
         assert_eq!(decorated, plain * 10, "the shadow and eight outline copies hold their page room");
+        // No card: the outline is one stroked run, not eight fills.
+        let mut hollow = shp.clone();
+        hollow.fill = gridcraft_model::Color::Auto;
+        let stroked = required_text_room(&hollow, 200.0, 1.0, 1.0);
+        assert!(stroked < decorated, "a stroked outline reserves less than eight filled copies");
     }
 }
