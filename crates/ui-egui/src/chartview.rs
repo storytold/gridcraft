@@ -1003,7 +1003,7 @@ fn paint_gradient_text(p: &Painter, galley: &egui::Galley, origin: Pos2, angle: 
                 GlyphVertex { g: [local.x, local.y - box_top], world: vertex.pos.to_vec2(), uv: vec2(vertex.uv.x * inv.x, vertex.uv.y * inv.y) }
             })
             .collect();
-        for tri in row.visuals.mesh.indices.chunks_exact(3) {
+        for tri in row.visuals.mesh.indices.as_chunks::<3>().0 {
             let Some(&a) = verts.get(tri[0] as usize) else { continue };
             let Some(&b) = verts.get(tri[1] as usize) else { continue };
             let Some(&c) = verts.get(tri[2] as usize) else { continue };
@@ -1040,11 +1040,6 @@ fn emit_gradient_triangle(
     let ts = tri.map(|v| t_of(v.g));
     let span = ts.iter().copied().fold(f32::NEG_INFINITY, f32::max) - ts.iter().copied().fold(f32::INFINITY, f32::min);
     if depth < 3 && span > min_gap * 0.6 {
-        let mid = |a: GlyphVertex, b: GlyphVertex| GlyphVertex {
-            g: [(a.g[0] + b.g[0]) / 2.0, (a.g[1] + b.g[1]) / 2.0],
-            world: (a.world + b.world) / 2.0,
-            uv: (a.uv + b.uv) / 2.0,
-        };
         let centre = GlyphVertex {
             g: [(tri[0].g[0] + tri[1].g[0] + tri[2].g[0]) / 3.0, (tri[0].g[1] + tri[1].g[1] + tri[2].g[1]) / 3.0],
             world: (tri[0].world + tri[1].world + tri[2].world) / 3.0,
