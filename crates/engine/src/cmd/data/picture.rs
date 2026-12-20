@@ -355,9 +355,7 @@ fn insert_picture_table(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(())
     });
-    if let Err(error) = edited {
-        return Err(error);
-    }
+    edited?;
     // Switch only after the edit: `sheet.activate` changes the workbook's active-sheet cell in
     // place, so doing it before the edit would change the undo snapshot too. Undo then returns
     // to the sheet and selection the preview was opened with.

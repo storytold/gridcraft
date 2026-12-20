@@ -91,11 +91,11 @@ impl SheetApp {
             // A late picker may finish while another dialog is picking a reference: end that
             // pick before the preview replaces the dialog, as closing it does. If the pick
             // cannot be put back, keep the dialog and report why.
-            if let Some(mut previous) = self.dialog.take() {
-                if let Err(error) = previous.end_pick(self) {
-                    self.dialog = Some(previous);
-                    return Err(error);
-                }
+            if let Some(mut previous) = self.dialog.take()
+                && let Err(error) = previous.end_pick(self)
+            {
+                self.dialog = Some(previous);
+                return Err(error);
             }
             self.dialog = Some(crate::dialogs::Dialog::custom("fromPicture", "From Picture", params));
             Ok(())

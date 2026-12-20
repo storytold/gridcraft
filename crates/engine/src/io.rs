@@ -1083,8 +1083,11 @@ pub fn read_file_limited(path: &str, limit: u64) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     (&f).take(limit.saturating_add(1)).read_to_end(&mut buf).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     if buf.len() as u64 > limit {
-        let bound =
-            if limit >= 1024 * 1024 && limit % (1024 * 1024) == 0 { format!("{} MiB", limit / (1024 * 1024)) } else { format!("{limit} bytes") };
+        let bound = if limit >= 1024 * 1024 && limit.is_multiple_of(1024 * 1024) {
+            format!("{} MiB", limit / (1024 * 1024))
+        } else {
+            format!("{limit} bytes")
+        };
         return Err(EngineError::Other(format!("{path}: the file is larger than {bound}")));
     }
     Ok(buf)
