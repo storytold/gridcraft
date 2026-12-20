@@ -667,6 +667,33 @@ fn chart_multi_area_partial_group_header_keeps_row_two_as_data() {
 }
 
 #[test]
+fn chart_multi_area_adjacent_group_headers_with_merged_category() {
+    // Adjacent group merges (C3:E3 and F3:H3) cover every column in C3:H8, so row 4 holds series names.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A3", "values": [["Category"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C3", "values": [["Group A", null, null, "Group B"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C4", "values": [[2020, 2021, 2022, 2023, 2024, 2025]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "A5", "values": [["North"], ["South"], ["East"], ["West"]]})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range": "C5", "values": [[10, 11, 12, 13, 14, 15], [20, 21, 22, 23, 24, 25], [30, 31, 32, 33, 34, 35], [40, 41, 42, 43, 44, 45]]}),
+    )
+    .unwrap();
+    s.execute("home.mergeCenter", json!({"range": "A3:A4"})).unwrap();
+    s.execute("home.mergeCenter", json!({"range": "C3:E3"})).unwrap();
+    s.execute("home.mergeCenter", json!({"range": "F3:H3"})).unwrap();
+
+    s.execute("insert.chart", json!({"range": "A3:A8,C3:H8", "type": "column"})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    let chart = sh.charts.last().unwrap();
+    assert_eq!(chart.series.len(), 6);
+    let resolved = gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart);
+    let names: Vec<_> = resolved.series.iter().map(|se| se.name.as_str()).collect();
+    assert_eq!(names, ["2020", "2021", "2022", "2023", "2024", "2025"]);
+}
+
+#[test]
 fn chart_category_axis_from_blank_corner_and_select_data() {
     // #287: numeric X values must be the category axis, not a series of their own.
     let mut s = s();
