@@ -590,11 +590,28 @@ pub fn ref_is_on_sheet(ref_sheet: Option<&str>, origin: &str, shown: &str) -> bo
 
 /// Excel-style AutoComplete: the one distinct text entry in the same column (contiguous data
 /// above and below) that starts with `typed` (case-insensitive). `None` when ambiguous.
-pub fn column_completion(sheet: &gridcraft_engine::model::Sheet, at: CellRef, typed: &str) -> Option<String> {
+pub fn column_completion(
+    sheet: &gridcraft_engine::model::Sheet,
+    at: CellRef,
+    typed: &str,
+    locale: gridcraft_engine::formula::FormulaLocale,
+) -> Option<String> {
+    // `parse_number_text` reads numbers the en-US way, so read the typed text with the
+    // draft locale's decimal separator replaced by `.` first, the same normalisation
+    // `EditState::is_formula` applies: a decimal-comma entry (`-,5`) is a number in
+    // such a locale and must not complete to a longer text entry (`-,55`).
+    let sep = locale.decimal_separator();
+    let normalized;
+    let typed_as_en = if sep == '.' {
+        typed
+    } else {
+        normalized = typed.replace(sep, ".");
+        &normalized
+    };
     if typed.is_empty()
         || typed.starts_with(['=', '+'])
         || typed.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-')
-        || gridcraft_engine::core::parse::parse_number_text(typed).is_some()
+        || gridcraft_engine::core::parse::parse_number_text(typed_as_en).is_some()
     {
         return None;
     }
@@ -911,7 +928,7 @@ mod tests {
         // Leading `+` never triggers column text AutoComplete.
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("+Total")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "+"), None);
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "+", gridcraft_engine::formula::FormulaLocale::En), None);
     }
 
     #[test]
@@ -938,12 +955,26 @@ mod tests {
         // same for a signed percent prefix. Ordinary text still completes.
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("-$50")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-$5"), None);
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-$5", gridcraft_engine::formula::FormulaLocale::En), None);
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("-.5% off")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-.5%"), None);
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-.5%", gridcraft_engine::formula::FormulaLocale::En), None);
         let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
         sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("Apple")));
-        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "App"), Some("Apple".to_string()));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "App", gridcraft_engine::formula::FormulaLocale::En), Some("Apple".to_string()));
+    }
+
+    #[test]
+    fn decimal_comma_numbers_do_not_trigger_column_completion() {
+        // In a decimal-comma locale, `-,5` is the number -0.5: it must not complete
+        // to the text `-,55` stored above it (committing would enter -0.55 instead).
+        // Ordinary text in the same locale still completes.
+        let es = gridcraft_engine::formula::FormulaLocale::Es;
+        let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
+        sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("-,55")));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "-,5", es), None);
+        let mut sh = gridcraft_engine::model::Sheet::new("Sheet1");
+        sh.set_cell(CellRef::new(0, 0), gridcraft_engine::model::Cell::value(gridcraft_engine::core::Value::text("Manzana")));
+        assert_eq!(column_completion(&sh, CellRef::new(1, 0), "Man", es), Some("Manzana".to_string()));
     }
 }

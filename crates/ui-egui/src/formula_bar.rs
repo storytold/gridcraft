@@ -765,7 +765,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
             && ed.caret == ed.text.chars().count()
             && let Some(sh) = app.session.active().and_then(|d| d.wb.sheet(ed.sheet))
         {
-            ed.completion = crate::editor::column_completion(sh, ed.cell, &ed.text);
+            ed.completion = crate::editor::column_completion(sh, ed.cell, &ed.text, ed.locale);
         }
         ed.point = None;
         ed.point_anchor = None;
