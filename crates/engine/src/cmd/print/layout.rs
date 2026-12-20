@@ -123,33 +123,79 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     // at the object's own cell would print it at the page origin instead of at its column/row.
     let has_objects = !sh.charts.is_empty() || !sh.images.is_empty() || !sh.shapes.is_empty();
     let mut r = sh.used_range().or_else(|| has_objects.then(|| RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0))));
-    // `depth` is the extrusion reach in view space (down and slightly right), zero for flat objects.
-    let mut grow = |a: &Anchor, depth: f64| {
-        let x = sh.col_left(a.cell.col) + a.dx as f64;
-        let y = sh.row_top(a.cell.row) + a.dy as f64;
-        // The extrusion offset rotates with the shape, so it can reach above or left of the
-        // anchor as well as below; grow both ends by the depth when there is one.
-        // The rotated offset can point anywhere, so allow the full depth on both axes and ends.
-        let start = if depth > 0.0 { CellRef::new(sh.row_at((y - depth).max(0.0)), sh.col_at((x - depth).max(0.0))) } else { a.cell };
-        let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64 + depth), sh.col_at(x + a.width.max(0.0) as f64 + depth));
-        let ar = RangeRef::new(start, end);
-        r = Some(r.map_or(ar, |u| u.union(&ar)));
-    };
-    for c in &sh.charts {
-        grow(&c.anchor, 0.0);
-    }
-    for i in &sh.images {
-        grow(&i.anchor, 0.0);
+    {
+        let mut grow = |a: &Anchor| {
+            let x = sh.col_left(a.cell.col) + a.dx as f64;
+            let y = sh.row_top(a.cell.row) + a.dy as f64;
+            let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64), sh.col_at(x + a.width.max(0.0) as f64));
+            let ar = RangeRef::new(a.cell, end);
+            r = Some(r.map_or(ar, |u| u.union(&ar)));
+        };
+        for c in &sh.charts {
+            grow(&c.anchor);
+        }
+        for i in &sh.images {
+            grow(&i.anchor);
+        }
     }
     for s in &sh.shapes {
-        // A 3-D shape paints its extrusion beyond the anchor; the automatic range has to reach
-        // it, or the body clip cuts the sides off. An explicit print area still wins above.
-        let depth = s.format.three_d.as_ref().map_or(0.0, |td| (f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0).max(0.0));
-        grow(&s.anchor, depth);
+        // A 3-D shape paints its camera-projected card and its extrusion, which can leave the
+        // anchor on any side; the automatic range has to reach the painted AABB, or the body
+        // clip cuts it off. An explicit print area still wins above.
+        let (start, end) = shape_extent(sh, s);
+        let ar = RangeRef::new(start, end);
+        r = Some(r.map_or(ar, |u| u.union(&ar)));
     }
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.
     r
+}
+
+/// The cells a shape can paint into: its anchor, the camera-projected card corners and the
+/// extrusion offset (rotated with the shape), as an AABB.
+fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
+    let a = &s.anchor;
+    let x = sh.col_left(a.cell.col) + a.dx as f64;
+    let y = sh.row_top(a.cell.row) + a.dy as f64;
+    let (w, h) = (a.width.max(0.0) as f64, a.height.max(0.0) as f64);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let angle = if s.rotation.is_finite() { f64::from(s.rotation.to_radians()) } else { 0.0 };
+    let (sn, cs) = angle.sin_cos();
+    let spin = |[px, py]: [f64; 2]| {
+        let (dx, dy) = (px - cx, py - cy);
+        [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs]
+    };
+    let camera = s.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|sc| sc.camera.rotation.as_ref());
+    let project = |p: [f64; 2]| match camera {
+        Some(r) => spin(camera_rotate(p, [cx, cy], (f64::from(r.x), f64::from(r.y), f64::from(r.z)))),
+        None => spin(p),
+    };
+    let mut pts: Vec<[f64; 2]> = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].into_iter().map(&project).collect();
+    if let Some(td) = &s.format.three_d {
+        let depth = (f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0).max(0.0);
+        if depth > 0.0 {
+            // View-space offset (0.35, 1) x depth, rotated with the shape's own rotation.
+            let (ox, oy) = (0.35 * depth * cs - depth * sn, 0.35 * depth * sn + depth * cs);
+            let base = pts.clone();
+            pts.extend(base.into_iter().map(|p| [p[0] + ox, p[1] + oy]));
+        }
+    }
+    let min_x = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min).max(0.0);
+    let min_y = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min).max(0.0);
+    let max_x = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
+    let max_y = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max).max(0.0);
+    (CellRef::new(sh.row_at(min_y), sh.col_at(min_x)), CellRef::new(sh.row_at(max_y), sh.col_at(max_x)))
+}
+
+/// Rotates a point around `center` by the 3-D camera rotation (same projection as the renderers).
+fn camera_rotate([px, py]: [f64; 2], [cx, cy]: [f64; 2], (rx, ry, rz): (f64, f64, f64)) -> [f64; 2] {
+    let (_, cxr) = rx.to_radians().sin_cos();
+    let (_, cyr) = ry.to_radians().sin_cos();
+    let (sz, cz) = rz.to_radians().sin_cos();
+    let (sx, sy) = (px - cx, py - cy);
+    let (sx, sy) = (sx * cz - sy * sz, sx * sz + sy * cz);
+    let (sinx, siny) = (rx.to_radians().sin(), ry.to_radians().sin());
+    [cx + sx * cyr.abs().max(0.1) + sy * siny * 0.35, cy + sy * cxr.abs().max(0.1) - sx * sinx * 0.35]
 }
 
 /// Widens the used range to the right so that plain text overflowing past its last column is not clipped (#2333).
