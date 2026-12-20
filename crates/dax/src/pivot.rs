@@ -66,6 +66,16 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
             column_groups.entry(column_key.clone()).or_insert(column_values);
             column_key
         };
+        // Check the axis product as it grows, before retaining this row's joint key: a request
+        // whose axes already exceed the cell ceiling is refused without building the joint index.
+        if row_groups.len().checked_mul(column_groups.len().max(1)).is_none_or(|cells| cells > DEFAULT_MAX_CELLS) {
+            return Err(PivotError::Eval(EvalError::new(format!(
+                "pivot would materialize {} rows x {} columns, over the limit of {} cells",
+                row_groups.len(),
+                column_groups.len().max(1),
+                DEFAULT_MAX_CELLS
+            ))));
+        }
         existing.insert((row_key, column_key));
     }
     if column_fields.is_empty() {
