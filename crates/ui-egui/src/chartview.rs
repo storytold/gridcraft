@@ -438,7 +438,9 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     // a:noFill run text. Without an outline — and for every other shape — the configured
     // colour keeps the text visible instead of disappearing into the card.
     let fill = if sp.kind == ShapeKind::WordArt && f.three_d.is_some() && outline.is_some() {
-        let text_box_frame = f.tx_box == Some(true);
+        // The same effective-frame rule as the extrusion above: an absent txBox is Excel's text
+        // frame, so only Some(false) or a fill makes a card behind the hollow letters.
+        let text_box_frame = f.tx_box.unwrap_or(matches!(sp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
         let card = !text_box_frame || sp.fill.resolve(&wb.theme).is_some();
         if card {
             sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Tokens::get(p.ctx()).wordart_card)
