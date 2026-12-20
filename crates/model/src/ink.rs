@@ -743,9 +743,9 @@ mod tests {
     /// non-object entry or an unknown field is buffered.
     #[test]
     fn json_ignores_non_objects_and_unknown_fields_without_buffering() {
+        use serde::Deserializer;
         use serde::de::value::StrDeserializer;
         use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
-        use serde::Deserializer;
 
         /// A value that can only be consumed as ignored: asking for it as a value errors.
         struct Hostile;

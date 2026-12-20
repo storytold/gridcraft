@@ -512,7 +512,9 @@ pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
 /// text, the brush's texture id and pressure list, and the extra pressure row when present.
 fn recovery_bytes(trace: &InkTrace, extras: Option<&InkExtras>) -> usize {
     let style = &trace.style;
-    let mut bytes = trace.text.len()
+    let mut bytes = trace
+        .text
+        .len()
         .saturating_add(style.texture.as_ref().map_or(0, String::len))
         .saturating_add(style.key.as_ref().map_or(0, String::len))
         .saturating_add(style.pressure.len().saturating_mul(std::mem::size_of::<u16>()));

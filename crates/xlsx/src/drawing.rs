@@ -857,9 +857,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> Result<S
     }
     let limit = drawing_node_limit();
     if nodes > limit {
-        return Err(IoError::TooLarge(format!(
-            "a sheet's drawing part holds {nodes} XML nodes, more than the {limit} the reader accepts"
-        )));
+        return Err(IoError::TooLarge(format!("a sheet's drawing part holds {nodes} XML nodes, more than the {limit} the reader accepts")));
     }
     let dr = CraftDrawing { items, attrs: Vec::new() };
     Ok(String::from_utf8_lossy(&dr.to_xml()).into_owned())
