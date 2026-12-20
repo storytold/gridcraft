@@ -229,13 +229,59 @@ pub(super) fn shape_set_3d(s: &mut Session, p: &Json) -> Result<Json> {
     if d.wb.active().is_some_and(|sh| sh.is_protected()) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
+    let prev = shape.format.three_d.clone();
     edit(s, |cx| {
         let Some(shape) = cx.sheet_mut(sheet)?.shapes.iter_mut().find(|shape| shape.id == id) else {
             return Err(bad("shape.set3D", "no such shape"));
         };
-        shape.format.three_d = three_d;
+        shape.format.three_d = three_d.map(|mut td| {
+            if let Some(prev) = &prev {
+                keep_unchanged(&mut td, prev, p);
+            }
+            td
+        });
         Ok(json!({"shape": id}))
     })
+}
+
+/// A pane edit resends every 3-D field, and the parser clamps to the command's ranges. When the
+/// raw number equals the stored one the user did not touch it, so a schema-valid imported value
+/// outside those ranges (an imported `z` of 2000 pt, say) must survive instead of being clamped.
+fn keep_unchanged(parsed: &mut Shape3d, prev: &Shape3d, p: &Json) {
+    let Some(three_d) = p.get("threeD") else { return };
+    let same = |raw: Option<f64>, stored: Option<f32>| raw.zip(stored).is_some_and(|(raw, stored)| (raw as f32 - stored).abs() < 1e-3);
+    if let Some(f) = three_d.get("format").and_then(|f| f.as_object()) {
+        if same(f.get("extrusionHeight").and_then(|v| v.as_f64()), prev.format.extrusion_height) {
+            parsed.format.extrusion_height = prev.format.extrusion_height;
+        }
+        if same(f.get("contourWidth").and_then(|v| v.as_f64()), prev.format.contour_width) {
+            parsed.format.contour_width = prev.format.contour_width;
+        }
+        if same(f.get("z").and_then(|v| v.as_f64()), prev.format.z) {
+            parsed.format.z = prev.format.z;
+        }
+        for (key, parsed_bevel, prev_bevel) in [
+            ("bevelTop", &mut parsed.format.bevel_top, prev.format.bevel_top),
+            ("bevelBottom", &mut parsed.format.bevel_bottom, prev.format.bevel_bottom),
+        ] {
+            let (Some(raw), Some(mut bevel), Some(prev)) = (f.get(key).and_then(|b| b.as_object()), parsed_bevel.take(), prev_bevel) else {
+                continue;
+            };
+            if same(raw.get("width").and_then(|v| v.as_f64()), Some(prev.width)) {
+                bevel.width = prev.width;
+            }
+            if same(raw.get("height").and_then(|v| v.as_f64()), Some(prev.height)) {
+                bevel.height = prev.height;
+            }
+            *parsed_bevel = Some(bevel);
+        }
+    }
+    if let (Some(camera), Some(prev_scene), Some(parsed_scene)) =
+        (three_d.get("scene").and_then(|s| s.get("camera")).and_then(|c| c.as_object()), prev.scene.as_ref(), parsed.scene.as_mut())
+        && same(camera.get("zoom").and_then(|v| v.as_f64()), prev_scene.camera.zoom)
+    {
+        parsed_scene.camera.zoom = prev_scene.camera.zoom;
+    }
 }
 
 /// `threeD` for a shape: `{format?: {bevelTop?, bevelBottom?, material?, extrusionHeight?,
