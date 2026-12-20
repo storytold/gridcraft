@@ -481,7 +481,7 @@ impl Writes {
                                 return;
                             }
                             if self.is_live(id) {
-                                *wait = Some(wait.map_or(id, |current| current.max(id)));
+                                *wait = Some((*wait).map_or(id, |current| current.max(id)));
                             } else if self.permanent.contains(&id) {
                                 *permanent = true;
                             }
