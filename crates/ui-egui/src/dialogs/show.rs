@@ -506,7 +506,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
             super::function_arguments::closed(app, &d);
         }
     }
-    if confirm && d.name == "insertPicture" && d.view_target != app.view_key() {
+    if confirm && d.name == "insertPicture" && d.view_target != app.sheet_key() {
         app.message = Some((d.title.clone(), "Return to the original worksheet to insert this picture, or cancel and choose another cell.".into()));
         confirm = false;
     }

@@ -79,7 +79,9 @@ pub struct Dialog {
     focus_first_field: bool,
     picture_inbox: Option<crate::Inbox>,
     /// The workbook and sheet that a dialog with a fixed target was opened on.
-    view_target: Option<(u64, usize)>,
+    /// The worksheet the dialog was opened on, by its identity (document uid, sheet uid): an index
+    /// would name a different sheet once one before it is deleted.
+    view_target: Option<(u64, u64)>,
     /// Create from Selection's original workbook and worksheet identity.
     name_selection_target: Option<(u64, u64)>,
     /// Page Setup's original workbook and worksheet identity.
@@ -1243,7 +1245,7 @@ impl Dialog {
             ),
             "insertPicture" => {
                 let mut dialog = picture_dialog(&params, &active);
-                dialog.view_target = app.view_key();
+                dialog.view_target = app.sheet_key();
                 dialog
             }
             "pickList" => Dialog::custom("pickList", "Pick From List", json!({})),
