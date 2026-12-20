@@ -138,12 +138,18 @@ fn question_text(e: &str, prefix: &str) -> Option<String> {
 pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) -> bool {
     let (text, choices) = if let Some(q) = question_text(e, "approve: ") {
         let text = if let Some(rest) = q.strip_prefix("Run macro '")
-            && let Some((name, reason)) = rest.split_once("'? It ")
+            && let Some((name, reason)) = rest.rsplit_once("'? It ")
         {
             let reason = reason.strip_suffix('.').unwrap_or(reason);
-            app.ui
-                .language
-                .tr_fill("Run macro '{name}'? It {reason}.", &[("name", name), ("reason", app.ui.language.tr_exact(reason).unwrap_or(reason))])
+            let reason = if let Some(command) = reason.strip_prefix("runs ")
+                && let Some((command, what)) = command.split_once(", which ")
+            {
+                let what = app.ui.language.tr_exact(what).unwrap_or(what);
+                app.ui.language.tr_fill("runs {command}, which {what}", &[("command", command), ("what", what)])
+            } else {
+                app.ui.language.tr_exact(reason).unwrap_or(reason).to_owned()
+            };
+            app.ui.language.tr_fill("Run macro '{name}'? It {reason}.", &[("name", name), ("reason", &reason)])
         } else {
             app.ui.language.tr_exact(&q).unwrap_or(&q).to_string()
         };
