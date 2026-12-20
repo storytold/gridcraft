@@ -229,11 +229,12 @@ fn pump(mut reader: impl BufRead, stdin: &mut impl Write, exec: &mut dyn BridgeE
         let reply = if call.method == "console.log" {
             if let Some(message) = call.params.get("message").and_then(Json::as_str) {
                 console_bytes = console_bytes.saturating_add(message.len());
-                if console_bytes <= limits.max_output_bytes {
-                    report.output.push(message.to_string());
-                } else if report.output.last().map(String::as_str) != Some("… output truncated") {
-                    report.output.push("… output truncated".into());
+                if console_bytes > limits.max_output_bytes {
+                    // Every bound is a hard stop: a run that wrote past it must roll back, not
+                    // commit earlier workbook edits with a truncated log.
+                    return Err(ScriptError::limit(format!("the script wrote more than {} bytes to the console", limits.max_output_bytes)));
                 }
+                report.output.push(message.to_string());
             }
             gridcraft_script::Response::ok(request.id, Json::Null)
         } else {

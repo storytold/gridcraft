@@ -965,6 +965,11 @@ fn text_or_empty(value: Json) -> Json {
     match value {
         Json::Null => Json::String(String::new()),
         Json::Array(rows) => Json::Array(rows.into_iter().map(text_or_empty).collect()),
+        // An error cell is its error text to scripts (`#N/A`), never the internal object.
+        Json::Object(map) => match map.get("error").and_then(Json::as_str) {
+            Some(error) => Json::String(error.to_string()),
+            None => Json::Object(map),
+        },
         other => other,
     }
 }
