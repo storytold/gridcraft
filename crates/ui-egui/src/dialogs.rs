@@ -134,6 +134,12 @@ impl Dialog {
         self.name_selection_edge_counts().is_some_and(|counts| counts != (0, 0))
     }
 
+    /// The worksheet the dialog was opened on, when it targets one: a picture dialog must not be
+    /// confirmed after the user switches sheets.
+    pub(crate) fn targets_view(&self) -> Option<(u64, usize)> {
+        self.view_target
+    }
+
     pub(crate) fn validate_name_selection(&self, app: &SheetApp) -> Result<(), String> {
         if self.name != "createFromSelection" {
             return Ok(());

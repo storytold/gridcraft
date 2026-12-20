@@ -430,7 +430,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                     }
                     // A picture dialog names the worksheet it was opened on: confirming it after
                     // switching sheets must not insert the picture (or the background) elsewhere.
-                    if d.view_target.is_some() && d.view_target != app.view_key() {
+                    if d.targets_view().is_some() && d.targets_view() != app.view_key() {
                         app.dialog = Some(d);
                         return err("the dialog was opened on another sheet: open it again there");
                     }
