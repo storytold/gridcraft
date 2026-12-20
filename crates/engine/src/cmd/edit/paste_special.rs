@@ -330,7 +330,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                                     new.style = cx.wb.styles.derive(old.style, |s| s.num_fmt = nf);
                                 }
                             }
-                            What::Formats => new.style = map_style(sc_cell.style, &mut cx.wb),
+                            What::Formats => {
+                                let st = map_style(sc_cell.style, &mut cx.wb);
+                                new.style = cx.wb.styles.format_for(st, old.style);
+                            }
                             What::Comments | What::Validation | What::ColumnWidths => {}
                         }
                         // Operations combine numbers with what is already there.

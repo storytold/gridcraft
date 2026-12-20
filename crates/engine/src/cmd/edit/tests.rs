@@ -1284,3 +1284,47 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+#[test]
+fn format_only_commands_keep_each_cells_reading_setting() {
+    fn style(s: &Session, a: &str) -> gridcraft_model::Style {
+        let wb = &s.doc().unwrap().wb;
+        wb.styles.get(wb.active().unwrap().style_id(CellRef::parse(a).unwrap())).clone()
+    }
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2, 3], [4, 5, 6]]})).unwrap();
+    // A1 and A2 show their phonetic readings (XLSX `<c ph="1">`); B1 and B2, bold, don't.
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let bold = wb.styles.derive(StyleId::DEFAULT, |st| st.font.bold = true);
+        let shown = wb.styles.derive(StyleId::DEFAULT, |st| st.phonetic = true);
+        let sh = wb.sheet_mut(0).unwrap();
+        for (a, st) in [("A1", shown), ("A2", shown), ("B1", bold), ("B2", bold)] {
+            sh.set_style(CellRef::parse(a).unwrap(), st);
+        }
+    }
+    s.execute("home.cellStyle", json!({"range": "A1", "name": "Good"})).unwrap();
+    assert!(style(&s, "A1").phonetic, "a named style");
+    s.execute("edit.copy", json!({"range": "B1"})).unwrap();
+    s.execute("selection.set", json!({"range": "A2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "formats"})).unwrap();
+    assert_eq!((style(&s, "A2").font.bold, style(&s, "A2").phonetic), (true, true), "formats pasted");
+    s.execute("edit.clearFormats", json!({"range": "A2"})).unwrap();
+    assert_eq!((style(&s, "A2").font.bold, style(&s, "A2").phonetic), (false, true), "formats cleared");
+    s.execute("edit.autoFill", json!({"source": "B2", "target": "A2:B2", "mode": "formats"})).unwrap();
+    assert_eq!((style(&s, "A2").font.bold, style(&s, "A2").phonetic), (true, true), "formats filled");
+    s.execute("selection.set", json!({"range": "B1"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "A1"})).unwrap();
+    assert_eq!((style(&s, "A1").font.bold, style(&s, "A1").phonetic), (true, true), "painted onto a cell that shows it");
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "C1"})).unwrap();
+    assert_eq!((style(&s, "C1").font.bold, style(&s, "C1").phonetic), (true, false), "painted from a cell that shows it");
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "5:5"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D5", "input": "7"})).unwrap();
+    assert_eq!((style(&s, "D5").font.bold, style(&s, "D5").phonetic), (true, false), "a row painted from a cell that shows it");
+}

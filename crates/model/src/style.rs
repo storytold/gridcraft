@@ -567,6 +567,12 @@ impl StyleTable {
         f(&mut s);
         self.intern(s)
     }
+    /// The format `new` given to a cell whose style was `old`, keeping what belongs to the cell and
+    /// not to its format ([`Style::phonetic`]): for commands that replace a cell's format only.
+    pub fn format_for(&mut self, new: StyleId, old: StyleId) -> StyleId {
+        let shown = self.get(old).phonetic;
+        if self.get(new).phonetic == shown { new } else { self.derive(new, |s| s.phonetic = shown) }
+    }
     pub fn len(&self) -> usize {
         self.styles.len()
     }
