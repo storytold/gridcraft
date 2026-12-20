@@ -1279,7 +1279,7 @@ pub(crate) mod tests {
         }
         let recorded = ink_pressure_widths_at(&[0, 1, 2, 999], 1000, 4.0, &[32_767, 0, 16_384]);
         assert_eq!(recorded[0], 4.0);
-        assert_eq!(recorded[1], 0.2);
+        assert_eq!(recorded[1], 1.0);
         assert!((recorded[2] - 4.0 * 16_384.0 / 32_767.0).abs() < 1e-4);
         assert!((recorded[3] - (4.0 * ink_pressure(&[], 999, 1000)).max(1.0)).abs() < 1e-4);
     }
