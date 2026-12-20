@@ -1137,8 +1137,23 @@ impl<'a> Evaluator<'a> {
                 // Every active row frame restricts the related rows, and the fallback table
                 // expression must be evaluated under the same restrictions.
                 let filters = self.all_row_filters(ctx);
+                // A plain model table can go straight to the relationship index, which
+                // materializes only the matching rows. Any other table expression must be
+                // evaluated first; the index must not ignore its own filters.
+                if let BoundExpr::Table(lineage) = argument {
+                    let (frame_table, _relationship) = self.related_table_origin(*lineage, frame)?;
+                    if let Some(rows) = self.related_table_via_index(*lineage, frame_table, frame, &filters) {
+                        let columns = self
+                            .model
+                            .tables
+                            .get(*lineage)
+                            .map(|table| table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect())
+                            .unwrap_or_default();
+                        return Ok(TableValue::new(columns, rows).with_lineage(*lineage));
+                    }
+                }
                 let mut inner = Context {
-                    filters: filters.clone(),
+                    filters,
                     rows: Vec::new(),
                     vars: ctx.vars.clone(),
                     grouping_scope: ctx.grouping_scope.clone(),
@@ -1148,51 +1163,7 @@ impl<'a> Evaluator<'a> {
                 let Some(lineage) = table.lineage else {
                     return Err(EvalError::new("RELATEDTABLE needs a model table"));
                 };
-                // A mixed-table projection has no single lineage; each mapped column names the
-                // table it came from. Exactly one origin may supply the relationship key.
-                let mut candidates: Vec<(usize, &crate::model::Relationship)> = Vec::new();
-                for frame_table in frame.mapped_tables() {
-                    for relationship in &self.model.relationships {
-                        if relationship.inactive {
-                            continue;
-                        }
-                        let from = self.model.table_index(&relationship.from_table);
-                        let to = self.model.table_index(&relationship.to_table);
-                        // Many-to-one (`Sales` row -> `Products`) and one-to-many (`Products` row ->
-                        // `Sales`) both use RELATEDTABLE, so either end can be the current frame.
-                        let key_column = if from == Some(frame_table) && to == Some(lineage) {
-                            &relationship.from_column
-                        } else if to == Some(frame_table) && from == Some(lineage) {
-                            &relationship.to_column
-                        } else {
-                            continue;
-                        };
-                        let Some(key_col) = self.model.column_index(frame_table, key_column) else {
-                            return Err(EvalError::new("bad relationship"));
-                        };
-                        if frame.get_column(frame_table, key_col).is_some() {
-                            candidates.push((frame_table, relationship));
-                            break;
-                        }
-                    }
-                }
-                if candidates.len() > 1 {
-                    return Err(EvalError::new("RELATEDTABLE is ambiguous: the row context maps relationship keys from more than one table"));
-                }
-                let Some(&(frame_table, relationship)) = candidates.first() else {
-                    return Err(EvalError::new("no active relationship for RELATEDTABLE"));
-                };
-                // A plain model table over a row context needs no materialized source table: the
-                // index gives the matching row ids directly.
-                if let Some(rows) = self.related_table_via_index(lineage, frame_table, frame, &filters) {
-                    let columns = self
-                        .model
-                        .tables
-                        .get(lineage)
-                        .map(|table| table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect())
-                        .unwrap_or_default();
-                    return Ok(TableValue::new(columns, rows).with_lineage(lineage));
-                }
+                let (frame_table, relationship) = self.related_table_origin(lineage, frame)?;
                 let from = self.model.table_index(&relationship.from_table);
                 let to = self.model.table_index(&relationship.to_table);
                 let (key_column, row_column) = if from == Some(frame_table) && to == Some(lineage) {
@@ -2094,7 +2065,9 @@ impl<'a> Evaluator<'a> {
         };
         for row in &related.rows {
             if row.get(to_col).is_some_and(|value| value.strict_eq(&key)) {
-                return row.get(*column).cloned().ok_or_else(|| EvalError::new("column is out of range"));
+                // A caller-built row may be shorter than the model table's column list; a
+                // missing result cell reads as BLANK, as the materialized table path does.
+                return Ok(row.get(*column).cloned().unwrap_or(Scalar::Blank));
             }
         }
         Err(EvalError::new("no active relationship for RELATED"))
@@ -2127,6 +2100,44 @@ impl<'a> Evaluator<'a> {
             }
         }
         None
+    }
+
+    /// The single mapped origin that supplies a relationship key to `lineage` for
+    /// `RELATEDTABLE`. More than one eligible origin is ambiguous and rejected.
+    fn related_table_origin(&self, lineage: usize, frame: &RowFrame) -> Result<(usize, &crate::model::Relationship), EvalError> {
+        let mut candidates: Vec<(usize, &crate::model::Relationship)> = Vec::new();
+        for frame_table in frame.mapped_tables() {
+            for relationship in &self.model.relationships {
+                if relationship.inactive {
+                    continue;
+                }
+                let from = self.model.table_index(&relationship.from_table);
+                let to = self.model.table_index(&relationship.to_table);
+                // Many-to-one (`Sales` row -> `Products`) and one-to-many (`Products` row ->
+                // `Sales`) both use RELATEDTABLE, so either end can be the current frame.
+                let key_column = if from == Some(frame_table) && to == Some(lineage) {
+                    &relationship.from_column
+                } else if to == Some(frame_table) && from == Some(lineage) {
+                    &relationship.to_column
+                } else {
+                    continue;
+                };
+                let Some(key_col) = self.model.column_index(frame_table, key_column) else {
+                    return Err(EvalError::new("bad relationship"));
+                };
+                if frame.get_column(frame_table, key_col).is_some() {
+                    candidates.push((frame_table, relationship));
+                    break;
+                }
+            }
+        }
+        if candidates.len() > 1 {
+            return Err(EvalError::new("RELATEDTABLE is ambiguous: the row context maps relationship keys from more than one table"));
+        }
+        let Some(&(frame_table, relationship)) = candidates.first() else {
+            return Err(EvalError::new("no active relationship for RELATEDTABLE"));
+        };
+        Ok((frame_table, relationship))
     }
 
     /// `RELATEDTABLE` through the relationship index: the frame's key selects row ids in the

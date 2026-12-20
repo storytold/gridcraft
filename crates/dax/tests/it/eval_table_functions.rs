@@ -73,7 +73,11 @@ fn relationship_model() -> DataModel {
                     ModelColumn { name: "ProductId".into(), data_type: Some("Int64".into()) },
                     ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
                 ],
-                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20)],
+                    vec![Scalar::Integer(1), Scalar::Integer(30)],
+                ],
             },
             ModelTable {
                 name: "Products".into(),
@@ -265,7 +269,17 @@ fn related_ignores_filters_on_the_lookup_table() {
         r#"CALCULATE(COUNTROWS(FILTER(ALL(Sales), RELATED(Products[Name]) = "A")), Products[Name] = "B", CROSSFILTER(Sales[ProductId], Products[Id], NONE))"#,
     )
     .expect("RELATED ignores the lookup table's filters");
-    assert_eq!(count, Scalar::Integer(1));
+    assert_eq!(count, Scalar::Integer(2));
+}
+
+#[test]
+fn relatedtable_does_not_use_the_index_for_a_filtered_table_argument() {
+    // The argument is an expression, not a plain model table: its FILTER must be evaluated
+    // before the key scan, or both product-1 rows would come back instead of only amount 10.
+    let model = relationship_model();
+    let count = eval_scalar_in(&model, r#"SUMX(Products, COUNTROWS(RELATEDTABLE(FILTER(Sales, Sales[Amount] = 10))))"#)
+        .expect("RELATEDTABLE over a filtered table expression");
+    assert_eq!(count.to_number(), Some(1.0));
 }
 
 #[test]
@@ -302,7 +316,7 @@ fn related_and_relatedtable_navigate_from_a_mixed_table_frame() {
         r#"SUMX(TREATAS(SELECTCOLUMNS({1}, "Id", 1, "Key", 1), Products[Id], Ctx[Key]), SUMX(RELATEDTABLE(Sales), Sales[Amount]))"#,
     )
     .expect("RELATEDTABLE from a mixed frame");
-    assert_eq!(related_table.to_number(), Some(10.0));
+    assert_eq!(related_table.to_number(), Some(40.0));
 }
 
 #[test]
