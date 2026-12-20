@@ -422,7 +422,7 @@ pub(crate) fn picture_prims_within(
     let k1 = ((rect.right() - ox) / tw).ceil() as i64;
     let l0 = ((rect.y - oy) / th).floor() as i64;
     let l1 = ((rect.bottom() - oy) / th).ceil() as i64;
-    if k1 - k0 > MAX_IMAGE_TILES as i64 || l1 - l0 > MAX_IMAGE_TILES as i64 {
+    if k1 - k0 > MAX_IMAGE_TILES || l1 - l0 > MAX_IMAGE_TILES {
         return None;
     }
     let cap = (*remaining).min(MAX_IMAGE_TILES as usize);
