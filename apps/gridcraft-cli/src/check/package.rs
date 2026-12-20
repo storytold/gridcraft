@@ -63,6 +63,46 @@ fn attr<'a>(attrs: &'a [(String, String)], k: &str) -> Option<&'a str> {
     attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
 }
 
+#[derive(Default)]
+struct ContentTypes {
+    defaults: HashMap<String, String>,
+    overrides: HashMap<String, String>,
+}
+
+impl ContentTypes {
+    fn parse(xml: &[u8]) -> Result<Self, String> {
+        let mut types = Self::default();
+        for (el, attrs) in xml_elements(xml).map_err(|e| format!("[Content_Types].xml: {e}"))? {
+            let mime = attr(&attrs, "ContentType").unwrap_or("").to_ascii_lowercase();
+            match el.as_str() {
+                "Default" => {
+                    if let Some(extension) = attr(&attrs, "Extension") {
+                        types.defaults.insert(extension.to_ascii_lowercase(), mime);
+                    }
+                }
+                "Override" => {
+                    if let Some(part) = attr(&attrs, "PartName") {
+                        types.overrides.insert(part_key(part), mime);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(types)
+    }
+
+    /// An explicit part declaration takes precedence over the default for its extension.
+    fn for_part(&self, key: &str) -> Option<&str> {
+        self.overrides
+            .get(key)
+            .or_else(|| {
+                let (_, extension) = key.rsplit('/').next()?.rsplit_once('.')?;
+                self.defaults.get(extension)
+            })
+            .map(String::as_str)
+    }
+}
+
 /// Lower-cased part name without a leading slash: OPC part names compare case-insensitively.
 fn part_key(name: &str) -> String {
     name.trim_start_matches('/').to_ascii_lowercase()
@@ -194,27 +234,13 @@ pub fn validate_package(bytes: &[u8]) -> Result<Vec<String>, String> {
     let mut read_part = |index: usize, name: &str| read_zip_part(&mut zip, index, name);
     let mut issues = Vec::new();
     let ct_name = names.iter().find(|(_, n)| part_key(n) == "[content_types].xml").cloned();
-    let (mut defaults, mut overrides) = (HashSet::new(), HashSet::new());
-    match ct_name {
-        None => issues.push("no [Content_Types].xml".to_string()),
-        Some((i, n)) => {
-            for (el, attrs) in xml_elements(&read_part(i, &n)?).map_err(|e| format!("[Content_Types].xml: {e}"))? {
-                match el.as_str() {
-                    "Default" => {
-                        if let Some(x) = attr(&attrs, "Extension") {
-                            defaults.insert(x.to_ascii_lowercase());
-                        }
-                    }
-                    "Override" => {
-                        if let Some(p) = attr(&attrs, "PartName") {
-                            overrides.insert(part_key(p));
-                        }
-                    }
-                    _ => {}
-                }
-            }
+    let content_types = match ct_name {
+        None => {
+            issues.push("no [Content_Types].xml".to_string());
+            ContentTypes::default()
         }
-    }
+        Some((i, n)) => ContentTypes::parse(&read_part(i, &n)?)?,
+    };
     let mut sorted: Vec<&(usize, String)> = names.iter().collect();
     sorted.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
     for (_, n) in &sorted {
@@ -222,12 +248,11 @@ pub fn validate_package(bytes: &[u8]) -> Result<Vec<String>, String> {
         if key == "[content_types].xml" {
             continue;
         }
-        let ext = key.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map(|(_, e)| e.to_string());
-        if !overrides.contains(&key) && !ext.is_some_and(|e| defaults.contains(&e)) {
+        if content_types.for_part(&key).is_none() {
             issues.push(format!("part {n} has no content type"));
         }
     }
-    let mut missing_overrides: Vec<&String> = overrides.iter().filter(|p| !parts.contains(*p)).collect();
+    let mut missing_overrides: Vec<&String> = content_types.overrides.keys().filter(|p| !parts.contains(*p)).collect();
     missing_overrides.sort();
     for p in missing_overrides {
         issues.push(format!("content type override for missing part /{p}"));
@@ -281,6 +306,38 @@ pub(super) struct RelationshipKind {
     pub content: TargetContent,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum TargetScan {
+    Bytes,
+    Xml(XmlContent),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum XmlContent {
+    Child,
+    Element(&'static str),
+    ControlProperties,
+}
+
+impl TargetScan {
+    fn for_relationship(kind: &str, mime: Option<&str>) -> Self {
+        match kind {
+            "comments" => Self::Xml(XmlContent::Element("comment")),
+            "vmldrawing" => Self::Xml(XmlContent::Element("shape")),
+            "ctrlprop" => Self::Xml(XmlContent::ControlProperties),
+            _ => {
+                let mime = mime.unwrap_or("").split(';').next().unwrap_or("").trim();
+                // An image has payload even when its format happens to be XML, as with SVG.
+                if mime.is_empty() || mime == "application/xml" || mime == "text/xml" || (mime.ends_with("+xml") && !mime.starts_with("image/")) {
+                    Self::Xml(XmlContent::Child)
+                } else {
+                    Self::Bytes
+                }
+            }
+        }
+    }
+}
+
 /// Every relationship kind (last segment of the type, the same in the transitional and strict
 /// namespaces) in the package's relationship parts, keyed in lower case. Relationships that carry
 /// nothing are left out, as a save may rightly drop them: a link to a place in the workbook
@@ -293,12 +350,22 @@ pub(super) fn relationship_kinds(bytes: &[u8], mut budget: u64) -> Result<Option
     }
     let names = zip_names(&mut zip);
     let by_key: HashMap<String, &(usize, String)> = names.iter().map(|e| (part_key(&e.1), e)).collect();
+    let content_types = if let Some((index, _)) = by_key.get("[content_types].xml") {
+        let xml = match read_zip_part_within(&mut zip, *index, &mut budget) {
+            Ok(xml) => xml,
+            Err(PartError::OverBudget) => return Err("[Content_Types].xml: relationship check stopped at its decompression limit".into()),
+            Err(PartError::Unreadable) => return Err("[Content_Types].xml: could not read content types".into()),
+        };
+        ContentTypes::parse(&xml)?
+    } else {
+        ContentTypes::default()
+    };
     // Several relationships name the same part; each fresh check decompressed it again, so
     // repeated references to one highly compressible part multiplied the work. The verdict is
     // remembered per (part, named content) and the decompression the package can cause is
     // budgeted as a whole, the relationship parts included: many large, unreferenced rels parts
     // would otherwise each spend a full per-part allowance.
-    let mut verdicts: HashMap<(usize, &'static str), TargetContent> = HashMap::new();
+    let mut verdicts: HashMap<(usize, TargetScan), TargetContent> = HashMap::new();
     let mut kinds: BTreeMap<String, RelationshipKind> = BTreeMap::new();
     for (i, n) in names.iter().filter(|(_, n)| part_key(n).ends_with(".rels")) {
         let Some(src_dir) = rels_source_dir(&part_key(n)) else { continue };
@@ -314,11 +381,14 @@ pub(super) fn relationship_kinds(bytes: &[u8], mut budget: u64) -> Result<Option
             if kind.eq_ignore_ascii_case("hyperlink") && target.starts_with('#') {
                 continue;
             }
+            let key = kind.to_ascii_lowercase();
+            let target_key = resolve_target(&src_dir, target).to_ascii_lowercase();
             let external = attr(attrs, "TargetMode").is_some_and(|m| m.eq_ignore_ascii_case("External"));
             let content = if external {
                 TargetContent::Present
-            } else if let Some((index, _)) = by_key.get(&resolve_target(&src_dir, target).to_ascii_lowercase()) {
-                target_content(&mut zip, *index, kind, &mut verdicts, &mut budget)
+            } else if let Some((index, _)) = by_key.get(&target_key) {
+                let scan = TargetScan::for_relationship(&key, content_types.for_part(&target_key));
+                *verdicts.entry((*index, scan)).or_insert_with(|| scan_target_content(&mut zip, *index, scan, &mut budget))
             } else {
                 TargetContent::Unknown
             };
@@ -326,7 +396,7 @@ pub(super) fn relationship_kinds(bytes: &[u8], mut budget: u64) -> Result<Option
                 continue;
             }
             kinds
-                .entry(kind.to_ascii_lowercase())
+                .entry(key)
                 .and_modify(|entry| entry.content = entry.content.max(content))
                 .or_insert_with(|| RelationshipKind { name: kind.to_string(), content });
         }
@@ -341,38 +411,25 @@ fn rels_source_dir(key: &str) -> Option<String> {
     Some(dir.strip_suffix("_rels")?.trim_end_matches('/').to_string())
 }
 
-/// Whether a part has content: a child element, a comment in a comments part, a VML shape,
-/// or the control-properties root that can hold its data in attributes. An unreadable or partly
-/// scanned target has unknown content. `verdicts` remembers the answer per (part, named content),
-/// and `budget` limits decompression for the remaining checks in this package.
-fn target_content(
-    zip: &mut Zip<'_>,
-    index: usize,
-    kind: &str,
-    verdicts: &mut HashMap<(usize, &'static str), TargetContent>,
-    budget: &mut u64,
-) -> TargetContent {
-    let marker = match kind.to_ascii_lowercase().as_str() {
-        "comments" => "comment",
-        "vmldrawing" => "shape",
-        "ctrlprop" => "formControlPr",
-        _ => "any",
-    };
-    if let Some(v) = verdicts.get(&(index, marker)) {
-        return *v;
-    }
-    let v = scan_target_content(zip, index, marker, budget);
-    verdicts.insert((index, marker), v);
-    v
-}
-
-fn scan_target_content(zip: &mut Zip<'_>, index: usize, marker: &'static str, budget: &mut u64) -> TargetContent {
+/// A readable byte proves content in an opaque part. XML requires the relevant structure.
+/// A part whose content was not established within the budget stays unknown.
+fn scan_target_content(zip: &mut Zip<'_>, index: usize, scan: TargetScan, budget: &mut u64) -> TargetContent {
     use quick_xml::events::Event;
-    let Ok(f) = zip.by_index(index) else { return TargetContent::Unknown };
+    let Ok(mut f) = zip.by_index(index) else { return TargetContent::Unknown };
     if *budget == 0 {
         return TargetContent::Unknown;
     }
     let size = f.size();
+    let TargetScan::Xml(content) = scan else {
+        return match f.read(&mut [0]) {
+            Ok(1) => {
+                *budget -= 1;
+                TargetContent::Present
+            }
+            Ok(0) if size == 0 => TargetContent::Empty,
+            _ => TargetContent::Unknown,
+        };
+    };
     let take = size.min(MAX_XML_PART).min(*budget);
     *budget -= take;
     let mut reader = quick_xml::Reader::from_reader(std::io::BufReader::new(f.take(take)));
@@ -386,10 +443,10 @@ fn scan_target_content(zip: &mut Zip<'_>, index: usize, marker: &'static str, bu
                 depth += 1;
                 let qualified_name = e.name();
                 let name = local_name(qualified_name.as_ref());
-                let found = match marker {
-                    "any" => in_root,
-                    "formControlPr" => in_root || name == marker,
-                    _ => name == marker,
+                let found = match content {
+                    XmlContent::Child => in_root,
+                    XmlContent::ControlProperties => in_root || name == "formControlPr",
+                    XmlContent::Element(marker) => name == marker,
                 };
                 if found {
                     return TargetContent::Present;
@@ -519,6 +576,25 @@ mod tests {
             assert_eq!(partly_scanned.get(&key).map(|kind| kind.content), Some(TargetContent::Unknown), "{kind}: {partly_scanned:?}");
             let fully_scanned = relationship_kinds(&bytes, rels_size + xml.len() as u64).unwrap().unwrap();
             assert_eq!(fully_scanned.contains_key(&key), has_content, "{kind}: {fully_scanned:?}");
+        }
+    }
+
+    #[test]
+    fn relationship_kinds_honors_the_part_content_type_override() {
+        let default = r#"<Default Extension="xml" ContentType="application/xml"/>"#;
+        let opaque = r#"<Override PartName="/xl/target.xml" ContentType="application/octet-stream"/>"#;
+        let rels = r#"<Relationships><Relationship Id="rId1" Type="urn:office/embedded" Target="xl/target.xml"/></Relationships>"#;
+        for (override_type, body, expected) in [("", "<part/>", None), (opaque, "<part/>", Some(TargetContent::Present)), (opaque, "", None)] {
+            let types = format!("<Types>{default}{override_type}</Types>");
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let opts = zip::write::SimpleFileOptions::default();
+            for (path, text) in [("[Content_Types].xml", types.as_str()), ("_rels/.rels", rels), ("xl/target.xml", body)] {
+                zip.start_file(path, opts).unwrap();
+                zip.write_all(text.as_bytes()).unwrap();
+            }
+            let bytes = zip.finish().unwrap().into_inner();
+            let kinds = relationship_kinds(&bytes, RELATIONSHIP_BUDGET).unwrap().unwrap();
+            assert_eq!(kinds.get("embedded").map(|kind| kind.content), expected);
         }
     }
 

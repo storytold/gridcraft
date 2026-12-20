@@ -415,6 +415,42 @@ fn package_inspection_accepts_csv_input_without_a_zip() {
 }
 
 #[test]
+fn package_fidelity_handles_opaque_png_relationships() {
+    // The same synthetic red pixel with two ordinary PNG tEXt comments.
+    const ANGLE_COMMENT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAKXRFWHRDb21tZW50AEEgbGl0ZXJhbCBjbG9zaW5nIHRhZzogPC9leGFtcGxlPu50qUwAAAAMSURBVHicY/jPwAAAAwEBAMn+ku8AAAAASUVORK5CYII=";
+    const PLAIN_COMMENT: &str =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAE3RFWHRDb21tZW50AEEgcmVkIHBpeGVs07YQGgAAAAxJREFUeJxj+M/AAAADAQEAyf6S7wAAAABJRU5ErkJggg==";
+
+    let save = |session: &mut gridcraft_engine::Session| {
+        let bytes = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        gridcraft_engine::io::base64_decode(bytes["base64"].as_str().unwrap()).unwrap()
+    };
+    let mut cases = Vec::new();
+    for (label, png) in [("angle comment", ANGLE_COMMENT), ("plain comment", PLAIN_COMMENT)] {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.execute("cell.set", json!({"cell": "A1", "input": "photo"})).unwrap();
+        let without_picture = save(&mut session);
+        session.execute("insert.picture", json!({"base64": png, "mime": "image/png", "placement": "overCells"})).unwrap();
+        let source = save(&mut session);
+        let (workbook, _) = gridcraft_engine::io::open_bytes("picture.xlsx", &source).unwrap();
+        let report = fidelity::round_trip(&workbook, &source, &Options::default());
+        assert!(report.error.is_none(), "{:?}", report.error);
+        let package = report.categories.into_iter().find(|cat| cat.name == "package").unwrap();
+        let mut lost = Diffs::new("package", 8);
+        fidelity::compare_relationships(&source, &without_picture, package::RELATIONSHIP_BUDGET, &mut lost);
+        let lost = lost.done();
+        eprintln!("{label}: retained {:?}, removed {:?}", package.examples, lost.examples);
+        cases.push((label, package, lost));
+    }
+    for (label, package, lost) in cases {
+        assert_eq!(package.diffs, 0, "{label}: {:?}", package.examples);
+        assert!(lost.examples.iter().any(|example| example == "lost relationship image"), "{label}: {:?}", lost.examples);
+        assert!(lost.incomplete_inspections.is_empty(), "{label}: {:?}", lost.incomplete_inspections);
+    }
+}
+
+#[test]
 fn interrupted_relationship_targets_retain_their_side_without_examples() {
     let rels = format!("<Relationships>{MADE_UP}</Relationships>");
     let unexamined = format!("<!--{}--><madeUp/>", " ".repeat(2048));
