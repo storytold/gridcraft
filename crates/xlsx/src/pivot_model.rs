@@ -1742,6 +1742,9 @@ fn stage_model_pivot(
         return Err(IoError::Format(format!("a PivotTable named `{}` already belongs to another source ({table_part})", spec.name)));
     }
     if let Some(ExistingPivot::Stale { table_part }) = &existing {
+        // The recreated pivot writes a new report; the stale definition's cells must not stay
+        // behind (CodeRabbit, #3412).
+        clear_previous_report(wb, table_part, sheet_index);
         drop_stale_pivot(wb, table_part);
     }
     let reused = match existing {
