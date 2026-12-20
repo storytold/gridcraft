@@ -258,6 +258,13 @@ fn decode_picture(data: &[u8], mime: &str) -> Option<image::RgbaImage> {
         log::warn!("chart picture {mime} is not supported by this build; leaving it out");
         return None;
     }
+    let dimensions = image::ImageReader::with_format(std::io::Cursor::new(data), format).into_dimensions();
+    if let Ok((w, h)) = dimensions
+        && u64::from(w) * u64::from(h) > crate::MAX_PICTURE_PIXELS
+    {
+        log::warn!("chart picture {mime} has {}x{} pixels, over the shared picture limit; leaving it out", w, h);
+        return None;
+    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
     let mut limits = image::Limits::default();
     // The shared picture limits every painter agrees on; the old 8192/64 MiB literals dropped
