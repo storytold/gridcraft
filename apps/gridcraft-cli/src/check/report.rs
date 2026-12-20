@@ -89,11 +89,12 @@ pub fn report_json(reports: &[FileReport], opts: &Options) -> Json {
                 .categories
                 .iter()
                 .map(|cat| {
-                    let incomplete: Vec<_> = cat.incomplete_inspections.iter().map(|e| json!({"side": e.side, "message": e.message})).collect();
-                    (
-                        cat.name.to_string(),
-                        json!({"equal": cat.diffs == 0, "diffs": cat.diffs, "examples": cat.examples, "incompleteInspections": incomplete}),
-                    )
+                    let mut category = json!({"equal": cat.diffs == 0, "diffs": cat.diffs, "examples": cat.examples});
+                    if !cat.incomplete_inspections.is_empty() {
+                        let incomplete: Vec<_> = cat.incomplete_inspections.iter().map(|e| json!({"side": e.side, "message": e.message})).collect();
+                        category["incompleteInspections"] = json!(incomplete);
+                    }
+                    (cat.name.to_string(), category)
                 })
                 .collect();
             json!({

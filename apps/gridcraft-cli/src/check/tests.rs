@@ -550,6 +550,7 @@ fn json_schema_keys() {
         ])
     );
     assert_eq!(keys(&f["roundTrip"]["categories"]["values"]), set(&["equal", "diffs", "examples"]));
+    assert_eq!(keys(&f["roundTrip"]["categories"]["package"]), set(&["equal", "diffs", "examples"]));
     assert_eq!(v["files"][1]["opened"], json!(false));
     assert_eq!(
         keys(&v["totals"]),
