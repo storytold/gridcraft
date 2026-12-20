@@ -462,11 +462,17 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
                 crate::wordart_glyphs::rotate(&mut paths, r.center(), rot);
             }
             let width = (w * 96.0 / 72.0 * z).clamp(0.5, 20.0);
+            // Unprojected contours stay inside the frame, as the outline copies did.
+            let target = if rot.is_some() { &sheet_clip } else { &local_clip };
             for glyph in &paths {
                 for contour in &glyph.contours {
                     let pts: Vec<Pos2> = contour.iter().map(|q| pos2(q[0], q[1])).collect();
-                    p.add(PathShape::closed_line(pts, PathStroke::new(width, oc)));
+                    target.add(PathShape::closed_line(pts, PathStroke::new(width, oc)));
                 }
+            }
+            // The outline helper caps its glyph count; keep any letters it omitted visible.
+            if glyphs.len() > 256 {
+                draw(text.pos, g.clone(), oc);
             }
         } else {
             let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
