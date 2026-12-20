@@ -15,6 +15,8 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
     ..craft_update::suite::GRIDCRAFT
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 pub mod backstage;
 mod border_preview;
 mod capture;
@@ -50,6 +52,7 @@ pub mod keymap;
 pub mod keytips;
 pub mod macro_editor;
 pub mod macro_ui;
+mod namevolatile;
 pub mod objects;
 pub mod outline;
 pub mod panes;
@@ -59,6 +62,7 @@ pub mod printing;
 pub mod quick_analysis;
 pub mod ribbon;
 pub mod selection_glide;
+mod sparkcache;
 pub mod tabs;
 pub mod text_box;
 mod text_direction;
@@ -125,6 +129,8 @@ pub struct UiState {
     /// Enable AutoComplete for cell values (File ▸ Options ▸ Editing): typed text is completed
     /// from the one matching entry in the same column.
     pub autocomplete: bool,
+    /// Double-click edits the cell instead of selecting its formula precedents.
+    pub edit_directly_in_cells: bool,
     /// Tint the active cell's whole row (File ▸ Options ▸ General), on every sheet and workbook, so
     /// the eye keeps its place across a wide table. A preference: nothing goes into the file.
     pub highlight_active_row: bool,
@@ -179,6 +185,7 @@ impl Default for UiState {
             status_bar: true,
             animations: true,
             autocomplete: true,
+            edit_directly_in_cells: true,
             highlight_active_row: false,
             autosave: false,
             recent: vec![],
@@ -257,6 +264,13 @@ pub struct Perf {
     last: f64,
 }
 
+/// The folders an agent's requests may use (`gridcraft_engine::file_access`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>;
+/// Each open workbook by document uid, to tell later which ones changed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
+
 pub struct SheetApp {
     pub session: Session,
     pub ui: UiState,
@@ -289,8 +303,37 @@ pub struct SheetApp {
     /// did not apply it (the font gate's early return) consumed the events with `begin_pass`
     /// without reaching input handling, so the hook must offer the same step again.
     pub(crate) synthetic_injected_at_pass: Option<u64>,
+    /// A pass since the last `before_input` applied control-channel input. The framework queues the links the
+    /// passes click as requests that run at the next `before_input`, so this carries the input's origin to it.
+    pub(crate) links_from_synthetic: bool,
     pub control_rx: Option<std::sync::mpsc::Receiver<ControlRequest>>,
+    /// Agents in this window through the ArtCraft Launcher's switch; `None` without a settings
+    /// folder, in a nightly and in tests.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agents: Option<agents::Agents>,
+    /// The agent folders while input an agent queued (`ui.key`, `ui.click`, …) is still being
+    /// applied: the app's passes run confined to them until that input is gone
+    /// (`control::poll_agents`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_input: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    /// Workbooks an agent changed since they were last saved, with that agent's folders: AutoSave
+    /// writes them only inside those folders (`autosave`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent_changed: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    /// Each workbook as it was when the agent's queued input last started a frame, to see what
+    /// that input changed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_seen: WorkbookSnapshot,
+    /// A cell draft an agent's input opened or typed into, with that agent's folders and the
+    /// workbooks as they were then: whoever commits it later, the change is the agent's for AutoSave.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_draft: Option<(AgentRoots, WorkbookSnapshot)>,
+    /// The cell draft's text when the agent's queued input last started a frame (`None`: no draft),
+    /// so only a draft that input opens or changes becomes the agent's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) agent_seen_draft: Option<String>,
     pub grid: grid::GridState,
+    pub(crate) tab_strip_ratio_request: Option<tabs::TabStripRatioRequest>,
     pub perf: Perf,
     pub fonts_ready: bool,
     fonts_set: bool,
@@ -330,6 +373,11 @@ pub struct SheetApp {
     pub selected_object: Option<gridcraft_engine::model::ObjRef>,
     /// Rendered charts kept between frames ([`chartcache`]).
     pub(crate) chart_cache: std::sync::Mutex<chartcache::ChartCache>,
+    /// Laid-out sparklines kept between frames ([`sparkcache`]).
+    pub(crate) spark_cache: std::sync::Mutex<sparkcache::SparkCache>,
+    /// Whether the active workbook has a volatile defined name, shared by charts and sparklines
+    /// ([`namevolatile`]).
+    pub(crate) name_volatility: std::sync::Mutex<namevolatile::NameVolatility>,
     /// The system clipboard's text when GridCraft last copied without publishing to it (a
     /// control-channel or MCP `edit.copy`/`edit.cut`). While the system clipboard still holds this
     /// text, GridCraft's copy is the newer one and Paste uses it.
