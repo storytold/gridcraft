@@ -1853,6 +1853,18 @@ impl<'a> Evaluator<'a> {
                 tuples
                     .insert(columns.iter().map(|(position, _)| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect());
             }
+            // A Cartesian-complete projection is represented exactly by per-column sets; a proof
+            // would only add a redundant constraint.
+            let mut sets: Vec<BTreeSet<ScalarKey>> = vec![BTreeSet::new(); columns.len()];
+            for tuple in &tuples {
+                for (slot, key) in tuple.iter().enumerate() {
+                    sets[slot].insert(key.clone());
+                }
+            }
+            let product: usize = sets.iter().map(BTreeSet::len).fold(1usize, |acc, len| acc.saturating_mul(len));
+            if tuples.len() >= product {
+                continue;
+            }
             filters.tuple_filters.push(TupleFilter {
                 table,
                 columns: columns.iter().map(|(_, column)| *column).collect(),
@@ -1915,6 +1927,10 @@ impl<'a> Evaluator<'a> {
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
                 filters.set(table, column, keys);
+                // Only inherited proofs are superseded here; a same-CALCULATE proof still guards
+                // against a later sibling argument widening the selection.
+                let scope = filters.tuple_scope;
+                filters.tuple_filters.retain(|tuple| tuple.scope >= scope || tuple.table != table || !tuple.columns.contains(&column));
                 Ok(())
             }
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
@@ -1937,6 +1953,8 @@ impl<'a> Evaluator<'a> {
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
                 filters.set(*table, *column, keys);
+                let scope = filters.tuple_scope;
+                filters.tuple_filters.retain(|tuple| tuple.scope >= scope || tuple.table != *table || !tuple.columns.contains(column));
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "USERELATIONSHIP" || spec.name == "CROSSFILTER" => {
@@ -1964,13 +1982,38 @@ impl<'a> Evaluator<'a> {
                     tuple.scope >= filters.tuple_scope
                         || !resolved.iter().any(|(target_table, target_column)| tuple.table == *target_table && tuple.columns.contains(target_column))
                 });
-                self.record_tuple_filter(&resolved, &table.rows, filters);
+                // Discard source rows whose values are absent from a target, matching the
+                // table-returning TREATAS path; discarded rows must not supply keys or proofs.
+                let mut groups: Vec<(usize, Vec<(usize, usize)>)> = Vec::new();
+                for (position, (target_table, target_column)) in resolved.iter().enumerate() {
+                    match groups.iter_mut().find(|(table, _)| table == target_table) {
+                        Some((_, columns)) => columns.push((position, *target_column)),
+                        None => groups.push((*target_table, vec![(position, *target_column)])),
+                    }
+                }
+                let kept: Vec<Vec<Scalar>> = table
+                    .rows
+                    .iter()
+                    .filter(|row| {
+                        groups.iter().all(|(target_table, columns)| {
+                            let Some(model_table) = self.model.tables.get(*target_table) else { return false };
+                            model_table.rows.iter().any(|target| {
+                                columns.iter().all(|(position, column)| {
+                                    folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))
+                                        == folded_key(&ScalarKey::from(target.get(*column).unwrap_or(&Scalar::Blank)))
+                                })
+                            })
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                self.record_tuple_filter(&resolved, &kept, filters);
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
                         return Err(EvalError::new("TREATAS needs column references"));
                     };
                     let position = index;
-                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
+                    let keys: BTreeSet<ScalarKey> = kept.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
                     filters.set(target_table, target_column, keys);
                 }
                 Ok(())

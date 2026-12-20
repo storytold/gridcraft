@@ -1,6 +1,6 @@
 //! Evaluator tests for table functions outside the DATATABLE constructor.
 
-use gridcraft_dax::model::{DataModel, ModelColumn, ModelTable, Relationship};
+use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable, Relationship};
 use gridcraft_dax::value::{Scalar, ScalarKey, TableValue};
 use gridcraft_dax::{Binder, Evaluator, FilterContext, TupleFilter, parse_expression};
 
@@ -317,6 +317,33 @@ fn calculate_rejects_multi_column_same_table_tuple_filters() {
         r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
     )
     .expect_err("tuple membership is not representable");
+    assert!(error.contains("tuple membership"), "{error}");
+}
+
+#[test]
+fn treatas_discards_source_rows_absent_from_the_target_before_building_keys() {
+    // Both source tuples are absent from Sales; they must not contribute keys or a proof, so
+    // the filter is empty instead of admitting (1,10) through combined keys.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 99}, {9, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("TREATAS filters by target membership");
+    assert_eq!(count.to_number(), Some(0.0));
+}
+
+#[test]
+fn a_measure_reference_respects_a_recorded_tuple_proof() {
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
+    model.measures.push(Measure { name: "Rows".into(), formula: "COUNTROWS(Sales)".into(), table: Some("Sales".into()), format: None, expr: None });
+    model.parse_formulas().expect("model parses");
+    let error = eval_scalar_in(
+        &model,
+        r#"CALCULATE([Rows], TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect_err("the measure reference sees the recorded proof");
     assert!(error.contains("tuple membership"), "{error}");
 }
 
