@@ -1050,6 +1050,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Report Layout" => "Макет отчёта",
         "Compact" => "Сжатый",
         "Tabular" => "Табличный",
+        "Report Layout|Outline" => "Форма структуры",
         "Rename" => "Переименовать",
         "Move or Copy…" => "Переместить или скопировать…",
         "Duplicate" => "Дублировать",

@@ -459,6 +459,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Compact" => "Συμπαγής",
         "Outline" => "Διάρθρωση",
         "Tabular" => "Πινακοειδής",
+        "Report Layout|Outline" => "Διάρθρωση",
         "Cancel" => "Ακύρωση",
         "Expand formula bar" => "Ανάπτυξη γραμμής τύπων",
         "Insert Function" => "Εισαγωγή συνάρτησης",

@@ -1033,6 +1033,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Report Layout" => "Bố cục báo cáo",
         "Compact" => "Thu gọn",
         "Tabular" => "Dạng bảng",
+        "Report Layout|Outline" => "Dạng đề cương",
         // Print settings, cell styles, conditional formatting, chart types, sheet tab menu & account.
         "20% - Accent1" => "20% - Nhấn 1",
         "20% - Accent2" => "20% - Nhấn 2",

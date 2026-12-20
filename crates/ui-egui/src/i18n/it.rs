@@ -1040,6 +1040,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Report Layout" => "Layout rapporto",
         "Compact" => "Compatto",
         "Tabular" => "Tabulare",
+        "Report Layout|Outline" => "Struttura",
         "Record Macro" => "Registra macro",
         "Stop Recording" => "Interrompi registrazione",
         "Use Relative References" => "Usa riferimenti relativi",

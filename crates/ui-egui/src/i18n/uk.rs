@@ -1029,6 +1029,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Report Layout" => "Report Layout",
         "Compact" => "Compact",
         "Tabular" => "Tabular",
+        "Report Layout|Outline" => "Структура",
         "Record Macro" => "Записати макрос",
         "Stop Recording" => "Зупинити запис",
         "Use Relative References" => "Використовувати відносні посилання",
