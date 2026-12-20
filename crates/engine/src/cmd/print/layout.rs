@@ -239,9 +239,17 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
             widest = widest.max(f64::from(w));
             lines += 1.0;
         }
-        max_x = max_x.max(x + widest + f64::from(PAD_PX) * 2.0);
+        // Centred and right-aligned text can start left of the anchor.
+        use gridcraft_model::ShapeTextAlign;
+        let align = fm.align.unwrap_or(if s.kind == gridcraft_model::ShapeKind::TextBox { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
+        let left = match align {
+            ShapeTextAlign::Left => x,
+            ShapeTextAlign::Center => x + (w - widest) / 2.0,
+            ShapeTextAlign::Right => x + w - widest,
+        };
+        min_x = min_x.min(left - f64::from(PAD_PX));
+        max_x = max_x.max(left + widest + f64::from(PAD_PX) * 2.0);
         max_y = max_y.max(y + lines * f64::from(size) * 1.2);
-        min_x = min_x.min(x);
         min_y = min_y.min(y);
     }
     (CellRef::new(sh.row_at(min_y), sh.col_at(min_x)), CellRef::new(sh.row_at(max_y), sh.col_at(max_x)))

@@ -616,8 +616,25 @@ fn print_bounds(shp: &gridcraft_model::Shape, r: (f64, f64, f64, f64), scale: f3
     // A non-replaced shape still paints its shape-rotated flat face, which the projected card
     // does not cover.
     let flat = rotated_flat_bounds(shp, r);
-    let (x0, y0) = (projected.0.min(flat.0), projected.1.min(flat.1));
-    let (x1, y1) = ((projected.0 + projected.2).max(flat.0 + flat.2), (projected.1 + projected.3).max(flat.1 + flat.3));
+    let (mut x0, mut y0) = (projected.0.min(flat.0), projected.1.min(flat.1));
+    let (mut x1, mut y1) = ((projected.0 + projected.2).max(flat.0 + flat.2), (projected.1 + projected.3).max(flat.1 + flat.3));
+    // Unwrapped text paints past the anchor; the cull has to see the same measured extent.
+    if shp.format.no_wrap && !shp.text.is_empty() && shp.kind != ShapeKind::Equation {
+        let fm = &shp.format;
+        let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * 96.0 / 72.0;
+        let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
+        let mut widest = 0.0f32;
+        let mut lines = 0.0f64;
+        for line in shp.text.split('\n') {
+            widest = widest.max(gridcraft_pdf::text_width_with_direction(font, size, line, TextDirection::Auto));
+            lines += 1.0;
+        }
+        let widest = f64::from(widest);
+        x1 = x1.max(flat.0 + widest);
+        y1 = y1.max(flat.1 + lines * f64::from(size) * 1.2);
+        y0 = y0.min(flat.1);
+        x0 = x0.min(flat.0);
+    }
     let reach = if shp.format.three_d.is_some() {
         let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);
         f64::from(depth.abs() * 1.1)
