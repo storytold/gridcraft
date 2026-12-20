@@ -74,8 +74,9 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     let scratch = ev.parent_scratch_for_thread();
     let retained: ParentCache =
         ev.memoized(PARENT_RETAINED_TAG, || Arc::new(Mutex::new(VecDeque::new())), |cache| Ok::<ParentCache, EvalError>(Arc::clone(cache)))?;
-    let parents: Arc<ParentMap> =
-        parent_map_for(&scratch, &retained, MAX_PARENT_ENTRIES, columns, || build_parent_map(name, table, id_column, parent_column).map(Arc::new))?;
+    let parents: Arc<ParentMap> = parent_map_for(&scratch, &retained, MAX_PARENT_ENTRIES, columns, |limit| {
+        build_parent_map(name, table, id_column, parent_column, limit).map(Arc::new)
+    })?;
 
     // Hierarchy identity follows the model's text collation: a filter spelling `"ROOT"` names the
     // same row as stored `"root"`. The map keeps each stored ID's spelling for the path output.
@@ -161,7 +162,7 @@ fn parent_map_for(
     retained: &Mutex<ParentEntries>,
     budget: usize,
     key: ParentKey,
-    build: impl FnOnce() -> ParentOutcome,
+    build: impl FnOnce(usize) -> ParentOutcome,
 ) -> ParentOutcome {
     {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -181,13 +182,24 @@ fn parent_map_for(
     };
     if let Some(outcome) = reused {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        // A retained map adds no new memory; reuse it even if the scratch budget is already full.
-        // It must not be recorded as refused: the next row would otherwise fail instead of reusing
-        // the retained map again.
-        let _ = push_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &outcome);
+        // A retained map follows the same scratch admission as a cold build, so a PATH call has
+        // the same result whether or not the retained cache was warmed first.
+        admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &outcome)?;
         return outcome;
     }
-    let built = build();
+    let available = {
+        let guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        let retained: usize = guard.entries.iter().map(|(_, outcome)| outcome_weight(outcome)).sum();
+        MAX_PARENT_SCRATCH_ENTRIES.saturating_sub(retained)
+    };
+    // The build is bounded to the remaining scratch budget, so an over-budget cold build fails
+    // while creating the map instead of allocating all of it first.
+    let built = build(available);
+    if built.as_ref().err().is_some_and(|error| error.message.contains("memory budget")) {
+        let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.refused.insert(key);
+        return built;
+    }
     {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
         admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &built)?;
@@ -243,7 +255,13 @@ fn admit_parent_map(cache: &mut ParentEntries, budget: usize, key: ParentKey, ou
     cache.push_back((key, outcome.clone()));
 }
 
-fn build_parent_map(name: &str, table: &crate::model::ModelTable, id_column: usize, parent_column: usize) -> Result<ParentMap, EvalError> {
+fn build_parent_map(
+    name: &str,
+    table: &crate::model::ModelTable,
+    id_column: usize,
+    parent_column: usize,
+    limit: usize,
+) -> Result<ParentMap, EvalError> {
     // One parent per ID. The same ID with the same parent twice is Excel's common-parent case; a
     // second, different parent makes the hierarchy ambiguous.
     let mut parents: ParentMap = BTreeMap::new();
@@ -281,6 +299,9 @@ fn build_parent_map(name: &str, table: &crate::model::ModelTable, id_column: usi
             Some(_) => {}
             None => {
                 parents.insert(key, (spelling, parent));
+                if parents.len() > limit {
+                    return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
+                }
             }
         }
     }
@@ -409,12 +430,31 @@ mod tests {
     }
 
     #[test]
-    fn scratch_budget_refusal_and_reuse_do_not_mark_retained_maps_refused() {
+    fn retained_hit_uses_the_same_scratch_budget_as_a_cold_build() {
         let mut cache = ParentScratchCache::default();
-        push_parent_scratch(&mut cache, 2, (0, 0, 1), &map_of(2)).expect("first fits");
-        let error = push_parent_scratch(&mut cache, 2, (0, 0, 2), &map_of(2)).expect_err("full budget");
+        admit_parent_scratch(&mut cache, 2, (0, 0, 1), &map_of(2)).expect("first fits");
+        let error = admit_parent_scratch(&mut cache, 2, (0, 0, 2), &map_of(2)).expect_err("a retained hit over budget is refused too");
         assert!(error.message.contains("memory budget"), "{error}");
-        assert!(cache.refused.is_empty(), "reusing a retained map must not record a refusal");
+        assert!(cache.refused.contains(&(0, 0, 2)));
+        assert_eq!(cache.entries.len(), 1);
+    }
+
+    #[test]
+    fn over_budget_hierarchy_build_fails_before_completing() {
+        let table = crate::model::ModelTable {
+            name: "Node".into(),
+            columns: vec![
+                crate::model::ModelColumn { name: "Id".into(), data_type: None },
+                crate::model::ModelColumn { name: "Parent".into(), data_type: None },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Blank],
+                vec![Scalar::Integer(2), Scalar::Integer(1)],
+                vec![Scalar::Integer(3), Scalar::Integer(2)],
+            ],
+        };
+        let error = build_parent_map("PATH", &table, 0, 1, 2).expect_err("three IDs over budget two");
+        assert!(error.message.contains("memory budget"), "{error}");
     }
 
     #[test]
@@ -427,7 +467,7 @@ mod tests {
             let _ = admit_parent_scratch(&mut guard, 2, (0, 0, 2), &map_of(2)).expect_err("second refuses");
         }
         let built = std::sync::atomic::AtomicBool::new(false);
-        let outcome = parent_map_for(&scratch, &retained, 2, (0, 0, 2), || {
+        let outcome = parent_map_for(&scratch, &retained, 2, (0, 0, 2), |_limit| {
             built.store(true, std::sync::atomic::Ordering::SeqCst);
             map_of(2)
         });
@@ -444,7 +484,7 @@ mod tests {
         // The retained budget holds one two-ID map; three hierarchies cycle across rows.
         for _row in 0..5 {
             for key in keys {
-                let outcome = parent_map_for(&scratch, &retained, 2, key, || {
+                let outcome = parent_map_for(&scratch, &retained, 2, key, |_limit| {
                     builds += 1;
                     map_of(2)
                 });

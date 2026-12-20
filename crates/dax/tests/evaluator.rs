@@ -209,6 +209,31 @@ fn crossjoin_allows_distinct_model_columns_with_the_same_name() {
 }
 
 #[test]
+fn selectedvalue_prefers_a_frame_column_over_a_model_namesake() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "OrderKey".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![vec![Scalar::Integer(1), Scalar::Decimal(10.0)], vec![Scalar::Integer(2), Scalar::Decimal(20.0)]],
+        }],
+        ..DataModel::default()
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |src: &str| {
+        let bound = Binder::new(&model).bind_expression(&parse_expression(src).expect("parse")).expect("bind");
+        evaluator.evaluate_table(&bound).expect("evaluates")
+    };
+    let derived = run("ADDCOLUMNS(ROW(\"OrderKey\", 99), \"Pick\", SELECTEDVALUE([OrderKey], -1))");
+    assert_eq!(derived.rows[0][1], Scalar::Integer(99));
+    let qualified = run("ADDCOLUMNS(ROW(\"OrderKey\", 99), \"Pick\", SELECTEDVALUE(Sales[OrderKey], -1))");
+    assert_eq!(qualified.rows[0][1], Scalar::Integer(-1), "two model values still answer the alternate");
+}
+
+#[test]
 fn iterators_resolve_rows_of_filtered_tables() {
     // The frame must carry the row values, not the position in the filtered table.
     assert_eq!(eval("SUMX(FILTER(Sales, Sales[Region] = \"West\"), Sales[Amount])"), Scalar::Decimal(20.0));

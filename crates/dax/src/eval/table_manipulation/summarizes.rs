@@ -824,8 +824,16 @@ fn prepare_group(
             if chains.len() > 1 {
                 for link in &chains {
                     for hop in &link.hops {
-                        let flow = if hop.reverse { RelationshipFlow::ONE_TO_MANY } else { RelationshipFlow::MANY_TO_ONE };
-                        filters.relationships.entry(hop.relationship).or_insert(flow);
+                        if hop.reverse {
+                            filters.relationships.entry(hop.relationship).or_insert(RelationshipFlow::ONE_TO_MANY);
+                        } else if !filters.relationships.contains_key(&hop.relationship)
+                            && let Some(relationship) = ev.model().relationships.get(hop.relationship)
+                        {
+                            // Block only the one-to-many flow into the source rows; leave the
+                            // many-to-one direction at its model default.
+                            let default = RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional);
+                            filters.relationships.insert(hop.relationship, RelationshipFlow { one_to_many: false, ..default });
+                        }
                     }
                 }
             }

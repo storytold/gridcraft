@@ -168,7 +168,7 @@ impl RelationshipFlow {
     pub const BOTH: Self = Self { one_to_many: true, many_to_one: true };
 
     /// The flow of a relationship without a `USERELATIONSHIP`/`CROSSFILTER` modifier.
-    fn from_flags(inactive: bool, bidirectional: bool) -> Self {
+    pub(crate) fn from_flags(inactive: bool, bidirectional: bool) -> Self {
         if inactive {
             Self::NONE
         } else if bidirectional {
@@ -1644,17 +1644,27 @@ impl<'a> Evaluator<'a> {
                 // alternate)`: the answer is the single value visible in the filter context, not
                 // the scalar a direct filter or row frame happens to expose.
                 let argument = args.first().ok_or_else(|| EvalError::new("SELECTEDVALUE needs a column"))?;
+                // An unqualified name carried by the current frame is that frame's column (a
+                // derived name shadows a unique model namesake); preserve its value before any
+                // model-column resolution.
+                if let BoundExpr::UnqualifiedColumn { name } = argument
+                    && let Some(frame) = ctx.rows.last()
+                    && let Some(value) = frame.get_name(name)
+                {
+                    if !value.is_blank() {
+                        return Ok(value);
+                    }
+                    return match args.get(1) {
+                        Some(alternative) => self.eval(alternative, ctx),
+                        None => Ok(Scalar::Blank),
+                    };
+                }
                 // The binder defers an unqualified column to the row context, but the frame still
                 // names the model column it is: the visible values of that column decide the
                 // answer, not the frame's own scalar.
                 let resolved = self.resolve_column(argument).or_else(|| {
                     let BoundExpr::UnqualifiedColumn { name } = argument else { return None };
                     let frame = ctx.rows.last()?;
-                    // A column the frame carries under its own name is a derived one: the model
-                    // has no column of that name to read the visible values of.
-                    if frame.get_name(name).is_some() {
-                        return None;
-                    }
                     let table = frame.lineage?;
                     let column = self.model.column_index(table, name)?;
                     Some((table, column))
