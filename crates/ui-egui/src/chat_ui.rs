@@ -498,7 +498,7 @@ pub fn panel(app: &mut SheetApp, ui: &mut Ui) {
         if let Some(b) = banner {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(b).font(theme::ui_font(11.5)).color(t.text_dim));
-                if crate::widgets::icon_button(ui, Icon::Close, t.text_dim, &lang.tr("Cancel"), vec2(16.0, 16.0)).clicked() {
+                if crate::widgets::icon_button(ui, Icon::Close, t.text_dim, lang.tr("Cancel"), vec2(16.0, 16.0)).clicked() {
                     if app.chat_composer.editing.take().is_some() {
                         app.chat_composer.draft.clear();
                     }

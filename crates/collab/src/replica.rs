@@ -2140,38 +2140,6 @@ fn reorder(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>]) {
     }
 }
 
-#[cfg(test)]
-mod move_block_tests {
-    use super::*;
-    use yrs::updates::decoder::Decode;
-    use yrs::{ReadTxn, Transact};
-
-    #[test]
-    fn a_source_block_move_reinserts_only_the_moved_ids() {
-        let doc = Doc::new();
-        let cols = {
-            let mut txn = doc.transact_mut();
-            let a = txn.get_or_insert_array("cols");
-            for id in ["A", "B", "C", "D", "E"] {
-                a.push_back(&mut txn, Any::String(Arc::from(id)));
-            }
-            a
-        };
-        let desired: Vec<Arc<str>> = ["A", "D", "B", "C", "E"].iter().map(|id| Arc::from(*id)).collect();
-        let before = doc.transact().state_vector();
-        {
-            let mut txn = doc.transact_mut();
-            move_block(&cols, &mut txn, &desired, 2, 2);
-        }
-        let txn = doc.transact();
-        assert_eq!(read_ids(Some(&cols), &txn), desired);
-        let update = txn.encode_state_as_update_v1(&before);
-        let inserted: u32 =
-            Update::decode_v1(&update).unwrap().insertions(false).iter().map(|(_, ranges)| ranges.iter().map(|r| r.end - r.start).sum::<u32>()).sum();
-        assert_eq!(inserted, 2, "moving B:C leaves D's array item in place");
-    }
-}
-
 /// The highest end-exclusive block clock per client in an update (blocks of every kind).
 fn end_clocks(update: &[u8]) -> StateVector {
     let mut sv = StateVector::default();
@@ -2232,4 +2200,36 @@ pub fn fingerprint(wb: &Workbook) -> String {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod move_block_tests {
+    use super::*;
+    use yrs::updates::decoder::Decode;
+    use yrs::{ReadTxn, Transact};
+
+    #[test]
+    fn a_source_block_move_reinserts_only_the_moved_ids() {
+        let doc = Doc::new();
+        let cols = {
+            let mut txn = doc.transact_mut();
+            let a = txn.get_or_insert_array("cols");
+            for id in ["A", "B", "C", "D", "E"] {
+                a.push_back(&mut txn, Any::String(Arc::from(id)));
+            }
+            a
+        };
+        let desired: Vec<Arc<str>> = ["A", "D", "B", "C", "E"].iter().map(|id| Arc::from(*id)).collect();
+        let before = doc.transact().state_vector();
+        {
+            let mut txn = doc.transact_mut();
+            move_block(&cols, &mut txn, &desired, 2, 2);
+        }
+        let txn = doc.transact();
+        assert_eq!(read_ids(Some(&cols), &txn), desired);
+        let update = txn.encode_state_as_update_v1(&before);
+        let inserted: u32 =
+            Update::decode_v1(&update).unwrap().insertions(false).iter().map(|(_, ranges)| ranges.iter().map(|r| r.end - r.start).sum::<u32>()).sum();
+        assert_eq!(inserted, 2, "moving B:C leaves D's array item in place");
+    }
 }

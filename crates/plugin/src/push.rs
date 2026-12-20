@@ -50,15 +50,10 @@ struct Queued {
 }
 
 /// The queue, with a running byte total so pushes and drains don't re-sum every time.
+#[derive(Default)]
 struct Queue {
     items: std::collections::VecDeque<Queued>,
     bytes: usize,
-}
-
-impl Default for Queue {
-    fn default() -> Self {
-        Self { items: std::collections::VecDeque::default(), bytes: 0 }
-    }
 }
 
 fn bytes_of(incoming: &Incoming) -> usize {
@@ -116,7 +111,7 @@ pub(crate) fn push(plugin: &str, incoming: Incoming, generation: u64) {
     // Full either by count or by bytes: the oldest *payload* goes first. Lifecycle records stay.
     while q.items.len() >= MAX_QUEUED || q.bytes + bytes > MAX_QUEUED_BYTES {
         let Some(i) = q.items.iter().position(|m| matches!(m.pushed.incoming, Incoming::Message(_))) else { break };
-        let old = q.items.remove(i).expect("the position was found");
+        let Some(old) = q.items.remove(i) else { break };
         q.bytes = q.bytes.saturating_sub(old.bytes);
         log::warn!("plugin {}: the app isn't taking pushed messages; the oldest was dropped", old.pushed.plugin);
     }

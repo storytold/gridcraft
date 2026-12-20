@@ -239,7 +239,12 @@ impl DialogState {
                 let value = match (f.kind, v) {
                     (plugin::dialog::FieldKind::Number, FieldValue::Text(t)) => {
                         let clean = t.trim().replace(',', ".");
-                        if clean == f.value.to_string() {
+                        let unchanged = match &f.value {
+                            Json::String(s) => s == &clean,
+                            Json::Number(_) => f.value.as_f64() == clean.parse::<f64>().ok(),
+                            _ => false,
+                        };
+                        if unchanged {
                             f.value.clone()
                         } else if let Ok(n) = clean.parse::<i64>() {
                             json!(n)

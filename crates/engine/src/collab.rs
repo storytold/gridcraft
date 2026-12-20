@@ -755,6 +755,7 @@ pub(crate) fn after_command(s: &mut Session) {
 }
 
 /// Puts a refreshed workbook (remote changes, an undo) into its document, recalculated.
+#[allow(clippy::needless_option_as_deref)] // borrowed twice without moving the Option
 fn apply_refreshed(s: &mut Session, uid: u64, out: gridcraft_collab::Refreshed, mut room: Option<&mut Room>) {
     let local_author = room.as_ref().map(|r| r.user.id.clone());
     let Some(d) = s.docs.iter_mut().find(|d| d.uid == uid) else { return };

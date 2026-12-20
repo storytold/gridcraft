@@ -13,6 +13,8 @@
 //! The protocol is documented in `docs/plugins.md`.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
+// The plugin process and its deadlines are native only; wasm has no plugin processes.
+#![cfg_attr(not(target_arch = "wasm32"), allow(clippy::disallowed_methods))]
 
 pub mod dialog;
 pub mod events;
@@ -1489,7 +1491,7 @@ pub fn discover_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
             out.push(root.clone());
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&root) else { continue };
+        let Ok(entries) = std::fs::read_dir(root) else { continue };
         let mut dirs: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| discoverable_plugin(p)).collect();
         dirs.sort();
         out.extend(dirs);

@@ -521,9 +521,7 @@ pub fn open_editor(app: &mut SheetApp, module: Option<&str>, plugin: Option<&str
         app.dev.editor = Some(parked);
         return;
     }
-    let mut e = Editor::default();
-    e.doc = uid;
-    e.plugin = plugin.map(str::to_string);
+    let mut e = Editor { doc: uid, plugin: plugin.map(str::to_string), ..Editor::default() };
     match app.session.run("developer.modules", plugin_params(json!({}), plugin)) {
         Ok(r) => {
             if e.plugin.is_none() {
@@ -699,7 +697,7 @@ fn create_macro(app: &mut SheetApp, name: &str, plugin: Option<&str>) -> Result<
             .and_then(|m| m.get("source").and_then(Json::as_str).map(str::to_string))
             .map(|t| format!("{}\r\n\r\n", t.trim_end()))
             .unwrap_or_default(),
-        Err(e) => return Err(format!("{e}")),
+        Err(e) => return Err(e.to_string()),
     };
     let source = format!("{existing}Sub {name}()\r\n\r\nEnd Sub\r\n");
     app.session.run("developer.saveModule", plugin_params(json!({"name": module, "source": source}), plugin))?;

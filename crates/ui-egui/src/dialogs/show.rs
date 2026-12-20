@@ -16,6 +16,20 @@ use super::zoom::zoom;
 use super::{Dialog, Field, Json, Key, Map, RefPick, SheetApp, json, vec2};
 use gridcraft_engine::model::PageOrder;
 
+/// The identity a Share dialog's fields entered: an incomplete one is still submitted so
+/// `collab.join` validates it instead of silently using the saved identity.
+fn collab_share_params(v: &mut Json) {
+    if let Some(m) = v.as_object_mut() {
+        let pick = |k: &str| m.get(k).and_then(Json::as_str).map(str::trim).unwrap_or("").to_string();
+        let (id, name, color) = (pick("userId"), pick("name"), pick("color"));
+        if !id.is_empty() || !name.is_empty() || !color.is_empty() {
+            m.insert("user".into(), json!({"id": id, "name": name, "color": color}));
+        }
+        m.remove("userId");
+        m.remove("transports");
+    }
+}
+
 /// Builds the command params from form values for dialogs that need translation.
 /// The parameters OK sends to the dialog's command: its field values, reshaped per dialog.
 /// Unchanged hyperlink display text is omitted so its number or formula stays intact.
@@ -119,19 +133,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                 }
             }
         }
-        "collabShare" => {
-            if let Some(m) = v.as_object_mut() {
-                let pick = |k: &str| m.get(k).and_then(Json::as_str).map(str::trim).unwrap_or("").to_string();
-                let (id, name, color) = (pick("userId"), pick("name"), pick("color"));
-                // Any entered identity is submitted so `collab.join` validates it: an incomplete
-                // one must error instead of silently falling back to the saved identity.
-                if !id.is_empty() || !name.is_empty() || !color.is_empty() {
-                    m.insert("user".into(), json!({"id": id, "name": name, "color": color}));
-                }
-                m.remove("userId");
-                m.remove("transports");
-            }
-        }
+        "collabShare" => collab_share_params(&mut v),
         "pageSetup" => {
             // A margin dragged below zero is zero, as the Margins command makes it (Page Setup
             // refuses negative margins from other callers).

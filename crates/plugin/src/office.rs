@@ -424,7 +424,7 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
                     return Err(format!("{MANIFEST_FILE}: at most {MAX_REQUIREMENTS} requirement sets"));
                 }
                 let default = s.attr("DefaultMinVersion").unwrap_or("1.1").to_string();
-                Ok(s.children("Set")
+                s.children("Set")
                     .map(|n| {
                         let name = n.attr("Name").unwrap_or("").trim();
                         if name.is_empty() || name.len() > 128 {
@@ -432,7 +432,7 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
                         }
                         Ok((name.to_string(), n.attr("MinVersion").unwrap_or(&default).trim().to_string()))
                     })
-                    .collect::<Result<Vec<_>, String>>()?)
+                    .collect::<Result<Vec<_>, String>>()
             })
             .transpose()?
             .unwrap_or_default(),
@@ -443,7 +443,7 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
                 if m.children("Method").count() > MAX_REQUIREMENTS {
                     return Err(format!("{MANIFEST_FILE}: at most {MAX_REQUIREMENTS} requirement methods"));
                 }
-                Ok(m.children("Method")
+                m.children("Method")
                     .map(|n| {
                         let name = n.attr("Name").unwrap_or("").trim();
                         if name.is_empty() || name.len() > 128 {
@@ -451,7 +451,7 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
                         }
                         Ok(name.to_string())
                     })
-                    .collect::<Result<Vec<_>, String>>()?)
+                    .collect::<Result<Vec<_>, String>>()
             })
             .transpose()?
             .unwrap_or_default(),
@@ -652,10 +652,10 @@ pub fn https_origin(url: &str) -> Option<String> {
     if authority.is_empty() || authority.starts_with(':') || authority.contains(char::is_whitespace) {
         return None;
     }
-    if let Some((_, port)) = authority.rsplit_once(':') {
-        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
-            return None;
-        }
+    if let Some((_, port)) = authority.rsplit_once(':')
+        && (port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err())
+    {
+        return None;
     }
     let authority = authority.strip_suffix(":443").unwrap_or(authority).to_ascii_lowercase();
     Some(format!("https://{authority}"))
