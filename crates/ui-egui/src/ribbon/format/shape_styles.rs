@@ -90,7 +90,11 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
     }
     if let Some(index) = pick {
         let mut format = chart.format.clone();
-        if crate::chart_tools::set_line(&mut format, element, chart.kind, style_colours(&colors)[index]) {
+        let series_kind = match element {
+            ChartElement::Series(i) => chart.series_kind(i),
+            _ => chart.kind,
+        };
+        if crate::chart_tools::set_line(&mut format, element, series_kind, style_colours(&colors)[index]) {
             act(app, "chart.set", json!({"chart": id, "format": format}));
         }
     }
@@ -127,7 +131,11 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart, elem
                         let applied = if hex == "none" {
                             crate::chart_tools::clear_line(&mut format, element)
                         } else {
-                            hex_color(&hex).is_some_and(|color| crate::chart_tools::set_line(&mut format, element, chart.kind, color))
+                            let series_kind = match element {
+                                ChartElement::Series(i) => chart.series_kind(i),
+                                _ => chart.kind,
+                            };
+                            hex_color(&hex).is_some_and(|color| crate::chart_tools::set_line(&mut format, element, series_kind, color))
                         };
                         if applied {
                             act(app, "chart.set", json!({"chart": id, "format": format}));
