@@ -237,6 +237,12 @@ impl SheetApp {
             "data.fromClipboard" => self.import_clipboard_text(p),
             "data.fromPicture" if p.get("source").is_some() => {
                 let clipboard = p.get("source").and_then(Json::as_str) == Some("clipboard");
+                // A control request can switch the engine target without loading that window's
+                // interface: From Picture opens a dialog, so it may only run in the window the
+                // person is actually looking at.
+                if self.ui_window() != self.session.active_window() {
+                    return Some(Err("From Picture can only run in the window that is showing it.".into()));
+                }
                 if let Some(error) = self.refuse_macro_replacement() {
                     return Some(Err(error));
                 }

@@ -12,6 +12,14 @@ const MAX_PICTURE_BYTES: u64 = 16 * 1024 * 1024;
 impl SheetApp {
     /// Read a table from a picture file (`clipboard` false) or the clipboard image.
     pub(crate) fn pick_picture(&mut self, clipboard: bool) -> Result<(), String> {
+        let automated = self.control_request;
+        #[cfg(not(target_arch = "wasm32"))]
+        let automated = automated || self.agent_input.is_some();
+        if clipboard && automated {
+            // The clipboard belongs to the person at the machine; a controller that already holds
+            // image bytes can send `base64` instead.
+            return Err("From Picture reads the clipboard only when the person asks; a controller can send `base64` instead.".into());
+        }
         let (bytes, media_type) = if clipboard {
             let Some(read) = self.services.paste_image.as_mut() else {
                 return Err("This build cannot read a picture from the clipboard.".into());
@@ -87,6 +95,13 @@ impl SheetApp {
             // not replace its dialog from here.
             if self.ui_window() != self.session.active_window() {
                 return Err("From Picture's preview can only open in the window that is showing it.".into());
+            }
+            // The dialog that will be displaced may be another window's macro editor after a
+            // target switch: check it here as the outer source command does.
+            if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
+                return Err(
+                    "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost.".into(),
+                );
             }
             // A late picker may finish while another dialog is picking a reference: end that
             // pick before the preview replaces the dialog, as closing it does. If the pick

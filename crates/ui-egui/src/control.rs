@@ -534,7 +534,10 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
         if !req.take() {
             continue;
         }
+        let previous = app.control_request;
+        app.control_request = true;
         let outcome = handle(app, ctx, &req.method, &req.params);
+        app.control_request = previous;
         match outcome {
             Outcome::Done(v) => {
                 let _ = req.reply.send(v);
@@ -591,7 +594,10 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         let queued = app.synthetic.len();
         let before = workbooks(app);
         let draft_before = app.editor.as_ref().map(|e| e.text.clone());
+        let previous = app.control_request;
+        app.control_request = true;
         let outcome = file_access::confine(Some(&roots), || handle(app, ctx, &req.method, &req.params));
+        app.control_request = previous;
         mark_agent_changes(app, &before, &roots);
         // A cell draft this request opened or changed (`ui.edit.begin`, `ui.edit.text`) is the
         // agent's, whoever commits it later. A draft the person opened stays theirs until an agent
