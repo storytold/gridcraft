@@ -54,8 +54,9 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
         control_keytip(app, ui, &effects, "pageLayout.themeEffects");
         // `pageLayout.themeEffects` records the preset name but no chart style follows it yet, so
         // the button does not offer Subtle/Medium/Intense: a choice that changes nothing is worse
-        // than no choice.
-        if effects.clicked() {
+        // than no choice. Its keytip (PTE) still reaches the control, which runs the command.
+        let forced = invoke(app, "pageLayout.themeEffects");
+        if effects.clicked() || forced {
             act(app, "pageLayout.themeEffects", json!({}));
         }
     });

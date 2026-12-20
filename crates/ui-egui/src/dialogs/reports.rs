@@ -89,8 +89,10 @@ pub(super) fn add_ins(app: &SheetApp, ui: &mut egui::Ui, d: &Dialog) {
 pub(super) fn thesaurus(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
     let lang = app.ui.language;
     let mut word = d.values.get("word").and_then(Json::as_str).unwrap_or("").to_string();
-    ui.label(lang.tr("Insert word or phrase:"));
+    let label = ui.label(lang.tr("Insert word or phrase:"));
     let field = ui.add(egui::TextEdit::singleline(&mut word).desired_width(300.0));
+    // The visible label names the field for assistive technology.
+    let field = field.labelled_by(label.id);
     d.values.insert("word".into(), json!(word));
     let mut look_up = ui.button(lang.tr("Look Up")).clicked();
     if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -162,9 +164,10 @@ pub(super) fn custom_views(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         }
     });
     ui.separator();
-    ui.label(lang.tr("Add the current view:"));
+    let label = ui.label(lang.tr("Add the current view:"));
     let mut name = d.values.get("name").and_then(Json::as_str).unwrap_or("").to_string();
-    if ui.add(egui::TextEdit::singleline(&mut name).desired_width(240.0)).changed() {
+    let field = ui.add(egui::TextEdit::singleline(&mut name).desired_width(240.0)).labelled_by(label.id);
+    if field.changed() {
         d.values.insert("name".into(), json!(name));
     }
     let blank = d.values.get("name").and_then(Json::as_str).is_none_or(|n| n.trim().is_empty());

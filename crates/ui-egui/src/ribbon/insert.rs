@@ -28,6 +28,9 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui, viewport: f32) {
         }
         if ui.button(app.ui.language.tr("Recommended PivotTables")).clicked() {
             act(app, "insert.recommendedPivotTables", json!({}));
+            // The Enter that activated this item must not confirm the dialog it just opened in the
+            // same frame.
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             ui.close();
         }
     });
