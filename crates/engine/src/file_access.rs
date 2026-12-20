@@ -349,9 +349,19 @@ pub(crate) fn open_script_dir(path: &str, write: bool) -> Result<Option<cap_std:
     if write {
         // Verify write authority, but open and create through the retained read-root handle: a
         // save lists the folder first, and both the read and the write side must see the same
-        // directory even when the write root is broader and the read root's pathname is swapped.
-        roots.checked(path, Access::Write)?;
+        // directory.
+        let (write_root, _) = roots.checked(path, Access::Write)?;
         let (root, relative) = roots.checked(path, Access::Read)?;
+        // A write root broader than the read root would let a rename of the read root after the
+        // checks move this retained save outside the write root. Refuse that arrangement; an
+        // equal or nested write root keeps the read root's authority.
+        if root.resolved != write_root.resolved && root.resolved.starts_with(&write_root.resolved) {
+            return Err(format!(
+                "automation path rejected: the read root {} is inside the write root {}; the scripts folder cannot be saved from that arrangement",
+                root.shown.display(),
+                write_root.shown.display()
+            ));
+        }
         if !relative.as_os_str().is_empty() {
             root.dir.create_dir_all(&relative).map_err(|e| format!("{path}: {e}"))?;
         }
