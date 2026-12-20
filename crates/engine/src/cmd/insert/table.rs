@@ -301,6 +301,17 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                     if split {
                         return Err(EngineError::Other("A merged area would be split by the inserted header row.".into()));
                     }
+                    // A standalone filter that only partly overlaps the inserted columns would
+                    // shift some of its rows: refuse rather than misalign its range.
+                    let split_filter = sh.autofilter.as_ref().is_some_and(|a| {
+                        a.range.end.row >= start
+                            && a.range.start.col <= c1
+                            && a.range.end.col >= c0
+                            && !(a.range.start.col >= c0 && a.range.end.col <= c1)
+                    });
+                    if split_filter {
+                        return Err(EngineError::Other("A filtered list would be split by the inserted header row.".into()));
+                    }
                     sh.name.clone()
                 };
                 let sh = cx.sheet_mut(si)?;
