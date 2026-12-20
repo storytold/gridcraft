@@ -44,22 +44,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32) {
     });
     ui.allocate_ui_with_layout(egui::vec2(108.0, 77.0), Layout::top_down(egui::Align::Min), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let align = wide_button(ui, Icon::AlignLeft, "Align", "Align", true, 101.0);
-        egui::Popup::menu(&align).show(|ui| {
-            for (label, value) in [
-                ("Align Left", "left"),
-                ("Align Center", "center"),
-                ("Align Right", "right"),
-                ("Align Top", "top"),
-                ("Align Middle", "middle"),
-                ("Align Bottom", "bottom"),
-            ] {
-                if ui.button(tr(ui, label)).clicked() {
-                    act(app, "arrange.align", json!({"kind": "chart", "ids": [id], "align": value}));
-                    ui.close();
-                }
-            }
-        });
+        disabled_wide(ui, Icon::AlignLeft, "Align", "Align", "Align needs two or more objects; a single chart cannot be aligned", true, 101.0);
         ui.allocate_ui_with_layout(egui::vec2(108.0, 23.0), Layout::left_to_right(egui::Align::Min), |ui| {
             disabled_wide(ui, Icon::Group, "Group", "Group", "Group is not available for a chart", true, 108.0);
         });

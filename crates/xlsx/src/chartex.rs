@@ -522,10 +522,12 @@ fn accent(i: usize) -> String {
 fn stored_format(ch: &Chart) -> gridcraft_model::ChartFormat {
     let mut format = ch.format.clone();
     for (i, ser) in ch.series.iter().enumerate() {
-        if let Some(style) = format.series.get_mut(&i)
-            && (style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some())
-        {
-            style.base_fill_color = Some(ser.color.unwrap_or_default());
+        if let Some(style) = format.series.get_mut(&i) {
+            if style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some() {
+                style.base_fill_color = Some(ser.color.unwrap_or_default());
+            } else {
+                style.base_fill_color = None;
+            }
         }
     }
     format
@@ -763,7 +765,14 @@ fn data_labels_xml(ch: &Chart) -> String {
                 let _ = write!(s, "<cx:separator>{}</cx:separator>", esc(separator));
             }
         }
-        None => s.push_str("<cx:visibility seriesName=\"0\" categoryName=\"0\" value=\"1\"/>"),
+        None => {
+            let role = ch.format.text.get("data_labels").cloned().unwrap_or_default();
+            let role = text_without_picture_fallback(role);
+            if crate::chart::text_has_props(&role) {
+                s.push_str(&crate::chart::text_txpr(Some(&role), "cx"));
+            }
+            s.push_str("<cx:visibility seriesName=\"0\" categoryName=\"0\" value=\"1\"/>");
+        }
     }
     s.push_str("</cx:dataLabels>");
     s
