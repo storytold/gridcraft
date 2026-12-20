@@ -267,6 +267,32 @@ impl FilterContext {
         self.tuple_filters.retain(|tuple_filter| !tuple_filter.columns.is_empty());
     }
 
+    /// Projects only proofs inherited from an older CALCULATE scope, retaining proofs installed
+    /// by the current call until final validation.
+    fn remove_inherited_tuple_column(&mut self, table: usize, column: usize) {
+        let scope = self.tuple_scope;
+        for tuple_filter in &mut self.tuple_filters {
+            if tuple_filter.scope >= scope || tuple_filter.table != table {
+                continue;
+            }
+            if let Some(position) = tuple_filter.columns.iter().position(|candidate| *candidate == column) {
+                tuple_filter.columns.remove(position);
+                tuple_filter.tuples = tuple_filter
+                    .tuples
+                    .iter()
+                    .map(|tuple| {
+                        let mut coordinates = tuple.clone();
+                        if position < coordinates.len() {
+                            coordinates.remove(position);
+                        }
+                        coordinates
+                    })
+                    .collect();
+            }
+        }
+        self.tuple_filters.retain(|tuple_filter| !tuple_filter.columns.is_empty());
+    }
+
     pub fn remove_table(&mut self, table: usize) {
         self.filters.retain(|(t, _), _| *t != table);
         self.tuple_filters.retain(|tuple| tuple.table != table);
@@ -2043,7 +2069,7 @@ impl<'a> Evaluator<'a> {
                 // Plain TREATAS replaces its target columns; inherited proofs that touch them no
                 // longer describe the selection. KEEPFILTERS re-adds the outer proofs on merge.
                 for (target_table, target_column) in &resolved {
-                    filters.remove_tuple_column(*target_table, *target_column);
+                    filters.remove_inherited_tuple_column(*target_table, *target_column);
                 }
                 // Discard source rows whose values are absent from a target, matching the
                 // table-returning TREATAS path; discarded rows must not supply keys or proofs.

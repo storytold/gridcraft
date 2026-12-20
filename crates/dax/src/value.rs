@@ -500,7 +500,7 @@ pub struct TableValue {
     pub lineage: Option<usize>,
     /// Per-column `(table, column)` lineage for a projection whose columns come from more than
     /// one table (a mixed-table `TREATAS`); empty means derive it from `lineage` by name.
-    pub(crate) column_lineage: Vec<Option<(usize, usize)>>,
+    pub column_lineage: Vec<Option<(usize, usize)>>,
 }
 
 impl TableValue {

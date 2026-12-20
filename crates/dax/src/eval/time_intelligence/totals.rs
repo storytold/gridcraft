@@ -349,6 +349,16 @@ fn parse_year_end(value: &Scalar) -> Option<f64> {
 /// over a model table. Removal runs before the period window is applied, so the window still
 /// lands even when the modifier cleared the date table's own filters.
 fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
+    apply_filter_arg_with(ev, expr, filters, ctx, false)
+}
+
+fn apply_filter_arg_with(
+    ev: &Evaluator<'_>,
+    expr: &BoundExpr,
+    filters: &mut FilterContext,
+    ctx: &mut Context,
+    intersection: bool,
+) -> Result<(), EvalError> {
     match expr {
         BoundExpr::Binary { op, left, right }
             if matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge)
@@ -370,15 +380,18 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                     _ => matches!(order, Some(Greater | Equal)),
                 }
             };
-            let keys = ev
+            let mut keys = ev
                 .table(table, &FilterContext::default())
                 .column(column)
                 .into_iter()
                 .filter(|candidate| keep(candidate))
                 .map(|candidate| ScalarKey::from(&candidate))
                 .collect::<BTreeSet<ScalarKey>>();
+            if intersection && let Some(existing) = filters.filters.get(&(table, column)) {
+                keys = existing.intersection(&keys).cloned().collect();
+            }
             filters.set(table, column, keys.clone());
-            filters.restrict_tuple_proofs(table, column, &keys, false)?;
+            filters.restrict_tuple_proofs(table, column, &keys, intersection)?;
             Ok(())
         }
         BoundExpr::Call { spec, args } if spec.name.eq_ignore_ascii_case("ALL") || spec.name.eq_ignore_ascii_case("REMOVEFILTERS") => {
@@ -405,7 +418,7 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
             // KEEPFILTERS applies its inner filter and intersects it with what is already there.
             let inner = args.first().ok_or_else(|| EvalError::new("KEEPFILTERS needs a filter"))?;
             let mut applied = filters.clone();
-            apply_filter_arg(ev, inner, &mut applied, ctx)?;
+            apply_filter_arg_with(ev, inner, &mut applied, ctx, true)?;
             for (key, values) in applied.filters {
                 let merged = match filters.filters.get(&key) {
                     Some(existing) => existing.intersection(&values).cloned().collect(),
@@ -413,6 +426,7 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 };
                 filters.filters.insert(key, merged);
             }
+            filters.tuple_filters = applied.tuple_filters;
             Ok(())
         }
         _ => {
@@ -422,8 +436,12 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
             };
             for (position, column) in table.columns.iter().enumerate() {
                 let Some(model_column) = ev.model().column_index(index, &column.name) else { continue };
-                let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                filters.set(index, model_column, keys);
+                let mut keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
+                if intersection && let Some(existing) = filters.filters.get(&(index, model_column)) {
+                    keys = existing.intersection(&keys).cloned().collect();
+                }
+                filters.set(index, model_column, keys.clone());
+                filters.restrict_tuple_proofs(index, model_column, &keys, intersection)?;
             }
             Ok(())
         }
