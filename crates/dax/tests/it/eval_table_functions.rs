@@ -344,6 +344,30 @@ fn keepfilters_allows_a_correlated_tuple_filter_the_context_narrows() {
 }
 
 #[test]
+fn plain_treatas_validates_the_post_replacement_context() {
+    // The target has (1, 20); the projection omits it, and plain TREATAS replaces the
+    // Sales[Amount] filter, so the inherited restriction must not hide the widening.
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
+    let error = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), Sales[Amount] = 10, TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect_err("plain TREATAS replaces the inherited filter");
+    assert!(error.contains("tuple membership"), "{error}");
+}
+
+#[test]
+fn relatedtable_rejects_an_unmapped_argument_without_the_key_column() {
+    // VALUES(Sales[Amount]) keeps Sales lineage but has no column map and no ProductId column;
+    // positional fallback would read Amount as the key, so the evaluator rejects the argument.
+    let model = relationship_model();
+    let error = eval_scalar_in(&model, r#"SUMX(Products, COUNTROWS(RELATEDTABLE(VALUES(Sales[Amount]))))"#)
+        .expect_err("the argument does not project the relationship key");
+    assert!(error.contains("relationship key"), "{error}");
+}
+
+#[test]
 fn calculate_allows_redundant_same_table_tuple_filters() {
     // Duplicate tuples and tuples varying in one column are exactly representable by
     // independent per-column sets, so the compatibility guard must not reject them.

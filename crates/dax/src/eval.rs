@@ -1201,7 +1201,20 @@ impl<'a> Evaluator<'a> {
                         .position(|mapped| *mapped == Some((lineage, row_col)))
                         .ok_or_else(|| EvalError::new("RELATEDTABLE needs the relationship key in its table argument"))?
                 } else {
-                    row_col
+                    // No column map: resolve the key's output slot by name and refuse a table
+                    // argument that does not project the relationship key at all.
+                    let key_name = self
+                        .model
+                        .tables
+                        .get(lineage)
+                        .and_then(|model_table| model_table.columns.get(row_col))
+                        .map(|column| column.name.clone())
+                        .ok_or_else(|| EvalError::new("RELATEDTABLE needs the relationship key in its table argument"))?;
+                    table
+                        .columns
+                        .iter()
+                        .position(|column| column.name.eq_ignore_ascii_case(&key_name))
+                        .ok_or_else(|| EvalError::new("RELATEDTABLE needs the relationship key in its table argument"))?
                 };
                 let rows = table.rows.iter().filter(|row| row.get(row_position).is_some_and(|value| value.strict_eq(&key))).cloned().collect();
                 Ok(TableValue::new(table.columns, rows).with_lineage(lineage).with_column_lineage(table.column_lineage.clone()))
@@ -1870,6 +1883,12 @@ impl<'a> Evaluator<'a> {
     /// Whether a `CALCULATE` argument is a removal modifier (`ALL`, `REMOVEFILTERS`, `ALLEXCEPT`):
     /// those narrow the outer context first, whatever their position in the call.
     fn apply_filter(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
+        self.apply_filter_with(expr, filters, ctx, false)
+    }
+
+    /// `keep_existing` is set by `KEEPFILTERS`: its inner filter is validated against the merged
+    /// context, because the outer wrapper preserves the inherited restrictions.
+    fn apply_filter_with(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context, keep_existing: bool) -> Result<(), EvalError> {
         match expr {
             BoundExpr::Binary { op, left, right }
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge) =>
@@ -1940,7 +1959,18 @@ impl<'a> Evaluator<'a> {
                     .iter()
                     .map(|column_expr| self.resolve_column(column_expr).ok_or_else(|| EvalError::new("TREATAS needs column references")))
                     .collect::<Result<_, _>>()?;
-                self.reject_multi_column_table_filter(&resolved, &table.rows, Some(filters))?;
+                // Plain TREATAS replaces filters on its target columns; validate against that
+                // post-replacement context. KEEPFILTERS preserves the inherited restrictions.
+                let validation = if keep_existing {
+                    filters.clone()
+                } else {
+                    let mut effective = filters.clone();
+                    for (table, column) in &resolved {
+                        effective.filters.remove(&(*table, *column));
+                    }
+                    effective
+                };
+                self.reject_multi_column_table_filter(&resolved, &table.rows, Some(&validation))?;
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
                         return Err(EvalError::new("TREATAS needs column references"));
@@ -1987,7 +2017,7 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("KEEPFILTERS needs a filter"));
                 };
                 let mut narrowed = filters.clone();
-                self.apply_filter(inner, &mut narrowed, ctx)?;
+                self.apply_filter_with(inner, &mut narrowed, ctx, true)?;
                 for (key, keys) in narrowed.filters {
                     let merged = match filters.filters.get(&key) {
                         Some(existing) => fold_intersect(existing, &keys),
