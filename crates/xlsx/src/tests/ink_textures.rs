@@ -962,6 +962,64 @@ fn promotion_and_deferred_trace_past_the_limit_refuses_the_open() {
     }
 }
 
+/// Promoted and deferred pressure lists share the reader's total sample budget; a list past it
+/// is dropped with one warning while the trace and other extras stay.
+#[test]
+fn promoted_and_deferred_pressure_stays_within_the_sample_total() {
+    let anchor = Anchor { cell: CellRef::new(0, 0), dx: 0.0, dy: 0.0, width: 120.0, height: 60.0, mode: AnchorMode::Absolute };
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let image = |id, key: &str| Image { id, anchor, data: Arc::new(Vec::new()), mime: "image/png".into(), alt: fallback_descr(key) };
+    let trace = |key: &str| InkTrace {
+        anchor,
+        fill: Color::Auto,
+        line: Color::rgb(0x1F, 0x5F, 0xC9),
+        rotation: 0.0,
+        text: "0,0;1,0;2,0;3,0;4,0;5,0;6,0;7,0;8,0;9,0".into(),
+        style: InkStyle { key: Some(key.into()), ..Default::default() },
+    };
+    let extras = || InkExtras { texture: None, scale: None, tool: None, order: None, pressure: Some(vec![100; 6]) };
+
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.images.push(image(1, key));
+        sheet.images.push(image(2, key));
+    }
+    let data = InkSheetData { textures: Vec::new(), ink: [(key.to_string(), extras())].into(), traces: [(key.to_string(), trace(key))].into() };
+    crate::ink_sheet::PRESSURE_LIMIT_FOR_TEST.with(|c| c.set(Some(10)));
+    let outcome = crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("applies");
+    crate::ink_sheet::PRESSURE_LIMIT_FOR_TEST.with(|c| c.set(None));
+    assert_eq!(wb.sheets[0].shapes.len(), 2);
+    assert_eq!(wb.sheets[0].shapes[0].ink.as_ref().map(|i| i.pressure.len()), Some(6));
+    assert_eq!(wb.sheets[0].shapes[1].ink.as_ref().map(|i| i.pressure.len()), Some(0), "the second promotion drops pressure past the total");
+    assert!(outcome.warnings.iter().any(|w| w.contains("pressure")), "{:?}", outcome.warnings);
+
+    let keys = [key, "{22222222-2222-3333-4444-555555555555}"];
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        for (i, k) in keys.iter().enumerate() {
+            sheet.images.push(image(i as u32 + 1, k));
+        }
+    }
+    let mut ink = std::collections::BTreeMap::new();
+    let mut traces = std::collections::BTreeMap::new();
+    for k in keys {
+        ink.insert(k.to_string(), extras());
+        traces.insert(k.to_string(), trace(k));
+    }
+    let data = InkSheetData { textures: Vec::new(), ink, traces };
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(0)));
+    crate::ink_sheet::PRESSURE_LIMIT_FOR_TEST.with(|c| c.set(Some(10)));
+    let outcome = crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("defers within the pressure limit");
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    crate::ink_sheet::PRESSURE_LIMIT_FOR_TEST.with(|c| c.set(None));
+    assert!(outcome.warnings.iter().any(|w| w.contains("pressure")), "{:?}", outcome.warnings);
+    let pending: serde_json::Value = serde_json::from_str(wb.ink_pending.as_deref().expect("deferred records")).expect("JSON");
+    assert_eq!(pending.get("pressure").and_then(|p| p.as_object()).map_or(0, |m| m.len()), 1, "only one deferred list fits");
+    assert_eq!(pending.get("traces").and_then(|t| t.as_object()).map_or(0, |m| m.len()), 2, "both traces stay");
+}
+
 /// The deferred budget is checked against the serialized JSON length, not only the raw estimate:
 /// control characters escape to six bytes each, pushing the stored payload over the limit.
 #[test]

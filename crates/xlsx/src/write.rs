@@ -362,11 +362,11 @@ fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
     // The reader restores at most MAX_INK_PRESSURE_TOTAL partial pressure samples across the
     // sheet's ink rows; committing more would silently drop the excess on reopen, so the save is
     // refused before anything is written.
+    let pressure_limit = crate::ink_sheet::pressure_total_limit();
     let pressure_samples: usize = data.ink.values().filter_map(|e| e.pressure.as_ref()).map(Vec::len).sum();
-    if pressure_samples > crate::ink_sheet::MAX_INK_PRESSURE_TOTAL {
+    if pressure_samples > pressure_limit {
         return Err(IoError::TooLarge(format!(
-            "the stroke pressure lists total {pressure_samples} samples, more than the {} the reader restores",
-            crate::ink_sheet::MAX_INK_PRESSURE_TOTAL
+            "the stroke pressure lists total {pressure_samples} samples, more than the {pressure_limit} the reader restores"
         )));
     }
     // The reader keeps at most MAX_INK_ENTRIES metadata rows and MAX_INK_ENTRIES trace rows; a save

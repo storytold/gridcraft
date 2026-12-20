@@ -59,6 +59,21 @@ const MAX_KEY_CHARS: usize = 64;
 /// cannot allocate without bound. Far past any real drawing. The writer refuses a save past it
 /// so every sample the writer commits can be restored by the reader.
 pub(crate) const MAX_INK_PRESSURE_TOTAL: usize = 1_048_576;
+
+/// The pressure total limit, with a test hook so a test can exercise the cutoff with small lists.
+pub(crate) fn pressure_total_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = PRESSURE_LIMIT_FOR_TEST.with(std::cell::Cell::get) {
+        return limit;
+    }
+    MAX_INK_PRESSURE_TOTAL
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Smaller pressure-sample total for tests.
+    pub(crate) static PRESSURE_LIMIT_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
 /// The most bytes one `trace` row's JSON may decode to: enough for the model's longest stroke
 /// (20,000 points) with its full brush, without letting a hostile sheet allocate without bound.
 const MAX_INK_TRACE_BYTES: usize = 4 * 1024 * 1024;
@@ -310,6 +325,7 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
     // The store's total byte budget is spent as the sheet is read, so a sheet of many small
     // textures cannot grow the workbook past it any more than one huge texture can.
     let mut store_bytes = 0usize;
+    let pressure_limit = pressure_total_limit();
     let mut pressure_samples = 0usize;
     for row in rows.values() {
         let text = |col: u32| row.get(&col).map(String::as_str).unwrap_or("");
@@ -357,7 +373,7 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                                 .collect::<Vec<u16>>()
                         });
                     match samples {
-                        Some(samples) if pressure_samples.saturating_add(samples.len()) <= MAX_INK_PRESSURE_TOTAL => {
+                        Some(samples) if pressure_samples.saturating_add(samples.len()) <= pressure_limit => {
                             pressure_samples += samples.len();
                             Some(samples)
                         }
@@ -373,7 +389,7 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 };
                 if pressure_dropped {
                     warnings.push(format!(
-                        "the GridCraft ink sheet's pressure data for stroke {key} was malformed or past the {MAX_INK_PRESSURE_TOTAL}-sample limit; it was skipped and the stroke's other ink data was kept"
+                        "the GridCraft ink sheet's pressure data for stroke {key} was malformed or past the {pressure_limit}-sample limit; it was skipped and the stroke's other ink data was kept"
                     ));
                 }
                 let extras = InkExtras {
@@ -560,6 +576,18 @@ pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
     (!data.is_empty()).then_some(data)
 }
 
+/// A fresh shape key that is neither held nor reserved by an unconsumed trace key, recorded in
+/// `used` so later strokes cannot mint it again.
+fn fresh_shape_key(used: &mut std::collections::HashSet<String>, reserved: impl Fn(&str) -> bool, mut mint: impl FnMut() -> String) -> String {
+    loop {
+        let key = mint();
+        if !used.contains(&key) && !reserved(&key) {
+            used.insert(key.clone());
+            return key;
+        }
+    }
+}
+
 /// The bytes one recovered fallback picture clones from its trace and extras: the stroke's point
 /// text, the brush's texture id and pressure list, and the extra pressure row when present.
 fn recovery_bytes(trace: &InkTrace, extras: Option<&InkExtras>) -> usize {
@@ -609,11 +637,20 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
         .filter(|s| s.kind == ShapeKind::Ink && s.ink.is_some())
         .map(crate::drawing::creation_id)
         .collect();
+    let pressure_limit = pressure_total_limit();
+    let mut pressure_samples: usize = wb
+        .sheets
+        .iter()
+        .flat_map(|s| s.shapes.iter())
+        .filter_map(|s| s.ink.as_ref().map(|ink| (s, ink)))
+        .filter(|(s, ink)| !ink.pressure.is_empty() && ink.pressure.len() < stroke_point_count(s))
+        .fold(0usize, |total, (_, ink)| total.saturating_add(ink.pressure.len()));
     let mut outcome = RecoveryOutcome::default();
     let limit = recovered_bytes_limit();
     let mut recovered = 0usize;
     let mut over_budget = false;
     let mut over_trace_rows = false;
+    let mut over_pressure = false;
     let mut deferred_keys = std::collections::BTreeSet::new();
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
@@ -685,13 +722,30 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             let shape_key = if used.insert(key.clone()) {
                 key.clone()
             } else {
-                let fresh = gridcraft_model::ink_creation_id_free(|k| used.contains(k));
-                used.insert(fresh.clone());
+                let fresh = fresh_shape_key(&mut used, |k| traces.contains_key(k), || gridcraft_model::ink_creation_id(None));
                 if let Some(ink) = shape.ink.as_mut() {
                     ink.key = Some(fresh.clone());
                 }
                 fresh
             };
+            let shape_samples = shape
+                .ink
+                .as_ref()
+                .filter(|ink| !ink.pressure.is_empty() && ink.pressure.len() < stroke_point_count(&shape))
+                .map_or(0, |ink| ink.pressure.len());
+            if pressure_samples.saturating_add(shape_samples) > pressure_limit {
+                if let Some(ink) = shape.ink.as_mut() {
+                    ink.pressure.clear();
+                }
+                if !over_pressure {
+                    over_pressure = true;
+                    outcome.warnings.push(format!(
+                        "the GridCraft ink sheet's pressure data past the {pressure_limit}-sample limit was dropped; the recovered stroke's trace and other extras were kept"
+                    ));
+                }
+            } else {
+                pressure_samples = pressure_samples.saturating_add(shape_samples);
+            }
             trace_keys.insert(shape_key);
             sheet.shapes.push(shape);
         }
@@ -725,7 +779,15 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
         }
         if let Some(mut extras) = extras {
             if let Some(list) = extras.pressure.take() {
-                deferred.pressure.insert(key.clone(), list);
+                if pressure_samples.saturating_add(list.len()) <= pressure_limit {
+                    pressure_samples = pressure_samples.saturating_add(list.len());
+                    deferred.pressure.insert(key.clone(), list);
+                } else if !over_pressure {
+                    over_pressure = true;
+                    outcome.warnings.push(format!(
+                        "the GridCraft ink sheet's deferred pressure data past the {pressure_limit}-sample limit was dropped; the trace and other extras were kept"
+                    ));
+                }
             }
             deferred.ink.insert(key, extras);
         }
@@ -763,7 +825,7 @@ fn apply_extras(shape: &mut Shape, extras: &InkExtras) {
 
 #[cfg(test)]
 mod tests {
-    use super::{fallback_descr, fallback_key, join_base64};
+    use super::{fallback_descr, fallback_key, fresh_shape_key, join_base64};
 
     /// Base64 chunks are joined only while they fit the byte cap, so an over-long payload is
     /// refused while it is collected rather than after its string is built.
@@ -774,6 +836,16 @@ mod tests {
         assert_eq!(join_base64(["AAAA", "AAAA", "A"].into_iter(), 6), None);
         assert_eq!(join_base64(["AAAAA", "AAAA"].into_iter(), 6), None, "refused as soon as the cap is passed");
         assert_eq!(join_base64(std::iter::empty(), 6).as_deref(), Some(""));
+    }
+
+    /// A minted replacement key skips both held keys and keys reserved by unconsumed traces.
+    #[test]
+    fn a_minted_shape_key_avoids_used_and_reserved_trace_keys() {
+        let mut used: std::collections::HashSet<String> = ["A".to_string()].into();
+        let mut offered = ["A", "K", "X"].into_iter();
+        let key = fresh_shape_key(&mut used, |k| k == "K", || offered.next().unwrap().to_string());
+        assert_eq!(key, "X");
+        assert!(used.contains("X"));
     }
 
     /// The fallback picture's `descr` names a canonical stroke key; any other alt text is not one.
