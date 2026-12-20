@@ -119,6 +119,7 @@ fn draw_label(
     default_dy: f64,
     base_anchor: Option<(f64, f64)>,
     center_anchor: Option<(f64, f64)>,
+    inside_anchor: Option<(f64, f64)>,
     out: (f64, f64),
     x: f64,
     y: f64,
@@ -150,7 +151,8 @@ fn draw_label(
     };
     let (dx, dy, align, valign) = match label.position {
         Some("outsideEnd") => (out.0, out.1, align_out.0, align_out.1),
-        Some("insideEnd") => (-out.0 * 0.25, -out.1 * 0.25, HAlign::Center, VAlign::Middle),
+        Some("insideEnd") => inside_anchor
+            .map_or((-out.0 * 0.25, -out.1 * 0.25, HAlign::Center, VAlign::Middle), |(ix, iy)| (ix - x, iy - y, HAlign::Center, VAlign::Middle)),
         Some("insideBase") => {
             base_anchor.map_or((0.0, default_dy, HAlign::Center, VAlign::Middle), |(bx, by)| (bx - x, by - y, HAlign::Center, VAlign::Middle))
         }
@@ -582,7 +584,7 @@ fn bars(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d) 
                 let (raw_base, raw_top) = raw_spans.get(si).and_then(|row| row.get(j)).copied().unwrap_or((0.0, base));
                 let percentage = pct.then_some(raw_top - raw_base);
                 let key = data.series.get(si).map_or(TEXT, |s| s.color);
-                draw_label(ctx, chart, data, &cats, si, j, base, percentage, -2.0, Some((bx, by)), None, out, x, y, key, None);
+                draw_label(ctx, chart, data, &cats, si, j, base, percentage, -2.0, Some((bx, by)), None, None, out, x, y, key, None);
             }
         }
     }
@@ -732,7 +734,25 @@ fn lines(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 let at = if chart.format.x_axis.reversed { n - 1 - j } else { j };
                 let [x, y] = projection.project((at as f64 + 0.5) / n as f64, v, depth);
                 let (base, top) = raw.get(si).and_then(|row| row.get(j)).copied().unwrap_or((0.0, value));
-                draw_label(ctx, chart, data, &cats, si, j, value, pct.then_some(top - base), -4.0, None, None, (0.0, -4.0), x, y, s.color, None);
+                draw_label(
+                    ctx,
+                    chart,
+                    data,
+                    &cats,
+                    si,
+                    j,
+                    value,
+                    pct.then_some(top - base),
+                    -4.0,
+                    None,
+                    None,
+                    None,
+                    (0.0, -4.0),
+                    x,
+                    y,
+                    s.color,
+                    None,
+                );
             }
         }
     }
@@ -778,7 +798,25 @@ fn areas(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 let Some(value) = s.values.get(sj).copied().flatten() else { continue };
                 let [x, y] = projection.project((j as f64 + 0.5) / n as f64, top, depth);
                 let (base, top) = raw.get(si).and_then(|row| row.get(sj)).copied().unwrap_or((0.0, value));
-                draw_label(ctx, chart, data, &cats, si, sj, value, pct.then_some(top - base), -4.0, None, None, (0.0, -4.0), x, y, s.color, None);
+                draw_label(
+                    ctx,
+                    chart,
+                    data,
+                    &cats,
+                    si,
+                    sj,
+                    value,
+                    pct.then_some(top - base),
+                    -4.0,
+                    None,
+                    None,
+                    None,
+                    (0.0, -4.0),
+                    x,
+                    y,
+                    s.color,
+                    None,
+                );
             }
         }
     }
@@ -820,6 +858,7 @@ fn pie3d(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, td: &Chart3d)
                 0.0,
                 None,
                 Some((area.cx() as f64 + rx as f64 * 0.65 * mid.sin() as f64, area.cy() as f64 - ry as f64 * 0.65 * mid.cos() as f64)),
+                Some((area.cx() as f64 + rx as f64 * 0.82 * mid.sin() as f64, area.cy() as f64 - ry as f64 * 0.82 * mid.cos() as f64)),
                 (6.0 * mid.sin() as f64, -6.0 * mid.cos() as f64),
                 x as f64,
                 y as f64,
