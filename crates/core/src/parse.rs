@@ -141,9 +141,13 @@ fn spellings(n: f64, sys: DateSystem) -> Vec<String> {
         let mon = MON.get(m.saturating_sub(1) as usize).copied().unwrap_or("Jan");
         let (h, mi, s) = (dt.hour, dt.minute, dt.second);
         let (h12, ap) = (if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" });
-        let times = [format!("{h}:{mi:02}"), format!("{h}:{mi:02}:{s:02}"), format!("{h12}:{mi:02} {ap}"), format!("{h12}:{mi:02}:{s:02} {ap}")];
+        // Seconds with any fraction the serial carries (`10:30:15,5` in de-DE is `10:30:15.5`).
+        let ms = dt.milli;
+        let sec = if ms == 0 { format!("{s:02}") } else { format!("{s:02}.{}", format!("{ms:03}").trim_end_matches('0')) };
+        let times = [format!("{h}:{mi:02}"), format!("{h}:{mi:02}:{sec}"), format!("{h12}:{mi:02} {ap}"), format!("{h12}:{mi:02}:{sec} {ap}")];
         let dates = [format!("{m}/{d}/{y}"), format!("{y:04}-{m:02}-{d:02}"), format!("{d}-{mon}-{y}"), format!("{d}-{mon}"), format!("{mon}-{y}")];
-        if n >= 1.0 {
+        // Serial 0 is a real day in the 1904 system (1 January 1904).
+        if n >= 1.0 || sys == DateSystem::D1904 {
             out.extend(dates.iter().cloned());
             if n.fract() != 0.0 {
                 out.extend(dates.iter().flat_map(|date| times.iter().map(move |t| format!("{date} {t}"))));
@@ -152,7 +156,7 @@ fn spellings(n: f64, sys: DateSystem) -> Vec<String> {
             out.extend(times.iter().cloned());
         }
         let total = (n * 24.0).floor();
-        out.push(format!("{total}:{mi:02}:{s:02}"));
+        out.push(format!("{total}:{mi:02}:{sec}"));
     }
     out.push(format!("{n}"));
     out
@@ -862,6 +866,13 @@ mod tests {
         assert_eq!(c("3 €", "de-DE").as_deref(), Some("3"));
         assert_eq!(c("0,50 €", "de-DE").as_deref(), Some("0.5"));
         assert_eq!(c("£5", "en-GB").as_deref(), Some("5"));
+        // Fractional seconds keep their value and time format.
+        let t = c("10:30:15,5", "de-DE").unwrap();
+        assert_eq!(parse_input(&t, DateSystem::D1900), parse_input_in("10:30:15,5", DateSystem::D1900, find("de-DE").unwrap()));
+        // The first day of the 1904 system stays a date.
+        let fr = find("fr-FR").unwrap();
+        let t = canonical_typed_input("1 janvier 1904", DateSystem::D1904, fr).unwrap();
+        assert_eq!(parse_input(&t, DateSystem::D1904), parse_input_in("1 janvier 1904", DateSystem::D1904, fr));
         // `.` groups in de-DE, so `1.5e3` isn't 1 and 5e3; `1,5e3` is the German spelling of 1500.
         assert_eq!(c("1.5e3", "de-DE").as_deref(), Some("'1.5e3"));
         assert_eq!(c("1,5e3", "de-DE").map(|t| parse_input(&t, DateSystem::D1900).value), Some(Value::Number(1500.0)));
@@ -890,8 +901,8 @@ mod tests {
             for s in inputs {
                 let regional = parse_input_in(s, DateSystem::D1900, r);
                 match canonical_typed_input(s, DateSystem::D1900, r) {
-                    // Forced text: the cell keeps what was typed rather than a guessed number.
-                    Some(t) if t.starts_with('\'') => {}
+                    // Forced text only where the region read text: a regional number or date is never lost.
+                    Some(t) if t.starts_with('\'') => assert!(!matches!(regional.value, Value::Number(_)), "{s:?} in {} → {t:?}", r.tag),
                     Some(t) => {
                         let canonical = parse_input(&t, DateSystem::D1900);
                         assert_eq!(canonical.value, regional.value, "{s:?} in {} → {t:?}", r.tag);
