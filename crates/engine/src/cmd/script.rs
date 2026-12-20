@@ -1892,15 +1892,23 @@ mod tests {
         let scripts = inside.join("scripts");
         std::fs::create_dir_all(&scripts).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        // The write root contains the read root: the retained read-root handle would sit inside a
-        // broader write root, so a rename of the read root after the check could move the save
-        // outside it. The arrangement is refused instead.
-        let roots = AutomationRoots::new(Some(&inside), Some(&base)).unwrap().unwrap();
+        // The write root is nested in the read root: the save is anchored in the write root and
+        // the read root must see the same directory. Swapping a component below the checked path
+        // must not move the save outside the write root.
+        let read_root = base.join("in");
+        let write_root = read_root.join("out");
+        let scripts = write_root.join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let roots = AutomationRoots::new(Some(&read_root), Some(&write_root)).unwrap().unwrap();
         let mut s = Session::new();
         s.scripts_dir = Some(scripts.display().to_string());
-        let error = confine(Some(&roots), || allowed_store(&s, true)).unwrap_err().to_string();
-        assert!(error.contains("is inside the write root"), "{error}");
-        assert!(!outside.join("second.json").exists());
+        let store = confine(Some(&roots), || allowed_store(&s, true)).unwrap();
+        store.save("Kept", SCRIPT).unwrap();
+        std::fs::rename(&write_root, read_root.join("retained-out")).unwrap();
+        std::os::unix::fs::symlink(&outside, &write_root).unwrap();
+        store.save("Second", SCRIPT).unwrap();
+        assert!(!outside.join("second.json").exists(), "the save followed the swapped write-root component");
+        assert!(read_root.join("retained-out/scripts/second.json").is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 

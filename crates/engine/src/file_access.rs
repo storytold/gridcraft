@@ -347,25 +347,21 @@ pub(crate) fn open_script_dir(path: &str, write: bool) -> Result<Option<cap_std:
         return cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority()).map(Some).map_err(|e| format!("{path}: {e}"));
     };
     if write {
-        // Verify write authority, but open and create through the retained read-root handle: a
-        // save lists the folder first, and both the read and the write side must see the same
-        // directory.
-        let (write_root, _) = roots.checked(path, Access::Write)?;
-        let (root, relative) = roots.checked(path, Access::Read)?;
-        // A write root broader than the read root would let a rename of the read root after the
-        // checks move this retained save outside the write root. Refuse that arrangement; an
-        // equal or nested write root keeps the read root's authority.
-        if root.resolved != write_root.resolved && root.resolved.starts_with(&write_root.resolved) {
-            return Err(format!(
-                "automation path rejected: the read root {} is inside the write root {}; the scripts folder cannot be saved from that arrangement",
-                root.shown.display(),
-                write_root.shown.display()
-            ));
+        let (write_root, write_relative) = roots.checked(path, Access::Write)?;
+        let (read_root, read_relative) = roots.checked(path, Access::Read)?;
+        if !write_relative.as_os_str().is_empty() {
+            write_root.dir.create_dir_all(&write_relative).map_err(|e| format!("{path}: {e}"))?;
         }
-        if !relative.as_os_str().is_empty() {
-            root.dir.create_dir_all(&relative).map_err(|e| format!("{path}: {e}"))?;
+        // The save is anchored in the write root, so a later swap below the checked pathname
+        // cannot move it outside the write root.
+        let write_dir = open_pinned(write_root, &write_relative).map_err(|e| format!("{path}: {e}"))?;
+        // Reads and saves must see the same folder. A probe created through the write handle and
+        // observed through the read handle catches a component swapped between the two checks.
+        let read_dir = open_pinned(read_root, &read_relative).map_err(|e| format!("{path}: {e}"))?;
+        if read_root.resolved != write_root.resolved && !same_directory(&read_dir, &write_dir) {
+            return Err(format!("automation path rejected: the read and write roots resolve {path} to different folders"));
         }
-        return open_pinned(root, &relative).map(Some).map_err(|e| format!("{path}: {e}"));
+        return Ok(Some(write_dir));
     }
     let (root, relative) = roots.checked(path, Access::Read)?;
     match open_pinned(root, &relative) {
@@ -373,6 +369,22 @@ pub(crate) fn open_script_dir(path: &str, write: bool) -> Result<Option<cap_std:
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{path}: {e}")),
     }
+}
+
+/// Proves two handles name the same directory: a probe created through one is visible through the
+/// other. A pathname check cannot do this, because the path can be replaced between the checks.
+#[cfg(not(target_arch = "wasm32"))]
+fn same_directory(read: &cap_std::fs::Dir, write: &cap_std::fs::Dir) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let probe = format!(".gridcraft-identity-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    let Ok(file) = write.open_with(&probe, &options) else { return false };
+    drop(file);
+    let same = read.metadata(&probe).is_ok();
+    let _ = write.remove_file(&probe);
+    same
 }
 
 #[cfg(not(target_arch = "wasm32"))]

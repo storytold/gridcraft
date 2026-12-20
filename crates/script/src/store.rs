@@ -147,47 +147,32 @@ impl ScriptStore {
         }
     }
 
-    /// Serializes saves across desktop and CLI processes on this folder. The lock is a file
-    /// `list` ignores; a lock older than a minute is a crashed save's leftover.
+    /// Serializes saves across desktop and CLI processes on this folder. The file persists;
+    /// the OS advisory lock on it is released when the holder closes it or exits, so a crashed
+    /// save leaves no stale lock and no process deletes another's lock.
     #[cfg(not(target_arch = "wasm32"))]
     fn lock(&self) -> Result<StoreLock, StoreError> {
         use std::time::Duration;
         const NAME: &str = ".gridcraft-scripts.lock";
-        if matches!(self.folder, Folder::Path) {
-            std::fs::create_dir_all(&self.root)?;
-        }
-        for _ in 0..200 {
-            let created = match &self.folder {
-                Folder::Pinned(dir) => {
-                    let mut options = cap_std::fs::OpenOptions::new();
-                    options.write(true).create_new(true);
-                    dir.open_with(NAME, &options).map(|_| ())
-                }
-                Folder::Absent => return Err(StoreError::NoFolder),
-                Folder::Path => std::fs::OpenOptions::new().write(true).create_new(true).open(self.root.join(NAME)).map(|_| ()),
-            };
-            match created {
-                Ok(()) => return Ok(StoreLock { store: self.clone() }),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if self.lock_is_stale(NAME) {
-                        let _ = self.remove_at(Path::new(NAME));
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => return Err(StoreError::Io(e)),
+        let file = match &self.folder {
+            Folder::Pinned(dir) => {
+                let mut options = cap_std::fs::OpenOptions::new();
+                options.read(true).write(true).create(true);
+                dir.open_with(NAME, &options).map_err(StoreError::Io)?.into_std()
+            }
+            Folder::Absent => return Err(StoreError::NoFolder),
+            Folder::Path => {
+                std::fs::create_dir_all(&self.root)?;
+                std::fs::OpenOptions::new().read(true).write(true).create(true).open(self.root.join(NAME))?
+            }
+        };
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(StoreLock { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+                Err(std::fs::TryLockError::Error(e)) => return Err(StoreError::Io(e)),
             }
         }
-        Err(StoreError::Io(std::io::Error::new(std::io::ErrorKind::WouldBlock, "another save is still in progress")))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn lock_is_stale(&self, name: &str) -> bool {
-        let modified = match &self.folder {
-            Folder::Pinned(dir) => dir.metadata(name).ok().and_then(|m| m.modified().ok()).map(|t| t.into_std()),
-            Folder::Absent => None,
-            Folder::Path => std::fs::metadata(self.root.join(name)).ok().and_then(|m| m.modified().ok()),
-        };
-        modified.and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(60))
     }
 
     /// The folder's entry names, without following symlinks; `.json` and `.osts` both scan this.
@@ -625,16 +610,16 @@ pub fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
 /// store wrote.
 const MAX_RECORD_BYTES: usize = 2 * crate::osts::MAX_OSTS_BYTES;
 
-/// Holds a scripts-folder save lock; dropping it releases the lock file.
+/// Holds the OS advisory lock on the scripts folder's save lock file.
 #[cfg(not(target_arch = "wasm32"))]
 struct StoreLock {
-    store: ScriptStore,
+    _file: std::fs::File,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for StoreLock {
     fn drop(&mut self) {
-        let _ = self.store.remove_at(Path::new(".gridcraft-scripts.lock"));
+        let _ = self._file.unlock();
     }
 }
 
@@ -812,16 +797,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_save_lock_does_not_block() {
-        let s = store("stale-lock");
+    fn a_persistent_lock_file_does_not_block_a_save() {
+        let s = store("persistent-lock");
         std::fs::create_dir_all(s.root()).unwrap();
         let lock = s.root().join(".gridcraft-scripts.lock");
         std::fs::write(&lock, b"").unwrap();
-        let file = std::fs::File::options().write(true).open(&lock).unwrap();
-        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)).unwrap();
-        drop(file);
         s.save("Band", &code("1")).unwrap();
-        assert!(!lock.exists(), "the stale lock was removed");
+        assert!(lock.exists(), "the advisory lock file persists and is reused");
     }
 
     #[test]
