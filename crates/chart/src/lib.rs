@@ -146,12 +146,16 @@ pub struct Drawing {
     pub prims: Vec<Prim>,
     /// `owners[i]` is the index into [`crate::ChartData::series`] of the series that drew `prims[i]`.
     pub owners: Vec<Option<usize>>,
+    /// Indices into `prims` of axis tick marks (as opposed to axis baseline and separator lines),
+    /// so hit testing can tell a tick's own colour from an axis line that shares it.
+    #[serde(default)]
+    pub ticks: Vec<usize>,
 }
 
 impl Drawing {
     /// A drawing in which no primitive belongs to a series.
     pub fn unowned(prims: Vec<Prim>) -> Self {
-        Self { owners: vec![None; prims.len()], prims }
+        Self { owners: vec![None; prims.len()], prims, ticks: Vec::new() }
     }
 
     /// The series that owns `prims[index]`, if any.

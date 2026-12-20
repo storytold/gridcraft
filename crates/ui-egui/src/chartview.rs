@@ -491,13 +491,17 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                     .contains(&Some(*color))
                 {
                     // A tick's own colour names its axis role regardless of orientation: tick
-                    // marks run perpendicular to the baseline they belong to.
-                    let x_tick = chart.format.x_axis.tick_line.color == Some(*color);
-                    let y_tick = chart.format.y_axis.tick_line.color == Some(*color);
-                    match (x_tick, y_tick) {
-                        (true, false) => return remember(ChartElement::XAxis),
-                        (false, true) => return remember(ChartElement::YAxis),
-                        _ => {}
+                    // marks run perpendicular to the baseline they belong to. Only actual tick
+                    // primitives get that precedence; a baseline whose colour happens to match
+                    // the other axis's tick colour keeps its orientation rule.
+                    if drawing.ticks.contains(&index) {
+                        let x_tick = chart.format.x_axis.tick_line.color == Some(*color);
+                        let y_tick = chart.format.y_axis.tick_line.color == Some(*color);
+                        match (x_tick, y_tick) {
+                            (true, false) => return remember(ChartElement::XAxis),
+                            (false, true) => return remember(ChartElement::YAxis),
+                            _ => {}
+                        }
                     }
                     // Axis roles are semantic: the x role is the category axis and the y role the
                     // value axis. Horizontal bars swap their drawn orientation (x vertical, y
@@ -1737,8 +1741,11 @@ mod selection_tests {
     #[test]
     fn marks_follow_ownership_when_two_series_share_a_colour() {
         let color = [30, 100, 180, 255];
-        let drawing =
-            Drawing { prims: vec![bar(2.0, color), bar(14.0, color), tile(20.0), tile(26.0)], owners: vec![Some(0), Some(1), Some(1), Some(1)] };
+        let drawing = Drawing {
+            prims: vec![bar(2.0, color), bar(14.0, color), tile(20.0), tile(26.0)],
+            owners: vec![Some(0), Some(1), Some(1), Some(1)],
+            ticks: Vec::new(),
+        };
         let first = series_selection_marks(&drawing, &[color], 0);
         assert_eq!(first.len(), 1, "series 0 is marked on its own bar only: {first:?}");
         let second = series_selection_marks(&drawing, &[color], 1);
@@ -1860,6 +1867,83 @@ mod selection_tests {
                 element_at(ui, wb, 0, &chart, rect, value_tick_pt),
                 ChartElement::YAxis,
                 "an explicitly coloured horizontal bar value tick selects the y role"
+            );
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn axis_baselines_ignore_cross_axis_tick_colour_collisions() {
+        use super::*;
+        use gridcraft_engine::Session;
+        use serde_json::json;
+        let mut session = Session::new();
+        session.new_workbook();
+        session.execute("range.setValues", json!({"range":"A1","values":[["Category","Values"],["A",10],["B",30]]})).unwrap();
+        session.execute("insert.chart", json!({"type":"column","range":"A1:B3"})).unwrap();
+        let wb = &session.doc().unwrap().wb;
+        let mut chart = wb.active().unwrap().charts[0].clone();
+        chart.title = None;
+        chart.legend = gridcraft_engine::model::LegendPos::None;
+        chart.gridlines = false;
+        chart.data_labels = false;
+        chart.format.x_axis.major_tick = None;
+        chart.format.x_axis.minor_tick = None;
+        chart.format.y_axis.major_tick = None;
+        chart.format.y_axis.minor_tick = None;
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(chart.anchor.width, chart.anchor.height));
+            let baseline_point = |chart: &gridcraft_engine::model::Chart, color: [u8; 4], horizontal: bool| {
+                let data = gridcraft_chart::resolve(wb, 0, chart);
+                let drawing = gridcraft_chart::render_drawing(
+                    chart,
+                    &data,
+                    chart.anchor.width,
+                    chart.anchor.height,
+                    &EguiMeasure { painter: ui.painter(), z: 1.0 },
+                );
+                drawing
+                    .prims
+                    .iter()
+                    .find_map(|prim| match prim {
+                        Prim::Line { pts, color: actual, .. } if *actual == color && pts.len() == 2 => {
+                            let span_x = (pts[1][0] - pts[0][0]).abs();
+                            let span_y = (pts[1][1] - pts[0][1]).abs();
+                            let horizontal_line = span_x > span_y;
+                            (horizontal_line == horizontal && span_x.max(span_y) > 20.0)
+                                .then(|| pos2((pts[0][0] + pts[1][0]) / 2.0, (pts[0][1] + pts[1][1]) / 2.0))
+                        }
+                        _ => None,
+                    })
+                    .expect("the axis baseline")
+            };
+            // The category baseline shares the y tick colour while the x tick colour is unset:
+            // the click must still follow the baseline's orientation and select the x role.
+            let category_colour = [10, 20, 30, 255];
+            chart.format.x_axis.line.color = Some(category_colour);
+            chart.format.x_axis.line.width = Some(1.5);
+            chart.format.x_axis.tick_line.color = None;
+            chart.format.y_axis.line.color = None;
+            chart.format.y_axis.line.width = None;
+            chart.format.y_axis.tick_line.color = Some(category_colour);
+            let category_pt = baseline_point(&chart, category_colour, true);
+            assert_eq!(
+                element_at(ui, wb, 0, &chart, rect, category_pt),
+                ChartElement::XAxis,
+                "the category baseline selects the x role even when it matches the y tick colour"
+            );
+            // And the value baseline sharing the x tick colour selects the y role.
+            let value_colour = [40, 50, 60, 255];
+            chart.format.y_axis.line.color = Some(value_colour);
+            chart.format.y_axis.line.width = Some(1.5);
+            chart.format.y_axis.tick_line.color = None;
+            chart.format.x_axis.tick_line.color = Some(value_colour);
+            let value_pt = baseline_point(&chart, value_colour, false);
+            assert_eq!(
+                element_at(ui, wb, 0, &chart, rect, value_pt),
+                ChartElement::YAxis,
+                "the value baseline selects the y role even when it matches the x tick colour"
             );
         });
         output.textures_delta.clear();

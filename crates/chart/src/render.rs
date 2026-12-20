@@ -216,6 +216,8 @@ struct Ctx<'a> {
     /// Index ranges of the primitives one series emitted, as `(first, one past last, series)`:
     /// what [`Drawing::owners`] is built from, so the UI selects a series by ownership.
     series_ranges: Vec<(usize, usize, usize)>,
+    /// Indices of axis tick marks in `out`, kept in [`Drawing::ticks`] after finalize.
+    ticks: Vec<usize>,
 }
 
 #[cfg(test)]
@@ -601,7 +603,16 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         return Drawing::default();
     }
     let data = sanitized(data);
-    let mut ctx = Ctx { out: Vec::new(), m, format: &chart.format, size: [w, h], plot: None, pattern_ranges: Vec::new(), series_ranges: Vec::new() };
+    let mut ctx = Ctx {
+        out: Vec::new(),
+        m,
+        format: &chart.format,
+        size: [w, h],
+        plot: None,
+        pattern_ranges: Vec::new(),
+        series_ranges: Vec::new(),
+        ticks: Vec::new(),
+    };
     let area_style = &chart.format.chart_area;
     let border = area_style.border_width.or(chart.format.border_width).unwrap_or(1.0);
     let chart_fill = area_style
@@ -656,7 +667,8 @@ fn owned(ctx: Ctx, w: f32, h: f32) -> Drawing {
         .iter()
         .map(|&before| ctx.series_ranges.iter().find(|&&(from, to, _)| before >= from && before < to).map(|&(_, _, series)| series))
         .collect();
-    Drawing { prims, owners }
+    let ticks = kept.iter().enumerate().filter_map(|(after, before)| ctx.ticks.contains(before).then_some(after)).collect();
+    Drawing { prims, owners, ticks }
 }
 
 fn draw_kind(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {

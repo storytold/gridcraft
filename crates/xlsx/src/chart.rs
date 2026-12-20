@@ -2316,8 +2316,9 @@ impl PictureSink for PictureRids {
 }
 
 /// The sink for a classic chart part: `xl/charts/_rels/chartN.xml.rels` relationships to
-/// `xl/media/imageN.ext` parts. A chart part owns its media file: the same bytes embedded by two
-/// charts become two media parts, while repeated fills of one chart share a relationship.
+/// `xl/media/imageN.ext` parts. Identical bytes share one media part across charts through
+/// `Out::image_part`; each chart keeps its own relationship, and repeated fills of one chart
+/// share a relationship.
 pub(crate) struct ChartMedia<'a> {
     out: &'a mut crate::write::Out,
     rels: &'a mut crate::write::Rels,

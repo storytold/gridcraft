@@ -204,10 +204,14 @@ fn tick(ctx: &mut Ctx, x: f32, y: f32, horizontal_axis: bool, kind: Option<&str>
         Some("cross") => (3.0, 3.0),
         _ => return,
     };
+    let start = ctx.out.len();
     if horizontal_axis {
         ctx.vline(x, y - inside, y + outside, color, width);
     } else {
         ctx.hline(x - outside, x + inside, y, color, width);
+    }
+    if ctx.out.len() > start {
+        ctx.ticks.push(start);
     }
 }
 
