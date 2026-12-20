@@ -149,7 +149,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (queue, requests) = std::sync::mpsc::channel();
         app.control_rx = Some(requests);
-        let mut poll = |call: &mut Pending, hidden| call.poll_page(hidden, || control::poll(&mut app, &ctx));
+        let mut poll = |call: &mut Pending, hidden| call.poll_page(hidden, || control::poll_hidden_tab(&mut app, &ctx));
         let write =
             |input: &str| Pending::enqueue(&queue, "engine.execute", json!({"command": "cell.set", "params": {"cell": "A1", "input": input}}));
 
@@ -166,6 +166,43 @@ mod tests {
 
         let mut inspect = Pending::enqueue(&queue, "document.inspect", json!({})).ok_or("inspect not queued")?;
         assert_eq!(poll(&mut inspect, true).ok_or("inspect waited for a frame")?["result"]["dirty"], true);
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_input_cannot_follow_a_workbook_switch_into_the_next_frame() -> Result<(), &'static str> {
+        let mut session = Session::new();
+        session.new_workbook();
+        session.new_workbook();
+        assert_ne!(session.active_index(), 0);
+        let mut app = SheetApp::new(session, Default::default());
+        let ctx = egui::Context::default();
+        let (queue, requests) = std::sync::mpsc::channel();
+        app.control_rx = Some(requests);
+        let send = |method: &str, params| Pending::enqueue(&queue, method, params).ok_or("queue closed");
+
+        // The tab hides before the next frame. A later command drains the same queue.
+        let mut delete = send("ui.key", json!({"key": "Delete"}))?;
+        assert_eq!(delete.poll_page(false, || control::poll_hidden_tab(&mut app, &ctx)), None);
+        let click = send("ui.click", json!({"x": 20, "y": 30}))?;
+        let mut switch = send("window.activate", json!({"index": 0}))?;
+        let reply = switch.poll_page(true, || control::poll_hidden_tab(&mut app, &ctx)).ok_or("switch waited for a frame")?;
+        assert_eq!(reply["ok"], true);
+        assert_eq!(app.session.active_index(), 0);
+        for mut input in [delete, click] {
+            let reply = input.poll().ok_or("missing input reply")?;
+            assert_eq!(reply["ok"], false);
+            assert!(reply["error"].as_str().is_some_and(|e| e.contains("hidden tab")), "{reply}");
+        }
+        let mut raw = egui::RawInput::default();
+        app.raw_input_hook(&ctx, &mut raw);
+        assert!(raw.events.is_empty(), "no input should reach the newly active workbook");
+
+        let mut visible = send("ui.key", json!({"key": "Delete"}))?;
+        control::poll(&mut app, &ctx);
+        assert_eq!(visible.poll().ok_or("missing visible reply")?["ok"], true);
+        app.raw_input_hook(&ctx, &mut raw);
+        assert!(raw.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Delete, pressed: true, .. })));
         Ok(())
     }
 

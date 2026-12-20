@@ -106,7 +106,7 @@ pub fn start() {
                         // Borrow only for the synchronous drain. If the runner is busy the
                         // request stays queued for the next poll or frame.
                         if let Some(mut shell) = api_runner.app_mut::<WebShell>() {
-                            gridcraft_ui_egui::control::poll(&mut shell.app, ctx);
+                            gridcraft_ui_egui::control::poll_hidden_tab(&mut shell.app, ctx);
                             shell.store_preferences();
                             shell.sync_host();
                         }

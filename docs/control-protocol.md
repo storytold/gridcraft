@@ -88,6 +88,10 @@ connection; nothing sent after it runs. Blank lines are skipped.
 | `ui.resize` / `ui.focus` | `{width, height}` | Window control |
 | `app.open` / `app.save` / `app.quit` | `{path, password?}` / `{path?}` | Files and lifetime. `password` opens a password-protected workbook; without it, such a workbook returns an error (never a dialog) |
 
+When GridCraft processes `window.gridcraft.request` between frames in a hidden tab, it rejects
+keyboard, text and pointer input, even if sent while the tab was visible. Show the tab and
+check the active workbook before retrying. Workbook commands and inspection still run while hidden.
+
 ### Screenshot budgets
 
 `ui.screenshot` keeps up to four requests outstanding. Each admitted request reserves the largest

@@ -574,6 +574,15 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
 
 /// Drains queued control requests, drops requests whose client stopped waiting, handles immediate outcomes and admits screenshots, then requests a repaint while synthetic input remains.
 pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
+    poll_queue(app, ctx, false);
+}
+
+/// Drain between frames in a hidden browser tab, refusing input that needs a UI pass.
+pub fn poll_hidden_tab(app: &mut SheetApp, ctx: &egui::Context) {
+    poll_queue(app, ctx, true);
+}
+
+fn poll_queue(app: &mut SheetApp, ctx: &egui::Context, hidden_tab: bool) {
     let Some(rx) = app.control_rx.take() else { return };
     // A hidden browser tab can poll the queue without a frame to drain screenshots.
     if app.shots.in_flight() {
@@ -585,7 +594,15 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
         if !req.take() {
             continue;
         }
-        let outcome = handle(app, ctx, &req.method, &req.params);
+        // Check at dispatch: the tab may have been visible when this request was sent.
+        // Raw events wait for a UI pass and would follow a later workbook switch.
+        let outcome = if hidden_tab
+            && matches!(req.method.as_str(), "ui.key" | "ui.text" | "ui.move" | "ui.click" | "ui.drag" | "ui.cell.click" | "ui.cell.drag")
+        {
+            err("Input cannot be queued in a hidden tab. Show the tab and retry on the intended workbook.")
+        } else {
+            handle(app, ctx, &req.method, &req.params)
+        };
         match outcome {
             Outcome::Done(v) => {
                 let _ = req.reply.send(v);
