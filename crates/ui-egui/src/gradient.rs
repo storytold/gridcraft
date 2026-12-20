@@ -93,7 +93,12 @@ fn capped_lines_keeping_groups(lines: Vec<f64>, groups: &[Vec<f64>], max: usize)
     }
     let mut chosen: Vec<f64> = vec![0.0];
     for group in groups {
-        let inside: Vec<f64> = group.iter().copied().filter(|t| *t > 0.0 && *t < 1.0).collect();
+        // Count only coordinates not already retained: coincident stops produce identical
+        // groups, and duplicates must not consume the budget before the final dedup.
+        let mut inside: Vec<f64> =
+            group.iter().copied().filter(|t| *t > 0.0 && *t < 1.0 && !chosen.iter().any(|c| (*c - *t).abs() <= 1e-9)).collect();
+        inside.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        inside.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
         if inside.is_empty() || chosen.len() + inside.len() >= max {
             continue;
         }
@@ -271,6 +276,15 @@ fn path_mesh(
     // on each side of the vertex, or the mesh draws one colour at the vertex and transitions to
     // the next uniform line instead of stepping.
     let steps: Vec<f64> = stops.windows(2).filter(|w| (w[0].0 - w[1].0).abs() < 1e-12 && w[0].1 != w[1].1).map(|w| w[0].0).collect();
+    let colour_changes: Vec<f64> = stops
+        .iter()
+        .enumerate()
+        .filter(|(i, (_, colour))| {
+            i.checked_sub(1).and_then(|p| stops.get(p)).is_some_and(|(_, prev)| *prev != *colour)
+                || stops.get(i + 1).is_some_and(|(_, next)| *next != *colour)
+        })
+        .map(|(_, &(position, _))| position.clamp(0.0, 1.0))
+        .collect();
     let split = 1e-5;
     let path_lines = |base: usize, lo: f64, hi: f64| -> Vec<f64> {
         let mut transitions = vec![0.0, 1.0, lo, hi];
@@ -286,20 +300,25 @@ fn path_mesh(
                 // keeps the per-stop work logarithmic, so a long imported stop list stays linear
                 // overall before the mesh cap applies.
                 let is_step = steps.binary_search_by(|s| s.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
+                let changes_colour = colour_changes.binary_search_by(|c| c.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
                 for t in [left, right] {
                     if t > 0.0 && t < 1.0 {
                         transitions.push(t);
-                        let mut retained = vec![t];
-                        if is_step {
-                            for side in [-split, split] {
-                                let near = t + side;
-                                if near > 0.0 && near < 1.0 {
-                                    transitions.push(near);
-                                    retained.push(near);
+                        // Only a contour that carries a colour change deserves budget priority;
+                        // same-colour stops remain available to the even fill.
+                        if is_step || changes_colour {
+                            let mut retained = vec![t];
+                            if is_step {
+                                for side in [-split, split] {
+                                    let near = t + side;
+                                    if near > 0.0 && near < 1.0 {
+                                        transitions.push(near);
+                                        retained.push(near);
+                                    }
                                 }
                             }
+                            groups.push(retained);
                         }
-                        groups.push(retained);
                     }
                 }
             }
