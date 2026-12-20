@@ -147,6 +147,7 @@ function parseAddress(address: string): Address {
   const text = String(address ?? "").trim();
   if (text === "") throw new Error('a range needs an address such as "A1:B2"');
   const parts = text.split(":");
+  if (parts.length > 2) throw new Error("bad range address " + text);
   const one = (s: string): { r: number; c: number } | null => {
     const m = CELL.exec(s);
     if (!m) return null;
@@ -488,7 +489,10 @@ class Range {
     return params;
   }
   getAddress(): string {
-    return this.address;
+    const name = this.sheet.name;
+    if (!name) return this.address;
+    const quoted = /^[A-Za-z0-9_.]+$/.test(name) ? name : "'" + name.replace(/'/g, "''") + "'";
+    return quoted + "!" + this.address;
   }
   getAddressLocal(): string {
     return this.address;
@@ -584,10 +588,11 @@ class Range {
     const a = parseAddress(this.address);
     return new Range(columnName(a.c0) + ":" + columnName(a.c1), this.sheet);
   }
-  getBoundingRect(anotherRange: Range): Range {
-    if (anotherRange.sheetName !== this.sheetName) throw new Error("getBoundingRect needs both ranges on one worksheet");
+  getBoundingRect(anotherRange: Range | string): Range {
+    const other = typeof anotherRange === "string" ? new Range(anotherRange, this.sheet) : anotherRange;
+    if (other.sheetName !== this.sheetName) throw new Error("getBoundingRect needs both ranges on one worksheet");
     const a = parseAddress(this.address);
-    const b = parseAddress(anotherRange.address);
+    const b = parseAddress(other.address);
     return new Range(
       addressOf({
         r0: Math.min(a.r0, b.r0),
