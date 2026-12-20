@@ -222,6 +222,7 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
     let hidden = keep.iter().filter(|(_, k)| !*k).count();
     edit(s, |cx| {
         let shm = cx.sheet_mut(si)?;
+        let pre_hidden: Vec<u32> = keep.iter().filter(|(row, _)| shm.rows.get(row).is_some_and(|i| i.hidden)).map(|(row, _)| *row).collect();
         for (row, k) in &keep {
             if *k {
                 if let Some(e) = shm.rows.get_mut(row) {
@@ -247,8 +248,9 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
                 e.advanced = true;
             }
         }
-        // A row this filter moved may still be excluded by an active sheet or table filter.
-        let rows: Vec<u32> = keep.iter().map(|(row, _)| *row).collect();
+        // A row that was already hidden may still be excluded by an active sheet or table filter;
+        // a row that was visible before this run is not re-evaluated (no pending edit replay).
+        let rows: Vec<u32> = pre_hidden;
         crate::cmd::data::reapply_filter_rows(&mut cx.wb, si, &rows);
         cx.structural = true;
         Ok(())

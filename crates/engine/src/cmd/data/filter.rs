@@ -37,9 +37,19 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
         {
             return Err(bad("data.filter", "a filter range can't overlap a table; filter inside the table instead"));
         }
-        let want = !s.doc()?.wb.sheet(sheet).and_then(|sh| sh.tables.get(ti)).is_some_and(|t| t.filter_button);
+        // Data › Filter removes an applied filter regardless of whether its dropdowns are hidden;
+        // only a table with no filter turns its buttons on.
+        let remove = s.doc()?.wb.sheet(sheet).is_some_and(|sh| {
+            sh.tables.get(ti).is_some_and(|t| {
+                !t.filter.is_empty()
+                    || sh
+                        .autofilter
+                        .as_ref()
+                        .is_some_and(|a| a.range.start.row == t.range.start.row && t.range.contains(a.range.start) && t.range.contains(a.range.end))
+            })
+        });
         return edit(s, |cx| {
-            if want {
+            if !remove {
                 crate::cmd::insert::set_table_filter_button(cx, sheet, ti, true)?;
             } else {
                 // Data › Filter removes the filter; the Table Design Filter Button box only hides
