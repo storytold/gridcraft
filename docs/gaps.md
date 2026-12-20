@@ -92,12 +92,12 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   (Chinese text) awaits confirmation; #54 (symbols as boxes on Fedora). Arabic shared shaping/bidi,
   editing and cell Context/LTR/RTL now have focused regressions and full gates. Arabic font
   delivery and PDF output are separate PRs; other script shaping still needs verification.
-- **Missing:** CJK font fallback, complex shaping (Arabic, Devanagari, Thai), bidi, non-Latin PDF outside Arabic, Devanagari and Gujarati.
+- **Missing:** CJK font fallback, Thai shaping verification, bidi, non-Latin PDF outside Arabic, Devanagari and Gujarati.
 - **Evidence:** system-font fallback for CJK, Thai and Hebrew landed in #38 (closed #32), and for
   Arabic (system, fontconfig and craft-fonts faces); a UI font with Arabic of its own (DejaVu Sans
   in the Flatpak) still draws interface Arabic ahead of fontconfig's choice (#229); #142
-  (Chinese text) awaits confirmation; #54 (symbols as boxes on Fedora); no shaping for Arabic or
-  Devanagari in the UI. PDF now shapes Arabic, Devanagari and Gujarati with licensed glyph outlines, preserves cell reading direction, and mirrors RTL sheets.
+  (Chinese text) awaits confirmation; #54 (symbols as boxes on Fedora); the UI shapes Arabic and
+  Indian scripts (#4908). PDF now shapes Arabic, Devanagari and Gujarati with licensed glyph outlines, preserves cell reading direction, and mirrors RTL sheets.
 - **Impact:** blocks most of the world's users even with an English UI.
 - **Estimate:** 12–20 h. [localization-parity.md](localization-parity.md)
 
