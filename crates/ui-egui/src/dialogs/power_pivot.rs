@@ -655,9 +655,23 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                 d.values.insert("model".into(), result);
                 if revision_changed {
                     // A replacement model owns different rows: re-read the grid before an edit
-                    // can pass the new revision's precondition against the old rows.
+                    // can pass the new revision's precondition against the old rows. Keep a
+                    // measure-only (or implicit-measure) selection: re-reading must not turn it
+                    // into the first column selection.
+                    let measure_selected = d.values.get("measureIndex").and_then(Json::as_i64).unwrap_or(-1) >= 0
+                        || d.values.get("implicitMeasure").and_then(Json::as_str).is_some_and(|name| !name.is_empty());
+                    let column = d.values.get("column").cloned();
+                    let column_index = d.values.get("columnIndex").cloned();
                     let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
                     power_pivot_select_table(app, d, index);
+                    if measure_selected {
+                        if let Some(column) = column {
+                            d.values.insert("column".into(), column);
+                        }
+                        if let Some(column_index) = column_index {
+                            d.values.insert("columnIndex".into(), column_index);
+                        }
+                    }
                 }
             }
             d.values.insert("error".into(), json!(""));

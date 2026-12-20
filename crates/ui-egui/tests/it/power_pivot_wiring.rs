@@ -113,6 +113,9 @@ fn formatting_group_formats_the_selected_measure_through_the_engine() {
         assert_eq!(model["measures"][0]["format"], json!("$#,##0.00"));
         assert_eq!(values(&h)["error"], json!(""));
         assert_eq!(values(&h)["formatInput"], json!("$#,##0.00"), "the format field shows what the measure now carries");
+        assert_eq!(values(&h)["measureIndex"], json!(0), "the revision refresh keeps the selected measure");
+        assert_eq!(values(&h)["column"], json!(""), "the revision refresh does not select a column under a measure");
+        assert_eq!(values(&h)["columnIndex"], json!(-1));
     }
 
     // The format field is the text input holding the field's value (the formula bar's holds a DAX

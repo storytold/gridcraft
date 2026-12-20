@@ -2970,12 +2970,31 @@ mod tests {
             s.execute("cell.set", json!({"cell": "A1", "input": step.to_string()})).expect("edit");
         }
         let token = s.group_begin("Mine").unwrap();
-        // These edits push the oldest entries out; the group's start offset would now be past
-        // the retained vector.
+        // Capture the boundary before eviction: this is the case a vector offset could no longer
+        // find after the oldest entries were pushed out.
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.0"})).expect("first model command captures the boundary");
         for step in 0..5_000 {
             s.execute("cell.set", json!({"cell": "A1", "input": step.to_string()})).expect("edit");
         }
         s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1"})).expect("add inside the group");
+        s.group_rollback(token).unwrap();
+        let record = s.journal_records().into_iter().find(|record| record["command"] == "dataModel.addMeasure").expect("the retained model command");
+        assert_eq!(record["replayable"], json!(false), "{record}");
+        assert!(record["requires"].as_array().expect("requires").contains(&json!("rollback")), "{record}");
+    }
+
+    /// Clearing the journal does not lose a boundary captured before it: the sequence counter keeps
+    /// advancing, so a model command recorded after the clear is still inside the group.
+    #[test]
+    fn a_rollback_boundary_survives_journal_clear() {
+        let model = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10],[20]]}],"relationships":[],"measures":[{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]}"#;
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"json": model})).expect("load");
+        let token = s.group_begin("Mine").unwrap();
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "0.0"})).expect("capture the boundary");
+        s.journal.clear();
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1"})).expect("add after the clear");
         s.group_rollback(token).unwrap();
         let record = s.journal_records().into_iter().find(|record| record["command"] == "dataModel.addMeasure").expect("the retained model command");
         assert_eq!(record["replayable"], json!(false), "{record}");
