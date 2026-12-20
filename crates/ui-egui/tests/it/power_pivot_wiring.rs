@@ -504,6 +504,7 @@ fn an_implicit_selection_requires_an_implicit_result_and_clears_when_unavailable
         assert_eq!(v["implicitTable"], json!(""));
         assert_eq!(v["implicitColumn"], json!(""));
         assert_eq!(v["resultText"], json!(""));
+        assert_eq!(v["formula"], json!(""), "the formula selecting the discarded implicit measure is cleared");
     }
 
     // Turning it back on and selecting the implicit measure evaluates it normally (10 + 20 = 30).
@@ -619,4 +620,57 @@ fn a_relationship_draft_submits_the_revision_captured_when_it_opened() {
     let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
     assert_eq!(status["relationships"].as_array().map(Vec::len), Some(1), "the replacement model is untouched: {status}");
     assert_eq!(status["revision"].as_u64(), Some(opened + 1), "the rejected relationship did not commit");
+}
+
+#[test]
+fn a_revision_changing_status_refreshes_the_data_grid() {
+    let mut h = open();
+    let replacement = r#"{
+        "tables": [
+            {"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Secret","data_type":"String","hidden":true}],"rows":[["North",40,"q"],["South",60,"r"],["North",80,"s"]]},
+            {"name":"Regions","columns":[{"name":"Region","data_type":"String"},{"name":"SortKey","data_type":"Int64"}],"rows":[["North",2],["South",1]]},
+            {"name":"Calendar","columns":[{"name":"Date","data_type":"DateTime"}],"rows":[["2024-01-01"],["2024-01-02"],["2024-01-03"]]}
+        ],
+        "relationships": [{"from_table":"Sales","from_column":"Region","to_table":"Regions","to_column":"Region"}],
+        "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales"}]
+    }"#;
+    h.state_mut().session.run("dataModel.load", json!({"json": replacement})).expect("replace the model");
+    assert!(click(&mut h, "Advanced"));
+    assert!(click(&mut h, "Show Implicit Measures"), "the status reply carries the replacement revision");
+    let v = values(&h);
+    let rows = v["tableData"]["text_rows"].as_array().expect("rows");
+    assert!(rows.iter().any(|row| row[1] == json!("40")), "the grid was re-read from the replacement: {v}");
+    assert!(!rows.iter().any(|row| row[1] == json!("10")), "the old model's rows are gone: {v}");
+}
+
+const AMBIGUOUS_RELATIONSHIPS: &str = r#"{
+    "tables": [
+        {"name":"Sales","columns":[{"name":"KeyA","data_type":"String"}],"rows":[["a"]]},
+        {"name":"Lookup","columns":[{"name":"KeyA","data_type":"String"}],"rows":[["a"]]}
+    ],
+    "relationships": [
+        {"from_table":"Sales","from_column":"KeyA","to_table":"Lookup","to_column":"KeyA"},
+        {"from_table":"Sales","from_column":"KeyA","to_table":"Lookup","to_column":"KeyA","bidirectional":true}
+    ],
+    "measures": []
+}"#;
+
+#[test]
+fn ambiguous_relationship_rows_are_not_silently_rebound_or_deleted() {
+    let mut h = open_with(AMBIGUOUS_RELATIONSHIPS);
+    assert!(click(&mut h, "Design"));
+    assert!(click(&mut h, "Manage Relationships"));
+    set_value(&mut h, "relIndex", json!(1));
+    assert!(click(&mut h, "Delete"));
+    {
+        let v = values(&h);
+        assert!(v["error"].as_str().is_some_and(|error| error.contains("more than one relationship")), "{v}");
+    }
+    let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["relationships"].as_array().map(Vec::len), Some(2), "the ambiguous delete is blocked: {status}");
+
+    set_value(&mut h, "relIndex", json!(1));
+    assert!(click(&mut h, "Home"));
+    assert!(click(&mut h, "Show Hidden"));
+    assert_eq!(values(&h)["relIndex"], json!(-1), "no unique endpoint match, so no row is retained");
 }

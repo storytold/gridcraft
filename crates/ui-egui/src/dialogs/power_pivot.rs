@@ -638,6 +638,7 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
     power_pivot_guarded(d, id, &mut params);
     match app.session.run(id, params) {
         Ok(result) => {
+            let revision_changed = previous.get("revision").and_then(Json::as_u64) != result.get("revision").and_then(Json::as_u64);
             if result.get("loaded").is_some() {
                 if let Some(view) = result.get("view") {
                     if let Some(show) = view.get("show_hidden").and_then(Json::as_bool) {
@@ -652,6 +653,12 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                 power_pivot_reconcile_implicit(&result, d);
                 d.values.insert("validateReport".into(), Json::Null);
                 d.values.insert("model".into(), result);
+                if revision_changed {
+                    // A replacement model owns different rows: re-read the grid before an edit
+                    // can pass the new revision's precondition against the old rows.
+                    let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
+                    power_pivot_select_table(app, d, index);
+                }
             }
             d.values.insert("error".into(), json!(""));
             d.result = None;
@@ -1859,13 +1866,27 @@ fn power_pivot_reconcile_relationship(old: &Json, new: &Json, d: &mut Dialog) {
         .and_then(Json::as_array)
         .and_then(|relationships| relationships.get(selected as usize))
         .and_then(power_pivot_relationship_ends);
-    let new_index = old_ends.as_ref().and_then(|ends| {
-        new.get("relationships").and_then(Json::as_array).and_then(|relationships| {
-            relationships
-                .iter()
-                .position(|relationship| power_pivot_relationship_ends(relationship).is_some_and(|other| power_pivot_same_ends(ends, &other)))
+    let matches: Vec<usize> = old_ends
+        .as_ref()
+        .map(|ends| {
+            new.get("relationships")
+                .and_then(Json::as_array)
+                .map(|relationships| {
+                    relationships
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, relationship)| {
+                            power_pivot_relationship_ends(relationship).is_some_and(|other| power_pivot_same_ends(ends, &other))
+                        })
+                        .map(|(index, _)| index)
+                        .collect()
+                })
+                .unwrap_or_default()
         })
-    });
+        .unwrap_or_default();
+    // Endpoints alone cannot identify a row when import kept a Single and a Both relationship
+    // between the same columns: clear the selection rather than silently moving it to the first.
+    let new_index = if matches.len() == 1 { Some(matches[0]) } else { None };
     d.values.insert("relIndex".into(), json!(new_index.map_or(-1, |index| index as i64)));
 }
 
@@ -1906,6 +1927,11 @@ fn power_pivot_reconcile_implicit(new: &Json, d: &mut Dialog) {
             })
         });
     if !listed {
+        // Clear only the formula selecting the implicit measure generated; a formula the user
+        // typed already cleared the selector, so it is kept.
+        if d.values.get("formula").and_then(Json::as_str).is_some_and(|formula| formula.eq_ignore_ascii_case(&format!("[{name}]"))) {
+            d.values.insert("formula".into(), json!(""));
+        }
         d.values.insert("implicitMeasure".into(), json!(""));
         d.values.insert("implicitTable".into(), json!(""));
         d.values.insert("implicitColumn".into(), json!(""));
@@ -2522,6 +2548,7 @@ fn power_pivot_overlay(ctx: &egui::Context, app: &mut SheetApp, d: &mut Dialog, 
 fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog, t: &theme::Tokens, close: &mut bool, existing: bool) {
     // A browser picker delivers the chosen file's bytes asynchronously (the workbook inbox opens
     // its files as workbooks, so this dialog owns a private one). Load them as soon as they arrive.
+    let mut stale_pick = false;
     let arrived = d.model_inbox.as_ref().and_then(|inbox| inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop());
     if let Some((name, bytes)) = arrived {
         d.model_inbox = None;
@@ -2536,7 +2563,9 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
                 let current = app.session.run("dataModel.status", json!({})).ok().and_then(|status| status.get("revision").and_then(Json::as_u64));
                 if baseline.is_some() && current != baseline {
                     // A load or edit committed while the picker read: keep the picked file and
-                    // require the explicit Load before replacing the newer model.
+                    // require the explicit Load before replacing the newer model. Ignore a Load
+                    // click already handled this frame, before the user can read the warning.
+                    stale_pick = true;
                     d.values.insert("error".into(), json!("The data model changed while the file was being read. Click Load to replace it."));
                 } else {
                     power_pivot_load(app, d);
@@ -2637,7 +2666,7 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
             d.values.insert("error".into(), json!(""));
         }
     }
-    if load {
+    if load && !stale_pick {
         power_pivot_load(app, d);
         if d.values.get("error").and_then(Json::as_str).unwrap_or("").is_empty() {
             *close = true;
@@ -2715,6 +2744,18 @@ fn power_pivot_manage_relationships(ui: &mut egui::Ui, app: &mut SheetApp, d: &m
     }
     if delete {
         let relationship = &relationships[selected as usize];
+        let ends = power_pivot_relationship_ends(relationship);
+        let ambiguous = ends.as_ref().is_some_and(|ends| {
+            relationships.iter().filter(|other| power_pivot_relationship_ends(other).is_some_and(|other| power_pivot_same_ends(ends, &other))).count()
+                > 1
+        });
+        if ambiguous {
+            d.values.insert(
+                "error".into(),
+                json!("This model has more than one relationship with these endpoints; the engine cannot identify which row to delete."),
+            );
+            return;
+        }
         let mut params = json!({
             "from_table": relationship.get("from_table").cloned().unwrap_or(Json::Null),
             "from_column": relationship.get("from_column").cloned().unwrap_or(Json::Null),

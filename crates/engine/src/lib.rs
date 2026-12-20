@@ -109,9 +109,10 @@ struct OpenGroup {
     /// runs in this group on the group's own workbook. A group that never does has no rollback
     /// authority over the session-wide model.
     dax: Option<DaxSnapshot>,
-    /// Journal position where the group's model-state commands started being recorded; a
-    /// rollback marks those entries as discarded.
-    dax_journal_start: Option<usize>,
+    /// Journal sequence where the group's model-state commands started being recorded; a
+    /// rollback marks those entries as discarded. A sequence survives journal eviction and
+    /// clearing, unlike a vector offset.
+    dax_journal_start: Option<u64>,
     /// The redo stack when the group began (a rollback puts it back).
     redo: Vec<HistoryEntry>,
     /// Where the recording was when the group began (`None` when nothing was recording): a
@@ -540,6 +541,11 @@ pub type TextWidth = Arc<dyn Fn(&str, &model::Font, bool) -> f32 + Send + Sync>;
 pub struct Journal {
     entries: Vec<(String, Json)>,
     requires: Vec<Vec<String>>,
+    /// Monotonic sequence of each entry, parallel to `entries`. Sequence numbers are not reused
+    /// when old entries are evicted or the journal is cleared, so an open group's start survives
+    /// both.
+    sequences: Vec<u64>,
+    next_sequence: u64,
 }
 
 impl std::ops::Deref for Journal {
@@ -559,14 +565,27 @@ impl Journal {
     fn push(&mut self, entry: (String, Json), requires: Vec<String>) {
         self.entries.push(entry);
         self.requires.push(requires);
+        self.sequences.push(self.next_sequence);
+        self.next_sequence = self.next_sequence.wrapping_add(1);
     }
     fn drain(&mut self, count: usize) {
-        self.entries.drain(..count.min(self.entries.len()));
+        let count = count.min(self.entries.len());
+        self.entries.drain(..count);
         self.requires.drain(..count.min(self.requires.len()));
+        self.sequences.drain(..count.min(self.sequences.len()));
     }
     fn truncate(&mut self, keep: usize) {
         self.entries.truncate(keep);
         self.requires.truncate(keep);
+        self.sequences.truncate(keep);
+    }
+    /// The sequence at `index`, for a group boundary that must survive eviction.
+    fn sequence(&self, index: usize) -> Option<u64> {
+        self.sequences.get(index).copied()
+    }
+    /// The sequence the next pushed entry will carry.
+    fn next_sequence(&self) -> u64 {
+        self.next_sequence
     }
     /// Adds a replay requirement to an existing entry without removing it from the audit log.
     fn add_requirement(&mut self, index: usize, requirement: &str) {
@@ -576,10 +595,12 @@ impl Journal {
             requires.push(requirement.to_string());
         }
     }
-    /// Clears the journal and its audit metadata together.
+    /// Clears the journal and its audit metadata together. The sequence counter keeps going, so
+    /// an open group boundary still separates entries recorded after the clear.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.requires.clear();
+        self.sequences.clear();
     }
 }
 
@@ -1270,7 +1291,7 @@ impl Session {
                 metadata: self.dax_metadata.clone(),
                 revision: self.dax_revision,
             };
-            let journal_start = self.journal.len();
+            let journal_start = self.journal.next_sequence();
             for g in self.groups.iter_mut().filter(|g| g.doc == uid && g.dax.is_none()) {
                 g.dax = Some(snapshot.clone());
                 g.dax_journal_start = Some(journal_start);
@@ -1281,10 +1302,11 @@ impl Session {
 
     /// Marks the model-state journal entries recorded since `start` as discarded by the rollback
     /// that just happened, so replay skips commands whose effect is no longer live.
-    fn mark_rolled_back_model_journal(&mut self, start: usize) {
-        for index in start..self.journal.len() {
+    fn mark_rolled_back_model_journal(&mut self, start: u64) {
+        for index in 0..self.journal.len() {
+            let in_group = self.journal.sequence(index).is_some_and(|sequence| sequence >= start);
             let model_command = self.journal.get(index).is_some_and(|(id, _)| macros::debug::touches_model(id));
-            if model_command {
+            if in_group && model_command {
                 self.journal.add_requirement(index, "rollback");
             }
         }

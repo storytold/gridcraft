@@ -2957,6 +2957,31 @@ mod tests {
         );
     }
 
+    /// A rollback boundary is a journal sequence, so eviction of the oldest entries between the
+    /// group's start and its rollback still marks the group's retained model commands.
+    #[test]
+    fn a_rollback_boundary_survives_journal_eviction() {
+        let model = r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10],[20]]}],"relationships":[],"measures":[{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]}"#;
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"json": model})).expect("load");
+        // Fill the journal near its 10,000-entry cap before the group opens.
+        for step in 0..6_000 {
+            s.execute("cell.set", json!({"cell": "A1", "input": step.to_string()})).expect("edit");
+        }
+        let token = s.group_begin("Mine").unwrap();
+        // These edits push the oldest entries out; the group's start offset would now be past
+        // the retained vector.
+        for step in 0..5_000 {
+            s.execute("cell.set", json!({"cell": "A1", "input": step.to_string()})).expect("edit");
+        }
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1"})).expect("add inside the group");
+        s.group_rollback(token).unwrap();
+        let record = s.journal_records().into_iter().find(|record| record["command"] == "dataModel.addMeasure").expect("the retained model command");
+        assert_eq!(record["replayable"], json!(false), "{record}");
+        assert!(record["requires"].as_array().expect("requires").contains(&json!("rollback")), "{record}");
+    }
+
     /// A pivot's measure format applies only to value cells, not group-key cells.
     #[test]
     fn pivot_display_formats_only_value_cells() {

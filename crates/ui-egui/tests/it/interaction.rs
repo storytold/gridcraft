@@ -2409,3 +2409,48 @@ fn power_pivot_open_model_picker_requires_reload_when_the_model_changed() {
     h.state_mut().dialog = None;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_stale_picker_result_ignores_a_load_click_in_the_same_frame() {
+    let (dir, path) = power_pivot_fixture("browse-stale-load");
+    let bytes = std::fs::read(&path).unwrap();
+    type Requests = std::sync::Arc<std::sync::Mutex<Vec<gridcraft_ui_egui::Inbox>>>;
+    let requests: Requests = std::sync::Arc::default();
+    let send = requests.clone();
+    let mut h = crate::support::services_harness(
+        gridcraft_ui_egui::Services {
+            open_async: Some(Box::new(|| {})),
+            pick_model_async: Some(Box::new(move |inbox| send.lock().unwrap().push(inbox))),
+            ..Default::default()
+        },
+        4,
+    );
+    h.state_mut().open_dialog("powerPivot", json!({}));
+    h.run_steps(3);
+    click_button(&mut h, "File");
+    click_button(&mut h, "Open Model…");
+    h.run_steps(2);
+    click_button(&mut h, "Browse…");
+    h.run_steps(2);
+    let loaded =
+        r#"{"tables":[{"name":"Loaded","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],"relationships":[],"measures":[]}"#;
+    h.state_mut().session.run("dataModel.load", json!({"json": loaded})).unwrap();
+    requests.lock().unwrap().pop().unwrap().lock().unwrap().push(("model.json".into(), bytes));
+    // Click Load without giving the dialog a frame to show the warning first.
+    let load = h.get_all_by_role_and_label(Role::Button, "Load").last().expect("the Load button");
+    load.click_accesskit();
+    h.run_steps(2);
+    let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["tables"][0]["name"], json!("Loaded"), "a same-frame Load click is ignored");
+    {
+        let d = h.state().dialog.as_ref().unwrap();
+        assert_eq!(d.values["overlay"], json!("openModel"));
+        assert!(d.values["error"].as_str().is_some_and(|error| error.contains("changed while")), "{:?}", d.values["error"]);
+    }
+    click_button(&mut h, "Load");
+    h.run_steps(3);
+    let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["tables"][0]["name"], json!("Sales"), "the explicit Load after reading the warning replaces the model");
+    h.state_mut().dialog = None;
+    let _ = std::fs::remove_dir_all(&dir);
+}

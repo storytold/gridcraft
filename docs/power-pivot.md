@@ -234,9 +234,12 @@ window without that slice does not register them.
   failed run, closing the debugged workbook); view-state commands do not bump it, and an
   unobservable `macro.check` preview restores it exactly. `deleteMeasure` requires `name`.
   `deleteRelationship` identifies a relationship by its four endpoints. Model-state commands
-  discarded by a rollback are reported in `engine.journal` as audit entries with `requires:
-  ["rollback"]` (`replayable: false`), so replay skips them; revision-guarded edits recorded after
-  the rollback carry `requires: ["revision"]`.
+  discarded by a rollback are reported in `engine.journal` as audit entries whose `requires`
+  contains `rollback` (`replayable: false`), so replay skips them; the array can also carry
+  `json`/`model` for a rolled-back inline `dataModel.load`. A revision-guarded edit recorded after
+  a rollback that changed the model revision also carries `revision`; a view-state-only rollback
+  leaves the revision unchanged, so later guarded edits remain replayable when no earlier rollback
+  diverged.
 - `pivot` takes `rows` (required) and `columns` (optional) as arrays of `Table[Column]` strings; a
   non-string entry rejects the command rather than pivoting on the fields that happened to be
   strings. `setShowHidden` and `setShowImplicitMeasures` need a loaded model, like every other

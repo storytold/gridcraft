@@ -149,7 +149,8 @@ workbook's undo step: a successful run commits its model changes as it goes — 
 leaves no undo entry, and Undo after a macro that changed both restores the workbook only. An
 error, Stop without Keep, Stop Action, or closing the debugged workbook rolls the model back to the
 snapshot the run started with and allocates a fresh model revision; the rolled-back commands are
-reported in `engine.journal` with `requires: ["rollback"]`. Use `macro.check` to preview model
+reported in `engine.journal` as non-replayable entries whose `requires` contains `rollback` (it
+can also carry `json`/`model` for a rolled-back inline load). Use `macro.check` to preview model
 steps; the preview puts the model back.
 
 `macro.check {name, inputs?, output?, onConflict?, overwrite?, timeLimit?}` reports the bound
