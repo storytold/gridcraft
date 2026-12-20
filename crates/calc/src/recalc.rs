@@ -728,9 +728,25 @@ impl Calc {
         if !full {
             self.standing = Standing::default();
         }
-        for _round in 0..8 {
+        let mut round = 0usize;
+        let mut frozen: HashSet<Key> = HashSet::default();
+        loop {
             if dirty.is_empty() {
                 break;
+            }
+            round += 1;
+            if round > 8 {
+                // Past the settling budget: an anchor whose spill was still changing
+                // keeps the value it last published (the accepted limit for a
+                // self-reader), but the rest of the closure still runs, so a
+                // dependent is not left reading a spill child that has since been
+                // replaced. A frozen anchor is never evaluated again in this run,
+                // and every later round that changes a spill freezes its anchor
+                // too, so these rounds end.
+                dirty.retain(|k| !frozen.contains(k));
+                if dirty.is_empty() {
+                    break;
+                }
             }
             // Names are parsed when written: the evaluator reads the stored trees and never parses
             // one at the depth of a use, so every tree must be the one parsed from its definition's
@@ -798,7 +814,7 @@ impl Calc {
                 self.circular.retain(|k| !evaluated.contains(k));
             }
             self.circular.extend(cycles);
-            let mut spill_changes = self.write_back(wb, &dirty, results, &spills);
+            let (mut spill_changes, changed_anchors) = self.write_back(wb, &dirty, results, &spills);
             // Formulas with references only known while evaluating (INDIRECT, OFFSET) may have read
             // a spill area before it was laid out: they are evaluated once more.
             if dynamic_again && !spills.is_empty() {
@@ -815,6 +831,9 @@ impl Calc {
             spill_changes.dedup();
             if spill_changes.is_empty() {
                 break;
+            }
+            if round >= 8 {
+                frozen.extend(changed_anchors);
             }
             dirty = self.dirty_closure(wb, &spill_changes, &[]);
         }
@@ -833,8 +852,9 @@ impl Calc {
         dirty: &[Key],
         results: HashMap<Key, Value>,
         spills: &HashMap<Key, std::sync::Arc<Array>>,
-    ) -> Vec<Key> {
+    ) -> (Vec<Key>, Vec<Key>) {
         let mut spill_changes = Vec::new();
+        let mut changed_anchors = Vec::new();
         let mut freed = Vec::new();
         for (key, value) in results {
             let Some(sheet) = wb.sheet_mut(key.0) else { continue };
@@ -862,6 +882,7 @@ impl Calc {
             {
                 continue;
             }
+            changed_anchors.push(*key);
             if let Some(range) = old {
                 for cell in range.iter() {
                     sheet.spill.remove(&cell);
@@ -964,7 +985,7 @@ impl Calc {
         for (sheet_index, range) in freed {
             spill_changes.extend(self.unblock_candidates(wb, sheet_index, range.end));
         }
-        spill_changes
+        (spill_changes, changed_anchors)
     }
 }
 

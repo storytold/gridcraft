@@ -1178,6 +1178,31 @@ fn an_array_reading_its_own_new_spill_area_settles_like_a_full_recalc() {
 }
 
 #[test]
+fn dependents_of_a_spill_that_changes_on_the_last_settling_round_stay_in_sync() {
+    // CodeRabbit on #3417: the settling budget (8 rounds) can run out on the very
+    // round a self-reading spill changes again. The anchor then keeps the spill it
+    // last published — the accepted limit for a self-reader — but a dependent that
+    // was evaluated against the previous spill child must not be left disagreeing
+    // with the published value: the run used to drop the closure it had computed
+    // for exactly that next round.
+    // The dependent sits ahead of the anchor in evaluation order, so each round it
+    // reads the spill child the previous round committed.
+    let mut t = T::new();
+    t.set("A1", "=B2+100");
+    // B2 grows by 2 a round (2, 4, ..., 14) and the eighth round makes it 16,
+    // which is the fixpoint: the IF branch then republishes the same array.
+    t.set("B1", "=IF(B2>=16,SEQUENCE(2)+14,SEQUENCE(2)+B2)");
+    assert_eq!(t.num("B2"), 16.0, "the anchor publishes its fixpoint spill");
+    assert_eq!(t.num("A1"), 116.0, "A1 reads the published B2, not the previous one");
+    // A full recalculation from scratch agrees.
+    let mut fresh = t.wb.clone();
+    Calc::new().recalc_all(&mut fresh);
+    for at in ["A1", "B1", "B2"] {
+        assert_eq!(fresh.sheet(0).unwrap().value(c(at)), t.get(at), "{at}");
+    }
+}
+
+#[test]
 fn an_array_reading_its_own_area_still_settles_when_its_spill_resizes() {
     // eliets2 on #3417: the #3401 test keeps one spill size, so the changed_range branch
     // is untested for a self-reading anchor. Grow the spill, then shrink it; after each
