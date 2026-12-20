@@ -125,7 +125,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     let draft = ui.scope_id().with(("ribbon_chart_size", id));
     let current = (chart.anchor.width, chart.anchor.height);
     let (mut width, mut height) = ui.data_mut(|d| d.get_temp::<(f32, f32)>(draft)).unwrap_or(current);
-    let range = |value: f32| 40.0..=value.max(4000.0);
+    let range = |value: f32| 20.0..=value.max(4000.0);
     let height_label = tr(ui, "Height");
     let width_label = tr(ui, "Width");
     let content = ui.max_rect();

@@ -54,10 +54,9 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32) {
                 ("Align Middle", "middle"),
                 ("Align Bottom", "bottom"),
             ] {
-                if ui.button(tr(ui, label)).clicked() {
-                    act(app, "arrange.align", json!({"kind": "chart", "ids": [id], "align": value}));
-                    ui.close();
-                }
+                // One object has nothing to align against; Excel disables these entries.
+                ui.add_enabled(false, egui::Button::new(tr(ui, label))).on_disabled_hover_text(tr(ui, "Alignment needs more than one object"));
+                let _ = value;
             }
         });
         ui.allocate_ui_with_layout(egui::vec2(108.0, 23.0), Layout::left_to_right(egui::Align::Min), |ui| {

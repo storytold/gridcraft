@@ -6,7 +6,7 @@
 //! PDF output use — filled with a translucent accent and stroked with the accent. The grid carries
 //! no text labels; the preset's English label is its accessible name and hover text.
 use egui::{Color32, Layout, Rect, Response, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, pos2, vec2};
-use gridcraft_engine::model::Chart;
+use gridcraft_engine::model::{Chart, ObjKind, ObjRef};
 use gridcraft_shapes::{Category, ShapePreset, geometry};
 use serde_json::json;
 
@@ -190,7 +190,12 @@ fn more_tile(ui: &mut Ui) -> Response {
 fn insert(app: &mut SheetApp, ui: &Ui, preset: ShapePreset, at: &str) {
     let params = json!({"preset": preset.xml_name(), "at": at});
     match app.run("insert.shape", params) {
-        Ok(_) => remember_recent(ui.ctx(), preset),
+        Ok(out) => {
+            remember_recent(ui.ctx(), preset);
+            if let Some(id) = out["shape"].as_u64() {
+                app.selected_object = Some(ObjRef::new(ObjKind::Shape, id as u32));
+            }
+        }
         Err(error) => app.alert(error),
     }
 }
