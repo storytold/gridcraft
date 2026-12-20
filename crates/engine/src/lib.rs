@@ -802,6 +802,110 @@ impl Session {
         command_specs().iter().map(|c| c.info(self)).collect()
     }
 
+    /// Restores the workbook, history, groups and data model after a command panicked.
+    #[allow(clippy::too_many_arguments)]
+    fn command_panic(
+        &mut self,
+        panic: Box<dyn std::any::Any + Send>,
+        id: &str,
+        before: &Option<(u64, Arc<Workbook>, Selection)>,
+        paused_before: u32,
+        history_before: Option<(Vec<HistoryEntry>, Vec<HistoryEntry>)>,
+        groups_before: Vec<GroupShot>,
+        first_group: u64,
+    ) -> EngineError {
+        let msg = panic
+            .downcast_ref::<&str>()
+            .map(ToString::to_string)
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "panic".into());
+        // Restore the workbook and its history as they were, and roll back the undo groups the
+        // command opened — with their `dataModel.*` edits, which are session state with no undo
+        // step of their own (CodeRabbit, #3412).
+        self.rollback_groups_from(first_group);
+        // The data-model state comes back from the snapshot too: the group rollback only reaches
+        // the groups this command opened, while an edit it recorded to a group that was already
+        // open, handed over by a `grouped` call that ended, or made with no group open survives
+        // it — and the workbook above is restored whole, so the model has to agree with it again
+        // (eliets2, #3412).
+        self.restore_dax_after_panic();
+        // Consume the panicking command's snapshot frame so the caller's frame stays intact.
+        let _ = self.dax_snapshots.pop();
+        let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
+        if let Some((uid, wb, sel)) = before
+            && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
+        {
+            d.wb = wb.clone();
+            d.selection = sel.clone();
+            if let Some((undo, redo)) = history_before {
+                d.undo = undo;
+                d.redo = redo;
+            }
+            // A group open before the command and ended or rolled back inside it stays ended (its
+            // token went with the command), and keeps a step from its start to the restored
+            // workbook, so Undo still returns to the state before the group.
+            if !group_open
+                && let Some((_, label, Some((wb, selection)))) = groups_before.into_iter().min_by_key(|g| g.0)
+                && !Arc::ptr_eq(&wb, &d.wb)
+            {
+                push_entry(&mut d.undo, label, wb, &d.wb, selection);
+                d.redo.clear();
+            }
+            d.calc.rebuild(&d.wb);
+        }
+        if self.journal_paused != paused_before {
+            self.journal_paused = paused_before;
+            for d in self.docs.iter_mut() {
+                d.touched = None;
+            }
+        }
+        if self.depth == 0 {
+            // Only the `macro.debug` call itself can lose the run's place: a command nested in a
+            // step that panics is an error of that step, which the run handles.
+            macros::debug::recover(self);
+            self.trim_history();
+            self.group_step = None;
+        }
+        EngineError::Internal(id.to_string(), msg)
+    }
+
+    /// Whether a group was open on the document and how long its history was before a command.
+    fn command_start(&self, before: &Option<(u64, Arc<Workbook>, Selection)>) -> Option<(bool, usize)> {
+        before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())))
+    }
+
+    /// The undo and redo history a panic has to put back (queries change neither).
+    fn history_snapshot(&self, before: &Option<(u64, Arc<Workbook>, Selection)>, query: bool) -> Option<(Vec<HistoryEntry>, Vec<HistoryEntry>)> {
+        if query {
+            return None;
+        }
+        let (uid, ..) = before.as_ref()?;
+        #[cfg(test)]
+        tests::HISTORY_COPIES.with(|n| n.set(n.get().saturating_add(1)));
+        self.docs.iter().find(|d| d.uid == *uid).map(|d| (d.undo.clone(), d.redo.clone()))
+    }
+
+    /// The groups open on a document before a command, so a panic can put them back.
+    fn open_group_snapshots(&self, before: &Option<(u64, Arc<Workbook>, Selection)>) -> Vec<GroupShot> {
+        let Some((uid, ..)) = before else { return Vec::new() };
+        self.groups
+            .iter()
+            .filter(|g| g.doc == *uid)
+            .map(|g| (g.id, g.label.clone(), g.doc_state.as_ref().map(|state| (state.wb.clone(), state.selection.clone()))))
+            .collect()
+    }
+
+    /// The place a top-level recorder call ran in, for the undo label.
+    fn recorder_place(&self) -> Option<(u64, usize, String, Selection)> {
+        if self.depth != 0 || self.recorder.is_none() {
+            return None;
+        }
+        Some(match self.active() {
+            Some(d) => (d.uid, d.wb.active_sheet(), d.wb.active().map(|sh| sh.name.clone()).unwrap_or_default(), d.selection.clone()),
+            None => (0, 0, String::new(), Selection::default()),
+        })
+    }
+
     /// Whether the active workbook's open debug run refuses this command.
     fn command_locked(&self, id: &str, query: bool) -> bool {
         let locked = self.active().is_some_and(|d| self.macro_debug.as_ref().is_some_and(|m| m.locks(d.uid) && !m.stepping()));
@@ -838,35 +942,20 @@ impl Session {
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
         let dax_recorded_before = self.dax_writes.recorded();
         // Whether a group was open on the document before the command, and how long its history was.
-        let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
+        let start = self.command_start(&before);
         // A command that panics leaves the history as it found it: the steps commands nested in it
         // made or undid, and the redo history they cleared, come back. A length is not enough,
         // because a nested `edit.undo` removes entries. A query runs nothing that changes the
         // history (`every_query_leaves_the_history_alone` runs each one), so it needs no
         // copy; front ends run queries all the time.
-        let history_before = before.as_ref().filter(|_| !query).and_then(|(uid, ..)| {
-            #[cfg(test)]
-            tests::HISTORY_COPIES.with(|n| n.set(n.get().saturating_add(1)));
-            self.docs.iter().find(|d| d.uid == *uid).map(|d| (d.undo.clone(), d.redo.clone()))
-        });
+        let history_before = self.history_snapshot(&before, query);
         // The data-model state a panic has to put back: a query cannot change it, so only the
         // other commands pay for the copy (as they do for `history_before`).
         self.dax_snapshots.push(None);
         // The groups open on the document before the command (usually none), for the same reason.
-        let groups_before: Vec<GroupShot> = match &before {
-            Some((uid, ..)) => self
-                .groups
-                .iter()
-                .filter(|g| g.doc == *uid)
-                .map(|g| (g.id, g.label.clone(), g.doc_state.as_ref().map(|state| (state.wb.clone(), state.selection.clone()))))
-                .collect(),
-            None => Vec::new(),
-        };
+        let groups_before = self.open_group_snapshots(&before);
         // The recorder keeps top-level calls with the place they ran in.
-        let place = (self.depth == 0 && self.recorder.is_some()).then(|| match self.active() {
-            Some(d) => (d.uid, d.wb.active_sheet(), d.wb.active().map(|sh| sh.name.clone()).unwrap_or_default(), d.selection.clone()),
-            None => (0, 0, String::new(), Selection::default()),
-        });
+        let place = self.recorder_place();
         let doc_uid = before.as_ref().map(|(uid, ..)| *uid);
         let requests_before = self.ui_requests.len();
         let marked = doc_uid.zip(start).map(|(uid, (_, len))| (uid, len));
@@ -879,61 +968,7 @@ impl Session {
         }
         let result = match result {
             Ok(r) => r,
-            Err(p) => {
-                let msg = p
-                    .downcast_ref::<&str>()
-                    .map(ToString::to_string)
-                    .or_else(|| p.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "panic".into());
-                // Restore the workbook and its history as they were, and roll back the undo groups
-                // the command opened — with their `dataModel.*` edits, which are session state
-                // with no undo step of their own (CodeRabbit, #3412).
-                self.rollback_groups_from(first_group);
-                // The data-model state comes back from the snapshot too: the group rollback only
-                // reaches the groups this command opened, while an edit it recorded to a group
-                // that was already open, handed over by a `grouped` call that ended, or made with
-                // no group open survives it — and the workbook above is restored whole, so the
-                // model has to agree with it again (eliets2, #3412).
-                self.restore_dax_after_panic();
-                // Consume the panicking command's snapshot frame so the caller's frame stays intact.
-                let _ = self.dax_snapshots.pop();
-                let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
-                if let Some((uid, wb, sel)) = &before
-                    && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
-                {
-                    d.wb = wb.clone();
-                    d.selection = sel.clone();
-                    if let Some((undo, redo)) = history_before {
-                        d.undo = undo;
-                        d.redo = redo;
-                    }
-                    // A group open before the command and ended or rolled back inside it stays
-                    // ended (its token went with the command), and keeps a step from its start to
-                    // the restored workbook, so Undo still returns to the state before the group.
-                    if !group_open
-                        && let Some((_, label, Some((wb, selection)))) = groups_before.into_iter().min_by_key(|g| g.0)
-                        && !Arc::ptr_eq(&wb, &d.wb)
-                    {
-                        push_entry(&mut d.undo, label, wb, &d.wb, selection);
-                        d.redo.clear();
-                    }
-                    d.calc.rebuild(&d.wb);
-                }
-                if self.journal_paused != paused_before {
-                    self.journal_paused = paused_before;
-                    for d in self.docs.iter_mut() {
-                        d.touched = None;
-                    }
-                }
-                if self.depth == 0 {
-                    // Only the `macro.debug` call itself can lose the run's place: a command nested
-                    // in a step that panics is an error of that step, which the run handles.
-                    macros::debug::recover(self);
-                    self.trim_history();
-                    self.group_step = None;
-                }
-                return Err(EngineError::Internal(id.to_string(), msg));
-            }
+            Err(p) => return Err(self.command_panic(p, id, &before, paused_before, history_before, groups_before, first_group)),
         };
         // A command that fails leaves none of its own undo groups open (a `?` between
         // `group_begin` and `group_end`): each is rolled back as `group_rollback` does. Only a

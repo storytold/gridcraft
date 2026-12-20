@@ -411,7 +411,7 @@ impl Writes {
         if !matches!(change.before, Entity::Table(None)) || !matches!(change.after, Entity::Table(Some(_))) {
             return None;
         }
-        let Some(model) = model.as_ref() else { return None };
+        let model = model.as_ref()?;
         let mut wait: Option<u64> = None;
         for relationship in &model.relationships {
             if relationship.from_table.eq_ignore_ascii_case(name) || relationship.to_table.eq_ignore_ascii_case(name) {
@@ -435,7 +435,7 @@ impl Writes {
         if !matches!(change.before, Entity::Measure(None)) || !matches!(change.after, Entity::Measure(Some(_))) {
             return None;
         }
-        let Some(model) = model.as_ref() else { return None };
+        let model = model.as_ref()?;
         let mut wait: Option<u64> = None;
         let mut permanent = false;
         let consider = |id: u64, wait: &mut Option<u64>, permanent: &mut bool| {
