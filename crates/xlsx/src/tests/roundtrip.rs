@@ -2001,6 +2001,37 @@ fn package_kind_sets_workbook_content_type() {
     assert_eq!(crate::XlsxKind::from_path("noext"), crate::XlsxKind::Workbook);
 }
 
+#[test]
+fn script_defaults_fill_missing_body_fonts_independently() {
+    let mut wb = Workbook::new();
+    wb.text_defaults.asian.font = Some("游&ゴシック".into());
+    wb.text_defaults.asian.language = Some("ja".into());
+    wb.text_defaults.complex.font = Some("Amiri".into());
+
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.theme.minor_font_ea, "游&ゴシック");
+    assert_eq!(back.theme.minor_font_cs, "Amiri");
+    assert_eq!(back.text_defaults.asian.font, wb.text_defaults.asian.font);
+    assert_eq!(back.text_defaults.complex.font, wb.text_defaults.complex.font);
+    assert!(back.text_defaults.asian.language.is_none());
+
+    wb.theme.minor_font_ea = "Meiryo".into();
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.theme.minor_font_ea, "Meiryo");
+    assert_eq!(back.text_defaults.asian.font.as_deref(), Some("Meiryo"));
+    assert_eq!(back.text_defaults.complex.font, wb.text_defaults.complex.font);
+}
+
+#[test]
+fn heading_and_script_specific_fonts_do_not_set_text_defaults() {
+    let mut wb = Workbook::new();
+    wb.theme.major_font_ea = "Meiryo".into();
+    wb.theme.minor_font_scripts.push(("Arab".into(), "Amiri".into()));
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.theme, wb.theme);
+    assert!(back.text_defaults.is_empty());
+}
+
 /// The workbook's default font (`fonts[0]`, the Normal style's) is what every default-formatted
 /// cell shows, typed or empty; saving keeps it instead of resetting it to Calibri 11 (#805).
 #[test]
