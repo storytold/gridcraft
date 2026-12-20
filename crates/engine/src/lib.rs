@@ -888,11 +888,7 @@ impl Session {
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
-        // A stored script must not reach the session-wide Data Model, also through a nested
-        // macro: the preflight check sees only the script's own steps, so refuse at execution.
-        if id.starts_with("dataModel.") && crate::io::ScriptSandbox::active_script() {
-            return Err(EngineError::Disabled(id.to_string(), "scripts can't change the Data Model: it is shared by every workbook".into()));
-        }
+        self.check_script_model_scope(id)?;
         if let Err(why) = (spec.enabled)(self) {
             return Err(EngineError::Disabled(id.to_string(), why));
         }
@@ -907,10 +903,7 @@ impl Session {
         // (`macros::debug::LOOKS_AROUND`). Anything else waits, undoable or not (saving, view
         // modes, stopping Record Actions, which saves a script), also when another command runs
         // it. Only the run's own steps go ahead. Other workbooks stay editable.
-        let locked = self.active().is_some_and(|d| self.macro_debug.as_ref().is_some_and(|m| m.locks(d.uid) && !m.stepping()));
-        if locked && !macros::debug::runs_while_locked(id, query) {
-            return Err(EngineError::Disabled(id.to_string(), macros::debug::BUSY.into()));
-        }
+        self.check_debugger_lock(id, query)?;
         self.claim_model_group(id)?;
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
@@ -1262,6 +1255,25 @@ impl Session {
         for d in self.docs.iter_mut().filter(|d| !groups.iter().any(|g| g.doc == d.uid)) {
             trim_to_budget(&mut d.undo, UNDO_BYTES_LIMIT);
         }
+    }
+
+    /// Refuses a stored script's command that would change the session-wide Data Model, including
+    /// a nested macro step (ordinary macro runs use a file-only sandbox).
+    fn check_script_model_scope(&self, id: &str) -> Result<()> {
+        if id.starts_with("dataModel.") && crate::io::ScriptSandbox::active_script() {
+            return Err(EngineError::Disabled(id.to_string(), "scripts can't change the Data Model: it is shared by every workbook".into()));
+        }
+        Ok(())
+    }
+
+    /// Refuses a command while a paused macro debugger locks its workbook, except the commands
+    /// that may look around between its steps.
+    fn check_debugger_lock(&self, id: &str, query: bool) -> Result<()> {
+        let locked = self.active().is_some_and(|d| self.macro_debug.as_ref().is_some_and(|m| m.locks(d.uid) && !m.stepping()));
+        if locked && !macros::debug::runs_while_locked(id, query) {
+            return Err(EngineError::Disabled(id.to_string(), macros::debug::BUSY.into()));
+        }
+        Ok(())
     }
 
     /// Claims the session-wide Data Model for an undo group on the active workbook: refuses a
