@@ -1715,6 +1715,25 @@ fn automatic_print_range_covers_a_3d_shapes_extrusion() {
 }
 
 #[test]
+fn automatic_print_range_covers_unwrapped_shape_text() {
+    use gridcraft_model::{Anchor, Color, Shape, ShapeFormat, ShapeKind};
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().shapes.push(Shape {
+        id: 1,
+        kind: ShapeKind::WordArt,
+        anchor: Anchor { cell: gridcraft_core::CellRef::new(2, 2), width: 40.0, height: 20.0, ..Anchor::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: "A long unwrapped label that paints far past its anchor".into(),
+        format: ShapeFormat { no_wrap: true, font_size: Some(20.0), ..ShapeFormat::default() },
+        rotation: 0.0,
+        math: Default::default(),
+    });
+    let range = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(range.end.col > 3, "unwrapped text widens the automatic range: {range:?}");
+}
+
+#[test]
 fn hollow_wordart_without_a_card_leaves_the_cell_visible() {
     use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
     let mut s = s();
