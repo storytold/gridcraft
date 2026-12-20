@@ -210,7 +210,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
                 // mirrored `<use>` below the baseline with a fading mask.
                 let fx_id = format!("{key}chart-text-fx-{index}");
                 let text_id = format!("{key}chart-text-{index}");
-                let filter = text_filter(&mut out, &format.effects, &fx_id);
+                let filter = text_filter(&mut out, &format.effects, &fx_id, *rotation);
                 let reflection = format.effects.reflection.as_ref();
                 let _ = write!(out, "<text");
                 if reflection.is_some() {
@@ -270,7 +270,18 @@ fn shadow_xy(shadow: &ChartShadow, rotation: f32) -> (f32, f32) {
 
 /// Emits `<defs>` with true SVG filters for the text effects the renderer does not pre-expand
 /// (inner shadow, soft edge, blur). Returns whether the `<text>` element should reference one.
-fn text_filter(out: &mut String, effects: &ChartEffects, id: &str) -> bool {
+/// An inner shadow of an SVG text element runs in the element's rotated user space. When the
+/// shadow does not rotate with the shape, undo the text rotation so its offset stays in chart space.
+fn text_shadow_xy(shadow: &ChartShadow, text_rotation: f32) -> (f32, f32) {
+    let (dx, dy) = shadow_xy(shadow, 0.0);
+    if shadow.rotate_with_shape.unwrap_or(true) || text_rotation == 0.0 {
+        return (dx, dy);
+    }
+    let (sin, cos) = (-text_rotation).to_radians().sin_cos();
+    (dx * cos - dy * sin, dx * sin + dy * cos)
+}
+
+fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation: f32) -> bool {
     let inner = effects.inner_shadow.as_ref().filter(|s| {
         let (dx, dy) = shadow_xy(s, 0.0);
         let blur = s.blur.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
@@ -296,7 +307,7 @@ fn text_filter(out: &mut String, effects: &ChartEffects, id: &str) -> bool {
     // An inner shadow is the source alpha minus a shifted, blurred copy, filled with the shadow
     // colour and clipped to the glyph interior.
     if let Some(inner) = inner {
-        let (dx, dy) = shadow_xy(inner, 0.0);
+        let (dx, dy) = text_shadow_xy(inner, text_rotation);
         let radius = inner.blur.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
         let color = inner.color.unwrap_or([0, 0, 0, 255]);
         let alpha = inner.alpha.unwrap_or(100).min(100) as f32 / 100.0;
@@ -706,6 +717,23 @@ mod tests {
             valign: VAlign::Top,
             rotation: 0.0,
         }
+    }
+
+    #[test]
+    fn inner_shadow_keeps_chart_space_offset_when_it_does_not_rotate_with_the_text() {
+        let effects = ChartEffects {
+            inner_shadow: Some(ChartShadow {
+                color: Some([0, 0, 0, 255]),
+                distance: Some(2.0),
+                direction: Some(0.0),
+                rotate_with_shape: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        assert!(text_filter(&mut out, &effects, "fx", 90.0));
+        assert!(out.contains("dy=\"-2\""), "offset is unrotated into chart space: {out}");
     }
 
     #[test]
