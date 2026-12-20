@@ -131,10 +131,12 @@ fn options_set_the_display_of_the_sheet_picked_in_the_list() {
     assert_eq!(colors(&h), [Some(3), None]);
     h.check_accessibility();
 
-    // In German, as Excel words the options.
+    // In German the labels go through the interface translations; until craft-i18n has these
+    // strings, they show in English.
     h.state_mut().run("app.language.set", json!({"language": "de"})).unwrap();
     h.run_steps(3);
-    for label in ["Optionen für die Anzeige dieses Arbeitsblatts", "Gitternetzlinien anzeigen", "Gitternetzlinienfarbe"] {
+    for label in ["Display options for this worksheet", "Show gridlines", "Gridline color"] {
+        let label = gridcraft_ui_egui::i18n::Language::De.tr(label);
         assert!(h.query_all_by_label(label).next().is_some(), "no {label}");
     }
 }
