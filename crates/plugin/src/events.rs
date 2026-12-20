@@ -168,6 +168,20 @@ mod native {
         enqueue(event, params, subs);
     }
 
+    /// Most queued document events: a plugin that keeps up with its events never approaches it;
+    /// an unbounded stream drops the oldest queued event and says so.
+    const MAX_JOBS: usize = 10_000;
+
+    fn push_job(q: &mut Queue, event: &str, params: Json, recipients: Vec<Arc<crate::Plugin>>) {
+        if q.jobs.len() >= MAX_JOBS {
+            q.jobs.pop_front();
+            q.pending = q.pending.saturating_sub(1);
+            log::warn!("plugin events: more than {MAX_JOBS} queued; the oldest was dropped");
+        }
+        q.jobs.push_back((event.to_string(), params, recipients));
+        q.pending += 1;
+    }
+
     fn enqueue(event: &str, params: Json, recipients: Vec<Arc<crate::Plugin>>) {
         let (lock, cv) = queue();
         let mut q = crate::lock(lock);
@@ -179,8 +193,7 @@ mod native {
             }
             q.worker = true;
         }
-        q.jobs.push_back((event.to_string(), params, recipients));
-        q.pending += 1;
+        push_job(&mut q, event, params, recipients);
         cv.notify_all();
     }
 
@@ -232,7 +245,12 @@ mod native {
         // One deadline for the queued events and every plugin's delivery: a plugin busy with a
         // slow event cannot push the opening wait past its documented bound.
         let deadline = Instant::now() + wait;
-        wait_idle_until(deadline);
+        if !wait_idle_until(deadline) {
+            // Earlier notifications are still outstanding: keep this event behind them instead
+            // of delivering it out of order. The events thread preserves the queue order.
+            dispatch(event, params);
+            return;
+        }
         let mut later = false;
         for plugin in subs {
             if crate::BUSY.with(|b| b.borrow().contains(&plugin.manifest.id)) {
