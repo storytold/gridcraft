@@ -156,7 +156,10 @@ pub(super) fn rotated_bounds(r: (f64, f64, f64, f64), rotation: f32) -> (f64, f6
     if rotation == 0.0 {
         return r;
     }
-    let (sin, cos) = ((rotation as f64).to_radians().sin().abs(), (rotation as f64).to_radians().cos().abs());
+    // A quarter turn is exact: the sine's rounding error (19.999999999999986) would otherwise make
+    // `row_at` report one more row than the shape covers.
+    let snap = |v: f64| if (v - v.round()).abs() < 1e-9 { v.round() } else { v };
+    let (sin, cos) = (snap((rotation as f64).to_radians().sin().abs()), snap((rotation as f64).to_radians().cos().abs()));
     let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
     let (w, h) = (r.2 * cos + r.3 * sin, r.2 * sin + r.3 * cos);
     (cx - w / 2.0, cy - h / 2.0, w, h)

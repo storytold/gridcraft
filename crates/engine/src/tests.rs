@@ -5867,16 +5867,19 @@ fn a_sheet_background_round_trips_as_the_worksheet_picture() {
     assert!(sh.charts.is_empty());
 }
 
-/// Deleting the background picture clears the sheet's reference to it, so nothing names a picture
-/// that is no longer in the sheet.
+/// The background is a picture the sheet names, not an object: `object.delete` refuses it by id,
+/// so a client that lists the images cannot drop it behind Clear Background's back.
 #[test]
-fn deleting_the_background_picture_clears_the_reference() {
+fn deleting_the_background_picture_is_refused() {
     let mut s = s();
     let id = s.execute("pageLayout.background", json!({"base64": crate::io::base64_encode(&tiny_png())})).unwrap()["image"].clone();
-    s.execute("object.delete", json!({"kind": "image", "id": id})).unwrap();
+    let r = s.execute("object.delete", json!({"kind": "image", "id": id}));
+    assert!(r.is_err(), "{r:?}");
     let sh = s.doc().unwrap().wb.active().unwrap();
-    assert!(sh.background.is_none(), "no reference to a deleted picture");
-    assert!(sh.images.is_empty());
+    assert!(sh.background.is_some(), "the background stays");
+    assert_eq!(sh.images.len(), 1);
+    s.execute("pageLayout.background", json!({"clear": true})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().images.is_empty(), "Clear Background removes it");
 }
 
 /// A background picture the grid cannot decode is refused before it replaces the working one.

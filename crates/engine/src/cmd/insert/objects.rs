@@ -79,9 +79,13 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     let background = bool_param(p, "background").unwrap_or(false);
     // A background with bytes the renderer cannot decode would leave the sheet with no usable
     // background at all: decode it here, before the sheet's old background is replaced, and keep
-    // that one when the picture does not decode.
-    if background && image::load_from_memory(&data).is_err() {
-        return Err(bad("insert.picture", "the background picture is not a valid image"));
+    // that one when the picture does not decode or is larger than the renderer decodes (60 MP).
+    if background {
+        let decodes = image::load_from_memory(&data).is_ok();
+        let fits = crate::io::image_size(&data).is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= 60_000_000);
+        if !decodes || !fits {
+            return Err(bad("insert.picture", "the background picture is not a valid image"));
+        }
     }
     let (w, h) = crate::io::image_size(&data).unwrap_or((320, 240));
     let d = s.doc()?;
@@ -252,13 +256,14 @@ fn object_param(s: &Session, p: &Json, cmd: &str) -> Result<(usize, ObjRef)> {
 
 pub(super) fn delete_object(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, o) = object_param(s, p, "object.delete")?;
+    // The background is a picture the sheet names, not an object: deleting it by id (a control
+    // client can list its image id) would silently drop the background. Clear Background is the
+    // command for it, and it is the one the UI offers.
+    if o.kind == ObjKind::Image && s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.background == Some(o.id)) {
+        return Err(bad("object.delete", "the sheet background is not an object; clear it with pageLayout.background"));
+    }
     edit(s, |cx| {
-        let sh = cx.sheet_mut(sheet)?;
-        sh.remove_object(o);
-        // The sheet must not keep naming a picture that is gone as its background.
-        if o.kind == ObjKind::Image && sh.background == Some(o.id) {
-            sh.background = None;
-        }
+        cx.sheet_mut(sheet)?.remove_object(o);
         Ok(json!({"deleted": o}))
     })
 }

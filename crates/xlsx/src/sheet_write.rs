@@ -256,11 +256,14 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     if !bg_frag.is_empty() {
         // Schema order: the background comes after the legacy drawings and before OLE objects,
         // controls, tables and extensions.
-        // `mc:AlternateContent` wraps a controls block when the file uses extension markup, so the
-        // picture must come before the wrapper to stay a worksheet child.
-        let pos = ["<mc:AlternateContent", "<oleObjects", "<controls", "<tableParts", "<extLst", "</worksheet>"]
+        // An `AlternateContent` wrapper (any namespace prefix) holds a controls block when the file
+        // uses extension markup, so the picture must come before the wrapper to stay a worksheet
+        // child.
+        let wrapper = xml.find("AlternateContent").and_then(|i| xml[..i].rfind('<'));
+        let pos = ["<oleObjects", "<controls", "<tableParts", "<extLst", "</worksheet>"]
             .iter()
             .filter_map(|tag| xml.find(tag))
+            .chain(wrapper)
             .min()
             .unwrap_or(xml.len());
         xml.insert_str(pos, &bg_frag);
@@ -272,13 +275,36 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 fn strip_picture(xml: &str) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
-    while let Some(p) = rest.find("<picture") {
+    loop {
+        let Some(p) = find_picture(rest) else {
+            out.push_str(rest);
+            break;
+        };
         out.push_str(&rest[..p]);
-        let Some(end) = rest[p..].find("/>").map(|e| p + e + 2) else { break };
+        let Some(end) = rest[p..].find("/>").map(|e| p + e + 2) else {
+            out.push_str(&rest[p..]);
+            break;
+        };
         rest = &rest[end..];
     }
-    out.push_str(rest);
     out
+}
+
+/// Start of a `<picture` element however its namespace is prefixed: a kept sheet writes the prefix
+/// it was read with.
+fn find_picture(xml: &str) -> Option<usize> {
+    let mut at = 0;
+    while let Some(p) = xml[at..].find("picture") {
+        let i = at + p;
+        if let Some(lt) = xml[..i].rfind('<') {
+            let name = &xml[lt + 1..i];
+            if xml[i..].starts_with("picture") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_' || c == '-') {
+                return Some(lt);
+            }
+        }
+        at = i + "picture".len();
+    }
+    None
 }
 
 fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32) -> Vec<CraftColumn> {
