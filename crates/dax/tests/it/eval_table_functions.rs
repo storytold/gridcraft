@@ -359,9 +359,10 @@ fn relatedtable_rejects_a_projection_without_the_key() {
 #[test]
 fn relatedtable_row_frame_replaces_a_same_column_filter() {
     // Context transition gives the row frame precedence over a filter on the same model column:
-    // Sales[ProductId] = 2 must not intersect away the ProductId=1 rows supplied by the frame.
+    // Products[Id] = 2 must not intersect away the Id=1 rows supplied by the ALL iterator.
+    // Replacement returns 3 (2 + 1 related Sales rows); intersection would return 0.
     let model = relationship_model();
-    let count = eval_scalar_in(&model, r#"CALCULATE(SUMX(ALL(Sales), COUNTROWS(RELATEDTABLE(Products))), Sales[ProductId] = 2)"#)
+    let count = eval_scalar_in(&model, r#"CALCULATE(SUMX(ALL(Products), COUNTROWS(RELATEDTABLE(Sales))), Products[Id] = 2)"#)
         .expect("RELATEDTABLE context transition");
     assert_eq!(count.to_number(), Some(3.0));
 }
