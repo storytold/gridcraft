@@ -86,15 +86,14 @@ pub fn in_category(id: &str) -> impl Iterator<Item = &'static FnEntry> + '_ {
 }
 
 /// The name a function shows under in the interface language.
-fn display_name<'a>(app: &SheetApp, name: &'a str) -> &'a str {
+fn display_name(app: &SheetApp, name: &str) -> String {
     let locale = app.ui.language.formula_locale();
-    app.session.active().map(|d| crate::formula_locale::completion_name(name, locale, &d.wb, d.wb.active_sheet())).unwrap_or(name)
+    app.session.active().map(|d| crate::formula_locale::completion_name(name, locale, &d.wb, d.wb.active_sheet())).unwrap_or_else(|| name.to_string())
 }
 
 /// One menu row per function, with its description on hover; a click starts the formula.
 fn function_items<'a>(app: &mut SheetApp, ui: &mut Ui, names: impl Iterator<Item = &'a str>) {
     let language = app.ui.language;
-    let locale = language.formula_locale();
     ui.set_max_height(420.0);
     egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
         for n in names {
@@ -103,7 +102,7 @@ fn function_items<'a>(app: &mut SheetApp, ui: &mut Ui, names: impl Iterator<Item
             let r = ui.add(egui::Button::new(name).frame(false).min_size(vec2(180.0, 20.0)));
             // The description is looked up only while the row is hovered.
             let r = r.on_hover_ui(|ui| {
-                ui.label(crate::formula_locale::description(&entry.name, locale, language).unwrap_or_default());
+                ui.label(crate::formula_locale::canonical_description(&entry.name, language).unwrap_or_default());
             });
             if r.clicked() {
                 app.run_or_alert("formulas.insertFunction", json!({"name": entry.name}));

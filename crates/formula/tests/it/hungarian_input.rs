@@ -53,3 +53,16 @@ fn hungarian_flat_chains_and_case_folded_bindings_preserve_main_behavior() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn shadowed_hungarian_variance_alias_preserves_function_identity() {
+    let locale = FormulaLocale::Hu;
+    for (canonical, known) in [("VAR.S(1,3)", true), ("LET(VAR.M,7,VAR.S(1,3))", false)] {
+        let expr = parse(canonical).unwrap();
+        let bound = |name: &str| known && name.eq_ignore_ascii_case("VAR.M");
+        let shown = print_input(&expr, locale, bound).unwrap();
+        let edited = shown.replace("1;3", "1;5");
+        assert_eq!(print(&parse_input(&edited, locale, bound).unwrap()), canonical.replace("1,3", "1,5"));
+    }
+    assert_eq!(print(&parse_input("VAR.S(1;5)", locale, |_| false).unwrap()), "VAR.P(1,5)");
+}

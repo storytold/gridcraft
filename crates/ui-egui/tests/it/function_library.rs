@@ -340,3 +340,17 @@ fn insert_function_keeps_the_category_column_clear_of_long_names() {
         assert!(x + w < column, "{name} ends at {} and the category column starts at {column}", x + w);
     }
 }
+
+#[test]
+fn hungarian_recent_function_tooltip_keeps_the_canonical_variance_identity() {
+    let mut h = formulas_tab(1440.0);
+    h.state_mut().run("cell.set", json!({"cell":"A1", "input":"=VAR.S(1,3)"})).unwrap();
+    h.state_mut().run("app.language.set", json!({"language":"hu"})).unwrap();
+    h.run_steps(3);
+    let label = gridcraft_ui_egui::i18n::Language::Hu.tr("Recently Used");
+    click(&mut h, label);
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    h.get_by_label("VAR.M").hover();
+    h.run_steps(6);
+    h.get_by_label("Minta alapján becsüli a sokaság varianciáját.");
+}

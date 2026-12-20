@@ -115,8 +115,7 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
             .session
             .active()
             .map(|doc| crate::formula_locale::completion_name(&f.name, locale, &doc.wb, doc.wb.active_sheet()))
-            .unwrap_or(&f.name);
-        let n = n.to_string();
+            .unwrap_or_else(|| f.name.clone());
         app.open_dialog("functionArguments", json!({"name": n}));
     }
     if !open {

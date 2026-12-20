@@ -390,10 +390,10 @@ impl EditState {
         if word.is_empty() || word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
             return;
         }
-        let u = word.to_uppercase();
-        // Not after a column letter of a reference like A1 (digits follow) – fine either way.
-        self.autocomplete = names.iter().filter(|n| n.starts_with(&u)).take(12).cloned().collect();
-        if self.autocomplete.len() == 1 && self.autocomplete[0] == u {
+        let folded = gridcraft_engine::formula::fold_name(&word);
+        // Use the parser's case folding, including accented names without conflating dotless ı with I.
+        self.autocomplete = names.iter().filter(|n| gridcraft_engine::formula::fold_name(n).starts_with(&folded)).take(12).cloned().collect();
+        if self.autocomplete.len() == 1 && gridcraft_engine::formula::same_name(&self.autocomplete[0], &word) {
             self.autocomplete.clear();
         }
         self.ac_index = self.ac_index.min(self.autocomplete.len().saturating_sub(1));
@@ -490,7 +490,7 @@ impl EditState {
                         if name.is_empty() {
                             return None;
                         }
-                        return Some((name.to_uppercase(), arg));
+                        return Some((name.to_ascii_uppercase(), arg));
                     }
                     depth -= 1;
                 }
@@ -709,6 +709,15 @@ mod tests {
         assert_eq!(e.text, "=SUM(");
         let e = EditState::new(1, 0, CellRef::new(0, 0), "=IF(A1>0,SUM(B1,".into(), true, false);
         assert_eq!(e.current_function(), Some(("SUM".into(), 1)));
+    }
+
+    #[test]
+    fn function_hint_preserves_non_ascii_letters_for_locale_matching() {
+        let e = EditState::new(1, 0, CellRef::new(0, 0), "=ıf(".into(), true, false);
+        assert_eq!(e.current_function(), Some(("ıF".into(), 0)));
+        let mut e = EditState::new(1, 0, CellRef::new(0, 0), "=ı".into(), true, false);
+        e.update_autocomplete(&["IF".into(), "IFERROR".into()]);
+        assert!(e.autocomplete.is_empty());
     }
 
     #[test]

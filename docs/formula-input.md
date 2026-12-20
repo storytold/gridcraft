@@ -42,6 +42,10 @@ argument names after accented names too: `=ÁTLAG(` becomes `=ÁTLAG(szám1;szá
 and errors fall back to English where translations are not provided. An edit captures its language
 when it starts so switching the preference cannot reinterpret unfinished input.
 
+When a defined name shadows a Hungarian function alias and the English name would identify a
+different function in Hungarian, the editor and completion use an explicit English spelling such as
+`_xlfn.VAR.S(1;5)`. The prefix is removed on entry; the saved call remains `VAR.S(1,5)`.
+
 Workbook/sheet names, table names, LET bindings and LAMBDA parameters take precedence over
 aliases. Text, sheet names and table column names are unchanged. When a localized spelling
 would collide with a name, displayed formulas retain the canonical spelling to preserve meaning.

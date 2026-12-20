@@ -366,3 +366,17 @@ fn hungarian_entry_writes_english_xlsx_xml_and_keeps_api_syntax_canonical() {
     assert!(app.run("cell.set", json!({"cell":"A1", "input":"=SZUM(1,5;2,25)"})).is_err());
     assert_eq!(formula(&app), "SUM(1.5,2.25)");
 }
+
+#[test]
+fn hungarian_shadowed_variance_alias_survives_an_argument_edit() {
+    let mut app = app();
+    app.run("formulas.defineName", json!({"name":"VAR.M", "refersTo":"=7"})).unwrap();
+    app.run("cell.set", json!({"cell":"A1", "input":"=VAR.S(1,3)"})).unwrap();
+    app.run("app.language.set", json!({"language":"hu"})).unwrap();
+    app.begin_edit(None, true);
+    let edited = app.editor.as_ref().unwrap().text.replace("1;3", "1;5");
+    app.cancel_edit();
+    assert!(enter(&mut app, &edited));
+    assert_eq!(formula(&app), "VAR.S(1,5)");
+    assert_eq!(app.session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(8.0));
+}

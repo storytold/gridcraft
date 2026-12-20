@@ -189,7 +189,7 @@ pub(crate) fn signature(name: &str, locale: FormulaLocale, language: Language) -
 /// Help for a canonical catalog name, without interpreting it as a localized alias.
 pub(crate) fn canonical_signature(canonical: &str, locale: FormulaLocale, language: Language) -> Option<String> {
     if language == Language::Hu
-        && let Some((_, signature, _)) = HUNGARIAN_HELP.iter().find(|(name, ..)| *name == canonical)
+        && let Some((_, signature, _)) = HUNGARIAN_HELP.iter().find(|(name, ..)| name.eq_ignore_ascii_case(canonical))
         && let Some((_, args)) = signature.split_once('(')
     {
         return Some(format!("{}({}", locale.function_name(canonical), args.replace(';', &locale.list_separator().to_string())));
@@ -212,7 +212,7 @@ pub(crate) fn description(name: &str, locale: FormulaLocale, language: Language)
 /// A description for a canonical catalog name in the selected interface language.
 pub(crate) fn canonical_description(canonical: &str, language: Language) -> Option<String> {
     if language == Language::Hu
-        && let Some((_, _, description)) = HUNGARIAN_HELP.iter().find(|(name, ..)| *name == canonical)
+        && let Some((_, _, description)) = HUNGARIAN_HELP.iter().find(|(name, ..)| name.eq_ignore_ascii_case(canonical))
     {
         return Some((*description).into());
     }
@@ -246,9 +246,8 @@ fn translate_argument(arg: &str, language: Language) -> Option<String> {
 }
 
 /// Avoid suggesting an alias that would call a workbook/table name instead of the function.
-pub(crate) fn completion_name<'a>(name: &'a str, locale: FormulaLocale, wb: &Workbook, sheet: usize) -> &'a str {
-    let alias = locale.function_name(name);
-    if wb.name(alias, sheet).is_some() || wb.table(alias).is_some() { name } else { alias }
+pub(crate) fn completion_name(name: &str, locale: FormulaLocale, wb: &Workbook, sheet: usize) -> String {
+    locale.input_function_name(name, |alias| wb.name(alias, sheet).is_some() || wb.table(alias).is_some())
 }
 
 /// Engine-generated edit templates use canonical syntax. The only incomplete template is
@@ -298,6 +297,30 @@ mod tests {
         assert!(polish.contains("“=SUMA(1,2,3)”"), "{polish}");
         assert!(polish.contains("“;” między argumentami funkcji"), "{polish}");
         assert!(!polish.contains("Number("), "{polish}");
+    }
+
+    #[test]
+    fn hungarian_help_matches_canonical_names_in_any_case() {
+        let locale = FormulaLocale::Hu;
+        let language = Language::Hu;
+        assert_eq!(signature("average", locale, language), signature("AVERAGE", locale, language));
+        assert_eq!(description("average", locale, language), description("AVERAGE", locale, language));
+        assert!(signature("average", locale, language).unwrap().contains("szám1"));
+        assert!(signature("ıf", locale, language).is_none());
+    }
+
+    #[test]
+    fn hungarian_completion_escapes_shadowed_variance_alias() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.execute("formulas.defineName", serde_json::json!({"name":"VAR.M", "refersTo":"=7"})).unwrap();
+        let wb = &session.active().unwrap().wb;
+        let locale = FormulaLocale::Hu;
+        let completion = completion_name("VAR.S", locale, wb, 0);
+        let expression = formula::parse_input(&format!("{completion}(1;5)"), locale, |name| wb.name(name, 0).is_some()).unwrap();
+        assert_eq!(formula::print(&expression), "VAR.S(1,5)");
+        assert_eq!(completion, "_xlfn.VAR.S");
+        assert!(description(&completion, locale, Language::Hu).unwrap().starts_with("Minta"));
     }
 
     #[test]
