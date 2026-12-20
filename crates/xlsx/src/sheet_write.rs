@@ -368,11 +368,25 @@ fn manual_hides_ext(sheet: &Sheet) -> String {
     if manual.is_empty() && advanced.is_empty() {
         return String::new();
     }
-    // A single `hidden` bit is all an ordinary row costs, but one element per hide can exceed the
-    // worksheet's XML node budget (and a fragment that fails to parse would take sparklines and
-    // x14 formats with it). Bounded: skip this optional metadata above the cap, and write runs.
-    const MAX_ROWS: usize = 20_000;
-    if manual.len().saturating_add(advanced.len()) > MAX_ROWS {
+    // One element per contiguous run, not per row: even a million adjacent hides cost one element.
+    // A fragment that exceeds the worksheet's XML node budget would fail to parse and take
+    // sparklines and x14 formats with it, so cap the number of runs, not the number of rows.
+    const MAX_RUNS: usize = 20_000;
+    let runs = |rows: Vec<u32>| -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        let mut it = rows.into_iter();
+        while let Some(start) = it.next() {
+            let mut end = start;
+            while it.clone().next().is_some_and(|next| next == end + 1) {
+                end = it.next().unwrap_or(end);
+            }
+            out.push((start, end));
+        }
+        out
+    };
+    let manual = runs(manual);
+    let advanced = runs(advanced);
+    if manual.len().saturating_add(advanced.len()) > MAX_RUNS {
         return String::new();
     }
     let mut s = format!("<ext uri=\"{GC_SHEET_EXT_URI}\" xmlns:gc=\"{GC_SHEET_NS}\">");
@@ -381,12 +395,7 @@ fn manual_hides_ext(sheet: &Sheet) -> String {
             continue;
         }
         let _ = write!(s, "<gc:{tag}>");
-        let mut it = list.into_iter().peekable();
-        while let Some(start) = it.next() {
-            let mut end = start;
-            while it.peek().is_some_and(|next| *next == end + 1) {
-                end = it.next().unwrap_or(end);
-            }
+        for (start, end) in list {
             if start == end {
                 let _ = write!(s, "<gc:row r=\"{}\"/>", start + 1);
             } else {
