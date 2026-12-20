@@ -183,6 +183,12 @@ pub fn approve(s: &mut Session, m: &Macro, doc: u64, asks: &[String], approve: b
         return Ok(None);
     }
     if approve {
+        if crate::file_access::current().is_some() && crate::macros::command_steps(&m.steps).iter().any(|(id, _, _)| *id == "data.fromPicture") {
+            return Err(EngineError::Approve(format!(
+                "A confined caller cannot approve macro '{}' for From Picture; ask the person to run and approve it.",
+                m.name
+            )));
+        }
         s.macro_approvals.insert(key.clone());
         return Ok(Some(key));
     }
