@@ -40,13 +40,18 @@ impl Scale {
         if !(span.is_finite() && self.step.is_finite() && self.step > 0.0 && span > 0.0) {
             return vec![self.min];
         }
-        let intervals = (span / self.step + 1e-9).floor().max(0.0) as u64;
-        let stride = intervals.div_ceil(50).max(1);
-        let n = intervals.div_ceil(stride);
+        // Thin in floating point before casting: a huge manual range would otherwise saturate
+        // the interval count at `u64::MAX` and leave the upper range without ticks.
+        let intervals = (span / self.step + 1e-9).floor().max(0.0);
+        if !intervals.is_finite() {
+            return vec![self.min];
+        }
+        let stride = (intervals / 50.0).ceil().max(1.0);
+        let n = (intervals / stride).floor().max(0.0) as u64;
         (0..=n)
             .map(|i| {
-                let tick = i.saturating_mul(stride).min(intervals);
-                let v = self.min + tick as f64 * self.step;
+                let tick = (i as f64 * stride).min(intervals);
+                let v = self.min + tick * self.step;
                 // Snap away accumulated float error, but only onto a multiple of the step that is
                 // really that close: a `min` off the step grid must keep its own ticks.
                 let snapped = (v / self.step).round() * self.step;
@@ -261,6 +266,15 @@ mod override_tests {
         assert_eq!(scale.frac(23.0), 0.0);
         assert_eq!(scale.frac_raw(43.0), -1.0);
         assert_eq!(scale.frac_raw(-17.0), 2.0);
+    }
+
+    #[test]
+    fn a_huge_manual_range_still_reaches_its_upper_ticks() {
+        let options = ChartAxis { minimum: Some(0.0), maximum: Some(1e25), major_unit: Some(1.0), ..Default::default() };
+        let scale = configured_scale(0.0, 1.0, false, &options);
+        let ticks = scale.ticks();
+        assert!(ticks.len() <= 51, "tick thinning keeps the cap: {}", ticks.len());
+        assert_eq!(ticks.last().copied(), Some(1e25), "the final tick reaches the configured maximum");
     }
 
     #[test]
