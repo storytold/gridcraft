@@ -624,8 +624,9 @@ pub struct Install {
     pending: Option<std::sync::mpsc::Receiver<Result<Done, String>>>,
     /// The last install's outcome: `Ok(message)` or `Err(error)`.
     pub outcome: Option<Result<String, String>>,
-    /// A download whose version an installed add-in that needs it doesn't accept: what to say.
-    pub confirm_update: Option<(plugin::install::Fetched, String)>,
+    /// A download whose version an installed add-in that needs it doesn't accept: what to say,
+    /// and the conflict messages the user is being asked to approve.
+    pub confirm_update: Option<(plugin::install::Fetched, String, Vec<String>)>,
     /// The add-ins an add-in needs, offered for installing ("Install it too?").
     pub offer: Option<Offer>,
     /// Add-ins whose requirements still need an offer after the current one is answered.
@@ -656,8 +657,9 @@ type RequirementResult = (String, Result<plugin::install::Fetched, String>);
 enum Done {
     /// Downloaded; the add-ins that need it don't accept its version (the messages).
     Conflicts(Box<plugin::install::Fetched>, Vec<String>),
-    /// Downloaded and ready to unpack on the UI thread (swap and load stay one step).
-    Fetched(Box<plugin::install::Fetched>),
+    /// Downloaded and ready to unpack on the UI thread (swap and load stay one step), with the
+    /// conflicts the user approved (empty: none).
+    Fetched(Box<plugin::install::Fetched>, Vec<String>),
     /// Required add-ins: per add-in, its download or why it failed.
     Requirements(Vec<RequirementResult>),
 }
@@ -711,7 +713,7 @@ pub fn start_install(app: &mut SheetApp, url: &str) {
         if !conflicts.is_empty() {
             return Ok(Done::Conflicts(Box::new(fetched), conflicts.into_iter().map(|c| c.message).collect()));
         }
-        Ok(Done::Fetched(Box::new(fetched)))
+        Ok(Done::Fetched(Box::new(fetched), Vec::new()))
     });
 }
 
@@ -779,40 +781,57 @@ pub fn can_install_missing(id: &str) -> bool {
     plugin::missing(id).iter().any(|m| !m.optional && m.github.is_some())
 }
 
+/// The conflicts an install would cause right now, as user-facing messages.
+fn conflict_messages(manifest: &plugin::Manifest) -> Vec<String> {
+    plugin::conflicts(manifest).into_iter().map(|c| c.message).collect()
+}
+
+/// The question shown before installing a version that conflicts with installed add-ins.
+fn conflict_prompt(fetched: &plugin::install::Fetched, conflicts: &[String]) -> String {
+    format!("{}. Install {} {} anyway?", conflicts.join("; "), fetched.manifest.name, fetched.manifest.version)
+}
+
 /// Loads a plugin unpacked by the UI thread (its version was checked, or the user agreed).
-fn load_unpacked(app: &mut SheetApp, dir: &std::path::Path) -> Result<Json, String> {
-    app.run("plugins.load", json!({"path": dir, "force": true}))
+fn load_unpacked(app: &mut SheetApp, dir: &std::path::Path, force: bool) -> Result<Json, String> {
+    app.run("plugins.load", json!({"path": dir, "force": force}))
 }
 
 /// Unpacks and loads a downloaded plugin on the UI thread, stopping the previous registration
-/// first and restoring its files if the successor is rejected.
-fn install_fetched(app: &mut SheetApp, fetched: &plugin::install::Fetched) -> Result<Json, String> {
+/// first and restoring its files and registration if the successor is rejected.
+fn install_fetched(app: &mut SheetApp, fetched: &plugin::install::Fetched, force: bool) -> Result<Json, String> {
     let root = plugin::install::install_dir().ok_or_else(|| "There's no plugins folder to install into.".to_string())?;
+    if !force {
+        let conflicts = conflict_messages(&fetched.manifest);
+        if !conflicts.is_empty() {
+            return Err(format!("{}. Install it anyway?", conflicts.join("; ")));
+        }
+    }
     let id = fetched.manifest.id.clone();
-    let was_loaded = plugin::get(&id).is_some();
-    if was_loaded {
+    // Capture the original directory before unloading: an externally loaded plugin isn't under
+    // `root/<id>`, so rollback has to reload it from where it actually was.
+    let previous = plugin::get(&id).map(|p| p.dir.clone());
+    if previous.is_some() {
         let _ = app.run("plugins.unload", json!({"id": id}));
     }
+    let restore = |app: &mut SheetApp, err: String| match previous.as_deref() {
+        Some(dir) => match app.run("plugins.load", json!({"path": dir, "force": true})) {
+            Ok(_) => err,
+            Err(reload) => format!("{err}; the previous version couldn't be reloaded: {reload}"),
+        },
+        None => err,
+    };
     let (dir, old) = match fetched.unpack_keep_old(&root) {
         Ok(v) => v,
-        Err(e) => {
-            if was_loaded {
-                let _ = app.run("plugins.load", json!({"path": root.join(&id), "force": true}));
-            }
-            return Err(e);
-        }
+        Err(e) => return Err(restore(app, e)),
     };
-    match load_unpacked(app, &dir) {
+    match load_unpacked(app, &dir, force) {
         Ok(info) => {
             plugin::install::commit_old(old);
             Ok(info)
         }
         Err(e) => {
             plugin::install::restore_old(&dir, old.as_deref());
-            if was_loaded {
-                let _ = app.run("plugins.load", json!({"path": root.join(&id), "force": true}));
-            }
-            Err(e)
+            Err(restore(app, e))
         }
     }
 }
@@ -832,28 +851,36 @@ pub fn poll_install(app: &mut SheetApp, ctx: &egui::Context) {
     match result {
         Err(e) => app.plugin_install.outcome = Some(Err(e)),
         Ok(Done::Conflicts(fetched, why)) => {
-            let text = format!("{}. Install {} {} anyway?", why.join("; "), fetched.manifest.name, fetched.manifest.version);
-            app.plugin_install.confirm_update = Some((*fetched, text));
+            let text = conflict_prompt(&fetched, &why);
+            app.plugin_install.confirm_update = Some((*fetched, text, why));
         }
-        Ok(Done::Fetched(fetched)) => {
-            let outcome = install_fetched(app, &fetched).map(|info| {
-                let name = info.get("name").and_then(Json::as_str).unwrap_or("The plugin");
-                let version = info.get("version").and_then(Json::as_str).unwrap_or("");
-                (info.get("id").and_then(Json::as_str).unwrap_or("").to_string(), format!("Installed {name} {version}").trim_end().to_string())
-            });
-            if let Ok((id, _)) = &outcome {
-                app.plugin_install.url.clear();
-                let id = id.clone();
-                offer_missing(app, &id);
+        Ok(Done::Fetched(fetched, approved)) => {
+            // The worker's check ran while the registry was live: recheck on the UI thread right
+            // before unloading the predecessor, and ask again if the conflicts changed.
+            let current = conflict_messages(&fetched.manifest);
+            if current != approved && !current.is_empty() {
+                let text = conflict_prompt(&fetched, &current);
+                app.plugin_install.confirm_update = Some((*fetched, text, current));
+            } else {
+                let outcome = install_fetched(app, &fetched, !current.is_empty()).map(|info| {
+                    let name = info.get("name").and_then(Json::as_str).unwrap_or("The plugin");
+                    let version = info.get("version").and_then(Json::as_str).unwrap_or("");
+                    (info.get("id").and_then(Json::as_str).unwrap_or("").to_string(), format!("Installed {name} {version}").trim_end().to_string())
+                });
+                if let Ok((id, _)) = &outcome {
+                    app.plugin_install.url.clear();
+                    let id = id.clone();
+                    offer_missing(app, &id);
+                }
+                app.plugin_install.outcome = Some(outcome.map(|(_, m)| m));
             }
-            app.plugin_install.outcome = Some(outcome.map(|(_, m)| m));
         }
         Ok(Done::Requirements(list)) => {
             let (mut done, mut failed, mut ids) = (Vec::new(), Vec::new(), Vec::new());
             for (id, r) in list {
                 match r.and_then(|fetched| {
                     let release = fetched.release.clone();
-                    install_fetched(app, &fetched).map(|info| (info, release))
+                    install_fetched(app, &fetched, false).map(|info| (info, release))
                 }) {
                     Ok((info, release)) => {
                         let name = info.get("name").and_then(Json::as_str).unwrap_or(&id).to_string();
@@ -928,19 +955,19 @@ pub fn install_row(app: &mut SheetApp, ui: &mut Ui) {
             });
         });
     }
-    if let Some((_, text)) = &app.plugin_install.confirm_update {
+    if let Some((_, text, _)) = &app.plugin_install.confirm_update {
         let text = text.clone();
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.add(egui::Label::new(text).wrap());
             ui.weak(lang.tr("The add-ins that need the installed version are blocked until it suits them again."));
             ui.horizontal(|ui| {
                 if ui.add_enabled(!app.plugin_install.busy(), egui::Button::new(lang.tr("Install Anyway"))).clicked()
-                    && let Some((fetched, _)) = app.plugin_install.confirm_update.take()
+                    && let Some((fetched, _, approved)) = app.plugin_install.confirm_update.take()
                 {
                     if plugin::install::install_dir().is_none() {
                         app.plugin_install.outcome = Some(Err("There's no plugins folder to install into.".into()));
                     } else {
-                        spawn(app, move || Ok(Done::Fetched(Box::new(fetched))));
+                        spawn(app, move || Ok(Done::Fetched(Box::new(fetched), approved)));
                     }
                 }
                 if ui.button(lang.tr("Cancel")).clicked() {
@@ -1109,4 +1136,122 @@ pub fn plugin_card(app: &mut SheetApp, ui: &mut Ui, p: &plugin::Plugin, unload: 
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+    use std::sync::Mutex;
+
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("gridcraft-ui-plugin-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn app() -> SheetApp {
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        SheetApp::new(session, Default::default())
+    }
+
+    fn fetched(manifest: Json) -> plugin::install::Fetched {
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        out.start_file("plugin.json", zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(manifest.to_string().as_bytes()).unwrap();
+        let bytes = out.finish().unwrap().into_inner();
+        plugin::install::fetched_from_zip(bytes, json!({})).unwrap()
+    }
+
+    #[test]
+    fn a_failed_update_reloads_the_previous_plugin_from_its_own_folder() {
+        let _g = test_lock();
+        let root = temp_dir("root");
+        let old_dir = temp_dir("old");
+        plugin::install::set_install_dir(Some(root.clone()));
+        std::fs::write(
+            old_dir.join("plugin.json"),
+            json!({"id": "t.ui.rollback", "name": "Rollback", "version": "1.0.0", "run": {"command": "true"}}).to_string(),
+        )
+        .unwrap();
+        plugin::load(&old_dir).unwrap();
+        let expected = plugin::get("t.ui.rollback").unwrap().dir.clone();
+        // The replacement names a built-in function, so loading it is rejected after the old
+        // registration was unloaded and the new files unpacked.
+        let bad = fetched(json!({
+            "id": "t.ui.rollback", "name": "Rollback", "version": "2.0.0", "run": {"command": "true"},
+            "functions": [{"name": "SUM", "signature": "SUM(x)"}],
+        }));
+        let mut a = app();
+        let err = install_fetched(&mut a, &bad, false).expect_err("the built-in function is refused");
+        assert!(err.contains("built-in"), "{err}");
+        let restored = plugin::get("t.ui.rollback").expect("the previous plugin is loaded again");
+        assert_eq!(restored.dir, expected, "reloaded from the folder it was originally loaded from");
+        assert_eq!(restored.manifest.version, "1.0.0");
+        plugin::unload("t.ui.rollback");
+        plugin::install::set_install_dir(None);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(old_dir);
+    }
+
+    #[test]
+    fn a_failed_rollback_reload_is_reported() {
+        let _g = test_lock();
+        let root = temp_dir("root2");
+        let old_dir = temp_dir("old2");
+        plugin::install::set_install_dir(Some(root.clone()));
+        std::fs::write(
+            old_dir.join("plugin.json"),
+            json!({"id": "t.ui.rollback2", "name": "Rollback", "version": "1.0.0", "run": {"command": "true"}}).to_string(),
+        )
+        .unwrap();
+        plugin::load(&old_dir).unwrap();
+        let _ = std::fs::remove_dir_all(&old_dir);
+        let bad = fetched(json!({
+            "id": "t.ui.rollback2", "name": "Rollback", "version": "2.0.0", "run": {"command": "true"},
+            "functions": [{"name": "SUM", "signature": "SUM(x)"}],
+        }));
+        let mut a = app();
+        let err = install_fetched(&mut a, &bad, false).expect_err("the replacement is refused");
+        assert!(err.contains("previous version couldn't be reloaded"), "the rollback failure is reported: {err}");
+        plugin::unload("t.ui.rollback2");
+        plugin::install::set_install_dir(None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_new_conflict_before_the_handoff_asks_again_instead_of_forcing_the_load() {
+        let _g = test_lock();
+        let base = temp_dir("conflict");
+        let dependent = plugin::Manifest::parse(
+            r#"{"id": "t.ui.dependent", "name": "Dependent", "version": "1.0.0", "run": {"command": "true"},
+                "requires": {"addins": [{"id": "t.ui.target", "version": "^2.0.0"}]}}"#,
+        )
+        .unwrap();
+        let target = plugin::Manifest::parse(r#"{"id": "t.ui.target", "name": "Target", "version": "2.0.0", "run": {"command": "true"}}"#).unwrap();
+        plugin::install(target, base.clone()).unwrap();
+        plugin::install(dependent, base.clone()).unwrap();
+        let replacement = fetched(json!({"id": "t.ui.target", "name": "Target", "version": "3.0.0", "run": {"command": "true"}}));
+        let mut a = app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok::<_, String>(Done::Fetched(Box::new(replacement), Vec::new()))).unwrap();
+        a.plugin_install.pending = Some(rx);
+        poll_install(&mut a, &egui::Context::default());
+        assert!(a.plugin_install.outcome.is_none(), "the newer conflict asked instead of installing");
+        let (_, text, conflicts) = a.plugin_install.confirm_update.as_ref().expect("the changed conflict is shown");
+        assert!(text.contains("Install Target 3.0.0 anyway?"), "{text}");
+        assert!(conflicts.iter().any(|c| c.contains("3.0.0") && c.contains("doesn't match")), "{conflicts:?}");
+        assert_eq!(plugin::get("t.ui.target").unwrap().manifest.version, "2.0.0", "the predecessor stays loaded");
+        plugin::unload("t.ui.dependent");
+        plugin::unload("t.ui.target");
+        let _ = std::fs::remove_dir_all(base);
+    }
 }

@@ -11,7 +11,7 @@ use crate::{read_xlsx, write_xlsx};
 
 const WB: &str = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
 const WB_RELS: &str = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
-const CT: &str = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>"#;
+const CT: &str = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="json" ContentType="application/json"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>"#;
 const SHEET: &str = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
 
 const SIMPLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -35,7 +35,17 @@ const SIMPLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 
 /// A package with a ribbon part at `customUI/customUI14.xml` (and optionally its own relationships).
 fn package(custom_ui: &str, ui_rels: Option<&str>) -> Vec<u8> {
-    let root = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId5" Type="http://schemas.microsoft.com/office/2007/relationships/ui/extensibility" Target="customUI/customUI14.xml"/></Relationships>"#;
+    package_with_meta(custom_ui, ui_rels, None)
+}
+
+/// [`package`] with GridCraft's ribbon plugin metadata part (`craft/ribbon.json`) and its package
+/// relationship.
+fn package_with_meta(custom_ui: &str, ui_rels: Option<&str>, meta: Option<&str>) -> Vec<u8> {
+    let root = if meta.is_some() {
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId5" Type="http://schemas.microsoft.com/office/2007/relationships/ui/extensibility" Target="customUI/customUI14.xml"/><Relationship Id="rId6" Type="urn:craft:relationships:ribbon" Target="craft/ribbon.json"/></Relationships>"#
+    } else {
+        r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId5" Type="http://schemas.microsoft.com/office/2007/relationships/ui/extensibility" Target="customUI/customUI14.xml"/></Relationships>"#
+    };
     let mut parts: Vec<(&str, &[u8])> = vec![
         ("[Content_Types].xml", CT.as_bytes()),
         ("_rels/.rels", root.as_bytes()),
@@ -47,6 +57,9 @@ fn package(custom_ui: &str, ui_rels: Option<&str>) -> Vec<u8> {
     if let Some(r) = ui_rels {
         parts.push(("customUI/_rels/customUI14.xml.rels", r.as_bytes()));
         parts.push(("customUI/images/logo.png", b"\x89PNG not really"));
+    }
+    if let Some(meta) = meta {
+        parts.push(("craft/ribbon.json", meta.as_bytes()));
     }
     make_zip(&parts)
 }
@@ -135,6 +148,24 @@ fn a_richer_ribbon_is_kept_unchanged_and_its_buttons_still_found() {
     let found = parse_buttons(rich.as_bytes());
     let labels: Vec<&str> = found.tabs[0].groups[0].buttons.iter().map(|b| b.label.as_str()).collect();
     assert_eq!(labels, ["Inside", "b2"], "menu buttons found, built-in commands left out");
+}
+
+#[test]
+fn a_kept_ribbon_keeps_its_plugin_metadata_part() {
+    // A richer ribbon with a load callback and a picture isn't modelled, but its plugin mapping
+    // is still GridCraft's: pass-through must keep `craft/ribbon.json` and its relationship.
+    let rich = r#"<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui" onLoad="RibbonLoaded"><ribbon><tabs><tab id="t" label="Mine"><group id="g" label="G"><menu id="m" label="More"><button id="b1" label="Inside" onAction="Inside"/></menu><button id="b2" image="logo" onAction="Logo"/></group></tab></tabs></ribbon></customUI>"#;
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="logo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="images/logo.png"/></Relationships>"#;
+    let meta = r#"{"plugins":{"b1":"t.addin.b"}}"#;
+    let (wb, _) = read_xlsx(&package_with_meta(rich, Some(rels), Some(meta))).unwrap();
+    assert!(wb.ribbon.is_none());
+    let out = write_xlsx(&wb).unwrap();
+    let root = part(&out, "_rels/.rels").expect("package relationships");
+    let marker = r#"Type="urn:craft:relationships:ribbon" Target=""#;
+    let rest = root.split(marker).nth(1).expect("the ribbon metadata relationship is kept");
+    let target = rest.split('"').next().expect("a relationship target");
+    let kept = part(&out, target).expect("the metadata part is kept");
+    assert_eq!(kept, meta, "the plugin mapping survives save");
 }
 
 #[test]

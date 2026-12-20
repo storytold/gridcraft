@@ -149,6 +149,69 @@ fn waiting_for_a_busy_connection_is_not_a_plugin_failure() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // the spawned host process and its clock exist off wasm
+fn an_opening_event_deadline_covers_initialization_and_required_add_ins() {
+    let _g = serial();
+    let write_manifest = |tag: &str, id: &str, edit: &dyn Fn(&mut Json)| -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gridcraft-plugin-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridcraft-example-plugin")).arg("--manifest").output().unwrap();
+        let mut manifest: Json = serde_json::from_slice(&out.stdout).unwrap();
+        manifest["id"] = json!(id);
+        manifest["name"] = json!(id);
+        manifest["events"] = json!(["documentOpened"]);
+        edit(&mut manifest);
+        std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+        dir
+    };
+    // The plugin's own initialize is slower than the opening budget.
+    let slow = write_manifest("slow-self", "org.gridcraft.example", &|m| {
+        m["run"]["args"] = json!(["--init-delay-ms", "600"]);
+    });
+    let p = gridcraft_plugin::load(&slow).unwrap();
+    let started = Instant::now();
+    gridcraft_plugin::events::deliver_now(gridcraft_plugin::events::DOCUMENT_OPENED, json!({}), Duration::from_millis(120));
+    assert!(started.elapsed() < Duration::from_millis(450), "slow initialize must obey the opening deadline: {:?}", started.elapsed());
+    let outcomes = gridcraft_plugin::events::take_outcomes();
+    assert!(
+        outcomes.iter().any(|o| o.kind == gridcraft_plugin::events::OutcomeKind::Error),
+        "the timed-out opening event reports an error: {outcomes:?}"
+    );
+    assert!(gridcraft_plugin::unload("org.gridcraft.example"));
+    let _ = std::fs::remove_dir_all(slow);
+
+    // A required add-in with a slow initialize counts against the same opening budget.
+    let dep = write_manifest("slow-dep", "t.slow.dep", &|m| {
+        m["version"] = json!("1.0.0");
+        m["events"] = json!([]);
+        m["functions"] = json!([]);
+        m["commands"] = json!([]);
+        m["ui"] = json!({});
+        m["run"]["args"] = json!(["--init-delay-ms", "600"]);
+    });
+    gridcraft_plugin::load(&dep).unwrap();
+    let top = write_manifest("slow-top", "org.gridcraft.example", &|m| {
+        m["functions"] = json!([]);
+        m["commands"] = json!([]);
+        m["ui"] = json!({});
+        m["requires"] = json!({"addins": [{"id": "t.slow.dep", "version": "^1.0.0"}]});
+    });
+    gridcraft_plugin::load(&top).unwrap();
+    let started = Instant::now();
+    gridcraft_plugin::events::deliver_now(gridcraft_plugin::events::DOCUMENT_OPENED, json!({}), Duration::from_millis(120));
+    assert!(
+        started.elapsed() < Duration::from_millis(450),
+        "a required add-in's slow initialize must obey the opening deadline: {:?}",
+        started.elapsed()
+    );
+    assert!(gridcraft_plugin::unload("org.gridcraft.example"));
+    assert!(gridcraft_plugin::unload("t.slow.dep"));
+    let _ = std::fs::remove_dir_all(top);
+    let _ = std::fs::remove_dir_all(dep);
+}
+
+#[test]
 fn commands_reply_with_engine_commands() {
     let _g = serial();
     let (_p, dir) = load_example("commands");

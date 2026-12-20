@@ -3430,6 +3430,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "zbus",
+ "zip",
 ]
 
 [[package]]

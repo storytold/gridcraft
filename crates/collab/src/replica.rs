@@ -1129,13 +1129,14 @@ impl Replica {
                     let end = source_end.min(line.len());
                     if op.at < end {
                         let moved: Vec<Arc<str>> = line.ids[op.at as usize..end as usize].to_vec();
+                        let moved_count = moved.len();
                         let mut desired = line.ids.clone();
                         desired.drain(op.at as usize..end as usize);
                         let at = (to as usize).min(desired.len());
                         desired.splice(at..at, moved);
                         line.ids = desired;
                         line.reindex();
-                        reorder(arr, txn, &line.ids);
+                        move_block(arr, txn, &line.ids, at, moved_count);
                     }
                 }
                 continue;
@@ -2055,6 +2056,38 @@ fn match_sheets(base: &Workbook, cur: &Workbook) -> Vec<Option<usize>> {
     out
 }
 
+/// Moves the source block `desired[to..to + count]` in `a` to `to`, leaving every intervening
+/// id untouched. Falls back to [`reorder`] if `desired` isn't that single block move.
+fn move_block(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>], to: usize, count: usize) {
+    let distinct = |a: &ArrayRef, txn: &TransactionMut| -> Vec<Arc<str>> {
+        let mut seen = HashSet::new();
+        read_ids(Some(a), txn).into_iter().filter(|s| seen.insert(s.clone())).collect()
+    };
+    let have = distinct(a, txn);
+    if have == desired {
+        return;
+    }
+    let Some(moved) = desired.get(to..to.saturating_add(count)) else {
+        reorder(a, txn, desired);
+        return;
+    };
+    if count == 0 || moved.iter().any(|id| have.iter().filter(|x| *x == id).count() != 1) {
+        reorder(a, txn, desired);
+        return;
+    }
+    let moved_set: HashSet<Arc<str>> = moved.iter().cloned().collect();
+    let rest_have: Vec<Arc<str>> = have.iter().filter(|id| !moved_set.contains(*id)).cloned().collect();
+    let rest_want: Vec<Arc<str>> =
+        desired.iter().enumerate().filter(|(i, _)| *i < to || *i >= to.saturating_add(count)).map(|(_, x)| x.clone()).collect();
+    if rest_have != rest_want {
+        reorder(a, txn, desired);
+        return;
+    }
+    remove_ids(a, txn, &moved_set);
+    let yi = y_index(a, txn, to as u32);
+    a.insert_range(txn, yi, moved.iter().cloned().map(Any::String).collect::<Vec<_>>());
+}
+
 /// Makes the distinct ids of `a` read `desired`, moving and inserting as needed.
 fn reorder(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>]) {
     let distinct = |a: &ArrayRef, txn: &TransactionMut| -> Vec<Arc<str>> {
@@ -2104,6 +2137,37 @@ fn reorder(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>]) {
     if !ins.is_empty() {
         let yi = y_index(a, txn, pre as u32);
         a.insert_range(txn, yi, ins);
+    }
+}
+
+#[cfg(test)]
+mod move_block_tests {
+    use super::*;
+    use yrs::Transact;
+    use yrs::updates::decoder::Decode;
+
+    #[test]
+    fn a_source_block_move_reinserts_only_the_moved_ids() {
+        let doc = Doc::new();
+        let cols = {
+            let mut txn = doc.transact_mut();
+            let a = txn.get_or_insert_array("cols");
+            for id in ["A", "B", "C", "D", "E"] {
+                a.push_back(&mut txn, Any::String(Arc::from(id)));
+            }
+            a
+        };
+        let desired: Vec<Arc<str>> = ["A", "D", "B", "C", "E"].iter().map(|id| Arc::from(*id)).collect();
+        {
+            let mut txn = doc.transact_mut();
+            move_block(&cols, &mut txn, &desired, 2, 2);
+        }
+        let txn = doc.transact();
+        assert_eq!(read_ids(Some(&cols), &txn), desired);
+        let update = txn.encode_state_as_update_v1(&StateVector::default());
+        let inserted: u32 =
+            Update::decode_v1(&update).unwrap().insertions(false).iter().map(|(_, ranges)| ranges.iter().map(|r| r.end - r.start).sum::<u32>()).sum();
+        assert_eq!(inserted, 2, "moving B:C leaves D's array item in place");
     }
 }
 

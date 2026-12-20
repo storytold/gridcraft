@@ -845,6 +845,65 @@ fn a_late_save_result_does_not_finish_the_next_close() {
 }
 
 #[test]
+fn an_unrelated_saved_broadcast_does_not_finish_a_close_with_unsaved_edits() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    w.set(ada, "A9", "pending");
+    w.settle();
+    w.c(ada).hold_http = true;
+    let c = w.c(ada);
+    c.live.close(&mut c.s, false);
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing);
+    // Another editor's earlier save completes: its broadcast reaches this client while no
+    // upload request for its own pending edits has been served.
+    let conn = w.c(ada).conn.unwrap();
+    let unrelated = Frame::Control(json!({"type": "saved", "at": 1, "modified": false}));
+    {
+        let c = w.c(ada);
+        c.live.on_frame(&mut c.s, conn, &unrelated.encode());
+    }
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing, "the close waits for its own pending changes to be saved");
+    // The close's own upload then completes it.
+    let put = w.c(ada).held.remove(0);
+    let answer = w.room.http(&put);
+    {
+        let c = w.c(ada);
+        c.live.on_http(&mut c.s, put.id, Ok(answer));
+    }
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closed);
+}
+
+#[test]
+fn a_close_completes_when_another_editor_uploads_for_its_save_request() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-bob")));
+    let bob = w.add(config("bob", "edit", true));
+    w.settle();
+    let ada = w.add(config("ada", "edit", false));
+    w.settle();
+    w.set(ada, "A9", "pending");
+    w.settle();
+    w.c(bob).hold_http = true;
+    let c = w.c(ada);
+    c.live.close(&mut c.s, false);
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing);
+    assert!(w.c(ada).held.is_empty(), "the other editor is the uploader");
+    // Bob uploads the room's save for Ada's request; the room broadcasts `saved` to both.
+    let put = w.c(bob).held.remove(0);
+    let answer = w.room.http(&put);
+    {
+        let c = w.c(bob);
+        c.live.on_http(&mut c.s, put.id, Ok(answer));
+    }
+    w.settle();
+    assert_eq!(w.c(ada).live.phase(), Phase::Closed, "another editor's upload completes the closing client");
+    assert!(w.c(ada).s.active().map(|d| !d.is_dirty()).unwrap_or(false), "the completed save covers Ada's edit");
+}
+
+#[test]
 fn a_save_lost_with_the_socket_does_not_block_the_next_close() {
     let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
     let ada = w.add(config("ada", "edit", true));

@@ -516,6 +516,27 @@ fn lock_connection<'a>(running: &'a Running, _deadline: std::time::Instant) -> O
     }
 }
 
+/// Takes the start lock, waiting at most until `deadline` when one is given.
+fn lock_starting_until<'a>(m: &'a Mutex<()>, deadline: Option<std::time::Instant>) -> Option<MutexGuard<'a, ()>> {
+    let Some(deadline) = deadline else { return Some(lock(m)) };
+    loop {
+        match m.try_lock() {
+            Ok(g) => return Some(g),
+            Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let left = deadline.checked_duration_since(std::time::Instant::now())?;
+                if left.is_zero() {
+                    return None;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                std::thread::sleep(left.min(Duration::from_millis(5)));
+                #[cfg(target_arch = "wasm32")]
+                return None;
+            }
+        }
+    }
+}
+
 impl Plugin {
     fn new(manifest: Manifest, dir: PathBuf) -> Plugin {
         Plugin {
@@ -569,8 +590,9 @@ impl Plugin {
     }
 
     /// Starts the required add-ins that aren't running yet, before this one starts (they start
-    /// first). Nothing to do when this one is already running or busy.
-    fn start_requirements(&self) -> Result<(), String> {
+    /// first). Nothing to do when this one is already running or busy. With a deadline, their
+    /// startup counts against the caller's budget.
+    fn start_requirements(&self, deadline: Option<std::time::Instant>) -> Result<(), String> {
         if self.manifest.requires.addins.is_empty() || !self.enabled() {
             return Ok(());
         }
@@ -583,11 +605,18 @@ impl Plugin {
             return Ok(());
         }
         for r in self.manifest.requires.required() {
+            if deadline.is_some_and(|d| d.checked_duration_since(std::time::Instant::now()).is_none_or(|left| left.is_zero())) {
+                return Err(format!("{} ran out of time starting its required add-ins", self.manifest.id));
+            }
             let Some(dep) = get(&r.id) else { continue };
             if dep.manifest.office.is_some() || BUSY.with(|b| b.borrow().contains(&dep.manifest.id)) {
                 continue;
             }
-            dep.ensure_running().map_err(|e| format!("{} needs {}, which couldn't start: {e}", self.manifest.id, dep.manifest.name))?;
+            let started = match deadline {
+                Some(deadline) => dep.connection_until(Some(deadline)).map(|_| ()),
+                None => dep.ensure_running(),
+            };
+            started.map_err(|e| format!("{} needs {}, which couldn't start: {e}", self.manifest.id, dep.manifest.name))?;
         }
         Ok(())
     }
@@ -620,7 +649,12 @@ impl Plugin {
             return Err(format!("plugin {} is busy", self.manifest.id));
         }
         self.check_blocked()?;
-        self.start_requirements()?;
+        let expired = || format!("{method} took longer than {} ms", timeout.as_millis());
+        if deadline.checked_duration_since(std::time::Instant::now()).is_none_or(|left| left.is_zero()) {
+            return Err(expired());
+        }
+        self.start_requirements(Some(deadline))
+            .map_err(|e| if deadline.checked_duration_since(std::time::Instant::now()).is_none_or(|left| left.is_zero()) { expired() } else { e })?;
         let was_failed = self.failed();
         BUSY.with(|b| b.borrow_mut().push(self.manifest.id.clone()));
         let r = self.request_inner(method, params, timeout, deadline, host);
@@ -648,7 +682,7 @@ impl Plugin {
         let expired = || format!("{method} took longer than {} ms", timeout.as_millis());
         let left = || deadline.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero());
         let _ = left().ok_or_else(expired)?;
-        let running = self.connection()?;
+        let running = self.connection_until(Some(deadline)).map_err(|e| if left().is_none() { expired() } else { e })?;
         let _ = left().ok_or_else(expired)?;
         let Some(mut conn) = lock_connection(&running, deadline) else {
             // Nothing was sent: another request holding the connection is not a plugin failure
@@ -698,6 +732,12 @@ impl Plugin {
     /// The running process, starting it (and the ones it requires) when needed. Neither the state
     /// lock nor the start lock is held across the `initialize` request.
     fn connection(&self) -> Result<Arc<Running>, String> {
+        self.connection_until(None)
+    }
+
+    /// [`Plugin::connection`], with startup (required add-ins, the start lock and `initialize`)
+    /// bounded by `deadline` when one is given.
+    fn connection_until(&self, deadline: Option<std::time::Instant>) -> Result<Arc<Running>, String> {
         if self.retired.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(format!("plugin {} was removed", self.manifest.id));
         }
@@ -708,8 +748,10 @@ impl Plugin {
         if let Some(r) = self.current_running() {
             return Ok(r);
         }
-        self.start_requirements()?;
-        let _starting = lock(&self.starting);
+        self.start_requirements(deadline)?;
+        let Some(_starting) = lock_starting_until(&self.starting, deadline) else {
+            return Err(format!("plugin {} couldn't start in time", self.manifest.id));
+        };
         if let Some(r) = self.current_running() {
             return Ok(r);
         }
@@ -754,7 +796,14 @@ impl Plugin {
                 "id": p.manifest.id, "version": p.manifest.version, "enabled": p.active() && !p.failed(),
             })).collect::<Vec<_>>(),
         });
-        if let Err(e) = conn.request("initialize", init, INIT_TIMEOUT) {
+        let init_timeout = match deadline {
+            Some(deadline) => match deadline.checked_duration_since(std::time::Instant::now()).filter(|left| !left.is_zero()) {
+                Some(left) => left.min(INIT_TIMEOUT),
+                None => return Err(format!("plugin {} couldn't start in time", self.manifest.id)),
+            },
+            None => INIT_TIMEOUT,
+        };
+        if let Err(e) = conn.request("initialize", init, init_timeout) {
             let was_failed = self.failed();
             {
                 let mut guard = lock(&self.state);

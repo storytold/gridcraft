@@ -1278,6 +1278,21 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_collab_identity_is_submitted_for_validation() {
+        let mut dialog = Dialog::custom("collabShare", "Join Live Session", json!({"mode": "join", "plugin": "t.none", "room": "r"}));
+        dialog.values.insert("userId".into(), json!("u-ann"));
+        dialog.values.insert("name".into(), json!("Ann"));
+        dialog.values.insert("color".into(), json!(""));
+        let params = build_params(&dialog);
+        assert_eq!(params["user"], json!({"id": "u-ann", "name": "Ann", "color": ""}));
+        assert!(params.get("userId").is_none() && params.get("transports").is_none());
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        let err = session.execute("collab.join", params).expect_err("an incomplete identity must be rejected").to_string();
+        assert!(err.contains("`user` needs"), "the entered fields are validated, not discarded: {err}");
+    }
+
+    #[test]
     fn data_validation_opens_on_the_rule_of_the_active_cell() {
         let mut session = gridcraft_engine::Session::default();
         session.new_workbook();

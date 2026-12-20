@@ -688,6 +688,38 @@ fn a_column_move_keeps_the_column_ids() {
 }
 
 #[test]
+fn a_block_column_move_moves_the_source_block_not_the_shorter_intervening_columns() {
+    let mut peers = room(2, 80);
+    // Put values in D and E too so every column's id is materialised before the move.
+    let u = peers[0]
+        .edit(|wb| {
+            let sh = Arc::make_mut(&mut wb.sheets[0]);
+            sh.set_value(CellRef::new(0, 3), Value::Text("D".into()));
+            sh.set_value(CellRef::new(0, 4), Value::Text("E".into()));
+            vec![]
+        })
+        .expect("materialise D and E");
+    peers[1].receive(&u);
+    // Move B:C before E (from=1, count=2, final_start=2): A, D, B, C, E.
+    let u = peers[0]
+        .edit(|wb| {
+            let sh = Arc::make_mut(&mut wb.sheets[0]);
+            let moved = sh.take_cells(RangeRef::cols(1, 2));
+            sh.cells.shift_cols(3, -2);
+            for (cell, value) in moved {
+                sh.cells.set(CellRef::new(cell.row, cell.col + 1), value);
+            }
+            vec![StructOp { sheet: "Sheet1".into(), axis: Axis::Cols, at: 1, count: 2, insert: false, move_to: Some(2) }]
+        })
+        .expect("an update");
+    peers[1].receive(&u);
+    let sh = &peers[1].wb.sheets[0];
+    assert_eq!(sh.value(CellRef::new(0, 1)), Value::Text("D".into()));
+    assert_eq!(sh.value(CellRef::new(0, 2)), Value::Text("Price".into()));
+    assert_eq!(sh.value(CellRef::new(0, 4)), Value::Text("E".into()));
+}
+
+#[test]
 fn zero_clock_state_vector_entries_are_ignored_by_split_diffs() {
     use yrs::StateVector;
     use yrs::updates::decoder::Decode;

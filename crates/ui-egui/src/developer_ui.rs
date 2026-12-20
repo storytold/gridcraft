@@ -156,10 +156,10 @@ fn macro_label(m: &Json) -> String {
     }
 }
 
-/// Whether the editor is open on the active workbook with unsaved module text.
+/// Whether the active workbook has unsaved module text in its open or parked editor.
 fn editor_has_drafts(app: &SheetApp) -> bool {
-    let uid = app.session.active().map(|d| d.uid);
-    app.dev.editor.as_ref().is_some_and(|e| e.doc == uid && (e.dirty || e.modules.iter().any(|m| m.dirty)))
+    let Some(uid) = app.session.active().map(|d| d.uid) else { return false };
+    app.dev.editor.as_ref().is_some_and(|e| e.doc == Some(uid) && e.has_drafts()) || app.dev.editors.get(&uid).is_some_and(Editor::has_drafts)
 }
 
 /// Names a painted button for screen readers (and tests).
@@ -965,6 +965,12 @@ mod tests {
         assert!(editor_has_drafts(&app), "a draft stored on any module counts");
         app.dev.editor.as_mut().unwrap().doc = Some(uid + 1);
         assert!(!editor_has_drafts(&app), "another workbook's draft does not block this one");
+        // A draft parked while another workbook's editor is shown still belongs to this one.
+        app.dev.editors.insert(uid, Editor { doc: Some(uid), text: "parked".into(), dirty: true, ..Editor::default() });
+        assert!(editor_has_drafts(&app), "a parked editor's draft counts for its workbook");
+        app.dev.editors.clear();
+        app.dev.editors.insert(uid + 1, Editor { doc: Some(uid + 1), text: "other".into(), dirty: true, ..Editor::default() });
+        assert!(!editor_has_drafts(&app), "another workbook's parked draft does not block this one");
     }
 }
 

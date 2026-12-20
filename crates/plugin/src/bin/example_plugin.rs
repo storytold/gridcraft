@@ -60,6 +60,7 @@ fn main() {
         let _ = writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&manifest()).unwrap_or_default());
         return;
     }
+    let init_delay_ms: u64 = std::env::args().skip_while(|a| a != "--init-delay-ms").nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     let mut calls = 0u64;
@@ -76,7 +77,12 @@ fn main() {
         };
         calls += 1;
         let reply = match method {
-            "initialize" => Ok(json!({"protocolVersion": 1})),
+            "initialize" => {
+                if init_delay_ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(init_delay_ms));
+                }
+                Ok(json!({"protocolVersion": 1}))
+            }
             "functions/call" => call(&params, calls),
             "commands/run" => command(&params),
             other => Err(format!("unknown method {other}")),

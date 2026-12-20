@@ -470,6 +470,9 @@ pub struct LiveClient {
     close_saved: bool,
     /// The document revision of the workbook snapshot this client uploaded for the latest `save`.
     upload_revision: Option<u64>,
+    /// The document revision when the current close started: a room save completed by another
+    /// editor covers the close only while no local edit has happened since.
+    close_revision: Option<u64>,
 }
 
 fn rpc(method: &str, params: Json) -> Pushed {
@@ -516,6 +519,7 @@ impl LiveClient {
             close_uploaded: None,
             close_saved: false,
             upload_revision: None,
+            close_revision: None,
         }
     }
 
@@ -935,13 +939,16 @@ impl LiveClient {
                 // A clean acknowledgment covers the snapshot this client uploaded, if any; with
                 // no upload from us its coverage is unknown, so only an already-clean workbook
                 // becomes clean. Any later local edit stays dirty and keeps the close open.
+                let same_revision = self.close_revision.is_some_and(|rev| current == Some(rev));
+                let another_editor_saved_our_close = self.phase == Phase::Closing && !m && !pending && self.close_save.is_none() && same_revision;
                 let covered_current = !m
                     && !pending
-                    && match (upload, current) {
-                        (Some(snapshot), Some(rev)) => snapshot == rev,
-                        (None, Some(_)) => self.doc_state(s).is_some_and(|d| !d.is_dirty()),
-                        _ => true,
-                    };
+                    && (another_editor_saved_our_close
+                        || match (upload, current) {
+                            (Some(snapshot), Some(rev)) => snapshot == rev,
+                            (None, Some(_)) => self.doc_state(s).is_some_and(|d| !d.is_dirty()),
+                            _ => true,
+                        });
                 if !m
                     && covered_current
                     && let Some(uid) = self.doc
@@ -1185,6 +1192,7 @@ impl LiveClient {
                 self.close_save = None;
                 self.close_uploaded = None;
                 self.close_saved = false;
+                self.close_revision = self.doc_state(s).map(|d| d.revision);
                 // Queued local updates go first, then the request to save them.
                 self.flush_outgoing(s);
                 // A manual save still awaiting its response may coalesce with this close's
@@ -1220,6 +1228,7 @@ impl LiveClient {
         self.close_save = None;
         self.close_uploaded = None;
         self.close_saved = false;
+        self.close_revision = None;
         self.notice("warning", "Closing was cancelled because the save didn't finish. Your changes are kept; close again once saving works.");
     }
 
@@ -1248,6 +1257,7 @@ impl LiveClient {
         self.close_save = None;
         self.close_uploaded = None;
         self.close_saved = false;
+        self.close_revision = None;
         self.save_requests_pending = 0;
         self.save_requests_conn = 0;
         self.disconnect(1000, "closed");
