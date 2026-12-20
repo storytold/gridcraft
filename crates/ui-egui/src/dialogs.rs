@@ -1229,7 +1229,13 @@ impl Dialog {
             "start" => Dialog::custom("start", "GridCraft", json!({})),
             "pivotChart" => pivot_chart_dialog(app),
             "consolidate" => {
-                let cell = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_else(|| "A1".into());
+                // The destination is written on the active sheet, so it is qualified: a bare `E5`
+                // would be taken for whichever sheet is active when OK runs, not the one shown.
+                let cell = app
+                    .session
+                    .active()
+                    .and_then(|d| d.wb.active().map(|sh| format!("{}!{}", gridcraft_engine::formula::quote_sheet(&sh.name), d.selection.active.a1())))
+                    .unwrap_or_else(|| "A1".into());
                 Dialog::form(
                     "consolidate",
                     "Consolidate",

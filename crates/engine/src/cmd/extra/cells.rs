@@ -95,7 +95,17 @@ pub(super) fn background(s: &mut Session, p: &Json) -> Result<Json> {
     // The picture dialog this request opens has to confirm through this command again, or the
     // picture lands unmarked and `clear` cannot remove it.
     params["background"] = json!(true);
-    s.execute("insert.picture", params)
+    let inserted = s.execute("insert.picture", params)?;
+    // A confirmed picture replaces the sheet's previous background: keeping both would show the
+    // old picture around a smaller new one. Dropping it only after the new one is stored keeps the
+    // old background when the insertion fails, and the dialog request (no picture yet) changes
+    // nothing.
+    let Some(keep) = inserted.get("image").and_then(Json::as_u64) else { return Ok(inserted) };
+    let si = s.doc()?.wb.active_sheet();
+    edit(s, |cx| {
+        cx.sheet_mut(si)?.images.retain(|i| i.alt != "Sheet background" || u64::from(i.id) == keep);
+        Ok(inserted)
+    })
 }
 
 pub(super) fn draw_border(s: &mut Session, p: &Json) -> Result<Json> {

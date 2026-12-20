@@ -5852,6 +5852,20 @@ fn background_stores_a_marked_picture_at_a1_and_clear_removes_it() {
     assert!(s.doc().unwrap().wb.active().unwrap().images.is_empty(), "clear removes the sheet background");
 }
 
+/// A second picture replaces the sheet background instead of stacking on top of it, and the
+/// sheet's ordinary pictures stay where they are.
+#[test]
+fn a_new_background_replaces_the_previous_one() {
+    let mut s = s();
+    s.execute("insert.picture", json!({"base64": crate::io::base64_encode(&tiny_png()), "at": "C3"})).unwrap();
+    let png = crate::io::base64_encode(&tiny_png());
+    s.execute("pageLayout.background", json!({"base64": png.clone()})).unwrap();
+    s.execute("pageLayout.background", json!({"base64": png})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.images.iter().filter(|i| i.alt == "Sheet background").count(), 1, "one background at a time");
+    assert_eq!(sh.images.iter().filter(|i| i.alt != "Sheet background").count(), 1, "floating pictures stay");
+}
+
 /// Every undo step holds a copy of the workbook. A picture's bytes and the VBA project are shared
 /// between those copies instead of copied into each: a 20 MB picture used to cost another 20 MB
 /// for every cell typed on its sheet, up to 100 steps (2 GB).

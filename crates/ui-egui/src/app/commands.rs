@@ -124,7 +124,13 @@ impl SheetApp {
             && let Ok(r) = &r
             && let Some(chart) = r.get("chart").and_then(Json::as_u64).and_then(|id| u32::try_from(id).ok())
         {
-            self.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart));
+            // A PivotChart can go to the worksheet that holds the report, which need not be the
+            // active one: select only an object the active sheet shows, so Delete and the
+            // selection handles never point at an object that is not on screen.
+            let obj = gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart);
+            if self.session.active().and_then(|d| d.wb.active()).is_some_and(|sh| sh.has_object(obj)) {
+                self.selected_object = Some(obj);
+            }
         }
         if id == "file.exportPdf"
             && let Ok(r) = &r

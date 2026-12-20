@@ -52,15 +52,12 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
         });
         let effects = small_button(ui, Icon::Sparkline, "Effects", "Theme effects", true);
         control_keytip(app, ui, &effects, "pageLayout.themeEffects");
-        let forced = invoke(app, "pageLayout.themeEffects");
-        egui::Popup::menu(&effects).open_memory(popup_command(forced, effects.clicked())).show(|ui| {
-            for (label, name) in [("Subtle", "subtle"), ("Medium", "medium"), ("Intense", "intense")] {
-                if ui.button(lang.tr(label)).clicked() {
-                    act(app, "pageLayout.themeEffects", json!({"name": name}));
-                    ui.close();
-                }
-            }
-        });
+        // `pageLayout.themeEffects` records the preset name but no chart style follows it yet, so
+        // the button does not offer Subtle/Medium/Intense: a choice that changes nothing is worse
+        // than no choice.
+        if effects.clicked() {
+            act(app, "pageLayout.themeEffects", json!({}));
+        }
     });
     sep(ui);
     let m = big_button(ui, Icon::Margins, "Margins", "Margins", true);
