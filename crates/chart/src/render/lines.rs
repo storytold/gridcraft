@@ -373,7 +373,7 @@ pub(super) fn draw_point_segments(
             if k > 0 {
                 parts.push(Prim::Line { pts: line_pts[..=k].to_vec(), color: original, width: line_width, dash: line_dash });
             }
-            parts.push(Prim::Line { pts: vec![a, b], color, width: line_width, dash: line_dash });
+            parts.push(Prim::Line { pts: vec![a, b], color, width, dash: line_dash });
             if k + 2 < line_pts.len() {
                 parts.push(Prim::Line { pts: line_pts[k + 1..].to_vec(), color: original, width: line_width, dash: line_dash });
             }
