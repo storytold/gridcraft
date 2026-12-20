@@ -102,6 +102,18 @@ fn sheet_autofilter_not_on_the_header_row_is_not_folded() {
 }
 
 #[test]
+fn a_manual_hide_inside_a_filter_span_keeps_its_owner() {
+    // A row hidden by hand that also fails the table's criteria has one `hidden` bit in the sheet;
+    // the extension keeps the owner so a later filter clear does not reveal the user's hide.
+    let mut wb = filtered("B2:C6", 0);
+    wb.sheet_mut(0).unwrap().rows.entry(3).or_default().manual = true;
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let s = back.sheet(0).unwrap();
+    assert!(s.rows.get(&3).is_some_and(|i| i.hidden && i.manual), "the row hidden by hand and by the filter keeps its owner");
+    assert!(s.rows.get(&5).is_some_and(|i| i.hidden && !i.manual), "the row only the filter hid is not the user's");
+}
+
+#[test]
 fn disabled_table_filter_saves_its_criteria_with_hidden_buttons() {
     // Table Design's Filter Button box only hides the dropdowns: the criteria stay applied, Excel's
     // rows stay hidden, and the autoFilter is saved with `hiddenButton="1"` on every column so it

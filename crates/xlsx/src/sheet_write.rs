@@ -29,6 +29,12 @@ use crate::xml::{encode_xstring, esc, esc_attr, num};
 /// The worksheet extension holding Excel 2010 conditional formats.
 const EXT_X14_CF: &str = "{78C0D931-6437-407d-A8EE-F0AAD7539E65}";
 
+/// GridCraft worksheet extension listing the rows the user hid by hand. A worksheet row has one
+/// `hidden` bit in XLSX, so a row both hidden by hand and excluded by a filter would otherwise
+/// reopen as hidden only by the filter and be revealed when that filter is cleared.
+const GC_SHEET_EXT_URI: &str = "{0C2F5B9A-4D7E-4A61-8F3B-2E9D6A1C7B84}";
+const GC_SHEET_NS: &str = "https://gridcraft.app/ns/spreadsheetml/2026/sheet";
+
 mod parts;
 mod rules;
 
@@ -343,10 +349,26 @@ struct CellWriteInput<'a> {
     dynamic_range: Option<&'a RangeRef>,
 }
 
+/// The rows the user hid by hand, so a reopened workbook keeps their provenance even when a filter
+/// also hides them.
+fn manual_hides_ext(sheet: &Sheet) -> String {
+    let rows: Vec<u32> = sheet.rows.iter().filter(|(_, info)| info.hidden && info.manual).map(|(row, _)| *row).collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut s = format!("<ext uri=\"{GC_SHEET_EXT_URI}\" xmlns:gc=\"{GC_SHEET_NS}\"><gc:manualHiddenRows>");
+    for row in rows {
+        let _ = write!(s, "<gc:row r=\"{}\"/>", row + 1);
+    }
+    s.push_str("</gc:manualHiddenRows></ext>");
+    s
+}
+
 fn write_sheet_extensions(s: &mut String, sheet: &Sheet, x14_cf: &str) {
     // Excel 2010 extensions: conditional formats, then sparklines.
     let has_kept_exts = !crate::extlist::sheet_exts(sheet, "").is_empty();
-    let has_exts = !x14_cf.is_empty() || !sheet.sparklines.is_empty() || has_kept_exts;
+    let manual_hides = manual_hides_ext(sheet);
+    let has_exts = !x14_cf.is_empty() || !sheet.sparklines.is_empty() || has_kept_exts || !manual_hides.is_empty();
     if has_exts {
         s.push_str("<extLst>");
     }
@@ -375,6 +397,7 @@ fn write_sheet_extensions(s: &mut String, sheet: &Sheet, x14_cf: &str) {
         }
         s.push_str("</x14:sparklineGroups></ext>");
     }
+    s.push_str(&manual_hides);
     if has_exts {
         // Only a sheet with kept extensions scans what was just written for their URIs.
         if has_kept_exts {

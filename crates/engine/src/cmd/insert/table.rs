@@ -213,6 +213,17 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
 /// worth of cells is inserted for the header instead of refusing.
 pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
+    // Turning the header off removes the table's filter and can reveal the rows it hid, which a
+    // protected sheet allows only with the Filtering permission, as Data › Filter does.
+    let clears_filter = s.doc()?.wb.sheet(si).is_some_and(|sh| {
+        sh.tables.get(ti).is_some_and(|t| {
+            let want = on.unwrap_or(!t.header_row);
+            !want && t.header_row && table_has_filter(sh, ti)
+        })
+    });
+    if clears_filter {
+        crate::cmd::refuse_unless_allowed(s, si, "Filtering", |p| p.autofilter)?;
+    }
     // The insertion path moves cells, so a cut waiting in the clipboard would paste from cells
     // that moved: the copy mode is cancelled when the edit succeeds, as Insert Cells does.
     let mut inserted = false;
@@ -356,6 +367,17 @@ pub(crate) fn set_table_filter_button(cx: &mut Ctx, si: usize, ti: usize, want: 
     }
     cx.structural = true;
     Ok(())
+}
+
+/// Whether `clear_table_filter` has a filter to remove: the table's own criteria or a sheet
+/// AutoFilter hosted on its header row (which clearing removes with it).
+fn table_has_filter(sh: &Sheet, ti: usize) -> bool {
+    let Some(t) = sh.tables.get(ti) else { return false };
+    !t.filter.is_empty()
+        || sh
+            .autofilter
+            .as_ref()
+            .is_some_and(|a| a.range.start.row == t.range.start.row && t.range.contains(a.range.start) && t.range.contains(a.range.end))
 }
 
 /// Clears a table's filter (its own `Table::filter` and a sheet AutoFilter covering it) and

@@ -1046,6 +1046,16 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
                     }
                 }
                 "conditionalFormattings" => read_x14_cf(cx, c, sheet, cf_kept_cells),
+                "manualHiddenRows" => {
+                    for r in c.kids("row") {
+                        let Some(row) = r.attr_u32("r").and_then(|n| n.checked_sub(1)) else { continue };
+                        if let Some(info) = sheet.rows.get_mut(&row)
+                            && info.hidden
+                        {
+                            info.manual = true;
+                        }
+                    }
+                }
                 _ => {}
             }
         }

@@ -2919,6 +2919,26 @@ fn a_reopened_file_keeps_the_rows_hidden_by_hand_hidden() {
     assert!(!sh.is_row_hidden(2), "the row the filter hid comes back");
 }
 
+/// A row both hidden by hand and excluded by a filter has one `hidden` bit in the file; the
+/// hand-hide must survive too, or clearing the filter would reveal a row the user hid.
+#[test]
+fn a_reopened_file_keeps_a_row_hidden_by_hand_when_a_filter_also_hides_it() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "T"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("home.hideRows", json!({"rows": "3:3"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.rows.get(&2).is_some_and(|r| r.hidden && r.manual), "b is hidden by hand and excluded");
+    let r = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    s.execute("file.open", json!({"name": "t.xlsx", "base64": r["base64"].as_str().unwrap()})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(2), "the row the user hid by hand stays hidden after the filter is cleared");
+}
+
 /// A filter only claims the hidden rows inside its own range: a row the user hid by hand in
 /// another table's rows stays the user's, so clearing that table's filter leaves it hidden.
 #[test]
@@ -2973,6 +2993,53 @@ fn a_reopened_file_classifies_a_top10_filters_hidden_row_by_its_whole_range() {
     s.execute("data.filter", json!({})).unwrap();
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert!(!sh.is_row_hidden(1), "the row the top-one filter hid comes back");
+}
+
+/// Opening a sparse file declares huge table ranges; evaluating its Top10 and AboveAverage filters
+/// must read the cells the sheet holds, not every row the table declares.
+#[test]
+#[allow(clippy::disallowed_methods)] // native-only test: timing the open
+fn opening_a_sparse_workbook_does_not_scan_the_declared_span_of_top10_filters() {
+    use gridcraft_model::{FilterCriterion, Table};
+    let mut wb = gridcraft_model::Workbook::new();
+    {
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.set_value(CellRef::new(0, 0), Value::text("H"));
+        sh.set_value(CellRef::new(1, 0), Value::Number(5.0));
+        sh.rows.entry(1).or_default().hidden = true;
+        let cols = 200u32;
+        let filter = (0..cols)
+            .map(|c| {
+                let crit =
+                    if c % 2 == 0 { FilterCriterion::Top10 { bottom: false, percent: false, count: 1 } } else { FilterCriterion::AboveAverage(true) };
+                (c, crit)
+            })
+            .collect();
+        sh.tables.push(Table {
+            id: 1,
+            name: "T".into(),
+            range: gridcraft_core::RangeRef::new(CellRef::new(0, 0), CellRef::new(gridcraft_core::MAX_ROWS - 1, cols - 1)),
+            header_row: true,
+            totals_row: false,
+            columns: vec![],
+            style: String::new(),
+            banded_rows: true,
+            banded_cols: false,
+            first_col: false,
+            last_col: false,
+            filter_button: true,
+            filter,
+            table_type: None,
+            connection_id: None,
+        });
+    }
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let started = std::time::Instant::now();
+    let (back, _) = crate::io::open_bytes("sparse.xlsx", &bytes).unwrap();
+    let took = started.elapsed();
+    assert!(back.sheet(0).unwrap().is_row_hidden(1), "the hidden row is still hidden");
+    // Scanning the declared span for each of the 200 criteria took tens of seconds.
+    assert!(took < std::time::Duration::from_secs(5), "opening took {took:?}");
 }
 
 /// A sheet AutoFilter over part of a table is the table's filter: the install path takes it, so
@@ -7663,6 +7730,42 @@ fn a_protected_sheet_allows_sorting_and_filtering_only_when_it_says_so() {
     allow(&mut s, |p| p.sort = true);
     assert!(s.execute("data.sortAscending", json!({})).is_err(), "locked cells cannot be sorted");
     assert_eq!(order(&s), (Value::Number(2.0), Value::Number(1.0)));
+}
+
+/// Turning Header Row off removes the table's filter and can reveal the rows it hid, so a
+/// protected sheet that disallows Filtering refuses it as Data › Filter does.
+#[test]
+fn table_header_off_needs_the_filtering_permission_on_a_protected_sheet() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["H"], ["a"], ["b"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "header": true, "name": "T"})).unwrap();
+    s.execute("home.lockCell", json!({"range": "A1:A3", "on": false})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["a"]})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let err = s.execute("table.headerRow", json!({"table": "T", "on": false})).unwrap_err().to_string();
+    assert!(err.contains("Filtering") && err.contains("protected sheet"), "{err}");
+    {
+        let d = s.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        assert!(sh.tables[0].header_row, "the header row stays");
+        assert!(sh.is_row_hidden(2), "the row the filter hid stays hidden");
+        let filtered = !sh.tables[0].filter.is_empty() || sh.autofilter.as_ref().is_some_and(|a| !a.criteria.is_empty());
+        assert!(filtered, "the filter stays");
+    }
+
+    // With Use AutoFilter ticked the same command goes through.
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        if let Some(p) = wb.sheet_mut(0).and_then(|sh| sh.protection.as_mut()) {
+            p.autofilter = true;
+        }
+    }
+    s.execute("table.headerRow", json!({"table": "T", "on": false})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    assert!(!sh.tables[0].header_row, "the header row is off");
+    assert!(!sh.is_row_hidden(2), "the row the filter hid comes back");
 }
 
 #[test]

@@ -70,7 +70,7 @@ const SHEET: &[Allowed] = &[
 
 /// Sheet extension elements the sheet reader models (x14 conditional formats, data validations,
 /// sparklines).
-const SHEET_MODELLED: &[&str] = &["conditionalFormattings", "dataValidations", "sparklineGroups"];
+const SHEET_MODELLED: &[&str] = &["conditionalFormattings", "dataValidations", "sparklineGroups", "manualHiddenRows"];
 
 /// Longest attribute value kept (the kept attributes are flags and small numbers).
 const MAX_VALUE: usize = 32;

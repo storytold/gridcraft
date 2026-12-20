@@ -55,10 +55,10 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
             let filtered: Vec<u32> = sh.rows.keys().copied().filter(|r| sh.is_row_filtered(*r)).collect();
             sh.autofilter = None;
             for r in filtered {
-                if let Some(info) = sh.rows.get_mut(&r) {
-                    if !info.manual {
-                        info.hidden = false;
-                    }
+                if let Some(info) = sh.rows.get_mut(&r)
+                    && !info.manual
+                {
+                    info.hidden = false;
                 }
             }
             cx.structural = true;
@@ -403,6 +403,38 @@ fn table_filter_range(t: &gridcraft_model::Table) -> Option<RangeRef> {
     (end_row >= t.range.start.row).then(|| RangeRef::new(t.range.start, CellRef::new(end_row, t.range.end.col)))
 }
 
+/// The numeric values a Top10 or AboveAverage threshold is computed from: the numbers in `col`
+/// between rows `first` and `last` (inclusive), in row order. Only stored cells and spilled values
+/// are read, so a sparse sheet whose table declares a million rows costs the cells it holds, not
+/// its declared span.
+fn filter_column_numbers(sh: &Sheet, col: u32, first: u32, last: u32) -> Vec<f64> {
+    if first > last {
+        return Vec::new();
+    }
+    let range = RangeRef::new(CellRef::new(first, col), CellRef::new(last, col));
+    let mut by_row: std::collections::BTreeMap<u32, f64> = std::collections::BTreeMap::new();
+    for (c, cell) in sh.cells.iter_range(range) {
+        let v = if !cell.value.is_empty() || cell.formula.is_some() {
+            &cell.value
+        } else {
+            match sh.spill.get(&c) {
+                Some(v) => v,
+                None => continue,
+            }
+        };
+        if let Some(n) = v.as_f64() {
+            by_row.insert(c.row, n);
+        }
+    }
+    for (&c, v) in sh.spill.range(range.start..=range.end) {
+        let shadowed = sh.cells.get(c).is_some_and(|cell| !cell.value.is_empty() || cell.formula.is_some());
+        if !shadowed && let Some(n) = v.as_f64() {
+            by_row.entry(c.row).or_insert(n);
+        }
+    }
+    by_row.into_values().collect()
+}
+
 /// Precomputed per-criterion stats, blank flags, and lowercased value sets for evaluating a filter over rows.
 struct PreparedFilter<'a> {
     range: RangeRef,
@@ -432,20 +464,21 @@ impl<'a> PreparedFilter<'a> {
             })
             .collect();
         let mut col_stats = HashMap::new();
+        let mut by_col: HashMap<u32, Vec<f64>> = HashMap::new();
         for (i, (off, c)) in criteria.iter().enumerate() {
             if matches!(c, FilterCriterion::Top10 { .. } | FilterCriterion::AboveAverage(_)) {
                 let Some(col) = range.start.col.checked_add(*off) else {
                     continue;
                 };
-                let mut nums: Vec<f64> =
-                    (range.start.row.saturating_add(1)..=range.end.row).filter_map(|row| sh.value(CellRef::new(row, col)).as_f64()).collect();
+                let nums = by_col.entry(col).or_insert_with(|| filter_column_numbers(sh, col, range.start.row.saturating_add(1), range.end.row));
                 let avg = if nums.is_empty() { 0.0 } else { nums.iter().sum::<f64>() / nums.len() as f64 };
                 let thr = match c {
                     FilterCriterion::Top10 { bottom, percent, count } => {
-                        nums.sort_by(|a, b| if *bottom { a.partial_cmp(b) } else { b.partial_cmp(a) }.unwrap_or(Ordering::Equal));
-                        let k = if *percent { ((nums.len() as f64) * (*count as f64) / 100.0).ceil() as usize } else { *count as usize };
-                        let k = k.clamp(1, nums.len().max(1));
-                        nums.get(k - 1).copied()
+                        let mut sorted = nums.clone();
+                        sorted.sort_by(|a, b| if *bottom { a.partial_cmp(b) } else { b.partial_cmp(a) }.unwrap_or(Ordering::Equal));
+                        let k = if *percent { ((sorted.len() as f64) * (*count as f64) / 100.0).ceil() as usize } else { *count as usize };
+                        let k = k.clamp(1, sorted.len().max(1));
+                        sorted.get(k - 1).copied()
                     }
                     _ => None,
                 };
