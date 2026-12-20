@@ -117,8 +117,8 @@ fn preserve_note_text(item: &craft_xlsx::StringItem, author: &str, text: &str) -
     let xml = if craft_xlsx::rich_text(&element) == item.text.as_ref() {
         element.to_xml()
     } else {
-        let stored = quick_xml::escape::escape(stored_text.as_deref()?);
-        format!("<text><t xml:space=\"preserve\">{stored}</t></text>")
+        let stored = crate::xml::t_el(stored_text.as_deref()?);
+        format!("<text><r>{stored}</r></text>")
     };
     Some(Arc::new(PreservedNoteText { author: author.to_owned(), text: text.to_owned(), stored_text, xml }))
 }

@@ -2229,6 +2229,17 @@ fn displayed_pdf_keeps_a_stored_note_prefix_without_adding_the_author() {
             workbook = reopened;
         }
 
+        workbook.execute("review.replyComment", json!({"cell": "A1", "author": "Reader", "text": "Reply"})).unwrap();
+        let live = pdf_pages(&mut workbook);
+        assert!(live[0].contains("(Reader: Reply) Tj"));
+        assert_eq!(live[0].matches("(Fixture:) Tj").count(), prefix_count);
+        let bytes = workbook.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        let mut reopened = Session::new();
+        reopened.execute("file.open", json!({"name": "notes.xlsx", "base64": bytes["base64"]})).unwrap();
+        let saved = pdf_pages(&mut reopened);
+        assert!(saved[0].contains("(Reader: Reply) Tj"));
+        assert_eq!(saved[0].matches("(Fixture:) Tj").count(), prefix_count);
+
         workbook.execute("review.newNote", json!({"cell": "A1", "text": "Edited note"})).unwrap();
         let edited = &workbook.doc().unwrap().wb.active().unwrap().comments[&CellRef::new(0, 0)];
         assert!(edited.visible);
@@ -2300,6 +2311,10 @@ fn pdf_prints_visible_legacy_notes_without_repaginating_the_sheet() {
 
         let pages = pdf_pages(&mut reopened);
         assert_eq!(pages.len(), 2, "{mode:?}");
+        let preview = reopened.execute("file.printPreview", json!({})).unwrap();
+        assert_eq!(preview["displayedNotesOmitted"].as_bool(), (mode == Some(NotePrintMode::AsDisplayed)).then_some(true));
+        let only_hidden_note = reopened.execute("file.printPreview", json!({"range": "A2"})).unwrap();
+        assert!(only_hidden_note.get("displayedNotesOmitted").is_none());
         assert!(pages[0].contains("(First) Tj") && pages[0].contains("(Page 1 of 2) Tj"));
         assert!(pages[1].contains("(Second) Tj") && pages[1].contains("(Page 2 of 2) Tj"));
         for page in &pages {

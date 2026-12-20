@@ -1,6 +1,8 @@
 //! Sheet features beyond cells: tables, conditional formatting, data validation, comments,
 //! hyperlinks, charts, images, autofilter, print settings.
 
+use std::borrow::Cow;
+use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gridcraft_core::{CellRef, RangeRef};
@@ -472,10 +474,28 @@ pub struct Comment {
 
 impl Comment {
     pub fn unchanged_legacy_note_text(&self) -> Option<&crate::preserved::PreservedNoteText> {
-        self.preserved_note_text
-            .as_deref()
-            .filter(|original| !self.threaded && self.replies.is_empty() && original.author == self.author && original.text == self.text)
+        self.matching_legacy_note_text().filter(|_| self.replies.is_empty())
     }
+
+    pub fn legacy_note_body(&self) -> &str {
+        self.matching_legacy_note_text().and_then(|original| original.stored_text.as_deref()).unwrap_or(&self.text)
+    }
+
+    fn matching_legacy_note_text(&self) -> Option<&crate::preserved::PreservedNoteText> {
+        self.preserved_note_text.as_deref().filter(|original| !self.threaded && original.author == self.author && original.text == self.text)
+    }
+}
+
+/// The legacy-format body and replies, using the same text for PDF and XLSX.
+pub fn legacy_comment_text<'a>(body: &'a str, replies: &[(String, String)]) -> Cow<'a, str> {
+    if replies.is_empty() {
+        return Cow::Borrowed(body);
+    }
+    let mut text = body.to_owned();
+    for (who, reply) in replies {
+        let _ = write!(text, "\n{who}: {reply}");
+    }
+    Cow::Owned(text)
 }
 
 /// One other independent thread attached to a cell with a threaded comment.

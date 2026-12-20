@@ -444,10 +444,7 @@ pub(super) fn comments_xml(sheet: &Sheet, ids: &ThreadIds) -> String {
         if let Some(preserved) = preserved {
             list.push_str(preserved);
         } else {
-            let mut text = text.to_string();
-            for (who, reply) in replies {
-                let _ = write!(text, "\n{who}: {reply}");
-            }
+            let text = gridcraft_model::legacy_comment_text(text, replies);
             let _ = write!(list, "<text><r>{}</r></text>", crate::xml::t_el(&text));
         }
         list.push_str("</comment>");
@@ -459,7 +456,7 @@ pub(super) fn comments_xml(sheet: &Sheet, ids: &ThreadIds) -> String {
             }
         } else {
             let preserved = c.unchanged_legacy_note_text().map(|preserved| preserved.xml.as_str());
-            append(cell, &c.author, &c.text, &c.replies, None, preserved);
+            append(cell, &c.author, c.legacy_note_body(), &c.replies, None, preserved);
         }
     }
     let mut s = if ids.is_empty() {

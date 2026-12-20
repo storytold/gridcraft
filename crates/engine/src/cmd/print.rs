@@ -281,12 +281,27 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
     let lays = layouts(&d.wb, &opts);
     let mut list = Vec::new();
     let mut n = 0usize;
+    let mut notes_omitted = false;
     for lay in &lays {
-        let name = d.wb.sheet(lay.sheet).map(|s| s.name.clone()).unwrap_or_default();
+        let sheet = d.wb.sheet(lay.sheet);
+        let name = sheet.map(|s| s.name.as_str()).unwrap_or_default();
         for (ri, ci) in &lay.pages {
             n += 1;
             let (Some(rb), Some(cb)) = (lay.row_bands.get(*ri), lay.col_bands.get(*ci)) else { continue };
             let r = RangeRef::new(CellRef::new(rb.0, cb.0), CellRef::new(rb.1, cb.1));
+            if !notes_omitted
+                && lay.settings.note_print_mode == Some(gridcraft_model::NotePrintMode::AsDisplayed)
+                && let Some(sh) = sheet
+                && !sh.comments.is_empty()
+            {
+                let columns = segments(lay.title_cols, *cb);
+                notes_omitted = segments(lay.title_rows, *rb).into_iter().any(|(r0, r1)| {
+                    columns.iter().any(|&(c0, c1)| {
+                        let block = RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1));
+                        notes::displayed_notes(sh, block).next().is_some()
+                    })
+                });
+            }
             list.push(json!({
                 "page": n,
                 "sheet": name,
@@ -302,12 +317,17 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
             }));
         }
     }
-    if let Some(page) = u32_param(p, "page") {
+    let mut preview = if let Some(page) = u32_param(p, "page") {
         let one =
             list.get((page as usize).saturating_sub(1)).cloned().ok_or_else(|| bad("file.printPreview", format!("there are only {n} pages")))?;
-        return Ok(json!({"pages": n, "page": one}));
+        json!({"pages": n, "page": one})
+    } else {
+        json!({"pages": n, "pageList": list})
+    };
+    if notes_omitted {
+        preview["displayedNotesOmitted"] = json!(true);
     }
-    Ok(json!({"pages": n, "pageList": list}))
+    Ok(preview)
 }
 
 fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {

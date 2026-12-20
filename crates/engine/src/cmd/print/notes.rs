@@ -1,21 +1,25 @@
-use gridcraft_model::{NoteBox, NoteCorner};
+use std::borrow::Cow;
+
+use gridcraft_model::{Comment, NoteBox, NoteCorner, Sheet, legacy_comment_text};
 
 use super::draw::Block;
 use super::text::wrap_lines;
-use super::{Font, MAX_COLS, MAX_ROWS, Page, Point, Rect, SheetLayout, TextDirection};
+use super::{CellRef, Font, MAX_COLS, MAX_ROWS, Page, Point, RangeRef, Rect, SheetLayout, TextDirection};
 
 pub(super) struct PrintedNote<'a> {
     rect: Rect,
     anchor: Point,
-    text: &'a str,
+    text: Cow<'a, str>,
+}
+
+pub(super) fn displayed_notes(sh: &Sheet, range: RangeRef) -> impl Iterator<Item = (CellRef, &Comment)> {
+    sh.comments.range(range.start..=range.end).filter_map(move |(&cell, note)| {
+        (range.contains(cell) && !note.threaded && note.visible && !sh.is_row_hidden(cell.row) && !sh.is_col_hidden(cell.col)).then_some((cell, note))
+    })
 }
 
 pub(super) fn collect_displayed_notes<'a>(block: &Block<'a>, notes: &mut Vec<PrintedNote<'a>>) {
-    let range = block.range();
-    for (&cell, note) in block.sh.comments.range(range.start..=range.end) {
-        if !range.contains(cell) || note.threaded || !note.visible || block.sh.is_row_hidden(cell.row) || block.sh.is_col_hidden(cell.col) {
-            continue;
-        }
+    for (cell, note) in displayed_notes(block.sh, block.range()) {
         let box_ = note.note_box.unwrap_or(NoteBox::DEFAULT);
         let index = |base: u32, offset: i64, limit: u32| i64::from(base).saturating_add(offset).clamp(0, i64::from(limit) - 1) as u32;
         let corner = |c: NoteCorner| {
@@ -32,7 +36,7 @@ pub(super) fn collect_displayed_notes<'a>(block: &Block<'a>, notes: &mut Vec<Pri
             notes.push(PrintedNote {
                 rect: Rect::new(block.text_x(from.x, w), from.y, w, h),
                 anchor: Point::new(block.text_x(block.x(cell.col + 1), 0.0), block.y(cell.row)),
-                text: note.unchanged_legacy_note_text().and_then(|original| original.stored_text.as_deref()).unwrap_or(&note.text),
+                text: legacy_comment_text(note.legacy_note_body(), &note.replies),
             });
         }
     }
@@ -66,7 +70,7 @@ pub(super) fn draw_displayed_notes(pg: &mut Page, lay: &SheetLayout, notes: &[Pr
         pg.save();
         pg.clip_rect(x + pad, y + pad, text_width, height - 2.0 * pad);
         let mut baseline = y + pad + size;
-        for line in wrap_lines(note.text, font, size, text_width, TextDirection::Context) {
+        for line in wrap_lines(&note.text, font, size, text_width, TextDirection::Context) {
             if baseline > y + height - pad {
                 break;
             }
