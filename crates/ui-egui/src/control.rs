@@ -261,7 +261,7 @@ fn preview_refusal(app: &SheetApp, method: &str, p: &Json) -> Option<&'static st
         return None;
     }
     let wrapped = matches!(method, "engine.execute" | "command" | "ui.menu.invoke");
-    let id = if wrapped { p.get("command").or_else(|| p.get("id")).and_then(Json::as_str)? } else { method };
+    let id = if wrapped { p.get("command").and_then(Json::as_str).or_else(|| p.get("id").and_then(Json::as_str))? } else { method };
     (preview_control_blocked(method) || preview_command_blocked(id))
         .then_some("From Picture's preview belongs to the person: a controller cannot drive, confirm, dismiss, close or capture it")
 }
