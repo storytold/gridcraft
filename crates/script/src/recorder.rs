@@ -246,18 +246,21 @@ fn number_format_code(p: &Json) -> Option<String> {
         return Some(code.to_string());
     }
     let name = p.get("format").and_then(Json::as_str)?;
+    // These must match `format_code_for` in `crates/engine/src/cmd/format.rs`: a replay applies
+    // the recorded code, so a different spelling would change the format the user chose.
     let code = match name.to_ascii_lowercase().as_str() {
         "general" => "General",
         "number" => "0.00",
-        "currency" => "$#,##0.00",
-        "accounting" => "$#,##0.00",
+        "currency" => "\"$\"#,##0.00",
+        "accounting" => "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)",
         "short date" => "m/d/yyyy",
-        "long date" => "dddd, mmmm d, yyyy",
-        "time" => "h:mm:ss AM/PM",
-        "percentage" => "0%",
+        "long date" => "[$-F800]dddd, mmmm dd, yyyy",
+        "time" => "[$-F400]h:mm:ss AM/PM",
+        "percentage" => "0.00%",
         "fraction" => "# ?/?",
         "scientific" => "0.00E+00",
         "text" => "@",
+        "comma" => "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)",
         _ => return None,
     };
     Some(code.to_string())
@@ -375,7 +378,7 @@ mod tests {
         let r = record(&journal);
         assert!(r.code.contains("getRange(\"A1:B1\").getFormat().getFont().setBold(true);"), "{}", r.code);
         assert!(r.code.contains("getRange(\"C1:C9\").setNumberFormat(\"0.00\");"), "{}", r.code);
-        assert!(r.code.contains("getRange(\"D1\").setNumberFormat(\"0%\");"), "{}", r.code);
+        assert!(r.code.contains("getRange(\"D1\").setNumberFormat(\"0.00%\");"), "{}", r.code);
         assert!(r.code.contains("workbook.addWorksheet(\"Data\");"), "{}", r.code);
         assert!(r.code.contains("workbook.getWorksheet(\"Old\").delete();"), "{}", r.code);
         assert_eq!(r.calls[4].method, "Worksheet.delete");

@@ -178,6 +178,13 @@ impl ScriptStore {
                 }
                 let mut options = cap_std::fs::OpenOptions::new();
                 options.read(true).write(true).create(true);
+                // No-follow at the open itself: the metadata check above and this open are two
+                // operations, and an in-folder link swapped between them would lock its target.
+                #[cfg(unix)]
+                {
+                    use cap_std::fs::OpenOptionsExt;
+                    options.custom_flags(libc::O_NOFOLLOW);
+                }
                 Ok(dir.open_with(name, &options).map_err(StoreError::Io)?.into_std())
             }
             Folder::Absent => Err(StoreError::NoFolder),
@@ -416,6 +423,11 @@ impl ScriptStore {
 
     pub fn delete(&self, id: &str) -> Result<(), StoreError> {
         let name = Self::name_for(id)?;
+        // `list`/`load` select the `.osts` record when it shadows a rejected JSON file; removing
+        // that rejected JSON would report success while the listed script remains.
+        if self.list()?.iter().any(|r| r.id == id && r.osts_file) {
+            return Err(StoreError::Invalid(format!("`{id}` is an .osts file in the scripts folder; remove the file itself")));
+        }
         match self.remove_at(&name) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -487,6 +499,9 @@ impl ScriptStore {
         if bytes.len() > MAX_RECORD_BYTES {
             return Err(StoreError::Invalid(format!("the script record would be {} bytes; at most {MAX_RECORD_BYTES} are kept", bytes.len())));
         }
+        // Never publish a record the reader would reject: serde_json's depth limit applies on
+        // read, so a deep `osts.extra` value must fail here rather than hide the saved script.
+        serde_json::from_slice::<ScriptRecord>(&bytes).map_err(|e| StoreError::Damaged(format!("the script record would not read back: {e}")))?;
         match &self.folder {
             #[cfg(not(target_arch = "wasm32"))]
             Folder::Pinned(dir) => return Self::write_pinned(dir, &name, &bytes, reserve),
@@ -775,6 +790,18 @@ mod tests {
     }
 
     #[test]
+    fn delete_says_what_a_listed_osts_script_is_beside_a_damaged_json() {
+        let s = store("osts-delete-damaged");
+        std::fs::create_dir_all(s.root()).unwrap();
+        std::fs::write(s.root().join("Excel Script.osts"), osts_text("From Excel")).unwrap();
+        std::fs::write(s.root().join("excel-script.json"), b"{ not json").unwrap();
+        assert_eq!(s.list().unwrap().len(), 1);
+        let error = s.delete("excel-script").unwrap_err().to_string();
+        assert!(error.contains("remove the file itself"), "{error}");
+        assert!(s.root().join("excel-script.json").exists(), "the rejected JSON was not removed");
+    }
+
+    #[test]
     fn a_damaged_file_does_not_hide_the_others() {
         let s = store("damaged");
         s.save("Good", &code("1")).unwrap();
@@ -1004,6 +1031,23 @@ mod tests {
         assert_eq!(after[0].id, before[0].id);
         assert_eq!(after[0].code, before[0].code);
         assert!(matches!(s.delete(&after[0].id), Err(StoreError::Invalid(_))));
+    }
+
+    #[test]
+    fn a_record_the_reader_would_reject_is_refused_on_save() {
+        let s = store("read-back");
+        let mut extra = serde_json::Map::new();
+        let mut value = serde_json::json!(1);
+        // The record object, the `osts` object, `extra` and these arrays exceed serde_json's
+        // default depth limit of 128 on read.
+        for _ in 0..126 {
+            value = serde_json::json!([value]);
+        }
+        extra.insert("payload".into(), value);
+        let meta = crate::osts::OstsMeta { extra, ..Default::default() };
+        let error = s.save_imported("Deep", &code("1"), meta).unwrap_err().to_string();
+        assert!(error.contains("read back"), "{error}");
+        assert!(s.list().unwrap().is_empty());
     }
 
     #[test]

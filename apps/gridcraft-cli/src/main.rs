@@ -232,14 +232,21 @@ fn choose_scripts_dir(explicit: Option<String>, saved: Option<String>, default: 
 
 /// The settings folder the app writes `prefs.json` (and `ui.json`) in.
 fn config_dir() -> Option<std::path::PathBuf> {
-    if cfg!(windows) {
-        std::env::var_os("APPDATA").map(std::path::PathBuf::from).map(|p| p.join("GridCraft"))
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(std::path::PathBuf::from).map(|p| p.join("Library/Application Support/GridCraft"))
+    config_dir_for(std::env::consts::OS, &|key| std::env::var_os(key))
+}
+
+/// [`config_dir`] for a platform and environment; an empty `XDG_CONFIG_HOME` falls back to
+/// `$HOME/.config`, as the desktop resolver does.
+fn config_dir_for(platform: &str, env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    if platform == "windows" {
+        env("APPDATA").map(std::path::PathBuf::from).map(|p| p.join("GridCraft"))
+    } else if platform == "macos" {
+        env("HOME").map(std::path::PathBuf::from).map(|p| p.join("Library/Application Support/GridCraft"))
     } else {
-        std::env::var_os("XDG_CONFIG_HOME")
+        env("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+            .or_else(|| env("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
             .map(|p| p.join("gridcraft"))
     }
 }
@@ -772,6 +779,16 @@ fn send(args: &[String]) -> Result<(), String> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn an_empty_xdg_config_home_falls_back_to_home() {
+        let env = |key: &str| match key {
+            "XDG_CONFIG_HOME" => Some(std::ffi::OsString::new()),
+            "HOME" => Some("/home/x".into()),
+            _ => None,
+        };
+        assert_eq!(super::config_dir_for("linux", &env), Some(std::path::PathBuf::from("/home/x/.config/gridcraft")));
+    }
 
     /// The Launcher's nightly selector belongs to the desktop app; the CLI says so and exits 2
     /// rather than acting on whatever it thinks the file list is.
