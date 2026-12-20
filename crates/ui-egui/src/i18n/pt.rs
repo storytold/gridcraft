@@ -1125,9 +1125,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Keep Solver Solution" => "Manter Solução do Solver",
         "Restore Original Values" => "Restaurar Valores Originais",
         "The spelling check is complete for the entire sheet." => "A verificação ortográfica da planilha inteira foi concluída.",
-        "No dictionary is available on this system (GridCraft uses the system word list)." => {
-            "Nenhum dicion?rio est? dispon?vel neste sistema."
-        }
+        "No dictionary is available on this system (GridCraft uses the system word list)." => "Nenhum dicion?rio est? dispon?vel neste sistema.",
         "Not in Dictionary ({cell}):" => "Não consta no dicionário ({cell}):",
         "Suggestions:" => "Sugestões:",
         "(No suggestions)" => "(Nenhuma sugestão)",
