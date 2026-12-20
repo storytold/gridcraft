@@ -519,6 +519,9 @@ pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec
         && let Some(bands) = fill::area_bands(&top, &base, g)
     {
         ctx.out.extend(bands);
+        if let Some(stroke) = stroke {
+            ctx.out.push(Prim::Polygon { pts: outline.clone(), fill: [0, 0, 0, 0], stroke: Some(stroke) });
+        }
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, color, fx));
         }

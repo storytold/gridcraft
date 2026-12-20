@@ -487,6 +487,9 @@ fn draw_area_run_pattern(
             ctx.out.extend(effects::backdrop(&shape, color, fx));
         }
         ctx.out.extend(prims);
+        if let Some(stroke) = stroke {
+            ctx.out.push(Prim::Polygon { pts: outline.clone(), fill: [0, 0, 0, 0], stroke: Some(stroke) });
+        }
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, color, fx));
         }
@@ -506,6 +509,9 @@ fn draw_area_run_pattern(
         let from = ctx.out.len();
         ctx.out.extend(prims);
         ctx.pattern_ranges.push((from, ctx.out.len()));
+        if let Some(stroke) = stroke {
+            ctx.out.push(Prim::Polygon { pts: outline.clone(), fill: [0, 0, 0, 0], stroke: Some(stroke) });
+        }
     } else if outline.len() >= 3 {
         ctx.out.push(Prim::Polygon { pts: outline.clone(), fill, stroke });
     }
