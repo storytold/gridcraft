@@ -621,14 +621,34 @@ fn projected_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, 
 /// The bounds a shape can paint into: its camera-projected card (or anchor) grown by the
 /// extrusion reach, which exists with or without a camera rotation.
 fn print_bounds(shp: &gridcraft_model::Shape, r: (f64, f64, f64, f64), scale: f32, k: f32) -> (f64, f64, f64, f64) {
-    let (x, y, w, h) = projected_bounds(shp, r).unwrap_or(r);
+    let projected = projected_bounds(shp, r).unwrap_or(r);
+    // A non-replaced shape still paints its shape-rotated flat face, which the projected card
+    // does not cover.
+    let flat = rotated_flat_bounds(shp, r);
+    let (x0, y0) = (projected.0.min(flat.0), projected.1.min(flat.1));
+    let (x1, y1) = ((projected.0 + projected.2).max(flat.0 + flat.2), (projected.1 + projected.3).max(flat.1 + flat.3));
     let reach = if shp.format.three_d.is_some() {
         let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);
         f64::from(depth.abs() * 1.1)
     } else {
         0.0
     };
-    (x - reach, y - reach, w + reach * 2.0, h + reach * 2.0)
+    (x0 - reach, y0 - reach, x1 - x0 + reach * 2.0, y1 - y0 + reach * 2.0)
+}
+
+/// The AABB of the shape-rotated (not camera-projected) flat rectangle.
+fn rotated_flat_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    let angle = if shp.rotation.is_finite() { shp.rotation.to_radians() } else { 0.0 };
+    let (sn, cs) = angle.sin_cos();
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
+        let (dx, dy) = (px - cx, py - cy);
+        let (px, py) = (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs);
+        (min_x, min_y) = (min_x.min(px), min_y.min(py));
+        (max_x, max_y) = (max_x.max(px), max_y.max(py));
+    }
+    (min_x, min_y, max_x - min_x, max_y - min_y)
 }
 
 /// Rotates a card corner around `center` by the camera rotation, foreshortening the axes the
@@ -806,5 +826,26 @@ mod tests {
         assert_eq!(ext.dy, 300.0, "the accepted depth is not capped");
         assert_eq!(ext.dx, 105.0);
         assert_eq!(ext.steps, 24, "the step cap bounds the copy count");
+    }
+
+    #[test]
+    fn flat_face_bounds_cover_a_rotated_rectangle() {
+        let shp = gridcraft_model::Shape {
+            id: 1,
+            kind: ShapeKind::Rectangle,
+            anchor: gridcraft_model::Anchor::default(),
+            fill: gridcraft_model::Color::Auto,
+            line: gridcraft_model::Color::Auto,
+            text: String::new(),
+            format: gridcraft_model::ShapeFormat::default(),
+            rotation: 45.0,
+            math: Default::default(),
+        };
+        let b = rotated_flat_bounds(&shp, (0.0, 0.0, 40.0, 40.0));
+        assert!((b.2 - 40.0 * 2f64.sqrt()).abs() < 0.01 && (b.3 - 40.0 * 2f64.sqrt()).abs() < 0.01, "rotated AABB: {b:?}");
+        // The unrotated shape keeps the anchor rectangle.
+        let mut flat = shp.clone();
+        flat.rotation = 0.0;
+        assert_eq!(rotated_flat_bounds(&flat, (5.0, 6.0, 40.0, 20.0)), (5.0, 6.0, 40.0, 20.0));
     }
 }

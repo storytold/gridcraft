@@ -189,8 +189,9 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
         pts.extend(flat);
     } else if text_shape {
         // A text shape's front letters are camera-projected even without a card; a flat face
-        // that is not replaced still paints the shape-rotated rectangle.
-        if camera.is_some() {
+        // that is not replaced still paints the shape-rotated rectangle. Empty text paints no
+        // projected letters.
+        if camera.is_some() && !s.text.is_empty() {
             pts.extend(flat.into_iter().map(&project));
         }
         if !replaced {
@@ -203,6 +204,7 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
     if let Some(td) = &s.format.three_d
         && text_shape
         && !equation
+        && !s.text.is_empty()
     {
         let depth = (f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0).max(0.0);
         if depth > 0.0 {
@@ -210,11 +212,16 @@ fn shape_extent(sh: &Sheet, s: &gridcraft_model::Shape) -> (CellRef, CellRef) {
             let (ox, oy) = (0.35 * depth * cs - depth * sn, 0.35 * depth * sn + depth * cs);
             let base = pts.clone();
             pts.extend(base.into_iter().map(|p| [p[0] + ox, p[1] + oy]));
-            // The glyph rim copy sits up-left of the text origin by (-rim, -1.2 rim).
-            if let Some(bevel) = td.format.bevel_top.as_ref() {
+            // The glyph rim copy sits up-left of the text origin by (-rim, -1.2 rim), rotated with
+            // the shape; it exists only for a card-less text extrusion.
+            if let Some(bevel) = td.format.bevel_top.as_ref()
+                && !card
+            {
                 let rim = (f64::from(bevel.width.min(bevel.height)) * 96.0 / 72.0 / 3.0).clamp(0.25, 4.0);
+                let (rx, ry) = (-rim, -1.2 * rim);
+                let (ox, oy) = (rx * cs - ry * sn, rx * sn + ry * cs);
                 let base = pts.clone();
-                pts.extend(base.into_iter().map(|p| [p[0] - rim, p[1] - 1.2 * rim]));
+                pts.extend(base.into_iter().map(|p| [p[0] + ox, p[1] + oy]));
             }
         }
     }
