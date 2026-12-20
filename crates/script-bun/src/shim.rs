@@ -613,8 +613,9 @@ class Range {
     if (!info) return undefined;
     return new Comment(this.sheetName, String(info.cell));
   }
-  insert(shift?: string): void {
+  insert(shift?: string): Range {
     bridge("Range.insert", this.params({ shift: shift ?? "Down" }));
+    return new Range(this.address, this.sheet);
   }
   delete(shift?: string): void {
     bridge("Range.delete", this.params({ shift: shift ?? "Up" }));
@@ -760,8 +761,10 @@ class Table {
   setShowTotals(on: boolean): void {
     bridge("Table.setShowTotals", this.params({ on: !!on }));
   }
-  convertToRange(): void {
+  convertToRange(): Range {
+    const info = bridge("Table.getRange", this.params({}));
     bridge("Table.convertToRange", this.params({}));
+    return new Range(String(info.address), String(info.sheet));
   }
   delete(): void {
     bridge("Table.delete", this.params({}));

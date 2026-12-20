@@ -1733,6 +1733,21 @@ mod tests {
     }
 
     #[test]
+    fn set_values_checks_dimensions_and_formulas_keep_constants() {
+        let mut s = session("matrix-shape");
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let wrong = BridgeCall::new("Range.setValues", json!({"range": "A1", "values": [[1, 2], [3, 4]]}));
+            let error = gridcraft_script::BridgeExecutor::execute(&mut bridge, &wrong).unwrap_err();
+            assert_eq!(error.code, gridcraft_script::ErrorCode::InvalidArgument);
+            let constants = BridgeCall::new("Range.setFormulas", json!({"range": "A1:A2", "formulas": [["kept"], ["=1+1"]]}));
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &constants).unwrap();
+        }
+        assert_eq!(value(&s, 0, "A1"), Value::Text("kept".into()), "a constant from getFormulas stays a constant");
+        assert_eq!(value(&s, 0, "A2"), Value::Number(2.0));
+    }
+
+    #[test]
     fn formulas_report_constants_and_fill_reads_the_style() {
         let mut s = session("formulas-and-fill");
         s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();

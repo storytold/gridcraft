@@ -1102,6 +1102,14 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
             if !values.is_array() {
                 return Err(BridgeError::invalid_argument("setValues takes rows of values"));
             }
+            if method == "Range.setValues" {
+                let rows = values.as_array().ok_or_else(|| BridgeError::invalid_argument("setValues takes rows of values"))?;
+                if rows.len() != range_ref.height() as usize
+                    || rows.iter().any(|row| row.as_array().is_none_or(|row| row.len() != range_ref.width() as usize))
+                {
+                    return Err(BridgeError::invalid_argument("setValues rows must match the range's height and width"));
+                }
+            }
             // The saved script carries stored values verbatim (`parse: false`): `record()`
             // substitutes what the cell stored, like a range write's values, because the shim
             // drops `parse`.
@@ -1128,7 +1136,12 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                     let row = row.as_array().ok_or_else(|| BridgeError::invalid_argument("setFormulas takes rows of formulas"))?;
                     out.push(Json::Array(
                         row.iter()
-                            .map(|v| v.as_str().map(formula).map(Json::String).ok_or_else(|| BridgeError::invalid_argument("a formula must be text")))
+                            .map(|v| {
+                                let text = v.as_str().ok_or_else(|| BridgeError::invalid_argument("a formula must be text"))?;
+                                // A constant returned by `getFormulas` round-trips as that value,
+                                // not as `=kept`; only text that starts with `=` is a formula.
+                                Ok(Json::String(if text.starts_with('=') { formula(text) } else { text.to_string() }))
+                            })
                             .collect::<Result<Vec<_>, _>>()?,
                     ));
                 }

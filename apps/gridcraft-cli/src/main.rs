@@ -272,7 +272,12 @@ fn with_script_storage(mut s: Session) -> Session {
     if let Some(dir) = explicit.clone().or(default.clone()) {
         s.scripts_dir_default = Some(dir);
         let saved = if explicit.is_some() { None } else { config_dir().and_then(|config| saved_scripts_dir(&config)) };
-        s.scripts_dir = choose_scripts_dir(explicit, saved, default);
+        let chosen = choose_scripts_dir(explicit, saved.clone(), default);
+        if chosen == saved && saved.is_some() {
+            // The restored custom folder is a preference, not only a session path.
+            s.prefs.scripts_dir = saved;
+        }
+        s.scripts_dir = chosen;
     }
     s
 }
