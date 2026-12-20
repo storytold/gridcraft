@@ -337,6 +337,14 @@ fn negative_times_render_in_1904_only() {
     // A negative 1904 time that rounds to zero shows no minus sign.
     assert_eq!(g("h:mm", -0.0000001, DateSystem::D1904), "0:00");
     assert_eq!(g("[h]:mm", -0.0000001, DateSystem::D1904), "0:00");
+    // The sign follows the components shown, not the whole value: a lone second is
+    // invisible under `h:mm`, so it drops the sign, but `h:mm:ss` shows it and an
+    // AM/PM hour shows 12 for hour 0, so both keep it.
+    assert_eq!(g("h:mm", -1.0 / 86400.0, DateSystem::D1904), "0:00");
+    assert_eq!(g("[h]:mm", -1.0 / 86400.0, DateSystem::D1904), "0:00");
+    assert_eq!(g("h:mm:ss", -1.0 / 86400.0, DateSystem::D1904), "-0:00:01");
+    assert_eq!(g("h:mm AM/PM", -1.0 / 86400.0, DateSystem::D1904), "-12:00 AM");
+    assert_eq!(g("h:mm", -90.0 / 86400.0, DateSystem::D1904), "-0:01");
     // Positive controls.
     assert_eq!(g("[h]:mm", 1.5, DateSystem::D1904), "36:00");
     assert_eq!(g("h:mm", 0.25, DateSystem::D1904), "6:00");
