@@ -982,27 +982,45 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
 thread_local! {
     /// How many [`ScriptSandbox`]es are alive on this thread.
     static SCRIPT_SANDBOX: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many of them belong to a stored script (not just a macro step's file sandbox).
+    static STORED_SCRIPT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// While one is alive, [`read_file`] and [`write_file`] on this thread refuse every path: a
 /// stored script's steps run inside one (#2178), so no command reaches the file system from a
 /// script whatever its parameters are called. Dropping it (also on unwind) lifts the refusal.
-pub struct ScriptSandbox(std::marker::PhantomData<*const ()>);
+pub struct ScriptSandbox {
+    stored: bool,
+    _not_send: std::marker::PhantomData<*const ()>,
+}
 
 impl ScriptSandbox {
     /// Whether a stored script is running on this thread (its steps, or a macro they call).
     pub fn active() -> bool {
         SCRIPT_SANDBOX.try_with(|c| c.get() > 0).unwrap_or(true)
     }
+    /// Whether the sandbox belongs to a stored script, which may not change the shared Data Model.
+    pub fn active_script() -> bool {
+        STORED_SCRIPT.try_with(|c| c.get() > 0).unwrap_or(true)
+    }
     pub fn enter() -> Self {
         let _ = SCRIPT_SANDBOX.try_with(|c| c.set(c.get().saturating_add(1)));
-        ScriptSandbox(std::marker::PhantomData)
+        ScriptSandbox { stored: false, _not_send: std::marker::PhantomData }
+    }
+    /// A stored script's sandbox: file access is refused and the Data Model is out of scope.
+    pub fn enter_stored_script() -> Self {
+        let _ = SCRIPT_SANDBOX.try_with(|c| c.set(c.get().saturating_add(1)));
+        let _ = STORED_SCRIPT.try_with(|c| c.set(c.get().saturating_add(1)));
+        ScriptSandbox { stored: true, _not_send: std::marker::PhantomData }
     }
 }
 
 impl Drop for ScriptSandbox {
     fn drop(&mut self) {
         let _ = SCRIPT_SANDBOX.try_with(|c| c.set(c.get().saturating_sub(1)));
+        if self.stored {
+            let _ = STORED_SCRIPT.try_with(|c| c.set(c.get().saturating_sub(1)));
+        }
     }
 }
 

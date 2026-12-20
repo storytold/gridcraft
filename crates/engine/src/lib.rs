@@ -890,7 +890,7 @@ impl Session {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         // A stored script must not reach the session-wide Data Model, also through a nested
         // macro: the preflight check sees only the script's own steps, so refuse at execution.
-        if id.starts_with("dataModel.") && crate::io::ScriptSandbox::active() {
+        if id.starts_with("dataModel.") && crate::io::ScriptSandbox::active_script() {
             return Err(EngineError::Disabled(id.to_string(), "scripts can't change the Data Model: it is shared by every workbook".into()));
         }
         if let Err(why) = (spec.enabled)(self) {
@@ -1366,14 +1366,19 @@ impl Session {
     /// revision difference alone does not need a snapshot when there is no state left to restore.
     pub(crate) fn release_redundant_dax_snapshots(&mut self) {
         let Self { groups, dax_model, dax_view, dax_metadata, .. } = self;
-        for group in groups {
-            if let Some(snapshot) = &group.dax
-                && snapshot.view == *dax_view
-                && snapshot.metadata == *dax_metadata
-                && same_model_snapshot(&snapshot.model, dax_model)
-            {
-                group.dax = None;
-                group.dax_journal_start = None;
+        for index in (0..groups.len()).rev() {
+            let doc = groups[index].doc;
+            // An inner group's rollback can still restore a different model; keep the outer
+            // snapshot until the inner group has released its own.
+            if groups[index + 1..].iter().any(|inner| inner.doc == doc && inner.dax.is_some()) {
+                continue;
+            }
+            let redundant = groups[index].dax.as_ref().is_some_and(|snapshot| {
+                snapshot.view == *dax_view && snapshot.metadata == *dax_metadata && same_model_snapshot(&snapshot.model, dax_model)
+            });
+            if redundant {
+                groups[index].dax = None;
+                groups[index].dax_journal_start = None;
             }
         }
     }

@@ -113,7 +113,7 @@ pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
             return Err(bad("automate.runScript", why));
         }
     }
-    let _sandbox = crate::io::ScriptSandbox::enter();
+    let _sandbox = crate::io::ScriptSandbox::enter_stored_script();
     let mut n = 0;
     // What ran, for a recorder in progress: the recording keeps these steps with the run, so
     // editing or deleting the script before the recording stops does not change what it saved.

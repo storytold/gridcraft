@@ -256,12 +256,12 @@ window without that slice does not register them.
   measures resolve only while `show_implicit_measures` is enabled (`dataModel.setShowImplicitMeasures`);
   a caption-only `{measure}` request returns an explicit measure with the same caption first, so
   pass string `table` + `column` to select the implicit measure instead (a `{measure, table, column}`
-  request resolves that implicit entry before an explicit measure sharing the caption). A selector
-  that no longer matches an implicit entry (for example after the column's summarization changed)
-  falls back to an explicit measure with the same caption when one exists instead of erroring, so
-  callers should check the `implicit` field to confirm which measure answered. The Power Pivot
-  window clears an implicit selection the refreshed status no longer lists and refuses a result
-  that lacks `implicit: true` when it evaluated an implicit selection. A unique
+  request resolves that implicit entry before an explicit measure sharing the caption). A complete
+  `table` + `column` selector is authoritative: when it matches no implicit entry (for example
+  after the column's summarization changed) the request errors instead of falling back to an
+  explicit measure with the same caption. The Power Pivot window clears an implicit selection the
+  refreshed status no longer lists and refuses a result that lacks `implicit: true` when it
+  evaluated an implicit selection. A unique
   implicit measure selected by caption alone (or by `{measure, table, column}`) returns
   `{value, display, implicit, aggregate, formula}` with no `format` field. `pivot` groups one
   measure by row fields and optional column fields; it returns a table, not a worksheet PivotTable,

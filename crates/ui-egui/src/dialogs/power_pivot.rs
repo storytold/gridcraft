@@ -3151,10 +3151,15 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
         }
         if let Some((table, column, row)) = chosen {
             let index = tables.iter().position(|name| name.eq_ignore_ascii_case(&table)).unwrap_or(0);
+            let column_index = power_pivot_column_index(d, &table, &column).unwrap_or(-1);
             d.values.insert("tableIndex".into(), json!(index));
             d.values.insert("column".into(), json!(column));
+            d.values.insert("columnIndex".into(), json!(column_index));
+            d.values.insert("measureIndex".into(), json!(-1));
+            d.values.insert("implicitMeasure".into(), json!(""));
+            d.values.insert("implicitTable".into(), json!(""));
+            d.values.insert("implicitColumn".into(), json!(""));
             d.values.insert("findRow".into(), json!(row));
-            let column_index = power_pivot_column_index(d, &table, &column).unwrap_or(-1);
             d.values.insert("findColumnIndex".into(), json!(column_index));
             d.values.insert("findScroll".into(), json!(true));
             // Ask the view to page around the hit. Filters can hide it and a hidden column has no

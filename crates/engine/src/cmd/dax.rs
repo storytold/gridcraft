@@ -351,7 +351,7 @@ fn scalar_text(value: &Scalar) -> String {
         Scalar::Blank => String::new(),
         Scalar::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.to_string(),
         Scalar::Integer(value) => value.to_string(),
-        Scalar::Currency(value) => value.to_dax_text(),
+        Scalar::Currency(_) => value.to_dax_text(),
         Scalar::Decimal(value) => number_text(*value),
         Scalar::DateTime(value) => date_text(*value),
         Scalar::String(value) => value.clone(),
@@ -646,15 +646,23 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         Scalar::Integer(value) => CoreValue::Number(*value as f64),
         Scalar::Currency(value) => CoreValue::Number(*value as f64 / 10_000.0),
         Scalar::Decimal(value) => CoreValue::Number(*value),
-        Scalar::DateTime(value) => {
-            // Date codes use the DAX calendar (serial 60 is 1900-02-28); the worksheet D1900
-            // calendar has a fictitious 1900-02-29 at 60, so shift the early serials by one.
-            // Numeric codes keep the original serial.
-            let serial = if number_format.is_date() && *value < 61.0 { *value - 1.0 } else { *value };
-            CoreValue::Number(serial)
-        }
+        Scalar::DateTime(value) => CoreValue::Number(*value),
     };
-    format_value(&core_value, &number_format, DateSystem::D1900).text
+    let text = format_value(&core_value, &number_format, DateSystem::D1900).text;
+    // DAX serial 60 is 1900-02-28; the worksheet D1900 calendar has a fictitious 1900-02-29 at 60.
+    // Shift the early serials only when the selected section actually renders a calendar date, so
+    // numeric/conditional/elapsed sections keep the original serial.
+    if number_format.is_date()
+        && let Scalar::DateTime(serial) = value
+        && *serial < 61.0
+        && !format.to_ascii_lowercase().contains("[h]")
+        && !format.to_ascii_lowercase().contains("[m]")
+        && !format.to_ascii_lowercase().contains("[s]")
+        && (text.contains('-') || text.contains('/'))
+    {
+        return format_value(&CoreValue::Number(*serial - 1.0), &number_format, DateSystem::D1900).text;
+    }
+    text
 }
 
 /// True when a format-code byte sits outside a quoted literal (`"..."`).
@@ -694,15 +702,23 @@ fn increase_decimal(head: &mut String) {
             // Only the mantissa takes decimal places; an unquoted `E+00` exponent keeps its
             // sign and placeholders (`0E+00` with one decimal is `0.0E+00`).
             let mut quoted = false;
+            let mut escaped = false;
             let mantissa_end = head
                 .char_indices()
                 .find(|(_, c)| {
+                    if escaped {
+                        escaped = false;
+                        return false;
+                    }
+                    if *c == '\\' && !quoted {
+                        escaped = true;
+                        return false;
+                    }
                     if *c == '"' {
                         quoted = !quoted;
-                        false
-                    } else {
-                        !quoted && matches!(c, 'E' | 'e')
+                        return false;
                     }
+                    !quoted && matches!(c, 'E' | 'e')
                 })
                 .map_or(head.len(), |(index, _)| index);
             let at = head[..mantissa_end]
@@ -948,10 +964,13 @@ fn evaluate(s: &mut Session, p: &Json) -> Result<Json> {
         // explicit measure with the same caption; caption-only requests keep explicit precedence.
         if s.dax_view.show_implicit_measures
             && let Some((table, column)) = selector
-            && let Some(implicit) = implicit_measure_list(model, &s.dax_metadata).into_iter().find(|entry| {
-                entry.name.eq_ignore_ascii_case(measure) && entry.table.eq_ignore_ascii_case(table) && entry.column.eq_ignore_ascii_case(column)
-            })
         {
+            let implicit = implicit_measure_list(model, &s.dax_metadata).into_iter().find(|entry| {
+                entry.name.eq_ignore_ascii_case(measure) && entry.table.eq_ignore_ascii_case(table) && entry.column.eq_ignore_ascii_case(column)
+            });
+            let Some(implicit) = implicit else {
+                return Err(EngineError::Other(format!("no implicit measure `{measure}` for that table and column")));
+            };
             return implicit_result(model, &evaluator, &implicit);
         }
         if let Some(index) = model.measure_index(measure) {
