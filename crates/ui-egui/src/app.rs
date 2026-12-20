@@ -376,12 +376,50 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn hidden_commands_wait_for_each_outstanding_workbook_read() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let opens = app.services.workbook_opens.clone();
+        let (started, picks) = std::sync::mpsc::channel();
+        app.services.open_async = Some(Box::new(move || started.send(opens.begin()).unwrap()));
+        let (queue, requests) = std::sync::mpsc::channel();
+        app.control_rx = Some(requests);
+        let send = |method: &str, params| {
+            let (request, reply) = control::ControlRequest::new(method, params);
+            queue.send(request).unwrap();
+            reply
+        };
+        let edit = || send("cell.set", json!({"cell": "A1", "input": "edited"}));
+
+        // A picker started by the first request must block even the next request in this drain.
+        let open = send("ui.dialog", json!({"name": "open"}));
+        let first = edit();
+        assert!(control::poll_hidden_tab(&mut app, &ctx));
+        assert_eq!(open.try_recv().unwrap()["ok"], true);
+        assert_eq!(first.try_recv().unwrap()["ok"], false);
+        let picker = picks.try_recv().unwrap();
+        let dropped_file = app.services.workbook_opens.begin();
+        drop(picker); // cancelled
+        let second = edit();
+        assert!(!control::poll_hidden_tab(&mut app, &ctx));
+        assert_eq!(second.try_recv().unwrap()["ok"], false);
+        assert!(!app.session.doc().unwrap().is_dirty());
+
+        drop(dropped_file); // read failed without delivering a file
+        let retry = edit();
+        assert!(control::poll_hidden_tab(&mut app, &ctx));
+        assert_eq!(retry.try_recv().unwrap()["ok"], true);
+    }
+
+    #[test]
     fn hidden_commands_wait_for_the_incoming_workbook() {
         let ctx = egui::Context::default();
         let mut app = app();
         let inbox = crate::Inbox::default();
-        inbox.lock().unwrap().push(("incoming.csv".into(), b"item,count\nfirst,2\n".to_vec()));
         app.services.inbox = Some(inbox.clone());
+        let opening = app.services.workbook_opens.begin();
+        inbox.lock().unwrap().push(("incoming.csv".into(), b"item,count\nfirst,2\n".to_vec()));
+        drop(opening);
         let (queue, requests) = std::sync::mpsc::channel();
         app.control_rx = Some(requests);
         let edit = || {

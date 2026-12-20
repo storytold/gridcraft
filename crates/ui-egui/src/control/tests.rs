@@ -193,6 +193,30 @@ fn screenshot_admission_stops_on_the_count_budget_without_evicting() {
 }
 
 #[test]
+fn a_hidden_screenshot_does_not_reserve_against_the_last_frame() {
+    let ctx = sized_context(egui::vec2(64.0, 48.0));
+    let mut app = test_app();
+    let (queue, requests) = std::sync::mpsc::channel();
+    app.control_rx = Some(requests);
+    let screenshot = || {
+        let (request, reply) = ControlRequest::new("ui.screenshot", json!({}));
+        queue.send(request).unwrap();
+        reply
+    };
+    let hidden = screenshot();
+    assert!(!poll_hidden_tab(&mut app, &ctx));
+    let reply = hidden.try_recv().unwrap();
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains("retry")), "{reply}");
+    assert!(reply["request"].as_u64().is_some());
+    assert_eq!(app.shots.reserved(), 0);
+
+    let visible = screenshot();
+    poll(&mut app, &ctx);
+    assert!(app.shots.reserved() > 0);
+    assert!(matches!(visible.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+}
+
+#[test]
 fn polling_without_a_frame_releases_expired_screenshots_before_admission() {
     let ctx = sized_context(egui::vec2(64.0, 48.0));
     let mut app = test_app();

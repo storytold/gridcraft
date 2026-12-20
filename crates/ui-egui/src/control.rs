@@ -587,7 +587,8 @@ pub fn poll_hidden_tab(app: &mut SheetApp, ctx: &egui::Context) -> bool {
 fn hidden_tab_refusal(app: &SheetApp, method: &str) -> Option<&'static str> {
     // The frame owns asynchronous opens, including failures and password prompts. Until
     // the new workbook is ready, a command could quietly edit the previous one.
-    if app.services.inbox.as_ref().is_some_and(|inbox| !inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty())
+    if app.services.workbook_opens.pending()
+        || app.services.inbox.as_ref().is_some_and(|inbox| !inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty())
         || app.dialog.as_ref().is_some_and(|dialog| dialog.name == "openPassword")
     {
         return Some("A workbook is waiting to open. Show the tab and check the active workbook before retrying.");
@@ -614,6 +615,12 @@ fn poll_queue(app: &mut SheetApp, ctx: &egui::Context, hidden_tab: bool) -> bool
         // A request whose sender stopped waiting is dropped unrun: running it would apply a
         // command the client was told had failed, and its reply would go nowhere (#1914).
         if !req.take() {
+            continue;
+        }
+        // Between frames the last viewport size may be stale. Do not charge or refuse a
+        // capture against it. Already admitted requests still have their deadlines above.
+        if hidden_tab && req.method == "ui.screenshot" {
+            reject_shot(req.reply, next_token(app), "A screenshot needs a fresh frame. Show the tab and retry.");
             continue;
         }
         let outcome = if hidden_tab && let Some(reason) = hidden_tab_refusal(app, &req.method) {

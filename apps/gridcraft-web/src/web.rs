@@ -1,7 +1,7 @@
 //! The browser shell: web `Services`, drag-and-drop, and the eframe web runner.
 
 use gridcraft_engine::Session;
-use gridcraft_ui_egui::{Inbox, Services, SheetApp};
+use gridcraft_ui_egui::{Inbox, Services, SheetApp, WorkbookOpens};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::JsValue;
 
@@ -186,9 +186,11 @@ impl eframe::App for WebShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
         for f in dropped {
+            let opening = self.app.services.workbook_opens.begin();
             let inbox = self.inbox.clone();
             let ctx = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
+                let _opening = opening;
                 let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped.xlsx".into());
                 match f.bytes_async().await {
                     Ok(bytes) => {
@@ -219,12 +221,16 @@ impl eframe::App for WebShell {
 fn services(inbox: Inbox, ctx: egui::Context) -> Services {
     let open_inbox = inbox.clone();
     let picture_ctx = ctx.clone();
+    let workbook_opens = WorkbookOpens::default();
     Services {
         copy_html: Some(Box::new(copy_html)),
+        workbook_opens: workbook_opens.clone(),
         open_async: Some(Box::new(move || {
+            let opening = workbook_opens.begin();
             let inbox = open_inbox.clone();
             let ctx = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
+                let _opening = opening;
                 let Some(file) = rfd::AsyncFileDialog::new()
                     .add_filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json"])
                     .pick_file()
