@@ -1154,7 +1154,9 @@ impl<'a> Evaluator<'a> {
                 }
                 let mut inner = Context {
                     filters,
-                    rows: Vec::new(),
+                    // Keep the enclosing row frames: a derived argument's predicate may read a
+                    // computed alias such as ADDCOLUMNS' [Threshold].
+                    rows: ctx.rows.clone(),
                     vars: ctx.vars.clone(),
                     grouping_scope: ctx.grouping_scope.clone(),
                     measure_depth: ctx.measure_depth,
@@ -1174,8 +1176,15 @@ impl<'a> Evaluator<'a> {
                 let key_col = self.model.column_index(frame_table, key_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let row_col = self.model.column_index(lineage, row_column).ok_or_else(|| EvalError::new("bad relationship"))?;
                 let key = frame.get_column(frame_table, key_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
-                let rows = table.rows.iter().filter(|row| row.get(row_col).is_some_and(|value| value.strict_eq(&key))).cloned().collect();
-                Ok(TableValue::new(table.columns, rows).with_lineage(lineage))
+                // A single-table projection may reorder the model columns; the output slot of the
+                // row key comes from the recorded lineage, not the physical model column number.
+                let row_position = if table.column_lineage.len() == table.columns.len() {
+                    table.column_lineage.iter().position(|mapped| *mapped == Some((lineage, row_col))).unwrap_or(row_col)
+                } else {
+                    row_col
+                };
+                let rows = table.rows.iter().filter(|row| row.get(row_position).is_some_and(|value| value.strict_eq(&key))).cloned().collect();
+                Ok(TableValue::new(table.columns, rows).with_lineage(lineage).with_column_lineage(table.column_lineage.clone()))
             }
             "ALL" | "ALLNOBLANKROW" => {
                 // ALL removes the target's filters from the context it reads the table in; the
@@ -1773,6 +1782,25 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// A table filter that projects several columns of one table needs tuple membership; the
+    /// filter context stores independent per-column sets, which would accept cross-combinations
+    /// the projection never contained. Reject that shape instead of silently widening it.
+    fn reject_multi_column_table_filter(&self, table: usize, project: &[(usize, usize)], rows: usize) -> Result<(), EvalError> {
+        if rows <= 1 {
+            return Ok(());
+        }
+        let mut columns = 0usize;
+        for (mapped_table, _) in project {
+            if *mapped_table == table {
+                columns += 1;
+            }
+        }
+        if columns > 1 {
+            return Err(EvalError::new("CALCULATE table filter over multiple columns of one table needs tuple membership and is not supported"));
+        }
+        Ok(())
+    }
+
     /// Whether a `CALCULATE` argument is a removal modifier (`ALL`, `REMOVEFILTERS`, `ALLEXCEPT`):
     /// those narrow the outer context first, whatever their position in the call.
     fn apply_filter(&self, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
@@ -1841,6 +1869,13 @@ impl<'a> Evaluator<'a> {
                 }
                 if table.columns.len() != targets.len() {
                     return Err(EvalError::new("TREATAS needs one target column per table column"));
+                }
+                let resolved: Vec<(usize, usize)> = targets
+                    .iter()
+                    .map(|column_expr| self.resolve_column(column_expr).ok_or_else(|| EvalError::new("TREATAS needs column references")))
+                    .collect::<Result<_, _>>()?;
+                for (target_table, _) in &resolved {
+                    self.reject_multi_column_table_filter(*target_table, &resolved, table.rows.len())?;
                 }
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
@@ -1911,6 +1946,10 @@ impl<'a> Evaluator<'a> {
                 };
                 filters.remove_table(table_index);
                 let mapped = table.column_lineage.len() == table.columns.len();
+                if mapped {
+                    let project: Vec<(usize, usize)> = table.column_lineage.iter().flatten().copied().collect();
+                    self.reject_multi_column_table_filter(table_index, &project, table.rows.len())?;
+                }
                 for (position, column) in table.columns.iter().enumerate() {
                     // A table expression may expose a subset/reordering of the model columns
                     // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.

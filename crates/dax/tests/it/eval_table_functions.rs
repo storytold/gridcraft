@@ -283,6 +283,43 @@ fn relatedtable_does_not_use_the_index_for_a_filtered_table_argument() {
 }
 
 #[test]
+fn relatedtable_keeps_enclosing_rows_for_a_derived_argument() {
+    // The FILTER predicate reads the computed [Threshold] alias from the enclosing ADDCOLUMNS
+    // iterator; the argument evaluation must keep that row frame while applying its filters.
+    let model = relationship_model();
+    let count =
+        eval_scalar_in(&model, r#"SUMX(ADDCOLUMNS(Products, "Threshold", 10), COUNTROWS(RELATEDTABLE(FILTER(Sales, Sales[Amount] > [Threshold]))))"#)
+            .expect("RELATEDTABLE keeps enclosing rows");
+    assert_eq!(count.to_number(), Some(2.0));
+}
+
+#[test]
+fn relatedtable_reads_the_key_by_projected_position() {
+    // The same-table projection orders Sales[Amount] before Sales[ProductId]; the scan fallback
+    // must find the key's output slot through column_lineage, not the model column number.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"SUMX(Products, COUNTROWS(RELATEDTABLE(TREATAS(SELECTCOLUMNS({10}, "Amount", 10, "ProductId", 1), Sales[Amount], Sales[ProductId]))))"#,
+    )
+    .expect("RELATEDTABLE reads the projected key");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+#[test]
+fn calculate_rejects_multi_column_same_table_tuple_filters() {
+    // Independent per-column sets would accept (ProductId=1, Amount=20), which the projection
+    // never contained; the engine rejects the tuple shape instead of widening silently.
+    let model = relationship_model();
+    let error = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect_err("tuple membership is not representable");
+    assert!(error.contains("tuple membership"), "{error}");
+}
+
+#[test]
 fn relatedtable_uses_every_active_row_frame() {
     // The outer Stores frame must restrict the related Sales rows as well as the inner
     // Products frame; otherwise each store iteration counts both stores' rows (2 each, total 4).
