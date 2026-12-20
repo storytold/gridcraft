@@ -393,6 +393,9 @@ impl Dialog {
         let active = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default();
         let p = |k: &str| params.get(k).cloned().unwrap_or(Json::Null);
         use Field::*;
+        if matches!(name, "addIns" | "queriesConnections" | "thesaurus" | "allScripts" | "customViews") {
+            return result_dialog(app, name);
+        }
         if name == "insertFunction"
             && p("category").is_null()
             && let Some(d) = function_arguments::open(app, &json!({}))
@@ -1224,58 +1227,7 @@ impl Dialog {
             "saveCopy" => Dialog::custom("saveCopy", "Save a Copy", json!({"format": p("format")})),
             "saveChanges" => Dialog::custom("saveChanges", "Save Changes?", json!({"title": p("title"), "quit": p("quit")})),
             "start" => Dialog::custom("start", "GridCraft", json!({})),
-            // The controls whose commands only report data: the dialog runs the command and shows
-            // what it returned, so the button never does something invisible.
-            "addIns" => {
-                let mut d = Dialog::custom("addIns", "Add-ins", json!({}));
-                d.result = Some(app.session.run("home.addIns", json!({})).unwrap_or_else(|e| json!({"error": e})));
-                d
-            }
-            "queriesConnections" => {
-                let mut d = Dialog::custom("queriesConnections", "Queries & Connections", json!({}));
-                d.result = Some(app.session.run("data.queriesConnections", json!({})).unwrap_or_else(|e| json!({"error": e})));
-                d
-            }
-            "thesaurus" => {
-                let word = reports::selected_word(app);
-                let mut d = Dialog::custom("thesaurus", "Thesaurus", json!({"word": word}));
-                d.result = Some(reports::thesaurus_result(app, &word));
-                d
-            }
-            "allScripts" => {
-                let mut d = Dialog::custom("allScripts", "All Scripts", json!({}));
-                d.result = Some(app.session.run("automate.allScripts", json!({})).unwrap_or_else(|e| json!({"error": e})));
-                d
-            }
-            "customViews" => {
-                let mut d = Dialog::custom("customViews", "Custom Views", json!({"name": ""}));
-                d.result = Some(app.session.run("view.customViews", json!({})).unwrap_or_else(|e| json!({"error": e})));
-                d
-            }
-            "pivotChart" => {
-                // Insert › PivotChart without a PivotTable at the active cell: Excel asks which
-                // report to chart ("Create PivotChart") instead of failing.
-                let mut d = Dialog::custom(
-                    "pivotChart",
-                    "Create PivotChart",
-                    json!({"pivot": crate::pivot_pane::active_pivot(app).unwrap_or_default(), "type": "column"}),
-                );
-                d.command = Some("insert.pivotChart");
-                let list = app.session.run("pivot.list", json!({})).unwrap_or_else(|e| json!({"error": e}));
-                // A client can confirm the dialog without a rendering pass, which is what fills the
-                // selection; preselect the active report here, else the first, so OK has a target.
-                // The value submitted is always the row's numeric `id`: the engine reads a string
-                // `pivot` as a name or a cell, so a report named `A1` would be taken for a cell.
-                if let Some(pivots) = list.as_array() {
-                    let matched =
-                        d.values.get("pivot").and_then(|sel| pivots.iter().find(|p| p.get("name") == Some(sel) || p.get("id") == Some(sel)));
-                    if let Some(id) = matched.or_else(|| pivots.first()).and_then(|p| p.get("id")).cloned() {
-                        d.values.insert("pivot".into(), id);
-                    }
-                }
-                d.result = Some(list);
-                d
-            }
+            "pivotChart" => pivot_chart_dialog(app),
             "consolidate" => {
                 let cell = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_else(|| "A1".into());
                 Dialog::form(
@@ -1327,6 +1279,49 @@ impl Dialog {
     }
 }
 
+/// Insert › PivotChart without a PivotTable at the active cell: Excel asks which report to chart
+/// ("Create PivotChart") instead of failing.
+fn pivot_chart_dialog(app: &mut SheetApp) -> Dialog {
+    let mut d = Dialog::custom(
+        "pivotChart",
+        "Create PivotChart",
+        json!({"pivot": crate::pivot_pane::active_pivot(app).unwrap_or_default(), "type": "column"}),
+    );
+    d.command = Some("insert.pivotChart");
+    let list = app.session.run("pivot.list", json!({})).unwrap_or_else(|e| json!({"error": e}));
+    // A client can confirm the dialog without a rendering pass, which is what fills the
+    // selection; preselect the active report here, else the first, so OK has a target.
+    // The value submitted is always the row's numeric `id`: the engine reads a string
+    // `pivot` as a name or a cell, so a report named `A1` would be taken for a cell.
+    if let Some(pivots) = list.as_array() {
+        let matched = d.values.get("pivot").and_then(|sel| pivots.iter().find(|p| p.get("name") == Some(sel) || p.get("id") == Some(sel)));
+        if let Some(id) = matched.or_else(|| pivots.first()).and_then(|p| p.get("id")).cloned() {
+            d.values.insert("pivot".into(), id);
+        }
+    }
+    d.result = Some(list);
+    d
+}
+/// The controls whose commands only report data: the dialog runs the command and shows what it
+/// returned, so the button never does something invisible.
+fn result_dialog(app: &mut SheetApp, name: &str) -> Option<Dialog> {
+    if name == "thesaurus" {
+        let word = reports::selected_word(app);
+        let mut d = Dialog::custom("thesaurus", "Thesaurus", json!({"word": word}));
+        d.result = Some(reports::thesaurus_result(app, &word));
+        return Some(d);
+    }
+    let (command, title, values) = match name {
+        "addIns" => ("home.addIns", "Add-ins", json!({})),
+        "queriesConnections" => ("data.queriesConnections", "Queries & Connections", json!({})),
+        "allScripts" => ("automate.allScripts", "All Scripts", json!({})),
+        "customViews" => ("view.customViews", "Custom Views", json!({"name": ""})),
+        _ => return None,
+    };
+    let mut d = Dialog::custom(name, title, values);
+    d.result = Some(app.session.run(command, json!({})).unwrap_or_else(|e| json!({"error": e})));
+    Some(d)
+}
 /// Insert › Recommended PivotTables: the engine's suggestions for the selected data, listed by the
 /// dialog, which OK applies by index. Errors (no range, nothing to suggest) show as a message
 /// instead of a dialog.

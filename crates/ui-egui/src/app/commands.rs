@@ -673,37 +673,6 @@ impl SheetApp {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A test app with a new workbook and default services.
-    fn app() -> SheetApp {
-        let mut session = gridcraft_engine::Session::new();
-        session.new_workbook();
-        SheetApp::new(session, crate::Services::default())
-    }
-
-    /// Refresh All keeps the PivotTables it can refresh and names the ones it could not: a
-    /// report that stays stale must not pass unnoticed.
-    #[test]
-    fn a_command_that_reports_failures_shows_them() {
-        let mut app = app();
-        app.report_result_errors("data.refreshAll", &json!({"refreshed": 1, "errors": [{"pivot": "PivotTable1", "error": "it does not fit"}]}));
-        let (title, text) = app.message.clone().expect("the failure is shown");
-        assert_eq!(title, "Refresh All");
-        assert_eq!(text, "PivotTable1: it does not fit");
-    }
-
-    /// A command that reports no failure leaves the window quiet.
-    #[test]
-    fn a_command_that_reports_no_failures_says_nothing() {
-        let mut app = app();
-        app.report_result_errors("data.refreshAll", &json!({"refreshed": 2, "errors": []}));
-        assert!(app.message.is_none(), "{:?}", app.message);
-    }
-}
-
 impl SheetApp {
     /// `options.agents`: the agent settings of File › Options, the agents link's status and the
     /// launcher's switch. `{controlPort?, readRoot?, writeRoot?, whenAppClosed?}` changes and saves
@@ -737,5 +706,36 @@ impl SheetApp {
             }
             Ok(json!({"settings": agents.settings(), "status": agents.status(), "allowed": agents.allowed(), "mcpFlag": agents.mcp_flag()}))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A test app with a new workbook and default services.
+    fn app() -> SheetApp {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        SheetApp::new(session, crate::Services::default())
+    }
+
+    /// Refresh All keeps the PivotTables it can refresh and names the ones it could not: a
+    /// report that stays stale must not pass unnoticed.
+    #[test]
+    fn a_command_that_reports_failures_shows_them() {
+        let mut app = app();
+        app.report_result_errors("data.refreshAll", &json!({"refreshed": 1, "errors": [{"pivot": "PivotTable1", "error": "it does not fit"}]}));
+        let (title, text) = app.message.clone().expect("the failure is shown");
+        assert_eq!(title, "Refresh All");
+        assert_eq!(text, "PivotTable1: it does not fit");
+    }
+
+    /// A command that reports no failure leaves the window quiet.
+    #[test]
+    fn a_command_that_reports_no_failures_says_nothing() {
+        let mut app = app();
+        app.report_result_errors("data.refreshAll", &json!({"refreshed": 2, "errors": []}));
+        assert!(app.message.is_none(), "{:?}", app.message);
     }
 }
