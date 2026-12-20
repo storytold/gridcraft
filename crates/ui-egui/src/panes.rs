@@ -470,7 +470,8 @@ fn chart_alt_text_fields(ui: &mut Ui, id: u32, format: &mut gridcraft_engine::mo
     let description = format.alt_description.clone().unwrap_or_default();
     let decorative = format.alt_decorative;
     ui.label(crate::widgets::tr(ui, "Description"));
-    if let Some(text) = alt_text_field(ui, description_id, &description, "Alt text description", Some(5)) {
+    // A decorative object has no description; keep the field visible but read-only.
+    if !decorative && let Some(text) = alt_text_field(ui, description_id, &description, "Alt text description", Some(5)) {
         format.alt_description = (!text.is_empty()).then_some(text);
         changed = true;
     }

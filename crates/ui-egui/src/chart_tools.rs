@@ -231,10 +231,12 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
         ChartElement::XAxis => {
             format.x_axis.line = Default::default();
             format.x_axis.tick_line = Default::default();
+            format.text.remove("x_axis");
         }
         ChartElement::YAxis => {
             format.y_axis.line = Default::default();
             format.y_axis.tick_line = Default::default();
+            format.text.remove("y_axis");
         }
         ChartElement::Gridlines => {
             format.horizontal_gridline = Default::default();
@@ -321,44 +323,66 @@ pub(crate) fn line_is_modelled(element: ChartElement) -> bool {
 /// Sets the selected element's fill; returns whether the element has a modelled fill.
 pub(crate) fn set_fill(format: &mut ChartFormat, element: ChartElement, color: [u8; 4]) -> bool {
     match element {
-        ChartElement::ChartArea => format.chart_area.fill = Some(color),
-        ChartElement::PlotArea => format.plot_area.fill = Some(color),
-        ChartElement::Series(i) if i < 256 => format.series.entry(i).or_default().fill_color = Some(color),
+        ChartElement::ChartArea => {
+            format.chart_area.fill = Some(color);
+            format.chart_area.gradient = None;
+            format.chart_area.pattern = None;
+            format.chart_area.picture = None;
+        }
+        ChartElement::PlotArea => {
+            format.plot_area.fill = Some(color);
+            format.plot_area.gradient = None;
+            format.plot_area.pattern = None;
+            format.plot_area.picture = None;
+        }
+        ChartElement::Series(i) if i < 256 => {
+            let series = format.series.entry(i).or_default();
+            series.fill_color = Some(color);
+            series.gradient = None;
+            series.pattern = None;
+            series.picture = None;
+        }
         _ => return false,
     }
     true
 }
 
+/// Restores a visible stroke width after No Outline (`0.0`) or an unset width.
+fn positive_width(width: &mut Option<f32>, default: f32) {
+    if width.is_none_or(|value| value <= 0.0) {
+        *width = Some(default);
+    }
+}
 /// Sets the selected element's outline colour; returns whether the element has a modelled outline.
 pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [u8; 4]) -> bool {
     match element {
         ChartElement::ChartArea => {
             format.chart_area.border = Some(color);
-            format.chart_area.border_width.get_or_insert(1.0);
+            positive_width(&mut format.chart_area.border_width, 1.0);
         }
         ChartElement::PlotArea => {
             format.plot_area.border = Some(color);
-            format.plot_area.border_width.get_or_insert(1.0);
+            positive_width(&mut format.plot_area.border_width, 1.0);
         }
         ChartElement::Series(i) if i < 256 => {
             let series = format.series.entry(i).or_default();
             series.line_color = Some(color);
-            series.line_width.get_or_insert(2.25);
+            positive_width(&mut series.line_width, 2.25);
             series.no_line = false;
         }
         ChartElement::XAxis => {
             format.x_axis.line.color = Some(color);
-            format.x_axis.line.width.get_or_insert(1.0);
+            positive_width(&mut format.x_axis.line.width, 1.0);
         }
         ChartElement::YAxis => {
             format.y_axis.line.color = Some(color);
-            format.y_axis.line.width.get_or_insert(1.0);
+            positive_width(&mut format.y_axis.line.width, 1.0);
         }
         ChartElement::Gridlines => {
             format.horizontal_gridline.color = Some(color);
-            format.horizontal_gridline.width.get_or_insert(1.0);
+            positive_width(&mut format.horizontal_gridline.width, 1.0);
             format.vertical_gridline.color = Some(color);
-            format.vertical_gridline.width.get_or_insert(1.0);
+            positive_width(&mut format.vertical_gridline.width, 1.0);
         }
         _ => return false,
     }
