@@ -328,12 +328,27 @@ impl ScriptStore {
                 if records.len() >= MAX_SCRIPTS {
                     return Err(StoreError::Invalid(format!("there can be at most {MAX_SCRIPTS} saved scripts")));
                 }
-                let mut record = ScriptRecord::new(self.unique_id(name, &records), name, code, now);
+                let mut record = ScriptRecord::new("", name, code, now);
                 record.osts = meta;
-                record
+                // A new record reserves its `<id>.json` with `create_new` before the rename. If
+                // another process took that name first, pick the next suffix instead of replacing
+                // its record.
+                let mut skipped: Vec<String> = Vec::new();
+                loop {
+                    record.id = self.unique_id(name, &records, &skipped);
+                    match self.write(&record, true) {
+                        Ok(()) => break record,
+                        Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists && skipped.len() < 32 => {
+                            skipped.push(record.id.clone());
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
             }
         };
-        self.write(&record)?;
+        if existing.is_some() {
+            self.write(&record, false)?;
+        }
         Ok(record)
     }
 
@@ -362,7 +377,19 @@ impl ScriptStore {
             return Ok(base);
         }
         for n in 2..=MAX_SCRIPTS.saturating_add(1) {
-            let candidate = format!("{base} {n}");
+            let suffix = format!(" {n}");
+            // Leave room for the suffix inside the name limit: a full-length base trimmed only by
+            // `check_name` would otherwise produce a candidate every save rejects.
+            let room = crate::MAX_NAME_CHARS.saturating_sub(suffix.chars().count());
+            let stem: String = base.chars().take(room).collect();
+            let stem = stem.trim_end();
+            if stem.is_empty() {
+                break;
+            }
+            let candidate = format!("{stem}{suffix}");
+            if syntax::check_name(&candidate).is_err() {
+                continue;
+            }
             if !records.iter().any(|r| r.name.eq_ignore_ascii_case(&candidate)) {
                 return Ok(candidate);
             }
@@ -370,19 +397,24 @@ impl ScriptStore {
         Err(StoreError::Invalid("there are too many scripts with that name".into()))
     }
 
-    fn unique_id(&self, name: &str, records: &[ScriptRecord]) -> String {
+    fn unique_id(&self, name: &str, records: &[ScriptRecord], skipped: &[String]) -> String {
+        let taken = |id: &str| {
+            records.iter().any(|r| r.id == id)
+                || skipped.iter().any(|s| s == id)
+                || self.exists_at(&PathBuf::from(format!("{id}.json")))
+        };
         let base = slug(name);
-        if !records.iter().any(|r| r.id == base) {
+        if !taken(&base) {
             return base;
         }
         for n in 2..=MAX_SCRIPTS.saturating_add(1) {
             let candidate = format!("{base}-{n}");
-            if candidate.len() <= MAX_ID_LEN && !records.iter().any(|r| r.id == candidate) {
+            if candidate.len() <= MAX_ID_LEN && !taken(&candidate) {
                 return candidate;
             }
         }
         let fallback = format!("script-{}", now_millis());
-        if fallback.len() <= MAX_ID_LEN && !records.iter().any(|r| r.id == fallback) {
+        if fallback.len() <= MAX_ID_LEN && !taken(&fallback) {
             return fallback;
         }
         // Ids are short and the store is capped; two of this shape can only collide after a
@@ -390,7 +422,7 @@ impl ScriptStore {
         format!("script-{}", now_millis().wrapping_add(records.len() as u64))
     }
 
-    fn write(&self, record: &ScriptRecord) -> Result<(), StoreError> {
+    fn write(&self, record: &ScriptRecord, reserve: bool) -> Result<(), StoreError> {
         let name = Self::name_for(&record.id)?;
         let bytes = serde_json::to_vec_pretty(record).map_err(|e| StoreError::Damaged(e.to_string()))?;
         if bytes.len() > MAX_RECORD_BYTES {
@@ -398,26 +430,37 @@ impl ScriptStore {
         }
         match &self.folder {
             #[cfg(not(target_arch = "wasm32"))]
-            Folder::Pinned(dir) => return Self::write_pinned(dir, &name, &bytes),
+            Folder::Pinned(dir) => return Self::write_pinned(dir, &name, &bytes, reserve),
             #[cfg(not(target_arch = "wasm32"))]
             Folder::Absent => return Err(StoreError::NoFolder),
             Folder::Path => {}
         }
         std::fs::create_dir_all(&self.root)?;
         let path = self.root.join(&name);
+        // A new record reserves its final name before the rename, so a concurrent save that picked
+        // the same id cannot be replaced silently.
+        if reserve {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        }
+        let cleanup = |temp: &Path| {
+            let _ = std::fs::remove_file(temp);
+            if reserve {
+                let _ = std::fs::remove_file(&path);
+            }
+        };
         // A temporary file of our own, created exclusively and unique per save: a desktop save and
         // a CLI save of the same script can never rename each other's content.
         let (temp, mut file) = self.temp_file(&path)?;
         let written = std::io::Write::write_all(&mut file, &bytes).and_then(|()| std::io::Write::flush(&mut file));
         drop(file);
         if let Err(e) = written {
-            let _ = std::fs::remove_file(&temp);
+            cleanup(&temp);
             return Err(StoreError::Io(e));
         }
         // `fs::rename` replaces the target on every platform (`MOVEFILE_REPLACE_EXISTING` on
         // Windows), so a failed rename leaves the saved script untouched.
         if let Err(e) = std::fs::rename(&temp, &path) {
-            let _ = std::fs::remove_file(&temp);
+            cleanup(&temp);
             return Err(StoreError::Io(e));
         }
         Ok(())
@@ -443,10 +486,21 @@ impl ScriptStore {
     /// Saves through a pinned scripts folder handle: temporary-file creation and rename are both
     /// relative to that handle, never the checked pathname.
     #[cfg(not(target_arch = "wasm32"))]
-    fn write_pinned(dir: &cap_std::fs::Dir, name: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    fn write_pinned(dir: &cap_std::fs::Dir, name: &Path, bytes: &[u8], reserve: bool) -> Result<(), StoreError> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(1);
         let stem = name.file_stem().and_then(|s| s.to_str()).unwrap_or("script");
+        if reserve {
+            let mut reserve_options = cap_std::fs::OpenOptions::new();
+            reserve_options.write(true).create_new(true);
+            dir.open_with(name, &reserve_options)?;
+        }
+        let cleanup = |temp: &str| {
+            let _ = dir.remove_file(temp);
+            if reserve {
+                let _ = dir.remove_file(name);
+            }
+        };
         for _ in 0..8 {
             let temp = format!("{stem}.{}.{}.json.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
             let mut options = cap_std::fs::OpenOptions::new();
@@ -456,11 +510,11 @@ impl ScriptStore {
                     let written = std::io::Write::write_all(&mut file, bytes).and_then(|()| std::io::Write::flush(&mut file));
                     drop(file);
                     if let Err(e) = written {
-                        let _ = dir.remove_file(&temp);
+                        cleanup(&temp);
                         return Err(StoreError::Io(e));
                     }
                     if let Err(e) = dir.rename(&temp, dir, name) {
-                        let _ = dir.remove_file(&temp);
+                        cleanup(&temp);
                         return Err(StoreError::Io(e));
                     }
                     return Ok(());
@@ -659,6 +713,23 @@ mod tests {
         assert_eq!(s.free_name("Recorded Script").unwrap(), "Recorded Script 2");
         s.save("recorded script 2", &code("2")).unwrap();
         assert_eq!(s.free_name("Recorded Script").unwrap(), "Recorded Script 3");
+        // A full-length name leaves room for the suffix instead of returning a name save rejects.
+        let long = "x".repeat(crate::MAX_NAME_CHARS);
+        s.save(&long, &code("3")).unwrap();
+        let next = s.free_name(&long).unwrap();
+        assert!(next.chars().count() <= crate::MAX_NAME_CHARS, "{next}");
+        s.save(&next, &code("4")).unwrap();
+    }
+
+    #[test]
+    fn a_new_save_does_not_reuse_an_unlisted_id_file() {
+        let s = store("reserve");
+        s.save("Band", &code("1")).unwrap();
+        // A copy `list` skips still owns its file name: a new save must not rename over it.
+        std::fs::copy(s.root().join("band.json"), s.root().join("band-2.json")).unwrap();
+        let saved = s.save("Band!", &code("2")).unwrap();
+        assert_ne!(saved.id, "band-2");
+        assert!(std::fs::read_to_string(s.root().join("band-2.json")).unwrap_or_default().contains("setValue(1)"));
     }
 
     #[test]
@@ -802,7 +873,7 @@ mod tests {
         let s = store("record-refused");
         let mut record = ScriptRecord::new("big", "Big", code("1"), now_millis());
         record.code = "x".repeat(2 * crate::osts::MAX_OSTS_BYTES + 1);
-        assert!(matches!(s.write(&record), Err(StoreError::Invalid(_))), "the store refuses what list would skip");
+        assert!(matches!(s.write(&record, true), Err(StoreError::Invalid(_))), "the store refuses what list would skip");
     }
 
     #[test]
@@ -917,7 +988,7 @@ mod tests {
         let s = store("bounds");
         for n in 0..MAX_SCRIPTS {
             let record = ScriptRecord::new(format!("s{n}"), format!("S{n}"), code("1"), now_millis());
-            s.write(&record).unwrap();
+            s.write(&record, true).unwrap();
         }
         assert!(matches!(s.save("One more", &code("1")), Err(StoreError::Invalid(_))));
     }

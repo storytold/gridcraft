@@ -1881,6 +1881,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_confined_store_saves_through_the_read_root_handle() {
+        use crate::file_access::{AutomationRoots, confine};
+        let base = std::env::temp_dir().join(format!("gridcraft-script-broader-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let inside = base.join("in");
+        let outside = base.join("outside");
+        let scripts = inside.join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        // The write root contains the read root: opening through the write-root handle would let a
+        // swap of `in` redirect a save, while read commands stay on the retained read root.
+        let roots = AutomationRoots::new(Some(&inside), Some(&base)).unwrap().unwrap();
+        let mut s = Session::new();
+        s.scripts_dir = Some(scripts.display().to_string());
+        let store = confine(Some(&roots), || allowed_store(&s, true)).unwrap();
+        store.save("Kept", SCRIPT).unwrap();
+        std::fs::rename(&inside, base.join("retained-in")).unwrap();
+        std::os::unix::fs::symlink(&outside, &inside).unwrap();
+        store.save("Second", SCRIPT).unwrap();
+        assert!(!outside.join("second.json").exists(), "the save did not follow the swapped read root");
+        assert!(base.join("retained-in/scripts/second.json").is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn a_confined_session_runs_no_script_even_with_a_host() {
         use crate::file_access::{AutomationRoots, confine};

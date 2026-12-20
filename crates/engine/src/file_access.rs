@@ -347,9 +347,11 @@ pub(crate) fn open_script_dir(path: &str, write: bool) -> Result<Option<cap_std:
         return cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority()).map(Some).map_err(|e| format!("{path}: {e}"));
     };
     if write {
-        let (root, relative) = roots.checked(path, Access::Write)?;
-        // A save lists the folder first, so the write root's folder must also be readable.
-        roots.checked(path, Access::Read)?;
+        // Verify write authority, but open and create through the retained read-root handle: a
+        // save lists the folder first, and both the read and the write side must see the same
+        // directory even when the write root is broader and the read root's pathname is swapped.
+        roots.checked(path, Access::Write)?;
+        let (root, relative) = roots.checked(path, Access::Read)?;
         if !relative.as_os_str().is_empty() {
             root.dir.create_dir_all(&relative).map_err(|e| format!("{path}: {e}"))?;
         }
