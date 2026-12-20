@@ -303,7 +303,7 @@ pub struct Workbook {
     /// extension. The xlsx writer merges them into its one hidden ink sheet so a later open
     /// recovers them; JSON saves too, so a native save keeps the deferred records. Shared so undo
     /// snapshots do not copy it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::ink::deserialize_pending")]
     pub ink_pending: Option<Arc<str>>,
     /// VBA project (`xl/vbaProject.bin`) carried through unchanged. GridCraft does not run
     /// macros; the blob is preserved so that saving a macro-enabled workbook never destroys the

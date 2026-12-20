@@ -67,11 +67,6 @@ const MAX_INK_TRACE_BYTES: usize = 4 * 1024 * 1024;
 /// recovered copy against this workbook-wide budget keeps one trace's text from being cloned once
 /// per picture without bound. Pictures past the budget stay ordinary pictures, with a warning.
 pub(crate) const MAX_INK_RECOVERED_BYTES: usize = 64 * 1024 * 1024;
-/// The most bytes of deferred trace/extras records one workbook may carry for refused fallback
-/// pictures. Once the clone budget refuses a picture, one copy of its distinct records may stay;
-/// past this bound the open is refused rather than dropping them or growing memory without end.
-pub(crate) const MAX_INK_DEFERRED_BYTES: usize = 64 * 1024 * 1024;
-
 /// The recovery budget, with a test hook so a test can exercise the cutoff without building tens
 /// of megabytes of trace text.
 fn recovered_bytes_limit() -> usize {
@@ -88,7 +83,7 @@ fn deferred_bytes_limit() -> usize {
     if let Some(limit) = DEFERRED_BUDGET_FOR_TEST.with(std::cell::Cell::get) {
         return limit;
     }
-    MAX_INK_DEFERRED_BYTES
+    gridcraft_model::ink::MAX_INK_DEFERRED_BYTES
 }
 
 #[cfg(test)]

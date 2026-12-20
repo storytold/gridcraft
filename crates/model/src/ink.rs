@@ -28,6 +28,9 @@ pub const MAX_INK_TEXTURE_NAME_CHARS: usize = 120;
 /// How many textures a workbook may hold. Imported patterns are small; the cap keeps a hostile
 /// file from making the reader hold an unbounded store.
 pub const MAX_INK_TEXTURES: usize = 1024;
+/// The most bytes of deferred fallback-picture ink records a workbook may carry. The xlsx reader
+/// bounds what it stores; native JSON reading applies the same bound before keeping the field.
+pub const MAX_INK_DEFERRED_BYTES: usize = 64 * 1024 * 1024;
 /// Ids are 128 bits of SHA-256 in lowercase hex: fixed length, so a hostile id can't bloat a file.
 const ID_CHARS: usize = 32;
 
@@ -79,6 +82,75 @@ impl<'de> Deserialize<'de> for InkTexture {
 /// Reads the workbook's stored textures: an entry that no longer satisfies the caps (or does not
 /// look like a texture at all) is dropped rather than failing the open, and the list stops at
 /// [`MAX_INK_TEXTURES`] as it is read, so a hostile file cannot grow the store past its cap.
+/// The deferred-record limit, with a test hook so the JSON bound can be exercised without
+/// building tens of megabytes of input.
+fn pending_bytes_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = PENDING_LIMIT_FOR_TEST.with(std::cell::Cell::get) {
+        return limit;
+    }
+    MAX_INK_DEFERRED_BYTES
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Smaller deferred-record limit for tests.
+    pub(crate) static PENDING_LIMIT_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Reads the workbook's deferred ink records from native JSON, bounding the retained string by
+/// [`MAX_INK_DEFERRED_BYTES`]; `null` or a missing field reads as `None`.
+pub fn deserialize_pending<'de, D>(d: D) -> Result<Option<Arc<str>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Visitor;
+
+    struct PendingText;
+    impl<'de> Visitor<'de> for PendingText {
+        type Value = Option<Arc<str>>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("optional deferred ink records")
+        }
+        fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
+            if s.len() > pending_bytes_limit() {
+                return Err(E::custom(format!("deferred ink records exceed the {}-byte budget", pending_bytes_limit())));
+            }
+            Ok(Some(Arc::from(s)))
+        }
+        fn visit_borrowed_str<E: serde::de::Error>(self, s: &'de str) -> Result<Self::Value, E> {
+            self.visit_str(s)
+        }
+        fn visit_string<E: serde::de::Error>(self, s: String) -> Result<Self::Value, E> {
+            if s.len() > pending_bytes_limit() {
+                return Err(E::custom(format!("deferred ink records exceed the {}-byte budget", pending_bytes_limit())));
+            }
+            Ok(Some(Arc::from(s)))
+        }
+    }
+
+    struct Pending;
+    impl<'de> Visitor<'de> for Pending {
+        type Value = Option<Arc<str>>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an optional string of deferred ink records")
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_str(PendingText)
+        }
+        fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Self::Value, E> {
+            PendingText.visit_str(s)
+        }
+    }
+    d.deserialize_option(Pending)
+}
+
 pub(crate) fn deserialize_store<'de, D>(d: D) -> Result<Vec<InkTexture>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -723,6 +795,26 @@ mod tests {
         assert!(InkTexture::from_parts("abc".into(), "a.png", "image/png", data.clone(), 4, 2).is_none());
         assert!(InkTexture::from_parts(good.to_uppercase(), "a.png", "image/png", data.clone(), 4, 2).is_none());
         assert!(InkTexture::from_parts(good, "a.png", "image/png", data, 4, 2).is_some());
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct PendingField {
+        #[serde(default, deserialize_with = "deserialize_pending")]
+        ink_pending: Option<Arc<str>>,
+    }
+
+    #[test]
+    fn native_json_bounds_deferred_records() {
+        let missing: PendingField = serde_json::from_str("{}").expect("missing stays None");
+        assert!(missing.ink_pending.is_none());
+        let null: PendingField = serde_json::from_str(r#"{"ink_pending":null}"#).expect("null stays None");
+        assert!(null.ink_pending.is_none());
+        PENDING_LIMIT_FOR_TEST.with(|c| c.set(Some(16)));
+        let ok: PendingField = serde_json::from_str(r#"{"ink_pending":"0123456789abcdef"}"#).expect("at the limit reads");
+        assert_eq!(ok.ink_pending.as_deref(), Some("0123456789abcdef"));
+        let err = serde_json::from_str::<PendingField>(r#"{"ink_pending":"0123456789abcdefg"}"#).expect_err("one byte past refuses");
+        PENDING_LIMIT_FOR_TEST.with(|c| c.set(None));
+        assert!(err.to_string().contains("deferred ink records"), "{err}");
     }
 
     /// Names are cut to the cap and never stored blank.
