@@ -127,9 +127,15 @@ fn draw_label(
 ) {
     let Some(series) = data.series.get(si) else { return };
     let category = cats.get(j).map(String::as_str);
-    let Some(label) = point_label(chart, si, j, value, &series.number_format, &series.name, category, percentage) else { return };
-    if label.position != Some("outsideEnd") && max_width.is_some_and(|width| ctx.label_width(&label) > width) {
-        return;
+    let Some(mut label) = point_label(chart, si, j, value, &series.number_format, &series.name, category, percentage) else { return };
+    if let Some(width) = max_width.filter(|_| label.position != Some("outsideEnd"))
+        && ctx.label_width(&label) > width
+    {
+        // Keep the label visible: drop the legend-key swatch before giving up on it.
+        label.legend_key = false;
+        if ctx.label_width(&label) > width {
+            return;
+        }
     }
     let align_out = if out.0 > 0.0 {
         (HAlign::Left, VAlign::Middle)
