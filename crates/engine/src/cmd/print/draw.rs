@@ -115,6 +115,9 @@ impl Xf {
 /// not retained for the following tiles.
 struct PictureCache {
     entries: HashMap<(usize, usize, Option<image::ImageFormat>), Option<std::sync::Arc<image::RgbaImage>>>,
+    /// One payload too large for the aggregate budget, retained so its tiles decode once. It is
+    /// replaced by the next oversized payload, keeping the extra memory bounded by one picture.
+    oversized: Option<((usize, usize, Option<image::ImageFormat>), std::sync::Arc<image::RgbaImage>)>,
     bytes: usize,
     limit: usize,
 }
@@ -123,7 +126,7 @@ const MAX_DECODED_PICTURE_BYTES: usize = 128 * 1024 * 1024;
 
 impl Default for PictureCache {
     fn default() -> Self {
-        Self { entries: HashMap::new(), bytes: 0, limit: MAX_DECODED_PICTURE_BYTES }
+        Self { entries: HashMap::new(), oversized: None, bytes: 0, limit: MAX_DECODED_PICTURE_BYTES }
     }
 }
 
@@ -138,6 +141,11 @@ impl PictureCache {
         if let Some(cached) = self.entries.get(&key) {
             return cached.clone();
         }
+        if let Some((cached_key, cached)) = self.oversized.as_ref()
+            && *cached_key == key
+        {
+            return Some(cached.clone());
+        }
         let decoded = decode_chart_picture(data, mime, format).map(std::sync::Arc::new);
         let bytes = decoded.as_ref().map(|image| image.width() as usize * image.height() as usize * 4).unwrap_or(0);
         if bytes <= self.limit {
@@ -151,6 +159,8 @@ impl PictureCache {
             }
             self.bytes += bytes;
             self.entries.insert(key, decoded.clone());
+        } else if let Some(decoded) = decoded.as_ref() {
+            self.oversized = Some((key, decoded.clone()));
         }
         decoded
     }
