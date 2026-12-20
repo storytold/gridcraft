@@ -550,6 +550,7 @@ pub struct Journal {
     /// when old entries are evicted or the journal is cleared, so an open group's start survives
     /// both.
     sequences: Vec<u64>,
+    docs: Vec<u64>,
     next_sequence: u64,
 }
 
@@ -567,10 +568,11 @@ impl serde::Serialize for Journal {
 }
 
 impl Journal {
-    fn push(&mut self, entry: (String, Json), requires: Vec<String>) {
+    fn push(&mut self, entry: (String, Json), requires: Vec<String>, doc: u64) {
         self.entries.push(entry);
         self.requires.push(requires);
         self.sequences.push(self.next_sequence);
+        self.docs.push(doc);
         self.next_sequence = self.next_sequence.wrapping_add(1);
     }
     fn drain(&mut self, count: usize) {
@@ -578,15 +580,20 @@ impl Journal {
         self.entries.drain(..count);
         self.requires.drain(..count.min(self.requires.len()));
         self.sequences.drain(..count.min(self.sequences.len()));
+        self.docs.drain(..count.min(self.docs.len()));
     }
     fn truncate(&mut self, keep: usize) {
         self.entries.truncate(keep);
         self.requires.truncate(keep);
         self.sequences.truncate(keep);
+        self.docs.truncate(keep);
     }
     /// The sequence at `index`, for a group boundary that must survive eviction.
     fn sequence(&self, index: usize) -> Option<u64> {
         self.sequences.get(index).copied()
+    }
+    fn doc(&self, index: usize) -> Option<u64> {
+        self.docs.get(index).copied()
     }
     /// The sequence the next pushed entry will carry.
     fn next_sequence(&self) -> u64 {
@@ -606,6 +613,7 @@ impl Journal {
         self.entries.clear();
         self.requires.clear();
         self.sequences.clear();
+        self.docs.clear();
     }
 }
 
@@ -787,7 +795,7 @@ impl Session {
                     self.journal_revisions_diverged = true;
                 }
                 if let Some(start) = journal_start {
-                    self.mark_rolled_back_model_journal(start);
+                    self.mark_rolled_back_model_journal(start, g.doc);
                 }
             }
             self.groups.retain(|g| g.doc != d.uid);
@@ -817,7 +825,7 @@ impl Session {
 
     /// Journals a command, then trims the oldest entries past either cap. A recording in progress
     /// keeps pointing at the same entry (the steps the trim dropped are lost).
-    fn push_journal(&mut self, id: &str, params: Json, requires: Vec<String>) {
+    fn push_journal(&mut self, id: &str, params: Json, requires: Vec<String>, doc: u64) {
         // Counted as it is written, without building the text: a paste's params can be MBs.
         let size = |e: &(String, Json)| {
             let mut counter = ByteCounter(0);
@@ -829,7 +837,7 @@ impl Session {
         }
         let entry = (id.to_string(), params);
         let entry_size = size(&entry);
-        self.journal.push(entry, requires);
+        self.journal.push(entry, requires, doc);
         self.journal_sizes.push(entry_size);
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
         let len = self.journal.len();
@@ -1046,7 +1054,7 @@ impl Session {
                 if self.journal_revisions_diverged && params.get("revision").is_some_and(|value| !value.is_null()) {
                     requires.push("revision".to_string());
                 }
-                self.push_journal(id, journal_params, requires);
+                self.push_journal(id, journal_params, requires, doc_uid.unwrap_or(0));
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
         }
@@ -1351,13 +1359,12 @@ impl Session {
 
     /// Marks the model-state journal entries recorded since `start` as discarded by the rollback
     /// that just happened, so replay skips commands whose effect is no longer live.
-    fn mark_rolled_back_model_journal(&mut self, start: u64) {
+    fn mark_rolled_back_model_journal(&mut self, start: u64, doc: u64) {
         for index in 0..self.journal.len() {
-            let in_group = self.journal.sequence(index).is_some_and(|sequence| sequence >= start);
-            let model_command = self
-                .journal
-                .get(index)
-                .is_some_and(|(id, _)| macros::debug::touches_model(id) || matches!(id.as_str(), "macro.run" | "automate.runScript"));
+            let in_group = self.journal.sequence(index).is_some_and(|sequence| sequence >= start) && self.journal.doc(index) == Some(doc);
+            let model_command = self.journal.get(index).is_some_and(|(id, _)| {
+                macros::debug::touches_model(id) || matches!(id.as_str(), "macro.run" | "automate.runScript" | "control.press")
+            });
             if in_group && model_command {
                 self.journal.add_requirement(index, "rollback");
             }
