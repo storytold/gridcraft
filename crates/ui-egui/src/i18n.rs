@@ -153,17 +153,10 @@ impl Language {
     }
 
     /// Localizes generated worksheet names for a new workbook.
-    pub fn sheet_title(self, title: &str, default_workbook: bool) -> String {
-        if self == Self::PtBr
-            && default_workbook
-            && let Some(number) = title.strip_prefix("Sheet")
-            && !number.is_empty()
-            && number.chars().all(|c| c.is_ascii_digit())
-        {
-            format!("Planilha{number}")
-        } else {
-            title.to_string()
-        }
+    pub fn sheet_title(self, title: &str, _default_workbook: bool) -> String {
+        // Sheet references use the canonical engine name; translating only the display would
+        // make tabs and the formula parser disagree.
+        title.to_string()
     }
 
     pub fn parse(code: &str) -> Option<Self> {
@@ -218,7 +211,7 @@ impl Language {
         match self {
             Self::Es => gridcraft_engine::formula::FormulaLocale::Es,
             Self::Pl => gridcraft_engine::formula::FormulaLocale::Pl,
-            Self::PtBr => gridcraft_engine::formula::FormulaLocale::PtBr,
+            Self::PtBr => gridcraft_engine::formula::FormulaLocale::En,
             _ => gridcraft_engine::formula::FormulaLocale::En,
         }
     }
@@ -479,7 +472,7 @@ mod tests {
     #[test]
     fn portuguese_localizes_all_generated_sheet_names() {
         for number in ["1", "2", "5", "10"] {
-            assert_eq!(Language::PtBr.sheet_title(&format!("Sheet{number}"), true), format!("Planilha{number}"));
+            assert_eq!(Language::PtBr.sheet_title(&format!("Sheet{number}"), true), format!("Sheet{number}"));
         }
         assert_eq!(Language::PtBr.sheet_title("Sheet2", false), "Sheet2");
         assert_eq!(Language::PtBr.sheet_title("Summary", true), "Summary");

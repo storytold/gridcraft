@@ -296,7 +296,7 @@ pub fn summary(st: &Step, lang: Language) -> String {
         StepKind::Command { id, params } => {
             let p = |k: &str| params.get(k).map(short);
             match (id.as_str(), p("cell"), p("input"), p("range")) {
-                ("cell.set", Some(c), Some(i), _) => lang.tr("Set {c} to {i}").replace("{c}", &c).replace("{i}", &i),
+                ("cell.set", Some(c), Some(i), _) => lang.tr_fill("Set {c} to {i}", &[("c", &c), ("i", &i)]),
                 ("selection.set", _, _, Some(r)) => lang.tr("Select {r}").replace("{r}", &r),
                 _ => {
                     let label = command_label(id, lang);
@@ -322,7 +322,7 @@ pub fn summary(st: &Step, lang: Language) -> String {
                 CompareOp::NotEmpty => return lang.tr("If {cell} isn't empty").replace("{cell}", cell),
                 CompareOp::Contains => "contains",
             };
-            lang.tr("If {cell} {op} {value}").replace("{cell}", cell).replace("{op}", op).replace("{value}", &short(value))
+            lang.tr_fill("If {cell} {op} {value}", &[("cell", cell), ("op", op), ("value", &short(value))])
         }
         StepKind::Stop { message, .. } => {
             if message.is_empty() {

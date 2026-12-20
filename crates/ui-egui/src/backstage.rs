@@ -846,7 +846,11 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
     match app.session.run("file.saveBytes", json!({"format": fmt})) {
         Ok(r) => {
             let bytes = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode);
-            let name = r.get("name").and_then(Json::as_str).map_or_else(|| format!("{stem}.{fmt}"), str::to_string);
+            let name = if app.session.active().is_some_and(|d| d.path.is_none()) {
+                format!("{stem}.{fmt}")
+            } else {
+                r.get("name").and_then(Json::as_str).map_or_else(|| format!("{stem}.{fmt}"), str::to_string)
+            };
             match (bytes, &app.services.download) {
                 (Some(b), Some(dl)) => {
                     dl(&name, &b);

@@ -233,7 +233,7 @@ impl SheetApp {
         if e.contains("is not available right now") {
             self.toast = Some((e, now_ms()));
         } else {
-            let error = self.ui.language.tr(&clean_error(&e)).to_string();
+            let error = self.ui.language.tr_error(&clean_error(&e));
             self.message = Some(("GridCraft".into(), error));
         }
     }

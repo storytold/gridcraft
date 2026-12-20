@@ -196,11 +196,11 @@ pub(super) fn insert(app: &mut SheetApp, ui: &mut Ui) {
     });
     sep(ui);
     // Cell Controls.
-    if big_button(ui, Icon::Checkbox, lang.tr("Checkbox"), lang.tr("Insert checkboxes in the selected cells"), false).clicked() {
+    if big_button(ui, Icon::Checkbox, lang.tr("Checkbox"), "Insert checkboxes in the selected cells", false).clicked() {
         act(app, "insert.checkbox", json!({}));
     }
     sep(ui);
-    let __k = big_button(ui, Icon::Link, lang.tr("Link"), lang.tr("Insert Link"), false);
+    let __k = big_button(ui, Icon::Link, lang.tr("Link"), "Insert Link", false);
     control_keytip(app, ui, &__k, "dialog:insertLink");
     if __k.clicked() {
         app.open_dialog("insertLink", json!({}));

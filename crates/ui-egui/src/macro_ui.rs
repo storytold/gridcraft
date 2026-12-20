@@ -137,7 +137,7 @@ fn question_text(e: &str, prefix: &str) -> Option<String> {
 /// on data; OK (`overwrite: true`) for anything else. False when `e` is not a question.
 pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) -> bool {
     let (text, choices) = if let Some(q) = question_text(e, "approve: ") {
-        (app.ui.language.tr(&q).to_string(), vec![(app.ui.language.tr("Run").to_string(), json!({"approve": true}))])
+        (app.ui.language.tr_exact(&q).unwrap_or(&q).to_string(), vec![(app.ui.language.tr("Run").to_string(), json!({"approve": true}))])
     } else if let Some(q) = question_text(e, "confirm: ") {
         if id.starts_with("macro.") {
             // The engine's hint for programs ("run again with onConflict …") becomes the buttons.
@@ -151,7 +151,7 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
                 ],
             )
         } else {
-            (app.ui.language.tr(&q).to_string(), vec![(app.ui.language.tr("OK").to_string(), json!({"overwrite": true}))])
+            (app.ui.language.tr_exact(&q).unwrap_or(&q).to_string(), vec![(app.ui.language.tr("OK").to_string(), json!({"overwrite": true}))])
         }
     } else {
         return false;

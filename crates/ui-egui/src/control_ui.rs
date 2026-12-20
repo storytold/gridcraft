@@ -163,7 +163,7 @@ pub fn press(app: &mut SheetApp, params: Json) {
     let bound = press_binding(app, &params);
     let Err(e) = app.run("control.press", params.clone()) else { return };
     let (text, choices) = if let Some(q) = approve_text(&e) {
-        (app.ui.language.tr(&q).to_string(), json!([[app.ui.language.tr("Run"), {"approve": true}]]))
+        (app.ui.language.tr_exact(&q).unwrap_or(&q).to_string(), json!([[app.ui.language.tr("Run"), {"approve": true}]]))
     } else if let Some(q) = confirm_text(&e) {
         let what = q.split_once(" Overwrite them").map_or(q.as_str(), |(a, _)| a).trim_end_matches(['.', ' ']).to_string();
         (

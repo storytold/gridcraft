@@ -35,7 +35,7 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     if __k.clicked() {
         app.open_dialog("sort", json!({}));
     }
-    let __k = big_button(ui, Icon::Filter, lang.tr("Filter"), lang.tr("Filter"), false);
+    let __k = big_button(ui, Icon::Filter, lang.tr("Filter"), "Filter", false);
     control_keytip(app, ui, &__k, "data.filter");
     if __k.clicked() {
         act(app, "data.filter", json!({}));

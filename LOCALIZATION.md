@@ -7,10 +7,8 @@ through `Language::tr`, `Language::tr_fill`, or `Language::tr_error`.
 The Brazilian Portuguese locale also provides:
 
 - PT-BR ribbon, menus, dialogs, tooltips, status messages, and drawing messages;
-- `FormulaLocale::PtBr`, with `;` as the list separator and `,` as the decimal separator;
+- Formula function names and the embedded PT-BR dictionary are provided separately in PR #5680;
 - localized worksheet-function descriptions and argument names;
-- an embedded Hunspell `pt_BR` dictionary, while retaining system and personal
-  dictionaries as additional sources;
 - translated formula argument-count diagnostics and other dynamic errors.
 
 New interface text should be added to the locale catalogs and rendered through

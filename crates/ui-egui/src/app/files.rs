@@ -57,7 +57,9 @@ impl SheetApp {
             // The reader says "dropped" when the VBA project was missing or unreadable; never promise to keep it then.
             let dropped = vba.iter().any(|m| m.contains("dropped"));
             let text = if dropped {
-                self.ui.language.tr("This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file.")
+                self.ui.language.tr(
+                    "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file.",
+                )
             } else {
                 self.ui.language.tr("This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them.")
             };
@@ -66,12 +68,16 @@ impl SheetApp {
                 text.push('\n');
                 text.push_str(sheets);
             }
-            self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some((self.ui.language.tr("What this means").into(), "macros".into())) });
+            self.notice =
+                Some(Notice { text, kind: NoticeKind::Warning, action: Some((self.ui.language.tr("What this means").into(), "macros".into())) });
         } else {
             let mut text = if msgs.len() == 1 {
                 msgs[0].to_string()
             } else {
-                self.ui.language.tr_fill("{count} items in this file were handled differently. First: {first}", &[("count", &msgs.len().to_string()), ("first", msgs[0])])
+                self.ui.language.tr_fill(
+                    "{count} items in this file were handled differently. First: {first}",
+                    &[("count", &msgs.len().to_string()), ("first", msgs[0])],
+                )
             };
             if let Some(sheets) = sheets.filter(|warning| *warning != msgs[0]) {
                 text.push('\n');
@@ -149,7 +155,8 @@ impl SheetApp {
             if !losses.is_empty() {
                 let uid = self.session.active().map(|d| d.uid).unwrap_or_default();
                 if self.held_losses.get(&uid) != Some(&losses) {
-                    let text = self.ui.language.tr_fill("AutoSave is on hold for this workbook. {message}", &[("message", &losses.messages().join(" "))]);
+                    let text =
+                        self.ui.language.tr_fill("AutoSave is on hold for this workbook. {message}", &[("message", &losses.messages().join(" "))]);
                     self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
                     self.held_losses.insert(uid, losses);
                 }

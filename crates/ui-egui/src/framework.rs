@@ -166,7 +166,7 @@ impl SheetApp {
     /// interface scale is the Interface Size preference: the runtime is the one writer of egui's zoom factor.
     fn frame_input(&mut self, _output: FrameOutput) -> FrameInput {
         if let Some(i18n) = self.framework_host.i18n()
-            && let Some(lang) = i18n.from_code(self.ui.language.code())
+            && let lang = i18n.from_code(self.ui.language.code()).unwrap_or(craft_i18n::Lang::EN)
             && self.framework_host.lang() != lang
         {
             self.framework_host = Arc::new(self.framework_host.with_lang(lang));
