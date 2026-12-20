@@ -413,6 +413,13 @@ impl Dialog {
     }
 
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
+        if name == "hfPictureFormat" {
+            return hf_picture_format(app, &params);
+        }
+        Self::open_named(app, name, params)
+    }
+
+    fn open_named(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
         let sel = app.session.active().map(|d| d.selection.current().a1()).unwrap_or_default();
         let active = app.session.active().map(|d| d.selection.active.a1()).unwrap_or_default();
         let p = |k: &str| params.get(k).cloned().unwrap_or(Json::Null);
@@ -488,7 +495,6 @@ impl Dialog {
                 vec![Number { key: "width", label: "Standard column width (pixels):" }],
                 json!({"width": 64}),
             ),
-            "hfPictureFormat" => hf_picture_format(app, &params)?,
             "renameSheet" => Dialog::form(
                 "renameSheet",
                 "Rename Sheet",
