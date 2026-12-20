@@ -699,6 +699,9 @@ struct GroupContext<'a> {
     active: &'a [bool],
     source: &'a TableValue,
     rows: &'a [Vec<Scalar>],
+    /// The table argument is the whole lineage table as the outer filters show it, so the group's
+    /// rows are exactly the ones its per-column value sets select.
+    source_is_visible_table: bool,
 }
 
 #[cfg(test)]
@@ -739,7 +742,19 @@ fn prepare_group(
     // rows the filter removed. Applying the group's rows as column filters keeps the lineage
     // contract the evaluator already relies on.
     let has_origins = group.source.columns.iter().enumerate().any(|(position, _)| group.source.column_origin(position).is_some());
-    if (group.source.lineage.is_some() || has_origins) && !group.rows.is_empty() {
+    // The group's column value sets, applied on top of the outer filters, select exactly the
+    // group's rows when the table argument is the whole visible table and every active group
+    // column is one of its own columns. The row filter would then be redundant, and it is costly:
+    // a row filter makes every aggregate leave the storage path and rescan the table once per
+    // group. A column of a related table does not qualify: its value set reaches the source only
+    // through a relationship (which `CROSSFILTER(..., NONE)` switches off, and which an orphan
+    // BLANK never matches), so such a group keeps the source rows as its filter.
+    let value_sets_select_the_group = group.source_is_visible_table
+        && group
+            .source
+            .lineage
+            .is_some_and(|lineage| group.columns.iter().zip(group.active).all(|(column, active)| !*active || column.table == lineage));
+    if (group.source.lineage.is_some() || has_origins) && !group.rows.is_empty() && !value_sets_select_the_group {
         let rows = TableValue::new(group.source.columns.clone(), group.rows.to_vec())
             .with_lineage_if(group.source.lineage)
             .with_column_origins(group.source.origins.clone());
@@ -922,6 +937,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     // One lineage table for the whole evaluation: every group's leak check narrows these rows
     // instead of rebuilding the table (`prepare_group` builds it on the first group that needs it).
     let mut lineage_base: Option<LineageBase> = None;
+    let source_is_visible_table = is_whole_visible_table(ev, &table, &ctx.filters);
     for (values, active, group_rows) in rows {
         let mut row = values.clone();
         // Detail rows have every column active; a ROLLUP row deactivates the rolled-up columns.
@@ -930,7 +946,14 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         {
             let _guard = SubtotalGuard::push(rolled_up);
             if !parsed.expressions.is_empty() {
-                let group = GroupContext { columns: &layout.columns, values: &values, active: &active, source: &table, rows: &group_rows };
+                let group = GroupContext {
+                    columns: &layout.columns,
+                    values: &values,
+                    active: &active,
+                    source: &table,
+                    rows: &group_rows,
+                    source_is_visible_table,
+                };
                 let (group_filters, grouping_scope) = prepare_group(ev, ctx, &group, "SUMMARIZE", &mut lineage_base)?;
                 for (_, expression) in &parsed.expressions {
                     row.push(eval_in_group(ev, ctx, expression, &group_filters, &grouping_scope, window_filters.clone())?);
@@ -1377,6 +1400,19 @@ fn apply_table_values(
         }
     }
     Ok(applied)
+}
+
+/// Whether `table` is a whole model table with exactly the rows `filters` leave visible: every
+/// model column in order, and the same rows as the evaluator's own scan of the table.
+fn is_whole_visible_table(ev: &Evaluator<'_>, table: &TableValue, filters: &FilterContext) -> bool {
+    let Some(lineage) = table.lineage else { return false };
+    let Some(model_table) = ev.model().tables.get(lineage) else { return false };
+    let full = model_table.columns.len() == table.columns.len()
+        && model_table.columns.iter().zip(&table.columns).all(|(model, column)| model.name.eq_ignore_ascii_case(&column.name));
+    full && {
+        let visible = ev.table(lineage, filters);
+        visible.rows.len() == table.rows.len() && visible.rows == table.rows
+    }
 }
 
 /// The selection an inferred `ALLSELECTED` window relation restores for a `SUMMARIZE` table
@@ -2613,7 +2649,8 @@ mod tests {
         // A ROLLUP row keeps Region and rolls Product up.
         let active = vec![true, false];
         let source = evaluator.table(0, &FilterContext::default());
-        let group = GroupContext { columns: &columns, values: &values, active: &active, source: &source, rows: &source.rows };
+        let group =
+            GroupContext { columns: &columns, values: &values, active: &active, source: &source, rows: &source.rows, source_is_visible_table: false };
         let (_, scope) = prepare_group(&evaluator, &ctx, &group, "SUMMARIZE", &mut None).expect("prepare");
         assert_eq!(scope, vec![(0, 0)], "only the active group-by column is in scope");
     }

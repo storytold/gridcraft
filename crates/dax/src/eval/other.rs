@@ -592,7 +592,11 @@ fn window(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut Context
             return Err(EvalError::new(format!("{name} could not resolve the relation table")));
         }
         relation_table = candidate;
-        table = default_relation(ev, relation_table, &spec.order, &spec.partition, &spec.match_by, &ctx.filters);
+        // The inferred relation is the selection the enclosing iterator or grouping started from:
+        // inside a measure `ctx.filters` pins the current row, and inside SUMMARIZECOLUMNS it holds
+        // the group's own value, so ranking over it would answer 1 everywhere.
+        let selection = ctx.window_filters.as_deref().unwrap_or(&ctx.filters);
+        table = default_relation(ev, relation_table, &spec.order, &spec.partition, &spec.match_by, selection);
     }
 
     let mut order = spec.order;

@@ -263,6 +263,36 @@ mod inner {
     }
 
     #[test]
+    fn rank_without_a_relation_reads_the_selection_not_the_transitioned_row() {
+        // Inside a measure the context transition pins every column of the current row, and inside
+        // SUMMARIZECOLUMNS the filters hold the group's own value; the inferred relation must be the
+        // selection the iterator or grouping started from, or every row and group ranks 1.
+        let mut model = model();
+        model.measures.push(gridcraft_dax::model::Measure {
+            name: "R".into(),
+            formula: "RANK(ORDERBY(Sales[Amount]))".into(),
+            table: Some("Sales".into()),
+            format: None,
+            expr: None,
+        });
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let run = |src: &str| {
+            let expr = parse_expression(src).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            evaluator.evaluate_table(&bound).expect("evaluates")
+        };
+        let numbers = |table: &TableValue, name: &str| -> Vec<f64> {
+            table.column(table.column_index(name).expect("column")).iter().map(|value| value.to_number().unwrap_or(f64::NAN)).collect()
+        };
+        let through_measure = run("ADDCOLUMNS(Sales, \"R\", [R])");
+        assert_eq!(numbers(&through_measure, "R"), vec![1.0, 3.0, 2.0, 4.0, 2.0], "a measure ranks like the direct call");
+        // Regions in group order: East, North, South, West.
+        let grouped = run("SUMMARIZECOLUMNS(Sales[Region], \"R\", RANK(DENSE, ORDERBY(Sales[Region])))");
+        assert_eq!(numbers(&grouped, "R"), vec![1.0, 2.0, 3.0, 4.0], "each group ranks inside the whole selection");
+    }
+
+    #[test]
     fn rank_default_keys_follow_relation_column_origins() {
         // The summary's derived Region matches Sales[Region] by name but has no model origin, so it
         // must not become a default key that the origin-aware row frame cannot read.

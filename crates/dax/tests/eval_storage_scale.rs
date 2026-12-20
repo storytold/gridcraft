@@ -212,3 +212,34 @@ fn measures_at_scale_share_one_substrate() {
     let stats: StorageStats = evaluator.storage_stats();
     assert!(stats.aggregates >= 2 && stats.count_rows == 1, "{stats:?}");
 }
+
+/// `SUMMARIZE` over the model table evaluates each group's expressions from storage: the group's
+/// rows are selected by its column value sets, so no group installs a row filter that would make
+/// every aggregate rescan the table (groups x rows).
+#[test]
+fn summarize_over_a_model_table_does_not_rescan_the_table_per_group() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("SUMMARIZE(Sales, Sales[ProductKey], \"Total\", SUM(Sales[Amount]))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let table = evaluator.evaluate_table(&bound).expect("evaluate");
+
+    // Independent expectation from the generator: every product and its total.
+    let mut expected: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
+    for row in 0..ROWS {
+        *expected.entry(product_key(row)).or_default() += amount(row);
+    }
+    assert_eq!(table.rows.len(), expected.len());
+    for row in &table.rows {
+        let (Scalar::Integer(product), Some(total)) = (&row[0], row[1].to_number()) else {
+            panic!("unexpected row {row:?}");
+        };
+        assert_eq!(expected.get(product).copied(), Some(total as i64), "{row:?}");
+    }
+
+    let stats = evaluator.storage_stats();
+    // Every group's aggregate came from the column. A row filter per group would make each
+    // aggregate fall back to a model row scan instead.
+    assert!(stats.aggregates >= expected.len() as u64, "{stats:?}");
+    assert_eq!(stats.row_scan_fallbacks, 0, "groups fell back to row scans: {stats:?}");
+}
