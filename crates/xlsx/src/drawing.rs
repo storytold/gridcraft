@@ -931,17 +931,20 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         // Equations are written by `write_equation`; this arm keeps the match whole.
         ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation | ShapeKind::Icon | ShapeKind::Ink => "rect",
     };
-    let tx = match sh.format.tx_box {
-        Some(v) => v,
-        // An absent value must not turn an unfilled WordArt into a plain rectangle on reload;
-        // only an explicit Some(false) selects the frame form.
-        None => matches!(sh.kind, ShapeKind::TextBox | ShapeKind::Equation | ShapeKind::WordArt),
+    // An absent value must not turn an unfilled WordArt into a plain rectangle on reload; only
+    // an explicit Some(false) selects the frame form. That false is written as `txBox="0"`,
+    // because omitting it reopens as `None`, which both renderers read as a text frame.
+    let tx_attr = match sh.format.tx_box {
+        Some(true) => " txBox=\"1\"",
+        Some(false) => " txBox=\"0\"",
+        None if matches!(sh.kind, ShapeKind::TextBox | ShapeKind::Equation | ShapeKind::WordArt) => " txBox=\"1\"",
+        None => "",
     };
     let _ = write!(
         s,
         "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
         id - 1,
-        if tx { " txBox=\"1\"" } else { "" },
+        tx_attr,
         xfrm_rot(&sh.anchor, "a:xfrm", sh.rotation)
     );
     if let Some(c) = srgb(&sh.fill, theme) {
