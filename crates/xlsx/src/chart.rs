@@ -1166,23 +1166,21 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
         {
             let scheme = gradient_scheme_stops(d);
             match overlay.gradient.take() {
-                Some(mut gradient) if gradient.stops.len() == stored.stops.len() => {
-                    // Only scheme-colour stops are approximations; an RGB stop already carries
-                    // its real (possibly edited) native colour.
-                    for (index, (stop, old)) in gradient.stops.iter_mut().zip(&stored.stops).enumerate() {
-                        if scheme.get(index).copied().unwrap_or(true) {
+                Some(mut gradient) => {
+                    // Keep the native stops, positions, angle and path; only a scheme-colour
+                    // stop needs the stored workbook colour. RGB stops already carry their real
+                    // (possibly edited) colour. Positions are matched after the model's stop
+                    // normalization, so differing stop counts still line up.
+                    for stop in &mut gradient.stops {
+                        if !scheme.iter().any(|(pos, is_scheme)| *is_scheme && *pos == stop.pos) {
+                            continue;
+                        }
+                        let nearest = stored.stops.iter().min_by_key(|old| (old.pos as i32 - stop.pos as i32).abs());
+                        if let Some(old) = nearest {
                             stop.color = old.color;
                         }
                     }
                     overlay.gradient = Some(gradient);
-                }
-                Some(gradient) => {
-                    // Different stop counts: keep the stored stops and colours, but take the
-                    // theme-independent native angle and path.
-                    let mut merged = stored;
-                    merged.angle = gradient.angle;
-                    merged.path = gradient.path;
-                    overlay.gradient = Some(merged);
                 }
                 None => label.text.gradient = Some(stored),
             }
@@ -1742,8 +1740,9 @@ fn stated_caps(part: &El) -> Option<bool> {
     .find_map(|rpr| rpr.attr("cap").map(|cap| cap == "all"))
 }
 
-/// Which stops of a part's nearest explicit text gradient use a scheme colour, in stop order.
-fn gradient_scheme_stops(part: &El) -> Vec<bool> {
+/// Scheme-colour stops of a part's nearest explicit text gradient, keyed by the normalized
+/// position the model stores (the same rounding `read_gradient_stop` applies).
+fn gradient_scheme_stops(part: &El) -> Vec<(u16, bool)> {
     let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
     [
         part.path(&["tx", "rich", "p", "r", "rPr"]),
@@ -1754,13 +1753,20 @@ fn gradient_scheme_stops(part: &El) -> Vec<bool> {
     .flatten()
     .find_map(|rpr| rpr.child("gradFill"))
     .and_then(|fill| fill.child("gsLst"))
-    .map(|list| list.children.iter().filter(|gs| gs.name == "gs").map(|gs| gs.children.iter().any(|c| c.name == "schemeClr")).collect())
+    .map(|list| {
+        list.kids("gs")
+            .filter_map(|gs| {
+                let pos = gs.attr_u32("pos")?;
+                Some((((pos + 50) / 100).min(1000) as u16, gs.children.iter().any(|c| c.name == "schemeClr")))
+            })
+            .collect()
+    })
     .unwrap_or_default()
 }
 
 /// Whether a part's nearest explicit text gradient uses any scheme-colour stop.
 fn text_gradient_uses_scheme(part: &El) -> bool {
-    gradient_scheme_stops(part).contains(&true)
+    gradient_scheme_stops(part).iter().any(|(_, is_scheme)| *is_scheme)
 }
 
 /// Whether any text-property layer of a part states an `a:effectLst`, even an empty one.
