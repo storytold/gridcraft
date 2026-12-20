@@ -18,6 +18,9 @@ pub(super) struct Draft {
     /// The first and last built stop controls last frame: `(index, first control id, index,
     /// last control id)`, so Tab past them can jump to the next unbuilt stop.
     stop_edges: Option<(usize, egui::Id, usize, egui::Id)>,
+    /// The stop whose colour popup or slider is the active edit: its samples are kept in the
+    /// preview on the unchanged frames between edits, not just the frame that reported a change.
+    preview_stop: Option<usize>,
 }
 
 /// Most stops the preview paints. The tessellator caps its columns at 65; sampling a huge
@@ -285,8 +288,19 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
             // Sorting while a stop is being dragged, keyboard-edited or has its colour popup open
             // would move a different stop under that control (the popup is bound to its row).
             editing |= ui.ctx().any_popup_open();
+            if let Some((i, _)) = color_edits.first().or_else(|| position_edits.first()) {
+                draft.preview_stop = Some(*i);
+            }
+            if !editing {
+                draft.preview_stop = None;
+            }
             let changed = kind != g.kind || !color_edits.is_empty() || !position_edits.is_empty() || remove.is_some() || add_stop;
             let mut focus: Vec<usize> = color_edits.iter().map(|&(i, _)| i).chain(position_edits.iter().map(|&(i, _)| i)).collect();
+            if let Some(i) = draft.preview_stop
+                && !focus.contains(&i)
+            {
+                focus.push(i);
+            }
             if let Some(i) = remove {
                 focus.push(i);
             }
