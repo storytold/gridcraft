@@ -1,6 +1,6 @@
 //! Evaluator tests for table functions outside the DATATABLE constructor.
 
-use gridcraft_dax::model::{DataModel, ModelColumn, ModelTable};
+use gridcraft_dax::model::{DataModel, ModelColumn, ModelTable, Relationship};
 use gridcraft_dax::value::{Scalar, TableValue};
 use gridcraft_dax::{Binder, Evaluator, parse_expression};
 
@@ -54,10 +54,53 @@ fn eval_table(src: &str) -> Result<TableValue, String> {
 
 fn eval_scalar(src: &str) -> Result<Scalar, String> {
     let model = model();
-    let evaluator = Evaluator::new(&model).map_err(|error| error.message)?;
+    eval_scalar_in(&model, src)
+}
+
+fn eval_scalar_in(model: &DataModel, src: &str) -> Result<Scalar, String> {
+    let evaluator = Evaluator::new(model).map_err(|error| error.message)?;
     let expr = parse_expression(src).map_err(|error| error.message)?;
-    let bound = Binder::new(&model).bind_expression(&expr).map_err(|error| error.message)?;
+    let bound = Binder::new(model).bind_expression(&expr).map_err(|error| error.message)?;
     evaluator.evaluate(&bound).map_err(|error| error.message)
+}
+
+fn relationship_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+            },
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![
+                    ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("A".into())], vec![Scalar::Integer(2), Scalar::String("B".into())]],
+            },
+            ModelTable {
+                name: "Other".into(),
+                columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Sales".into(),
+            from_column: "ProductId".into(),
+            to_table: "Products".into(),
+            to_column: "Id".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    model
 }
 
 #[test]
@@ -114,6 +157,26 @@ fn addcolumns_computed_alias_does_not_become_a_calculate_table_filter() {
     let counted = eval_scalar(r#"CALCULATE(COUNTROWS(Products), ADDCOLUMNS(TREATAS({ "Red" }, Products[Color]), "Price", 999))"#)
         .expect("evaluate CALCULATE over ADDCOLUMNS");
     assert_eq!(counted, Scalar::Integer(1));
+}
+
+#[test]
+fn related_and_relatedtable_navigate_from_a_mixed_table_frame() {
+    // The TREATAS projection maps Sales[ProductId] and Other[Key] in one row, so the frame has
+    // no single lineage. The Sales key must still drive RELATED (many-to-one to Products) and
+    // RELATEDTABLE (one-to-many back to Sales).
+    let model = relationship_model();
+    let related = eval_scalar_in(
+        &model,
+        r#"COUNTROWS(FILTER(TREATAS(SELECTCOLUMNS({1}, "ProductId", 1, "Key", 1), Sales[ProductId], Other[Key]), RELATED(Products[Name]) = "A"))"#,
+    )
+    .expect("RELATED from a mixed frame");
+    assert_eq!(related, Scalar::Integer(1));
+    let related_table = eval_scalar_in(
+        &model,
+        r#"SUMX(TREATAS(SELECTCOLUMNS({1}, "Id", 1, "Key", 1), Products[Id], Other[Key]), SUMX(RELATEDTABLE(Sales), Sales[Amount]))"#,
+    )
+    .expect("RELATEDTABLE from a mixed frame");
+    assert_eq!(related_table.to_number(), Some(10.0));
 }
 
 #[test]
