@@ -114,7 +114,7 @@ pub(crate) fn point_label<'a>(
     series_index: usize,
     index: usize,
     value: f64,
-    (series_number_format, series, category, percentage): (&str, &str, Option<&str>, Option<f64>),
+    (source_number_format, series, category, percentage): (&str, &str, Option<&str>, Option<f64>),
 ) -> Option<PointLabel<'a>> {
     let series_format = chart.format.series.get(&series_index);
     let series_options = series_format.and_then(|style| style.data_labels.as_ref());
@@ -156,7 +156,7 @@ pub(crate) fn point_label<'a>(
         ),
         (None, None) => (true, false, false, false, false),
     };
-    // An explicit source link states "use the series' source format" and must beat the group's
+    // An explicit source link states "use the point's source format" and must beat the group's
     // label override; an omitted numFmt inherits it. Outer `Some` means the scope states a
     // format, inner `None` means the stated format is the source link.
     let point_format = point.and_then(|p| if p.number_format_linked { Some(None) } else { p.number_format.as_deref().map(Some) });
@@ -165,10 +165,10 @@ pub(crate) fn point_label<'a>(
         chart.format.data_label_options.as_ref().and_then(|o| if o.number_format_linked { Some(None) } else { o.number_format.as_deref().map(Some) });
     let number_format = match point_format.or(series_format).or(group_format) {
         Some(Some(code)) => Some(code),
-        Some(None) => Some(series_number_format),
+        Some(None) => Some(source_number_format),
         None => None,
     };
-    let fmt = Fmt::new(number_format.unwrap_or(series_number_format));
+    let fmt = Fmt::new(number_format.unwrap_or(source_number_format));
     let separator = options.and_then(|o| o.separator.as_deref()).unwrap_or(", ");
     let mut parts: Vec<String> = Vec::new();
     if show_value {
@@ -670,6 +670,7 @@ pub(crate) fn sanitize(d: &ChartData) -> ChartData {
                 smooth: s.smooth,
                 trendlines: s.trendlines.iter().take(MAX_TRENDLINES).cloned().collect(),
                 number_format: s.number_format.clone(),
+                point_number_formats: s.point_number_formats.iter().take(MAX_POINTS).cloned().collect(),
             })
             .collect(),
     }

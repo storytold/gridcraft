@@ -461,6 +461,33 @@ fn disabling_data_labels_keeps_the_options_text_override() {
     assert!(on.contains(r#"sz="2400""#), "re-enabling labels restores the 24 pt override: {on}");
 }
 
+/// With only the legend key shown the enabled block still owns the flattened text: reopening
+/// keeps the 24 pt options override out of the 10 pt `data_labels` role.
+#[test]
+fn legend_key_only_labels_keep_the_role_text_size_on_reopen() {
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.text.insert("data_labels".into(), ChartTextFormat { size: Some(10.0), ..Default::default() });
+    ch.format.data_label_options = Some(ChartDataLabels {
+        show_value: false,
+        show_legend_key: true,
+        text: ChartTextFormat { size: Some(24.0), ..Default::default() },
+        ..Default::default()
+    });
+    let xml = written(&ch);
+    assert!(xml.contains(r#"<c:showLegendKey val="1"/>"#), "the legend key is shown: {xml}");
+    assert!(xml.contains(r#"sz="2400""#), "the effective override is flattened: {xml}");
+    let back = read(&xml);
+    assert_eq!(back.format.text.get("data_labels").and_then(|style| style.size), Some(10.0), "the role keeps its 10 pt size");
+    let options = back.format.data_label_options.as_ref().expect("options stay");
+    assert_eq!(options.text.size, Some(24.0), "the options keep their 24 pt override");
+    assert!(options.show_legend_key, "the legend key survives");
+    let mut cleared = back;
+    cleared.format.data_label_options = None;
+    let restored = written(&cleared);
+    assert!(restored.contains(r#"sz="1000""#), "clearing the override restores the 10 pt role: {restored}");
+}
+
 /// A series `c:dLbls` stating only a `numFmt` keeps inheriting the group's content flags: it
 /// must not turn the category-only group into value labels or write series flags on the next save.
 #[test]

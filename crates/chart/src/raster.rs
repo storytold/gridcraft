@@ -75,6 +75,9 @@ struct Canvas {
     acc: Vec<f32>,
     /// Scan-conversion work left (see [`MAX_SCAN_WORK`]).
     work: u64,
+    /// An opaque scan was refused for want of work: no further fill builds edges or scans, while
+    /// the remaining work still blends the accepted carried rows.
+    scan_refused: bool,
     /// Same-colour opaque fills waiting to be scan-converted together.
     opaque: Option<OpaqueBatch>,
     /// Coalesced row runs from capacity-flushed chunks of the current same-colour opaque run:
@@ -388,6 +391,9 @@ impl Canvas {
     /// `defer` stores the unioned row spans in [`Self::carry`] instead of blending, so a run
     /// split by the geometry allowance still blends one union coverage per pixel.
     fn scan_batch(&mut self, mut batch: OpaqueBatch, defer: bool) {
+        if self.scan_refused {
+            return;
+        }
         let mut paths = std::mem::take(&mut batch.paths);
         if paths.is_empty() {
             return;
@@ -436,8 +442,9 @@ impl Canvas {
                 }
                 let cost = (path.active.len() * SUB) as u64 + (path.x1 - path.x0) as u64;
                 if cost > self.work {
-                    // Keep the remaining work for the accepted carried rows `finish_carry`
-                    // blends below: zeroing it here drops coverage the carry map no longer owns.
+                    // Keep the remaining work for the accepted carried rows `finish_carry` and
+                    // `flush_cover` blend below: zeroing it here drops coverage the carry map no
+                    // longer owns.
                     refused_scan = true;
                     exhausted = true;
                     break;
@@ -488,9 +495,9 @@ impl Canvas {
         }
         self.finish_carry(defer, deferred_runs, overlap, processed_end, batch.color);
         if refused_scan {
-            // After the carry-only flush has used what is left, the scan allowance is spent so
-            // later fills skip building edge lists.
-            self.work = 0;
+            // Later fills skip building edge lists and new scans stop; the remaining work stays
+            // available for the carried rows `flush_cover` drains.
+            self.scan_refused = true;
         }
     }
 
@@ -518,7 +525,7 @@ impl Canvas {
     /// Fills a multi-contour path with the even-odd rule.
     fn fill(&mut self, path: &Path, color: Rgba) {
         // Out of work, or more geometry than the allowance could ever scan: no edge list is built.
-        if self.work == 0 || path.iter().map(Vec::len).fold(0usize, usize::saturating_add) > MAX_FILL_POINTS {
+        if self.work == 0 || self.scan_refused || path.iter().map(Vec::len).fold(0usize, usize::saturating_add) > MAX_FILL_POINTS {
             return;
         }
         // Each edge as [top y, bottom y, x0, y0, x1, y1].
@@ -565,12 +572,17 @@ impl Canvas {
                 if let Some(batch) = self.opaque.take() {
                     self.scan_batch(batch, true);
                 }
-                self.scan_batch(OpaqueBatch { color, paths: vec![prepared], edges: 0 }, true);
+                if !self.scan_refused {
+                    self.scan_batch(OpaqueBatch { color, paths: vec![prepared], edges: 0 }, true);
+                }
             } else {
                 if self.opaque.as_ref().is_some_and(|batch| batch.color == color && batch.edges.saturating_add(edge_count) > MAX_OPAQUE_BATCH_EDGES)
                     && let Some(batch) = self.opaque.take()
                 {
                     self.scan_batch(batch, true);
+                    if self.scan_refused {
+                        return;
+                    }
                 }
                 let batch = self.opaque.get_or_insert_with(|| OpaqueBatch { color, paths: Vec::new(), edges: 0 });
                 batch.edges += edge_count;
@@ -856,8 +868,18 @@ fn rasterize_with_budget(prims: &[Prim], w: u32, h: u32, background: Rgba, image
     for _ in 0..w * h {
         buf.extend_from_slice(&background);
     }
-    let mut cv =
-        Canvas { w, h, buf, acc: Vec::new(), work: MAX_SCAN_WORK, opaque: None, carry: BTreeMap::new(), carry_entries: 0, carry_color: None };
+    let mut cv = Canvas {
+        w,
+        h,
+        buf,
+        acc: Vec::new(),
+        work: MAX_SCAN_WORK,
+        scan_refused: false,
+        opaque: None,
+        carry: BTreeMap::new(),
+        carry_entries: 0,
+        carry_color: None,
+    };
     // Tiles of one picture share their encoded bytes; decode each payload once per call.
     let mut retained: u64 = 0;
     let mut pictures: std::collections::HashMap<(usize, String), Option<image::RgbaImage>> = std::collections::HashMap::new();
@@ -1002,6 +1024,7 @@ mod tests {
             // One 4x4 fill spends 2 edges * SUB + 4 columns per row scanning, plus the 4-column
             // merged-row blend walk, across its 4 rows.
             work: (2 * SUB as u64 + 4 + 4) * 4,
+            scan_refused: false,
             opaque: None,
             carry: BTreeMap::new(),
             carry_entries: 0,
@@ -1042,6 +1065,7 @@ mod tests {
             buf: vec![0; 64],
             acc: Vec::new(),
             work: u64::MAX,
+            scan_refused: false,
             opaque: None,
             carry: BTreeMap::new(),
             carry_entries: 0,
@@ -1100,6 +1124,7 @@ mod tests {
             buf: vec![0; 2 * h * 4],
             acc: Vec::new(),
             work: u64::MAX,
+            scan_refused: false,
             opaque: None,
             carry: BTreeMap::new(),
             carry_entries: 0,
@@ -1119,6 +1144,7 @@ mod tests {
             buf: vec![0; 4],
             acc: Vec::new(),
             work: u64::MAX,
+            scan_refused: false,
             opaque: None,
             carry: BTreeMap::new(),
             carry_entries: 0,
@@ -1194,6 +1220,7 @@ mod tests {
             buf: vec![0; 16],
             acc: Vec::new(),
             work: u64::MAX,
+            scan_refused: false,
             opaque: None,
             carry: BTreeMap::new(),
             carry_entries: 0,
@@ -1231,6 +1258,7 @@ mod tests {
             buf: vec![0; 16],
             acc: Vec::new(),
             work: u64::MAX,
+            scan_refused: false,
             opaque: None,
             carry: BTreeMap::new(),
             carry_entries: 0,
@@ -1258,6 +1286,7 @@ mod tests {
             buf: vec![0; 32],
             acc: Vec::new(),
             work: u64::MAX,
+            scan_refused: false,
             opaque: None,
             carry: BTreeMap::new(),
             carry_entries: 0,
@@ -1273,7 +1302,37 @@ mod tests {
         cv.flush_cover();
         let at = |x: usize, y: usize| (y * 2 + x) * 4;
         assert_eq!(&cv.buf[at(0, 2)..at(0, 2) + 4], &[255, 0, 0, 255], "the accepted carried row still blends");
-        assert_eq!(cv.work, 0, "the allowance is spent once the carry flush finishes");
+        assert!(cv.scan_refused, "the refused scan blocks further scans");
+        assert_eq!(cv.work, 1, "the unspent allowance stays for carried rows after the refused scan");
+    }
+
+    /// A refused opaque scan keeps the remaining work for carried rows outside its batch, so
+    /// `flush_cover` still paints them with the allowance that is left.
+    #[test]
+    fn a_refused_scan_keeps_the_remaining_work_for_carried_rows() {
+        let mut cv = Canvas {
+            w: 4,
+            h: 4,
+            buf: vec![0; 64],
+            acc: Vec::new(),
+            work: u64::MAX,
+            scan_refused: false,
+            opaque: None,
+            carry: BTreeMap::new(),
+            carry_entries: 0,
+            carry_color: None,
+        };
+        let batch = vec![vec![[0.0, 0.0], [4.0, 0.0], [4.0, 1.0], [0.0, 1.0]]];
+        cv.fill(&batch, [0, 0, 255, 255]);
+        let carried: RowSpans = std::array::from_fn(|_| vec![(0.0, 1.0)]);
+        assert!(cv.insert_carry_run(2, 3, carried));
+        cv.carry_color = Some([255, 0, 0, 255]);
+        cv.work = 2;
+        cv.flush_cover();
+        assert!(cv.scan_refused, "the refused batch marks the scan allowance spent");
+        assert_eq!(&cv.buf[2 * 4 * 4..2 * 4 * 4 + 4], &[255, 0, 0, 255], "the carried row paints with the remaining allowance");
+        assert_eq!(&cv.buf[0..4], &[0, 0, 0, 0], "the refused batch does not paint");
+        assert_eq!(cv.work, 1, "only the carried row blend is charged");
     }
 
     /// When the carry map is too full to re-insert the unpainted middle of a split carried run,
@@ -1286,6 +1345,7 @@ mod tests {
             buf: vec![0; 16],
             acc: Vec::new(),
             work: 1_000,
+            scan_refused: false,
             opaque: None,
             carry: BTreeMap::new(),
             carry_entries: 0,
@@ -1315,6 +1375,7 @@ mod tests {
                 buf: vec![0; 12 * 4],
                 acc: Vec::new(),
                 work,
+                scan_refused: false,
                 opaque: None,
                 carry: BTreeMap::new(),
                 carry_entries: 0,
@@ -1342,6 +1403,7 @@ mod tests {
                 buf: vec![0; 1_000 * 4],
                 acc: Vec::new(),
                 work,
+                scan_refused: false,
                 opaque: None,
                 carry: BTreeMap::new(),
                 carry_entries: 0,
@@ -1370,6 +1432,7 @@ mod tests {
             buf: vec![0; 16],
             acc: Vec::new(),
             work: u64::MAX,
+            scan_refused: false,
             opaque: None,
             carry: BTreeMap::new(),
             carry_entries: 0,

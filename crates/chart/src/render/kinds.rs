@@ -265,8 +265,13 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         }
         if chart.data_labels
             && ncat <= MAX_LABELS
-            && let Some(label) =
-                point_label(chart, 0, j, if *kind == 0 { *t } else { t - b }, (&s.number_format, &s.name, labels.get(j).map(String::as_str), None))
+            && let Some(label) = point_label(
+                chart,
+                0,
+                j,
+                if *kind == 0 { *t } else { t - b },
+                (s.source_number_format(j), &s.name, labels.get(j).map(String::as_str), None),
+            )
         {
             ctx.data_label_point(x + bw / 2.0, yb.min(yt) - 2.0, &label, LABEL_SIZE, TEXT, HAlign::Center, VAlign::Bottom, color);
         }
@@ -308,7 +313,7 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             let yc = y + bh / 2.0;
             if chart.data_labels {
                 let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
-                if let Some(label) = point_label(chart, 0, j, value, (&s.number_format, &s.name, labels.get(j).map(String::as_str), None)) {
+                if let Some(label) = point_label(chart, 0, j, value, (s.source_number_format(j), &s.name, labels.get(j).map(String::as_str), None)) {
                     let color = if ctx.tw(&label.text, LABEL_SIZE) + 4.0 <= bw { on(s.color) } else { TEXT };
                     ctx.data_label_point(plot.cx(), yc, &label, LABEL_SIZE, color, HAlign::Center, VAlign::Middle, s.color);
                 }
@@ -479,7 +484,9 @@ fn fit_outside_label(ctx: &Ctx, label: &PointLabel, (x, y): (f32, f32), area: Bx
     }
     let half = (swatch + ctx.tw_styled(&text, size, bold, &style)) / 2.0 + 1.0;
     let x = if area.w > 2.0 * half { x.clamp(area.x + half, area.right() - half) } else { area.cx() };
-    let y = y.clamp(area.y + painted_h / 2.0, area.bottom() - painted_h / 2.0);
+    // Clamp within the inset's own height, then add its offset: when the painted height equals
+    // the inset height, `area.bottom()` (y + h) can round below `area.y + painted_h / 2`.
+    let y = area.y + (y - area.y).clamp(painted_h / 2.0, area.h - painted_h / 2.0);
     Some((text, x, y))
 }
 
@@ -590,7 +597,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
                     None
                 } else {
                     let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
-                    point_label(chart, 0, j, value, (&s.number_format, &s.name, Some(&cat_label(data, j)), Some(*v / total)))
+                    point_label(chart, 0, j, value, (s.source_number_format(j), &s.name, Some(&cat_label(data, j)), Some(*v / total)))
                 };
                 if names || label.is_some() {
                     let t = label.as_ref().map_or_else(|| cat_label(data, j), |label| label.text.clone());
@@ -722,7 +729,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
                         *si,
                         j,
                         s.values.get(j).copied().flatten().unwrap_or(0.0),
-                        (&s.number_format, &s.name, Some(&cat_label(data, j)), Some(v / total)),
+                        (s.source_number_format(j), &s.name, Some(&cat_label(data, j)), Some(v / total)),
                     )
                 {
                     let mid = a + sweep / 2.0;
@@ -841,11 +848,14 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         let fill = point_color(data, j);
         ctx.rect(b.x, b.y, b.w, b.h, fill, Some((WHITE, 1.5)));
         let cat_size = ctx.font_size("x_axis", LABEL_SIZE);
+        let cat_style = ctx.format.text_style("x_axis");
         if b.w > 24.0 && b.h > cat_size * 1.6 {
-            let name = ctx.fit(&cat_label(data, j), cat_size, b.w - 8.0);
+            let painted = cat_label(data, j);
+            let painted = if cat_style.caps.unwrap_or(false) { painted.to_uppercase() } else { painted };
+            let name = ctx.fit_styled(&painted, cat_size, b.w - 8.0, cat_style.bold.unwrap_or(false), &cat_style);
             ctx.text_role("x_axis", b.x + 4.0, b.y + 4.0, &name, cat_size, on(fill), HAlign::Left, VAlign::Top);
             if chart.data_labels
-                && let Some(mut label) = point_label(chart, 0, j, v, (&s.number_format, &s.name, Some(&cat_label(data, j)), None))
+                && let Some(mut label) = point_label(chart, 0, j, v, (s.source_number_format(j), &s.name, Some(&cat_label(data, j)), None))
             {
                 // Check the painted label, not the default font: a styled label is taller and
                 // wider than LABEL_SIZE, and a backdrop adds its own padding. The value starts

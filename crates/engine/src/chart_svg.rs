@@ -120,6 +120,53 @@ fn decode_rgba(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
     let image = reader.decode().ok()?.to_rgba8();
     (image.width() as usize == w && image.height() as usize == h).then_some(image.into_raw())
 }
+/// Source-pixel window one picture draw can touch: the crop window intersected with the clip
+/// polygon's mapped bounding box padded by one pixel for the boundary pass, plus the pixel/edge
+/// work its scan costs. A draw with no clip scans its crop window.
+fn mask_scan_window(
+    sw: usize,
+    sh: usize,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    crop: Option<[f32; 4]>,
+    clip: Option<&[[f32; 2]]>,
+) -> ((usize, usize, usize, usize), u64) {
+    let [l0, t0, r0, b0] = crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let (l, r) = (l0.min(r0), l0.max(r0));
+    let (t, b) = (t0.min(b0), t0.max(b0));
+    let cx0 = ((l * sw as f32).floor() as usize).min(sw - 1);
+    let cx1 = ((r * sw as f32).ceil() as usize).clamp(cx0 + 1, sw);
+    let cy0 = ((t * sh as f32).floor() as usize).min(sh - 1);
+    let cy1 = ((b * sh as f32).ceil() as usize).clamp(cy0 + 1, sh);
+    let Some(clip) = clip else {
+        let window = (cx0, cx1, cy0, cy1);
+        return (window, (cx1 - cx0) as u64 * (cy1 - cy0) as u64);
+    };
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for p in clip {
+        let sx = (l0 + (r0 - l0) * ((p[0] - x) / w)) * sw as f32;
+        let sy = (t0 + (b0 - t0) * ((p[1] - y) / h)) * sh as f32;
+        min_x = min_x.min(sx);
+        min_y = min_y.min(sy);
+        max_x = max_x.max(sx);
+        max_y = max_y.max(sy);
+    }
+    // One pixel beyond the polygon's mapped bounding box keeps the boundary pass's pixels.
+    let bx0 = (min_x.floor() - 1.0).clamp(0.0, sw as f32) as usize;
+    let bx1 = (max_x.ceil() + 1.0).clamp(0.0, sw as f32) as usize;
+    let by0 = (min_y.floor() - 1.0).clamp(0.0, sh as f32) as usize;
+    let by1 = (max_y.ceil() + 1.0).clamp(0.0, sh as f32) as usize;
+    let (x0, x1) = (cx0.max(bx0), cx1.min(bx1));
+    let (y0, y1) = (cy0.max(by0), cy1.min(by1));
+    if x0 >= x1 || y0 >= y1 {
+        return ((0, 0, 0, 0), 0);
+    }
+    let area = (x1 - x0) as u64 * (y1 - y0) as u64;
+    let work = area.saturating_add((y1 - y0) as u64 * clip.len() as u64);
+    ((x0, x1, y0, y1), work)
+}
 
 /// Marks the source pixels one picture primitive can display in `mask`: the crop window, plus
 /// every pixel whose square intersects the clip polygon. A pixel is kept when its centre is
@@ -128,13 +175,11 @@ fn decode_rgba(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
 /// the region stay unmarked and are zeroed before export.
 #[allow(clippy::too_many_arguments)]
 fn mark_visible_pixels(mask: &mut [bool], sw: usize, sh: usize, x: f32, y: f32, w: f32, h: f32, crop: Option<[f32; 4]>, clip: Option<&[[f32; 2]]>) {
+    let ((x0, x1, y0, y1), _) = mask_scan_window(sw, sh, x, y, w, h, crop, clip);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let [l0, t0, r0, b0] = crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
-    let (l, r) = (l0.min(r0), l0.max(r0));
-    let (t, b) = (t0.min(b0), t0.max(b0));
-    let x0 = ((l * sw as f32).floor() as usize).min(sw - 1);
-    let x1 = ((r * sw as f32).ceil() as usize).clamp(x0 + 1, sw);
-    let y0 = ((t * sh as f32).floor() as usize).min(sh - 1);
-    let y1 = ((b * sh as f32).ceil() as usize).clamp(y0 + 1, sh);
     let Some(clip) = clip else {
         for py in y0..y1 {
             for px in x0..x1 {
@@ -238,9 +283,10 @@ fn collect_picture_groups<'a>(prims: &'a [Prim]) -> Vec<PictureGroup<'a>> {
     groups
 }
 
-/// Prepares one payload, charging the mask, decoded RGBA and re-encoded PNG to the chart's
-/// preparation allowance so several large clipped fills cannot accumulate memory before the
-/// SVG size check runs. Masks and intermediate buffers are released before returning.
+/// Prepares one payload, charging the mask scan work, the mask, decoded RGBA and re-encoded PNG
+/// to the chart's preparation allowance so several large clipped fills cannot accumulate memory
+/// or scan work before the SVG size check runs. Masks and intermediate buffers are released
+/// before returning.
 fn prepare_picture<'a>(group: &PictureGroup<'a>, prep_used: &mut usize, budget: usize) -> PreparedPicture<'a> {
     if group.full {
         return PreparedPicture::Ready(ExportBytes::Original(group.data, group.mime));
@@ -248,8 +294,14 @@ fn prepare_picture<'a>(group: &PictureGroup<'a>, prep_used: &mut usize, budget: 
     let Some((sw, sh)) = picture_dimensions(group.data) else { return PreparedPicture::Omit };
     let pixels = sw.saturating_mul(sh);
     // Charge the bool mask and its decoded RGBA buffer before allocating either: both are live
-    // together while the mask is applied.
-    let cost = pixels.saturating_mul(5);
+    // together while the mask is applied. Each draw's visible-window scan work is charged too,
+    // so a shared payload with many tiled clipped draws cannot keep the scanner busy past budget.
+    let mut scan_work: u64 = 0;
+    for draw in &group.draws {
+        let (_, work) = mask_scan_window(sw, sh, draw.x, draw.y, draw.w, draw.h, draw.crop, draw.clip);
+        scan_work = scan_work.saturating_add(work);
+    }
+    let cost = pixels.saturating_mul(5).saturating_add(usize::try_from(scan_work).unwrap_or(usize::MAX));
     if prep_used.saturating_add(cost) > budget {
         return PreparedPicture::Exceeded;
     }
@@ -921,6 +973,37 @@ mod tests {
         };
         assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 200.0, 200.0, "", 2_000, 0), None);
         assert!(prims_svg(std::slice::from_ref(&prim), 200.0, 200.0, "").contains("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn a_clipped_mask_scan_window_is_limited_to_the_clip_bounds() {
+        let clip = vec![[0.0, 0.0], [2.0, 0.0], [0.0, 2.0]];
+        let (window, work) = mask_scan_window(8, 4, 0.0, 0.0, 20.0, 10.0, None, Some(&clip));
+        assert_eq!(window, (0, 2, 0, 2), "the scan window is the mapped clip bounds padded by one pixel and clipped to the crop");
+        assert!(work < 32, "the scan does not walk the whole 8x4 source: {work}");
+        let (window, work) = mask_scan_window(8, 4, 0.0, 0.0, 20.0, 10.0, None, None);
+        assert_eq!(window, (0, 8, 0, 4));
+        assert_eq!(work, 32, "an unclipped draw scans its crop window");
+    }
+
+    #[test]
+    fn picture_mask_scan_work_is_charged_before_allocating() {
+        let data = std::sync::Arc::new(encoded_png(8, 4, |_, _| [255, 0, 0, 255]));
+        let group = PictureGroup {
+            data: &data,
+            mime: "image/png",
+            full: false,
+            draws: vec![PictureDraw { x: 0.0, y: 0.0, w: 20.0, h: 10.0, crop: Some([0.0, 0.0, 0.5, 1.0]), clip: None }],
+        };
+        let (window, scan_work) = mask_scan_window(8, 4, 0.0, 0.0, 20.0, 10.0, Some([0.0, 0.0, 0.5, 1.0]), None);
+        assert_eq!(window, (0, 4, 0, 4));
+        assert_eq!(scan_work, 16);
+        let mut used = 0;
+        assert!(matches!(prepare_picture(&group, &mut used, 160 + scan_work as usize - 1), PreparedPicture::Exceeded));
+        assert_eq!(used, 0, "nothing is charged or allocated before the scan work is admitted");
+        let mut used = 0;
+        assert!(matches!(prepare_picture(&group, &mut used, usize::MAX), PreparedPicture::Ready(_)));
+        assert!(used >= 160 + scan_work as usize, "the mask and scan work are charged: {used}");
     }
 
     #[test]

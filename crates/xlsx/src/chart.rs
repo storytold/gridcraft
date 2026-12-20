@@ -2049,7 +2049,7 @@ fn merge_native_text(
         // The group `dLbls` `txPr` is the flattened merge of the role and the extension's
         // `data_label_options.text`: route each property to the layer that owns it.
         if role == "data_labels" {
-            let enabled = part.name == "dLbls" && d_lbls_shows(part);
+            let enabled = part.name == "dLbls" && (d_lbls_shows(part) || part.child("showLegendKey").is_some_and(|e| e.flag("val", true)));
             merge_native_data_label_text(format, &native, states_effects, enabled);
             return;
         }

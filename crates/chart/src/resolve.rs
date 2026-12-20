@@ -320,6 +320,25 @@ fn ref_format(wb: &Workbook, sheet: usize, formula: &str) -> String {
         .unwrap_or_else(|| "General".into())
 }
 
+/// Number format code of each value cell of a row-major reference, at most `count` points;
+/// empty when the formula is not a plain reference.
+fn ref_formats(wb: &Workbook, sheet: usize, formula: &str, count: usize) -> Vec<String> {
+    let Some((sh, r)) = parse_ref(wb, sheet, formula) else { return Vec::new() };
+    let Some(s) = wb.sheet(sh) else { return Vec::new() };
+    let width = r.width().max(1) as usize;
+    let total = r.count().min(count as u64) as usize;
+    let mut formats = Vec::with_capacity(total);
+    for j in 0..total {
+        let row = r.start.row.saturating_add((j / width) as u32);
+        let col = r.start.col.saturating_add((j % width) as u32);
+        if row > r.end.row || col > r.end.col {
+            break;
+        }
+        formats.push(wb.styles.get(s.style_id(CellRef::new(row, col))).num_fmt.0.to_string());
+    }
+    formats
+}
+
 fn value_text(v: &Value) -> String {
     match v {
         Value::Empty => String::new(),
@@ -491,6 +510,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     let mut category_levels = Vec::new();
     for (i, s) in chart.series.iter().take(MAX_SERIES).enumerate() {
         let values = nums(wb, sheet, &s.values, limit);
+        let point_number_formats = if s.values.trim_start().starts_with('{') { Vec::new() } else { ref_formats(wb, sheet, &s.values, values.len()) };
         let name = s.name.as_deref().map(|n| series_name(wb, sheet, n)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Series{}", i + 1));
         let color = s
             .color
@@ -541,6 +561,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
                 Some(code) if s.values.trim_start().starts_with('{') => code.clone(),
                 _ => ref_format(wb, sheet, &s.values),
             },
+            point_number_formats,
         });
     }
     let n = series.iter().map(|s| s.values.len()).max().unwrap_or(0);

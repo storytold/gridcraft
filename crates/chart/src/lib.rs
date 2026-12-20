@@ -221,6 +221,17 @@ pub struct SeriesData {
     pub trendlines: Vec<TrendlineData>,
     /// Number format code of the source values ("General" by default).
     pub number_format: String,
+    /// Number format code of each point's own value cell when the values are a reference; an
+    /// empty or shorter list falls back to [`Self::number_format`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub point_number_formats: Vec<String>,
+}
+
+impl SeriesData {
+    /// Number format code for point `index`: its own source cell when known, else the series.
+    pub fn source_number_format(&self, index: usize) -> &str {
+        self.point_number_formats.get(index).filter(|format| !format.is_empty()).map_or(self.number_format.as_str(), String::as_str)
+    }
 }
 
 /// A trendline to draw: the model settings with the line colour resolved against the theme.
@@ -243,6 +254,7 @@ impl Default for SeriesData {
             smooth: false,
             trendlines: vec![],
             number_format: "General".into(),
+            point_number_formats: Vec::new(),
         }
     }
 }

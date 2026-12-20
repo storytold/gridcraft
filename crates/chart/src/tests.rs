@@ -758,6 +758,107 @@ fn treemap_value_label_starts_below_the_painted_category_font() {
     let value_y = text_pos("data_labels").expect("treemap value label");
     assert!(value_y >= category_y + 36.0 * 1.4 - 0.01, "the value starts below the 36 pt category: category_y={category_y} value_y={value_y}");
 }
+#[test]
+fn an_outside_label_fitting_the_inset_height_exactly_is_centered() {
+    for kind in [ChartKind::Pie, ChartKind::Doughnut] {
+        let mut c = chart(kind);
+        c.title = Some("T".into());
+        c.legend = LegendPos::None;
+        c.data_labels = true;
+        c.format.text.insert("title".into(), gridcraft_model::ChartTextFormat { size: Some(4.0), ..Default::default() });
+        c.format.text.insert("data_labels".into(), gridcraft_model::ChartTextFormat { size: Some(29.0), ..Default::default() });
+        c.format.data_label_options = Some(ChartDataLabels { position: Some("outsideEnd".into()), ..Default::default() });
+        let data = ChartData {
+            categories: vec!["A".into(), "B".into()],
+            series: vec![series("Share", &[50.0, 50.0], [20, 96, 130, 255], kind)],
+            ..Default::default()
+        };
+        let prims = render(&c, &data, 600.0, 50.97826, &ApproxMeasure);
+        let labels: Vec<_> = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Text { role, y, .. } if role == "data_labels" => Some(*y),
+                _ => None,
+            })
+            .collect();
+        assert!(!labels.is_empty(), "{kind:?}: the exactly fitting outside label is drawn");
+        assert!(labels.iter().all(|y| y.is_finite()), "{kind:?}: label y is finite: {labels:?}");
+    }
+}
+
+#[test]
+fn treemap_category_fits_the_capitalized_painted_text() {
+    let mut c = chart(ChartKind::Treemap);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = false;
+    c.format.text.insert("x_axis".into(), gridcraft_model::ChartTextFormat { size: Some(9.0), caps: Some(true), ..Default::default() });
+    let data = ChartData {
+        categories: vec!["ß".repeat(10)],
+        series: vec![series("t", &[10.0], [20, 96, 130, 255], ChartKind::Treemap)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 100.0, 100.0, &ApproxMeasure);
+    let (text, size) = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { role, text, size, .. } if role == "x_axis" => Some((text.clone(), *size)),
+            _ => None,
+        })
+        .expect("treemap category label");
+    assert!(text.ends_with('…'), "the capitalized text is fitted: {text}");
+    assert!(ApproxMeasure.text_width(&text, size, false) <= 84.0, "the painted text fits the 92 pt tile: {text}");
+}
+
+#[test]
+fn source_linked_point_labels_use_each_points_cell_format() {
+    let mut wb = Workbook::new();
+    let whole = wb.styles.intern(Style { num_fmt: gridcraft_model::NumFmt(Arc::from("0")), ..Style::default() });
+    let decimal = wb.styles.intern(Style { num_fmt: gridcraft_model::NumFmt(Arc::from("0.00")), ..Style::default() });
+    {
+        let s = wb.sheet_mut(0).unwrap();
+        s.name = "Data".into();
+        for (row, (cat, style)) in [("A", whole), ("B", whole), ("C", decimal)].into_iter().enumerate() {
+            let r = row as u32 + 1;
+            s.set_value(CellRef::new(r, 0), Value::from(cat));
+            s.set_value(CellRef::new(r, 1), Value::Number(12.0));
+            s.set_style(CellRef::new(r, 1), style);
+        }
+    }
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = None;
+    c.legend = LegendPos::None;
+    c.data_labels = true;
+    c.format.data_label_options = Some(ChartDataLabels { number_format_linked: true, ..Default::default() });
+    c.series = vec![Series {
+        name: None,
+        categories: Some("Data!$A$2:$A$4".into()),
+        values: "Data!$B$2:$B$4".into(),
+        bubble_sizes: None,
+        color: None,
+        secondary: false,
+        kind: None,
+        quartiles: Default::default(),
+        smooth: false,
+        trendlines: Vec::new(),
+        number_format: None,
+        innermost_categories: false,
+    }];
+    let data = resolve(&wb, 0, &c);
+    assert_eq!(data.series[0].number_format, "0", "the series format stays the first cell's");
+    assert_eq!(data.series[0].point_number_formats, vec!["0", "0", "0.00"]);
+    assert_eq!(data.series[0].source_number_format(2), "0.00");
+    let prims = render(&c, &data, 480.0, 300.0, &ApproxMeasure);
+    let labels: Vec<&str> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { role, text, .. } if role == "data_labels" => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(labels.contains(&"12.00"), "point 2 uses its own cell format: {labels:?}");
+    assert!(labels.contains(&"12"), "point 1 uses the 0 format: {labels:?}");
+}
 
 #[test]
 fn chart_trendline_labels_fit_using_effective_font_size() {
@@ -1093,6 +1194,7 @@ fn series(name: &str, values: &[f64], color: Rgba, kind: ChartKind) -> SeriesDat
         smooth: false,
         trendlines: Vec::new(),
         number_format: "$#,##0".into(),
+        point_number_formats: Vec::new(),
     }
 }
 
@@ -2258,6 +2360,7 @@ fn fuzz_random_data_and_sizes() {
                     })
                     .collect(),
                 number_format: ["General", "$#,##0", "0.00%", "yyyy-mm-dd", "#,##0.0;[Red]-#,##0.0", "@"][(r.next() % 6) as usize].into(),
+                point_number_formats: Vec::new(),
             })
             .collect();
         let ncat = (r.next() % 50) as usize;
