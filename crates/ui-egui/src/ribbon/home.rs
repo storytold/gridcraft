@@ -8,6 +8,32 @@ use super::{
     keytip_table, small_button, small_split_button, split_button, theme, toggle_button, vec2,
 };
 
+/// The Borders menu: label and the preset the item applies.
+const BORDER_MENU: [(&str, &str); 14] = [
+    ("Bottom Border", "bottom"),
+    ("Top Border", "top"),
+    ("Left Border", "left"),
+    ("Right Border", "right"),
+    ("No Border", "none"),
+    ("All Borders", "all"),
+    ("Outside Borders", "outside"),
+    ("Thick Outside Borders", "thickOutside"),
+    ("Bottom Double Border", "doubleBottom"),
+    ("Thick Bottom Border", "thickBottom"),
+    ("Top and Bottom Border", "topBottom"),
+    ("Top and Thick Bottom Border", "topThickBottom"),
+    ("Top and Double Bottom Border", "topDoubleBottom"),
+    ("Inside Borders", "inside"),
+];
+
+/// Labels of the presets the menu does not list but commands can apply, for the button's name.
+const BORDER_EXTRA_LABELS: [(&str, &str); 4] = [
+    ("Inside Horizontal Border", "insideHorizontal"),
+    ("Inside Vertical Border", "insideVertical"),
+    ("Diagonal Down Border", "diagonalDown"),
+    ("Diagonal Up Border", "diagonalUp"),
+];
+
 /// The Accounting Number Format dropdown: label and the code Excel applies for that symbol.
 const ACCOUNTING_SYMBOLS: &[(&str, &str)] = &[
     ("$ English (United States)", "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)"),
@@ -158,7 +184,16 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             if __k.clicked() {
                 act(app, "home.strikethrough", json!({}));
             }
-            let (b, ba) = split_button(ui, Icon::Borders, None, "Borders");
+            // The face shows the preset a click applies, so its name is part of the control's state.
+            let border_state = BORDER_MENU
+                .iter()
+                .chain(&BORDER_EXTRA_LABELS)
+                .find(|(_, preset)| *preset == app.grid.last_border)
+                .map_or(app.grid.last_border.as_str(), |(label, _)| *label);
+            let border_state = app.ui.language.tr(border_state).to_owned();
+            let (b, ba) = crate::widgets::split_button_with_icon(ui, None, "Borders", Some(&border_state), |painter, rect, color| {
+                crate::border_preview::paint_preset_icon(painter, rect, &app.grid.last_border, color);
+            });
             control_keytip(app, ui, &ba, "home.borders");
             if b {
                 act(app, "home.borders", json!({"preset": app.grid.last_border.clone()}));
@@ -169,28 +204,12 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             let prefix = app.keytips.prefix().unwrap_or_default().to_owned();
             let keyed = keytip_table::opens_menu(&prefix, "home.borders");
             egui::Popup::menu(&ba).open_memory(popup_command(keyed, ba.clicked())).show(|ui| {
-                for (label, preset) in [
-                    ("Bottom Border", "bottom"),
-                    ("Top Border", "top"),
-                    ("Left Border", "left"),
-                    ("Right Border", "right"),
-                    ("No Border", "none"),
-                    ("All Borders", "all"),
-                    ("Outside Borders", "outside"),
-                    ("Thick Outside Borders", "thickOutside"),
-                    ("Bottom Double Border", "doubleBottom"),
-                    ("Thick Bottom Border", "thickBottom"),
-                    ("Top and Bottom Border", "topBottom"),
-                    ("Top and Thick Bottom Border", "topThickBottom"),
-                    ("Top and Double Bottom Border", "topDoubleBottom"),
-                    ("Inside Borders", "inside"),
-                ] {
+                for (label, preset) in BORDER_MENU {
                     let item = crate::border_preview::preset_button(ui, label, preset);
                     if let Some(sequence) = keytip_table::item_letter_with(&prefix, "home.borders", &json!({"preset": preset})) {
                         keytip(app, ui, sequence, egui::pos2(item.rect.right() - 10.0, item.rect.center().y));
                     }
                     if item.clicked() {
-                        app.grid.last_border = preset.to_string();
                         act(app, "home.borders", json!({"preset": preset}));
                     }
                 }
@@ -680,6 +699,8 @@ fn size_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     }
 }
 
+/// Shows the Home ribbon's number-format choices with previews.
+/// Accounting previews use the saved currency and symbol position to match the applied format.
 fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let code = st.num_fmt.as_str().to_string();
     let kind = gridcraft_engine::display::number_format(&code).kind();
@@ -693,8 +714,12 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let items: Vec<(&str, String)> = names
         .iter()
         .map(|n| {
-            let code = gridcraft_engine::cmd::format::format_code_for(n);
-            let preview = app.session.active().map(|d| gridcraft_engine::display::format(&sample, code, &d.wb).text).unwrap_or_default();
+            let code = if *n == "Accounting" {
+                gridcraft_engine::cmd::format::preferred_accounting_format(&app.session.prefs)
+            } else {
+                gridcraft_engine::cmd::format::format_code_for(n).to_string()
+            };
+            let preview = app.session.active().map(|d| gridcraft_engine::display::format(&sample, &code, &d.wb).text).unwrap_or_default();
             (*n, format!("{:<12}   {preview}", lang.tr(n)))
         })
         .chain(std::iter::once(("__more", format!("{:>12}", lang.tr("More Number Formats…")))))

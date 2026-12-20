@@ -6,7 +6,7 @@ use gridcraft_formula::adjust::{Axis, Edit};
 use gridcraft_model::{
     Anchor, BorderLine, BorderStyle, Borders, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, ChartKind, Color, Comment, CondFormat, Fill,
     Formula, Hyperlink, Image, LegendPos, ObjKind, ObjRef, Series, Shape, ShapeKind, Sheet, Sparkline, SparklineKind, Style, Table, TableColumn,
-    TotalsFn, Underline, Workbook,
+    TotalsFn, Workbook,
 };
 use serde_json::{Value as Json, json};
 
@@ -201,7 +201,7 @@ pub fn specs() -> Vec<CommandSpec> {
         )),
         cmd!("review.replyComment", "Reply", [], None, "{cell?, text, author?}", has_doc, reply_comment),
         cmd!("review.resolveComment", "Resolve Thread", [], None, "{cell?, resolved?: true}", has_doc, resolve_comment),
-        cmd!("review.deleteComment", "Delete Comment", ["Review", "Comments"], None, "{cell?}", has_doc, delete_comment),
+        cmd!("review.deleteComment", "Delete Comment", ["Review", "Comments"], None, "{cell?, range?, primaryOnly?: false}", has_doc, delete_comment),
         cmd!("review.showNote", "Show/Hide Note", ["Review", "Notes"], None, "{cell?}", has_doc, show_note),
         cmd!(
             "insert.symbol",
@@ -335,6 +335,30 @@ mod tests {
         let mut json = serde_json::to_value(get(&s)).unwrap();
         json.as_object_mut().unwrap().remove("data_table");
         assert_eq!(serde_json::from_value::<Chart>(json).unwrap().data_table, None);
+    }
+
+    #[test]
+    fn chart_set_preserves_requested_legacy_style_ids() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1:B2", "values": [["Q", "Sales"], ["Q1", 10]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A1:B2", "type": "column"})).unwrap();
+        let style = |s: &Session| s.active().unwrap().wb.active().unwrap().charts[0].style;
+
+        s.execute("chart.set", json!({"style": 48})).unwrap();
+        assert_eq!(style(&s), 48);
+        // An unrelated update leaves the explicitly selected style intact.
+        s.execute("chart.set", json!({"title": "Sales"})).unwrap();
+        assert_eq!(style(&s), 48);
+        let workbook = s.active().unwrap().wb.clone();
+        let bytes = gridcraft_xlsx::write_xlsx(&workbook).unwrap();
+        let (reopened, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+        assert_eq!(reopened.active().unwrap().charts[0].style, 48);
+        // Keep the command's existing lower/upper normalization for out-of-range values.
+        s.execute("chart.set", json!({"style": 49})).unwrap();
+        assert_eq!(style(&s), 48);
+        s.execute("chart.set", json!({"style": 0})).unwrap();
+        assert_eq!(style(&s), 1);
     }
 
     #[test]

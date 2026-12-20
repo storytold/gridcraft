@@ -484,9 +484,11 @@ fn test_non_thai_and_unwrapped_regression() {
     s.execute("home.formatCells", json!({"range": "A1", "style": {"align": {"wrap": true}}})).unwrap();
     s.execute("home.columnWidth", json!({"cols": "A", "width": 50})).unwrap();
 
-    // Numbers & dates: should not enter Thai wrapping
-    s.execute("cell.set", json!({"cell": "A2", "input": "12345.67"})).unwrap();
-    s.execute("home.formatCells", json!({"range": "A2", "style": {"num_fmt": "#,##0.00", "align": {"wrap": true}}})).unwrap();
+    // Give the numeric control its own column: the narrow text column would
+    // deliberately paint overflow hashes instead of the formatted number.
+    s.execute("home.columnWidth", json!({"cols": "B", "width": 120})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "12345.67"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "B2", "style": {"num_fmt": "#,##0.00", "align": {"wrap": true}}})).unwrap();
 
     // Rotated text
     s.execute("cell.set", json!({"cell": "A3", "input": "สวัสดี"})).unwrap();
@@ -588,7 +590,8 @@ fn thai_grid_geometry_tracks_alignment_indent_decorations_zoom_and_dpi() {
 
         // Icon sets are numeric by design. A Thai literal in the number format lets the test check
         // the renderer's actual conditional-format icon reservation while numeric wrapping remains
-        // on the legacy path.
+        // on the legacy path. Allow the number and the icon to fit without overflow hashes.
+        session.execute("home.columnWidth", json!({"cols": "F", "width": 124})).unwrap();
         session.execute("cell.set", json!({"cell": "F1", "input": "42"})).unwrap();
         session
             .execute(
