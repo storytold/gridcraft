@@ -460,7 +460,7 @@ fn nested_time_intelligence_predicate_does_not_clear_non_date_key_filters() {
     let mut filters = FilterContext::default();
     filters.set(1, 1, [ScalarKey::from(&Scalar::String("Red".into()))]);
     filters.set(0, 1, [ScalarKey::from(&Scalar::Integer(2024))]);
-    let source = "CALCULATE(SUM(Fact[Amount]), FILTER(ALL(Products[ProductKey]), \
+    let source = "CALCULATE(SUM(Fact[Amount]), FILTER(TREATAS({1, 2}, Products[ProductKey]), \
         CALCULATE(SUM(Fact[Amount]), PREVIOUSYEAR('Date'[Date])) > 0))";
     let value = evaluate_in(&model, source, filters).expect("evaluates");
     assert_eq!(value, Scalar::Decimal(10.0), "the inherited Color filter must survive a nested time-intelligence predicate");
