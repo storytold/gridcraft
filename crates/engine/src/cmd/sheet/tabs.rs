@@ -299,12 +299,18 @@ pub(super) fn step_sheet(s: &mut Session, dir: isize) -> Result<Json> {
 /// Creation ids as they are written to the file: lowercase GUIDs only, so a key restored from a
 /// hand-edited JSON workbook still collides with the key a copy would mint.
 fn held_ink_keys(wb: &gridcraft_model::Workbook) -> std::collections::HashSet<String> {
-    wb.sheets
+    let shapes = wb
+        .sheets
         .iter()
         .flat_map(|s| s.shapes.iter())
         .filter_map(|x| x.ink.as_ref())
-        .filter_map(|i| i.key.as_deref().and_then(gridcraft_model::ink_guid))
-        .collect()
+        .filter_map(|i| i.key.as_deref().and_then(gridcraft_model::ink_guid));
+    let pictures = wb
+        .sheets
+        .iter()
+        .flat_map(|s| s.images.iter())
+        .filter_map(|img| img.alt.trim().strip_prefix("gridcraft:ink:").and_then(gridcraft_model::ink_guid));
+    shapes.chain(pictures).collect()
 }
 
 #[cfg(test)]

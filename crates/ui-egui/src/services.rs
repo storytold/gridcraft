@@ -58,6 +58,9 @@ pub enum Picked {
     File(String, Vec<u8>),
     /// The picker was dismissed without a choice, so no file was chosen.
     Cancelled,
+    /// The picker returned a file that could not be read; the staged choice is cleared and the
+    /// error shown instead of treating it like a cancellation.
+    Failed(String),
 }
 
 /// Shared queue of picture picks, one per dialog: a picker that is dismissed reports the

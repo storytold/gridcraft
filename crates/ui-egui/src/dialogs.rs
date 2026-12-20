@@ -168,6 +168,12 @@ impl Dialog {
         ref_edit::end_pick(app, self)
     }
 
+    /// Whether an asynchronous picture pick is still in flight, so OK must wait for its result
+    /// instead of importing the previously staged image.
+    pub(crate) fn picture_pick_pending(&self) -> bool {
+        self.picture_inbox.is_some()
+    }
+
     /// Whether the dialog's own sheet is protected, for a dialog with reference boxes and while
     /// that sheet exists (the sheet [`Self::end_pick`] shows again); `None` otherwise.
     pub(crate) fn home_sheet_protected(&self, app: &SheetApp) -> Option<bool> {

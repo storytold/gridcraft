@@ -296,6 +296,12 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                                 d.values.insert("base64".into(), json!(gridcraft_engine::io::base64_encode(&bytes)));
                             }
                         }
+                        Some(crate::Picked::Failed(err)) => {
+                            d.values.remove("base64");
+                            d.values.remove("alt");
+                            d.values.remove("path");
+                            app.message = Some((d.title.clone(), err));
+                        }
                         None => {}
                     }
                     if app.services.pick_picture_async.is_some() {
@@ -580,6 +586,12 @@ fn import_texture(app: &mut SheetApp, d: &mut Dialog, ui: &mut egui::Ui, confirm
                 d.values.insert("name".into(), json!(name));
                 d.values.insert("base64".into(), json!(gridcraft_engine::io::base64_encode(&bytes)));
             }
+        }
+        Some(crate::Picked::Failed(err)) => {
+            d.values.remove("base64");
+            d.values.remove("name");
+            d.values.remove("path");
+            app.message = Some((d.title.clone(), err));
         }
         None => {}
     }

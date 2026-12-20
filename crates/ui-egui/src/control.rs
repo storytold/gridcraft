@@ -361,6 +361,10 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             None => err("no dialog is open"),
         },
         "ui.dialog.confirm" => match app.dialog.take() {
+            Some(d) if d.picture_pick_pending() => {
+                app.dialog = Some(d);
+                err("a picture pick is still in progress")
+            }
             Some(mut d) => match d.command {
                 Some(cmd) => {
                     // References without a sheet name mean the sheet the dialog was opened on,

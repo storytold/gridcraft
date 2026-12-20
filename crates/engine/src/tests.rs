@@ -4530,29 +4530,33 @@ fn ink_custom_pens_add_select_change_and_delete() {
     assert!(s.execute("draw.pen", json!({"pen": id})).is_err(), "a deleted pen cannot be selected");
 }
 
-/// Hostile parameters reach a typed error rather than a panic.
+/// Hostile parameters reach a typed error rather than a panic (never the caught-panic Internal).
 #[test]
 fn ink_commands_are_safe_with_hostile_params() {
     let mut s = s();
+    let refused = |s: &mut Session, cmd: &str, params: serde_json::Value| {
+        let r = s.execute(cmd, params);
+        assert!(matches!(r, Err(crate::EngineError::BadParams { .. })), "{cmd}: {r:?}");
+    };
     // Bad types and values are refused or ignored, never a panic.
-    assert!(s.execute("draw.pen", json!({"color": "not a colour"})).is_err());
-    assert!(s.execute("draw.pen", json!({"effect": "neon"})).is_err());
-    assert!(s.execute("draw.pen", json!({"brush": "laser"})).is_err());
-    assert!(s.execute("draw.pen", json!({"pen": 999})).is_err());
-    assert!(s.execute("draw.pen", json!({"width": "wide"})).is_err(), "a non-numeric width is refused, not ignored");
-    assert!(s.execute("draw.stroke", json!({"points": "nope"})).is_err());
-    assert!(s.execute("draw.stroke", json!({"points": [[1, 1]]})).is_err());
+    refused(&mut s, "draw.pen", json!({"color": "not a colour"}));
+    refused(&mut s, "draw.pen", json!({"effect": "neon"}));
+    refused(&mut s, "draw.pen", json!({"brush": "laser"}));
+    refused(&mut s, "draw.pen", json!({"pen": 999}));
+    refused(&mut s, "draw.pen", json!({"width": "wide"}));
+    refused(&mut s, "draw.stroke", json!({"points": "nope"}));
+    refused(&mut s, "draw.stroke", json!({"points": [[1, 1]]}));
     assert!(s.execute("draw.stroke", json!({"points": [[0, 0], [10, 10]], "width": -4})).is_ok());
     let clamped = s.doc().unwrap().wb.active().unwrap().shapes.last().cloned().unwrap();
     assert!((clamped.ink.as_ref().map(|i| i.width_cm).unwrap_or(0.0) - 0.005).abs() < 1e-5, "a negative width clamps to the thinnest brush");
-    assert!(s.execute("draw.stroke", json!({"points": [[0, 0], [10, 10]], "effect": "sparkle"})).is_err());
-    assert!(s.execute("draw.stroke", json!({"points": [[0, 0], [10, 10]], "pressure": "lots"})).is_err(), "a non-numeric pressure is refused");
-    assert!(s.execute("draw.addPen", json!({"brush": "laser"})).is_err());
-    assert!(s.execute("draw.addPen", json!({"color": "#12"})).is_err());
-    assert!(s.execute("draw.deletePen", json!({})).is_err());
+    refused(&mut s, "draw.stroke", json!({"points": [[0, 0], [10, 10]], "effect": "sparkle"}));
+    refused(&mut s, "draw.stroke", json!({"points": [[0, 0], [10, 10]], "pressure": "lots"}));
+    refused(&mut s, "draw.addPen", json!({"brush": "laser"}));
+    refused(&mut s, "draw.addPen", json!({"color": "#12"}));
+    refused(&mut s, "draw.deletePen", json!({}));
     assert!(s.execute("draw.deletePen", json!({"id": 42})).is_ok());
     assert_eq!(s.execute("draw.deletePen", json!({"id": 42})).unwrap()["removed"], false);
-    assert!(s.execute("draw.updatePen", json!({"id": 42})).is_err());
+    refused(&mut s, "draw.updatePen", json!({"id": 42}));
 }
 
 /// Every tool and effect survives a save and reopen.

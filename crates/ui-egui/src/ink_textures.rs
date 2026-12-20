@@ -251,6 +251,14 @@ impl Cache {
             self.strokes.note_overflow(&ink.id, None);
             return self.strokes.fallback(ctx);
         }
+        // A known-size upload that the hard byte ceiling cannot admit is denied before the
+        // decode, so a frame of many denied textures never pays a repeated decode each repaint.
+        if let Some(bytes) = decoded_bytes(ink.width, ink.height, MAX_SIDE) {
+            if self.strokes.is_full_for(Some(bytes)) {
+                self.strokes.note_overflow(&ink.id, Some(bytes));
+                return self.strokes.fallback(ctx);
+            }
+        }
         let image = decode(&ink.data, MAX_SIDE, Some((ink.width, ink.height)));
         if !self.thumbs.entries.contains_key(&ink.id) {
             let thumb = image.as_ref().map(|image| shrink_to(image, THUMB_SIDE));
@@ -358,6 +366,21 @@ fn decode(data: &[u8], side: u32, expected: Option<(u32, u32)>) -> Option<image:
     Some(shrink_to(&picture.into_rgba8(), side))
 }
 
+/// The decoded RGBA byte size an image of `width`×`height` takes after [`shrink_to`] fits it in
+/// a `side`-pixel box, before the GPU upload; `None` for unusable dimensions.
+fn decoded_bytes(width: u32, height: u32, side: u32) -> Option<usize> {
+    if !usable_dimensions(width, height) {
+        return None;
+    }
+    if width.max(height) <= side {
+        return Some(width as usize * height as usize * 4);
+    }
+    let scale = f64::from(side) / f64::from(width.max(height));
+    let tw = ((f64::from(width) * scale).round() as u32).max(1);
+    let th = ((f64::from(height) * scale).round() as u32).max(1);
+    Some(tw as usize * th as usize * 4)
+}
+
 /// `image` shrunk to fit a `side`-pixel box, keeping its aspect ratio.
 fn shrink_to(image: &image::RgbaImage, side: u32) -> image::RgbaImage {
     let (w, h) = image.dimensions();
@@ -455,10 +478,10 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
         let (a, b) = (unit(prev), unit(next));
         let sum = a + b;
         let len = sum.length();
-        // A stroke that doubles back cancels its two directions: the ribbon has no side there, so
-        // it pinches to the path. Falling back to one of the two directions would turn the ribbon
-        // over, and the quad at the turn would cross itself.
-        let normal = if len.is_finite() && len > 1e-6 {
+        // A stroke that doubles back — exactly or almost — cancels its two directions: the
+        // ribbon has no side there, so it pinches to the path rather than folding a quad whose
+        // triangles wind opposite ways.
+        let normal = if len.is_finite() && len > 0.2 {
             let tangent = sum / len;
             egui::vec2(-tangent.y, tangent.x)
         } else {
@@ -1082,6 +1105,27 @@ mod tests {
             let area = a.x * b.y - a.y * b.x;
             assert!(area >= 0.0, "the triangle {p:?} is wound the other way: {area}");
         }
+    }
+
+    /// A near reversal pinches to the path instead of folding a quad with opposite winding.
+    #[test]
+    fn a_near_reversal_does_not_fold_the_ribbon() {
+        let pts = [egui::pos2(0.0, 0.0), egui::pos2(10.0, 0.0), egui::pos2(0.0, 1.0)];
+        let m = stroke_mesh(&pts, 4.0, Color32::WHITE, TextureId::Managed(1), 1.0, 5.0);
+        for tri in m.indices.chunks(3) {
+            let p: Vec<egui::Pos2> = tri.iter().map(|i| m.vertices[*i as usize].pos).collect();
+            let (a, b) = (p[1] - p[0], p[2] - p[0]);
+            let area = a.x * b.y - a.y * b.x;
+            assert!(area >= -1e-3, "the near-reversal triangle {p:?} folds: {area}");
+        }
+    }
+
+    /// The upload admission check measures the decoded size it will retain.
+    #[test]
+    fn decoded_bytes_match_the_shrunk_upload() {
+        assert_eq!(decoded_bytes(1000, 1000, 1024), Some(4_000_000));
+        assert_eq!(decoded_bytes(2048, 1024, 1024), Some(1024 * 512 * 4));
+        assert_eq!(decoded_bytes(0, 10, 1024), None);
     }
 
     /// A diagonal stroke is a band the stroke's width wide, not a collapsed line.

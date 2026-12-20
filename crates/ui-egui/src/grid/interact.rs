@@ -311,7 +311,7 @@ fn handle_draw_tool(app: &mut SheetApp, input: &InteractionInput<'_>) -> bool {
                             &pts,
                             crate::chartview::BrushPaint {
                                 tool,
-                                effect,
+                                effect: if app.session.draw_texture.is_empty() { effect } else { None },
                                 pressure: &[],
                                 color,
                                 width: along * geo.z,

@@ -359,12 +359,12 @@ fn pen_dropdown(app: &mut SheetApp, ui: &mut Ui, pen: &gridcraft_engine::cmd::dr
     let steps = gridcraft_engine::cmd::draw::widths_mm(parsed);
     // The thickness slider: Excel's steps for the brush.
     let mut idx = steps.iter().enumerate().min_by(|a, b| (a.1 - width).abs().total_cmp(&(b.1 - width).abs())).map_or(0, |(i, _)| i);
-    ui.label(egui::RichText::new(tr.tr("Thickness")).small());
+    let label = ui.label(egui::RichText::new(tr.tr("Thickness")).small());
     let slider = egui::Slider::new(&mut idx, 0..=steps.len().saturating_sub(1)).custom_formatter(|v, _| {
         let mm = steps.get(v as usize).copied().unwrap_or(width);
         format!("{mm} mm")
     });
-    if ui.add(slider).changed()
+    if ui.add(slider).labelled_by(label.id).changed()
         && let Some(mm) = steps.get(idx).copied()
     {
         apply_pen_width(app, id, mm);

@@ -175,38 +175,109 @@ pub fn paint_tip(p: &Painter, rect: Rect, tool: &str, color: Color32, effect: Op
     }
 }
 
+/// Signed double area of a polygon (positive for the winding the clipper keeps).
+fn polygon_area2(poly: &[Pos2]) -> f32 {
+    poly.iter().zip(poly.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - a.y * b.x).sum()
+}
+
+/// Intersection of segment `p`–`q` with the infinite line through `a`–`b`.
+fn clip_intersection(p: Pos2, q: Pos2, a: Pos2, b: Pos2) -> Pos2 {
+    let d1 = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    let d2 = (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x);
+    let t = if (d1 - d2).abs() > 1e-9 { d1 / (d1 - d2) } else { 0.0 };
+    pos2(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t)
+}
+
+/// Clips a convex polygon to another convex polygon (Sutherland–Hodgman), so effect bands stay
+/// inside a round or triangular tip silhouette rather than a bounding rectangle.
+fn clip_polygon(subject: &[Pos2], clip: &[Pos2]) -> Vec<Pos2> {
+    let mut clip = clip.to_vec();
+    if polygon_area2(&clip) < 0.0 {
+        clip.reverse();
+    }
+    let mut out = subject.to_vec();
+    for i in 0..clip.len() {
+        let (a, b) = (clip[i], clip[(i + 1) % clip.len()]);
+        let inside = |q: Pos2| (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x) >= -1e-4;
+        let input = std::mem::take(&mut out);
+        if input.is_empty() {
+            break;
+        }
+        let mut prev = *input.last().unwrap_or(&a);
+        let mut prev_in = inside(prev);
+        for cur in input {
+            let cur_in = inside(cur);
+            if cur_in {
+                if !prev_in {
+                    out.push(clip_intersection(prev, cur, a, b));
+                }
+                out.push(cur);
+            } else if prev_in {
+                out.push(clip_intersection(prev, cur, a, b));
+            }
+            prev = cur;
+            prev_in = cur_in;
+        }
+    }
+    out
+}
+
+/// The tip's actual silhouette in `r`, matching [`paint_tip`].
+fn tip_clip_polygon(r: Rect, tool: &str) -> Vec<Pos2> {
+    let s = r.width().min(r.height());
+    let cr = Rect::from_center_size(r.center(), vec2(s, s));
+    match tool {
+        "pencil" => {
+            let body = Rect::from_center_size(cr.center(), vec2(s * 0.34, s * 0.82));
+            vec![body.left_top(), body.right_top(), body.right_bottom(), body.left_bottom()]
+        }
+        "highlighter" => {
+            let body = Rect::from_center_size(cr.center(), vec2(s * 0.78, s * 0.34));
+            vec![body.left_top(), body.right_top(), body.right_bottom(), body.left_bottom()]
+        }
+        "fountainPen" | "brushPen" => {
+            let top_y = if tool == "fountainPen" { cr.top() + s * 0.08 } else { cr.top() + s * 0.1 };
+            let top = pos2(cr.center().x, top_y);
+            let left = pos2(cr.center().x - s * 0.30, cr.bottom() - s * 0.12);
+            let right = pos2(cr.center().x + s * 0.30, cr.bottom() - s * 0.12);
+            vec![top, right, left]
+        }
+        _ => {
+            let radius = s * 0.32;
+            (0..32)
+                .map(|i| {
+                    let a = i as f32 / 32.0 * std::f32::consts::TAU;
+                    pos2(cr.center().x + radius * a.cos(), cr.center().y + radius * a.sin())
+                })
+                .collect()
+        }
+    }
+}
+
 /// Clips an effect's bands into the tip's silhouette, so a textured pen reads as textured.
 fn paint_texture(p: &Painter, r: Rect, tool: &str, effect: &str) {
     let bands = effect_colors(effect);
     if bands.is_empty() {
         return;
     }
-    let clip = match tool {
-        "pencil" => Rect::from_center_size(r.center(), vec2(r.width() * 0.34, r.height() * 0.82)),
-        "highlighter" => Rect::from_center_size(r.center(), vec2(r.width() * 0.78, r.height() * 0.34)),
-        "fountainPen" | "brushPen" => Rect::from_min_max(
-            pos2(r.left() + r.width() * 0.2, r.top() + r.height() * 0.1),
-            pos2(r.right() - r.width() * 0.2, r.bottom() - r.height() * 0.1),
-        ),
-        _ => Rect::from_center_size(r.center(), vec2(r.width() * 0.64, r.height() * 0.64)),
-    };
-    let cp = p.with_clip_rect(clip.intersect(p.clip_rect()));
+    let clip = tip_clip_polygon(r, tool);
+    let bounds = clip.iter().fold(Rect::NOTHING, |b, q| b.union(Rect::from_pos(*q)));
     let n = bands.len();
-    let stripe = clip.height() / n as f32;
+    let stripe = bounds.height() / n as f32;
     for (i, band) in bands.iter().enumerate() {
-        let y = clip.top() + stripe * i as f32;
+        let y = bounds.top() + stripe * i as f32;
         // Diagonal bands read as texture rather than a plain gradient.
-        let skew = clip.width() * 0.25;
-        cp.add(egui::Shape::convex_polygon(
-            vec![
-                pos2(clip.left(), y),
-                pos2(clip.right(), y),
-                pos2(clip.right() - skew, y + stripe * 1.4),
-                pos2(clip.left() - skew, y + stripe * 1.4),
-            ],
-            Color32::from_rgba_unmultiplied(band.r(), band.g(), band.b(), 220),
-            Stroke::NONE,
-        ));
+        let skew = bounds.width() * 0.25;
+        let quad = vec![
+            pos2(bounds.left(), y),
+            pos2(bounds.right(), y),
+            pos2(bounds.right() - skew, y + stripe * 1.4),
+            pos2(bounds.left() - skew, y + stripe * 1.4),
+        ];
+        let clipped = clip_polygon(&quad, &clip);
+        if clipped.len() >= 3 {
+            p.add(egui::Shape::convex_polygon(clipped, Color32::from_rgba_unmultiplied(band.r(), band.g(), band.b(), 220), Stroke::NONE));
+        }
     }
 }
 

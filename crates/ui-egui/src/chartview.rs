@@ -399,7 +399,18 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                                 );
                                 p.add(egui::Shape::mesh(mesh));
                             }
-                            None => paint_ink(p, &pts, sp, ink, line, geo.z),
+                            None => {
+                                // A stroke whose imported texture no longer resolves falls back to
+                                // a plain stroke, not to a retained built-in effect.
+                                let plain;
+                                let ink = if ink.texture.is_some() {
+                                    plain = gridcraft_engine::model::InkStyle { effect: None, ..ink.clone() };
+                                    &plain
+                                } else {
+                                    ink
+                                };
+                                paint_ink(p, &pts, sp, ink, line, geo.z);
+                            }
                         }
                     } else {
                         let pt = gridcraft_engine::cmd::draw::ink_width(sp);
@@ -774,13 +785,7 @@ const MAX_PAINT_POINTS: usize = 256;
 /// the difference is not visible on screen.
 const PAINT_TOLERANCE: f32 = 0.1;
 
-/// At most `max` points keeping both ends and the visible bends of the stroke. Painting needs
-/// the shape, not every recorded sample; the committed data is untouched.
-fn decimate(pts: &[Pos2], max: usize) -> Vec<Pos2> {
-    sample_indices(pts, None, None, max).into_iter().map(|i| pts[i]).collect()
-}
-
-/// The indices [`decimate`] keeps: at most `max`, both ends included, preserving points whose
+/// The indices sampling keeps: at most `max`, both ends included, preserving points whose
 /// distance from the simplified path exceeds [`PAINT_TOLERANCE`]. When `taper` gives the pressure
 /// and painted width, a width change is part of the deviation, so a long stroke keeps its taper
 /// as well as its bends. When `travel` gives the full path's cumulative distance at each point,
@@ -1050,6 +1055,16 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<us
     out
 }
 
+/// Samples an effect stroke's points and cumulative travel together, keeping the reversals and
+/// phase boundaries the textured mesh keeps so bands follow the full recorded path.
+fn effect_samples(pts: &[Pos2], taper: Option<(&[u16], f32)>) -> (Vec<usize>, Vec<Pos2>, Vec<f32>) {
+    let travel = cumulative_travel(pts);
+    let idx = with_reversal_shoulders(pts, sample_indices(pts, taper, Some(&travel), MAX_PAINT_POINTS), MAX_PAINT_POINTS);
+    let kept_travel: Vec<f32> = idx.iter().map(|i| travel[*i]).collect();
+    let kept_pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
+    (idx, kept_pts, kept_travel)
+}
+
 /// The mesh a stroke painted with an imported texture is drawn with. Every other paint path runs
 /// its recorded points through [`MAX_PAINT_POINTS`] first, so a 20,000-point stroke costs a
 /// bounded number of shapes a frame; without it this branch allocates four vertices per point per
@@ -1160,20 +1175,22 @@ fn paint_tapered_texture(
     if bands.is_empty() || total < 2 {
         return;
     }
-    let idx = sample_indices(pts, Some((pressure, width)), None, MAX_PAINT_POINTS);
-    let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
+    let (idx, pts, travel) = effect_samples(pts, Some((pressure, width)));
     let press = |k: usize| ink_pressure(pressure, idx[k], total);
     let period = effect_period(width);
-    let mut travelled = effect_phase(anchor, z);
+    let phase = effect_phase(anchor, z);
     let mut budget = MAX_EFFECT_SEGMENTS;
     for (i, pair) in pts.windows(2).enumerate() {
         let delta = pair[1] - pair[0];
-        let len = delta.length();
-        if len <= 0.0 {
+        if delta.length() <= 0.0 {
+            continue;
+        }
+        let len = travel.get(i + 1).copied().unwrap_or(0.0) - travel.get(i).copied().unwrap_or(0.0);
+        if !(len > 0.0) {
             continue;
         }
         let (w0, w1) = (press(i), press(i + 1));
-        walk_effect_segment(travelled, len, period, bands.len(), &mut budget, |u, v, band| {
+        walk_effect_segment(phase + travel[i], len, period, bands.len(), &mut budget, |u, v, band| {
             let a = pair[0] + delta * u;
             let b = pair[0] + delta * v;
             let wa = w0 + (w1 - w0) * u;
@@ -1181,7 +1198,6 @@ fn paint_tapered_texture(
             let color = bands.get(band).copied().unwrap_or(Color32::GRAY);
             p.line_segment([a, b], Stroke::new((width * (wa + wb) * 0.5).max(1.0), color));
         });
-        travelled += len;
     }
 }
 
@@ -1199,21 +1215,24 @@ fn paint_ink_texture(p: &Painter, pts: &[Pos2], width: f32, effect: gridcraft_en
         let c = bands.get(i).copied().unwrap_or(Color32::GRAY);
         if alpha < 255 { Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha) } else { c }
     };
-    let pts = decimate(pts, MAX_PAINT_POINTS);
+    let (_, pts, travel) = effect_samples(pts, None);
     let period = effect_period(width);
-    let mut travelled = effect_phase(anchor, z);
+    let phase = effect_phase(anchor, z);
     let mut budget = MAX_EFFECT_SEGMENTS;
     // Consecutive pieces of one band are drawn as one path, so a stroke costs one shape per
     // colour run instead of one per piece.
     let mut run: Vec<Pos2> = vec![pts[0]];
-    let mut run_band = effect_band(travelled, period, bands.len());
-    for pair in pts.windows(2) {
+    let mut run_band = effect_band(phase + travel[0], period, bands.len());
+    for (i, pair) in pts.windows(2).enumerate() {
         let delta = pair[1] - pair[0];
-        let len = delta.length();
-        if len <= 0.0 {
+        if delta.length() <= 0.0 {
             continue;
         }
-        walk_effect_segment(travelled, len, period, bands.len(), &mut budget, |u, v, band| {
+        let len = travel.get(i + 1).copied().unwrap_or(0.0) - travel.get(i).copied().unwrap_or(0.0);
+        if !(len > 0.0) {
+            continue;
+        }
+        walk_effect_segment(phase + travel[i], len, period, bands.len(), &mut budget, |u, v, band| {
             let a = pair[0] + delta * u;
             let b = pair[0] + delta * v;
             if band == run_band {
@@ -1229,7 +1248,6 @@ fn paint_ink_texture(p: &Painter, pts: &[Pos2], width: f32, effect: gridcraft_en
                 run_band = band;
             }
         });
-        travelled += len;
     }
     if run.len() >= 2 {
         p.add(PathShape::line(run, PathStroke::new(width.max(1.0), band_color(run_band))));
@@ -1457,6 +1475,26 @@ pub(crate) mod tests {
         }
         let (min, max) = out.iter().copied().fold((usize::MAX, 0), |(lo, hi), i| (lo.min(i), hi.max(i)));
         assert!(min == 0 && max == 451, "the endpoints also stay: {min}..{max}");
+    }
+
+    /// Effect sampling keeps the corners of a retraced path and its full travelled distance, so
+    /// built-in bands match the dense preview instead of compressing onto a 200-unit chord.
+    #[test]
+    fn effect_sampling_keeps_reversals_and_full_travel() {
+        let corners = [40.0f32, 140.0, 40.0, 140.0, 240.0];
+        let mut pts = Vec::new();
+        for w in corners.windows(2) {
+            for i in 0..90 {
+                let t = i as f32 / 90.0;
+                pts.push(pos2(w[0] + (w[1] - w[0]) * t, 0.0));
+            }
+        }
+        pts.push(pos2(corners[4], 0.0));
+        let (idx, kept, travel) = effect_samples(&pts, None);
+        assert!(kept.len() > 2, "reversal and phase points stay: {} kept", idx.len());
+        assert!((travel[0] - 0.0).abs() < 1e-4);
+        assert!((travel.last().copied().unwrap_or(0.0) - 400.0).abs() < 1e-2, "full 400-unit travel is kept");
+        assert!(kept.iter().any(|p| (p.x - 140.0).abs() < 1.0) && kept.iter().any(|p| (p.x - 40.0).abs() < 1.0));
     }
 
     /// Even when the retained-point budget runs out, the simplified mesh tiles by the original

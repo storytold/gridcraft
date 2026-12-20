@@ -797,12 +797,20 @@ fn parse_points(t: &str) -> Vec<[f32; 2]> {
 /// hand-edited JSON file may be uppercase; comparing it raw would let a fresh lowercase GUID
 /// collide with it in one file and share its hidden-sheet extras.
 pub(crate) fn held_ink_keys(wb: &gridcraft_model::Workbook) -> std::collections::HashSet<String> {
-    wb.sheets
+    let shapes = wb
+        .sheets
         .iter()
         .flat_map(|sheet| sheet.shapes.iter())
         .filter_map(|x| x.ink.as_ref())
-        .filter_map(|i| gridcraft_model::ink_guid(i.key.as_deref()?))
-        .collect()
+        .filter_map(|i| gridcraft_model::ink_guid(i.key.as_deref()?));
+    // A deferred fallback picture still names its trace key in `gridcraft:ink:<GUID>`; minting
+    // that GUID for a new stroke would shadow the deferred record on the next save.
+    let pictures = wb
+        .sheets
+        .iter()
+        .flat_map(|sheet| sheet.images.iter())
+        .filter_map(|img| img.alt.trim().strip_prefix("gridcraft:ink:").and_then(gridcraft_model::ink_guid));
+    shapes.chain(pictures).collect()
 }
 
 /// `draw.stroke`: a freehand stroke of `points` in sheet points, with its brush and draw order.

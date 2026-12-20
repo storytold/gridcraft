@@ -17,21 +17,25 @@ const MAX_PICTURE_BYTES: f64 = 16.0 * 1024.0 * 1024.0;
 /// choice answers no pick: the `cancel` listener ends the wait, the input (attached so `change`
 /// fires everywhere) is removed on every path, and each handler clears both listeners so no pick
 /// leaks a handler.
-async fn pick_picture(max: f64) -> Option<(String, Vec<u8>)> {
+async fn pick_picture(max: f64) -> Result<Option<(String, Vec<u8>)>, String> {
     use wasm_bindgen::JsCast as _;
-    let document = web_sys::window()?.document()?;
-    let input = document.create_element("input").ok()?.dyn_into::<web_sys::HtmlInputElement>().ok()?;
+    let document = web_sys::window().and_then(|w| w.document()).ok_or_else(|| "the browser has no document".to_string())?;
+    let input = document
+        .create_element("input")
+        .ok()
+        .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
+        .ok_or_else(|| "the browser could not create a file picker".to_string())?;
     input.set_type("file");
     input.set_accept("image/png,image/jpeg");
     // The input is only a picker handle: keep it out of the page layout.
     if input.style().set_property("display", "none").is_err() {
-        return None;
+        return Err("the browser could not prepare the file picker".to_string());
     }
     // Some browsers only fire `change` for an input that is in the document: the input is
     // attached before the picker opens and removed on every path below.
-    let body = document.body()?;
+    let body = document.body().ok_or_else(|| "the page has no body for the file picker".to_string())?;
     if body.append_child(&input).is_err() {
-        return None;
+        return Err("the browser could not show the file picker".to_string());
     }
     let chosen: std::rc::Rc<std::cell::Cell<Option<web_sys::File>>> = Default::default();
     // Each handler clears both listeners and drops both closures, so neither a change nor a
@@ -87,14 +91,14 @@ async fn pick_picture(max: f64) -> Option<(String, Vec<u8>)> {
     };
     let done = wasm_bindgen_futures::JsFuture::from(promise).await;
     let _ = body.remove_child(&input);
-    done.ok()?;
-    let file = chosen.take()?;
+    done.map_err(|_| "the file picker failed".to_string())?;
+    let Some(file) = chosen.take() else { return Ok(None) };
     let name = file.name();
     if file.size() > max {
-        return Some((name, Vec::new()));
+        return Ok(Some((name, Vec::new())));
     }
-    let buffer = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await.ok()?;
-    Some((name, js_sys::Uint8Array::new(&buffer).to_vec()))
+    let buffer = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await.map_err(|_| "the chosen file could not be read".to_string())?;
+    Ok(Some((name, js_sys::Uint8Array::new(&buffer).to_vec())))
 }
 
 /// Starts the eframe web runner for the GridCraft canvas. It adjusts the WebGPU device limits to the adapter's, optionally selects the WebGL backend from the query string, and builds the shell with the requested sample or host bridge, browser language rules, stored preferences and the loading/error page state.
@@ -308,8 +312,9 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
                 let picked = match pick_picture(MAX_PICTURE_BYTES).await {
                     // Empty bytes report a pick the picker refused for its size: the dialogs show
                     // their own "no larger than 16 MB" message and nothing is decoded.
-                    Some((name, bytes)) => Picked::File(name, bytes),
-                    None => Picked::Cancelled,
+                    Ok(Some((name, bytes))) => Picked::File(name, bytes),
+                    Ok(None) => Picked::Cancelled,
+                    Err(err) => Picked::Failed(err),
                 };
                 inbox.lock().unwrap_or_else(|e| e.into_inner()).push(picked);
                 ctx.request_repaint();
