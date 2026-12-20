@@ -183,7 +183,8 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if kind == Some(crate::io::FileKind::Xlsx) {
         d.distinct_disclosed = distinct;
     }
-    // Only a full-fidelity format clears the dirty flag and becomes the document's file.
+    // Full-fidelity formats clear the dirty flag and become the document's file.
+    // Saving a CSV/TSV document back to its own file also clears the dirty flag.
     if matches!(kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) {
         // The new file is the workbook's own now, so `CELL("filename")` reports it (#1489). Set
         // before the `saved` snapshot, or the workbook would read as dirty the moment it was
@@ -194,6 +195,8 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         }
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
+    } else if matches!(kind, Some(crate::io::FileKind::Csv | crate::io::FileKind::Tsv)) && d.path.as_deref().is_some_and(|p| same_file(p, &path)) {
+        d.saved = d.wb.clone();
     }
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
