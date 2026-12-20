@@ -733,7 +733,7 @@ fn recovered_fallback_picture_text_is_charged_to_a_workbook_wide_budget() {
     let data = InkSheetData { textures: Vec::new(), ink: Default::default(), traces: [(key.to_string(), trace)].into() };
     // One recovered copy costs the 1000-byte text plus the key; two copies pass 1100 bytes.
     crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(1100)));
-    let outcome = crate::ink_sheet::apply_to_workbook(&mut wb, &data);
+    let outcome = crate::ink_sheet::apply_to_workbook(&mut wb, data).expect("applies within the deferred budget");
     crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
     assert_eq!(outcome.warnings.len(), 1, "the skipped picture is reported once: {:?}", outcome.warnings);
     assert!(outcome.warnings[0].contains("recovery budget"), "{:?}", outcome.warnings);
@@ -766,11 +766,12 @@ fn a_budget_refused_picture_keeps_its_trace_through_a_save_and_reopen() {
     crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
     assert_eq!(back.sheets[0].shapes.len(), 1, "only the first picture fits the budget");
     assert_eq!(back.sheets[0].images.len(), 1, "the second picture is kept as a picture");
-    assert_eq!(back.sheets.len(), 2, "the consumed ink sheet is retained to keep the refused trace");
-    assert_eq!(back.sheets[1].visibility, Visibility::VeryHidden);
+    assert_eq!(back.sheets.len(), 1, "the consumed ink sheet is dropped, not retained as a source copy");
+    assert!(back.ink_pending.is_some(), "the refused picture's trace is deferred on the workbook");
     assert!(report.warnings.iter().any(|w| w.contains("recovery budget")), "{:?}", report.warnings);
 
-    let saved = write_xlsx(&back).expect("saves with the retained ink sheet");
+    let saved = write_xlsx(&back).expect("saves the deferred record in the one ink sheet");
+    assert_eq!(sheet_names(&saved).len(), 2, "model sheet and one hidden ink sheet");
     let (again, report) = read_xlsx(&saved).expect("reopens");
     assert_eq!(again.sheets.len(), 1, "both hidden ink sheets are consumed on reopen");
     assert!(again.sheets[0].images.is_empty(), "the refused picture recovers on the next open");
@@ -778,6 +779,107 @@ fn a_budget_refused_picture_keeps_its_trace_through_a_save_and_reopen() {
     assert_eq!(again.sheets[0].shapes[1].text, original[1].text);
     assert_eq!(again.sheets[0].shapes[1].ink, original[1].ink);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+/// Deferred records carry only refused traces: current textures stay authoritative, a removed or
+/// replaced texture is not restored, and clearing a recovered stroke's brush survives the save.
+#[test]
+fn deferred_recovery_does_not_restore_removed_textures_or_cleared_brush() {
+    let keys = ["{11111111-2222-3333-4444-555555555555}", "{22222222-2222-3333-4444-555555555555}"];
+    let original_texture = texture("a.png", 10, 4, 4);
+    let replacement = texture("b.png", 20, 4, 4);
+    let mut shape1 = ink_shape(1, keys[0]);
+    {
+        let ink = shape1.ink.as_mut().expect("ink");
+        ink.texture = Some(original_texture.id.clone());
+        ink.texture_scale = 2.5;
+    }
+    let shape2 = ink_shape(2, keys[1]);
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.shapes.push(shape1);
+        sheet.shapes.push(shape2);
+    }
+    wb.ink_textures.push(original_texture.clone());
+    let original2 = wb.sheets[0].shapes[1].clone();
+    let bytes = write_xlsx(&wb).expect("writes");
+    let legacy = legacy_picture_save(&bytes);
+    // The textured first trace costs 117 bytes (text, key, texture id in style and extras); the
+    // second costs 53; 150 recovers the first and refuses the second.
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(150)));
+    let (mut back, _) = read_xlsx(&legacy).expect("reads");
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    assert_eq!(back.sheets.len(), 1);
+    assert_eq!(back.sheets[0].shapes.len(), 1);
+    assert_eq!(back.sheets[0].images.len(), 1);
+    assert!(back.ink_pending.is_some());
+    // Clear the recovered stroke's texture and replace the store's texture.
+    Arc::make_mut(&mut back.sheets[0]).shapes[0].ink.as_mut().expect("ink").texture = None;
+    back.ink_textures.clear();
+    back.ink_textures.push(replacement.clone());
+    let saved = write_xlsx(&back).expect("saves");
+    assert_eq!(sheet_names(&saved).len(), 2, "model sheet and one hidden ink sheet");
+    let (again, report) = read_xlsx(&saved).expect("reopens");
+    assert_eq!(again.sheets.len(), 1);
+    assert!(again.sheets[0].images.is_empty(), "the deferred picture recovers");
+    assert_eq!(again.sheets[0].shapes.len(), 2);
+    assert_eq!(again.sheets[0].shapes[0].ink.as_ref().and_then(|i| i.texture.as_deref()), None, "cleared texture stays cleared");
+    assert_eq!(again.ink_textures, vec![replacement], "the removed texture is not restored and the replacement stays");
+    assert_eq!(again.sheets[0].shapes[1].text, original2.text);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+/// Repeated save/open cycles with a refusal still write one ink sheet, not a new full copy each
+/// time, and recover one more picture per open until every deferred picture is restored.
+#[test]
+fn repeated_refused_recovery_cycles_keep_one_ink_sheet() {
+    let keys = ["{11111111-2222-3333-4444-555555555555}", "{22222222-2222-3333-4444-555555555555}", "{33333333-2222-3333-4444-555555555555}"];
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        for (i, key) in keys.iter().enumerate() {
+            sheet.shapes.push(ink_shape(i as u32 + 1, key));
+        }
+    }
+    let bytes = write_xlsx(&wb).expect("writes");
+    let mut package = legacy_picture_save(&bytes);
+    for expected_shapes in 1..=3 {
+        crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(80)));
+        let (back, _) = read_xlsx(&package).expect("reads");
+        crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+        assert_eq!(back.sheets.len(), 1, "no source ink sheet is retained");
+        assert_eq!(back.sheets[0].shapes.len(), expected_shapes, "one more picture recovers each open");
+        assert_eq!(back.sheets[0].images.len(), 3 - expected_shapes);
+        let saved = write_xlsx(&back).expect("saves");
+        assert_eq!(sheet_names(&saved).len(), 2, "one model sheet and one ink sheet, never a growing copy");
+        package = saved;
+    }
+    let (final_wb, report) = read_xlsx(&package).expect("reopens");
+    assert_eq!(final_wb.sheets[0].shapes.len(), 3);
+    assert!(final_wb.sheets[0].images.is_empty());
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+/// Deferred records past their own budget refuse the open instead of being silently dropped.
+#[test]
+fn deferred_records_past_the_budget_refuse_the_open() {
+    let keys = ["{11111111-2222-3333-4444-555555555555}", "{22222222-2222-3333-4444-555555555555}"];
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.shapes.push(ink_shape(1, keys[0]));
+        sheet.shapes.push(ink_shape(2, keys[1]));
+    }
+    let bytes = write_xlsx(&wb).expect("writes");
+    let legacy = legacy_picture_save(&bytes);
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(Some(80)));
+    crate::ink_sheet::DEFERRED_BUDGET_FOR_TEST.with(|c| c.set(Some(100)));
+    let err = read_xlsx(&legacy).expect_err("a deferred record past the budget refuses the open");
+    crate::ink_sheet::RECOVERY_BUDGET_FOR_TEST.with(|c| c.set(None));
+    crate::ink_sheet::DEFERRED_BUDGET_FOR_TEST.with(|c| c.set(None));
+    assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+    assert!(err.to_string().contains("deferred"), "{err}");
 }
 
 /// The generated hidden sheet's cells spend the workbook-wide cell budget the reader enforces

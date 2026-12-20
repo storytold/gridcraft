@@ -40,6 +40,8 @@ use gridcraft_model::ink::{InkTexture, MAX_INK_TEXTURE_BYTES};
 use gridcraft_model::{Anchor, Color, InkStyle, InkTool, Shape, ShapeKind, Sheet, Visibility, Workbook};
 use serde::{Deserialize, Serialize};
 
+use crate::IoError;
+
 /// The sheet's name, and the marker its A1 holds so a sheet of the same name that is not ours
 /// (a person's own sheet) is never mistaken for it.
 pub const INK_SHEET_NAME: &str = "GridCraft Ink";
@@ -65,6 +67,10 @@ const MAX_INK_TRACE_BYTES: usize = 4 * 1024 * 1024;
 /// recovered copy against this workbook-wide budget keeps one trace's text from being cloned once
 /// per picture without bound. Pictures past the budget stay ordinary pictures, with a warning.
 pub(crate) const MAX_INK_RECOVERED_BYTES: usize = 64 * 1024 * 1024;
+/// The most bytes of deferred trace/extras records one workbook may carry for refused fallback
+/// pictures. Once the clone budget refuses a picture, one copy of its distinct records may stay;
+/// past this bound the open is refused rather than dropping them or growing memory without end.
+pub(crate) const MAX_INK_DEFERRED_BYTES: usize = 64 * 1024 * 1024;
 
 /// The recovery budget, with a test hook so a test can exercise the cutoff without building tens
 /// of megabytes of trace text.
@@ -76,10 +82,21 @@ fn recovered_bytes_limit() -> usize {
     MAX_INK_RECOVERED_BYTES
 }
 
+/// The deferred-record budget, with its own test hook.
+fn deferred_bytes_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = DEFERRED_BUDGET_FOR_TEST.with(std::cell::Cell::get) {
+        return limit;
+    }
+    MAX_INK_DEFERRED_BYTES
+}
+
 #[cfg(test)]
 std::thread_local! {
     /// Smaller fallback-picture recovery budget for tests.
     pub(crate) static RECOVERY_BUDGET_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Smaller deferred-record budget for tests.
+    pub(crate) static DEFERRED_BUDGET_FOR_TEST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 /// The prefix the fallback picture's `descr` (alt text) carries to name the stroke it falls back
 /// for. An older GridCraft that rewrites the picture keeps its `descr`, so reopening that save
@@ -153,6 +170,20 @@ pub struct InkSheetData {
     pub ink: BTreeMap<String, InkExtras>,
     /// Stable stroke key → the stroke's editable trace, kept for an older GridCraft round trip.
     pub traces: BTreeMap<String, InkTrace>,
+}
+
+/// The records of fallback pictures that could not be recovered within the clone budget. Stored
+/// in [`Workbook::ink_pending`] as JSON and merged back into the one hidden ink sheet on save.
+#[derive(Default, Serialize, Deserialize)]
+struct DeferredInk {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    ink: BTreeMap<String, InkExtras>,
+    /// The extras' partial pressure lists, which [`InkExtras`] serializes with `skip`: they travel
+    /// in the hidden sheet's chunked cells, so deferred JSON keeps them beside the extras.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pressure: BTreeMap<String, Vec<u16>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    traces: BTreeMap<String, InkTrace>,
 }
 
 impl InkSheetData {
@@ -468,12 +499,14 @@ fn stroke_point_count(shape: &Shape) -> usize {
 /// `None` when the workbook has no textures and no native ink strokes.
 pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
     let mut data = InkSheetData { textures: wb.ink_textures.clone(), ink: BTreeMap::new(), traces: BTreeMap::new() };
+    let mut shape_keys = std::collections::HashSet::new();
     for sheet in &wb.sheets {
         for shape in &sheet.shapes {
             let Some(ink) = &shape.ink else { continue };
             // The same id the drawing writer emits: a stored key is normalised to canonical
             // lowercase, and a missing or malformed one becomes the shape's deterministic GUID.
             let key = crate::drawing::creation_id(shape);
+            shape_keys.insert(key.clone());
             if shape.kind == ShapeKind::Ink {
                 // Every native stroke keeps its editable trace here: an older GridCraft build
                 // reads only the PNG fallback and writes it back as an ordinary picture, and the
@@ -501,6 +534,30 @@ pub fn from_workbook(wb: &Workbook) -> Option<InkSheetData> {
                 pressure: (!ink.pressure.is_empty() && ink.pressure.len() < stroke_point_count(shape)).then(|| ink.pressure.clone()),
             };
             if !extras.is_empty() {
+                data.ink.insert(key, extras);
+            }
+        }
+    }
+    // A refused fallback picture's records travel with the workbook until its picture can be
+    // recovered. Only a key that still has its fallback picture and has no stroke now gets them:
+    // a recovered (or edited) stroke's trace and extras from the shapes above stay authoritative,
+    // including fields the person cleared, and removing a picture drops its deferred records.
+    if let Some(pending) = wb.ink_pending.as_deref()
+        && let Ok(deferred) = serde_json::from_str::<DeferredInk>(pending)
+    {
+        let pictures: std::collections::HashSet<String> =
+            wb.sheets.iter().flat_map(|s| s.images.iter()).filter_map(|img| fallback_key(&img.alt)).collect();
+        for (key, trace) in deferred.traces {
+            if pictures.contains(&key) && !shape_keys.contains(&key) && !data.traces.contains_key(&key) {
+                data.traces.insert(key, trace);
+            }
+        }
+        let mut pressure = deferred.pressure;
+        for (key, mut extras) in deferred.ink {
+            if pictures.contains(&key) && !shape_keys.contains(&key) && !data.ink.contains_key(&key) {
+                if let Some(list) = pressure.remove(&key) {
+                    extras.pressure = Some(list);
+                }
                 data.ink.insert(key, extras);
             }
         }
@@ -537,39 +594,44 @@ pub struct RecoveryOutcome {
 /// Puts the hidden sheet's data back on the workbook: the texture store, each stroke's texture,
 /// repeat scale, brush subtype, draw order and pressure where its key matches, and any fallback
 /// picture an older GridCraft saved back as an ordinary picture for a stroke whose trace is here.
-/// Pictures past the workbook-wide clone budget stay pictures; their count tells the caller to
-/// retain the source ink sheet so their records are not lost on the next save.
-pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) -> RecoveryOutcome {
-    wb.ink_textures = data.textures.clone();
+/// Pictures past the workbook-wide clone budget stay pictures, and their distinct trace/extras
+/// records are carried in [`Workbook::ink_pending`] so the writer emits them in its one ink sheet
+/// and a later open can recover them without cloning or retaining a source sheet. Refuses the
+/// open if those deferred records would themselves exceed the budget.
+pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<RecoveryOutcome, IoError> {
+    let InkSheetData { textures, mut ink, mut traces } = data;
+    wb.ink_textures = textures;
     let mut used: std::collections::HashSet<String> =
         wb.sheets.iter().flat_map(|s| s.shapes.iter()).filter_map(|s| s.ink.as_ref()?.key.clone()).collect();
     let mut outcome = RecoveryOutcome::default();
     let limit = recovered_bytes_limit();
     let mut recovered = 0usize;
     let mut over_budget = false;
+    let mut deferred_keys = std::collections::BTreeSet::new();
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
         for shape in &mut sheet.shapes {
             let key = shape.ink.as_ref().and_then(|i| i.key.clone());
-            if let Some(extras) = key.as_deref().and_then(|k| data.ink.get(k)) {
+            if let Some(extras) = key.as_deref().and_then(|k| ink.get(k)) {
                 apply_extras(shape, extras);
             }
         }
-        if data.traces.is_empty() || sheet.images.is_empty() {
+        if traces.is_empty() || sheet.images.is_empty() {
             continue;
         }
         let mut kept = Vec::with_capacity(sheet.images.len());
         for image in std::mem::take(&mut sheet.images) {
             let key = fallback_key(&image.alt);
-            let trace = key.as_deref().and_then(|k| data.traces.get(k));
+            let trace = key.as_deref().and_then(|k| traces.get(k));
             let (Some(key), Some(trace)) = (key, trace) else {
                 kept.push(image);
                 continue;
             };
-            let extras = data.ink.get(&key);
+            let extras = ink.get(&key);
             let cost = recovery_bytes(trace, extras);
             if recovered.saturating_add(cost) > limit {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
+                deferred_keys.insert(key);
                 if !over_budget {
                     over_budget = true;
                     outcome.warnings.push(format!(
@@ -616,7 +678,42 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: &InkSheetData) -> RecoveryOutc
         }
         sheet.images = kept;
     }
-    outcome
+    // Carry the records of refused pictures whose key no stroke holds; one copy per distinct
+    // trace, charged against the same budget so a hostile file cannot grow deferred memory
+    // without bound. If they cannot fit, refuse the open instead of discarding them.
+    let mut deferred = DeferredInk::default();
+    let mut deferred_bytes = 0usize;
+    let deferred_limit = deferred_bytes_limit();
+    for key in deferred_keys {
+        if used.contains(&key) {
+            continue;
+        }
+        let trace = traces.remove(&key);
+        let extras = ink.remove(&key);
+        if trace.is_none() && extras.is_none() {
+            continue;
+        }
+        let cost = trace.as_ref().map_or(0, |t| recovery_bytes(t, extras.as_ref()));
+        deferred_bytes = deferred_bytes.saturating_add(cost).saturating_add(512);
+        if deferred_bytes > deferred_limit {
+            return Err(IoError::TooLarge(format!("the GridCraft ink sheet's deferred recovery records exceed the {deferred_limit}-byte budget")));
+        }
+        if let Some(trace) = trace {
+            deferred.traces.insert(key.clone(), trace);
+        }
+        if let Some(mut extras) = extras {
+            if let Some(list) = extras.pressure.take() {
+                deferred.pressure.insert(key.clone(), list);
+            }
+            deferred.ink.insert(key, extras);
+        }
+    }
+    if !deferred.traces.is_empty() || !deferred.ink.is_empty() {
+        let json =
+            serde_json::to_string(&deferred).map_err(|e| IoError::Format(format!("could not store the GridCraft ink deferred records: {e}")))?;
+        wb.ink_pending = Some(std::sync::Arc::from(json));
+    }
+    Ok(outcome)
 }
 
 /// Applies one stroke's GridCraft-only extras over its own brush record.

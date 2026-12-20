@@ -985,19 +985,84 @@ fn cumulative_travel(pts: &[Pos2]) -> Vec<f32> {
     travel
 }
 
+/// Keeps one original-path point on each side of every retained reversal, within `max` points.
+/// A reversal's averaged normal is zero, so a simplified segment leaving it would otherwise taper
+/// from zero to full width across the whole leg; the shoulder makes that pinch local as it is in
+/// the full recorded path. Non-essential points are dropped only if the added shoulders would
+/// pass the paint budget.
+fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<usize> {
+    let len = pts.len();
+    if kept.len() >= len || max < 3 {
+        return kept;
+    }
+    let unit = |v: egui::Vec2| -> Option<egui::Vec2> {
+        let l = v.length();
+        (l.is_finite() && l > 1e-6).then(|| v / l)
+    };
+    let mut shoulders = Vec::new();
+    for q in 1..kept.len().saturating_sub(1) {
+        let (prev, mid, next) = (pts[kept[q - 1]], pts[kept[q]], pts[kept[q + 1]]);
+        let (Some(a), Some(b)) = (unit(mid - prev), unit(next - mid)) else { continue };
+        if (a + b).length() <= 1e-3 {
+            let at = kept[q];
+            if at > 0 {
+                shoulders.push(at - 1);
+            }
+            if at + 1 < len {
+                shoulders.push(at + 1);
+            }
+        }
+    }
+    if shoulders.is_empty() {
+        return kept;
+    }
+    let mut essential = vec![0, len - 1];
+    essential.extend(shoulders);
+    essential.sort_unstable();
+    essential.dedup();
+    if essential.len() > max {
+        let mut trimmed = vec![0];
+        trimmed.extend(essential.iter().copied().filter(|&i| i != 0 && i != len - 1).take(max.saturating_sub(2)));
+        trimmed.push(len - 1);
+        trimmed.sort_unstable();
+        trimmed.dedup();
+        return trimmed;
+    }
+    let mut out = kept;
+    out.extend(essential.iter().copied());
+    out.sort_unstable();
+    out.dedup();
+    while out.len() > max {
+        let mut drop_at: Option<(usize, usize)> = None;
+        for pos in 1..out.len() - 1 {
+            if essential.contains(&out[pos]) {
+                continue;
+            }
+            let span = out[pos + 1].saturating_sub(out[pos - 1]);
+            if drop_at.is_none_or(|(_, s)| span < s) {
+                drop_at = Some((pos, span));
+            }
+        }
+        let Some((pos, _)) = drop_at else { break };
+        out.remove(pos);
+    }
+    out
+}
+
 /// The mesh a stroke painted with an imported texture is drawn with. Every other paint path runs
 /// its recorded points through [`MAX_PAINT_POINTS`] first, so a 20,000-point stroke costs a
 /// bounded number of shapes a frame; without it this branch allocates four vertices per point per
 /// frame for every long textured stroke. The taper samples the recorded pressure at the points
 /// that survive, so decimating does not flatten the brush. The travelled distance comes from the
-/// full recorded path, so the texture tiles over all of a retraced stroke's travel.
+/// full recorded path, so the texture tiles over all of a retraced stroke's travel, and shoulders
+/// keep a retained reversal's zero normal from tapering the following leg.
 pub(crate) fn textured_mesh(pts: &[Pos2], stroke: TexturedStroke<'_>) -> egui::Mesh {
     let TexturedStroke { tool, width, pressure, tint, texture, aspect, tile } = stroke;
     let taper =
         matches!(tool, gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen).then_some((pressure, width));
     let total = pts.len();
     let travel = cumulative_travel(pts);
-    let idx = sample_indices(pts, taper, Some(&travel), MAX_PAINT_POINTS);
+    let idx = with_reversal_shoulders(pts, sample_indices(pts, taper, Some(&travel), MAX_PAINT_POINTS), MAX_PAINT_POINTS);
     let kept_travel: Vec<f32> = idx.iter().map(|i| travel[*i]).collect();
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     match tool {
@@ -1357,6 +1422,21 @@ pub(crate) mod tests {
             })
             .expect("a segment covers x=190");
         assert!((uv_at_190 - 3.5).abs() < 1e-3, "x=190 on the final leg keeps u=3.5, not {uv_at_190}");
+        // The pinched normal at the x=40 reversal must not taper the final leg: the stroke keeps
+        // its full width (2.0) at x=190, as the un-simplified preview paints it.
+        let seg = mesh
+            .vertices
+            .chunks(4)
+            .rev()
+            .find(|seg| {
+                let (x0, x1) = (seg[0].pos.x, seg[2].pos.x);
+                (x0.min(x1)..=x0.max(x1)).contains(&190.0) && (x1 - x0).abs() > 1e-6
+            })
+            .expect("a segment covers x=190");
+        let (w0, w1) = ((seg[0].pos - seg[1].pos).length(), (seg[2].pos - seg[3].pos).length());
+        let t = (190.0 - seg[0].pos.x) / (seg[2].pos.x - seg[0].pos.x);
+        let width = w0 + (w1 - w0) * t;
+        assert!((width - 2.0).abs() < 0.05, "full stroke width at x=190, not {width}");
     }
 
     /// Even when the retained-point budget runs out, the simplified mesh tiles by the original
