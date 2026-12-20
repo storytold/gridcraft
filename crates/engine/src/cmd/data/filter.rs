@@ -42,6 +42,7 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
         let remove = s.doc()?.wb.sheet(sheet).is_some_and(|sh| {
             sh.tables.get(ti).is_some_and(|t| {
                 !t.filter.is_empty()
+                    || t.filter_button
                     || sh
                         .autofilter
                         .as_ref()
