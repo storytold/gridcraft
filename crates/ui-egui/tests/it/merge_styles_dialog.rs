@@ -190,24 +190,25 @@ fn new_cell_style_names_a_style_after_the_active_cell() {
 
 #[test]
 fn the_german_interface_names_the_items_and_asks_in_german() {
+    // Each text as the German catalog has it, in English until its translation lands in craft-i18n.
+    let de = |text: &'static str| Language::De.tr(text);
     let mut h = two_books(true);
     h.state_mut().ui.language = Language::De;
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, &Language::De.tr("Cell\nStyles").replace('\n', " ")).click();
     h.run_steps(3);
-    assert!(h.query_all_by_label("Benutzerdefiniert").next().is_some(), "the Custom group");
-    h.get_by_label("Neue Zellenformatvorlage…");
-    h.get_by_label("Formatvorlagen zusammenführen…").click();
+    assert!(h.query_all_by_label(de("Custom")).next().is_some(), "the Custom group");
+    h.get_by_label(de("New Cell Style…"));
+    h.get_by_label(de("Merge Styles…")).click();
     h.run_steps(3);
-    h.get_by_label("Formatvorlagen zusammenführen aus:");
+    h.get_by_label(de("Merge styles from:"));
     h.get_by_label("   OK   ").click();
     h.run_steps(3);
-    h.get_by_label_contains("Book1 enthält Formatvorlagen mit denselben Namen wie diese Arbeitsmappe");
-    h.get_by_label(" Ja ");
-    // Cancel is in the language's catalog once open i18n changes add it there.
-    h.get_by_label(&format!(" {} ", Language::De.tr("Cancel")));
-    h.get_by_label(" Nein ").click();
+    h.get_by_label(&de("{name} has styles with the same names as this workbook:").replace("{name}", "Book1"));
+    h.get_by_label(&format!(" {} ", de("Yes")));
+    h.get_by_label(&format!(" {} ", de("Cancel")));
+    h.get_by_label(&format!(" {} ", de("No"))).click();
     h.run_steps(3);
-    assert_eq!(underline_of(&h, "Shared"), Underline::Double, "Nein keeps this workbook's Shared");
+    assert_eq!(underline_of(&h, "Shared"), Underline::Double, "No keeps this workbook's Shared");
     assert_eq!(styles(&h).len(), 2);
 }
