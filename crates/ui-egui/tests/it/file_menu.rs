@@ -1478,6 +1478,16 @@ fn saving_csv_and_xlsx_with_ctrl_s_clears_dirty_and_closes_without_prompting() {
     assert!(sent.contains(&egui::ViewportCommand::Close), "{sent:?}");
     assert!(std::fs::read_to_string(&csv_path).unwrap().contains("again"));
 
+    // CSV: adding a second sheet and saving keeps dirty because CSV only writes the active sheet.
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.open", serde_json::json!({"path": &csv_path})).unwrap();
+    h.run_steps(2);
+    h.state_mut().run("home.insertSheet", serde_json::json!({})).unwrap();
+    assert!(h.state().session.active().unwrap().is_dirty());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(2);
+    assert!(h.state().session.active().unwrap().is_dirty(), "saving a multi-sheet CSV must stay dirty");
+
     // XLSX: Ctrl+S clears dirty and closing does not open Save Changes.
     let mut h = harness(Services::default());
     h.state_mut().run("file.save", serde_json::json!({"path": &xlsx_path})).unwrap();

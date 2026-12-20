@@ -195,7 +195,10 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         }
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
-    } else if matches!(kind, Some(crate::io::FileKind::Csv | crate::io::FileKind::Tsv)) && d.path.as_deref().is_some_and(|p| same_file(p, &path)) {
+    } else if matches!(kind, Some(crate::io::FileKind::Csv | crate::io::FileKind::Tsv))
+        && d.wb.sheets.len() == 1
+        && d.path.as_deref().is_some_and(|p| same_file(p, &path))
+    {
         d.saved = d.wb.clone();
     }
     if distinct_notice {
