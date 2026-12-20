@@ -2358,7 +2358,13 @@ impl<'a> Evaluator<'a> {
         }
         for arg in args {
             if !is_removal_modifier(arg) {
-                filter_ops.extend(self.evaluate_filter_ops(arg, ctx)?);
+                // A table filter on a date dimension's key clears the inherited filters of the
+                // whole table. That clearing is a removal: it must not touch the filters a
+                // sibling argument of this call installs.
+                let (removals, filters): (Vec<FilterOp>, Vec<FilterOp>) =
+                    self.evaluate_filter_ops(arg, ctx)?.into_iter().partition(|op| matches!(op, FilterOp::RemoveTable(_)));
+                removal_ops.extend(removals);
+                filter_ops.extend(filters);
             }
         }
         Ok((removal_ops, filter_ops))
@@ -2526,7 +2532,13 @@ impl<'a> Evaluator<'a> {
                 let Some(inner) = args.first() else {
                     return Err(EvalError::new("KEEPFILTERS needs a filter"));
                 };
-                Ok(vec![FilterOp::KeepFilters(self.evaluate_filter_ops(inner, ctx)?)])
+                let mut inner_ops = self.evaluate_filter_ops(inner, ctx)?;
+                // KEEPFILTERS narrows instead of replacing, so the date-table replacement of a
+                // table filter does not apply inside it.
+                if !is_removal_modifier(inner) {
+                    inner_ops.retain(|op| !matches!(op, FilterOp::RemoveTable(_)));
+                }
+                Ok(vec![FilterOp::KeepFilters(inner_ops)])
             }
             BoundExpr::Call { spec, args } if spec.name == "ALLCROSSFILTERED" => {
                 let Some(BoundExpr::Table(table)) = args.first() else {
@@ -2535,10 +2547,12 @@ impl<'a> Evaluator<'a> {
                 Ok(vec![FilterOp::AllCrossFiltered { table: *table }])
             }
             _ => {
-                // A table expression filter replaces the filters it inherited on its table (that
-                // is what makes `CALCULATE(expr, PREVIOUSMONTH(Date[Date]))` override a Month
-                // slicer); filters on other tables and filters a sibling argument installed keep
-                // applying, and the row scan intersects the sibling groups with this one.
+                // A table expression filter replaces the filters it inherited on the columns it
+                // returns, and filters on other tables and filters a sibling argument installed
+                // keep applying; the row scan intersects the sibling groups with this one. When
+                // a returned column is the key of a relationship's one side (a date dimension's
+                // `Date`), the filter replaces every inherited filter of that table, which is what
+                // makes `CALCULATE(expr, PREVIOUSMONTH(Date[Date]))` override a Month slicer.
                 let table = self.eval_table(expr, ctx)?;
                 // A table filter can carry a separate origin for each column (TREATAS across
                 // unrelated tables, FILTER over such a table). Group by those origins: a single
@@ -2559,6 +2573,9 @@ impl<'a> Evaluator<'a> {
                 let mut ops = Vec::new();
                 for (table_index, entries) in by_table {
                     let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
+                    if columns.iter().any(|column| self.is_dimension_key(table_index, *column)) {
+                        ops.push(FilterOp::RemoveTable(table_index));
+                    }
                     if columns.len() > 1 {
                         // A multi-column filter table is a set of rows, so its columns stay together:
                         // `(A=1, B=1)` and `(A=2, B=2)` must not admit `(A=1, B=2)`.
@@ -2578,6 +2595,13 @@ impl<'a> Evaluator<'a> {
                 Ok(ops)
             }
         }
+    }
+
+    /// Whether `column` of `table` is the key on the one side of a model relationship.
+    fn is_dimension_key(&self, table: usize, column: usize) -> bool {
+        self.model.relationships.iter().any(|relationship| {
+            self.model.table_index(&relationship.to_table) == Some(table) && self.model.column_index(table, &relationship.to_column) == Some(column)
+        })
     }
 
     /// Applies one evaluated filter operation to `filters` with the given sibling semantics.
