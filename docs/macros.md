@@ -1,6 +1,6 @@
 # Macros
 
-> **Last updated:** 2026-11-07 · **Change:** minor (options commands such as `options.userName` change the app and never run in a macro; earlier: form buttons run macros, `macro.run` takes `output`, and a button action kept in a hidden name comes back on reopen only while the file still agrees with it; earlier: a close that waits on the step editor's question runs in the editor's window, and a further close asked meanwhile waits for the answer or is refused; earlier: closing a workbook or quitting asks about the step editor's unsaved draft first; recording macros and the management commands; Record Macro takes a name, shortcut and description; the macro interface: Automate › Macros, the Macros and Record Macro dialogs, the step editor, shortcuts)
+> **Last updated:** 2026-12-20 · **Change:** minor (options commands such as `options.defaultAccounting` change the app and never run in a macro; earlier: form buttons run macros, `macro.run` takes `output`, and a button action kept in a hidden name comes back on reopen only while the file still agrees with it; earlier: a close that waits on the step editor's question runs in the editor's window, and a further close asked meanwhile waits for the answer or is refused; earlier: closing a workbook or quitting asks about the step editor's unsaved draft first; recording macros and the management commands; Record Macro takes a name, shortcut and description; the macro interface: Automate › Macros, the Macros and Record Macro dialogs, the step editor, shortcuts)
 
 GridCraft macros are typed, declarative lists of commands, not VBA. Every step runs a GridCraft
 command (the same ids the ribbon, CLI and MCP use) or one of three bounded control steps. A macro
@@ -107,10 +107,10 @@ reference text of at most 1,024 characters, or that names no cell (a bad referen
 doesn't exist, a cell outside the grid), is refused before anything runs:
 
 1. **Policy.** File commands other than Properties, exports and printing (such as Open, Save
-   and Close), app and options commands (such as `options.userName`), window (including New
-   Window, Hide and Unhide), automate and macro commands, Undo and Redo, and pressing a form
-   control (`control.press`), never run in a macro. File › Properties runs, and so do exports
-   and printing (`file.exportPdf`, `exportCsv`, `exportHtml`, `print`, `printPreview`, `saveBytes`)
+   and Close), app and options commands (such as `options.defaultAccounting`), window (including
+   New Window, Hide and Unhide), automate and macro commands, Undo and Redo, and pressing a form
+   control (`control.press`), never run in a macro. File › Properties runs, and so do exports and
+   printing (`file.exportPdf`, `exportCsv`, `exportHtml`, `print`, `printPreview`, `saveBytes`)
    that only produce bytes. Reading or writing a file (`data.getData`, `data.fromTextCsv`,
    `insert.picture` or `pageLayout.background` with a `path`, or an export or print with a
    `path`) needs the command in the macro's `permissions`. Any `path` other than `null` counts,
@@ -195,9 +195,13 @@ first", also when another command runs it (stopping Record Actions saves a scrip
 `macro.check`, whose dry run runs the macro's steps. Other
 workbooks stay editable. The person may look around between steps: before the next step runs, the
 debugger puts the active sheet and the selection back where the run left them, so the run goes on
-as `macro.run` would run it. A zoom change made meanwhile is part of the run, and is undone with
-it. Stop Action rolls the run back and ends it, and its answer names the macro. The debugger runs
-on its own, never as a step of a script or macro, and is never recorded.
+as `macro.run` would run it. A sheet zoom change made meanwhile is part of the run, and is undone
+with it. The default zoom for new workbooks (`view.defaultZoom`) is an application preference, not
+part of the workbook: when the run is discarded (stopped without keeping it, failed, rolled back
+or ended by closing its workbook), the preference goes back to what it was before the run, except
+that a value the person chose while the run was paused, even the same one, stays. Stop Action
+rolls the run back and ends it, and its answer names the macro. The debugger runs on its own,
+never as a step of a script or macro, and is never recorded.
 
 ## Recording
 

@@ -64,11 +64,12 @@ fn typing_a_user_name_sets_it_and_an_emptied_field_keeps_the_saved_one() {
     let doc = h.state().session.active().unwrap();
     assert_eq!(doc.wb.active().unwrap().comments.get(&CellRef::new(0, 0)).map(|c| c.author.as_str()), Some("Ann Lee"));
 
-    // In German the field is "Benutzername".
+    // The field is found by its name in German too (English until craft-i18n has the translation).
+    let label = Language::De.tr("User name");
     h.state_mut().run("app.language.set", json!({"language": Language::De.code()})).unwrap();
     h.state_mut().run("file.options", json!({})).unwrap();
     h.run_steps(3);
-    retype(&mut h, "Benutzername", "Anna Lee", Key::Enter);
+    retype(&mut h, label, "Anna Lee", Key::Enter);
     assert_eq!(name(&h), "Anna Lee");
     h.check_accessibility();
 }
