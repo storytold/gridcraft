@@ -364,10 +364,8 @@ pub(crate) fn paint_checkbox(p: &egui::Painter, rect: Rect, size: f32, on: bool)
 }
 
 fn text_overflows_cell(numeric: bool, value: &Value, alignment: &gridcraft_engine::model::Alignment, width: f32, rect_width: f32, pad: f32) -> bool {
-    let rotation = alignment.rotation;
-    // Wrap Text still clips non-rotated values that use a single line, such as booleans and errors.
-    let wrapped_in_cell = alignment.wrap && matches!(rotation, 0 | 255);
-    !wrapped_in_cell && !numeric && !matches!(value, Value::Number(_)) && rotation.abs() != 90 && width > rect_width - 2.0 * pad
+    // Wrap Text confines even single-line values such as booleans and errors.
+    !alignment.wrap && !numeric && !matches!(value, Value::Number(_)) && alignment.rotation.abs() != 90 && width > rect_width - 2.0 * pad
 }
 
 fn should_expand_text(filter_space: f32, overflows: bool, across_end: u32, col: u32, in_merge: bool) -> bool {

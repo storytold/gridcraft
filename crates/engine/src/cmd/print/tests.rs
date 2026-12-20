@@ -364,8 +364,8 @@ fn wrapped_booleans_and_errors_stay_inside_their_pdf_cells() {
 }
 
 #[test]
-fn diagonally_wrapped_pdf_values_respect_whether_they_can_wrap() {
-    for (input, shown, width, spills_when_wrapped) in [("=TRUE()", "TRUE", 24, true), ("=1/0", "#DIV/0!", 24, true), ("W", "W", 12, false)] {
+fn wrap_text_confines_diagonal_values_to_their_pdf_cells() {
+    for (input, shown, width) in [("=TRUE()", "TRUE", 24), ("=1/0", "#DIV/0!", 24), ("W", "W", 12)] {
         let mut s = s();
         s.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
         s.execute("home.columnWidth", json!({"cols": "A:A", "width": width})).unwrap();
@@ -388,11 +388,7 @@ fn diagonally_wrapped_pdf_values_respect_whether_they_can_wrap() {
         s.execute("cell.set", json!({"cell": "B1", "input": "x"})).unwrap();
         let blocked = clip_width(&mut s);
         assert!(unwrapped > blocked, "unwrapped {shown} spills into the empty neighbour");
-        if spills_when_wrapped {
-            assert!(wrapped > blocked, "diagonal Wrap Text preserves {shown} overflow at an empty neighbour");
-        } else {
-            assert_eq!(wrapped, blocked, "diagonal Wrap Text confines {shown} to the same clip as a blocked neighbour");
-        }
+        assert_eq!(wrapped, blocked, "diagonal Wrap Text confines {shown} to the same clip as a blocked neighbour");
     }
 }
 

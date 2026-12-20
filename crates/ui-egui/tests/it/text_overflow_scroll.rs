@@ -95,40 +95,30 @@ fn wrapped_booleans_and_errors_stay_inside_their_grid_cells() {
 }
 
 #[test]
-fn wrapped_booleans_and_errors_keep_diagonal_overflow_until_a_neighbor_is_occupied() {
+fn wrap_text_confines_diagonal_values_to_their_grid_cells() {
     let h = harness(|s| {
-        for (cell, input) in [("A1", "=TRUE()"), ("A2", "=1/0"), ("A3", "=TRUE()"), ("A4", "=1/0")] {
-            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
-        }
-        for (cell, input) in [("B3", "occupied"), ("B4", "occupied")] {
-            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        for (row, input) in (1..=9).zip(["=TRUE()", "=1/0", "WWW"].into_iter().cycle()) {
+            s.execute("cell.set", json!({"cell": format!("A{row}"), "input": input})).unwrap();
+            if row > 6 {
+                s.execute("cell.set", json!({"cell": format!("B{row}"), "input": "occupied"})).unwrap();
+            }
         }
         s.execute("home.columnWidth", json!({"cols": "A:A", "width": 24})).unwrap();
-        s.execute("home.fontSize", json!({"range": "A1:A4", "size": 24})).unwrap();
-        s.execute("home.alignLeft", json!({"range": "A1:A4"})).unwrap();
-        s.execute("home.wrapText", json!({"range": "A1:A4", "on": true})).unwrap();
-        s.execute("home.orientation", json!({"range": "A1:A4", "angle": 30})).unwrap();
+        s.execute("home.fontSize", json!({"range": "A1:A9", "size": 24})).unwrap();
+        s.execute("home.alignLeft", json!({"range": "A1:A9"})).unwrap();
+        s.execute("home.wrapText", json!({"range": "A4:A9", "on": true})).unwrap();
+        s.execute("home.orientation", json!({"range": "A1:A9", "angle": 30})).unwrap();
     });
 
-    for (text, cell, blank_neighbor, occupied_cell, occupied_neighbor) in [("TRUE", "A1", "B1", "A3", "B3"), ("#DIV/0!", "A2", "B2", "A4", "B4")] {
+    for (row, text) in [(1, "TRUE"), (2, "#DIV/0!"), (3, "WWW")] {
         let clips = text_clips(&h, text);
-        let cell = cell_rect(&h, cell);
-        let blank_neighbor = cell_rect(&h, blank_neighbor).shrink(1.0);
-        let occupied_cell = cell_rect(&h, occupied_cell);
-        let occupied_neighbor = cell_rect(&h, occupied_neighbor).shrink(1.0);
-        assert_eq!(clips.len(), 2, "one {text} shape is emitted for each tested row");
-        let blank_clip = clips
-            .iter()
-            .find(|r| r.intersect(cell).is_positive() && r.intersect(blank_neighbor).is_positive())
-            .expect("the empty-neighbor row's clip reaches the blank cell");
-        assert!(blank_clip.intersect(cell).is_positive(), "wrapped {text} keeps its own cell in the clip");
-        assert!(blank_clip.right() > blank_neighbor.left(), "30° Wrap Text lets {text}'s clip reach the blank neighbor");
-        let occupied_clip = clips
-            .iter()
-            .find(|r| r.intersect(occupied_cell).is_positive() && !r.intersect(occupied_neighbor).is_positive())
-            .expect("the occupied-neighbor row emits a cell-bounded clip");
-        assert!(occupied_clip.intersect(occupied_cell).is_positive(), "the occupied-row {text} shape reaches its own cell");
-        assert!(occupied_clip.right() <= occupied_neighbor.left() + 1.0, "the occupied neighbor blocks wrapped {text}");
+        assert_eq!(clips.len(), 3, "one {text} shape per row");
+        for (r, spills) in [(row, true), (row + 3, false), (row + 6, false)] {
+            let cell = cell_rect(&h, &format!("A{r}")).shrink(1.0);
+            let neighbour = cell_rect(&h, &format!("B{r}")).shrink(1.0);
+            let clip = clips.iter().find(|clip| clip.intersect(cell).is_positive()).expect("the text reaches its own cell");
+            assert_eq!(clip.intersect(neighbour).is_positive(), spills, "only unwrapped {text} can spill from A{r}");
+        }
     }
 }
 
