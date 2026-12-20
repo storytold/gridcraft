@@ -146,14 +146,18 @@ fn spellings(n: f64, sys: DateSystem) -> Vec<String> {
         let sec = if ms == 0 { format!("{s:02}") } else { format!("{s:02}.{}", format!("{ms:03}").trim_end_matches('0')) };
         let times = [format!("{h}:{mi:02}"), format!("{h}:{mi:02}:{sec}"), format!("{h12}:{mi:02} {ap}"), format!("{h12}:{mi:02}:{sec} {ap}")];
         let dates = [format!("{m}/{d}/{y}"), format!("{y:04}-{m:02}-{d:02}"), format!("{d}-{mon}-{y}"), format!("{d}-{mon}"), format!("{mon}-{y}")];
-        // Serial 0 is a real day in the 1904 system (1 January 1904).
-        if n >= 1.0 || sys == DateSystem::D1904 {
+        if n >= 1.0 {
             out.extend(dates.iter().cloned());
             if n.fract() != 0.0 {
                 out.extend(dates.iter().flat_map(|date| times.iter().map(move |t| format!("{date} {t}"))));
             }
         } else {
             out.extend(times.iter().cloned());
+            // Serial 0 is also a real day in the 1904 system (1 January 1904); a time still wins
+            // when the region read a time.
+            if sys == DateSystem::D1904 && n == 0.0 {
+                out.extend(dates.iter().cloned());
+            }
         }
         let total = (n * 24.0).floor();
         out.push(format!("{total}:{mi:02}:{sec}"));
@@ -873,6 +877,10 @@ mod tests {
         let fr = find("fr-FR").unwrap();
         let t = canonical_typed_input("1 janvier 1904", DateSystem::D1904, fr).unwrap();
         assert_eq!(parse_input(&t, DateSystem::D1904), parse_input_in("1 janvier 1904", DateSystem::D1904, fr));
+        // ... and midnight typed as a time stays a time there.
+        let ja = find("ja-JP").unwrap();
+        let t = canonical_typed_input("午前12:00", DateSystem::D1904, ja).unwrap();
+        assert_eq!(parse_input(&t, DateSystem::D1904), parse_input_in("午前12:00", DateSystem::D1904, ja));
         // `.` groups in de-DE, so `1.5e3` isn't 1 and 5e3; `1,5e3` is the German spelling of 1500.
         assert_eq!(c("1.5e3", "de-DE").as_deref(), Some("'1.5e3"));
         assert_eq!(c("1,5e3", "de-DE").map(|t| parse_input(&t, DateSystem::D1900).value), Some(Value::Number(1500.0)));
