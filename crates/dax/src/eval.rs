@@ -2560,6 +2560,11 @@ impl<'a> Evaluator<'a> {
                 }
                 let mut ops = Vec::new();
                 for (target_table, targets) in by_table {
+                    // Filtering a date dimension's relationship key clears the other inherited
+                    // filters of that date table (direct TREATAS matches a wrapped one).
+                    if targets.iter().any(|(_, column)| self.is_dimension_key(target_table, *column)) {
+                        ops.push(FilterOp::RemoveTable(target_table));
+                    }
                     if targets.len() > 1 {
                         let columns: Vec<usize> = targets.iter().map(|(_, column)| *column).collect();
                         let rows: Vec<Vec<ScalarKey>> = table
@@ -2661,7 +2666,9 @@ impl<'a> Evaluator<'a> {
                 let mut ops = Vec::new();
                 for (table_index, entries) in by_table {
                     let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
-                    if date_filter && columns.iter().any(|column| self.is_relationship_key(table_index, *column)) {
+                    if (date_filter && columns.iter().any(|column| self.is_relationship_key(table_index, *column)))
+                        || columns.iter().any(|column| self.is_dimension_key(table_index, *column))
+                    {
                         ops.push(FilterOp::RemoveTable(table_index));
                     }
                     if columns.len() > 1 {
@@ -2690,6 +2697,23 @@ impl<'a> Evaluator<'a> {
         self.model.relationships.iter().any(|relationship| {
             self.model.table_index(&relationship.to_table) == Some(table) && self.model.column_index(table, &relationship.to_column) == Some(column)
         })
+    }
+
+    /// Whether `column` of `table` is a date column and the key on the one side of a model
+    /// relationship (`Date[Date]`): a table filter on it clears the date table's other filters.
+    fn is_dimension_key(&self, table: usize, column: usize) -> bool {
+        let Some(model_table) = self.model.tables.get(table) else { return false };
+        let is_date = match model_table.columns.get(column).map(|declared| declared.data_type.as_deref()) {
+            Some(Some(kind)) => time_intelligence::is_date_type(kind.trim()),
+            Some(None) => model_table
+                .rows
+                .iter()
+                .filter_map(|row| row.get(column))
+                .find(|value| !value.is_blank())
+                .is_some_and(|value| matches!(value, Scalar::DateTime(_))),
+            None => false,
+        };
+        is_date && self.is_relationship_key(table, column)
     }
 
     /// Whether a filter expression supplies a date table: a time-intelligence range function, or a

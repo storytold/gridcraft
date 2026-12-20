@@ -472,11 +472,22 @@ fn filtered_treatas_calendar_filter_matches_direct_treatas() {
     let direct = evaluate_in(&model, "CALCULATE([Sales Amount], TREATAS({DATE(2023, 1, 10)}, 'Date'[Date]))", year(2024)).expect("direct TREATAS");
     let through_filter = evaluate_in(&model, "CALCULATE([Sales Amount], FILTER(TREATAS({DATE(2023, 1, 10)}, 'Date'[Date]), TRUE()))", year(2024))
         .expect("filtered TREATAS");
-    assert_eq!(direct, Scalar::Blank, "the inherited Year filter applies to the direct TREATAS");
+    assert_eq!(direct, Scalar::Decimal(10.0), "a TREATAS on the date key clears the inherited Year filter");
     assert_eq!(through_filter, direct, "FILTER over TREATAS keeps the same calendar restrictions");
-    // A row-preserving FILTER over a time-intelligence range function keeps date-window replacement.
+    // A plain table filter on the date key also clears the other date-table filters: the three
+    // candidate dates span January to March, so preserving the Month=3 filter would yield 400
+    // while clearing it gives the cumulative 800 through March 15.
     let mut march_2024 = year(2024);
     march_2024.set(DATE_TABLE, MONTH_COLUMN, [ScalarKey::from(&Scalar::Integer(3))]);
+    let cumulative = evaluate_in(
+        &model,
+        "CALCULATE([Sales Amount], FILTER(TREATAS({DATE(2024, 1, 5), DATE(2024, 2, 29), DATE(2024, 3, 15)}, 'Date'[Date]), \
+         'Date'[Date] <= MAX('Date'[Date])))",
+        march_2024.clone(),
+    )
+    .expect("cumulative date key filter");
+    assert_eq!(cumulative, Scalar::Decimal(800.0));
+    // A row-preserving FILTER over a time-intelligence range function keeps date-window replacement.
     let wrapped =
         evaluate_in(&model, "CALCULATE([Sales Amount], FILTER(PREVIOUSMONTH('Date'[Date]), TRUE()))", march_2024).expect("FILTER over PREVIOUSMONTH");
     assert_eq!(wrapped, Scalar::Decimal(300.0));

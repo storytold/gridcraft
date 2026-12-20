@@ -1034,6 +1034,9 @@ mod inner {
         let table = eval_table("SUMMARIZE(Sales, Products[Category], \"C\", SELECTEDVALUE(Products[Category]))").expect("related selectedvalue");
         assert_columns(&table, &["Category", "C"]);
         assert_eq!(table.rows, vec![vec![text("Devices"), text("Devices")], vec![text("Hardware"), text("Hardware")]]);
+        let counts = eval_table("SUMMARIZE(Sales, Products[Category], \"N\", COUNTROWS(Products))").expect("related countrows");
+        assert_columns(&counts, &["Category", "N"]);
+        assert_eq!(counts.rows, vec![vec![text("Devices"), int(1)], vec![text("Hardware"), int(1)]]);
     }
 
     #[test]
