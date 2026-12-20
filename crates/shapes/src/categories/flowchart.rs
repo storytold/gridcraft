@@ -183,9 +183,14 @@ fn magnetic_disk(w: f32, h: f32) -> Vec<Path> {
     vec![Path { points: body, closed: true, hole: false }, open(rim)]
 }
 
-/// `flowChartMagneticDrum`: a drum lying on its side.
+/// `flowChartMagneticDrum`: a drum lying on its side, with the inward end rim.
 fn magnetic_drum(w: f32, h: f32) -> Vec<Path> {
-    stadium(w, h, w / 6.0)
+    let r = w / 6.0;
+    let mut paths = stadium(w, h, r);
+    let mut rim = Vec::new();
+    push_arc(&mut rim, w - r, h / 2.0, r, r, FRAC_PI_2, PI);
+    paths.push(open(rim));
+    paths
 }
 
 /// `flowChartMagneticTape`: a circular tape loop with an angled tail.

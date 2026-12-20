@@ -416,12 +416,16 @@ pub(crate) fn picture_prims(rect: Bx, picture: &gridcraft_model::ChartPictureFil
         let rl0 = ((rect.y - oy) / th).floor() as i64;
         let rl1 = ((rect.bottom() - oy) / th).ceil() as i64;
         let cells = rk1.saturating_sub(rk0).max(0).saturating_mul(rl1.saturating_sub(rl0).max(0));
-        // The emitted bounds are always capped, so a grid that never fits is still bounded. When
-        // the grid does fit the cap cannot bite: each side is then at most `cells` wide.
-        k0 = rk0.max(-MAX_IMAGE_TILES);
-        k1 = rk1.min(MAX_IMAGE_TILES);
-        l0 = rl0.max(-MAX_IMAGE_TILES);
-        l1 = rl1.min(MAX_IMAGE_TILES);
+        // A grid that fits keeps its complete index range: clamping absolute indices at 256 would
+        // drop the last tile of an exactly 256-tile grid. Only an unfittable grid is capped.
+        if cells <= MAX_IMAGE_TILES {
+            (k0, k1, l0, l1) = (rk0, rk1, rl0, rl1);
+        } else {
+            k0 = rk0.max(-MAX_IMAGE_TILES);
+            k1 = rk1.min(MAX_IMAGE_TILES);
+            l0 = rl0.max(-MAX_IMAGE_TILES);
+            l1 = rl1.min(MAX_IMAGE_TILES);
+        }
         // The last step assigns the bounds the emitter uses, so it must not grow `tw` past them.
         if cells <= MAX_IMAGE_TILES || step == 63 {
             break;
