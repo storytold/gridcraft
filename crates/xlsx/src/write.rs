@@ -311,7 +311,7 @@ std::thread_local! {
 }
 
 /// The reader's ink-sheet record limits: (ink metadata rows, trace rows), with a test hook.
-fn ink_record_limits() -> (usize, usize) {
+pub(crate) fn ink_record_limits() -> (usize, usize) {
     #[cfg(test)]
     if let Some(limits) = INK_LIMITS_FOR_TEST.with(std::cell::Cell::get) {
         return limits;

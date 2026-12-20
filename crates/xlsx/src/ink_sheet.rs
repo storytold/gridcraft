@@ -598,10 +598,22 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
     wb.ink_textures = textures;
     let mut used: std::collections::HashSet<String> =
         wb.sheets.iter().flat_map(|s| s.shapes.iter()).filter_map(|s| s.ink.as_ref()?.key.clone()).collect();
+    let (_, max_trace_rows) = crate::write::ink_record_limits();
+    // Every promoted picture becomes an Ink shape, and the writer emits one trace row per shape
+    // (minting a fresh key when the picture's key is already held). Reserve those output rows
+    // before replacing a picture so a save cannot end up past the reader's trace-row limit.
+    let mut trace_keys: std::collections::HashSet<String> = wb
+        .sheets
+        .iter()
+        .flat_map(|s| s.shapes.iter())
+        .filter(|s| s.kind == ShapeKind::Ink && s.ink.is_some())
+        .map(crate::drawing::creation_id)
+        .collect();
     let mut outcome = RecoveryOutcome::default();
     let limit = recovered_bytes_limit();
     let mut recovered = 0usize;
     let mut over_budget = false;
+    let mut over_trace_rows = false;
     let mut deferred_keys = std::collections::BTreeSet::new();
     for sheet in wb.sheets.iter_mut() {
         let sheet = std::sync::Arc::make_mut(sheet);
@@ -624,13 +636,21 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             };
             let extras = ink.get(&key);
             let cost = recovery_bytes(trace, extras);
-            if recovered.saturating_add(cost) > limit {
+            let too_many_bytes = recovered.saturating_add(cost) > limit;
+            let too_many_traces = trace_keys.len() >= max_trace_rows;
+            if too_many_bytes || too_many_traces {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
                 deferred_keys.insert(key);
-                if !over_budget {
+                if too_many_bytes && !over_budget {
                     over_budget = true;
                     outcome.warnings.push(format!(
                         "the GridCraft ink sheet's traced fallback pictures would clone more than the {limit}-byte recovery budget; the pictures past it were kept as pictures"
+                    ));
+                }
+                if too_many_traces && !over_trace_rows {
+                    over_trace_rows = true;
+                    outcome.warnings.push(format!(
+                        "the GridCraft ink sheet's traced fallback pictures would add more trace rows than the {max_trace_rows} the reader restores; the pictures past it were kept as pictures"
                     ));
                 }
                 kept.push(image);
@@ -662,13 +682,17 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             if let Some(extras) = extras {
                 apply_extras(&mut shape, extras);
             }
-            if !used.insert(key.clone())
-                && let Some(ink) = shape.ink.as_mut()
-            {
+            let shape_key = if used.insert(key.clone()) {
+                key.clone()
+            } else {
                 let fresh = gridcraft_model::ink_creation_id_free(|k| used.contains(k));
-                ink.key = Some(fresh.clone());
-                used.insert(fresh);
-            }
+                used.insert(fresh.clone());
+                if let Some(ink) = shape.ink.as_mut() {
+                    ink.key = Some(fresh.clone());
+                }
+                fresh
+            };
+            trace_keys.insert(shape_key);
             sheet.shapes.push(shape);
         }
         sheet.images = kept;
@@ -691,6 +715,12 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
             return Err(IoError::TooLarge(format!("the GridCraft ink sheet's deferred recovery records exceed the {deferred_limit}-byte budget")));
         }
         if let Some(trace) = trace {
+            if !trace_keys.contains(&key) && trace_keys.len() >= max_trace_rows {
+                return Err(IoError::TooLarge(format!(
+                    "the GridCraft ink sheet's deferred recovery records would add more trace rows than the {max_trace_rows} the reader restores"
+                )));
+            }
+            trace_keys.insert(key.clone());
             deferred.traces.insert(key.clone(), trace);
         }
         if let Some(mut extras) = extras {

@@ -915,6 +915,53 @@ fn a_refused_duplicate_key_picture_keeps_its_deferred_record() {
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 }
 
+/// Promoting fallback pictures reserves one writer trace row per promotion: at a one-trace
+/// writer limit a duplicate-key picture stays a picture, its trace is deferred, and the save
+/// still fits the limit instead of failing on trace count.
+#[test]
+fn picture_promotion_reserves_writer_trace_rows() {
+    let key = "{11111111-2222-3333-4444-555555555555}";
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.shapes.push(ink_shape(1, key));
+        sheet.shapes.push(ink_shape(2, key));
+    }
+    let bytes = write_xlsx(&wb).expect("writes");
+    let legacy = legacy_picture_save(&bytes);
+    {
+        let _limits = InkRecordLimits::set(usize::MAX, 1);
+        let (back, report) = read_xlsx(&legacy).expect("reads");
+        assert_eq!(back.sheets[0].shapes.len(), 1, "one promotion fits the one trace row");
+        assert_eq!(back.sheets[0].images.len(), 1, "the second picture stays a picture");
+        assert!(report.warnings.iter().any(|w| w.contains("trace rows")), "{:?}", report.warnings);
+        write_xlsx(&back).expect("saving at the trace-row limit succeeds with the deferred trace");
+    }
+    let (again, _) = read_xlsx(&legacy).expect("reopens at the default trace-row limit");
+    assert_eq!(again.sheets[0].shapes.len(), 2);
+}
+
+/// With distinct keys and no trace row left for a deferred record, the open is refused instead of
+/// producing a workbook whose save would exceed the reader's trace-row limit.
+#[test]
+fn promotion_and_deferred_trace_past_the_limit_refuses_the_open() {
+    let keys = ["{11111111-2222-3333-4444-555555555555}", "{22222222-2222-3333-4444-555555555555}"];
+    let mut wb = Workbook::new();
+    {
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        sheet.shapes.push(ink_shape(1, keys[0]));
+        sheet.shapes.push(ink_shape(2, keys[1]));
+    }
+    let bytes = write_xlsx(&wb).expect("writes");
+    let legacy = legacy_picture_save(&bytes);
+    {
+        let _limits = InkRecordLimits::set(usize::MAX, 1);
+        let err = read_xlsx(&legacy).expect_err("a second distinct trace row cannot be reserved");
+        assert!(matches!(err, crate::IoError::TooLarge(_)), "{err}");
+        assert!(err.to_string().contains("trace rows"), "{err}");
+    }
+}
+
 /// The deferred budget is checked against the serialized JSON length, not only the raw estimate:
 /// control characters escape to six bytes each, pushing the stored payload over the limit.
 #[test]
