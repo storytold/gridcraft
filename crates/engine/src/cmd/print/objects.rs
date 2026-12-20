@@ -322,6 +322,8 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let (dx, dy) = (px - cx, py - cy);
         [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs]
     };
+    // A replacement card fills the projected boundary, so its outline waits until after the card.
+    let mut projected_stroke: Option<(Vec<[f32; 2]>, ([u8; 3], f32))> = None;
     match shp.kind {
         ShapeKind::Ellipse => {
             let pts: Vec<[f32; 2]> = (0..72)
@@ -363,7 +365,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             if replaced {
                 if let (Some(stroke), Some(rot)) = (line, rotation) {
                     let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| turn(rotate_card(p, [cx, cy], (rot.x, rot.y, rot.z))));
-                    pg.polygon(&pts, None, Some(stroke));
+                    projected_stroke = Some((pts, stroke));
                 }
             } else {
                 let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(turn);
@@ -397,6 +399,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         // The shape's own rotation is applied to the extruded faces, not before they are extruded:
         // the extruder's depth offset is view-space, so rotating first would turn the offset too.
         draw_card_3d(pg, td, base, depth, rotated, &outline, &turn);
+    }
+    if let Some((pts, stroke)) = projected_stroke {
+        pg.polygon(&pts, None, Some(stroke));
     }
     if shp.text.is_empty() {
         *reserve = reserve.saturating_sub(own_room);
@@ -585,7 +590,9 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
     let outlined = fm.text_outline.is_some() || wordart_3d;
     let frame = fm.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox | ShapeKind::Equation));
     let card = shp.format.three_d.is_some() && (!frame || !matches!(shp.fill, gridcraft_model::Color::Auto));
-    let outline_copies = if outlined { if card { 8 } else { 1 } } else { 0 };
+    // Only a hollow WordArt without a card is one stroked run; every other outlined text draws
+    // the eight filled copies.
+    let outline_copies = if outlined { if wordart_3d && !card { 1 } else { 8 } } else { 0 };
     let copies = 1 + usize::from(fm.text_shadow.is_some()) + outline_copies;
     lines.iter().take(500).map(|l| text_room(&l.text).saturating_mul(copies)).sum()
 }
@@ -746,12 +753,13 @@ mod tests {
         };
         let plain = required_text_room(&shp, 200.0, 1.0, 1.0);
         shp.format.text_shadow = Some(gridcraft_model::Color::Rgb(0));
-        // An explicit fill makes a card, so the outline is the eight filled copies.
+        // A 3-D format plus an explicit fill makes a card, so the outline is eight filled copies.
+        shp.format.three_d = Some(gridcraft_model::Shape3d::default());
         shp.fill = gridcraft_model::Color::Rgb(0x112233);
         shp.format.text_outline = Some((gridcraft_model::Color::Rgb(0), 1.0));
         let decorated = required_text_room(&shp, 200.0, 1.0, 1.0);
         assert_eq!(decorated, plain * 10, "the shadow and eight outline copies hold their page room");
-        // No card: the outline is one stroked run, not eight fills.
+        // A hollow WordArt with no card is one stroked run, not eight fills.
         let mut hollow = shp.clone();
         hollow.fill = gridcraft_model::Color::Auto;
         let stroked = required_text_room(&hollow, 200.0, 1.0, 1.0);
