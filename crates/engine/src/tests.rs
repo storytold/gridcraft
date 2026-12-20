@@ -8099,15 +8099,18 @@ fn a_script_cannot_change_the_session_data_model() {
     s.execute("automate.newScript", json!({"name": "load", "commands": [{"command": "dataModel.load", "params": {"json": model}}]})).unwrap();
     s.execute("automate.trustScripts", json!({"trusted": true})).unwrap();
     let err = s.execute("automate.runScript", json!({"name": "load"})).expect_err("script loading a model inline");
-    assert!(err.to_string().contains("dataModel.load"), "{err}");
+    assert!(err.to_string().contains("scripts can't run `dataModel.load`"), "{err}");
     assert!(s.dax_model.is_none(), "the script did not replace the session model");
+    // With a model loaded, the edit script must be refused by the script guard, not by has_model.
+    s.execute("dataModel.load", json!({"json": model})).expect("load model");
     s.execute(
         "automate.newScript",
         json!({"name": "edit", "commands": [{"command": "dataModel.addMeasure", "params": {"name": "M", "formula": "1", "table": "Sales"}}]}),
     )
     .unwrap();
     let err = s.execute("automate.runScript", json!({"name": "edit"})).expect_err("script editing the session model");
-    assert!(err.to_string().contains("dataModel.addMeasure"), "{err}");
+    assert!(err.to_string().contains("scripts can't run `dataModel.addMeasure`"), "{err}");
+    assert!(s.dax_model.as_ref().is_some_and(|model| model.measure_index("M").is_none()), "the script must not add the measure");
 }
 
 #[test]

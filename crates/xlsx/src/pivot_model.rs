@@ -2077,6 +2077,29 @@ fn attach_model_pivot_view(
     report: ReportView<'_>,
     model_data: Option<&[u8]>,
 ) -> Result<(), IoError> {
+    let Some(model_data) = model_data else {
+        return attach_model_pivot_inner(wb, sheet, location, spec, report, None);
+    };
+    // A replacement model can fit MAX_KEPT_PART and still exceed the reader's whole keep budget
+    // once the workbook's other retained content is counted. Build on a copy and reopen the exact
+    // serialized output before making it the caller's workbook, so a package that would lose its
+    // model on the next open is refused here instead of after attachment.
+    let mut candidate = wb.clone();
+    attach_model_pivot_inner(&mut candidate, sheet, location, spec, report, Some(model_data))?;
+    let bytes = crate::write_xlsx(&candidate)?;
+    crate::check_model_preservation(&bytes)?;
+    *wb = candidate;
+    Ok(())
+}
+
+fn attach_model_pivot_inner(
+    wb: &mut Workbook,
+    sheet: &str,
+    location: CellRef,
+    spec: &ModelPivotSpec,
+    report: ReportView<'_>,
+    model_data: Option<&[u8]>,
+) -> Result<(), IoError> {
     // Excel ignores a PivotTable whose `cacheId` is 0 (it loads the model but never shows the
     // pivot), so a caller's placeholder id is clamped instead of failing; a real id is kept as is.
     let mut spec = spec.clone();

@@ -282,27 +282,58 @@ struct ExistingAccess {
     acl: Option<Vec<u8>>,
 }
 
-/// Reads the existing destination's owner, group, mode and (on Linux) POSIX access ACL, or
-/// `None` when the destination does not exist. A non-regular destination (including a symlink) is
-/// refused: replacing it would not preserve the file it named.
+/// Opens the destination without following symlinks, so a replacement planted in the output
+/// directory cannot supply the access policy copied onto the published file.
+#[cfg(target_os = "linux")]
+fn open_destination_nofollow(target: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Linux O_NOFOLLOW: an open of a symlink fails with ELOOP instead of resolving its target.
+    const O_NOFOLLOW: i32 = 0o400000;
+    match std::fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(target) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.raw_os_error() == Some(40) => {
+            Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the output path is not a regular file; refusing in-place publication"))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Reads the existing destination's owner, group, mode and (on Linux) POSIX access ACL from one
+/// descriptor, or `None` when the destination does not exist. A non-regular destination
+/// (including a symlink) is refused: replacing it would not preserve the file it named.
 #[cfg(unix)]
 fn existing_access(target: &std::path::Path) -> std::io::Result<Option<ExistingAccess>> {
     use std::os::unix::fs::MetadataExt;
-    let metadata = match std::fs::symlink_metadata(target) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if !metadata.file_type().is_file() {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the output path is not a regular file; refusing in-place publication"));
-    }
     #[cfg(target_os = "linux")]
-    let acl = {
+    let (metadata, acl) = {
         use xattr::FileExt;
-        std::fs::File::open(target)?.get_xattr("system.posix_acl_access")?
+        let Some(file) = open_destination_nofollow(target)? else { return Ok(None) };
+        let metadata = file.metadata()?;
+        if !metadata.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the output path is not a regular file; refusing in-place publication",
+            ));
+        }
+        let acl = file.get_xattr("system.posix_acl_access")?;
+        (metadata, acl)
     };
     #[cfg(not(target_os = "linux"))]
-    let acl = None;
+    let (metadata, acl) = {
+        let metadata = match std::fs::symlink_metadata(target) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !metadata.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "the output path is not a regular file; refusing in-place publication",
+            ));
+        }
+        (metadata, None)
+    };
     Ok(Some(ExistingAccess { uid: metadata.uid(), gid: metadata.gid(), mode: metadata.mode() & 0o7777, acl }))
 }
 
@@ -330,7 +361,8 @@ fn apply_existing_access(file: &std::fs::File, existing: Option<&ExistingAccess>
             "cannot preserve the destination's group; refusing in-place publication",
         ));
     }
-    file.set_permissions(std::fs::Permissions::from_mode(existing.mode))?;
+    // Apply or clear the access ACL before widening the mode: on Linux the mode's group bits are
+    // the ACL mask, so an inherited entry must not become effective while the mode is set first.
     #[cfg(target_os = "linux")]
     {
         use xattr::FileExt;
@@ -338,7 +370,11 @@ fn apply_existing_access(file: &std::fs::File, existing: Option<&ExistingAccess>
             match &existing.acl {
                 Some(acl) => file.set_xattr("system.posix_acl_access", acl)?,
                 None => {
-                    let _ = file.remove_xattr("system.posix_acl_access");
+                    if let Err(error) = file.remove_xattr("system.posix_acl_access")
+                        && error.raw_os_error() != Some(61)
+                    {
+                        return Err(error);
+                    }
                 }
             }
             if file.get_xattr("system.posix_acl_access")? != existing.acl {
@@ -347,6 +383,17 @@ fn apply_existing_access(file: &std::fs::File, existing: Option<&ExistingAccess>
                     "cannot preserve the destination's access ACL; refusing in-place publication",
                 ));
             }
+        }
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(existing.mode))?;
+    #[cfg(target_os = "linux")]
+    {
+        use xattr::FileExt;
+        if file.get_xattr("system.posix_acl_access")? != existing.acl {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "cannot preserve the destination's access ACL; refusing in-place publication",
+            ));
         }
     }
     if file.metadata()?.mode() & 0o7777 != existing.mode {
@@ -819,6 +866,24 @@ mod tests {
         std::fs::remove_dir_all(&directory)?;
         Ok(())
     }
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_output_is_refused_for_in_place_publication() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-symlink-output-{}", std::process::id()));
+        std::fs::create_dir_all(&directory)?;
+        let target = directory.join("real.xlsx");
+        let link = directory.join("link.xlsx");
+        std::fs::write(&target, b"old")?;
+        std::os::unix::fs::symlink(&target, &link)?;
+        let error = write_atomically(link.to_str().ok_or("temporary path is not UTF-8")?, b"new").expect_err("a symlink output is refused");
+        #[cfg(target_os = "linux")]
+        assert!(error.contains("not a regular file"), "{error}");
+        assert_eq!(std::fs::read(&target)?, b"old", "the symlink target is untouched");
+        assert!(std::fs::symlink_metadata(&link)?.file_type().is_symlink(), "the link is not replaced");
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_temporary_this_process_created_publishes() -> Result<(), Box<dyn std::error::Error>> {

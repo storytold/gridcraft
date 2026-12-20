@@ -2123,6 +2123,22 @@ mod tests {
     }
 
     #[test]
+    fn recorded_scripts_omit_steps_playback_refuses_and_report_them() {
+        let (path, dir) = write_model("record-boundary", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("automate.recordActions", json!({})).expect("start recording");
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load model");
+        s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).expect("edit");
+        let saved = s.execute("automate.recordActions", json!({"stop": true, "name": "OnlyCell"})).expect("save script");
+        assert_eq!(saved["steps"], json!(1), "{saved}");
+        assert_eq!(saved["skipped"], json!(["dataModel.load"]), "{saved}");
+        // The saved script plays back: the refused step was not left behind to stop the run.
+        s.execute("automate.runScript", json!({"name": "OnlyCell"})).expect("recorded script runs");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn inline_model_loads_stay_out_of_the_journal_and_recordings() {
         let (path, dir) = write_model("journal-load", SALES_MODEL);
         let mut s = Session::new();
@@ -2140,6 +2156,19 @@ mod tests {
         assert_eq!(recording.steps[0].id, "dataModel.load");
         assert!(recording.steps[0].params.get("path").is_some_and(|v| v.is_string()), "{:?}", recording.steps[0].params);
         assert!(s.journal.iter().any(|(id, p)| id == "dataModel.load" && p.get("path").is_some_and(|v| v.is_string())), "{:?}", s.journal);
+
+        // An ignored non-string json beside a valid path is not retained in the journal or a
+        // recording, while the path still replays the same load.
+        s.start_recording();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy(), "json": 123})).expect("path load with ignored json");
+        let recording = s.stop_recording().expect("recording");
+        let step = recording.steps.last().expect("path load recorded");
+        assert_eq!(step.id, "dataModel.load");
+        assert!(step.params.get("path").is_some_and(|v| v.is_string()), "{:?}", step.params);
+        assert!(step.params.get("json").is_none() && step.params.get("model").is_none(), "{:?}", step.params);
+        let (_, journaled) = s.journal.iter().rev().find(|(id, _)| id == "dataModel.load").expect("path load journaled");
+        assert!(journaled.get("path").is_some_and(|v| v.is_string()), "{journaled:?}");
+        assert!(journaled.get("json").is_none() && journaled.get("model").is_none(), "{journaled:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

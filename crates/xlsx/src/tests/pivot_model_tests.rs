@@ -751,6 +751,32 @@ fn a_supplied_model_replaces_the_declared_noncanonical_target() {
 }
 
 #[test]
+fn attaching_a_model_that_breaks_the_keep_budget_refuses_before_changing_the_workbook() {
+    let mut wb = workbook();
+    let preserved = wb.preserved.get_or_insert_with(|| Arc::new(Preserved::default()));
+    Arc::make_mut(preserved).rels.push(PreservedRel {
+        id: "rId8".into(),
+        rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml".into(),
+        target: "customXml/item1.xml".into(),
+        external: false,
+    });
+    Arc::make_mut(preserved).parts.push(PreservedPart {
+        name: "customXml/item1.xml".into(),
+        content_type: "application/xml".into(),
+        data: Arc::from(vec![b'x'; 200]),
+        ..Default::default()
+    });
+    let before = wb.preserved.clone();
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(300));
+    let model = vec![b'm'; 200];
+    let result = attach_model_pivot(&mut wb, "Data", at("A3"), &spec(), &report(), Some(&model));
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
+    let error = result.expect_err("a replacement model past the aggregate keep budget must be refused");
+    assert!(matches!(error, IoError::DroppedPart { .. }), "unexpected error: {error:?}");
+    assert_eq!(wb.preserved, before, "a refused attachment leaves the workbook untouched");
+}
+
+#[test]
 fn a_supplied_model_refuses_ambiguous_declared_targets() {
     let ty = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData";
     let rel = |id: &str, target: &str| PreservedRel { id: id.into(), rel_type: ty.into(), target: target.into(), external: false };

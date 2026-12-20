@@ -124,12 +124,24 @@ pub fn journal_params(params: &Json) -> Json {
 /// The params a command contributes to the journal and to a recording, or `None` when the step
 /// must not be kept at all.
 ///
-/// `dataModel.load` with an inline payload (`json` or `model`) is omitted: its params can hold
-/// the whole model, and removing just the payload would turn a replay into a load from `path`,
-/// a different input. Secret params are left out as [`journal_params`] does.
+/// `dataModel.load` with an effective inline payload (`json` as a string, or a non-null `model`)
+/// is omitted: its params can hold the whole model, and removing just the payload would turn a
+/// replay into a load from `path`, a different input. When the loader would use `path` instead
+/// (including an ignored non-string `json`), the payload-bearing fields are removed and the
+/// `path` is kept, so replay selects the same source. Secret params are left out as
+/// [`journal_params`] does.
 pub fn recorded_params(id: &str, params: &Json) -> Option<Json> {
-    if id == "dataModel.load" && (params.get("json").and_then(Json::as_str).is_some() || params.get("model").is_some_and(|value| !value.is_null())) {
-        return None;
+    if id == "dataModel.load" {
+        let inline = params.get("json").and_then(Json::as_str).is_some() || params.get("model").is_some_and(|value| !value.is_null());
+        if inline {
+            return None;
+        }
+        let mut cleaned = journal_params(params);
+        if let Json::Object(map) = &mut cleaned {
+            map.remove("json");
+            map.remove("model");
+        }
+        return Some(cleaned);
     }
     Some(journal_params(params))
 }
