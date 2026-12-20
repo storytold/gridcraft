@@ -32,12 +32,13 @@ fn preview_gradient(g: &GradientFill, extra: &[usize]) -> GradientFill {
         return GradientFill::new(g.kind, g.stops.clone());
     }
     let last = g.stops.len() - 1;
-    let mut picked: Vec<GradientStop> = (0..MAX_PREVIEW_STOPS).map(|i| g.stops[i * last / (MAX_PREVIEW_STOPS - 1)]).collect();
-    for &i in extra {
-        if let Some(stop) = g.stops.get(i) {
-            picked.push(*stop);
-        }
-    }
+    // Keep source order: the preview's stable sort then leaves stops that share a position in
+    // the same order as the stored fill, instead of moving an appended edited stop after them.
+    let mut indices: Vec<usize> = (0..MAX_PREVIEW_STOPS).map(|i| i * last / (MAX_PREVIEW_STOPS - 1)).collect();
+    indices.extend(extra.iter().copied().filter(|i| *i < g.stops.len()));
+    indices.sort_unstable();
+    indices.dedup();
+    let picked: Vec<GradientStop> = indices.into_iter().map(|i| g.stops[i]).collect();
     GradientFill::new(g.kind, picked)
 }
 
@@ -600,4 +601,20 @@ fn dialog_style_patch(mut style: serde_json::Value) -> serde_json::Value {
         }
     }
     style
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An edited stop that shares its position with a sampled stop keeps source order, as the
+    /// stored fill does after its stable sort.
+    #[test]
+    fn preview_keeps_source_order_at_a_shared_position() {
+        let stops: Vec<GradientStop> = (0..65).map(|i| GradientStop { position: (i as f64 / 64.0).min(0.5), color: CellColor::Rgb(i) }).collect();
+        let g = GradientFill::new(GradientKind::Linear { degree: 0.0 }, stops);
+        let preview = preview_gradient(&g, &[63]);
+        let tail: Vec<u32> = preview.stops.iter().rev().take(2).map(|s| if let CellColor::Rgb(v) = s.color { v } else { u32::MAX }).collect();
+        assert_eq!(tail, vec![64, 63], "the sampled blue 64 stays before the edited red 63");
+    }
 }
