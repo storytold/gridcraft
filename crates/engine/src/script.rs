@@ -606,6 +606,16 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "Table.delete" => {
             let table = table_info(s, params)?;
+            // Clearing a protected sheet can fail after the conversion; refuse before changing
+            // anything so a caught error cannot leave the table object removed on its own.
+            let protected = table["worksheet"]
+                .as_str()
+                .and_then(|name| s.doc().ok().and_then(|d| d.wb.sheet_index(name)))
+                .and_then(|index| s.doc().ok().and_then(|d| d.wb.sheets.get(index)))
+                .is_some_and(|sh| sh.is_protected());
+            if protected {
+                return Err(BridgeError::engine("Table.delete cannot clear a protected worksheet; unprotect it or delete the range instead"));
+            }
             // Remove the table (and its filter) first, then clear its range: converting first also
             // drops the filter, so the clear reaches rows a filter was hiding, and it removes the
             // table look the conversion writes instead of leaving it on blank cells.

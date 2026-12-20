@@ -380,17 +380,22 @@ impl ScriptStore {
         let now = now_millis();
         let existing = records.iter().position(|r| r.name.eq_ignore_ascii_case(name));
         if let Some(expected) = expected_id {
-            match existing {
-                Some(_) if expected.is_empty() => {
+            if expected.is_empty() {
+                // A new draft must not replace another window's script of the same name.
+                if existing.is_some() {
                     return Err(StoreError::Invalid(format!("a script called `{name}` already exists; choose another name")));
                 }
-                Some(i) if records[i].id != expected => {
+            } else {
+                // The selected record must still exist, independently of the destination name
+                // (a rename to an unused name is allowed).
+                if !records.iter().any(|r| r.id == expected) {
+                    return Err(StoreError::Invalid("the selected script no longer exists; save it under a new name".into()));
+                }
+                if let Some(i) = existing
+                    && records[i].id != expected
+                {
                     return Err(StoreError::Invalid(format!("`{name}` changed in another window; reload it before saving")));
                 }
-                None if !expected.is_empty() => {
-                    return Err(StoreError::Invalid("the script no longer exists; save it under a new name".into()));
-                }
-                _ => {}
             }
         }
         let record = match existing {
@@ -823,10 +828,18 @@ mod tests {
         assert_eq!(a.id, "band");
         let error = s.save_checked("Band", &code("2"), Some("")).unwrap_err().to_string();
         assert!(error.contains("already exists"), "{error}");
-        let error = s.save_checked("Band", &code("2"), Some("other")).unwrap_err().to_string();
+        let error = s.save_checked("Band", &code("2"), Some("missing")).unwrap_err().to_string();
+        assert!(error.contains("no longer exists"), "{error}");
+        let other = s.save("Other", &code("9")).unwrap();
+        let error = s.save_checked("Other", &code("2"), Some(&a.id)).unwrap_err().to_string();
         assert!(error.contains("changed"), "{error}");
         s.save_checked("Band", &code("2"), Some(&a.id)).unwrap();
-        assert!(s.list().unwrap()[0].code.contains("setValue(2)"));
+        assert!(s.list().unwrap().iter().any(|r| r.id == a.id && r.code.contains("setValue(2)")));
+        // Renaming the selected record to an unused name is allowed and creates that name.
+        let renamed = s.save_checked("Third", &code("3"), Some(&a.id)).unwrap();
+        assert_eq!(renamed.name, "Third");
+        assert_eq!(s.list().unwrap().len(), 3);
+        assert!(s.list().unwrap().iter().any(|r| r.id == other.id));
     }
 
     #[test]

@@ -391,20 +391,7 @@ fn regex_starts(previous: Option<char>, word: &str, postfix: bool, after_control
             "([{=,:;!&|?+-*%<>~^".contains(c)
                 || matches!(
                     word,
-                    "return"
-                        | "typeof"
-                        | "case"
-                        | "delete"
-                        | "void"
-                        | "in"
-                        | "of"
-                        | "new"
-                        | "throw"
-                        | "else"
-                        | "do"
-                        | "instanceof"
-                        | "yield"
-                        | "await"
+                    "return" | "typeof" | "case" | "delete" | "void" | "in" | "new" | "throw" | "else" | "do" | "instanceof" | "yield" | "await"
                 )
         }
     }
@@ -438,6 +425,8 @@ mod tests {
         assert!(check("function main() { const d = (1 + 2) / 2; const x = {of: 4}; const n = x.of / 2; }").is_ok());
         // A method named `if` is a property call, not a control condition.
         assert!(check("function main() { const x = {if() { return 4; }}; const n = x.if() / 2; }").is_ok());
+        // An identifier named `of` is not the keyword, even across a comment.
+        assert!(check("const of = 4; function main() { const n = of/*gap*/ / 2; }").is_ok());
     }
 
     #[test]

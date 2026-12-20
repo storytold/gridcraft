@@ -263,7 +263,9 @@ fn has_main(body: &str) -> bool {
     let mut compact = String::with_capacity(body.len());
     let mut chars = body.chars().peekable();
     let mut previous: Option<char> = None;
+    let mut before_previous: Option<char> = None;
     let mut word = String::new();
+    let mut word_property = false;
     let mut gap = false;
     while let Some(c) = chars.next() {
         match c {
@@ -288,7 +290,7 @@ fn has_main(body: &str) -> bool {
             }
             // A regex literal is not a string: keep it whole so a quote inside it does not hide
             // the function after it.
-            '/' if regex_starts(previous, &word) => {
+            '/' if regex_starts(previous, before_previous, &word, word_property) => {
                 compact.push('/');
                 let mut class = false;
                 while let Some(n) = chars.next() {
@@ -306,8 +308,10 @@ fn has_main(body: &str) -> bool {
                         _ => {}
                     }
                 }
+                before_previous = previous;
                 previous = Some('/');
                 word.clear();
+                word_property = false;
                 gap = false;
             }
             // A comment marker inside a literal is text, not a comment: keep the literal whole.
@@ -325,23 +329,28 @@ fn has_main(body: &str) -> bool {
                         break;
                     }
                 }
+                before_previous = previous;
                 previous = Some(quote);
                 word.clear();
+                word_property = false;
                 gap = false;
             }
             c if c.is_whitespace() => gap = true,
             c => {
                 compact.push(c);
                 if c.is_alphanumeric() || c == '_' || c == '$' {
-                    if gap {
+                    if gap || word.is_empty() {
                         word.clear();
+                        word_property = previous == Some('.');
                         gap = false;
                     }
                     word.push(c);
                 } else {
                     word.clear();
+                    word_property = false;
                     gap = false;
                 }
+                before_previous = previous;
                 previous = Some(c);
             }
         }
@@ -351,7 +360,10 @@ fn has_main(body: &str) -> bool {
 
 /// Whether a `/` after this token starts a regex literal (the places JavaScript allows an
 /// expression), used only to keep literals whole while looking for `main`.
-fn regex_starts(previous: Option<char>, word: &str) -> bool {
+fn regex_starts(previous: Option<char>, before_previous: Option<char>, word: &str, word_property: bool) -> bool {
+    if word_property || (matches!(previous, Some('+' | '-')) && before_previous == previous) {
+        return false;
+    }
     match previous {
         None => true,
         Some(c) => {
@@ -459,6 +471,12 @@ mod tests {
     fn a_regex_literal_does_not_hide_main() {
         let body = "const pattern = /\"/;\nfunction main() {}\n";
         assert!(has_main(body), "a quote inside a regex literal must not swallow the function");
+    }
+
+    #[test]
+    fn division_after_a_property_or_postfix_is_not_a_regex() {
+        assert!(has_main("const obj={of:4}; const n=obj.of / 2; function main(){}"));
+        assert!(has_main("let i=4; const n=i++ / 2; function main(){}"));
     }
 
     #[test]
