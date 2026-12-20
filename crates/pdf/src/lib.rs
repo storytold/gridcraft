@@ -996,16 +996,8 @@ impl Page {
 
     /// A text outline drawn as a stroke (`1 Tr`) in artifact scope: one run, no filled interior,
     /// unlike offset filled copies.
-    pub fn text_transformed_stroked_artifact(
-        &mut self,
-        at: Affine,
-        size: f32,
-        font: Font,
-        color: Rgb,
-        width: f32,
-        text: &str,
-        direction: TextDirection,
-    ) {
+    pub fn text_transformed_stroked_artifact(&mut self, at: Affine, size: f32, font: Font, stroke: (Rgb, f32), text: &str, direction: TextDirection) {
+        let (color, width) = stroke;
         if text.is_empty() || !width.is_finite() || width <= 0.0 {
             return;
         }
