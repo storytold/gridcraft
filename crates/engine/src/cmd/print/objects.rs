@@ -667,7 +667,8 @@ struct TextExtrusion {
 
 fn text_extrusion(td: &gridcraft_model::Shape3d, base: [u8; 3], scale: f32) -> Option<TextExtrusion> {
     use craft_drawingml::chart3d::render;
-    let depth = (td.format.extrusion_height.unwrap_or(6.0) * scale).clamp(0.0, 200.0);
+    // The accepted depth, as the card and canvas draw it; the step cap bounds the copy count.
+    let depth = (td.format.extrusion_height.unwrap_or(6.0) * scale).max(0.0);
     if depth <= 0.0 {
         return None;
     }
@@ -765,5 +766,14 @@ mod tests {
         hollow.fill = gridcraft_model::Color::Auto;
         let stroked = required_text_room(&hollow, 200.0, 1.0, 1.0);
         assert!(stroked < decorated, "a stroked outline reserves less than eight filled copies");
+    }
+
+    #[test]
+    fn text_extrusion_uses_the_accepted_depth() {
+        let td = gridcraft_model::Shape3d { format: gridcraft_model::Sp3d { extrusion_height: Some(300.0), ..Default::default() }, scene: None };
+        let ext = text_extrusion(&td, [0, 0, 0], 1.0).expect("a positive depth extrudes");
+        assert_eq!(ext.dy, 300.0, "the accepted depth is not capped");
+        assert_eq!(ext.dx, 105.0);
+        assert_eq!(ext.steps, 24, "the step cap bounds the copy count");
     }
 }
