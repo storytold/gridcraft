@@ -349,7 +349,7 @@ impl Ctx<'_> {
         let format = self.format.text_style(role);
         let text = if format.caps.unwrap_or(false) { s.to_uppercase() } else { s.to_string() };
         let size = format.size.unwrap_or(size);
-        self.text_picture(x, y, &text, size, align, valign, format.picture.as_ref());
+        self.text_picture(x, y, &text, size, align, valign, format.picture.as_ref(), &format, format.bold.unwrap_or(false));
         self.text_prim(Prim::Text {
             x,
             y,
@@ -439,7 +439,7 @@ impl Ctx<'_> {
                 .unwrap_or(color)
         });
         if let Some(surface) = surface {
-            let w = self.tw_weight(&text, size, bold) + 4.0;
+            let w = self.tw_styled(&text, size, bold, &style) + 4.0;
             let h = size * 1.3 + 2.0;
             let x0 = x - match align {
                 HAlign::Left => 0.0,
@@ -477,7 +477,7 @@ impl Ctx<'_> {
                 effects::overlay(&shape, backdrop, &surface.effects)
             });
         }
-        self.text_picture(x, y, &text, size, align, valign, style.picture.as_ref());
+        self.text_picture(x, y, &text, size, align, valign, style.picture.as_ref(), &style, bold);
         self.text_prim(Prim::Text {
             x,
             y,
@@ -562,9 +562,20 @@ impl Ctx<'_> {
     /// Paints a text role's picture fill behind its text box (the glyphs themselves cannot take a
     /// picture fill, so the image covers the box the text spans).
     #[allow(clippy::too_many_arguments)]
-    fn text_picture(&mut self, x: f32, y: f32, s: &str, size: f32, align: HAlign, valign: VAlign, picture: Option<&ChartPictureFill>) {
+    fn text_picture(
+        &mut self,
+        x: f32,
+        y: f32,
+        s: &str,
+        size: f32,
+        align: HAlign,
+        valign: VAlign,
+        picture: Option<&ChartPictureFill>,
+        format: &gridcraft_model::ChartTextFormat,
+        bold: bool,
+    ) {
         let Some(picture) = picture else { return };
-        let w = self.tw(s, size);
+        let w = self.tw_styled(s, size, bold, format);
         if w <= 0.0 {
             return;
         }
@@ -596,12 +607,14 @@ impl Ctx<'_> {
         valign: VAlign,
         picture: Option<&ChartPictureFill>,
         rotation: f32,
+        format: &gridcraft_model::ChartTextFormat,
+        bold: bool,
     ) {
         let Some(picture) = picture else { return };
         if rotation.abs() < 1e-6 {
-            return self.text_picture(x, y, s, size, align, valign, Some(picture));
+            return self.text_picture(x, y, s, size, align, valign, Some(picture), format, bold);
         }
-        let w = self.tw(s, size);
+        let w = self.tw_styled(s, size, bold, format);
         if w <= 0.0 {
             return;
         }

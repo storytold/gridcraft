@@ -98,7 +98,18 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
             let format = ctx.format.text_style("y_axis_title");
             let t = if format.caps.unwrap_or(false) { t.to_uppercase() } else { t };
             let size = format.size.unwrap_or(AXIS_TITLE_SIZE);
-            ctx.text_picture_rotated(area.x, area.cy(), &t, size, HAlign::Center, VAlign::Top, format.picture.as_ref(), -PI / 2.0);
+            ctx.text_picture_rotated(
+                area.x,
+                area.cy(),
+                &t,
+                size,
+                HAlign::Center,
+                VAlign::Top,
+                format.picture.as_ref(),
+                -PI / 2.0,
+                &format,
+                format.bold.unwrap_or(false),
+            );
             ctx.text_prim(Prim::Text {
                 role: "y_axis_title".into(),
                 size,
@@ -254,7 +265,7 @@ fn minor_ticks(ctx: &mut Ctx, scale: Scale, axis: &gridcraft_model::ChartAxis, p
 }
 
 /// Paints a vertical chart's category labels, group separators and category gridlines.
-fn category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, (l, outer): (&[String], &[Vec<String>]), reverse_categories: bool) {
+fn category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, (l, outer): (&[String], &[Vec<String>]), reverse_categories: bool, axis_y: f32) {
     let lsx = ctx.font_size("x_axis", LABEL_SIZE);
     let ls = lsx.max(ctx.font_size("y_axis", LABEL_SIZE));
     let lh = ls * 1.4;
@@ -265,14 +276,14 @@ fn category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, (l, outer): (&[String
     let n = l.len().max(1);
     let cw = plot.w / n as f32;
     for j in (0..n.saturating_sub(1)).step_by(n.div_ceil(250).max(1)) {
-        tick(ctx, plot.x + (j + 1) as f32 * cw, plot.bottom(), true, chart.format.x_axis.minor_tick.as_deref(), &chart.format.x_axis.tick_line);
+        tick(ctx, plot.x + (j + 1) as f32 * cw, axis_y, true, chart.format.x_axis.minor_tick.as_deref(), &chart.format.x_axis.tick_line);
     }
     let lw = l.iter().take(2000).map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max);
     let k = (((lw + 6.0) / cw.max(1e-3)).ceil() as usize).clamp(1, n);
     for (j, t) in l.iter().enumerate().step_by(k) {
         let t = ctx.fit(t, ls, cw * k as f32 - 2.0);
         let j = if reverse_categories { n - 1 - j } else { j };
-        tick(ctx, plot.x + (j as f32 + 0.5) * cw, plot.bottom(), true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
+        tick(ctx, plot.x + (j as f32 + 0.5) * cw, axis_y, true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
         ctx.text_role("x_axis", plot.x + (j as f32 + 0.5) * cw, plot.bottom() + 3.0, &t, lsx, TEXT, HAlign::Center, VAlign::Top);
     }
     if chart.format.vertical_gridlines {
@@ -303,7 +314,7 @@ fn category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, (l, outer): (&[String
 }
 
 /// Paints the category axis of horizontal bar charts, including multilevel labels.
-fn bar_category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, labels: &[String], outer: &[Vec<String>], (lw, level_w): (f32, &[f32])) {
+fn bar_category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, labels: &[String], outer: &[Vec<String>], (lw, level_w): (f32, &[f32]), axis_x: f32) {
     let lsy = ctx.font_size("y_axis", LABEL_SIZE);
     let ls = lsy.max(ctx.font_size("x_axis", LABEL_SIZE));
     let lh = ls * 1.4;
@@ -314,13 +325,13 @@ fn bar_category_labels(ctx: &mut Ctx, chart: &Chart, plot: Bx, labels: &[String]
     let n = labels.len().max(1);
     let ch = plot.h / n as f32;
     for j in (0..n.saturating_sub(1)).step_by(n.div_ceil(250).max(1)) {
-        tick(ctx, plot.x, plot.bottom() - (j + 1) as f32 * ch, false, chart.format.y_axis.minor_tick.as_deref(), &chart.format.y_axis.tick_line);
+        tick(ctx, axis_x, plot.bottom() - (j + 1) as f32 * ch, false, chart.format.y_axis.minor_tick.as_deref(), &chart.format.y_axis.tick_line);
     }
     let k = ((lh / ch.max(1e-3)).ceil() as usize).clamp(1, n);
     for (j, t) in labels.iter().enumerate().step_by(k) {
         let t = ctx.fit(t, ls, lw - 6.0);
         let j = if chart.format.y_axis.reversed { n - 1 - j } else { j };
-        tick(ctx, plot.x, plot.bottom() - (j as f32 + 0.5) * ch, false, chart.format.y_axis.major_tick.as_deref(), &chart.format.y_axis.tick_line);
+        tick(ctx, axis_x, plot.bottom() - (j as f32 + 0.5) * ch, false, chart.format.y_axis.major_tick.as_deref(), &chart.format.y_axis.tick_line);
         ctx.text_role("y_axis", plot.x - 4.0, plot.bottom() - (j as f32 + 0.5) * ch, &t, lsy, TEXT, HAlign::Right, VAlign::Middle);
     }
     if chart.format.vertical_gridlines {
@@ -428,7 +439,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         ctx.hline(plot.x, plot.right(), y0, ax, awx);
         match cat {
             CatAxis::Table(..) => {}
-            CatAxis::Labels(l, outer) => category_labels(ctx, chart, plot, (l, outer), reverse_categories),
+            CatAxis::Labels(l, outer) => category_labels(ctx, chart, plot, (l, outer), reverse_categories, y0),
             CatAxis::Numeric(s, f, u) => {
                 minor_ticks(ctx, s, &chart.format.x_axis, plot, true);
                 let ticks = s.ticks();
@@ -443,7 +454,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                 let k = (((lw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
                 for (v, t) in ticks.iter().zip(&labels).step_by(k) {
                     let xx = plot.x + s.frac(*v) * plot.w;
-                    tick(ctx, xx, plot.bottom(), true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
+                    tick(ctx, xx, y0, true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
                     ctx.text_role("x_axis", xx, plot.bottom() + 3.0, t, lsx, TEXT, HAlign::Center, VAlign::Top);
                 }
                 if let Some(name) = u.name() {
@@ -482,9 +493,11 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         let vw = maxw(ctx, &ylabels);
         let slot = plot.w / ylabels.len().max(1) as f32;
         let k = (((vw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
+        let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
+        let x0 = plot.x + y.scale.frac(zero) * plot.w;
         for (i, (v, t)) in ylabels.iter().enumerate() {
             let xx = plot.x + y.scale.frac(*v) * plot.w;
-            tick(ctx, xx, plot.bottom(), true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
+            tick(ctx, xx, x0, true, chart.format.x_axis.major_tick.as_deref(), &chart.format.x_axis.tick_line);
             if grid {
                 ctx.vline(xx, plot.y, plot.bottom(), gx, gwx);
             }
@@ -495,10 +508,8 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         if let Some(name) = y.unit.name() {
             ctx.text_role("x_axis", plot.right() + 2.0, plot.bottom() + 3.0, name, lsx, TEXT, HAlign::Left, VAlign::Top);
         }
-        let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
-        let x0 = plot.x + y.scale.frac(zero) * plot.w;
         ctx.vline(x0, plot.y, plot.bottom(), ay, awy);
-        bar_category_labels(ctx, chart, plot, &labels, outer, (lw, &level_w));
+        bar_category_labels(ctx, chart, plot, &labels, outer, (lw, &level_w), x0);
         plot
     }
 }
