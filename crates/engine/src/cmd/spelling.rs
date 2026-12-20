@@ -91,14 +91,27 @@ fn known(s: &Session, w: &str) -> bool {
     if dict.contains(&l) || s.prefs.user_dictionary.iter().any(|u| u.to_lowercase() == l) {
         return true;
     }
-    // Common Portuguese inflections whose stems carry Hunspell flags in the source dictionary.
+    // Common Portuguese inflections represented by the bundled Hunspell rules. Keep
+    // stem-preserving suffixes separate from gender/verb transformations: accepting every
+    // final vowel would make words such as `casaa` look valid merely because `casa` exists.
     for suf in [
-        "?es", "?o", "mente", "inhos", "inhas", "inho", "inha", "ando", "endo", "indo", "avam", "ariam", "eriam", "iriam", "amos", "emos", "imos",
-        "ou", "ei", "em", "am", "es", "as", "os", "s", "a", "o", "e",
+        "?es", "?es", "?os", "mente", "inhos", "inhas", "inho", "inha", "ando", "endo", "indo", "ariam", "eriam", "iriam", "assem", "essem", "issem",
+        "avam", "evam", "ivam", "ados", "idas", "idos", "adas", "amos", "emos", "imos", "aram", "eram", "iram", "ou", "ei", "em", "am", "es", "as",
+        "os", "s",
     ] {
         if let Some(stem) = l.strip_suffix(suf)
             && stem.chars().count() > 2
-            && (dict.contains(stem) || dict.contains(&format!("{stem}e")) || dict.contains(&format!("{stem}o")) || dict.contains(&format!("{stem}a")))
+            && dict.contains(stem)
+        {
+            return true;
+        }
+    }
+    // Productive gender/number changes: only accept a changed stem whose source form
+    // has the complementary ending (bonito -> bonita, but not casa -> casaa).
+    for (suffix, sources) in [("a", &["o", "e"][..]), ("o", &["a", "e"][..]), ("e", &["a", "o"][..])] {
+        if let Some(stem) = l.strip_suffix(suffix)
+            && stem.chars().count() > 2
+            && sources.iter().any(|source| dict.contains(&format!("{stem}{source}")))
         {
             return true;
         }
@@ -184,6 +197,18 @@ fn distance_at_most(a: &str, b: &str, limit: usize) -> Option<usize> {
     previous.last().copied().filter(|&d| d <= limit)
 }
 
+fn fold_initial(c: char) -> char {
+    match c {
+        '?' | '?' | '?' | '?' | '?' => 'a',
+        '?' | '?' | '?' | '?' => 'e',
+        '?' | '?' | '?' | '?' => 'i',
+        '?' | '?' | '?' | '?' | '?' => 'o',
+        '?' | '?' | '?' | '?' => 'u',
+        '?' => 'c',
+        other => other,
+    }
+}
+
 fn suggestions(w: &str) -> Vec<String> {
     let dict = dictionary();
     let l = w.to_lowercase();
@@ -192,18 +217,20 @@ fn suggestions(w: &str) -> Vec<String> {
         return Vec::new();
     }
     let prefix: String = l.chars().take(2).collect();
+    let first = l.chars().next().map(fold_initial);
     let mut ranked: Vec<(usize, usize, String)> = Vec::new();
 
     // Keep the fast one-edit path, then search the real dictionary for distance
     // two.  Searching only words of a plausible length avoids unrelated words
     // while still fixing common omitted accents and double typos.
     let mut candidates: HashSet<String> = edits1(&l).into_iter().filter(|c| dict.contains(c)).collect();
-    for candidate in dict {
+    const MAX_CANDIDATES_SCANNED: usize = 16_384;
+    for candidate in dict.iter().take(MAX_CANDIDATES_SCANNED) {
         let candidate_len = candidate.chars().count();
         if candidate_len >= 2
             && candidate.chars().all(char::is_alphabetic)
             && candidate_len.abs_diff(length) <= 2
-            && (candidate.starts_with(&prefix) || l.chars().next() == candidate.chars().next())
+            && (candidate.starts_with(&prefix) || first == candidate.chars().next().map(fold_initial))
         {
             candidates.insert(candidate.clone());
         }
@@ -212,7 +239,7 @@ fn suggestions(w: &str) -> Vec<String> {
         let Some(distance) = distance_at_most(&l, &candidate, 2) else { continue };
         // Prefer words sharing the beginning and candidates with fewer accents
         // only as a final tie-breaker; edit distance remains authoritative.
-        let prefix_penalty = usize::from(!candidate.starts_with(&prefix));
+        let prefix_penalty = usize::from(!candidate.starts_with(&prefix) && first != candidate.chars().next().map(fold_initial));
         ranked.push((distance, prefix_penalty, candidate));
     }
     ranked.sort_by(|a, b| a.cmp(b));
