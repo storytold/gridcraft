@@ -414,18 +414,29 @@ fn read_font_file(path: &Path) -> Result<Option<&'static [u8]>, Error> {
 
 /// False for a face whose licence (OS/2 `fsType`) forbids embedding it the way this writer does.
 fn embedding_allowed(bytes: &[u8], index: u32) -> bool {
-    FontRef::from_index(bytes, index).is_ok_and(|font| font.os2().map_or(true, |os2| outline_subset_allowed(os2.fs_type())))
+    FontRef::from_index(bytes, index).is_ok_and(|font| font.os2().map_or(true, |os2| outline_subset_allowed(os2.version(), os2.fs_type())))
 }
 
-/// Whether an `fsType` allows embedding a subset of the face's outlines, which is what the Type3
-/// fonts here are. Restricted-licence faces can't be embedded at all; faces marked "no
-/// subsetting" or "bitmap embedding only" can't be embedded as outline subsets. When several of
-/// bits 0–3 are set, the least restrictive one applies, as the OpenType specification says.
-fn outline_subset_allowed(fs_type: u16) -> bool {
+/// Whether an OS/2 table of `version` with this `fsType` allows embedding a subset of the face's
+/// outlines, which is what the Type3 fonts here are. Restricted-licence faces can't be embedded at
+/// all; faces marked "no subsetting" or "bitmap embedding only" can't be embedded as outline
+/// subsets. From version 3 the usage permission (bits 0–3) must be exactly one value, and any
+/// other combination is refused; in versions 0–2 several may be set and the least restrictive
+/// applies, as the OpenType specification says. Bit 0 is reserved and grants nothing.
+fn outline_subset_allowed(version: u16, fs_type: u16) -> bool {
     const RESTRICTED: u16 = 0x0002;
+    const PREVIEW_AND_PRINT: u16 = 0x0004;
+    const EDITABLE: u16 = 0x0008;
     const NO_SUBSETTING: u16 = 0x0100;
     const BITMAP_ONLY: u16 = 0x0200;
-    fs_type & 0x000f != RESTRICTED && fs_type & (NO_SUBSETTING | BITMAP_ONLY) == 0
+    if fs_type & (NO_SUBSETTING | BITMAP_ONLY) != 0 {
+        return false;
+    }
+    let usage = fs_type & 0x000f;
+    if version >= 3 {
+        return matches!(usage, 0 | PREVIEW_AND_PRINT | EDITABLE);
+    }
+    usage & (PREVIEW_AND_PRINT | EDITABLE) != 0 || usage & RESTRICTED == 0
 }
 
 /// The bundled face to use when no face matches the requested weight: regular text never borrows a bold face.
@@ -993,17 +1004,32 @@ mod tests {
 
     #[test]
     fn only_faces_that_allow_outline_subsets_are_embedded() {
+        // OS/2 version 4 (current): exactly one usage permission.
         for (fs_type, allowed, what) in [
             (0x0000, true, "installable"),
             (0x0004, true, "preview and print"),
             (0x0008, true, "editable (Nirmala UI)"),
-            (0x000a, true, "restricted and editable: the least restrictive bit wins"),
             (0x0002, false, "restricted licence"),
+            (0x0003, false, "restricted with the reserved bit"),
+            (0x0001, false, "the reserved bit alone"),
+            (0x000a, false, "restricted and editable together"),
+            (0x000c, false, "two permissions together"),
             (0x0108, false, "no subsetting"),
             (0x0208, false, "bitmap embedding only"),
+        ] {
+            assert_eq!(super::outline_subset_allowed(4, fs_type), allowed, "version 4, {fs_type:#06x}: {what}");
+        }
+        // Versions 0–2: the least restrictive permission set applies.
+        for (fs_type, allowed, what) in [
+            (0x0000, true, "installable"),
+            (0x000a, true, "restricted and editable: editable wins"),
+            (0x0006, true, "restricted and preview: preview wins"),
+            (0x0002, false, "restricted licence"),
+            (0x0003, false, "restricted with the reserved bit: nothing permissive"),
+            (0x0108, false, "no subsetting"),
             (0x0204, false, "bitmap embedding only"),
         ] {
-            assert_eq!(super::outline_subset_allowed(fs_type), allowed, "{fs_type:#06x}: {what}");
+            assert_eq!(super::outline_subset_allowed(1, fs_type), allowed, "version 1, {fs_type:#06x}: {what}");
         }
     }
 
