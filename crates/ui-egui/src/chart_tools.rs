@@ -437,7 +437,7 @@ pub(crate) fn element_choices(chart: &Chart, names: &[String], translate: impl F
         (ChartElement::ChartArea, translate(ChartElement::ChartArea.label())),
         (ChartElement::PlotArea, translate(ChartElement::PlotArea.label())),
     ];
-    if chart.title.is_some() {
+    if chart.title.as_deref().is_some_and(|title| !title.is_empty()) {
         choices.push((ChartElement::Title, translate(ChartElement::Title.label())));
     }
     let has_axes = !matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst);

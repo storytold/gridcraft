@@ -433,7 +433,8 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                 fill.or_else(|| stroke.map(|(c, _)| c))
             }
             Prim::Rect { x, y, w, h, fill, .. }
-                if *fill == chart.format.plot_area.fill
+                if drawing.owner(index).is_none()
+                    && *fill == chart.format.plot_area.fill
                     && *w < chart.anchor.width
                     && *w > chart.anchor.width * 0.3
                     && *h > chart.anchor.height * 0.2
