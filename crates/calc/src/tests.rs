@@ -1659,6 +1659,39 @@ fn numberstring_retains_saved_text_only_for_unavailable_variants() {
 }
 
 #[test]
+fn numberstring_in_a_defined_lambda_uses_saved_text_only_when_unavailable() {
+    use crate::SavedFormulaReason::UnknownFunction;
+
+    let mut t = T::new();
+    t.wb.region = gridcraft_core::region::lookup("en-US");
+    names::define(&mut t, "Wrap", None, "LAMBDA(x,y,NUMBERSTRING(x,y))");
+    names::define(&mut t, "Forward", None, "LAMBDA(x,y,IF(x>0,Forward(x-1,y),Wrap(30000,y)))");
+    // Eligibility through Wrap must not mask an unrelated missing add-in in the taken branch.
+    names::define(&mut t, "Other", None, "LAMBDA(x,IF(x>5,Wrap(x,1),MissingFunction(x)+1))");
+    let sh = t.wb.sheet_mut(0).unwrap();
+    for (at, formula) in [
+        ("B1", "=Wrap(30000,1)"),
+        ("B2", "=Forward(1,1)"),
+        ("B3", "=LET(Wrap,LAMBDA(x,y,x+y),Wrap(3,1))"),
+        ("B4", "=Wrap(1/0,1)"),
+        ("B5", "=Other(3)"),
+    ] {
+        sh.cells.set(c(at), Cell { value: Value::text("saved"), ..Cell::formula(Formula::new(formula)) });
+    }
+    let retained = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
+    assert_eq!(retained, [((0, c("B1")), UnknownFunction), ((0, c("B2")), UnknownFunction)]);
+    assert_eq!(t.get("B1"), Value::from("saved"));
+    assert_eq!(t.get("B2"), Value::from("saved"));
+    assert_eq!(t.num("B3"), 4.0);
+    assert_eq!(t.get("B4"), Value::Error(CellError::Div0));
+    assert_eq!(t.get("B5"), Value::Error(CellError::Name));
+    t.wb.region = gridcraft_core::region::lookup("ko-KR");
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("B1"), Value::from("삼만"));
+    assert_eq!(t.get("B2"), Value::from("삼만"));
+}
+
+#[test]
 fn numberstring_alias_keeps_the_custom_lambda_and_its_precedents() {
     let mut t = T::new();
     t.wb.region = gridcraft_core::region::lookup("ko-KR");

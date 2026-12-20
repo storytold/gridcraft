@@ -262,9 +262,10 @@ impl Calc {
     pub fn recalc_all_with_saved_unavailable(&mut self, wb: &mut Workbook) -> Vec<(Key, SavedFormulaReason)> {
         self.saved_formulas.clear();
         let mut retained = HashMap::default();
+        let mut names = crate::eval::NameLookup::default();
         for (sheet, sh) in wb.sheets.iter().enumerate() {
             for (at, cell) in sh.cells.iter() {
-                if let Some(saved) = SavedFormula::capture(wb, sheet, at, cell) {
+                if let Some(saved) = SavedFormula::capture(wb, sheet, at, cell, &mut names) {
                     if saved.unparsed_external {
                         retained.insert((sheet, at), SavedFormulaReason::ExternalWorkbook);
                     }

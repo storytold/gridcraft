@@ -6,7 +6,8 @@ use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_formula::{Expr, same_name, workbook_reference_ordinals};
 use gridcraft_model::{Cell, Formula, Workbook};
 
-use super::Key;
+use super::{HashSet, Key};
+use crate::eval::{NameLookup, SavedInputs};
 use crate::is_known_function;
 
 /// Why calculation is using a cell's saved scalar result.
@@ -20,11 +21,12 @@ pub enum SavedFormulaReason {
 pub(super) struct SavedFormula {
     formula: Arc<Formula>,
     value: Value,
+    pub(super) inputs: SavedInputs,
     pub(super) unparsed_external: bool,
 }
 
 impl SavedFormula {
-    pub(super) fn capture(wb: &Workbook, sheet: usize, at: CellRef, cell: &Cell) -> Option<Self> {
+    pub(super) fn capture(wb: &Workbook, sheet: usize, at: CellRef, cell: &Cell, names: &mut NameLookup) -> Option<Self> {
         let formula = cell.formula.as_ref()?;
         if formula.array.is_some()
             || wb.sheet(sheet)?.spill_ranges.contains_key(&at)
@@ -33,11 +35,9 @@ impl SavedFormula {
             return None;
         }
         let external = workbook_reference_ordinals(&formula.text).any(|(_, ordinal)| ordinal > 0);
-        let has_candidate = formula.with_expr(|e| external || contains_unknown_call(wb, sheet, e));
-        if !external && has_candidate != Some(true) {
-            return None;
-        }
-        Some(Self { formula: Arc::clone(formula), value: cell.value.clone(), unparsed_external: has_candidate.is_none() })
+        let parsed = formula.with_expr(|e| if external { Some(SavedInputs::All) } else { saved_inputs(wb, sheet, e, names) });
+        let inputs = parsed.unwrap_or(external.then_some(SavedInputs::All))?;
+        Some(Self { formula: Arc::clone(formula), value: cell.value.clone(), inputs, unparsed_external: parsed.is_none() })
     }
 
     pub(super) fn same_formula(&self, wb: &Workbook, (sheet, at): Key) -> bool {
@@ -59,9 +59,35 @@ fn unavailable_error(value: &Value) -> Option<SavedFormulaReason> {
     }
 }
 
+fn saved_inputs(wb: &Workbook, sheet: usize, root: &Expr, names: &mut NameLookup) -> Option<SavedInputs> {
+    // A defined name can wrap NUMBERSTRING. Visit each stored definition once per scope,
+    // without carrying the caller's local bindings into it or recursing through name cycles.
+    let mut seen = HashSet::default();
+    let mut pending = Vec::new();
+    let mut next = Some((sheet, root, SavedInputs::All));
+    while let Some((sheet, expr, inputs)) = next {
+        if scan_calls(expr, |name, call| {
+            let position = names.reference(wb, sheet, name);
+            let Some((i, body)) = position.and_then(|i| Some((i, wb.names.parsed(i)?))) else {
+                // Only a missing call in the cell itself was eligible before regional functions.
+                return inputs == SavedInputs::All && call;
+            };
+            let scope = wb.names.get(i).and_then(|def| def.scope).unwrap_or(sheet);
+            if seen.insert((scope, i)) {
+                pending.push((scope, body.as_ref(), SavedInputs::RegionalOnly));
+            }
+            false
+        }) {
+            return Some(inputs);
+        }
+        next = pending.pop();
+    }
+    None
+}
+
 /// Walk in evaluation scope order. A LET value can use only earlier bindings; a LAMBDA's
 /// parameters apply only to its body. An explicit stack handles long flat operator chains.
-fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
+fn scan_calls(root: &Expr, mut visit_name: impl FnMut(&str, bool) -> bool) -> bool {
     enum Visit<'a> {
         Expr(&'a Expr),
         Bind(&'a str),
@@ -81,7 +107,9 @@ fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
                 continue;
             }
         };
+        let local = |name: &str| gridcraft_formula::may_be_bound(name) && locals.iter().any(|bound| same_name(bound, name));
         match expr {
+            Expr::Name(name) if !local(name) && visit_name(name, false) => return true,
             Expr::Call(name, args) if name == "LET" => {
                 let Some((body, pairs)) = args.split_last() else { continue };
                 let (pairs, remainder) = pairs.as_chunks::<2>();
@@ -128,11 +156,8 @@ fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
                     if spec.name == "NUMBERSTRING" {
                         return true;
                     }
-                } else if !is_known_function(name) && !locals.iter().any(|local| same_name(local, name)) {
-                    let visible_name = wb.parsed_name_reference(sheet, name).and_then(|(_, _, definition)| definition);
-                    if visible_name.is_none() {
-                        return true;
-                    }
+                } else if !is_known_function(name) && !local(name) && visit_name(name, true) {
+                    return true;
                 }
                 pending.extend(args.iter().rev().map(Visit::Expr));
             }
