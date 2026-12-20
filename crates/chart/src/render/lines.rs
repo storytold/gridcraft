@@ -331,6 +331,7 @@ pub(super) fn draw_point_markers(ctx: &mut Ctx, chart: &Chart, si: usize, pts: &
 /// Recolours the original line segments that end at points with a line-colour override. The
 /// segment keeps its width and dash: no solid stroke is painted over the dashed one (which would
 /// show the original colour through a translucent override).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_point_segments(
     ctx: &mut Ctx,
     chart: &Chart,

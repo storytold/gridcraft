@@ -25,6 +25,7 @@ impl gridcraft_chart::Measure for HelveticaMeasure {
 /// `chart` of sheet `sheet` as an `<svg>` element placed by `style`, `None` for a degenerate size,
 /// or an error for an element longer than `budget` bytes. `chart_index` namespaces the picture
 /// symbols so several charts appended to one page keep distinct ids.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn chart_svg(
     wb: &Workbook,
     sheet: usize,
@@ -132,6 +133,7 @@ fn decode_rgba(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
 /// Source-pixel window one picture draw can touch: the crop window intersected with the clip
 /// polygon's mapped bounding box padded by one pixel for the boundary pass, plus the pixel/edge
 /// work its scan costs. A draw with no clip scans its crop window.
+#[allow(clippy::too_many_arguments)]
 fn mask_scan_window(
     sw: usize,
     sh: usize,
@@ -366,6 +368,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, 
     prims_svg_within_with_prep(prims, w, h, style, budget, chart_index, &mut prep_used, budget)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prims_svg_within_with_prep(
     prims: &[Prim],
     w: f32,
