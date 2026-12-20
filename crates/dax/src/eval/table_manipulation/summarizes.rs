@@ -229,7 +229,7 @@ fn compare_scalar(left: &Scalar, right: &Scalar) -> Ordering {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,
-        (false, false) => ScalarKey::from(left).cmp(&ScalarKey::from(right)),
+        (false, false) => super::super::support::total_order(left, right),
     }
 }
 
@@ -2292,8 +2292,10 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
     let rows = if rows <= 0.0 { 0 } else { rows as usize };
     let mut columns = table.columns.clone();
     columns.push(TableColumn { name: restart_name });
+    let mut origins: Vec<Option<(usize, usize)>> = (0..table.columns.len()).map(|position| summarize_origin(ev, &table, position)).collect();
+    origins.push(None);
     if rows == 0 {
-        return Ok(TableValue::new(columns, Vec::new()));
+        return Ok(TableValue::new(columns, Vec::new()).with_lineage_if(table.lineage).with_column_origins(origins));
     }
 
     // LevelsDefinition rows are positional: LevelNumber, TotalColumnName, ColumnName, FlagOrder.
@@ -2405,7 +2407,16 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
             return Err(EvalError::new("TOPNPERLEVEL produced too many rows"));
         }
     }
-    Ok(TableValue::new(columns, output))
+    Ok(TableValue::new(columns, output).with_lineage_if(table.lineage).with_column_origins(origins))
+}
+
+/// The model origin of one output column, resolved from its recorded origin or table lineage.
+fn summarize_origin(ev: &Evaluator<'_>, table: &TableValue, position: usize) -> Option<(usize, usize)> {
+    table.column_origin(position).or_else(|| {
+        let lineage = table.lineage?;
+        let column = table.columns.get(position)?;
+        ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))
+    })
 }
 
 fn within_boundaries(value: Option<&Scalar>, first: &Option<Scalar>, last: &Option<Scalar>) -> bool {

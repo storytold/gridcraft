@@ -303,6 +303,15 @@ mod inner {
     }
 
     #[test]
+    fn substitute_with_index_rejects_an_index_name_that_collides_with_a_retained_column() {
+        let message = error("SUBSTITUTEWITHINDEX(ROW(\"K\", 1, \"Idx\", 99), \"Idx\", ROW(\"K\", 1), [K])");
+        assert!(message.contains("collides with a retained column"), "{message}");
+        // A name that only matched a removed common column is still valid.
+        let allowed = table("SUBSTITUTEWITHINDEX(ROW(\"K\", 1, \"Idx\", 99), \"K\", ROW(\"K\", 1), [K])");
+        assert_eq!(names(&allowed), vec!["Idx", "K"]);
+    }
+
+    #[test]
     fn generate_keeps_model_column_origins_for_qualified_grouping() {
         // A model table carries its column identity through table lineage rather than recorded
         // origins, so GENERATE must resolve the effective origin on both sides for GROUPBY to

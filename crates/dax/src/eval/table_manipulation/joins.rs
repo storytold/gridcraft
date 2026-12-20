@@ -520,21 +520,36 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
     }
 
     let mut rows = Vec::new();
+    let mut output_bytes = 0usize;
+    let blank = Scalar::Blank;
     for left_row in &left.rows {
         let key: Vec<ScalarKey> =
             common.iter().map(|(left_column, _)| left_row.get(*left_column).map(join_key).unwrap_or(ScalarKey::Blank)).collect();
+        let left_bytes = crate::eval::row_bytes(left_row);
         match matches.get(&key) {
             Some(indices) => {
                 if rows.len() + indices.len() > MAX_GENERATED_ROWS {
                     return Err(EvalError::new("natural join result is too large"));
                 }
                 for index in indices {
+                    // Charge the copied payload before allocating the output row, so a wide left
+                    // value repeated across many right rows cannot grow past the byte ceiling.
+                    let right_bytes: usize =
+                        right_only.iter().map(|column| crate::eval::scalar_bytes(right.rows[*index].get(*column).unwrap_or(&blank))).sum();
+                    output_bytes = output_bytes.saturating_add(left_bytes.saturating_add(right_bytes));
+                    if output_bytes > MAX_GENERATED_BYTES {
+                        return Err(EvalError::new("natural join result is too large"));
+                    }
                     let mut row = left_row.clone();
                     row.extend(right_only.iter().map(|column| right.rows[*index].get(*column).cloned().unwrap_or(Scalar::Blank)));
                     rows.push(row);
                 }
             }
             None if outer => {
+                output_bytes = output_bytes.saturating_add(left_bytes.saturating_add(right_only.len() * crate::eval::scalar_bytes(&Scalar::Blank)));
+                if output_bytes > MAX_GENERATED_BYTES {
+                    return Err(EvalError::new("natural join result is too large"));
+                }
                 let mut row = left_row.clone();
                 row.extend(vec![Scalar::Blank; right_only.len()]);
                 rows.push(row);
@@ -721,7 +736,9 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     for (row_index, point) in point_rows.into_iter().enumerate() {
         let Some(point) = point else { continue };
         let key = match dynamic_series {
-            Some(column) => table.rows.get(row_index).and_then(|row| row.get(column)).map(ScalarKey::from).unwrap_or(ScalarKey::Blank),
+            Some(column) => {
+                table.rows.get(row_index).and_then(|row| row.get(column)).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
+            }
             None => ScalarKey::Blank,
         };
         match groups.iter_mut().find(|(candidate, _)| *candidate == key) {
@@ -872,6 +889,9 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let mut origins: Vec<Option<(usize, usize)>> =
         (0..table.columns.len()).filter(|column| !dropped.contains(column)).map(|position| resolved_origin(ev, &table, position)).collect();
     origins.push(None);
+    if columns.iter().any(|column| column.name.eq_ignore_ascii_case(&name)) {
+        return Err(EvalError::new(format!("SUBSTITUTEWITHINDEX index column `{name}` collides with a retained column")));
+    }
     columns.push(TableColumn { name });
 
     let mut rows = Vec::new();

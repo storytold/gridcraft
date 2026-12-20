@@ -289,9 +289,9 @@ fn date_table_filters(ev: &Evaluator<'_>, filters: &FilterContext, dates: DateCo
     });
     let mut filters = filters.clone();
     if is_dimension_key {
-        filters.filters.retain(|(table, _), _| *table != dates.table);
+        filters.remove_table(dates.table);
     } else {
-        filters.filters.remove(&(dates.table, dates.column));
+        filters.remove_column(dates.table, dates.column);
     }
     filters
 }
@@ -391,7 +391,7 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 Some(BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. }) => {
                     for arg in args {
                         let (table, column) = column_reference(ev, arg)?;
-                        filters.filters.remove(&(table, column));
+                        filters.remove_column(table, column);
                     }
                 }
                 Some(BoundExpr::Table(table)) => filters.remove_table(*table),

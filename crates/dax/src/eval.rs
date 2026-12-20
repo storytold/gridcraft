@@ -1003,13 +1003,16 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn column_value(&self, table: usize, column: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
-        if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(table)) {
-            return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
-        }
-        // A frame that mixes origins from several tables carries no single lineage, but each
-        // model-backed cell still records the `(table, column)` pair a qualified read asks for.
-        if let Some(value) = ctx.rows.iter().rev().find_map(|frame| frame.get_in(table, column)) {
-            return Ok(value.clone());
+        // Resolve from the innermost frame outward: a newer mixed-origin frame must win over an
+        // older single-lineage frame, so each frame's lineage and recorded origins are checked
+        // together instead of searching all frames for a lineage first.
+        for frame in ctx.rows.iter().rev() {
+            if frame.lineage == Some(table) {
+                return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+            }
+            if let Some(value) = frame.get_in(table, column) {
+                return Ok(value.clone());
+            }
         }
         // Without a row frame the answer must be a genuine singleton of the *visible* column, with
         // the `VALUES` collation: a filter of `{"missing"}` that matches no row, or one that matches

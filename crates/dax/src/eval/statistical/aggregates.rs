@@ -369,7 +369,7 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
                 let scale = numbers.iter().map(|number| number.abs()).fold(0.0, f64::max);
                 (scale, numbers.iter().map(|number| number / scale).collect())
             };
-            let mean = unit.iter().sum::<f64>() / count;
+            let mean = unit.iter().map(|value| value / count).sum::<f64>();
             let deviations: Vec<f64> = unit.iter().map(|value| value - mean).collect();
             let denominator = if statistic.sample() { count - 1.0 } else { count };
             let magnitude = deviations.iter().map(|value| value.abs()).fold(0.0, f64::max);

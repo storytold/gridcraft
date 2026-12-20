@@ -152,7 +152,7 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         }
         if beta > 1.0 { 0.0 } else { density((-ln_beta(alpha, beta)).exp()) }
     } else {
-        density(((alpha - 1.0) * z.ln() + (beta - 1.0) * (1.0 - z).ln() - ln_beta(alpha, beta)).exp())
+        density(((alpha - 1.0) * z.ln() + (beta - 1.0) * (-z).ln_1p() - ln_beta(alpha, beta)).exp())
     };
     decimal("BETA.DIST", value)
 }
@@ -378,7 +378,19 @@ fn norm_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         // first keeps a finite standardized value.
         (x / standard_deviation) - (mean / standard_deviation)
     };
-    decimal("NORM.DIST", if cumulative { norm_cdf(z) } else { norm_pdf(z) / standard_deviation })
+    decimal(
+        "NORM.DIST",
+        if cumulative {
+            norm_cdf(z)
+        } else if z.is_finite() {
+            // Fold the standard-deviation scale into the log-density before exponentiating:
+            // `norm_pdf(z) / sd` underflows to zero when `z` is large and `sd` is tiny even though
+            // the scaled density is representable.
+            (-(z * z) / 2.0 - 0.5 * (2.0 * PI).ln() - standard_deviation.ln()).exp()
+        } else {
+            0.0
+        },
+    )
 }
 
 fn norm_inv_fn(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -393,7 +405,7 @@ fn norm_inv_fn(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
     if probability <= 0.0 || probability >= 1.0 {
         return Err(domain("NORM.INV", "Probability must be greater than 0 and less than 1"));
     }
-    decimal("NORM.INV", mean + standard_deviation * norm_inv(probability))
+    decimal("NORM.INV", standard_deviation.mul_add(norm_inv(probability), mean))
 }
 
 fn norm_s_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<Scalar, EvalError> {
@@ -686,6 +698,13 @@ fn linest_table(fit: &Fit) -> TableValue {
     TableValue::new(columns, vec![row])
 }
 
+/// The arithmetic mean of finite values, dividing each value before summing when the direct sum
+/// would overflow while the mean itself is representable.
+fn mean_without_overflow(values: &[f64], count: f64) -> f64 {
+    let sum: f64 = values.iter().sum();
+    if sum.is_finite() { sum / count } else { values.iter().map(|value| value / count).sum() }
+}
+
 /// Least squares fit with Excel's regression statistics. Collinear X columns are dropped
 /// (their slope is 0) so a singular normal-equation matrix still produces a fit.
 fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError> {
@@ -698,8 +717,8 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         return Err(domain("LINEST", "the X and Y values have different lengths"));
     }
     let nf = n as f64;
-    let x_bar: Vec<f64> = if constant { xs.iter().map(|column| column.iter().sum::<f64>() / nf).collect() } else { vec![0.0; k] };
-    let y_bar = if constant { y.iter().sum::<f64>() / nf } else { 0.0 };
+    let x_bar: Vec<f64> = if constant { xs.iter().map(|column| mean_without_overflow(column, nf)).collect() } else { vec![0.0; k] };
+    let y_bar = if constant { mean_without_overflow(y, nf) } else { 0.0 };
     let magnitudes: Vec<f64> = xs
         .iter()
         .enumerate()
@@ -1104,7 +1123,7 @@ fn reg_inc_beta(x: f64, a: f64, b: f64) -> f64 {
     if x == 1.0 {
         return 1.0;
     }
-    let front = (-ln_beta(a, b) + a * x.ln() + b * (1.0 - x).ln()).exp();
+    let front = (-ln_beta(a, b) + a * x.ln() + b * (-x).ln_1p()).exp();
     if x < (a + 1.0) / (a + b + 2.0) { front * beta_cf(a, b, x) / a } else { 1.0 - front * beta_cf(b, a, 1.0 - x) / b }
 }
 
@@ -1333,8 +1352,11 @@ fn t_cdf(t: f64, freedom: f64) -> f64 {
 }
 
 fn t_pdf(t: f64, freedom: f64) -> f64 {
-    (ln_gamma((freedom + 1.0) / 2.0) - ln_gamma(freedom / 2.0) - 0.5 * (freedom * PI).ln() - (freedom + 1.0) / 2.0 * (1.0 + t * t / freedom).ln())
-        .exp()
+    let log_ratio = {
+        let squared = t * t;
+        if squared.is_finite() { (squared / freedom).ln_1p() } else { 2.0 * t.abs().ln() - freedom.ln() }
+    };
+    (ln_gamma((freedom + 1.0) / 2.0) - ln_gamma(freedom / 2.0) - 0.5 * (freedom * PI).ln() - (freedom + 1.0) / 2.0 * log_ratio).exp()
 }
 
 /// The non-negative t with P(T > t) = q, for q in (0, 0.5].
