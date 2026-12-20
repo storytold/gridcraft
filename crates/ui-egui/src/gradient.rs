@@ -7,8 +7,11 @@ use gridcraft_engine::model::{GradientFill, GradientKind, Theme};
 /// than this is subsampled evenly, keeping every cell's mesh bounded.
 const MAX_LINEAR_COLUMNS: usize = 65;
 /// Cap on lines per axis of a path-gradient grid (base samples plus stop-transition lines).
-/// Bounds the mesh at `MAX_PATH_LINES * MAX_PATH_LINES` vertices per cell.
+/// Bounds the mesh grid at `MAX_PATH_LINES * MAX_PATH_LINES` vertices per cell.
 const MAX_PATH_LINES: usize = 33;
+/// Extra vertices the fan centres may add on top of the grid, kept as a separate budget so a
+/// saturated grid still gets its bent quads sampled.
+const MAX_PATH_FAN_VERTICES: usize = MAX_PATH_LINES * MAX_PATH_LINES / 2;
 
 /// Paints `gradient` across `rect`.
 ///
@@ -345,7 +348,7 @@ fn path_mesh(
         }
     }
     let row = cols as u32;
-    let limit = MAX_PATH_LINES * MAX_PATH_LINES;
+    let limit = MAX_PATH_LINES * MAX_PATH_LINES + MAX_PATH_FAN_VERTICES;
     for y in 0..rows as u32 - 1 {
         for x in 0..cols as u32 - 1 {
             let i = y * row + x;
@@ -428,7 +431,7 @@ mod tests {
         let path = GradientFill::path(0.5, 0.5, 0.5, 0.5, stops);
         let resolved = path.resolved_stops(&th);
         let mesh = tessellate(rect, &path, &resolved, false);
-        assert!(mesh.vertices.len() <= MAX_PATH_LINES * MAX_PATH_LINES, "path mesh stays bounded: {}", mesh.vertices.len());
+        assert!(mesh.vertices.len() <= MAX_PATH_LINES * MAX_PATH_LINES + MAX_PATH_FAN_VERTICES, "path mesh stays bounded: {}", mesh.vertices.len());
     }
 
     #[test]
