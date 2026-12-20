@@ -645,7 +645,7 @@ fn replace_leaves_a_cell_beside_the_page_rows_alone() {
     );
     assert_eq!(reply["name"], json!("Mine"));
     assert_eq!(cell(&s, 2, 1), "keep me", "a cell beside the page captions is not the report's to clear");
-    assert_eq!(cell(&s, 1, 0), "Web", "the page caption is still rewritten");
+    assert_eq!(cell(&s, 3, 0), "Web", "the page caption is still rewritten");
 }
 
 #[test]

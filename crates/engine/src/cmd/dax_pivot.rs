@@ -244,10 +244,12 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
         {
             let old_sheet = cx.wb.sheet(index).ok_or_else(|| bad(CMD, format!("no sheet named `{}`", previous.sheet)))?;
             refuse_legacy_array(old_sheet, &previous.sheet, previous.area)?;
+            let same_sheet = previous.sheet.eq_ignore_ascii_case(&sheet);
             for (at, cell) in old_sheet.cells.iter_range(previous.area) {
-                // Cells the old report did not write, or cells this replacement overwrites, need no
-                // verification: only the old report's own cells can be cleared.
-                if !previous.cells.contains(at) || new_cells.contains(at) {
+                // Cells the old report did not write, or same-sheet cells this replacement
+                // overwrites, need no verification. A move to another sheet overwrites nothing on
+                // this one, even at the same coordinates.
+                if !previous.cells.contains(at) || (same_sheet && new_cells.contains(at)) {
                     continue;
                 }
                 let expected = previous.expected.as_ref().and_then(|grid| {
@@ -270,8 +272,17 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
                     )));
                 }
             }
-            let cleared: Vec<CellRef> =
-                cx.wb.sheet(index).map(|sh| sh.cells.iter_range(previous.area).map(|(cell, _)| cell).collect()).unwrap_or_default();
+            let cleared: Vec<CellRef> = cx
+                .wb
+                .sheet(index)
+                .map(|sh| {
+                    sh.cells
+                        .iter_range(previous.area)
+                        .filter(|(cell, _)| previous.cells.contains(*cell) && !(same_sheet && new_cells.contains(*cell)))
+                        .map(|(cell, _)| cell)
+                        .collect()
+                })
+                .unwrap_or_default();
             for cell in &cleared {
                 cx.touch(index, *cell);
             }
