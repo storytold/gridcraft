@@ -231,6 +231,10 @@ fn selectedvalue_prefers_a_frame_column_over_a_model_namesake() {
     assert_eq!(derived.rows[0][1], Scalar::Integer(99));
     let qualified = run("ADDCOLUMNS(ROW(\"OrderKey\", 99), \"Pick\", SELECTEDVALUE(Sales[OrderKey], -1))");
     assert_eq!(qualified.rows[0][1], Scalar::Integer(-1), "two model values still answer the alternate");
+    let model_frame = run("ADDCOLUMNS(Sales, \"Pick\", SELECTEDVALUE([OrderKey], -1))");
+    assert!(model_frame.rows.iter().all(|row| row[2] == Scalar::Integer(-1)), "a model-backed frame cell uses visible values");
+    let filtered_frame = run("ADDCOLUMNS(FILTER(Sales, Sales[OrderKey] = 1), \"Pick\", SELECTEDVALUE([OrderKey], -1))");
+    assert_eq!(filtered_frame.rows[0][2], Scalar::Integer(-1), "a row frame does not narrow the visible model column");
 }
 
 #[test]

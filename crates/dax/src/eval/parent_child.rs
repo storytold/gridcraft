@@ -74,7 +74,7 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     let scratch = ev.parent_scratch_for_thread();
     let retained: ParentCache =
         ev.memoized(PARENT_RETAINED_TAG, || Arc::new(Mutex::new(VecDeque::new())), |cache| Ok::<ParentCache, EvalError>(Arc::clone(cache)))?;
-    let parents: Arc<ParentMap> = parent_map_for(&scratch, &retained, MAX_PARENT_ENTRIES, columns, |limit| {
+    let parents: Arc<ParentMap> = parent_map_for(&scratch, &retained, MAX_PARENT_SCRATCH_ENTRIES, MAX_PARENT_ENTRIES, columns, |limit| {
         build_parent_map(name, table, id_column, parent_column, limit).map(Arc::new)
     })?;
 
@@ -134,8 +134,9 @@ pub(crate) struct ParentScratchCache {
 pub(crate) type ParentScratch = Arc<Mutex<ParentScratchCache>>;
 /// Each thread/evaluation owns its scratch budget; pivot cells rendered on one thread share it.
 pub(crate) type ParentScratchMap = Arc<Mutex<std::collections::HashMap<std::thread::ThreadId, ParentScratch>>>;
-/// Scratch entries bound, counted in IDs like the retained cache. One map larger than the bound
-/// is still kept alone so evaluating a huge hierarchy builds it once per evaluation/render.
+/// Scratch entries bound, counted in IDs like the retained cache. The first hierarchy admitted to
+/// an empty scratch cache is exempt from this budget and may alone exceed it; later hierarchies
+/// share the remaining budget. Validation failures occupy no scratch unit.
 const MAX_PARENT_SCRATCH_ENTRIES: usize = MAX_PARENT_ENTRIES;
 /// Memo tags for the two PATH caches.
 pub(crate) const PARENT_RETAINED_TAG: &str = "parent_child_path";
@@ -147,9 +148,9 @@ pub(crate) const PARENT_SCRATCH_TAG: &str = "parent_child_scratch";
 /// working set larger than the retained budget does not rebuild maps on every row.
 const MAX_PARENT_ENTRIES: usize = 2_000_000;
 
-/// How many cap units an outcome occupies: a map holds one per ID, a failure one.
+/// How many cap units an outcome occupies: a map holds one per ID, a validation failure none.
 fn outcome_weight(outcome: &ParentOutcome) -> usize {
-    outcome.as_ref().map_or(1, |map| map.len().max(1))
+    outcome.as_ref().map_or(0, |map| map.len().max(1))
 }
 
 /// Returns the parent map for one hierarchy, building it at most once per evaluation.
@@ -160,6 +161,7 @@ fn outcome_weight(outcome: &ParentOutcome) -> usize {
 fn parent_map_for(
     scratch: &Mutex<ParentScratchCache>,
     retained: &Mutex<ParentEntries>,
+    scratch_budget: usize,
     budget: usize,
     key: ParentKey,
     build: impl FnOnce(usize) -> ParentOutcome,
@@ -184,13 +186,18 @@ fn parent_map_for(
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
         // A retained map follows the same scratch admission as a cold build, so a PATH call has
         // the same result whether or not the retained cache was warmed first.
-        admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &outcome)?;
+        admit_parent_scratch(&mut guard, scratch_budget, key, &outcome)?;
         return outcome;
     }
     let available = {
         let guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        let retained: usize = guard.entries.iter().map(|(_, outcome)| outcome_weight(outcome)).sum();
-        MAX_PARENT_SCRATCH_ENTRIES.saturating_sub(retained)
+        // The first hierarchy in an empty scratch cache is exempt from the budget.
+        if guard.entries.is_empty() {
+            usize::MAX
+        } else {
+            let retained: usize = guard.entries.iter().map(|(_, outcome)| outcome_weight(outcome)).sum();
+            scratch_budget.saturating_sub(retained)
+        }
     };
     // The build is bounded to the remaining scratch budget, so an over-budget cold build fails
     // while creating the map instead of allocating all of it first.
@@ -202,7 +209,7 @@ fn parent_map_for(
     }
     {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        admit_parent_scratch(&mut guard, MAX_PARENT_SCRATCH_ENTRIES, key, &built)?;
+        admit_parent_scratch(&mut guard, scratch_budget, key, &built)?;
     }
     {
         let mut guard = retained.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -231,8 +238,9 @@ fn push_parent_scratch(cache: &mut ParentScratchCache, budget: usize, key: Paren
     let incoming = outcome_weight(outcome);
     let retained: usize = cache.entries.iter().map(|(_, existing)| outcome_weight(existing)).sum();
     // An empty cache always accepts the first map, even one larger than the budget (evaluating a
-    // single huge hierarchy still needs its map); a second map that would overflow the budget errors.
-    if !cache.entries.is_empty() && retained.saturating_add(incoming) > budget {
+    // single huge hierarchy still needs its map); a second map that would overflow the budget
+    // errors. Validation failures cost no units and are always cached.
+    if incoming > 0 && !cache.entries.is_empty() && retained.saturating_add(incoming) > budget {
         return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
     }
     cache.entries.push_back((key, outcome.clone()));
@@ -440,6 +448,28 @@ mod tests {
     }
 
     #[test]
+    fn first_oversized_hierarchy_succeeds_through_parent_map_for() {
+        let table = crate::model::ModelTable {
+            name: "Node".into(),
+            columns: vec![
+                crate::model::ModelColumn { name: "Id".into(), data_type: None },
+                crate::model::ModelColumn { name: "Parent".into(), data_type: None },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Blank],
+                vec![Scalar::Integer(2), Scalar::Integer(1)],
+                vec![Scalar::Integer(3), Scalar::Integer(2)],
+            ],
+        };
+        let scratch = Mutex::new(ParentScratchCache::default());
+        let retained = Mutex::new(VecDeque::new());
+        let first = parent_map_for(&scratch, &retained, 2, 2, (0, 0, 1), |limit| build_parent_map("PATH", &table, 0, 1, limit).map(Arc::new));
+        assert!(first.is_ok(), "the first hierarchy may exceed the scratch budget");
+        let second = parent_map_for(&scratch, &retained, 2, 2, (0, 0, 2), |limit| build_parent_map("PATH", &table, 0, 1, limit).map(Arc::new));
+        assert!(second.is_err(), "a later hierarchy shares the remaining scratch budget");
+    }
+
+    #[test]
     fn over_budget_hierarchy_build_fails_before_completing() {
         let table = crate::model::ModelTable {
             name: "Node".into(),
@@ -467,7 +497,7 @@ mod tests {
             let _ = admit_parent_scratch(&mut guard, 2, (0, 0, 2), &map_of(2)).expect_err("second refuses");
         }
         let built = std::sync::atomic::AtomicBool::new(false);
-        let outcome = parent_map_for(&scratch, &retained, 2, (0, 0, 2), |_limit| {
+        let outcome = parent_map_for(&scratch, &retained, 2, 2, (0, 0, 2), |_limit| {
             built.store(true, std::sync::atomic::Ordering::SeqCst);
             map_of(2)
         });
@@ -484,7 +514,7 @@ mod tests {
         // The retained budget holds one two-ID map; three hierarchies cycle across rows.
         for _row in 0..5 {
             for key in keys {
-                let outcome = parent_map_for(&scratch, &retained, 2, key, |_limit| {
+                let outcome = parent_map_for(&scratch, &retained, MAX_PARENT_SCRATCH_ENTRIES, 2, key, |_limit| {
                     builds += 1;
                     map_of(2)
                 });

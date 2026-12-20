@@ -803,7 +803,7 @@ impl<'a> Evaluator<'a> {
 
     /// Drops the evaluation-scoped PATH cache on entry and exit of a public evaluation, so a
     /// hierarchy map never outlives the calculation that built it.
-    fn reset_parent_scratch(&self) {
+    pub(crate) fn reset_parent_scratch(&self) {
         let mut memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
         let key = std::thread::current().id();
         let mut empty = false;
@@ -1649,10 +1649,12 @@ impl<'a> Evaluator<'a> {
                 // model-column resolution.
                 if let BoundExpr::UnqualifiedColumn { name } = argument
                     && let Some(frame) = ctx.rows.last()
-                    && let Some(value) = frame.get_name(name)
+                    && let Some(position) = frame.names.iter().position(|candidate| candidate.eq_ignore_ascii_case(name))
+                    && frame.model_columns.get(position).copied().flatten().is_none()
+                    && let Some(value) = frame.values.get(position)
                 {
                     if !value.is_blank() {
-                        return Ok(value);
+                        return Ok(value.clone());
                     }
                     return match args.get(1) {
                         Some(alternative) => self.eval(alternative, ctx),

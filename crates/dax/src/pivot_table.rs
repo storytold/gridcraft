@@ -462,7 +462,18 @@ impl<'a> Plan<'a> {
                 let context = self.filter_context(&row_group.values, &group.values);
                 let scope = self.grouping_scope(row_group, group);
                 for measure in &self.measures {
-                    let value = self.evaluator.evaluate_measure_in_scope(measure, context.clone(), scope.clone()).map_err(PivotError::from)?;
+                    let value = match self.evaluator.evaluate_measure_in_scope(measure, context.clone(), scope.clone()) {
+                        Ok(value) => value,
+                        Err(error) if error.message.contains("memory budget") => {
+                            // Isolate this cell from earlier cells' PATH scratch: retry once on a
+                            // fresh scratch budget so a standalone-admissible cell still renders.
+                            self.evaluator.reset_parent_scratch();
+                            self.evaluator
+                                .evaluate_measure_in_scope(measure, context.clone(), scope.clone())
+                                .map_err(|error| PivotTableError::Pivot(PivotError::from(error)))?
+                        }
+                        Err(error) => return Err(PivotTableError::Pivot(PivotError::from(error))),
+                    };
                     out.push(value);
                 }
             }
