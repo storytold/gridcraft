@@ -158,6 +158,36 @@ fn pivot_groups_and_evaluates_measures() {
 }
 
 #[test]
+fn crossjoin_allows_distinct_model_columns_with_the_same_name() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Product".into(),
+                columns: vec![ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(10)], vec![Scalar::Integer(20)]],
+            },
+        ],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let run = |src: &str| {
+        let bound = Binder::new(&model).bind_expression(&parse_expression(src).expect("parse")).expect("bind");
+        evaluator.evaluate_table(&bound)
+    };
+    let table = run("CROSSJOIN(Sales, Product)").expect("distinct model columns may share a name");
+    assert_eq!(table.columns.len(), 2);
+    assert_eq!(table.rows.len(), 4);
+    assert!(run("CROSSJOIN(VALUES(Sales[ProductKey]), VALUES(Sales[ProductKey]))").is_err(), "the same model column twice stays ambiguous");
+}
+
+#[test]
 fn iterators_resolve_rows_of_filtered_tables() {
     // The frame must carry the row values, not the position in the filtered table.
     assert_eq!(eval("SUMX(FILTER(Sales, Sales[Region] = \"West\"), Sales[Amount])"), Scalar::Decimal(20.0));

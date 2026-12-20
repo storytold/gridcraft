@@ -1967,21 +1967,44 @@ impl<'a> Evaluator<'a> {
                 let Some(first) = tables.next() else {
                     return Ok(TableValue::new(Vec::new(), Vec::new()));
                 };
+                let origins_of = |table: &TableValue| -> Vec<Option<(usize, usize)>> {
+                    (0..table.columns.len())
+                        .map(|position| {
+                            table.column_origin(position).or_else(|| {
+                                let lineage = table.lineage?;
+                                let column = table.columns.get(position)?;
+                                self.model.column_index(lineage, &column.name).map(|index| (lineage, index))
+                            })
+                        })
+                        .collect()
+                };
                 let mut result = self.eval_table(first, ctx)?;
+                let mut result_origins = origins_of(&result);
                 // The Cartesian product folds over every input, not only the first two: each step
                 // keeps the previous argument order and multiplies the current rows.
                 for arg in tables {
                     let right = self.eval_table(arg, ctx)?;
+                    let right_origins = origins_of(&right);
                     let mut columns = result.columns.clone();
-                    // The catalog rejects duplicate input column names, and the column lookup is
-                    // case-insensitive: two inputs that spell a column the same way would make
-                    // the result ambiguous.
-                    for column in &right.columns {
-                        if columns.iter().any(|existing| existing.name.eq_ignore_ascii_case(&column.name)) {
-                            return Err(EvalError::new(format!("CROSSJOIN cannot join two inputs with the column `{}`", column.name)));
+                    // Only the same model column appearing twice is ambiguous; distinct model
+                    // columns may share a bare name (Sales[ProductKey] and Product[ProductKey]).
+                    // Anonymous columns are still ambiguous when they share a name.
+                    for (right_position, column) in right.columns.iter().enumerate() {
+                        let right_origin = right_origins.get(right_position).copied().flatten();
+                        for (left_position, existing) in columns.iter().enumerate() {
+                            let left_origin = result_origins.get(left_position).copied().flatten();
+                            let duplicate = match (left_origin, right_origin) {
+                                (Some(left_origin), Some(right_origin)) => left_origin == right_origin,
+                                (None, None) => existing.name.eq_ignore_ascii_case(&column.name),
+                                _ => false,
+                            };
+                            if duplicate {
+                                return Err(EvalError::new(format!("CROSSJOIN cannot join two inputs with the column `{}`", column.name)));
+                            }
                         }
                     }
                     columns.extend(right.columns.clone());
+                    result_origins.extend(right_origins);
                     // The product is bounded before the rows are allocated: a fold of three
                     // thousand-row inputs would otherwise reserve a billion row vectors, and a
                     // million rows carrying large cells would clone tens of gigabytes of text.
@@ -2003,7 +2026,7 @@ impl<'a> Evaluator<'a> {
                             rows.push(row);
                         }
                     }
-                    result = TableValue::new(columns, rows);
+                    result = TableValue::new(columns, rows).with_column_origins(result_origins.clone());
                 }
                 Ok(result)
             }
