@@ -207,7 +207,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> R
 
     let rows = build_craft_rows(SheetCellData { workbook: wb, index: si, sheet, overrides: &overrides, extra: &extra, dynamic: &dynamic }, &sid, out);
 
-    let (rules_frag, x14_cf) = build_sheet_rules(sheet, &mut part.features, &mut rels, out);
+    let (rules_frag, x14_cf) = build_sheet_rules(sheet, &mut part.features, &mut rels, out)?;
     push_fragment_kids(&mut part.root, &rules_frag, &sheet.name, "conditional formats")?;
 
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);
@@ -653,7 +653,7 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
     kept
 }
 
-fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rels, out: &mut Out) -> (String, String) {
+fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rels, out: &mut Out) -> Result<(String, String), IoError> {
     let mut frag = String::new();
     if let Some(p) = &sheet.protection {
         frag.push_str("<sheetProtection sheet=\"1\" objects=\"1\" scenarios=\"1\"");
@@ -699,12 +699,13 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
         }
     }
     let mut x14_cf = String::new();
+    let mut x14_nodes = 0usize;
     for (i, cf) in sheet.cond_formats.iter().enumerate() {
         if cf.ranges.is_empty() {
             continue;
         }
         let priority = prio.get(i).copied().unwrap_or(1);
-        let x14 = match x14_cf_rule_xml(cf, &sheet.name, priority, out) {
+        let x14 = match x14_cf_rule_xml(cf, &sheet.name, priority, out, &mut x14_nodes)? {
             Some(rule) => Some(rule),
             None => {
                 let xml =
@@ -759,7 +760,7 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
             ..Default::default()
         });
     }
-    (frag, x14_cf)
+    Ok((frag, x14_cf))
 }
 
 struct SheetCellData<'a> {

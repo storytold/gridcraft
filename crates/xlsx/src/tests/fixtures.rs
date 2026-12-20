@@ -1259,3 +1259,23 @@ fn two_column_groups_on_different_axes_preserve_secondary_and_kind() {
     assert!(ch2.series[1].secondary);
     assert_eq!(ch2.series_kinds(), vec![gridcraft_model::ChartKind::ColumnClustered; 2]);
 }
+
+/// An inline x14 `dxf` whose gradient would exceed the worksheet node budget is refused before
+/// its stop markup is built, not after.
+#[test]
+fn an_inline_x14_gradient_over_the_node_budget_is_refused() {
+    use gridcraft_model::{CondFormat, Fill, GradientKind, GradientStop, Style, Workbook};
+    let total = crate::xml::WORKSHEET_MAX_NODES / 2 + 16;
+    let stops: Vec<GradientStop> =
+        (0..total).map(|i| GradientStop { position: i as f64 / (total - 1) as f64, color: Color::Rgb(i as u32) }).collect();
+    let style = Style { fill: Fill::gradient(GradientKind::Linear { degree: 0.0 }, stops), ..Style::default() };
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().cond_formats.push(CondFormat {
+        ranges: vec![RangeRef::parse("A1").unwrap()],
+        rule: CfRule::Expression { formula: "=Other!A1".into(), style: Box::new(style) },
+        priority: 1,
+        stop_if_true: false,
+    });
+    let err = crate::write_xlsx(&wb).unwrap_err();
+    assert!(matches!(&err, crate::IoError::TooLarge(m) if m.contains("XML node")), "unexpected error: {err}");
+}
