@@ -723,7 +723,20 @@ pub(crate) fn merge_style_json(mut base: Json, patch: &Json) -> Json {
         let types = fill.as_object().is_some_and(|f| f.contains_key("pattern") || f.contains_key("gradient"));
         let pattern_patch = fill.as_object().is_some_and(|f| f.contains_key("pattern") && !f.contains_key("gradient"));
         let start = match b.get("fill") {
-            Some(cur) if !types => cur.clone(),
+            Some(cur) if !types => {
+                // A colour-only patch names no fill type, so keep the type, the other colour and
+                // any gradient. A colour it does name must replace the whole `Color` object:
+                // deep-merging `{"Theme": …}` beside an old `{"Rgb": …}` is no valid `Color`.
+                let mut kept = cur.clone();
+                if let Some(obj) = kept.as_object_mut() {
+                    for key in ["fg", "bg"] {
+                        if fill.get(key).is_some() {
+                            obj.remove(key);
+                        }
+                    }
+                }
+                kept
+            }
             Some(cur) if pattern_patch && !cur.get("gradient").is_some_and(|g| !g.is_null()) => {
                 let mut kept = cur.clone();
                 if let Some(obj) = kept.as_object_mut() {
@@ -1499,6 +1512,28 @@ mod tests {
         assert_eq!(fill.fg, Color::Theme(4, 0));
         assert_eq!(fill.bg, Color::Auto);
         assert!(fill.gradient.is_none());
+    }
+
+    /// A colour-only patch names no fill type, so it keeps the pattern and the unnamed colour but
+    /// must still replace a named `Color` variant object instead of deep-merging beside it.
+    #[test]
+    fn a_colour_only_patch_replaces_the_previous_colour_variant() {
+        use gridcraft_model::{Color, Fill, PatternType};
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A1", "style": {"fill": {"pattern": "Solid", "fg": {"Rgb": 16711680}, "bg": {"Rgb": 16777215}}}}),
+        )
+        .unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": {"fg": {"Theme": [4, 0]}}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!((fill.pattern, fill.fg, fill.bg), (PatternType::Solid, Color::Theme(4, 0), Color::Rgb(0xFFFFFF)));
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": {"bg": {"Theme": [5, 250]}}}})).unwrap();
+        let got = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let fill: Fill = serde_json::from_value(got["style"]["fill"].clone()).unwrap();
+        assert_eq!((fill.pattern, fill.fg, fill.bg), (PatternType::Solid, Color::Theme(4, 0), Color::Theme(5, 250)));
     }
 
     /// A pattern-only patch on a non-gradient fill changes the pattern and keeps each cell's

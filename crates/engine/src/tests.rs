@@ -2523,6 +2523,20 @@ fn colour_filter_and_sort_read_a_gradients_first_stop() {
     assert_eq!(v(&sorted, "A3"), Value::from("plain"));
 }
 
+/// A colour sort keeps blanks last in both directions, even when the blank cell has a fill.
+#[test]
+fn a_descending_colour_sort_keeps_blanks_last() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1:B4", "values": [["K", "Label"], ["z", "red"], ["", "blank"], ["a", "blue"]]})).unwrap();
+    for (cell, rgb) in [("A2", 16711680), ("A3", 16776960), ("A4", 255)] {
+        s.execute("home.formatCells", json!({"range": cell, "style": {"fill": {"pattern": "Solid", "fg": {"Rgb": rgb}}}})).unwrap();
+    }
+    s.execute("data.sort", json!({"range": "A1:B4", "header": true, "keys": [{"column": "A", "by": "cellColor", "order": "desc"}]})).unwrap();
+    assert_eq!(v(&s, "B2"), Value::from("red"), "the darker colour sorts first");
+    assert_eq!(v(&s, "B3"), Value::from("blue"));
+    assert_eq!(v(&s, "B4"), Value::from("blank"), "a filled blank still sorts last");
+}
+
 /// An automatic first stop renders black, so a black colour filter and a colour sort must see it
 /// as black rather than as an unresolved `Auto` (which a filter never matches and a sort sends to
 /// `u32::MAX`, tying it with an unfilled cell and ordering it after red).

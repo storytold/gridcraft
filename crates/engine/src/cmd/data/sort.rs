@@ -152,7 +152,15 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
                     }
                 };
                 let o = if k.by != "values" {
-                    ca.cmp(cb)
+                    // Blanks always sort last in a colour sort, whatever the direction: a blank
+                    // cell can carry a fill, so its colour is not a reason to move it up.
+                    match (va.is_empty(), vb.is_empty()) {
+                        (true, true) => Ordering::Equal,
+                        (true, false) => Ordering::Greater,
+                        (false, true) => Ordering::Less,
+                        (false, false) if k.desc => ca.cmp(cb).reverse(),
+                        (false, false) => ca.cmp(cb),
+                    }
                 } else if let Some(list) = &k.list {
                     let pos = |v: &Value| v.as_text().and_then(|t| list.iter().position(|x| x.eq_ignore_ascii_case(t)));
                     match (pos(va), pos(vb)) {
@@ -168,8 +176,8 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
                 } else {
                     plain()
                 };
-                // Blanks always sort last, whatever the order.
-                let o = if k.desc && !(va.is_empty() || vb.is_empty()) { o.reverse() } else { o };
+                // Blanks always sort last, whatever the order. A colour key applied `desc` above.
+                let o = if k.by == "values" && k.desc && !(va.is_empty() || vb.is_empty()) { o.reverse() } else { o };
                 if o != Ordering::Equal {
                     return o;
                 }
