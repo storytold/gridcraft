@@ -37,6 +37,8 @@ pub struct Services {
     pub paste_image: Option<Box<dyn FnMut() -> Option<image::RgbaImage>>>,
     /// Web: deliver a file to the user (name, bytes).
     pub download: Option<Download>,
+    /// Hosted web: deliver a workbook from an explicit Save As. Otherwise use `download`.
+    pub host_save_as: Option<Download>,
     /// Start File › Open's pick without waiting for it: web (the bytes arrive later in `inbox`) and
     /// macOS (the Open panel as a window of its own; the host opens the picked path).
     pub open_async: Option<Box<dyn Fn()>>,
