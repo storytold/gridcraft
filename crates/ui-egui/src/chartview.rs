@@ -289,7 +289,8 @@ fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::mo
     // save/reopen cannot switch a card to glyph extrusion. Only Some(false) forces a frame.
     let text_box_frame = sp.format.tx_box.unwrap_or(matches!(sp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
     if fill != Color32::TRANSPARENT || !text_box_frame {
-        let base = if fill == Color32::TRANSPARENT { Tokens::get(p.ctx()).wordart_card } else { fill };
+        // Artwork drawn on the sheet keeps its light values whatever the UI theme.
+        let base = if fill == Color32::TRANSPARENT { Tokens::light().wordart_card } else { fill };
         let rgba = [base.r(), base.g(), base.b(), base.a()];
         let mut outline = vec![
             [f64::from(r.left()), f64::from(r.top())],
@@ -341,7 +342,8 @@ fn paint_wordart_extrusion(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::mo
         crate::wordart_glyphs::rotate(&mut shapes, r.center(), (rot.x, rot.y, rot.z));
     }
     let rgba = {
-        let c = Tokens::get(p.ctx()).wordart_extrusion;
+        // Artwork drawn on the sheet keeps its light values whatever the UI theme.
+        let c = Tokens::light().wordart_extrusion;
         [c.r(), c.g(), c.b(), 255]
     };
     let rim_width = td.format.bevel_top.as_ref().map_or(0.0, |b| (b.width.min(b.height) * z / 3.0).clamp(0.5, 6.0));
@@ -438,11 +440,8 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
         // frame, so only Some(false) or a fill makes a card behind the hollow letters.
         let text_box_frame = f.tx_box.unwrap_or(matches!(sp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
         let card = !text_box_frame || sp.fill.resolve(&wb.theme).is_some();
-        if card {
-            sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Tokens::get(p.ctx()).wordart_card)
-        } else {
-            Tokens::get(p.ctx()).wordart_front
-        }
+        // Artwork drawn on the sheet keeps its light values whatever the UI theme.
+        if card { sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Tokens::light().wordart_card) } else { Tokens::light().wordart_front }
     } else {
         color
     };

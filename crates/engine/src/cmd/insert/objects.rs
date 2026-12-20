@@ -217,8 +217,13 @@ pub(super) fn shape_set_3d(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(three_d) = shape_three_d_param(p)? else { return Err(bad("shape.set3D", "missing `threeD`")) };
     let sheet = s.doc()?.wb.active_sheet();
     let d = s.doc()?;
-    if !d.wb.active().is_some_and(|sh| sh.shapes.iter().any(|shape| shape.id == id)) {
+    let Some(shape) = d.wb.active().and_then(|sh| sh.shapes.iter().find(|shape| shape.id == id)) else {
         return Err(bad("shape.set3D", "no such shape"));
+    };
+    // An equation has no `a:sp3d` on save (`write_equation`), so reporting success would only
+    // lose the format on reopen; refuse it like an unknown id.
+    if shape.kind == ShapeKind::Equation {
+        return Err(bad("shape.set3D", "equations do not support 3-D formatting"));
     }
     // A format-only edit is still an edit: protection refuses `shape.setText` the same way.
     if d.wb.active().is_some_and(|sh| sh.is_protected()) {

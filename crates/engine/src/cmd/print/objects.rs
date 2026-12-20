@@ -210,8 +210,12 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         .shapes
         .iter()
         .map(|shp| {
-            let w = place(anchor_rect(sh, &shp.anchor)).2;
-            required_text_room(shp, w, b.scale, b.k)
+            let r = anchor_rect(sh, &shp.anchor);
+            // An off-page shape's text never reaches this page, so it must not hold page room.
+            if !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+                return 0;
+            }
+            required_text_room(shp, place(r).2, b.scale, b.k)
         })
         .sum();
     for shp in &sh.shapes {
@@ -357,7 +361,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let base = fill.unwrap_or([0xC8, 0xC8, 0xC8]);
         // The card's face exists at every depth, an explicit 0 included.
         card_front = Some(base);
-        let depth = (td.format.extrusion_height.unwrap_or(6.0) * b.scale).clamp(0.0, 200.0);
+        // The accepted depth, not a cap: the canvas draws it too. `text_extrusion` bounds the
+        // decorative work with its step and content-room budget instead.
+        let depth = (td.format.extrusion_height.unwrap_or(6.0) * b.scale).max(0.0);
         let (rx, ry, rz) = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).map_or((0.0, 0.0, 0.0), |r| (r.x, r.y, r.z));
         let mut outline = vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
         for q in &mut outline {

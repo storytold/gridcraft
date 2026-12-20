@@ -564,11 +564,11 @@ fn bevel_controls(ui: &mut Ui, label: &str, slot: &mut Option<Bevel3d>) -> bool 
         if let Some(b) = slot {
             let mut w = b.width;
             let mut h = b.height;
-            if ui.add(egui::DragValue::new(&mut w).range(0.0..=1584.0).prefix("W ")).changed() {
+            if ui.add(egui::DragValue::new(&mut w).range(0.0..=1584.0).clamp_existing_to_range(false).prefix("W ")).changed() {
                 b.width = w;
                 changed = true;
             }
-            if ui.add(egui::DragValue::new(&mut h).range(0.0..=1584.0).prefix("H ")).changed() {
+            if ui.add(egui::DragValue::new(&mut h).range(0.0..=1584.0).clamp_existing_to_range(false).prefix("H ")).changed() {
                 b.height = h;
                 changed = true;
             }
