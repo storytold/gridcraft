@@ -2182,6 +2182,8 @@ fn read_picture_fill(fill: Option<&El>, pictures: PictureLookup<'_>) -> Option<C
         scale_y: percent(tile, "sy"),
         align: tile.attr("algn").map(str::to_string),
         mirror: tile.attr("flip").map(str::to_string).filter(|flip| flip != "none"),
+        native_offset_x: tile.attr("tx").and_then(|v| v.parse::<i64>().ok()),
+        native_offset_y: tile.attr("ty").and_then(|v| v.parse::<i64>().ok()),
     });
     picture.sanitized()
 }
@@ -2558,10 +2560,14 @@ fn blip_fill_xml(picture: &ChartPictureFill, rid: &str) -> String {
     match &picture.tile {
         Some(tile) => {
             s.push_str("<a:tile");
-            if let Some(value) = tile.offset_x {
+            if let Some(value) = tile.native_offset_x {
+                let _ = write!(s, " tx=\"{value}\"");
+            } else if let Some(value) = tile.offset_x {
                 let _ = write!(s, " tx=\"{}\"", percent_attr(value));
             }
-            if let Some(value) = tile.offset_y {
+            if let Some(value) = tile.native_offset_y {
+                let _ = write!(s, " ty=\"{value}\"");
+            } else if let Some(value) = tile.offset_y {
                 let _ = write!(s, " ty=\"{}\"", percent_attr(value));
             }
             if let Some(value) = tile.scale_x {

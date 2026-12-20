@@ -143,6 +143,8 @@ fn tiling_round_trips() {
         scale_y: Some(25.0),
         align: Some("ctr".into()),
         mirror: Some("xy".into()),
+        native_offset_x: None,
+        native_offset_y: None,
     };
     let fill = ChartPictureFill { tile: Some(tile.clone()), ..picture() };
     let mut ch = chart();
@@ -154,7 +156,22 @@ fn tiling_round_trips() {
 
     let back = read_xlsx(&bytes).unwrap().0;
     let stored = back.sheets[0].charts[0].format.plot_area.picture.clone().expect("picture read back");
-    assert_eq!(stored.tile, Some(tile));
+    let mut expected = tile;
+    expected.native_offset_x = Some(10_000);
+    expected.native_offset_y = Some(-5_000);
+    assert_eq!(stored.tile, Some(expected));
+
+    // Excel-authored offsets that are not a whole percent stay byte-for-byte on the next save.
+    let native =
+        ChartTile { native_offset_x: Some(12_345), native_offset_y: Some(-23_456), scale_x: Some(100.0), scale_y: Some(100.0), ..Default::default() };
+    let fill = ChartPictureFill { tile: Some(native), ..picture() };
+    let mut ch = chart();
+    ch.format.plot_area = ChartSurface { picture: Some(fill), ..Default::default() };
+    let (bytes, xml, _) = saved_chart(&ch);
+    assert!(xml.contains(r#"tx="12345""#) && xml.contains(r#"ty="-23456""#), "{xml}");
+    let back = read_xlsx(&bytes).unwrap().0;
+    let tile = back.sheets[0].charts[0].format.plot_area.picture.as_ref().and_then(|p| p.tile.clone()).expect("native tile read back");
+    assert_eq!((tile.native_offset_x, tile.native_offset_y), (Some(12_345), Some(-23_456)));
 }
 
 #[test]

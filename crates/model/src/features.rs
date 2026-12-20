@@ -973,6 +973,12 @@ pub struct ChartTile {
     /// DrawingML `a:tile@flip` token: `none`, `x`, `y`, or `xy`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<String>,
+    /// Native `a:tile@tx` in EMU when imported, preserved for an exact round trip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_offset_x: Option<i64>,
+    /// Native `a:tile@ty` in EMU when imported, preserved for an exact round trip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_offset_y: Option<i64>,
 }
 
 impl ChartTile {
@@ -989,6 +995,8 @@ impl ChartTile {
             scale_y: self.scale_y.and_then(|value| value.is_finite().then(|| value.clamp(0.0, 100.0))),
             align: token(self.align),
             mirror: token(self.mirror),
+            native_offset_x: self.native_offset_x,
+            native_offset_y: self.native_offset_y,
         };
         (tile != Self::default()).then_some(tile)
     }
