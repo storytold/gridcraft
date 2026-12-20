@@ -970,28 +970,13 @@ fn merge_native_point_label(stored: &mut gridcraft_model::ChartPointLabels, labe
     }
 }
 
-/// Starts from saved extension overrides, then overlays supported native properties.
-/// Absent hidden gridlines retain their stored style; the final result is sanitized before use.
-fn read_format(
-    root: &El,
-    plot: &El,
-    series: &[Series],
-    pictures: PictureLookup<'_>,
-    primary: &[&str],
-    primary_kind: ChartKind,
-) -> gridcraft_model::ChartFormat {
+/// Axis roles and gridline orientation from the native plot area.
+fn read_axes(format: &mut gridcraft_model::ChartFormat, plot: &El, primary: &[&str], primary_kind: ChartKind, pictures: PictureLookup<'_>) {
     let scatter = plot
         .children
         .iter()
         .find_map(group_kind)
         .is_some_and(|kind| matches!(kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble));
-    let mut format = read_custom_format(root).unwrap_or_else(|| gridcraft_model::ChartFormat {
-        legend_overlay: root.path(&["chart", "legend"]).is_some_and(|l| bool_val(l, "overlay")),
-        ..Default::default()
-    });
-    format.legend_overlay = root.path(&["chart", "legend"]).is_some_and(|legend| bool_val(legend, "overlay"));
-    merge_native_surface_with(&mut format.legend, root.path(&["chart", "legend", "spPr"]), pictures);
-    read_data_label_options(&mut format, plot, pictures);
     let axis_ids: Vec<(&El, Option<&str>)> =
         plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")).map(|a| (a, a.child_val("axId"))).collect();
     let scatter_axes = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
@@ -1009,7 +994,7 @@ fn read_format(
         else {
             continue;
         };
-        read_axis_options(&mut format, axis, x, pictures);
+        read_axis_options(format, axis, x, pictures);
     }
     // Gridline stroke orientation follows where the axis is drawn, not its formatting role:
     // a horizontal bar chart's category axis is on the left and its value axis at the bottom.
@@ -1019,7 +1004,7 @@ fn read_format(
         else {
             continue;
         };
-        read_gridline_stroke(&mut format, axis, bottom, pictures);
+        read_gridline_stroke(format, axis, bottom, pictures);
     }
     format.vertical_gridlines = plot
         .children
@@ -1032,6 +1017,26 @@ fn read_format(
             }
         })
         .is_some_and(|axis| axis.child("majorGridlines").is_some());
+}
+
+/// Starts from saved extension overrides, then overlays supported native properties.
+/// Absent hidden gridlines retain their stored style; the final result is sanitized before use.
+fn read_format(
+    root: &El,
+    plot: &El,
+    series: &[Series],
+    pictures: PictureLookup<'_>,
+    primary: &[&str],
+    primary_kind: ChartKind,
+) -> gridcraft_model::ChartFormat {
+    let mut format = read_custom_format(root).unwrap_or_else(|| gridcraft_model::ChartFormat {
+        legend_overlay: root.path(&["chart", "legend"]).is_some_and(|l| bool_val(l, "overlay")),
+        ..Default::default()
+    });
+    format.legend_overlay = root.path(&["chart", "legend"]).is_some_and(|legend| bool_val(legend, "overlay"));
+    merge_native_surface_with(&mut format.legend, root.path(&["chart", "legend", "spPr"]), pictures);
+    read_data_label_options(&mut format, plot, pictures);
+    read_axes(&mut format, plot, primary, primary_kind, pictures);
     // Extension keys are native c:idx values. Combo groups can put series in a different XML
     // order, and the model sorts series by c:order, so map each XML series to the position it
     // took in the model before keying overrides by it.
