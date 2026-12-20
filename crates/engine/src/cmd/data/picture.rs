@@ -86,6 +86,9 @@ fn from_picture(s: &mut Session, p: &Json) -> Result<Json> {
     if actual != media_type.as_str() {
         return Err(bad(CMD, format!("the image is {actual}, not {media_type}")));
     }
+    // Validate the destination before sending anything: a locally rejectable request must not
+    // disclose the picture to the vision service.
+    let at = cell_param(s, p, "at")?.unwrap_or(s.doc()?.selection.active);
     let Some(recognizer) = s.vision.clone() else {
         let where_to = s.vision_model_dir.clone().unwrap_or_else(|| "the model folder".into());
         return Err(EngineError::Other(format!(
@@ -95,7 +98,6 @@ fn from_picture(s: &mut Session, p: &Json) -> Result<Json> {
     let answer =
         recognizer.recognize(VisionTask::Table, &bytes, &media_type).map_err(|error| EngineError::Other(format!("From Picture: {error}")))?;
     let table = parse_table(&answer).map_err(|error| bad(CMD, error))?;
-    let at = cell_param(s, p, "at")?.unwrap_or(s.doc()?.selection.active);
     let (sheet, sheet_uid) = s.doc()?.wb.active().map(|sh| (sh.name.clone(), sh.uid.get())).unwrap_or_default();
     Ok(json!({
         "rows": table.rows,
@@ -418,6 +420,19 @@ mod tests {
         assert!(d.wb.styles.get(sh.style_id(CellRef::parse("B2").expect("cell"))).font.bold, "the header row is bold");
         assert!(s.execute("edit.undo", json!({})).is_ok());
         assert!(s.active().expect("doc").wb.active().expect("sheet").cells.is_empty(), "one Undo removes the whole insert");
+    }
+
+    #[test]
+    fn an_invalid_destination_is_refused_before_the_picture_is_sent() {
+        let vision = std::sync::Arc::new(crate::tests::CountingVision::new(Ok(r#"{"rows": [["Item"]]}"#.into())));
+        let mut s = Session::new();
+        s.new_workbook();
+        s.vision = Some(vision.clone());
+        let error = s
+            .execute("data.fromPicture", json!({"base64": crate::io::base64_encode(PNG), "mime": "image/png", "at": "not a cell"}))
+            .expect_err("bad destination");
+        assert!(error.to_string().contains("invalid cell reference"), "{error}");
+        assert_eq!(vision.calls(), 0, "the picture is never sent");
     }
 
     #[test]

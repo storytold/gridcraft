@@ -160,7 +160,11 @@ pub(super) fn model_panel(app: &SheetApp, ui: &mut egui::Ui, _d: &mut Dialog, co
                 shell_quote(&format!("{dir}/{projector}"))
             );
             ui.add_space(6.0);
-            ui.label(lang.tr("Start the loopback server with:"));
+            if cfg!(windows) {
+                ui.label(lang.tr("Start the loopback server with (PowerShell):"));
+            } else {
+                ui.label(lang.tr("Start the loopback server with:"));
+            }
             ui.add(egui::Label::new(egui::RichText::new(&command).monospace()).wrap());
             ui.horizontal(|ui| {
                 if ui.button(lang.tr("Copy command")).clicked() {
@@ -196,10 +200,11 @@ fn bytes_label(bytes: u64) -> String {
 }
 
 /// Quote one argument for the shell the person runs: spaces and quotes in a model folder must
-/// reach llama-server unchanged. Windows uses cmd.exe double quotes (a literal quote is doubled);
-/// POSIX shells use single quotes.
+/// reach llama-server unchanged. Windows names PowerShell in the panel: its single quotes keep
+/// `$`, `%`, `&` and `|` literal, and a doubled `'` is a literal quote. POSIX shells use the same
+/// single-quote form, with the POSIX escape for an embedded quote.
 fn shell_quote(path: &str) -> String {
-    if cfg!(windows) { format!("\"{}\"", path.replace('"', "\"\"")) } else { format!("'{}'", path.replace('\'', "'\\''")) }
+    if cfg!(windows) { format!("'{}'", path.replace('\'', "''")) } else { format!("'{}'", path.replace('\'', "'\\''")) }
 }
 
 #[cfg(test)]
@@ -215,8 +220,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn model_paths_are_quoted_for_cmd() {
-        assert_eq!(shell_quote(r"C:\Users\a b\model.gguf"), "\"C:\\Users\\a b\\model.gguf\"");
-        assert_eq!(shell_quote("C:\\a\"b\\model.gguf"), "\"C:\\a\"\"b\\model.gguf\"");
+    fn model_paths_are_quoted_for_powershell() {
+        assert_eq!(shell_quote(r"C:\Users\a b\model.gguf"), r"'C:\Users\a b\model.gguf'");
+        assert_eq!(shell_quote("C:\\a'b\\model.gguf"), r"'C:\a''b\model.gguf'");
     }
 }

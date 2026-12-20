@@ -8,7 +8,7 @@
 
 use gridcraft_engine::core::CellRef;
 
-use crate::{Notice, SheetApp, backstage, dialogs, editor, grid, keytips, text_box};
+use crate::{Inbox, Notice, SheetApp, backstage, dialogs, editor, grid, keytips, text_box};
 
 /// One window's parked interface state (see the module docs).
 #[derive(Default)]
@@ -16,6 +16,9 @@ pub struct WindowUi {
     editor: Option<editor::EditState>,
     text_box_editor: Option<text_box::EditState>,
     dialog: Option<dialogs::Dialog>,
+    /// A browser picture picker in flight for this window; it finishes only while this window is
+    /// active, so its preview opens where the person started the pick.
+    pending_picture: Option<Inbox>,
     backstage: Option<backstage::Backstage>,
     message: Option<(String, String)>,
     toast: Option<(String, f64)>,
@@ -60,6 +63,7 @@ impl SheetApp {
             editor,
             text_box_editor,
             dialog,
+            pending_picture,
             backstage,
             message,
             toast,
@@ -77,6 +81,7 @@ impl SheetApp {
         std::mem::swap(&mut self.editor, editor);
         std::mem::swap(&mut self.text_box_editor, text_box_editor);
         std::mem::swap(&mut self.dialog, dialog);
+        std::mem::swap(&mut self.pending_picture, pending_picture);
         std::mem::swap(&mut self.backstage, backstage);
         std::mem::swap(&mut self.message, message);
         std::mem::swap(&mut self.toast, toast);

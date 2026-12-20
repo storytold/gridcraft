@@ -118,6 +118,35 @@ fn a_cancelled_menu_pick_keeps_the_open_preview() {
 }
 
 #[test]
+fn a_pending_picture_stays_with_the_window_that_started_it() {
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::new(1, 1))
+        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .expect("png");
+    let sends: Arc<std::sync::Mutex<Vec<gridcraft_ui_egui::Inbox>>> = Arc::default();
+    let queue = sends.clone();
+    let mut session = blank_session();
+    session.vision = Some(Arc::new(CountingVision { calls: Arc::new(AtomicUsize::new(0)) }));
+    let services = Services {
+        pick_picture_async: Some(Box::new(move |inbox| queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(inbox))),
+        ..Default::default()
+    };
+    let mut h = app_harness(prepare(SheetApp::new(session, services)), 4);
+    let first = h.state().session.active_window().expect("window");
+    h.state_mut().run("data.fromPicture", json!({"source": "file"})).expect("picker started");
+    h.state_mut().run("view.newWindow", json!({})).expect("second window");
+    assert_ne!(h.state().session.active_window(), Some(first), "another window is active");
+    let inbox = sends.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop().expect("inbox");
+    inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(("table.png".into(), bytes));
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "the other window does not open the preview");
+    h.state_mut().run("window.activate", json!({"window": first})).expect("back");
+    h.run_steps(4);
+    let dialog = h.state().dialog.as_ref().expect("the preview opens in the window that picked it");
+    assert_eq!(dialog.name.as_str(), "fromPicture");
+}
+
+#[test]
 fn added_rows_and_columns_survive_until_ok_and_have_accessible_names() {
     let mut h = blank_harness(4);
     h.state_mut().open_dialog("fromPicture", json!({"rows": [["Item", "Qty"], ["Pens", "4"]], "header": true, "at": "A1"}));
