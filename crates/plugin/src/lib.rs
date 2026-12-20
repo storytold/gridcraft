@@ -724,7 +724,7 @@ impl Plugin {
                 *lock(&self.notifier) = None;
             }
         }
-        shutdown_running(running);
+        shutdown_running_soon(running.clone());
         if self.failed() != was_failed {
             refresh();
         }
@@ -1076,6 +1076,21 @@ impl Plugin {
 #[cfg(test)]
 pub(crate) fn remaining_timeout(started: std::time::Instant, timeout: Duration) -> Option<Duration> {
     timeout.checked_sub(started.elapsed()).filter(|left| !left.is_zero())
+}
+
+/// Stops a running process without making the caller wait for its `shutdown` handshake.
+fn shutdown_running_soon(running: Arc<Running>) {
+    running.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = std::thread::Builder::new().name("plugin-shutdown".into()).spawn(move || {
+        if let Ok(mut conn) = running.conn.lock() {
+            conn.shutdown();
+        }
+    });
+    #[cfg(target_arch = "wasm32")]
+    if let Ok(mut conn) = running.conn.try_lock() {
+        conn.shutdown();
+    }
 }
 
 /// Stops a running process: an in-flight request gives up at once instead of waiting for its

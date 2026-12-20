@@ -212,6 +212,30 @@ fn an_opening_event_deadline_covers_initialization_and_required_add_ins() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // the spawned host process and its clock exist off wasm
+fn a_timed_out_event_does_not_block_on_the_shutdown_handshake() {
+    let _g = serial();
+    let dir = std::env::temp_dir().join(format!("gridcraft-plugin-test-event-timeout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_gridcraft-example-plugin")).arg("--manifest").output().unwrap();
+    let mut manifest: Json = serde_json::from_slice(&out.stdout).unwrap();
+    manifest["id"] = json!("t.event.timeout");
+    manifest["events"] = json!(["documentOpened"]);
+    manifest["functions"] = json!([]);
+    manifest["commands"] = json!([]);
+    manifest["ui"] = json!({});
+    manifest["run"]["args"] = json!(["--event-delay-ms", "900"]);
+    std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+    gridcraft_plugin::load(&dir).unwrap();
+    let started = Instant::now();
+    gridcraft_plugin::events::deliver_now(gridcraft_plugin::events::DOCUMENT_OPENED, json!({}), Duration::from_millis(100));
+    assert!(started.elapsed() < Duration::from_millis(450), "the shutdown handshake must not extend the event budget: {:?}", started.elapsed());
+    assert!(gridcraft_plugin::unload("t.event.timeout"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn commands_reply_with_engine_commands() {
     let _g = serial();
     let (_p, dir) = load_example("commands");
