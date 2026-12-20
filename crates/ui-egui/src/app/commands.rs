@@ -1,12 +1,21 @@
 use super::{
-    INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, NoticeKind, SheetApp, UiRequest, backstage, clamp_interface_scale, clean_error, dialogs,
-    formula_locale, i18n, json, now_ms, printing,
+    INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, NoticeKind, SaveRequest, SheetApp, UiRequest, backstage, clamp_interface_scale,
+    clean_error, dialogs, formula_locale, i18n, json, now_ms, printing,
 };
 
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        // All UI entry points share this boundary: remember a border preset only
+        // after the engine accepts it. Without a preset, the engine uses "bottom".
+        let border_preset =
+            if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
         let r = self.run_command(id, params);
+        if r.is_ok()
+            && let Some(preset) = border_preset
+        {
+            self.grid.last_border = preset;
+        }
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that GridCraft's copy is newer while that text is still there.
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {
@@ -59,6 +68,18 @@ impl SheetApp {
         }
         let before = self.session.active_window();
         let zoom_from = matches!(id, "view.zoom" | "view.zoom100" | "view.zoomToSelection").then(|| crate::grid::Trace::key(self));
+        let mut params = params;
+        if id == "view.zoomToSelection"
+            && crate::grid::DISPLAY_SCALE > crate::grid::COMPACT_DISPLAY_SCALE
+            && params.get("fitZoomMultiplier").is_none()
+        {
+            // Fitting is about how big the selection looks, not the percentage on the status bar.
+            // Keep the historical fitted screen scale without changing a manually chosen zoom.
+            if !params.is_object() {
+                params = json!({});
+            }
+            params["fitZoomMultiplier"] = json!(f64::from(crate::grid::COMPACT_DISPLAY_SCALE) / f64::from(crate::grid::DISPLAY_SCALE));
+        }
         let r = self.session.run(id, params);
         if let Some(from) = zoom_from {
             crate::grid::Trace::keep_through_zoom(self, from);
@@ -114,6 +135,21 @@ impl SheetApp {
                 None => self.notice = Some(Notice { text: scan.into(), kind: NoticeKind::Warning, action: None }),
             }
         }
+        // Formatting that is kept but not drawn would otherwise look like it did nothing.
+        if id == "home.formatCells"
+            && let Ok(r) = &r
+            && let Some(warning) = r.get("warnings").and_then(|w| w.get(0)).and_then(Json::as_str)
+        {
+            let text = self.ui.language.tr(warning).to_string();
+            match self.notice.as_mut() {
+                Some(n) if n.text.contains(&text) => {}
+                Some(n) => {
+                    n.text = format!("{} {text}", n.text);
+                    n.kind = NoticeKind::Warning;
+                }
+                None => self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: None }),
+            }
+        }
         r
     }
 
@@ -151,6 +187,17 @@ impl SheetApp {
             self.ui.ribbon_tab = "View".into();
             self.ui.ribbon_collapsed = false;
             self.open_switch_windows = true;
+            return;
+        }
+        // Default Zoom for New Workbooks with no percent (command search) opens the Options page,
+        // where it is chosen; programmatic callers of `run` get the current value back.
+        if id == "view.defaultZoom" && params.get("percent").is_none() {
+            self.open_backstage(backstage::Page::Options);
+            return;
+        }
+        // A menu-style save that would lose something asks first; programmatic callers of `run`
+        // get `warnings` in the result instead.
+        if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
             return;
         }
         match self.run(id, params) {
@@ -217,6 +264,7 @@ impl SheetApp {
                 self.check_for_updates();
                 Ok(Json::Null)
             }
+            "data.fromClipboard" => self.import_clipboard_text(p),
             "ui.printSettings" => printing::settings(&mut self.printing, p, self.services.printers.as_ref()),
             "ui.printSubmit" => self.submit_print(p.clone()),
             "ui.ribbonTab" => {
@@ -267,6 +315,11 @@ impl SheetApp {
                 self.ui.autocomplete = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.autocomplete);
                 Ok(json!({"on": self.ui.autocomplete}))
             }
+            "options.editDirectlyInCells" => {
+                self.ui.edit_directly_in_cells = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.edit_directly_in_cells);
+                Ok(json!({"on": self.ui.edit_directly_in_cells}))
+            }
+            "options.agents" => self.agents_option(p),
             "options.highlightActiveRow" => {
                 self.ui.highlight_active_row = p.get("on").and_then(Json::as_bool).unwrap_or(!self.ui.highlight_active_row);
                 Ok(json!({"on": self.ui.highlight_active_row}))
@@ -292,6 +345,8 @@ impl SheetApp {
                 match i18n::Language::parse(code) {
                     Some(l) => {
                         self.ui.language = l;
+                        // Chart text is translated: cached primitives hold the old language.
+                        self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                         Ok(json!({"language": l}))
                     }
                     None => Err(format!("unknown language {code:?} (use one of {})", i18n::Language::code_list(", "))),
@@ -299,10 +354,12 @@ impl SheetApp {
             }
             "app.language.english" => {
                 self.ui.language = i18n::Language::En;
+                self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                 Ok(json!({"language": i18n::Language::En}))
             }
             "app.language.japanese" => {
                 self.ui.language = i18n::Language::Ja;
+                self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                 Ok(json!({"language": i18n::Language::Ja}))
             }
             "ui.quickAnalysis" => crate::quick_analysis::toggle(self, p.get("open").and_then(Json::as_bool)),
@@ -321,6 +378,11 @@ impl SheetApp {
                     None => self.open_backstage(backstage::Page::Home),
                 }
                 Ok(json!({"page": self.backstage.as_ref().map(|b| b.page.id())}))
+            }
+            "ui.clearRecentFiles" => {
+                self.ui.recent.clear();
+                self.clear_recent_backstage_metadata();
+                Ok(Json::Null)
             }
             "ui.dialog" => {
                 let name = p.get("name").and_then(Json::as_str).unwrap_or("");
@@ -465,40 +527,44 @@ impl SheetApp {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
                         self.run_or_alert("file.save", json!({"path": path}));
                     }
-                } else if self.services.download.is_some()
-                    && let Ok(r) = self.run("file.saveBytes", json!({"format": "xlsx"}))
-                    && let Some(dl) = &self.services.download
-                    && let Some(b) = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode)
-                {
-                    let name = r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx").to_string();
-                    dl(&name, &b);
+                } else if self.services.download.is_some() {
+                    let save_as = params.get("saveAs").and_then(Json::as_bool).unwrap_or(true);
+                    if !self.hold_save(SaveRequest::Download { save_as }) {
+                        self.download_workbook("xlsx", save_as);
+                    }
                 }
             }
+            // The notice AutoSave holds back with: Save asks what the notice says.
+            "saveLoss" => self.run_or_alert("file.save", json!({})),
             // File › Options (`file.options`) and the File tab itself open the Backstage view.
             "options" => self.open_backstage(backstage::Page::Options),
             "backstage" => {
                 let page = params.get("page").and_then(Json::as_str).and_then(backstage::Page::parse).unwrap_or(backstage::Page::Home);
                 self.open_backstage(page);
             }
-            // The macro step editor stays until it closes itself (its draft, overlays and debug
-            // run go with it), so another dialog can't replace it.
-            _ if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") => {
-                self.message = Some((
-                    "Macro".into(),
-                    "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost.".into(),
-                ));
-            }
-            other => {
-                // A dialog replaced while one of its reference boxes picks (a ribbon command
-                // opening another dialog) first puts the sheet and selection from before picking
-                // back, as closing it does.
-                if let Some(mut old) = self.dialog.take() {
-                    // The draft was committed above, so the sheet can be shown again.
-                    let _ = old.end_pick(self);
-                }
-                self.dialog = dialogs::Dialog::open(self, other, params);
-            }
+            other => self.replace_dialog(|app| dialogs::Dialog::open(app, other, params)),
         }
+    }
+
+    /// Shows the dialog `make` builds in place of the one that is open.
+    pub(super) fn replace_dialog(&mut self, make: impl FnOnce(&mut SheetApp) -> Option<dialogs::Dialog>) {
+        // The macro step editor stays until it closes itself (its draft, overlays and debug
+        // run go with it), so another dialog can't replace it.
+        if self.dialog.as_ref().is_some_and(|d| d.name == "macroEditor") {
+            self.message = Some((
+                "Macro".into(),
+                "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost.".into(),
+            ));
+            return;
+        }
+        // A dialog replaced while one of its reference boxes picks (a ribbon command opening
+        // another dialog) first puts the sheet and selection from before picking back, as closing
+        // it does.
+        if let Some(mut old) = self.dialog.take() {
+            // The draft was committed by the caller, so the sheet can be shown again.
+            let _ = old.end_pick(self);
+        }
+        self.dialog = make(self);
     }
 
     /// Opens the File tab's Backstage view on `page`, committing a cell still being edited first
@@ -511,8 +577,44 @@ impl SheetApp {
             return;
         }
         match &mut self.backstage {
-            Some(b) => b.page = page,
+            Some(b) => b.select_page(page, true),
             None => self.backstage = Some(backstage::Backstage::new(page)),
+        }
+    }
+}
+
+impl SheetApp {
+    /// `options.agents`: the agent settings of File › Options, the agents link's status and the
+    /// launcher's switch. `{controlPort?, readRoot?, writeRoot?, whenAppClosed?}` changes and saves
+    /// those settings first. Agents can't change them: their requests run confined to the agent
+    /// folders, and widening those is the person's choice.
+    fn agents_option(&mut self, p: &Json) -> Result<Json, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = p;
+            Err("agents in the open window need the desktop app".into())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            const KEYS: [&str; 4] = ["controlPort", "readRoot", "writeRoot", "whenAppClosed"];
+            let Some(agents) = self.agents.as_mut() else {
+                return Err("agents can't use this window: it has no settings folder, or it is a nightly".into());
+            };
+            if let Some(unknown) = p.as_object().and_then(|o| o.keys().find(|k| !KEYS.contains(&k.as_str()))) {
+                return Err(format!("unknown agent setting `{unknown}` ({})", KEYS.join(", ")));
+            }
+            if p.as_object().is_some_and(|o| !o.is_empty()) {
+                if gridcraft_engine::file_access::current().is_some() {
+                    return Err("agents can't change the agent settings: the person sets them in File › Options".into());
+                }
+                let mut next = serde_json::to_value(agents.settings()).map_err(|e| e.to_string())?;
+                if let (Some(next), Some(given)) = (next.as_object_mut(), p.as_object()) {
+                    next.extend(given.clone());
+                }
+                let next = serde_json::from_value(next).map_err(|e| format!("bad agent setting: {e}"))?;
+                agents.set(next)?;
+            }
+            Ok(json!({"settings": agents.settings(), "status": agents.status(), "allowed": agents.allowed(), "mcpFlag": agents.mcp_flag()}))
         }
     }
 }
