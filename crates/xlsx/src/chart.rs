@@ -2271,7 +2271,11 @@ const DEFAULT_SHADOW_COLOR: [u8; 4] = [0, 0, 0, 255];
 /// An effect colour with its 0–100 opacity; a colour's own alpha is used when none is set.
 fn effect_color_xml(color: Option<[u8; 4]>, alpha: Option<u8>) -> String {
     let Some(color) = color else { return String::new() };
-    let alpha = alpha.or_else(|| (color[3] != 255).then_some(((u16::from(color[3]) * 100 + 127) / 255) as u8));
+    let color_alpha = ((u16::from(color[3]) * 100 + 127) / 255) as u8;
+    let alpha = match alpha {
+        Some(explicit) => Some(((u16::from(color_alpha) * u16::from(explicit.min(100)) + 50) / 100) as u8),
+        None => (color[3] != 255).then_some(color_alpha),
+    };
     let rgb = format!("<a:srgbClr val=\"{:02X}{:02X}{:02X}\"", color[0], color[1], color[2]);
     match alpha {
         Some(alpha) => format!("{rgb}><a:alpha val=\"{}\"/></a:srgbClr>", u32::from(alpha.min(100)) * 1000),
@@ -4284,7 +4288,7 @@ pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_
         let group = group_for(ch.series_kinds().get(i).copied().unwrap_or(ChartKind::ColumnClustered));
         if let Some(style) = stored_format.series.get_mut(&i) {
             let native_fill = !matches!(group, G::Pie | G::Doughnut | G::Stock);
-            if native_fill && (style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some()) {
+            if native_fill && (style.fill_color.is_some() || style.gradient.is_some() || style.pattern.is_some() || style.picture.is_some()) {
                 style.base_fill_color = Some(ser.color.unwrap_or_default());
             } else {
                 style.base_fill_color = None;
