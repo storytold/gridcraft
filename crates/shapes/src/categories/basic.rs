@@ -144,15 +144,26 @@ fn lightning_bolt(w: f32, h: f32) -> Vec<Path> {
 }
 
 fn sun(w: f32, h: f32) -> Vec<Path> {
-    // Eight rays: alternating tip and waist vertices.
-    let points = (0..16)
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    // A central disk and eight separate triangular rays, leaving the gaps transparent.
+    let disk: Vec<[f32; 2]> = (0..32)
         .map(|i| {
-            let angle = -FRAC_PI_2 + TAU * i as f32 / 16.0;
-            let radius = if i % 2 == 0 { 1.0 } else { 0.62 };
-            [w / 2.0 + w / 2.0 * radius * angle.cos(), h / 2.0 + h / 2.0 * radius * angle.sin()]
+            let angle = TAU * i as f32 / 32.0;
+            [cx + w * 0.22 * angle.cos(), cy + h * 0.22 * angle.sin()]
         })
         .collect();
-    polygon(points)
+    let mut paths = polygon(disk);
+    for i in 0..8 {
+        let angle = -FRAC_PI_2 + TAU * i as f32 / 8.0;
+        let half = TAU / 32.0;
+        let ray = vec![
+            [cx + w / 2.0 * angle.cos(), cy + h / 2.0 * angle.sin()],
+            [cx + w * 0.26 * (angle - half).cos(), cy + h * 0.26 * (angle - half).sin()],
+            [cx + w * 0.26 * (angle + half).cos(), cy + h * 0.26 * (angle + half).sin()],
+        ];
+        paths.extend(polygon(ray));
+    }
+    paths
 }
 
 fn moon(w: f32, h: f32) -> Vec<Path> {
@@ -718,8 +729,9 @@ mod tests {
         assert!(bolt[0].closed);
 
         let sun = path(ShapePreset::Sun, 100.0, 100.0);
-        assert_eq!(sun.len(), 1);
-        assert_eq!(sun[0].points.len(), 16);
+        assert_eq!(sun.len(), 9, "a central disk and eight separate rays");
+        assert_eq!(sun[0].points.len(), 32);
+        assert!(sun.iter().all(|path| path.closed));
 
         let smiley = path(ShapePreset::SmileyFace, 100.0, 100.0);
         assert_eq!(smiley.len(), 4);

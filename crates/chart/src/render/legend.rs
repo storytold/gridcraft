@@ -218,7 +218,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
     let s = (size * 0.8).max(marker_size / 2.0);
     let gap = 4.0;
     let spacing = size * 1.3;
-    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw_weight(&display(&e.0), size, bold);
+    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw_styled(&display(&e.0), size, bold, &style);
     match pos {
         LegendPos::None => area,
         LegendPos::Top | LegendPos::Bottom => {
