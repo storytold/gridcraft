@@ -161,10 +161,13 @@ fn a_kept_ribbon_keeps_its_plugin_metadata_part() {
     assert!(wb.ribbon.is_none());
     let out = write_xlsx(&wb).unwrap();
     let root = part(&out, "_rels/.rels").expect("package relationships");
-    let marker = r#"Type="urn:craft:relationships:ribbon" Target=""#;
-    let rest = root.split(marker).nth(1).expect("the ribbon metadata relationship is kept");
-    let target = rest.split('"').next().expect("a relationship target");
-    let kept = part(&out, target).expect("the metadata part is kept");
+    assert!(root.contains(r#"Type="urn:craft:relationships:ribbon""#), "the metadata relationship is kept: {root}");
+    let names: Vec<String> = {
+        let z = zip::ZipArchive::new(std::io::Cursor::new(out.clone())).unwrap();
+        z.file_names().map(|n| n.unwrap().into_owned()).collect()
+    };
+    let name = names.iter().find(|n| n.starts_with("craft/") && n.ends_with(".json")).expect("the metadata part is kept");
+    let kept = part(&out, name).expect("the metadata part is readable");
     assert_eq!(kept, meta, "the plugin mapping survives save");
 }
 

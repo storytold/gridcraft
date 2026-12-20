@@ -169,7 +169,7 @@ fn an_opening_event_deadline_covers_initialization_and_required_add_ins() {
     let slow = write_manifest("slow-self", "org.gridcraft.example", &|m| {
         m["run"]["args"] = json!(["--init-delay-ms", "600"]);
     });
-    let p = gridcraft_plugin::load(&slow).unwrap();
+    let _p = gridcraft_plugin::load(&slow).unwrap();
     let started = Instant::now();
     gridcraft_plugin::events::deliver_now(gridcraft_plugin::events::DOCUMENT_OPENED, json!({}), Duration::from_millis(120));
     assert!(started.elapsed() < Duration::from_millis(450), "slow initialize must obey the opening deadline: {:?}", started.elapsed());
