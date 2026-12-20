@@ -116,12 +116,14 @@ pub struct PreservedXml {
     pub xml: String,
 }
 
-/// Formatted text for an unchanged legacy XLSX note without replies.
+/// Original text for an unchanged legacy XLSX note without replies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreservedNoteText {
     pub author: String,
     /// The plain text GridCraft displayed on import.
     pub text: String,
+    /// The original plain text when import removed the stored author line or prefix.
+    pub stored_text: Option<String>,
     /// The XLSX string codec's `<text>` element with phonetic children removed.
     pub xml: String,
 }

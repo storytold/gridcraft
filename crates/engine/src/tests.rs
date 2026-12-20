@@ -7996,6 +7996,7 @@ fn session_with_formatted_legacy_note() -> Session {
     sheet.comments.get_mut(&at).unwrap().preserved_note_text = Some(std::sync::Arc::new(gridcraft_model::preserved::PreservedNoteText {
         author: "A".into(),
         text: "Original".into(),
+        stored_text: None,
         xml: "<text><r><rPr><b/></rPr><t>Original</t></r></text>".into(),
     }));
     s
@@ -10107,7 +10108,7 @@ fn history_charges_formatted_note_text_once_after_its_last_live_copy_is_cleared(
     }
     let mut xml = String::with_capacity(30_000);
     xml.push_str("<text><r><rPr><b/></rPr><t>Original</t></r></text>");
-    let kept = Arc::new(PreservedNoteText { author: "A".into(), text: "Original".into(), xml });
+    let kept = Arc::new(PreservedNoteText { author: "A".into(), text: "Original".into(), stored_text: None, xml });
     let sheet = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
     let [a, b, c] = cells;
     for (cell, format) in [(a, kept.clone()), (b, kept.clone()), (c, Arc::new((*kept).clone()))] {

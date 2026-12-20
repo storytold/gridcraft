@@ -32,7 +32,7 @@ pub(super) fn collect_displayed_notes<'a>(block: &Block<'a>, notes: &mut Vec<Pri
             notes.push(PrintedNote {
                 rect: Rect::new(block.text_x(from.x, w), from.y, w, h),
                 anchor: Point::new(block.text_x(block.x(cell.col + 1), 0.0), block.y(cell.row)),
-                text: &note.text,
+                text: note.unchanged_legacy_note_text().and_then(|original| original.stored_text.as_deref()).unwrap_or(&note.text),
             });
         }
     }

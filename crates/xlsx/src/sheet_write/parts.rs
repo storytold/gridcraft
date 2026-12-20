@@ -458,11 +458,7 @@ pub(super) fn comments_xml(sheet: &Sheet, ids: &ThreadIds) -> String {
                 append(cell, thread.author, thread.text, thread.replies, thread_ids.first().map(String::as_str), None);
             }
         } else {
-            let preserved = c
-                .preserved_note_text
-                .as_deref()
-                .filter(|preserved| !c.threaded && c.replies.is_empty() && preserved.author == c.author && preserved.text == c.text)
-                .map(|preserved| preserved.xml.as_str());
+            let preserved = c.unchanged_legacy_note_text().map(|preserved| preserved.xml.as_str());
             append(cell, &c.author, &c.text, &c.replies, None, preserved);
         }
     }

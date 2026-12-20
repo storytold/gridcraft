@@ -303,6 +303,7 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
             .saturating_add(std::mem::size_of_val(note))
             .saturating_add(note.author.capacity())
             .saturating_add(note.text.capacity())
+            .saturating_add(note.stored_text.as_ref().map_or(0, String::capacity))
             .saturating_add(note.xml.capacity());
     }
     // Snapshots share the macro list until a change to it; a snapshot with its own list keeps it.

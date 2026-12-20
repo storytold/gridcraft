@@ -465,9 +465,17 @@ pub struct Comment {
     /// here, or a file without the shape) writes the default box next to the cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_box: Option<NoteBox>,
-    /// Formatted XLSX text attached to the imported note while it moves with its cell.
+    /// Original XLSX text attached to the imported note while it moves with its cell.
     #[serde(skip)]
     pub preserved_note_text: Option<std::sync::Arc<crate::preserved::PreservedNoteText>>,
+}
+
+impl Comment {
+    pub fn unchanged_legacy_note_text(&self) -> Option<&crate::preserved::PreservedNoteText> {
+        self.preserved_note_text
+            .as_deref()
+            .filter(|original| !self.threaded && self.replies.is_empty() && original.author == self.author && original.text == self.text)
+    }
 }
 
 /// One other independent thread attached to a cell with a threaded comment.
