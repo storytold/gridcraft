@@ -993,7 +993,8 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
                         alpha: if fin(alpha) { alpha.clamp(0.0, 1.0) } else { 0.0 },
                         source,
                         clip,
-                        fallback,
+                        // A zero-alpha fallback would paint nothing; do not carry it as a solid fill.
+                        fallback: fallback.filter(|color| color[3] != 0),
                     })
                 }
                 Prim::Text { x, y, text, size, color, bold, align, valign, rotation, role, format } => {
