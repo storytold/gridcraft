@@ -178,7 +178,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     // with a zero extent still contribute nothing and stay out.
     let visible = |r: (f64, f64, f64, f64), thin_line: bool| {
         // Top-inclusive, bottom-exclusive: a zero-height line on a band edge prints on one page.
-        let vertical = if thin_line { r.1 <= sy1 && r.1 + r.3 > sy0 } else { r.1 < sy1 && r.1 + r.3 > sy0 };
+        let vertical = if thin_line { r.1 < sy1 && r.1 + r.3 >= sy0 } else { r.1 < sy1 && r.1 + r.3 > sy0 };
         r.2 > 0.0 && (r.3 > 0.0 || thin_line) && r.0 < sx1 && r.0 + r.2 > sx0 && vertical
     };
     let place = |r: (f64, f64, f64, f64)| {
@@ -213,7 +213,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         .map(|shp| {
             let r = anchor_rect(sh, &shp.anchor);
             let thin = matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow);
-            if !projected_bounds(shp, r).map_or_else(|| visible(r, thin), |p| visible(p, false)) {
+            if !projected_bounds(shp, r, b.scale, b.k).map_or_else(|| visible(r, thin), |p| visible(p, false)) {
                 return 0;
             }
             required_text_room(shp, place(r).2, b.scale, b.k)
@@ -224,7 +224,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         // A rotated camera projects the card and letters outside the anchor, so judge the shape
         // by its projected bounds; a shape whose projection cannot reach the page still skips.
         let thin = matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow);
-        let shown = projected_bounds(shp, r).map_or_else(|| visible(r, thin), |p| visible(p, false));
+        let shown = projected_bounds(shp, r, b.scale, b.k).map_or_else(|| visible(r, thin), |p| visible(p, false));
         if !shown {
             continue;
         }
@@ -339,28 +339,35 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         }
         ShapeKind::Line | ShapeKind::Arrow if shp.format.no_line => {}
         ShapeKind::Line | ShapeKind::Arrow => {
-            let c = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);
-            let [x0, y0] = turn([x, y]);
-            let [x1, y1] = turn([x + w, y + h]);
-            pg.stroke_line(x0, y0, x1, y1, line_width.unwrap_or(b.k).max(0.3), c);
-            if shp.kind == ShapeKind::Arrow {
-                let ang = h.atan2(w);
-                let al = 8.0 * b.k;
-                let p = |da: f32| turn([x + w - al * (ang + da).cos(), y + h - al * (ang + da).sin()]);
-                pg.polygon(&[turn([x + w, y + h]), p(0.4), p(-0.4)], Some(c), None);
+            // `no_line` hides the outline on the canvas; print must hide it and the arrowhead too.
+            if !shp.format.no_line {
+                let c = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);
+                let [x0, y0] = turn([x, y]);
+                let [x1, y1] = turn([x + w, y + h]);
+                pg.stroke_line(x0, y0, x1, y1, (1.0 * b.k).max(0.3), c);
+                if shp.kind == ShapeKind::Arrow {
+                    let ang = h.atan2(w);
+                    let al = 8.0 * b.k;
+                    let p = |da: f32| turn([x + w - al * (ang + da).cos(), y + h - al * (ang + da).sin()]);
+                    pg.polygon(&[turn([x + w, y + h]), p(0.4), p(-0.4)], Some(c), None);
+                }
             }
         }
         _ => {
             // A projected zero-depth card replaces the flat face; painting both leaves the flat
-            // one visible beside the projection.
-            let projected = shp
-                .format
-                .three_d
-                .as_ref()
-                .and_then(|td| td.scene.as_ref())
-                .and_then(|s| s.camera.rotation.as_ref())
-                .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
-            if !(projected && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox)) {
+            // one visible beside the projection. The configured outline still prints, on the
+            // projected boundary, and a text frame with no card keeps its flat face.
+            let rotation = shp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref());
+            let projected = rotation.is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+            let frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox | ShapeKind::Equation));
+            let card = shp.format.three_d.is_some() && (fill.is_some() || !frame);
+            let replaced = projected && card && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox);
+            if replaced {
+                if let (Some(stroke), Some(rot)) = (line, rotation) {
+                    let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| turn(rotate_card(p, [cx, cy], (rot.x, rot.y, rot.z))));
+                    pg.polygon(&pts, None, Some(stroke));
+                }
+            } else {
                 let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(turn);
                 pg.polygon(&pts, fill, line);
             }
@@ -586,7 +593,7 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
 }
 
 /// The sheet-space AABB of a 3-D shape's projected card, or `None` without a camera rotation.
-fn projected_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64)) -> Option<(f64, f64, f64, f64)> {
+fn projected_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64), scale: f32, k: f32) -> Option<(f64, f64, f64, f64)> {
     let rot = shp.format.three_d.as_ref()?.scene.as_ref()?.camera.rotation.as_ref()?;
     if rot.x == 0.0 && rot.y == 0.0 && rot.z == 0.0 {
         return None;
@@ -602,7 +609,11 @@ fn projected_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, 
         (min_x, min_y) = (min_x.min(p[0]), min_y.min(p[1]));
         (max_x, max_y) = (max_x.max(p[0]), max_y.max(p[1]));
     }
-    Some((f64::from(min_x), f64::from(min_y), f64::from(max_x - min_x), f64::from(max_y - min_y)))
+    // The extrusion copies travel up to `depth` beyond the front in view space, rotated with the
+    // shape; inflate the bounds by that reach so a shape whose sides reach the band is kept.
+    let depth = shp.format.three_d.as_ref().and_then(|td| td.format.extrusion_height).unwrap_or(6.0) * scale / k.max(1e-6);
+    let reach = depth.abs() * 1.1;
+    Some((f64::from(min_x - reach), f64::from(min_y - reach), f64::from(max_x - min_x + reach * 2.0), f64::from(max_y - min_y + reach * 2.0)))
 }
 
 /// Rotates a card corner around `center` by the camera rotation, foreshortening the axes the
