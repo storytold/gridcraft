@@ -31,6 +31,7 @@ Repeated-save tests cover classic charts and ChartEx.
 The extension is intended for GridCraft round trips; other editors may discard
 extension-only properties. Automated round trips do not establish Excel visual
 parity. Secondary scatter axes, error bars, 3-D, and full per-point/data-label
-formatting are outside this change. Element selection and editing controls,
+formatting are outside this change. The Format tab already provides the element
+selector and opens the formatting pane for the supported chart elements;
 standalone image export, clipboard actions and local templates are subsequent
 parts of the contribution series.

@@ -144,7 +144,7 @@ fn chart_series_controls(
     if page == 0 && point == 0 && !lines && chart.kind != ChartKind::Bubble {
         let spec = format.series.entry(i).or_default();
         chart_section(ui, "Chart Fill|Fill", |ui| {
-            changed |= chart_fill_gradient(app, ui, &mut spec.fill_color, &mut spec.gradient, &mut spec.pattern, &mut spec.picture);
+            changed |= chart_fill_gradient(app, ui, &mut spec.fill_color, &mut spec.gradient, &mut spec.pattern, &mut spec.picture, true);
         });
         chart_section(ui, "Chart|Border", |ui| {
             changed |= chart_number_f32(ui, "Border Width (pt)", &mut spec.border_width);
@@ -1297,7 +1297,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                             let mut gradient = text.gradient.clone();
                             let mut pattern = text.pattern.clone();
                             let mut picture = text.picture.clone();
-                            if chart_fill_gradient(app, ui, &mut color, &mut gradient, &mut pattern, &mut picture) {
+                            if chart_fill_gradient(app, ui, &mut color, &mut gradient, &mut pattern, &mut picture, false) {
                                 text.color = color;
                                 text.gradient = gradient;
                                 text.pattern = pattern;
@@ -1312,6 +1312,10 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
         } else if page == 2 {
             chart_general_controls(app, ui, chart);
         } else if page == 3 {
+            let clear = crate::chart_tools::text_role(selected).is_none_or(|role| {
+                let base = format.text.get("chart").map(|t| t.effects.clone()).unwrap_or_default();
+                can_clear_effects(&base, role == "chart")
+            });
             let effects = match selected {
                 ChartElement::ChartArea => Some(&mut format.chart_area.effects),
                 ChartElement::PlotArea => Some(&mut format.plot_area.effects),
@@ -1320,7 +1324,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 _ => crate::chart_tools::text_role(selected).map(|role| &mut format.text.entry(role.to_string()).or_default().effects),
             };
             if let Some(effects) = effects {
-                changed |= chart_effects_controls(ui, effects, true);
+                changed |= chart_effects_controls(ui, effects, clear);
             } else {
                 chart_disabled_section(ui, "Effects", "Effects are not modelled for this element.");
             }
@@ -1747,7 +1751,7 @@ fn chart_section(ui: &mut Ui, label: &str, body: impl FnOnce(&mut Ui)) {
 fn chart_surface(app: &mut SheetApp, ui: &mut Ui, surface: &mut gridcraft_engine::model::ChartSurface) -> bool {
     let mut changed = false;
     chart_section_closed(ui, "Chart Fill|Fill", |ui| {
-        changed |= chart_fill_gradient(app, ui, &mut surface.fill, &mut surface.gradient, &mut surface.pattern, &mut surface.picture);
+        changed |= chart_fill_gradient(app, ui, &mut surface.fill, &mut surface.gradient, &mut surface.pattern, &mut surface.picture, true);
     });
     chart_section_closed(ui, "Chart|Border", |ui| {
         changed |= chart_color(ui, "Border Color", &mut surface.border);
@@ -2106,6 +2110,7 @@ fn chart_fill_gradient(
     gradient: &mut Option<ChartGradient>,
     pattern: &mut Option<ChartPattern>,
     picture: &mut Option<ChartPictureFill>,
+    allow_gradient: bool,
 ) -> bool {
     let pending_id = ui.scope_id().with("chart_fill_picture_pending");
     let mut pending = ui.ctx().data_mut(|d| d.get_temp::<bool>(pending_id)).unwrap_or(false);
@@ -2126,7 +2131,11 @@ fn chart_fill_gradient(
         }
     };
     let old = kind;
-    for (value, label) in [(0, "Automatic"), (1, "No Fill"), (2, "Solid Fill"), (3, "Gradient Fill"), (4, "Pattern Fill"), (5, "Picture Fill")] {
+    let mut choices = vec![(0, "Automatic"), (1, "No Fill"), (2, "Solid Fill"), (4, "Pattern Fill"), (5, "Picture Fill")];
+    if allow_gradient {
+        choices.insert(3, (3, "Gradient Fill"));
+    }
+    for (value, label) in choices {
         ui.radio_value(&mut kind, value, crate::widgets::tr(ui, label));
     }
     let mut changed = false;

@@ -125,7 +125,10 @@ pub(crate) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) -> bo
         }
         remember_submenu(ui, id);
     });
-    ui.menu_button(lang.tr("Add Chart Element"), |ui| element_menu(app, ui, id));
+    ui.menu_button(lang.tr("Add Chart Element"), |ui| {
+        element_menu(app, ui, id);
+        remember_submenu(ui, id);
+    });
     ui.separator();
     if ui.button(lang.tr("Format Selection…")).clicked() {
         app.grid.pane = Some("formatChart".into());

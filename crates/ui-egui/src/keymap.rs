@@ -532,7 +532,7 @@ mod chart_cycle_tests {
             format: Default::default(),
         };
         let elements = chart_selection_elements(&chart);
-        assert!(!elements.contains(&crate::chartview::ChartElement::Title));
+        assert!(elements.contains(&crate::chartview::ChartElement::Title), "the renderer's fallback series name supplies the title");
         assert!(!elements.contains(&crate::chartview::ChartElement::Legend));
         assert!(!elements.contains(&crate::chartview::ChartElement::DataLabels));
         assert!(!elements.contains(&crate::chartview::ChartElement::Gridlines));
