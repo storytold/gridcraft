@@ -156,6 +156,8 @@ pub(crate) struct ParentScratchCache {
     /// intrinsic refusal is reusable only for a cell that requests the same order.
     touched: BTreeSet<ParentKey>,
     touch_order: Vec<ParentKey>,
+    /// Cold hierarchy builds performed during the current attempt (including refused builds).
+    builds: u64,
 }
 
 /// A movable snapshot of one thread's PATH scratch cache, used by the render helper to keep a
@@ -191,6 +193,7 @@ pub(crate) struct ParentScratchSnapshot {
     pub(crate) entries: BTreeSet<ParentKey>,
     pub(crate) entry_hits: BTreeSet<ParentKey>,
     pub(crate) touches: Vec<ParentKey>,
+    pub(crate) builds: u64,
 }
 
 impl ParentScratchCache {
@@ -203,6 +206,7 @@ impl ParentScratchCache {
         self.entry_hits.clear();
         self.touched.clear();
         self.touch_order.clear();
+        self.builds = 0;
         ParentScratchState {
             entries: std::mem::take(&mut self.entries),
             refused: std::mem::take(&mut self.refused),
@@ -219,12 +223,14 @@ impl ParentScratchCache {
         self.entry_hits.clear();
         self.touched.clear();
         self.touch_order.clear();
+        self.builds = 0;
     }
 
     pub(crate) fn begin_attempt(&mut self) {
         self.entry_hits.clear();
         self.touched.clear();
         self.touch_order.clear();
+        self.builds = 0;
     }
 
     fn note_touch(&mut self, key: ParentKey) {
@@ -243,6 +249,7 @@ impl ParentScratchCache {
             entries: self.entries.iter().map(|(key, _)| *key).collect(),
             entry_hits: self.entry_hits.clone(),
             touches: self.touch_order.clone(),
+            builds: self.builds,
         }
     }
 }
@@ -324,6 +331,10 @@ fn parent_map_for(
             scratch_budget.saturating_sub(retained)
         }
     };
+    {
+        let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.builds = guard.builds.saturating_add(1);
+    }
     // The build is bounded to the remaining scratch budget, so an over-budget cold build fails
     // while creating the map instead of allocating all of it first.
     let built: ParentOutcome = match build(available) {
