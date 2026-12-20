@@ -359,10 +359,13 @@ fn crop_picture_to_page(
     if x0 == px && y0 == py && x1 == px + dw && y1 == py + dh {
         return Some((rgba, pw, ph, (px, py, dw, dh)));
     }
-    let col = |edge: f32| (((edge - px) / dw) * pw as f32).clamp(0.0, pw as f32) as u32;
-    let row = |edge: f32| (((edge - py) / dh) * ph as f32).clamp(0.0, ph as f32) as u32;
-    let (col0, col1) = (col(x0), col(x1).max(col(x0) + 1).min(pw));
-    let (row0, row1) = (row(y0), row(y1).max(row(y0) + 1).min(ph));
+    // Include a partially visible boundary pixel: the intersection can cut through it.
+    let col = |edge: f32| (((edge - px) / dw) * pw as f32).floor().clamp(0.0, pw as f32) as u32;
+    let col_end = |edge: f32| (((edge - px) / dw) * pw as f32).ceil().clamp(0.0, pw as f32) as u32;
+    let row = |edge: f32| (((edge - py) / dh) * ph as f32).floor().clamp(0.0, ph as f32) as u32;
+    let row_end = |edge: f32| (((edge - py) / dh) * ph as f32).ceil().clamp(0.0, ph as f32) as u32;
+    let (col0, col1) = (col(x0), col_end(x1).max(col(x0) + 1).min(pw));
+    let (row0, row1) = (row(y0), row_end(y1).max(row(y0) + 1).min(ph));
     if col1 <= col0 || row1 <= row0 {
         return None;
     }
@@ -373,9 +376,9 @@ fn crop_picture_to_page(
         let end = ((line * pw + col1) * 4) as usize;
         out.extend_from_slice(rgba.get(start..end)?);
     }
-    let scale_x = dw / pw as f32;
-    let scale_y = dh / ph as f32;
-    Some((out, nw, nh, (px + col0 as f32 * scale_x, py + row0 as f32 * scale_y, nw as f32 * scale_x, nh as f32 * scale_y)))
+    // Map the kept pixels back to the exact page intersection, so a partial boundary pixel is
+    // scaled rather than dropped.
+    Some((out, nw, nh, (x0, y0, x1 - x0, y1 - y0)))
 }
 
 #[cfg(test)]
@@ -392,6 +395,10 @@ mod crop_tests {
         // Fully inside the page: untouched.
         let (same, w, h, _) = crop_picture_to_page(rgba.clone(), (4, 4), (10.0, 10.0, 20.0, 20.0), (60.0, 100.0)).unwrap();
         assert!(same == rgba && (w, h) == (4, 4));
+        // A partial boundary pixel is kept and rescaled to the exact page intersection.
+        let (_, w, h, (_, _, dw, _)) = crop_picture_to_page(rgba.clone(), (4, 4), (58.5, 0.0, 3.0, 40.0), (60.0, 100.0)).unwrap();
+        assert_eq!((w, h), (2, 4));
+        assert!((dw - 1.5).abs() < 1e-4);
         // Entirely off the page: nothing to embed.
         assert!(crop_picture_to_page(rgba, (4, 4), (100.0, 0.0, 20.0, 20.0), (60.0, 100.0)).is_none());
     }

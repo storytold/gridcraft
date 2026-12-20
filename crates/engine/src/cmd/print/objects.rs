@@ -280,8 +280,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         // A preset's geometry is authored in the box's local frame, y down; the block's scale
         // and the shape's rotation are applied on the way to the page.
         let paths = gridcraft_shapes::geometry(preset, w, h);
-        // The borderless callout variants keep an unstroked body.
-        let line = line.filter(|_| gridcraft_shapes::stroked(preset));
+        // The borderless callout variants keep an unstroked body, but their open pointer and
+        // accent paths still carry the line.
+        let body_line = line.filter(|_| gridcraft_shapes::stroked(preset));
         let turned: Vec<Vec<[f32; 2]>> = paths.iter().map(|path| path.points.iter().map(|&[px, py]| turn([x + px, y + py])).collect()).collect();
         let mut open_end: Option<([f32; 2], [f32; 2])> = None;
         for (i, path) in paths.iter().enumerate() {
@@ -300,17 +301,18 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 continue; // cut out of the outline before it, which strokes it
             }
             if holes.is_empty() {
-                pg.polygon(&turned[i], fill, line);
+                pg.polygon(&turned[i], fill, body_line);
             } else {
                 // One even-odd path: the inner contour leaves the page beneath the shape visible.
                 let mut contours: Vec<&[[f32; 2]]> = vec![turned[i].as_slice()];
                 contours.extend(holes.into_iter().map(|j| turned[j].as_slice()));
-                pg.compound(&contours, fill, line);
+                pg.compound(&contours, fill, body_line);
             }
         }
         // An imported line preset marked as an arrow keeps its head: the open path above draws the
         // shaft only.
         if shp.kind == ShapeKind::Arrow
+            && !shp.format.no_line
             && let Some((start, end)) = open_end
         {
             let color = line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]);

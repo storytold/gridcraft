@@ -1155,7 +1155,8 @@ fn paint_shape_geometry(p: &Painter, r: Rect, sp: &Shape, wb: &Workbook, z: f32,
                 if stroked {
                     p.add(PathShape::closed_line(pts, stroke));
                 }
-            } else if stroked {
+            } else {
+                // A borderless callout's open pointer/accent paths still stroke.
                 p.add(PathShape::line(pts, stroke));
             }
         }

@@ -311,10 +311,17 @@ pub(super) fn style_series(ctx: &mut Ctx, start: usize, spec: Option<&gridcraft_
     let protected = std::mem::take(&mut ctx.pattern_ranges);
     let Some(spec) = spec else { return };
     let prims: Vec<_> = ctx.out.drain(start..).collect();
+    // Ranges are appended in primitive order, so one cursor suffices: each primitive advances
+    // past the ranges that ended before it instead of rescanning them all.
+    let mut range = 0usize;
     for (i, mut prim) in prims.into_iter().enumerate() {
-        // Pattern fragments keep their own colours: a pattern whose background happens to equal
-        // the series colour is still the pattern, not the solid fill the style replaces.
-        if protected.iter().any(|(from, to)| (start + i) >= *from && (start + i) < *to) {
+        let at = start + i;
+        while range < protected.len() && protected[range].1 <= at {
+            range += 1;
+        }
+        // Pattern and gradient fragments keep their own colours: a fragment whose background
+        // happens to equal the series colour is still that fill, not the solid style.
+        if range < protected.len() && at >= protected[range].0 {
             ctx.out.push(prim);
             continue;
         }

@@ -95,7 +95,12 @@ pub fn region_indices(outer: &[[f32; 2]], holes: &[&[[f32; 2]]]) -> Vec<[u32; 3]
         stitched.push(back);
         outline.splice(at + 1..at + 1, stitched);
     }
-    ear_clip(&points, &outline, eps, true).unwrap_or_else(|| hole_aware_fan(&points, &outline, &hole_rings))
+    // A thin region can stall the strict tolerance; retry coarser before falling back, so the
+    // stitched outline still partitions the whole body instead of losing its border fill.
+    ear_clip(&points, &outline, eps, true)
+        .or_else(|| ear_clip(&points, &outline, eps * 64.0, true))
+        .or_else(|| ear_clip(&points, &outline, eps * 4096.0, true))
+        .unwrap_or_else(|| hole_aware_fan(&points, &outline, &hole_rings))
 }
 
 /// Fan fallback for when ear clipping stalls: triangles whose centre falls in a hole are dropped,
