@@ -44,6 +44,9 @@ pub(super) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
         style.font.bold |= st.font.bold;
         style.font.italic |= st.font.italic;
         style.font.strike |= st.font.strike;
+        if st.font.outline || st.dxf_stated.outline {
+            style.font.outline = st.font.outline;
+        }
         if st.font.underline != Underline::None {
             style.font.underline = st.font.underline;
         }
