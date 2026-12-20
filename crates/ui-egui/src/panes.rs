@@ -1873,7 +1873,11 @@ fn chart_shadow_controls(ui: &mut Ui, label: &str, inner: bool, value: &mut Opti
             let distance = format!("{label} Distance (0–200 pt)");
             changed |= chart_number_f32(ui, &distance, &mut shadow.distance);
             let angle = format!("{label} Angle (0–359°)");
-            changed |= chart_number_f32(ui, &angle, &mut shadow.direction);
+            if chart_number_f32(ui, &angle, &mut shadow.direction) {
+                // The angle is the user's explicit direction; a stale `align` would override it.
+                shadow.align = None;
+                changed = true;
+            }
         }
     });
     changed

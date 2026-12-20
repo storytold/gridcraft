@@ -118,17 +118,19 @@ impl Mask {
         Mask { w: self.w, h: self.h, alpha: (0..self.w * self.h).map(|i| (self.alpha[i] * (1.0 - shifted.alpha[i])).clamp(0.0, 1.0)).collect() }
     }
 
-    /// Mirror below the text, scaled to `size` and fading from `start` to `end`.
-    fn reflected(&self, size: f32, start: f32, end: f32) -> Mask {
+    /// Mirror below the text, scaled to `size` and fading from `start` to `end` between the
+    /// configured `start_pos`/`end_pos` fractions of the mirrored image.
+    fn reflected(&self, size: f32, start_pos: f32, end_pos: f32, start: f32, end: f32) -> Mask {
         let size = size.clamp(0.0, 1.0);
         let h = (self.h as f32 * size).round() as usize;
         if h == 0 {
             return Mask { w: self.w, h: 0, alpha: Vec::new() };
         }
         let mut alpha = vec![0.0f32; self.w * h];
+        let span = (end_pos - start_pos).max(1e-6);
         for row in 0..h {
             let t = (row as f32 + 0.5) / h as f32;
-            let fade = start + (end - start) * t;
+            let fade = start + (end - start) * ((t - start_pos) / span).clamp(0.0, 1.0);
             let last = (h - 1) as f32;
             let src = if last <= 0.0 { self.h as f32 - 1.0 } else { (self.h as f32 - 1.0) * (1.0 - row as f32 / last) };
             let sy = src.round().clamp(0.0, self.h as f32 - 1.0) as usize;
@@ -325,8 +327,10 @@ fn reflection_layer(
     let size = reflection.size_y.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
     let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
     let end = reflection.end_alpha.unwrap_or(0).min(100) as f32 / 100.0;
-    let distance = reflection.distance.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0);
-    let mirrored = glyph.reflected(size, start, end);
+    let start_pos = reflection.start_pos.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0;
+    let end_pos = reflection.end_pos.unwrap_or(100.0).clamp(0.0, 100.0) / 100.0;
+    let distance = reflection.distance.filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0) * zoom;
+    let mirrored = glyph.reflected(size, start_pos, end_pos, start, end);
     if mirrored.h == 0 {
         return None;
     }
