@@ -380,6 +380,65 @@ fn range_filters_override_other_filters_on_the_date_table() {
 }
 
 #[test]
+fn total_window_optional_filters_replace_tuple_restrictions() {
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Sales".into(),
+            columns: vec![
+                ModelColumn { name: "Date".into(), data_type: Some("DateTime".into()) },
+                ModelColumn { name: "Category".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+            ],
+            rows: vec![
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(1), Scalar::Decimal(10.0)],
+                vec![Scalar::DateTime(serial(2024, 1, 2)), Scalar::Integer(2), Scalar::Decimal(20.0)],
+            ],
+        }],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let source = "CALCULATE(TOTALMTD(SUM(Sales[Amount]), Sales[Date], Sales[Category] = 2), \
+        TREATAS(ROW(\"D\", DATE(2024, 1, 2), \"C\", 1), Sales[Date], Sales[Category]))";
+    let value = evaluate_in(&model, source, FilterContext::default()).expect("evaluates");
+    assert_eq!(value, Scalar::Decimal(20.0));
+}
+
+#[test]
+fn non_date_relationship_keys_do_not_clear_dimension_filters() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![
+                    ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Color".into(), data_type: Some("String".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::String("Red".into())], vec![Scalar::Integer(2), Scalar::String("Blue".into())]],
+            },
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![ModelColumn { name: "ProductKey".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+        ],
+        relationships: vec![Relationship {
+            from_table: "Fact".into(),
+            from_column: "ProductKey".into(),
+            to_table: "Products".into(),
+            to_column: "ProductKey".into(),
+            bidirectional: false,
+            inactive: false,
+        }],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let source = "CALCULATE(CALCULATE(COUNTROWS(Products), FILTER(TREATAS({2}, Products[ProductKey]), TRUE())), Products[Color] = \"Red\")";
+    let value = evaluate_in(&model, source, FilterContext::default()).expect("evaluates");
+    assert!(value.is_blank() || value == Scalar::Integer(0), "a ProductKey filter must keep the inherited Color filter: {value:?}");
+}
+
+#[test]
 fn multi_row_results_are_not_scalars() {
     let error = eval_error("DATESMTD('Date'[Date])", dates((2024, 3, 1), (2024, 3, 31)));
     assert!(error.contains("rows"), "{error}");

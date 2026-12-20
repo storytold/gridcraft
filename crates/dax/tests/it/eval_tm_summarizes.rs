@@ -248,6 +248,87 @@ mod inner {
     }
 
     #[test]
+    fn summarize_groups_through_a_multi_hop_relationship_chain() {
+        let mut model = DataModel {
+            tables: vec![
+                table(
+                    "Sales",
+                    vec![column("ProductKey", "Int64"), column("Amount", "Double")],
+                    vec![vec![int(1), money(10.0)], vec![int(2), money(20.0)], vec![int(3), money(30.0)], vec![int(9), money(5.0)]],
+                ),
+                table(
+                    "Product",
+                    vec![column("ProductKey", "Int64"), column("CategoryKey", "Int64")],
+                    vec![vec![int(1), int(10)], vec![int(2), int(20)], vec![int(3), int(10)]],
+                ),
+                table(
+                    "Category",
+                    vec![column("CategoryKey", "Int64"), column("Category", "String")],
+                    vec![vec![int(10), text("Hardware")], vec![int(20), text("Devices")]],
+                ),
+            ],
+            relationships: vec![
+                Relationship {
+                    from_table: "Sales".into(),
+                    from_column: "ProductKey".into(),
+                    to_table: "Product".into(),
+                    to_column: "ProductKey".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+                Relationship {
+                    from_table: "Product".into(),
+                    from_column: "CategoryKey".into(),
+                    to_table: "Category".into(),
+                    to_column: "CategoryKey".into(),
+                    bidirectional: false,
+                    inactive: false,
+                },
+            ],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("SUMMARIZE(Sales, Category[Category], \"Amount\", SUM(Sales[Amount]))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let result = evaluator.evaluate_table(&bound).expect("two-hop summarize");
+        assert_columns(&result, &["Category", "Amount"]);
+        assert_eq!(result.rows, vec![vec![text("Devices"), money(20.0)], vec![text("Hardware"), money(40.0)], vec![Scalar::Blank, money(5.0)]]);
+    }
+
+    #[test]
+    fn summarize_applies_group_rows_from_recorded_origins_without_lineage() {
+        // The filtered SUMMARIZECOLUMNS input has column origins but no one table lineage; its
+        // own rows must still restrict the group, so Gadget rows cannot leak into East's amount.
+        let result = eval_table(
+            "SUMMARIZE(FILTER(SUMMARIZECOLUMNS(Sales[Region], Sales[Product]), Sales[Product] = \"Widget\"), Sales[Region], \"A\", SUM(Sales[Amount]))",
+        )
+        .expect("filtered summarize");
+        assert_columns(&result, &["Region", "A"]);
+        assert_eq!(result.rows, vec![vec![text("East"), money(15.0)], vec![text("West"), money(20.0)]]);
+    }
+
+    #[test]
+    fn summarize_columns_evaluates_a_volatile_filter_argument_once() {
+        // The same TREATAS argument feeds the group and measure contexts; evaluating RANDBETWEEN
+        // twice could select different Other values and produce an empty group.
+        let mut model = DataModel {
+            tables: vec![table("T", vec![column("Flag", "Int64"), column("Other", "Int64")], vec![vec![int(1), int(1)], vec![int(2), int(2)]])],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("SUMMARIZECOLUMNS(T[Flag], TREATAS({RANDBETWEEN(1, 2)}, T[Other]), \"N\", COUNTROWS(T))").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        for run in 0..32 {
+            let result = evaluator.evaluate_table(&bound).expect("evaluates");
+            assert_eq!(result.rows.len(), 1, "run {run}: {:?}", result.rows);
+            assert_eq!(result.rows[0][1], Scalar::Integer(1), "run {run}: {:?}", result.rows);
+        }
+    }
+
+    #[test]
     fn summarize_rejects_malformed_argument_lists() {
         assert!(error("SUMMARIZE(Sales, Sales[Region], \"Amount\")").contains("needs an expression"));
         assert!(error("SUMMARIZE(Sales, \"Amount\", SUM(Sales[Amount]), Sales[Region])").contains("must come before"));
@@ -649,6 +730,13 @@ mod inner {
 
         let started = eval_table("TOPNPERLEVEL(5, Items, Levels, Nodes, BoundsStart, \"Restart\")").expect("bounded start");
         assert_eq!(started.rows, vec![vec![text("B"), int(2), int(1)], vec![text("C"), int(3), Scalar::Blank]]);
+    }
+
+    #[test]
+    fn topnperlevel_restart_column_stays_derived_in_groupby() {
+        let table = eval_table("GROUPBY(TOPNPERLEVEL(2, ALL(Items[Item]), Levels, Nodes, Bounds, \"Rank\"), [Rank])").expect("groupby topnperlevel");
+        assert_columns(&table, &["Rank"]);
+        assert!(table.column_origin(0).is_none(), "the restart indicator is derived, not Items[Rank]");
     }
 
     #[test]

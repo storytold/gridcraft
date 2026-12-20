@@ -643,6 +643,9 @@ mod inner {
 
         // ±1e-200 squares underflow to zero, yet the standard deviation 1e-200 is representable.
         let tiny = number(eval("STDEVX.P({-1e-200, 1e-200}, [Value])").expect("STDEVX.P tiny"));
+        // Subnormal observations must use the finite-sum mean path and round their spread to zero.
+        let subnormal = number(eval("STDEVX.P({0, 5e-324, 5e-324, 5e-324, 5e-324}, [Value])").expect("STDEVX.P subnormal"));
+        assert_eq!(subnormal, 0.0);
         assert!(tiny.is_finite() && (tiny - 1e-200).abs() <= 1e-200 * 1e-9, "STDEVX.P tiny = {tiny}");
 
         // Centering ±1e308 overflows; the observations are normalized before differencing.

@@ -2597,11 +2597,21 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Whether `column` of `table` is the key on the one side of a model relationship.
+    /// Whether `column` of `table` is a date column and the key on the one side of a model
+    /// relationship (`Date[Date]`): the date-dimension rule for whole-table replacement.
     fn is_dimension_key(&self, table: usize, column: usize) -> bool {
-        self.model.relationships.iter().any(|relationship| {
-            self.model.table_index(&relationship.to_table) == Some(table) && self.model.column_index(table, &relationship.to_column) == Some(column)
-        })
+        let is_date = self
+            .model
+            .tables
+            .get(table)
+            .and_then(|table| table.columns.get(column))
+            .and_then(|column| column.data_type.as_deref())
+            .is_some_and(|kind| matches!(kind.trim().to_ascii_lowercase().as_str(), "datetime" | "date"));
+        is_date
+            && self.model.relationships.iter().any(|relationship| {
+                self.model.table_index(&relationship.to_table) == Some(table)
+                    && self.model.column_index(table, &relationship.to_column) == Some(column)
+            })
     }
 
     /// Applies one evaluated filter operation to `filters` with the given sibling semantics.
