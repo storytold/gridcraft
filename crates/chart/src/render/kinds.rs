@@ -4,7 +4,7 @@ use super::effects;
 use super::fill;
 use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::{cat_label, pareto_line_color, point_color};
-use super::lines::decimate;
+use super::lines::{decimate, style_series};
 use super::pattern;
 use super::points;
 use super::{
@@ -917,6 +917,9 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             pts.push(p);
         }
         ctx.line(pts.clone(), s.color, 2.0);
+        // The base radar line takes the series line style before point-specific segments and
+        // markers, so point format still wins over the series style.
+        style_series(ctx, from, chart.format.series.get(&si), s.color);
         // The segment ending at a point takes the point's line colour; a point's own marker is
         // drawn even though the series itself has none.
         for j in 0..ncat {
