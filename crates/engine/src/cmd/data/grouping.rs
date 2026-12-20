@@ -122,6 +122,7 @@ fn set_hidden(e: &mut LineInfo, hidden: bool) {
     // A row a collapsed group hides is hidden by hand: a filter that clears its criteria must not
     // reveal it.
     e.manual = hidden;
+    e.advanced = false;
     if !hidden && e.size == Some(0.0) {
         e.size = None;
     }

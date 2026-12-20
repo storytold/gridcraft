@@ -224,8 +224,11 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
                 if let Some(e) = shm.rows.get_mut(row) {
                     // This filter's own hide is released; a row the user hid by hand stays hidden.
                     if e.advanced {
-                        e.hidden = false;
                         e.advanced = false;
+                        // A row the user also hid by hand stays hidden.
+                        if !e.manual {
+                            e.hidden = false;
+                        }
                     } else if !e.manual {
                         e.hidden = false;
                     }
