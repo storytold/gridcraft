@@ -957,24 +957,46 @@ pub(crate) struct TexturedStroke<'a> {
     pub tile: f32,
 }
 
+/// The distance travelled along the recorded path at each point, in sheet points. The texture
+/// tiles by these distances rather than by the simplified path's own segments, so retraced or
+/// densely sampled stretches keep the pattern's phase; a retained-point budget spent partway
+/// through still uses the original travel for every point it kept.
+fn cumulative_travel(pts: &[Pos2]) -> Vec<f32> {
+    let mut travel = Vec::with_capacity(pts.len());
+    let mut along = 0.0f32;
+    for (i, p) in pts.iter().enumerate() {
+        if i > 0 {
+            let len = (*p - pts[i - 1]).length();
+            if len.is_finite() {
+                along += len;
+            }
+        }
+        travel.push(along);
+    }
+    travel
+}
+
 /// The mesh a stroke painted with an imported texture is drawn with. Every other paint path runs
 /// its recorded points through [`MAX_PAINT_POINTS`] first, so a 20,000-point stroke costs a
 /// bounded number of shapes a frame; without it this branch allocates four vertices per point per
 /// frame for every long textured stroke. The taper samples the recorded pressure at the points
-/// that survive, so decimating does not flatten the brush.
+/// that survive, so decimating does not flatten the brush. The travelled distance comes from the
+/// full recorded path, so the texture tiles over all of a retraced stroke's travel.
 pub(crate) fn textured_mesh(pts: &[Pos2], stroke: TexturedStroke<'_>) -> egui::Mesh {
     let TexturedStroke { tool, width, pressure, tint, texture, aspect, tile } = stroke;
     let taper =
         matches!(tool, gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen).then_some((pressure, width));
     let total = pts.len();
+    let travel = cumulative_travel(pts);
     let idx = sample_indices(pts, taper, MAX_PAINT_POINTS);
+    let kept_travel: Vec<f32> = idx.iter().map(|i| travel[*i]).collect();
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     match tool {
         gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen => {
             let widths = ink_pressure_widths_at(&idx, total, width, pressure);
-            crate::ink_textures::tapered_stroke_mesh(&pts, width, &widths, tint, texture, aspect, tile)
+            crate::ink_textures::tapered_stroke_mesh_travelled(&pts, &kept_travel, width, &widths, tint, texture, aspect, tile)
         }
-        _ => crate::ink_textures::stroke_mesh(&pts, width, tint, texture, aspect, tile),
+        _ => crate::ink_textures::stroke_mesh_travelled(&pts, &kept_travel, width, tint, texture, aspect, tile),
     }
 }
 
@@ -1282,6 +1304,61 @@ pub(crate) mod tests {
         assert_eq!(recorded[1], 1.0);
         assert!((recorded[2] - 4.0 * 16_384.0 / 32_767.0).abs() < 1e-4);
         assert!((recorded[3] - (4.0 * ink_pressure(&[], 999, 1000)).max(1.0)).abs() < 1e-4);
+    }
+
+    /// A retraced textured stroke tiles over its full travelled distance, not over the straight
+    /// chord its simplified points span: 40→140→40→140→240 travels 400 units though the
+    /// endpoints are 200 apart.
+    #[test]
+    fn a_retraced_textured_stroke_keeps_its_travelled_distance() {
+        let corners = [40.0f32, 140.0, 40.0, 140.0, 240.0];
+        let mut pts = Vec::new();
+        for w in corners.windows(2) {
+            for i in 0..90 {
+                let t = i as f32 / 90.0;
+                pts.push(pos2(w[0] + (w[1] - w[0]) * t, 0.0));
+            }
+        }
+        pts.push(pos2(corners[4], 0.0));
+        assert!(pts.len() > MAX_PAINT_POINTS, "the stroke is longer than the paint bound");
+        let mesh = textured_mesh(
+            &pts,
+            TexturedStroke {
+                tool: gridcraft_engine::model::InkTool::Pen,
+                width: 2.0,
+                pressure: &[],
+                tint: Color32::WHITE,
+                texture: egui::TextureId::Managed(1),
+                aspect: 1.0,
+                tile: 100.0,
+            },
+        );
+        let max_u = mesh.vertices.iter().map(|v| v.uv.x).fold(f32::NEG_INFINITY, f32::max);
+        assert!((max_u - 4.0).abs() < 1e-3, "four 100-unit legs tile as 4 repeats, not 2: {max_u}");
+    }
+
+    /// Even when the retained-point budget runs out, the simplified mesh tiles by the original
+    /// path's travelled distance at the points it kept.
+    #[test]
+    fn a_budget_exhausted_textured_stroke_keeps_its_travelled_distance() {
+        let pts: Vec<Pos2> = (0..2000).map(|i| pos2(i as f32 * 0.5, if i % 2 == 0 { 0.0 } else { 10.0 })).collect();
+        let total: f32 = pts.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        let mesh = textured_mesh(
+            &pts,
+            TexturedStroke {
+                tool: gridcraft_engine::model::InkTool::Pen,
+                width: 2.0,
+                pressure: &[],
+                tint: Color32::WHITE,
+                texture: egui::TextureId::Managed(1),
+                aspect: 1.0,
+                tile: 100.0,
+            },
+        );
+        assert_eq!(mesh.indices.len() / 6 + 1, MAX_PAINT_POINTS, "the zigzag uses the whole point budget");
+        let max_u = mesh.vertices.iter().map(|v| v.uv.x).fold(f32::NEG_INFINITY, f32::max);
+        let expected = total / 100.0;
+        assert!((max_u - expected).abs() < 0.05, "the mesh keeps the full travel {expected} after decimation, not {max_u}");
     }
 
     /// A long tapered stroke keeps its smooth pressure swell when it is decimated.

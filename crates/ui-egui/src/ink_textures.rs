@@ -387,7 +387,22 @@ fn upload(ctx: &egui::Context, image: &image::RgbaImage) -> TextureHandle {
 /// width) keeps a non-square image from stretching. `tint` multiplies the pattern, so the brush
 /// colour still colours a textured pen.
 pub(crate) fn stroke_mesh(pts: &[Pos2], width: f32, tint: Color32, tex_id: TextureId, tex_aspect: f32, tile: f32) -> egui::Mesh {
-    ribbon_mesh(pts, width, |_| width, tint, tex_id, tex_aspect, tile)
+    ribbon_mesh(pts, width, |_| width, None, tint, tex_id, tex_aspect, tile)
+}
+
+/// A [`stroke_mesh`] that tiles by a precomputed travelled distance for each point, so a stroke
+/// simplified from a longer path (a retraced or densely sampled one) keeps the pattern's phase at
+/// every point it kept instead of recomputing a shorter length across the simplified segments.
+pub(crate) fn stroke_mesh_travelled(
+    pts: &[Pos2],
+    travel: &[f32],
+    width: f32,
+    tint: Color32,
+    tex_id: TextureId,
+    tex_aspect: f32,
+    tile: f32,
+) -> egui::Mesh {
+    ribbon_mesh(pts, width, |_| width, Some(travel), tint, tex_id, tex_aspect, tile)
 }
 
 /// A [`stroke_mesh`] whose ribbon takes one width per point, for a Fountain or Brush Pen's
@@ -402,13 +417,29 @@ pub(crate) fn tapered_stroke_mesh(
     tex_aspect: f32,
     tile: f32,
 ) -> egui::Mesh {
-    ribbon_mesh(pts, width, |i| widths.get(i).copied().unwrap_or(width), tint, tex_id, tex_aspect, tile)
+    ribbon_mesh(pts, width, |i| widths.get(i).copied().unwrap_or(width), None, tint, tex_id, tex_aspect, tile)
+}
+
+/// [`tapered_stroke_mesh`] with a precomputed travelled distance per point, as
+/// [`stroke_mesh_travelled`] carries.
+pub(crate) fn tapered_stroke_mesh_travelled(
+    pts: &[Pos2],
+    travel: &[f32],
+    width: f32,
+    widths: &[f32],
+    tint: Color32,
+    tex_id: TextureId,
+    tex_aspect: f32,
+    tile: f32,
+) -> egui::Mesh {
+    ribbon_mesh(pts, width, |i| widths.get(i).copied().unwrap_or(width), Some(travel), tint, tex_id, tex_aspect, tile)
 }
 
 fn ribbon_mesh(
     pts: &[Pos2],
     width: f32,
     width_at: impl Fn(usize) -> f32,
+    travel: Option<&[f32]>,
     tint: Color32,
     tex_id: TextureId,
     tex_aspect: f32,
@@ -452,8 +483,10 @@ fn ribbon_mesh(
         if !len.is_finite() {
             continue;
         }
-        let u0 = along / tile;
-        let u1 = (along + len) / tile;
+        let start = travel.and_then(|t| t.get(i).copied()).filter(|v| v.is_finite()).unwrap_or(along);
+        let end = travel.and_then(|t| t.get(i + 1).copied()).filter(|v| v.is_finite()).unwrap_or(along + len);
+        let u0 = start / tile;
+        let u1 = end / tile;
         along += len;
         let base = mesh.vertices.len() as u32;
         for (p, n, u, k) in [(p0, normals[i], u0, i), (p1, normals[i + 1], u1, i + 1)] {
