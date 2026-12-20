@@ -72,10 +72,8 @@ fn queue() -> &'static Mutex<Queue> {
 /// Records a flood: the plugin is failed at once, so an automatic restart cannot advance the
 /// connection generation and make the app discard this queued notice as stale.
 pub(crate) fn flood(plugin: &str, generation: u64) {
-    if let Some(p) = crate::get(plugin)
-        && p.latest_generation() == generation
-    {
-        p.fail("stopped: it sent more than 1,000 messages a second");
+    if let Some(p) = crate::get(plugin) {
+        p.fail_if_generation(generation, "stopped: it sent more than 1,000 messages a second");
     }
     push(plugin, Incoming::Flood, generation);
 }

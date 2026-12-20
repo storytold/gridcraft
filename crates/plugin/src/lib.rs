@@ -768,7 +768,12 @@ impl Plugin {
             }
         }
         let generation = next_connection_generation();
-        self.latest_generation.store(generation, std::sync::atomic::Ordering::SeqCst);
+        {
+            // Published under the state lock: a flood from the old generation either sees the old
+            // generation and fails first, or sees G+1 atomically and cannot fail the restart.
+            let _guard = lock(&self.state);
+            self.latest_generation.store(generation, std::sync::atomic::Ordering::SeqCst);
+        }
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut conn = match Connection::start(&self.manifest, &self.dir, generation, cancel.clone()) {
             Ok(conn) => conn,
@@ -912,6 +917,30 @@ impl Plugin {
         if let State::Running(r) = old {
             shutdown_running(&r);
         }
+    }
+
+    /// Fails the plugin only if the given connection generation is still current, checked and
+    /// changed under the state lock so a concurrent restart to a newer generation wins.
+    pub(crate) fn fail_if_generation(&self, generation: u64, why: &str) -> bool {
+        let was_failed = self.failed();
+        let old = {
+            let mut guard = lock(&self.state);
+            if self.latest_generation.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                return false;
+            }
+            let old = std::mem::replace(&mut guard.0, State::Failed(why.to_string()));
+            self.mark_failed();
+            *lock(&self.notifier) = None;
+            old
+        };
+        if let State::Running(r) = old {
+            shutdown_running(&r);
+        }
+        log::warn!("plugin {}: {why}", self.manifest.id);
+        if !was_failed {
+            refresh();
+        }
+        true
     }
 
     /// Stops the plugin and marks it failed (it flooded the app, say) until it is reloaded.
