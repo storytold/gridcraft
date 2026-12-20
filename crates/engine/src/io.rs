@@ -1000,12 +1000,17 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
             // Every chart's inline SVG numbers its symbols, clips, filters and masks; a key per
             // chart keeps the ids document-unique when several charts share the page.
             let key = format!("chart{chart_index}-");
-            if let Some(svg) = crate::chart_svg::chart_svg(wb, sheet, ch, &place(&ch.anchor), &key, svg_budget)? {
-                svg_budget -= svg.len();
-                out.push_str(&svg);
-                if out.len() > HTML_EXPORT_MAX_BYTES {
-                    return Err(html_too_big());
+            // A chart too large for the remaining inline-SVG allowance is left out; the page keeps
+            // the charts that fit instead of failing the whole export.
+            match crate::chart_svg::chart_svg(wb, sheet, ch, &place(&ch.anchor), &key, svg_budget) {
+                Ok(Some(svg)) => {
+                    svg_budget -= svg.len();
+                    out.push_str(&svg);
+                    if out.len() > HTML_EXPORT_MAX_BYTES {
+                        return Err(html_too_big());
+                    }
                 }
+                Ok(None) | Err(_) => {}
             }
         }
         out.push_str("</div>");

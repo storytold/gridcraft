@@ -33,9 +33,14 @@ pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, style: &str,
     }
     let data = gridcraft_chart::resolve(wb, sheet, chart);
     let prims = gridcraft_chart::render(chart, &data, w, h, &HelveticaMeasure);
-    // A chart whose inline SVG would exceed the remaining page budget is left out; a decorative
-    // image must not make the whole page fail when the base charts fit.
-    Ok(prims_svg_within(&prims, w, h, style, key, budget))
+    match prims_svg_within(&prims, w, h, style, key, budget) {
+        Some(svg) => Ok(Some(svg)),
+        // Distinct from a degenerate chart: the caller decides whether to omit it.
+        None => Err(crate::EngineError::Other(format!(
+            "the charts would make the web page over {} MiB. Save as .xlsx or PDF instead.",
+            MAX_PAGE_SVG_BYTES / (1024 * 1024)
+        ))),
+    }
 }
 
 #[cfg(test)]
