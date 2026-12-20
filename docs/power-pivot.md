@@ -7,11 +7,13 @@ commands, so the UI, agents and the control channel see the same model.
 The model is **session state**: `dataModel.load` takes a JSON model as `path` (a file the native
 host reads), `json` (the JSON text) or `model` (an already-parsed model object) — browser hosts
 use `json` or `model`, since wasm has no filesystem. Measure and relationship edits update the
-engine session only. They are not written to the workbook and are not undoable — the one
-exception is `dataModel.createPivot`, and only in the PivotTable Fields slice where that command is registered: when the workbook already has `xl/model/item.data`, it
-writes the session model's measures that have a home table into that part before attaching the
-PivotTable's cache. Measures without a home table are not written, and nothing is written when
-the workbook has no such part.
+engine session only. They are not written to the workbook and are not undoable — a macro run or
+debugger that fails rolls its model changes back, while a successful run commits them as it goes
+(Undo restores the workbook only). The one exception is `dataModel.createPivot`, and only in the
+PivotTable Fields slice where that command is registered: when the workbook already has
+`xl/model/item.data`, it writes the session model's measures that have a home table into that
+part before attaching the PivotTable's cache. Measures without a home table are not written, and
+nothing is written when the workbook has no such part.
 
 ## Window layout
 
@@ -138,17 +140,23 @@ All overlays are reported through `overlay` = `""` | `openModel` | `existingConn
   selected measure.
 - **Manage Relationships**: lists From, To and cross-filter (Both/Single) for every relationship.
   **Create Relationship…** switches to that dialog; **Delete** calls
-  `dataModel.deleteRelationship` for the selected endpoints.
+  `dataModel.deleteRelationship` for the selected endpoints. When **Refresh** or another status
+  update replaces the list, the selected relationship is kept by its endpoints (or cleared if it
+  is gone), so Delete never acts on a neighbour that moved into its index.
 - **Create Relationship**: From/To table and column pickers plus **Make this relationship
-  bidirectional**; **Create** calls `dataModel.addRelationship`.
+  bidirectional**; **Create** calls `dataModel.addRelationship` with the model revision captured
+  when the dialog opened, so a view-only status update or a replacement model rejects a stale
+  draft instead of editing the newer model.
 - **Table Properties**: read-only table name, row count and column/type table.
 - **Calculation Options**: Automatic/Manual radio buttons. Manual is a window setting only —
   measure and relationship commands still commit immediately.
 - **Open Model / Existing Connections**: **Browse…** picks the model JSON (the browser has no
   filesystem, so the picker's bytes go straight to `dataModel.load` as `json`; native hosts pass
-  the chosen path), or type into the box and press **Load**. On a native host the box is a
-  filesystem path and **Load** reads it from disk (JSON pasted into it is still detected); in the
-  browser the box holds the model JSON itself. Errors stay in the dialog.
+  the chosen path), or type into the box and press **Load**. A browser pick records the model
+  revision when it starts: if a load or edit commits before the bytes arrive, the dialog keeps the
+  picked file but asks for **Load** again instead of silently replacing the newer model. On a
+  native host the box is a filesystem path and **Load** reads it from disk (JSON pasted into it is
+  still detected); in the browser the box holds the model JSON itself. Errors stay in the dialog.
 
 ## Engine command contract
 
@@ -161,7 +169,7 @@ All overlays are reported through `overlay` = `""` | `openModel` | `existingConn
 | `dataModel.addMeasure` | `{name, formula, table?, format?}` | status |
 | `dataModel.updateMeasure` | `{name, formula?, format?, new_name?, revision?}` | status (a `revision` from `dataModel.status` must match the current model revision) |
 | `dataModel.deleteMeasure` | `{name, revision?}` | status (a `revision` from `dataModel.status` must match the current model revision) |
-| `dataModel.addRelationship` | `{from_table, from_column, to_table, to_column, bidirectional?, inactive?}` | status |
+| `dataModel.addRelationship` | `{from_table, from_column, to_table, to_column, bidirectional?, inactive?, revision?}` | status |
 | `dataModel.deleteRelationship` | `{from_table, from_column, to_table, to_column, revision?}` | status |
 | `dataModel.view` | `{table, show_hidden?, row?}` | `{columns, column_indexes, rows, text_rows, row_numbers, hidden, sort, filters, filter_values, truncated}` (view state; at most 5,000 rows; `row` pages around a model row; `truncated` also covers leading rows omitted by that page; `filter_values` lists each shown column's distinct values over all model rows, capped at the first 1,000 distinct values per column — later values are omitted with no candidate-truncation flag) |
 | `dataModel.find` | `{query, table?, column?, case?}` | `{matches: [{table, column, row, value}], truncated}` (at most 500 matches; `truncated` says more exist) |
@@ -225,7 +233,10 @@ window without that slice does not register them.
   or metadata edit bump `revision`, and so does an observable model rollback (Stop without Keep, a
   failed run, closing the debugged workbook); view-state commands do not bump it, and an
   unobservable `macro.check` preview restores it exactly. `deleteMeasure` requires `name`.
-  `deleteRelationship` identifies a relationship by its four endpoints.
+  `deleteRelationship` identifies a relationship by its four endpoints. Model-state commands
+  discarded by a rollback are reported in `engine.journal` as audit entries with `requires:
+  ["rollback"]` (`replayable: false`), so replay skips them; revision-guarded edits recorded after
+  the rollback carry `requires: ["revision"]`.
 - `pivot` takes `rows` (required) and `columns` (optional) as arrays of `Table[Column]` strings; a
   non-string entry rejects the command rather than pivoting on the fields that happened to be
   strings. `setShowHidden` and `setShowImplicitMeasures` need a loaded model, like every other
@@ -245,7 +256,9 @@ window without that slice does not register them.
   request resolves that implicit entry before an explicit measure sharing the caption). A selector
   that no longer matches an implicit entry (for example after the column's summarization changed)
   falls back to an explicit measure with the same caption when one exists instead of erroring, so
-  callers should check the `implicit` field to confirm which measure answered. A unique
+  callers should check the `implicit` field to confirm which measure answered. The Power Pivot
+  window clears an implicit selection the refreshed status no longer lists and refuses a result
+  that lacks `implicit: true` when it evaluated an implicit selection. A unique
   implicit measure selected by caption alone (or by `{measure, table, column}`) returns
   `{value, display, implicit, aggregate, formula}` with no `format` field. `pivot` groups one
   measure by row fields and optional column fields; it returns a table, not a worksheet PivotTable,

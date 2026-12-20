@@ -2361,3 +2361,51 @@ fn power_pivot_open_model_browses_a_path_on_native() {
     h.state_mut().dialog = None;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn power_pivot_open_model_picker_requires_reload_when_the_model_changed() {
+    let (dir, path) = power_pivot_fixture("browse-changed");
+    let bytes = std::fs::read(&path).unwrap();
+    type Requests = std::sync::Arc<std::sync::Mutex<Vec<gridcraft_ui_egui::Inbox>>>;
+    let requests: Requests = std::sync::Arc::default();
+    let send = requests.clone();
+    let mut h = crate::support::services_harness(
+        gridcraft_ui_egui::Services {
+            open_async: Some(Box::new(|| {})),
+            pick_model_async: Some(Box::new(move |inbox| send.lock().unwrap().push(inbox))),
+            ..Default::default()
+        },
+        4,
+    );
+    h.state_mut().open_dialog("powerPivot", json!({}));
+    h.run_steps(3);
+    click_button(&mut h, "File");
+    click_button(&mut h, "Open Model…");
+    h.run_steps(2);
+    click_button(&mut h, "Browse…");
+    h.run_steps(2);
+
+    // Automation commits a model load while the browser is still reading the picked file.
+    let loaded =
+        r#"{"tables":[{"name":"Loaded","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10]]}],"relationships":[],"measures":[]}"#;
+    h.state_mut().session.run("dataModel.load", json!({"json": loaded})).unwrap();
+    requests.lock().unwrap().pop().unwrap().lock().unwrap().push(("model.json".into(), bytes));
+    h.run_steps(3);
+    let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["tables"][0]["name"], json!("Loaded"), "the newer model is not replaced");
+    {
+        let d = h.state().dialog.as_ref().unwrap();
+        assert_eq!(d.values["overlay"], json!("openModel"), "the dialog asks again instead of closing");
+        assert!(d.values["error"].as_str().is_some_and(|error| error.contains("changed while")), "{:?}", d.values["error"]);
+        assert!(d.values.get("modelJson").is_some(), "the picked file is kept for an explicit Load");
+    }
+
+    // The explicit Load replaces the newer model.
+    click_button(&mut h, "Load");
+    h.run_steps(3);
+    let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["tables"][0]["name"], json!("Sales"));
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["overlay"], json!(""));
+    h.state_mut().dialog = None;
+    let _ = std::fs::remove_dir_all(&dir);
+}

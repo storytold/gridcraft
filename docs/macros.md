@@ -4,9 +4,9 @@
 
 GridCraft macros are typed, declarative lists of commands, not VBA. Every step runs a GridCraft
 command (the same ids the ribbon, CLI and MCP use) or one of three bounded control steps. A macro
-declares the inputs it works on, runs as one undo step, rolls all workbook changes back on an
-error (a file it already wrote stays), checks where its results will land before it writes them,
-and does not touch files without permission.
+declares the inputs it works on, runs its workbook changes as one undo step, rolls all workbook
+and session Data Model changes back on an error (a file it already wrote stays), checks where its
+results will land before it writes them, and does not touch files without permission.
 Agents run macros with `macro.run` like any other command.
 
 This page describes the engine, its commands and the macro interface in the window.
@@ -134,8 +134,8 @@ doesn't exist, a cell outside the grid), is refused before anything runs:
    or cells above them does, counts as writing over them, in the footprint and in this check, and
    so does a formula whose references such a move rewrites: both compare cells by place, so they
    may ask about data that only moved, never the other way.
-3. **Run.** One undo step, "Run Macro: Totals". Any error rolls the whole run back and names the
-   step: `Step 3.1 (cell.set): …` (paths are 1-based; `2.1` is inside a Repeat, `4.then.1` inside
+3. **Run.** One undo step for the workbook, "Run Macro: Totals". Any error rolls the whole run
+   back (workbook and session Data Model) and names the step: `Step 3.1 (cell.set): …` (paths are 1-based; `2.1` is inside a Repeat, `4.then.1` inside
    an If). The message ends "Nothing was changed.", or names the files the run already wrote,
    which stay. An input the macro doesn't have, an input that isn't reference text, and
    `onConflict`, `overwrite`, `approve` or `timeLimit` of the wrong kind are refused rather than
@@ -143,6 +143,14 @@ doesn't exist, a cell outside the grid), is refused before anything runs:
    output and the range of a Repeat in progress move with their cells, as references in formulas
    do; a step that deletes one of them, or changes the size of a range a Repeat is going over,
    stops the run.
+
+Session Data Model (`dataModel.*`) steps edit the session-wide model, so they are not part of the
+workbook's undo step: a successful run commits its model changes as it goes — a model-only macro
+leaves no undo entry, and Undo after a macro that changed both restores the workbook only. An
+error, Stop without Keep, Stop Action, or closing the debugged workbook rolls the model back to the
+snapshot the run started with and allocates a fresh model revision; the rolled-back commands are
+reported in `engine.journal` with `requires: ["rollback"]`. Use `macro.check` to preview model
+steps; the preview puts the model back.
 
 `macro.check {name, inputs?, output?, onConflict?, overwrite?, timeLimit?}` reports the bound
 inputs, the output anchor (`output` when given), any approval needed and the footprint, and puts
@@ -163,7 +171,8 @@ on, as after any recalculation.
   before its first step.
 - `step` runs the next step; `continue` runs to the next breakpoint or the end; `runTo` (`step`:
   a path) runs to that step, stopping at a breakpoint on the way.
-- `stop` ends the run: `keep: true` keeps the changes as one undo step, otherwise they are rolled
+- `stop` ends the run: `keep: true` keeps the workbook changes as one undo step (a successful
+  run's session Data Model edits stay committed), otherwise the workbook and Data Model are rolled
   back.
 - `state` answers without running anything (the default while a macro is being debugged).
 
@@ -345,7 +354,8 @@ other macros open; a macro that was left out is not in the saved file.
   Cancel at any of these questions stops the quit with every window open (a draft already
   discarded with Don't Save stays discarded).
 - **Debug bar.** Check dry-runs the macro and colours the grid: inputs blue, the cells it writes
-  green, the cells among them that hold data red. Run runs it as one undo step. Step, Continue and
+  green, the cells among them that hold data red. Run runs its workbook changes as one undo step
+  (session Data Model edits commit as they run). Step, Continue and
   Run to Here start the debugger when needed (`macro.debug` with the editor's breakpoints and
   `breakpointsOnly: true`, so a dot cleared while paused takes effect at once); the current step is
   selected, its parameters are shown as they will run, and its target is outlined on the grid.

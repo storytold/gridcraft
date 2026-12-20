@@ -466,3 +466,157 @@ fn a_typed_model_path_stays_a_path_on_a_native_host() {
     assert!(error.contains("model.jsonx"), "the path is read from disk, not parsed as JSON: {error}");
     assert!(!error.contains("invalid model JSON"), "{error}");
 }
+
+const SAME_CAPTION_MODEL: &str = r#"{
+    "tables": [{"name":"Sales","columns":[{"name":"Amount","data_type":"Double"}],"rows":[[10],[20]]}],
+    "relationships": [],
+    "measures": [{"name":"Sum of Amount","formula":"100","table":"Sales"}]
+}"#;
+
+#[test]
+fn an_implicit_selection_requires_an_implicit_result_and_clears_when_unavailable() {
+    let mut h = open_with(SAME_CAPTION_MODEL);
+    assert!(click(&mut h, "Advanced"));
+    assert!(click(&mut h, "Show Implicit Measures"));
+    assert_eq!(values(&h)["showImplicit"], json!(true));
+    assert!(click(&mut h, "Sales · Sum of Amount"), "the implicit measure is listed");
+    let v = values(&h);
+    assert_eq!(v["implicitMeasure"], json!("Sum of Amount"));
+    assert_eq!(v["implicitTable"], json!("Sales"));
+    assert_eq!(v["implicitColumn"], json!("Amount"));
+
+    // Automation turns implicit measures off without the window's cached status knowing.
+    h.state_mut().session.run("dataModel.setShowImplicitMeasures", json!({"show": false})).unwrap();
+    h.run_steps(1);
+    enter_formula(&mut h, "[Sum of Amount]");
+    {
+        let v = values(&h);
+        assert!(v["error"].as_str().is_some_and(|error| error.contains("implicit measure is no longer available")), "{v}");
+        assert_eq!(v["resultText"], json!(""), "the explicit measure's value (100) is not shown as the implicit result");
+        assert_eq!(v["resultKind"], json!(""));
+    }
+
+    // The next status update clears the unavailable selection.
+    assert!(click(&mut h, "Show Implicit Measures"));
+    {
+        let v = values(&h);
+        assert_eq!(v["implicitMeasure"], json!(""));
+        assert_eq!(v["implicitTable"], json!(""));
+        assert_eq!(v["implicitColumn"], json!(""));
+        assert_eq!(v["resultText"], json!(""));
+    }
+
+    // Turning it back on and selecting the implicit measure evaluates it normally (10 + 20 = 30).
+    assert!(click(&mut h, "Show Implicit Measures"));
+    assert!(click(&mut h, "Sales · Sum of Amount"));
+    enter_formula(&mut h, "[Sum of Amount]");
+    let v = values(&h);
+    assert_eq!(v["error"], json!(""));
+    assert_eq!(v["resultText"], json!("30"));
+    assert_eq!(v["resultKind"], json!("Measure"));
+}
+
+const THREE_RELATIONSHIPS: &str = r#"{
+    "tables": [
+        {"name":"Sales","columns":[{"name":"KeyA","data_type":"String"},{"name":"KeyB","data_type":"String"},{"name":"KeyC","data_type":"String"}],"rows":[["a","b","c"]]},
+        {"name":"Lookup","columns":[{"name":"KeyA","data_type":"String"},{"name":"KeyB","data_type":"String"},{"name":"KeyC","data_type":"String"}],"rows":[["a","b","c"]]}
+    ],
+    "relationships": [
+        {"from_table":"Sales","from_column":"KeyA","to_table":"Lookup","to_column":"KeyA"},
+        {"from_table":"Sales","from_column":"KeyB","to_table":"Lookup","to_column":"KeyB"},
+        {"from_table":"Sales","from_column":"KeyC","to_table":"Lookup","to_column":"KeyC"}
+    ],
+    "measures": []
+}"#;
+
+fn delete_first_relationship(h: &mut Harness) {
+    let revision = values(h)["model"]["revision"].as_u64().expect("revision");
+    h.state_mut()
+        .session
+        .run(
+            "dataModel.deleteRelationship",
+            json!({"from_table":"Sales","from_column":"KeyA","to_table":"Lookup","to_column":"KeyA","revision": revision}),
+        )
+        .expect("automation deletes the first relationship");
+}
+
+#[test]
+fn relationship_selection_follows_its_endpoints_across_status_updates() {
+    // Background Refresh reconciles the selected relationship by endpoints.
+    let mut h = open_with(THREE_RELATIONSHIPS);
+    assert!(click(&mut h, "Design"));
+    assert!(click(&mut h, "Manage Relationships"));
+    assert_eq!(values(&h)["overlay"], json!("manageRelationships"));
+    assert!(click(&mut h, "Sales[KeyB]"), "select the middle relationship");
+    assert_eq!(values(&h)["relIndex"], json!(1));
+    delete_first_relationship(&mut h);
+    assert!(click(&mut h, "Home"));
+    assert!(click(&mut h, "Refresh"));
+    {
+        let v = values(&h);
+        assert_eq!(v["model"]["relationships"].as_array().map(Vec::len), Some(2));
+        assert_eq!(v["relIndex"], json!(0), "KeyB moved to index 0 and stays selected");
+    }
+    assert!(click(&mut h, "Delete"));
+    let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+    let relationships = status["relationships"].as_array().expect("relationships");
+    assert_eq!(relationships.len(), 1, "{status}");
+    assert_eq!(relationships[0]["from_column"], json!("KeyC"), "Delete removed the selected KeyB, not KeyC");
+
+    // A status replacement through power_pivot_run reconciles the same way.
+    let mut h = open_with(THREE_RELATIONSHIPS);
+    assert!(click(&mut h, "Design"));
+    assert!(click(&mut h, "Manage Relationships"));
+    assert!(click(&mut h, "Sales[KeyB]"));
+    delete_first_relationship(&mut h);
+    assert!(click(&mut h, "Home"));
+    assert!(click(&mut h, "Show Hidden"));
+    {
+        let v = values(&h);
+        assert_eq!(v["showHidden"], json!(true));
+        assert_eq!(v["model"]["relationships"].as_array().map(Vec::len), Some(2));
+        assert_eq!(v["relIndex"], json!(0), "Show Hidden's status replacement keeps KeyB selected");
+    }
+    assert!(click(&mut h, "Delete"));
+    let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["relationships"][0]["from_column"], json!("KeyC"));
+}
+
+#[test]
+fn a_relationship_draft_submits_the_revision_captured_when_it_opened() {
+    let mut h = open();
+    assert!(click(&mut h, "Design"));
+    assert!(click(&mut h, "Manage Relationships"));
+    assert!(click(&mut h, "Create Relationship…"));
+    assert_eq!(values(&h)["overlay"], json!("createRelationship"));
+    let opened = values(&h)["relDialogRevision"].as_u64().expect("draft revision");
+    assert_eq!(values(&h)["model"]["revision"].as_u64(), Some(opened));
+
+    let replacement = r#"{
+        "tables": [
+            {"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Secret","data_type":"String","hidden":true}],"rows":[["North",40,"q"],["South",60,"r"],["North",80,"s"]]},
+            {"name":"Regions","columns":[{"name":"Region","data_type":"String"},{"name":"SortKey","data_type":"Int64"}],"rows":[["North",2],["South",1]]},
+            {"name":"Calendar","columns":[{"name":"Date","data_type":"DateTime"}],"rows":[["2024-01-01"],["2024-01-02"],["2024-01-03"]]}
+        ],
+        "relationships": [{"from_table":"Sales","from_column":"Region","to_table":"Regions","to_column":"Region"}],
+        "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales"}]
+    }"#;
+    h.state_mut().session.run("dataModel.load", json!({"json": replacement})).expect("replace the model");
+    assert!(click(&mut h, "Home"));
+    assert!(click(&mut h, "Show Hidden"), "the view update refreshes the cached status");
+    {
+        let v = values(&h);
+        assert_eq!(v["overlay"], json!("createRelationship"), "the draft stays open");
+        assert_eq!(v["model"]["revision"].as_u64(), Some(opened + 1), "cached status now holds the replacement revision");
+        assert_eq!(v["relDialogRevision"], json!(opened), "the draft keeps the revision it opened with");
+    }
+    assert!(click(&mut h, "Create"));
+    {
+        let v = values(&h);
+        assert_eq!(v["overlay"], json!("createRelationship"), "the stale draft stays open");
+        assert!(v["error"].as_str().is_some_and(|error| error.contains("changed since this selection was made")), "{v}");
+    }
+    let status = h.state_mut().session.run("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["relationships"].as_array().map(Vec::len), Some(1), "the replacement model is untouched: {status}");
+    assert_eq!(status["revision"].as_u64(), Some(opened + 1), "the rejected relationship did not commit");
+}

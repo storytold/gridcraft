@@ -648,6 +648,8 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                     }
                 }
                 power_pivot_reconcile_measure(&previous, &result, d);
+                power_pivot_reconcile_relationship(&previous, &result, d);
+                power_pivot_reconcile_implicit(&result, d);
                 d.values.insert("validateReport".into(), Json::Null);
                 d.values.insert("model".into(), result);
             }
@@ -1543,6 +1545,8 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
         d.values.insert("column".into(), json!(name));
         d.values.insert("measureIndex".into(), json!(-1));
         d.values.insert("implicitMeasure".into(), json!(""));
+        d.values.insert("implicitTable".into(), json!(""));
+        d.values.insert("implicitColumn".into(), json!(""));
         d.values.insert("formatInput".into(), json!(""));
         d.values.insert("error".into(), json!(""));
     }
@@ -1786,6 +1790,8 @@ fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
             d.values.insert("columnIndex".into(), json!(0));
             d.values.insert("measureIndex".into(), json!(-1));
             d.values.insert("implicitMeasure".into(), json!(""));
+            d.values.insert("implicitTable".into(), json!(""));
+            d.values.insert("implicitColumn".into(), json!(""));
             d.values.insert("formatInput".into(), json!(""));
             d.values.insert("formula".into(), json!(""));
             d.values.insert("resultKind".into(), json!(""));
@@ -1796,6 +1802,7 @@ fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
             d.values.insert("findMatches".into(), json!([]));
             d.values.insert("findSearched".into(), json!(false));
             d.values.insert("validateReport".into(), Json::Null);
+            d.values.insert("relIndex".into(), json!(-1));
             let view = d.values.get("model").and_then(|model| model.get("view")).cloned().unwrap_or(Json::Null);
             d.values.insert("showHidden".into(), view.get("show_hidden").cloned().unwrap_or(json!(false)));
             d.values.insert("showImplicit".into(), view.get("show_implicit_measures").cloned().unwrap_or(json!(false)));
@@ -1840,6 +1847,74 @@ fn power_pivot_reconcile_measure(old: &Json, new: &Json, d: &mut Dialog) {
     }
 }
 
+/// Keeps the selected relationship's identity across a status refresh: an index alone can point at
+/// a different relationship after automation deletes one earlier in the list.
+fn power_pivot_reconcile_relationship(old: &Json, new: &Json, d: &mut Dialog) {
+    let selected = d.values.get("relIndex").and_then(Json::as_i64).unwrap_or(-1);
+    if selected < 0 {
+        return;
+    }
+    let old_ends = old
+        .get("relationships")
+        .and_then(Json::as_array)
+        .and_then(|relationships| relationships.get(selected as usize))
+        .and_then(power_pivot_relationship_ends);
+    let new_index = old_ends.as_ref().and_then(|ends| {
+        new.get("relationships").and_then(Json::as_array).and_then(|relationships| {
+            relationships
+                .iter()
+                .position(|relationship| power_pivot_relationship_ends(relationship).is_some_and(|other| power_pivot_same_ends(ends, &other)))
+        })
+    });
+    d.values.insert("relIndex".into(), json!(new_index.map_or(-1, |index| index as i64)));
+}
+
+/// The four endpoint names of a relationship in status JSON.
+fn power_pivot_relationship_ends(relationship: &Json) -> Option<(String, String, String, String)> {
+    Some((
+        relationship.get("from_table")?.as_str()?.to_string(),
+        relationship.get("from_column")?.as_str()?.to_string(),
+        relationship.get("to_table")?.as_str()?.to_string(),
+        relationship.get("to_column")?.as_str()?.to_string(),
+    ))
+}
+
+/// Whether two relationships name the same endpoints, comparing names as the engine does.
+fn power_pivot_same_ends(left: &(String, String, String, String), right: &(String, String, String, String)) -> bool {
+    left.0.eq_ignore_ascii_case(&right.0)
+        && left.1.eq_ignore_ascii_case(&right.1)
+        && left.2.eq_ignore_ascii_case(&right.2)
+        && left.3.eq_ignore_ascii_case(&right.3)
+}
+
+/// Clears an implicit-measure selection when the refreshed status no longer lists that entry, so
+/// an explicit measure with the same caption cannot answer in its place.
+fn power_pivot_reconcile_implicit(new: &Json, d: &mut Dialog) {
+    let name = d.values.get("implicitMeasure").and_then(Json::as_str).unwrap_or("").to_string();
+    if name.is_empty() {
+        return;
+    }
+    let table = d.values.get("implicitTable").and_then(Json::as_str).unwrap_or("").to_string();
+    let column = d.values.get("implicitColumn").and_then(Json::as_str).unwrap_or("").to_string();
+    let shown = new.get("view").and_then(|view| view.get("show_implicit_measures")).and_then(Json::as_bool).unwrap_or(false);
+    let listed = shown
+        && new.get("implicit_measures").and_then(Json::as_array).is_some_and(|measures| {
+            measures.iter().any(|measure| {
+                measure.get("name").and_then(Json::as_str).is_some_and(|entry| entry.eq_ignore_ascii_case(&name))
+                    && measure.get("table").and_then(Json::as_str).is_some_and(|entry| entry.eq_ignore_ascii_case(&table))
+                    && measure.get("column").and_then(Json::as_str).is_some_and(|entry| entry.eq_ignore_ascii_case(&column))
+            })
+        });
+    if !listed {
+        d.values.insert("implicitMeasure".into(), json!(""));
+        d.values.insert("implicitTable".into(), json!(""));
+        d.values.insert("implicitColumn".into(), json!(""));
+        d.values.insert("resultKind".into(), json!(""));
+        d.values.insert("resultText".into(), json!(""));
+        d.result = None;
+    }
+}
+
 fn power_pivot_refresh(app: &mut SheetApp, d: &mut Dialog) {
     match app.session.run("dataModel.status", json!({})) {
         Ok(model) => {
@@ -1850,6 +1925,8 @@ fn power_pivot_refresh(app: &mut SheetApp, d: &mut Dialog) {
             d.values.insert("showHidden".into(), view.get("show_hidden").cloned().unwrap_or(json!(false)));
             d.values.insert("showImplicit".into(), view.get("show_implicit_measures").cloned().unwrap_or(json!(false)));
             power_pivot_reconcile_measure(&previous, &model, d);
+            power_pivot_reconcile_relationship(&previous, &model, d);
+            power_pivot_reconcile_implicit(&model, d);
             let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
             power_pivot_select_table(app, d, index);
         }
@@ -1919,6 +1996,8 @@ fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize) {
         d.values.insert("formula".into(), json!(""));
         d.values.insert("measureIndex".into(), json!(-1));
         d.values.insert("implicitMeasure".into(), json!(""));
+        d.values.insert("implicitTable".into(), json!(""));
+        d.values.insert("implicitColumn".into(), json!(""));
         d.values.insert("resultKind".into(), json!(""));
         d.values.insert("resultText".into(), json!(""));
         d.values.insert("findRow".into(), json!(-1));
@@ -1975,15 +2054,23 @@ fn power_pivot_evaluate(app: &mut SheetApp, d: &mut Dialog) {
     } else if selected >= 0 {
         (String::new(), selected_name)
     } else if !implicit_selected.is_empty() {
-        (String::new(), implicit_selected)
+        (String::new(), implicit_selected.clone())
     } else {
         (String::new(), String::new())
     };
+    // The result must carry `implicit: true` when the request is the saved implicit selection:
+    // the engine falls back to an explicit measure with the same caption if the implicit entry
+    // disappeared, and that value must not be shown as the implicit selection's result.
+    let implicit_request = formula.is_empty()
+        && !measure.is_empty()
+        && selected < 0
+        && !implicit_selected.is_empty()
+        && (raw.is_empty() || measure.eq_ignore_ascii_case(&implicit_selected));
     let outcome = if !formula.is_empty() {
         app.session.run("dataModel.evaluate", json!({"formula": formula}))
     } else if !measure.is_empty() {
-        let implicit_table = d.values.get("implicitTable").and_then(Json::as_str).unwrap_or("");
-        let implicit_column = d.values.get("implicitColumn").and_then(Json::as_str).unwrap_or("");
+        let implicit_table = if implicit_request { d.values.get("implicitTable").and_then(Json::as_str).unwrap_or("") } else { "" };
+        let implicit_column = if implicit_request { d.values.get("implicitColumn").and_then(Json::as_str).unwrap_or("") } else { "" };
         if implicit_table.is_empty() || implicit_column.is_empty() {
             app.session.run("dataModel.evaluate", json!({"measure": measure}))
         } else {
@@ -1993,6 +2080,13 @@ fn power_pivot_evaluate(app: &mut SheetApp, d: &mut Dialog) {
         Err("Enter a DAX formula or select a measure.".to_string())
     };
     match outcome {
+        Ok(result) if implicit_request && result.get("implicit").and_then(Json::as_bool) != Some(true) => {
+            d.values
+                .insert("error".into(), json!("That implicit measure is no longer available; refresh the Data Model or select an explicit measure."));
+            d.values.insert("resultKind".into(), json!(""));
+            d.values.insert("resultText".into(), json!(""));
+            d.result = None;
+        }
         Ok(result) => {
             let kind = if formula.is_empty() { "Measure" } else { "Scalar" };
             let text = result.get("display").or_else(|| result.get("value")).map(json_scalar_text).unwrap_or_default();
@@ -2090,6 +2184,7 @@ fn power_pivot_open_relationship_dialog(d: &mut Dialog) {
     d.values.insert("relToTable".into(), json!(to));
     d.values.insert("relToColumn".into(), json!(to_column));
     d.values.insert("relBidirectional".into(), json!(false));
+    d.values.insert("relDialogRevision".into(), model.get("revision").cloned().unwrap_or(Json::Null));
     d.values.insert("overlay".into(), json!("createRelationship"));
     d.values.insert("error".into(), json!(""));
 }
@@ -2203,6 +2298,8 @@ fn power_pivot_formula(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, t:
         d.values.insert("column".into(), json!(name));
         d.values.insert("measureIndex".into(), json!(-1));
         d.values.insert("implicitMeasure".into(), json!(""));
+        d.values.insert("implicitTable".into(), json!(""));
+        d.values.insert("implicitColumn".into(), json!(""));
         d.values.insert("formatInput".into(), json!(""));
         d.values.insert("formula".into(), json!(""));
         d.values.insert("resultKind".into(), json!(""));
@@ -2417,6 +2514,7 @@ fn power_pivot_overlay(ctx: &egui::Context, app: &mut SheetApp, d: &mut Dialog, 
         d.values.insert("overlay".into(), json!(""));
         // A pick still in flight must not load a model into a later Open Model dialog.
         d.model_inbox = None;
+        d.values.remove("modelPickRevision");
     }
 }
 
@@ -2433,9 +2531,18 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
                 d.values.insert("modelName".into(), json!(name));
                 d.values.insert("modelJson".into(), json!(text));
                 d.values.insert("error".into(), json!(""));
-                power_pivot_load(app, d);
-                if d.values.get("error").and_then(Json::as_str).unwrap_or("").is_empty() {
-                    *close = true;
+                let baseline = d.values.get("modelPickRevision").and_then(Json::as_u64);
+                d.values.remove("modelPickRevision");
+                let current = app.session.run("dataModel.status", json!({})).ok().and_then(|status| status.get("revision").and_then(Json::as_u64));
+                if baseline.is_some() && current != baseline {
+                    // A load or edit committed while the picker read: keep the picked file and
+                    // require the explicit Load before replacing the newer model.
+                    d.values.insert("error".into(), json!("The data model changed while the file was being read. Click Load to replace it."));
+                } else {
+                    power_pivot_load(app, d);
+                    if d.values.get("error").and_then(Json::as_str).unwrap_or("").is_empty() {
+                        *close = true;
+                    }
                 }
             }
             Err(_) => {
@@ -2504,11 +2611,21 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
         }
     });
     if browse {
-        if let Some(start) = &app.services.pick_model_async {
+        if app.services.pick_model_async.is_some() {
             // Replace any previous pick: a late result from the old picker has nowhere to land.
+            // Remember the model revision now, so a load or edit committed while the file is
+            // being read is not silently replaced when the bytes arrive.
+            let baseline = app.session.run("dataModel.status", json!({})).ok().and_then(|status| status.get("revision").cloned());
             let inbox = crate::Inbox::default();
-            start(inbox.clone());
+            if let Some(start) = &app.services.pick_model_async {
+                start(inbox.clone());
+            }
             d.model_inbox = Some(inbox);
+            if let Some(revision) = baseline {
+                d.values.insert("modelPickRevision".into(), revision);
+            } else {
+                d.values.remove("modelPickRevision");
+            }
             d.values.insert("error".into(), json!(""));
         } else if let Some(pick) = &app.services.pick_open
             && let Some(path) = pick()
@@ -2712,7 +2829,7 @@ fn power_pivot_create_relationship(ui: &mut egui::Ui, app: &mut SheetApp, d: &mu
             "to_column": to_column,
             "bidirectional": bidirectional,
         });
-        if let Some(revision) = model.get("revision").and_then(Json::as_u64) {
+        if let Some(revision) = d.values.get("relDialogRevision").and_then(Json::as_u64) {
             params["revision"] = json!(revision);
         }
         match app.session.run("dataModel.addRelationship", params) {
