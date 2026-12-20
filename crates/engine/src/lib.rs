@@ -580,6 +580,11 @@ pub struct Session {
     /// Data Model loaded from a JSON model file (Power Pivot prototype). Application state, not
     /// saved in the workbook.
     pub dax_model: Option<gridcraft_dax::DataModel>,
+    /// The open workbook ([`DocState::uid`]) this session's model is bound to: set when its tables,
+    /// columns, row data and measures are verified against the workbook's embedded model, cleared
+    /// by `dataModel.load`. Only a bound model may rewrite `xl/model/item.data`'s measures; later
+    /// measure edits are written through the binding.
+    pub dax_model_binding: Option<u64>,
     /// Power Pivot window view state: the Data View's sorts, per-column filters and the Show
     /// Hidden / Show Implicit Measures toggles. Application state, not workbook data; the derived
     /// `Default` starts it empty and `dataModel.load` resets it.

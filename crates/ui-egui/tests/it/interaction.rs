@@ -2002,6 +2002,15 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
         assert_eq!(d.values["overlay"], json!("addMeasure"));
         assert_eq!(d.values["measureDialogMode"], json!("Add"));
     }
+    let table_selector_disabled = |h: &egui_kittest::Harness<'static, SheetApp>| {
+        for node in h.get_all_by_role(Role::ComboBox) {
+            if node.value().as_deref() == Some("Sales") {
+                return node.accesskit_node().is_disabled();
+            }
+        }
+        panic!("the measure dialog has a table selector");
+    };
+    assert!(!table_selector_disabled(&h), "Add mode keeps the table selector enabled");
     {
         let d = h.state_mut().dialog.as_mut().unwrap();
         d.values.insert("newMeasureName".into(), json!("Double Sales"));
@@ -2038,6 +2047,7 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
         assert_eq!(d.values["overlay"], json!("addMeasure"));
         assert_eq!(d.values["measureDialogMode"], json!("Update"));
     }
+    assert!(table_selector_disabled(&h), "Update mode disables the table selector itself, not only its popup");
     assert!(seen(&h, "Update Measure"), "the overlay title says Update Measure");
     {
         let d = h.state_mut().dialog.as_mut().unwrap();

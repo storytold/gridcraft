@@ -2835,18 +2835,18 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
     }
     ui.add_space(2.0);
     ui.label(egui::RichText::new("Table").small().color(t.text_dim));
-    egui::ComboBox::from_id_salt("pp_new_measure_table").width(220.0).selected_text(if table.is_empty() { "Select…" } else { &table }).show_ui(
-        ui,
-        |ui| {
-            if mode == "Update" {
-                // An update never sends `table`, so changing it here would silently do nothing.
-                ui.disable();
-            }
-            for candidate in &tables {
-                ui.selectable_value(&mut table, candidate.clone(), candidate);
-            }
-        },
-    );
+    // An update never sends `table`, so changing it here would silently do nothing. Disable the
+    // selector itself (not only its popup) so accessibility tools report it as disabled too.
+    ui.add_enabled_ui(mode != "Update", |ui| {
+        egui::ComboBox::from_id_salt("pp_new_measure_table").width(220.0).selected_text(if table.is_empty() { "Select…" } else { &table }).show_ui(
+            ui,
+            |ui| {
+                for candidate in &tables {
+                    ui.selectable_value(&mut table, candidate.clone(), candidate);
+                }
+            },
+        );
+    });
     ui.add_space(2.0);
     ui.label(egui::RichText::new("Formula").small().color(t.text_dim));
     let width = ui.available_width().max(320.0);

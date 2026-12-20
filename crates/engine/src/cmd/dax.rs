@@ -773,6 +773,9 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     // A new model starts with a fresh window: old sorts and filters name tables that may be gone.
     s.dax_view = ModelView::default();
     s.dax_metadata = metadata;
+    // Loading another model clears any earlier workbook binding; this one binds only if it is the
+    // active workbook's own embedded model.
+    super::dax_pivot::bind_model_to_workbook(s);
     status(s, &Json::Null)
 }
 

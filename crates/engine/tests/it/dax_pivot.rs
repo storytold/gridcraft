@@ -1210,6 +1210,53 @@ fn embedded_measures(s: &Session) -> Vec<gridcraft_dax::model_file::ModelMeasure
 }
 
 #[test]
+fn a_kept_pivot_with_no_known_formula_still_reserves_its_implicit_name() {
+    // A foreign or Excel-written cache can declare an implicit measure without the cache extension
+    // or a model database formula. Its name is still taken: an unknown formula must never be
+    // assumed to match another column's formula.
+    let mut s = load_json(AMBIGUOUS_IMPLICIT);
+    let first = create(
+        &mut s,
+        json!({
+            "values": [{"column": "Sales[Amount]", "aggregate": "Sum"}],
+            "row_fields": ["Sales[Region]"],
+            "name": "First",
+        }),
+    );
+    assert_eq!(first["values"], json!(["Sum of Amount2"]));
+    {
+        let doc = s.doc_mut().expect("doc");
+        let wb = std::sync::Arc::make_mut(&mut doc.wb);
+        let preserved = std::sync::Arc::make_mut(wb.preserved.as_mut().expect("kept parts"));
+        for part in &mut preserved.parts {
+            if !part.name.to_ascii_lowercase().contains("pivotcachedefinition") {
+                continue;
+            }
+            let Ok(xml) = std::str::from_utf8(&part.data) else { continue };
+            let mut cleaned = xml.to_string();
+            while let Some(at) = cleaned.find("xmlns:gc=\"https://gridcraft.app/xml/pivot-cache/measures\"") {
+                let start = cleaned[..at].rfind("<ext ").unwrap_or(at);
+                let end = cleaned[at..].find("</ext>").map_or(cleaned.len(), |offset| at + offset + "</ext>".len());
+                cleaned.replace_range(start..end, "");
+            }
+            part.data = std::sync::Arc::from(cleaned.into_bytes());
+        }
+    }
+    let second = create(
+        &mut s,
+        json!({
+            "values": [{"column": "Sales[Amount2]", "aggregate": "Sum"}],
+            "row_fields": ["Sales[Region]"],
+            "name": "Second",
+            "at": "H8",
+        }),
+    );
+    assert_eq!(second["values"], json!(["Sum of Amount22"]), "the unknown kept formula reserves `Sum of Amount2`");
+    let listing = fields(&mut s, json!({"name": "First"}));
+    assert_eq!(listing["selected"]["values"], json!(["Sum of Amount2"]), "the first pivot keeps its declared measure name");
+}
+
+#[test]
 fn a_valid_embedded_model_keeps_both_pivots_implicit_formulas() {
     // With a real `xl/model/item.data`, the second pivot's implicit measure over `Amount2` would
     // have reused the first pivot's `Sum of Amount2` (same table) and rewritten its formula in
@@ -1224,12 +1271,22 @@ fn a_valid_embedded_model_keeps_both_pivots_implicit_formulas() {
     }"##,
     );
     {
+        let embedded = gridcraft_dax::model_file::write_measures(
+            &embedded_model_file(),
+            &[gridcraft_dax::model_file::ModelMeasure {
+                table: "Sales".into(),
+                name: "Sum of Amount".into(),
+                formula: "1".into(),
+                format: String::new(),
+            }],
+        )
+        .expect("the embedded model carries the session measure");
         let doc = s.doc_mut().expect("doc");
         let wb = std::sync::Arc::make_mut(&mut doc.wb);
         wb.preserved = Some(std::sync::Arc::new(gridcraft_engine::model::Preserved {
             parts: vec![gridcraft_engine::model::PreservedPart {
                 name: "xl/model/item.data".into(),
-                data: std::sync::Arc::from(embedded_model_file()),
+                data: std::sync::Arc::from(embedded),
                 ..Default::default()
             }],
             ..Default::default()
@@ -1285,6 +1342,59 @@ fn a_valid_embedded_model_keeps_both_pivots_implicit_formulas() {
     assert_eq!(reapplied_second["values"], json!(["Sum of Amount22"]));
     assert_eq!(formula(&s, "Sum of Amount2").as_deref(), Some("SUM(Sales[Amount])"), "re-applying First left its formula alone");
     assert_eq!(formula(&s, "Sum of Amount22").as_deref(), Some("SUM(Sales[Amount2])"), "re-applying Second left its formula alone");
+}
+
+#[test]
+fn an_embedded_model_with_identical_rows_but_other_measures_is_not_rewritten() {
+    // Two unrelated models can share identical tables, columns and row data. Without an explicit
+    // binding established against the workbook's own measures, creating a PivotTable would rewrite
+    // the embedded measures with the unrelated model's.
+    let mut s = load_json(
+        r##"{
+        "tables": [{"name":"Sales",
+                    "columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Amount2","data_type":"Double"}],
+                    "rows":[]}],
+        "relationships": [],
+        "measures": [{"name":"Sum of Amount","formula":"1","table":"Sales"}]
+    }"##,
+    );
+    let embedded = gridcraft_dax::model_file::write_measures(
+        &embedded_model_file(),
+        &[gridcraft_dax::model_file::ModelMeasure {
+            table: "Sales".into(),
+            name: "Other Measure".into(),
+            formula: "2".into(),
+            format: String::new(),
+        }],
+    )
+    .expect("the embedded model carries a different measure");
+    {
+        let doc = s.doc_mut().expect("doc");
+        let wb = std::sync::Arc::make_mut(&mut doc.wb);
+        wb.preserved = Some(std::sync::Arc::new(gridcraft_engine::model::Preserved {
+            parts: vec![gridcraft_engine::model::PreservedPart {
+                name: "xl/model/item.data".into(),
+                data: std::sync::Arc::from(embedded.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+    }
+    let error = s
+        .execute("dataModel.createPivot", json!({"values": [{"column": "Sales[Amount]", "aggregate": "Sum"}], "name": "Mine"}))
+        .expect_err("an unrelated model with the same rows is not bound to the workbook");
+    assert!(error.to_string().contains("measures do not match"), "{error}");
+    assert_eq!(cell(&s, 0, 0), "", "nothing was written");
+    assert!(s.doc().expect("doc").undo.is_empty(), "no undo step was recorded");
+    let part = s
+        .doc()
+        .expect("doc")
+        .wb
+        .preserved
+        .as_ref()
+        .and_then(|preserved| preserved.parts.iter().find(|part| part.name == "xl/model/item.data"))
+        .expect("the embedded model part");
+    assert_eq!(part.data.as_ref(), embedded.as_slice(), "the embedded model's measures are untouched");
 }
 
 #[test]

@@ -160,7 +160,7 @@ fn create(s: &mut Session, p: &Json, package: bool) -> Result<(Json, Option<Vec<
     if let Some(model) = s.dax_model.as_mut() {
         model.measures.extend(area.implicit);
     }
-    let out = create_with(s, p, &area.names, package);
+    let out = create_with(s, p, &area.names, base, package);
     if let Some(model) = s.dax_model.as_mut() {
         model.measures.truncate(base);
     }
@@ -168,7 +168,7 @@ fn create(s: &mut Session, p: &Json, package: bool) -> Result<(Json, Option<Vec<
 }
 
 /// [`create`] with the implicit value measures already in the model.
-fn create_with(s: &mut Session, p: &Json, value_fields: &[String], package: bool) -> Result<(Json, Option<Vec<u8>>)> {
+fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count: usize, package: bool) -> Result<(Json, Option<Vec<u8>>)> {
     let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
     let pivot = pivot_param(model, p, value_fields)?;
     let table = pivot.render(model).map_err(|error| other(error.to_string()))?;
@@ -177,7 +177,7 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], package: bool
     let mut spec = spec_from_model(model, &pivot, &values)?;
     check_axes(&spec)?;
     let formats = value_formats(&values);
-    let model_data = model_data(s)?;
+    let model_data = model_data(s, measure_count)?;
     let replace = optional_bool(p, "replace")?.unwrap_or(false);
     let requested_name = optional_str(p, "name")?;
     let (sheet, at) = destination(s, p)?;
@@ -533,10 +533,10 @@ fn read_pivots(s: &Session) -> Result<Vec<ModelPivotPartInfo>> {
 /// A pivot's cache definition carries the whole measure set it was written with, implicit measures
 /// included, and its extension metadata records each formula ([`measure_formulas`]); this is how a
 /// later call learns the names earlier calls took and what they mean. A workbook whose parts cannot
-/// be read, or a cache with no formula for a measure, contributes no entry: the check is a guard
-/// against a collision, not a prerequisite for writing the pivot, and an unknown formula is never
+/// be read contributes no entry. A measure with no formula in its cache or model database is still
+/// returned with `None`, so a later implicit measure reserves its name: an unknown formula is never
 /// assumed to match.
-fn kept_pivot_measures(s: &Session) -> Vec<(String, String)> {
+fn kept_pivot_measures(s: &Session) -> Vec<(String, Option<String>)> {
     let Ok(d) = s.doc() else { return Vec::new() };
     gridcraft_xlsx::read_kept_model_pivots(&d.wb)
         .map(|(parts, _report)| {
@@ -547,9 +547,9 @@ fn kept_pivot_measures(s: &Session) -> Vec<(String, String)> {
                     part.spec
                         .measures
                         .into_iter()
-                        .filter_map(move |measure| {
-                            let formula = formulas.get(&measure.name.to_ascii_lowercase())?.clone();
-                            Some((measure.name, formula))
+                        .map(|measure| {
+                            let formula = formulas.get(&measure.name.to_ascii_lowercase()).cloned();
+                            (measure.name, formula)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -1240,7 +1240,7 @@ fn value_entry(item: &Json) -> Result<ValueEntry> {
 ///
 /// The column is checked before anything renders: it must exist, and `Sum`, `Average`, `Min` and
 /// `Max` need a numeric column (`Count` takes any type).
-fn values_area(model: &DataModel, p: &Json, kept: &[(String, String)]) -> Result<ValuesArea> {
+fn values_area(model: &DataModel, p: &Json, kept: &[(String, Option<String>)]) -> Result<ValuesArea> {
     let entries = values_param(p)?;
     let mut names: Vec<String> = Vec::with_capacity(entries.len());
     let mut implicit: Vec<Measure> = Vec::new();
@@ -1265,7 +1265,13 @@ fn values_area(model: &DataModel, p: &Json, kept: &[(String, String)]) -> Result
 /// thing, so one never silently overwrites the other in `xl/model/item.data`. The formula is the one
 /// Excel's implicit measure evaluates, parsed here because [`gridcraft_dax::Evaluator`] takes only
 /// prepared measures.
-fn implicit_measure(model: &DataModel, field: &str, aggregate: Option<&str>, taken: &[Measure], kept: &[(String, String)]) -> Result<Measure> {
+fn implicit_measure(
+    model: &DataModel,
+    field: &str,
+    aggregate: Option<&str>,
+    taken: &[Measure],
+    kept: &[(String, Option<String>)],
+) -> Result<Measure> {
     let reference = field_ref(model, field)?;
     let column = model
         .tables
@@ -1290,7 +1296,10 @@ fn implicit_measure(model: &DataModel, field: &str, aggregate: Option<&str>, tak
     let mut suffix = 1u32;
     while model.measure_index(&name).is_some()
         || taken.iter().any(|measure| measure.name.eq_ignore_ascii_case(&name))
-        || kept.iter().any(|(kept_name, kept_formula)| kept_name.eq_ignore_ascii_case(&name) && normalize_formula(kept_formula) != target)
+        || kept.iter().any(|(kept_name, kept_formula)| {
+            kept_name.eq_ignore_ascii_case(&name)
+                && !kept_formula.as_deref().is_some_and(|formula| normalize_formula(formula.trim().trim_start_matches('=')) == target)
+        })
     {
         // A bound, not a search: the model and the values area both hold a bounded number of
         // measures, so a name collides only that many times.
@@ -1465,13 +1474,16 @@ fn destination(s: &Session, p: &Json) -> Result<(String, CellRef)> {
 /// Measures live only in the session model, so a cache that references them needs them in the
 /// workbook's model too; `write_measures` rewrites the `MdxScript` of the kept container without
 /// touching its tables.
-fn model_data(s: &Session) -> Result<Option<Arc<[u8]>>> {
-    let Ok(d) = s.doc() else { return Ok(None) };
-    let Some(preserved) = d.wb.preserved.as_ref() else { return Ok(None) };
-    let Some(part) = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(MODEL_DATA_PART)) else {
-        return Ok(None);
+fn model_data(s: &mut Session, measure_count: usize) -> Result<Option<Arc<[u8]>>> {
+    let (doc_uid, bytes, kept_pivots) = {
+        let Ok(d) = s.doc() else { return Ok(None) };
+        let Some(preserved) = d.wb.preserved.as_ref() else { return Ok(None) };
+        let Some(part) = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(MODEL_DATA_PART)) else {
+            return Ok(None);
+        };
+        let (parts, _) = gridcraft_xlsx::read_kept_model_pivots(&d.wb).unwrap_or_default();
+        (d.uid, Arc::clone(&part.data), parts)
     };
-    let bytes = Arc::clone(&part.data);
     let Some(model) = s.dax_model.as_ref() else { return Ok(Some(bytes)) };
     let mut measures: Vec<gridcraft_dax::model_file::ModelMeasure> = model
         .measures
@@ -1495,18 +1507,28 @@ fn model_data(s: &Session) -> Result<Option<Arc<[u8]>>> {
     // Only a model bound to the workbook's embedded model may rewrite those measures.
     let embedded = gridcraft_dax::model_file::read_model(&bytes)
         .map_err(|error| other(format!("the workbook's embedded data model could not be read: {error}")))?;
-    if !model_matches_embedded(model, &embedded) {
+    let tables_match = model_matches_embedded(model, &embedded);
+    let already_bound = s.dax_model_binding == Some(doc_uid);
+    let identifies = already_bound || measures_identify_embedded(model, measure_count, &embedded);
+    if !tables_match {
         return Err(other(
             "the loaded data model does not match the workbook's embedded model's tables, columns and data, so its measures cannot be rewritten; load the workbook's own model before creating a PivotTable",
         ));
+    }
+    if !identifies {
+        return Err(other(
+            "the loaded data model's measures do not match the workbook's embedded model, so it is not bound to this workbook and its measures cannot be rewritten; load the workbook's own model before creating a PivotTable",
+        ));
+    }
+    if !already_bound {
+        s.dax_model_binding = Some(doc_uid);
     }
     let current = embedded.measures;
     // A rewritten script replaces every measure, so keep the ones the workbook's kept model
     // PivotTables still reference (an implicit measure written by an earlier call lives only in
     // the cache). A session measure of the same name wins.
-    let (parts, _) = gridcraft_xlsx::read_kept_model_pivots(&d.wb).unwrap_or_default();
     let referenced: std::collections::BTreeSet<String> =
-        parts.iter().flat_map(|part| part.spec.values.iter().map(|value| value.measure.clone())).collect();
+        kept_pivots.iter().flat_map(|part| part.spec.values.iter().map(|value| value.measure.clone())).collect();
     for name in referenced {
         if measures.iter().any(|measure| measure.name.eq_ignore_ascii_case(&name)) {
             continue;
@@ -1520,11 +1542,54 @@ fn model_data(s: &Session) -> Result<Option<Arc<[u8]>>> {
     Ok(Some(Arc::from(written)))
 }
 
-/// Whether the session model is bound to the workbook's embedded model: the same visible tables,
-/// columns and row data. Hidden internal tables of the embedded model (Excel's `Metrics`) are not
-/// part of the user's model. Matching names alone is not a binding — two unrelated models can share
-/// a schema while their data differs — so the row values must match too. Measures are not compared:
-/// the session model's measures are the edits being written.
+/// Binds the loaded session model to the active workbook when the workbook's embedded model has
+/// the same visible tables, columns, row data and measures. `dataModel.load` calls this after
+/// clearing any earlier binding; a model loaded before its workbook opened binds on first use in
+/// [`model_data`]. An unrelated model that merely shares rows stays unbound and may not rewrite the
+/// embedded measures.
+pub(crate) fn bind_model_to_workbook(s: &mut Session) {
+    s.dax_model_binding = None;
+    let Ok(d) = s.doc() else { return };
+    let doc_uid = d.uid;
+    let bound = {
+        let Some(model) = s.dax_model.as_ref() else { return };
+        let Some(preserved) = d.wb.preserved.as_ref() else { return };
+        let Some(part) = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(MODEL_DATA_PART)) else { return };
+        let Ok(embedded) = gridcraft_dax::model_file::read_model(&part.data) else { return };
+        let count = model.measures.len();
+        model_matches_embedded(model, &embedded) && measures_identify_embedded(model, count, &embedded)
+    };
+    if bound {
+        s.dax_model_binding = Some(doc_uid);
+    }
+}
+
+/// Whether the session model's own measures (the first `measure_count`, before implicit value
+/// measures are appended for the call) are exactly the workbook's embedded measures: every name,
+/// table and DAX formula matches. This is the initial identity proof for
+/// [`Session::dax_model_binding`]; once bound, later measure edits are the changes being written.
+fn measures_identify_embedded(model: &DataModel, measure_count: usize, embedded: &gridcraft_dax::model_file::ModelData) -> bool {
+    let session = model.measures.get(..measure_count.min(model.measures.len())).unwrap_or(&model.measures);
+    if session.len() != embedded.measures.len() {
+        return false;
+    }
+    let formula = |text: &str| normalize_formula(text.trim().trim_start_matches('='));
+    session.iter().all(|measure| {
+        let Some(embedded) = embedded.measures.iter().find(|candidate| candidate.name.eq_ignore_ascii_case(measure.name.trim())) else {
+            return false;
+        };
+        embedded.table.trim().eq_ignore_ascii_case(measure.table.as_deref().unwrap_or("").trim())
+            && formula(&measure.formula) == formula(&embedded.formula)
+    })
+}
+
+/// Whether the session model has the workbook's embedded tables, columns and row data.
+///
+/// Hidden internal tables of the embedded model (Excel's `Metrics`) are not part of the user's
+/// model. Matching names alone is not identity — two unrelated models can share a schema while
+/// their data differs — so the row values must match too. Measures are checked separately by
+/// [`measures_identify_embedded`] when establishing [`Session::dax_model_binding`]; after that
+/// binding, the session model's measures are the edits being written.
 fn model_matches_embedded(model: &DataModel, embedded: &gridcraft_dax::model_file::ModelData) -> bool {
     let mut embedded_tables: BTreeMap<String, &gridcraft_dax::model_file::ModelTableData> =
         embedded.tables.iter().filter(|table| table.visible).map(|table| (table.name.to_ascii_lowercase(), table)).collect();
@@ -1564,7 +1629,7 @@ fn same_scalar(left: &Scalar, right: &Scalar) -> bool {
         (Scalar::Boolean(left), Scalar::Boolean(right)) => left == right,
         (Scalar::String(left), Scalar::String(right)) => left == right,
         _ => match (scalar_number(left), scalar_number(right)) {
-            (Some(left), Some(right)) => (left - right).abs() <= 1e-9 * left.abs().max(right.abs()).max(1.0),
+            (Some(left), Some(right)) => left == right,
             _ => false,
         },
     }
@@ -2071,6 +2136,43 @@ mod tests {
             !model_matches_embedded(&model, &embedded(vec![Scalar::Integer(10), Scalar::Blank])),
             "a missing model cell does not match nonblank embedded data"
         );
+    }
+
+    #[test]
+    fn large_integers_bind_only_when_their_values_are_exact() {
+        let model = DataModel {
+            tables: vec![gridcraft_dax::model::ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "Region".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![vec![Scalar::String("East".into()), Scalar::Integer(1_000_000_000)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        let embedded = |amount: i64| gridcraft_dax::model_file::ModelData {
+            tables: vec![gridcraft_dax::model_file::ModelTableData {
+                name: "Sales".into(),
+                visible: true,
+                columns: vec![
+                    gridcraft_dax::model_file::ModelColumnData {
+                        name: "Region".into(),
+                        data_type: "String".into(),
+                        values: vec![Scalar::String("East".into())],
+                    },
+                    gridcraft_dax::model_file::ModelColumnData {
+                        name: "Amount".into(),
+                        data_type: "Double".into(),
+                        values: vec![Scalar::Integer(amount)],
+                    },
+                ],
+            }],
+            ..Default::default()
+        };
+        assert!(model_matches_embedded(&model, &embedded(1_000_000_000)), "equal large integers match");
+        assert!(!model_matches_embedded(&model, &embedded(1_000_000_001)), "large integers differing by one do not");
     }
 
     #[test]
