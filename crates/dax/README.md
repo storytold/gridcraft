@@ -411,14 +411,14 @@ models keep the row scan. The remaining catalogued functions arrive in family mo
 `src/eval/`, one module per family, each registering itself through the evaluator's dispatch
 array; a family that is not linked reports the catalogued call as not implemented.
 
-Relationship propagation uses inner-join semantics, a known difference from the DAX engine: a
-fact row whose foreign key is BLANK or has no one-side row is an orphan. A related-field group
-shows those rows under its `(Blank)` label, but a filter on that label (or on the one-side BLANK
-member) selects no source rows, so the measure returns its empty-set value (BLANK for `SUM`) and
-visible pivot cells can sum to less than the grand total. The DAX engine instead adds a blank row
-to the one-side table and attributes unmatched fact rows to it. The rule is pinned by
-`a_blank_dimension_member_drops_orphan_fact_rows` (`tests/evaluator.rs`),
-`a_blank_foreign_key_and_an_orphan_key_group_as_blank_with_an_empty_cell`
+Relationship propagation follows the DAX BLANK-member rule: a fact row whose foreign key is BLANK
+or has no one-side row is an orphan. A related-field group shows those rows under its `(Blank)`
+label. Filtering that label (or the one-side BLANK member) selects the related table's virtual
+all-BLANK row when that row passes the table's own column and tuple filters, and the unmatched fact
+rows then belong to that member; a concrete related value still excludes them. The rule is pinned
+by `a_blank_dimension_member_keeps_orphan_fact_rows` (`tests/evaluator.rs`),
+`a_blank_foreign_key_and_an_orphan_key_group_with_the_virtual_blank_member` and
+`a_blank_dimension_filter_keeps_orphans_on_the_row_scan_path`
 (`tests/eval_storage_differential.rs`), and the related-pivot suites.
 
 ## Extending in later PRs

@@ -851,7 +851,9 @@ impl<'a> Evaluator<'a> {
 
     /// Evaluates one measure for a render cell. When a shared PATH scratch refusal occurs
     /// (including one masked by `IFERROR`), the cell is retried once on fresh scratch; `retries`
-    /// and `limit` bound the total number of resets across one render.
+    /// and `limit` bound the total number of resets across one render. A refusal that already
+    /// happens on fresh scratch is intrinsic to the formula: its handled value (for example an
+    /// `IFERROR` fallback) is preserved, and its error propagates unchanged.
     pub(crate) fn evaluate_measure_with_scratch_retry(
         &self,
         name: &str,
@@ -861,32 +863,45 @@ impl<'a> Evaluator<'a> {
         limit: usize,
     ) -> Result<Scalar, EvalError> {
         for attempt in 0..2 {
+            let (hits_before, clean) = self.parent_scratch_state();
             let outcome = self.evaluate_measure_in_scope(name, filters.clone(), scope.clone());
             let refused = match &outcome {
-                Ok(_) => self.parent_scratch_has_refusal(),
-                Err(error) => error.message.contains("memory budget"),
+                Ok(_) => self.parent_scratch_state().0 > hits_before,
+                Err(error) => error.is_path_budget_refusal(),
             };
             if !refused {
                 return outcome;
             }
-            if attempt == 1 || *retries >= limit {
-                return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
+            if clean || attempt == 1 {
+                // Fresh scratch reproduces the refusal, so it is intrinsic to this formula. Keep
+                // a handled value or propagate the error, and clear the scratch state so the
+                // remembered refusal cannot affect later cells.
+                if outcome.is_ok() {
+                    self.reset_parent_scratch();
+                }
+                return outcome;
+            }
+            if *retries >= limit {
+                return match outcome {
+                    Ok(_) => Err(EvalError::path_budget_refusal()),
+                    Err(error) => Err(error),
+                };
             }
             *retries += 1;
             self.reset_parent_scratch();
         }
-        Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"))
+        Err(EvalError::path_budget_refusal())
     }
 
-    /// Whether this thread's PATH scratch cache recorded a budget refusal.
-    pub(crate) fn parent_scratch_has_refusal(&self) -> bool {
+    /// This thread's PATH refusal count and whether its scratch cache has no state yet.
+    fn parent_scratch_state(&self) -> (u64, bool) {
         let memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG) else { return false };
-        let Some(map) = slot.downcast_ref::<parent_child::ParentScratchMap>() else { return false };
+        let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG) else { return (0, true) };
+        let Some(map) = slot.downcast_ref::<parent_child::ParentScratchMap>() else { return (0, true) };
         let guard = map.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(scratch) = guard.get(&std::thread::current().id()) else { return false };
+        let Some(scratch) = guard.get(&std::thread::current().id()) else { return (0, true) };
         let scratch = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        !scratch.refused.is_empty()
+        (scratch.refusal_hits, scratch.is_clean())
     }
 
     /// Evaluates a measure with an explicit grouping scope. A caller that renders a shaped table (a
@@ -1274,9 +1289,10 @@ impl<'a> Evaluator<'a> {
                 .collect();
             // The BLANK member is the virtual member of the unmatched fact rows, but only while the
             // filter flows from the one side to the many side; reverse propagation keeps members by
-            // selected membership.
+            // selected membership. It is selected when a filtered physical BLANK-key row survives
+            // or when the virtual all-BLANK related row itself passes the relevant filters.
             let many_side = relationship.from_table == table;
-            let blank_member = many_side && keys.contains(&ScalarKey::Blank);
+            let blank_member = many_side && (keys.contains(&ScalarKey::Blank) || self.blank_row_passes_filters(other, filters, visited));
             // Every key the related table holds tells an orphan from a filtered-out member.
             let related_keys: BTreeSet<ScalarKey> = if blank_member {
                 (0..storage.table(other).map_or(0, TableStorage::row_count))
@@ -1410,9 +1426,10 @@ impl<'a> Evaluator<'a> {
                 .collect();
             // The related BLANK member is the virtual member of the unmatched fact rows only while
             // the filter flows from the one side to the many side; reverse propagation keeps the
-            // members the filter selected.
+            // members the filter selected. It is selected when a filtered physical BLANK-key row
+            // survives or when the virtual all-BLANK related row itself passes the relevant filters.
             let many_side = from == table;
-            let blank_member = many_side && keys.contains(&ScalarKey::Blank);
+            let blank_member = many_side && (keys.contains(&ScalarKey::Blank) || self.blank_row_passes_filters(other, filters, visited));
             let related_keys: BTreeSet<ScalarKey> = if blank_member {
                 self.model
                     .tables
@@ -1487,6 +1504,90 @@ impl<'a> Evaluator<'a> {
             }
         }
         false
+    }
+
+    /// Whether the virtual all-BLANK row of `table` survives `filters`: every direct column and
+    /// tuple filter on the table admits BLANK, and every filtered related dimension of which the
+    /// table is the many side selects its own BLANK member. A one-side BLANK member represents
+    /// the unmatched fact rows, so this decides whether an orphan key survives propagation.
+    fn blank_row_passes_filters(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> bool {
+        let Some(model_table) = self.model.tables.get(table) else { return false };
+        let columns = model_table.columns.len();
+        for (filtered, column) in filters.filters.keys() {
+            if *filtered == table && *column < columns && !filters.matches(table, *column, &Scalar::Blank) {
+                return false;
+            }
+        }
+        let blank_row = vec![Scalar::Blank; columns];
+        if !filters.matches_tuples(table, &blank_row) {
+            return false;
+        }
+        if !visited.insert(table) {
+            return false;
+        }
+        let mut passes = true;
+        for (index, relationship) in self.model.relationships.iter().enumerate() {
+            let (Some(from), Some(to)) = (self.model.table_index(&relationship.from_table), self.model.table_index(&relationship.to_table)) else {
+                continue;
+            };
+            if from != table || to == table {
+                continue;
+            }
+            let flow = filters
+                .relationships
+                .get(&index)
+                .copied()
+                .unwrap_or_else(|| RelationshipFlow::from_flags(relationship.inactive, relationship.bidirectional));
+            if !flow.one_to_many {
+                continue;
+            }
+            let mut probe = visited.clone();
+            if !self.table_has_filter(to, filters, &mut probe) {
+                continue;
+            }
+            let keys = self.filtered_values_for_blank_check(to, &relationship.to_column, filters, visited);
+            if !keys.contains(&ScalarKey::Blank) && !self.blank_row_passes_filters(to, filters, visited) {
+                passes = false;
+                break;
+            }
+        }
+        visited.remove(&table);
+        passes
+    }
+
+    /// Reads the relationship key values of the rows `table` keeps under `filters`, using the
+    /// storage indexes when they answer and the row scan otherwise.
+    fn filtered_values_for_blank_check(
+        &self,
+        table: usize,
+        column: &str,
+        filters: &FilterContext,
+        visited: &mut BTreeSet<usize>,
+    ) -> BTreeSet<ScalarKey> {
+        let Some(column) = self.model.column_index(table, column) else { return BTreeSet::new() };
+        let mut values = BTreeSet::new();
+        if let Some(ids) = self.filtered_row_ids_inner(table, filters, visited)
+            && let Some(storage) = self.substrate()
+        {
+            for row in ids {
+                if let Some(value) = storage.value(table, column, row) {
+                    let key = relationship_key(&value);
+                    if !crate::value::is_nan_key(&key) {
+                        values.insert(key);
+                    }
+                }
+            }
+            return values;
+        }
+        for row in self.table_inner(table, filters, visited).rows {
+            if let Some(value) = row.get(column) {
+                let key = relationship_key(value);
+                if !crate::value::is_nan_key(&key) {
+                    values.insert(key);
+                }
+            }
+        }
+        values
     }
 
     /// Evaluates a table expression and returns the filter context that produced its result when
@@ -3721,5 +3822,65 @@ mod memo_tests {
         let group = &filters.tuples[&0][0];
         assert_eq!(group.columns, vec![1]);
         assert_eq!(group.rows.len(), 3);
+    }
+
+    #[test]
+    fn virtual_blank_member_checks_tuple_filters() {
+        use crate::model::{Measure, ModelColumn, ModelTable, Relationship};
+
+        let column = |name: &str, kind: &str| ModelColumn { name: name.into(), data_type: Some(kind.into()) };
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "Sales".into(),
+                    columns: vec![column("ProductKey", "Int64"), column("Amount", "Int64")],
+                    rows: vec![
+                        vec![Scalar::Integer(1), Scalar::Integer(10)],
+                        vec![Scalar::Integer(99), Scalar::Integer(20)],
+                        vec![Scalar::Blank, Scalar::Integer(40)],
+                    ],
+                },
+                ModelTable {
+                    name: "Product".into(),
+                    columns: vec![column("ProductKey", "Int64"), column("Name", "String")],
+                    rows: vec![vec![Scalar::Integer(1), Scalar::String("Widget".into())], vec![Scalar::Blank, Scalar::String("Unknown".into())]],
+                },
+            ],
+            relationships: vec![Relationship {
+                from_table: "Sales".into(),
+                from_column: "ProductKey".into(),
+                to_table: "Product".into(),
+                to_column: "ProductKey".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: vec![Measure {
+                name: "Total".into(),
+                formula: "SUM(Sales[Amount])".into(),
+                table: Some("Sales".into()),
+                format: None,
+                expr: None,
+            }],
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = crate::parse_expression("[Total]").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+
+        let mut blank_tuple = FilterContext::default();
+        blank_tuple.push_tuples(1, vec![0, 1], [vec![ScalarKey::Blank, ScalarKey::Blank]].into_iter()).expect("tuple");
+        assert_eq!(
+            evaluator.evaluate_with(&bound, blank_tuple).expect("blank tuple"),
+            Scalar::Decimal(60.0),
+            "the virtual all-BLANK Product row passes a BLANK tuple and keeps the unmatched amounts"
+        );
+
+        let mut widget_tuple = FilterContext::default();
+        widget_tuple.push_tuples(1, vec![0, 1], [vec![ScalarKey::Integer(1), ScalarKey::String("Widget".into())]].into_iter()).expect("tuple");
+        assert_eq!(
+            evaluator.evaluate_with(&bound, widget_tuple).expect("concrete tuple"),
+            Scalar::Decimal(10.0),
+            "a concrete tuple rejects the virtual BLANK row"
+        );
     }
 }

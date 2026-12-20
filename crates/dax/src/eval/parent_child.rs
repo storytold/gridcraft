@@ -130,6 +130,20 @@ pub(crate) struct ParentScratchCache {
     /// Hierarchies refused by the scratch budget in this evaluation, so an `IFERROR`-caught
     /// refusal is returned again instead of rebuilding the rejected map on every row.
     pub(crate) refused: BTreeSet<ParentKey>,
+    /// Hierarchies whose validation failure could not be cached because the failure cache was
+    /// full. Remembering them stops the next iterator row from rebuilding the same failure.
+    pub(crate) capacity_refused: BTreeSet<ParentKey>,
+    /// Number of PATH budget refusals returned by this scratch cache, including refusals caught
+    /// by `IFERROR`/`ISERROR`. Renderers compare this counter around one evaluation to detect a
+    /// masked refusal without being fooled by refusals remembered from an earlier cell.
+    pub(crate) refusal_hits: u64,
+}
+
+impl ParentScratchCache {
+    /// Whether the scratch cache has no state from any hierarchy lookup yet.
+    pub(crate) fn is_clean(&self) -> bool {
+        self.entries.is_empty() && self.refused.is_empty() && self.capacity_refused.is_empty()
+    }
 }
 pub(crate) type ParentScratch = Arc<Mutex<ParentScratchCache>>;
 /// Each thread/evaluation owns its scratch budget; pivot cells rendered on one thread share it.
@@ -172,7 +186,11 @@ fn parent_map_for(
     {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
         if guard.refused.contains(&key) {
-            return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
+            guard.refusal_hits = guard.refusal_hits.saturating_add(1);
+            return Err(EvalError::path_budget_refusal());
+        }
+        if guard.capacity_refused.contains(&key) {
+            return Err(EvalError::path_validation_capacity());
         }
         if let Some(position) = guard.entries.iter().position(|(known, _)| *known == key)
             && let Some((_, outcome)) = guard.entries.remove(position)
@@ -206,9 +224,10 @@ fn parent_map_for(
     // The build is bounded to the remaining scratch budget, so an over-budget cold build fails
     // while creating the map instead of allocating all of it first.
     let built = build(available);
-    if built.as_ref().err().is_some_and(|error| error.message.contains("memory budget")) {
+    if built.as_ref().err().is_some_and(EvalError::is_path_budget_refusal) {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
         guard.refused.insert(key);
+        guard.refusal_hits = guard.refusal_hits.saturating_add(1);
         return built;
     }
     {
@@ -217,7 +236,13 @@ fn parent_map_for(
     }
     {
         let mut guard = retained.lock().unwrap_or_else(|poison| poison.into_inner());
-        admit_parent_map(&mut guard, budget, key, &built);
+        if let Err(error) = admit_parent_map(&mut guard, budget, key, &built) {
+            drop(guard);
+            let mut scratch_guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+            scratch_guard.entries.retain(|(known, _)| *known != key);
+            scratch_guard.capacity_refused.insert(key);
+            return Err(error);
+        }
     }
     built
 }
@@ -228,7 +253,12 @@ fn parent_map_for(
 /// this evaluation instead of evicting and rebuilding every map on every row.
 fn admit_parent_scratch(cache: &mut ParentScratchCache, budget: usize, key: ParentKey, outcome: &ParentOutcome) -> Result<(), EvalError> {
     if let Err(error) = push_parent_scratch(cache, budget, key, outcome) {
-        cache.refused.insert(key);
+        if error.is_path_budget_refusal() {
+            cache.refused.insert(key);
+            cache.refusal_hits = cache.refusal_hits.saturating_add(1);
+        } else {
+            cache.capacity_refused.insert(key);
+        }
         return Err(error);
     }
     Ok(())
@@ -246,10 +276,10 @@ fn push_parent_scratch(cache: &mut ParentScratchCache, budget: usize, key: Paren
     if incoming == 0 {
         let failures = cache.entries.iter().filter(|(_, existing)| outcome_weight(existing) == 0).count();
         if failures >= MAX_PARENT_FAILURES {
-            return Ok(());
+            return Err(EvalError::path_validation_capacity());
         }
     } else if retained > 0 && retained.saturating_add(incoming) > budget {
-        return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
+        return Err(EvalError::path_budget_refusal());
     }
     cache.entries.push_back((key, outcome.clone()));
     Ok(())
@@ -258,15 +288,15 @@ fn push_parent_scratch(cache: &mut ParentScratchCache, budget: usize, key: Paren
 /// Admits one built hierarchy to the retained cache when it fits `budget`, evicting the oldest
 /// maps first. A map larger than the whole budget is never admitted, so the retained cache never
 /// exceeds `budget` IDs and never evicts entries for a map it cannot keep.
-fn admit_parent_map(cache: &mut ParentEntries, budget: usize, key: ParentKey, outcome: &ParentOutcome) {
+fn admit_parent_map(cache: &mut ParentEntries, budget: usize, key: ParentKey, outcome: &ParentOutcome) -> Result<(), EvalError> {
     let incoming = outcome_weight(outcome);
     if incoming == 0 {
         let failures = cache.iter().filter(|(_, existing)| outcome_weight(existing) == 0).count();
         if failures >= MAX_PARENT_FAILURES {
-            return;
+            return Err(EvalError::path_validation_capacity());
         }
     } else if incoming > budget {
-        return;
+        return Ok(());
     }
     let mut retained: usize = cache.iter().map(|(_, existing)| outcome_weight(existing)).sum();
     while retained.saturating_add(incoming) > budget {
@@ -274,6 +304,7 @@ fn admit_parent_map(cache: &mut ParentEntries, budget: usize, key: ParentKey, ou
         retained = retained.saturating_sub(outcome_weight(&evicted));
     }
     cache.push_back((key, outcome.clone()));
+    Ok(())
 }
 
 fn build_parent_map(
@@ -321,7 +352,7 @@ fn build_parent_map(
             None => {
                 parents.insert(key, (spelling, parent));
                 if parents.len() > limit {
-                    return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
+                    return Err(EvalError::path_budget_refusal());
                 }
             }
         }
@@ -422,15 +453,15 @@ mod tests {
     #[test]
     fn oversized_maps_are_not_admitted_and_do_not_evict_retained_entries() {
         let mut cache = VecDeque::new();
-        admit_parent_map(&mut cache, 2, (0, 0, 1), &map_of(3));
+        admit_parent_map(&mut cache, 2, (0, 0, 1), &map_of(3)).expect("oversized maps are skipped");
         assert!(cache.is_empty(), "a map larger than the whole budget is never retained");
 
-        admit_parent_map(&mut cache, 2, (0, 0, 1), &map_of(1));
-        admit_parent_map(&mut cache, 2, (0, 0, 2), &map_of(3));
+        admit_parent_map(&mut cache, 2, (0, 0, 1), &map_of(1)).expect("a fitting map is admitted");
+        admit_parent_map(&mut cache, 2, (0, 0, 2), &map_of(3)).expect("an oversized map is skipped");
         assert_eq!(cache.len(), 1, "an oversized map does not evict a retained entry");
         assert_eq!(cache[0].0, (0, 0, 1));
 
-        admit_parent_map(&mut cache, 2, (0, 0, 2), &map_of(2));
+        admit_parent_map(&mut cache, 2, (0, 0, 2), &map_of(2)).expect("a fitting map is admitted");
         assert_eq!(cache.len(), 1, "a map that fits replaces the oldest entry within the budget");
         assert_eq!(cache[0].0, (0, 0, 2));
     }
@@ -480,6 +511,43 @@ mod tests {
         assert!(failed.is_err());
         let built = parent_map_for(&scratch, &retained, 2, 2, (0, 0, 1), |limit| build_parent_map("PATH", &table, 0, 1, limit).map(Arc::new));
         assert!(built.is_ok(), "an errored hierarchy must not consume the first-map exception");
+    }
+
+    #[test]
+    fn typed_refusal_ignores_message_text() {
+        let error = EvalError::new("ERROR: PATH hierarchies exceeded the evaluation memory budget");
+        assert!(!error.is_path_budget_refusal(), "message text must not select the PATH recovery path");
+        assert!(EvalError::path_budget_refusal().is_path_budget_refusal());
+        assert!(!EvalError::path_validation_capacity().is_path_budget_refusal());
+    }
+
+    #[test]
+    fn full_failure_caches_remember_the_capacity_refusal_before_rebuilding() {
+        let validation = || -> ParentOutcome { Err(EvalError::new("bad hierarchy")) };
+        let mut scratch = ParentScratchCache::default();
+        for key in 0..MAX_PARENT_FAILURES {
+            admit_parent_scratch(&mut scratch, 2, (0, 0, key), &validation()).expect("failure fits until the cache is full");
+        }
+        let overflow = (0, 0, MAX_PARENT_FAILURES);
+        let error = admit_parent_scratch(&mut scratch, 2, overflow, &validation()).expect_err("failure cache is full");
+        assert!(error.message.contains("validation cache is full"), "{error}");
+        assert!(scratch.capacity_refused.contains(&overflow));
+        let scratch = Mutex::new(scratch);
+        let mut stored = 0;
+        let retained = Mutex::new(VecDeque::new());
+        let remembered = parent_map_for(&scratch, &retained, 2, 2, overflow, |_limit| {
+            stored += 1;
+            validation()
+        });
+        assert!(remembered.expect_err("remembered capacity refusal").message.contains("validation cache is full"));
+        assert_eq!(stored, 0, "a remembered capacity refusal must not rebuild the hierarchy");
+
+        let mut retained = VecDeque::new();
+        for key in 0..MAX_PARENT_FAILURES {
+            admit_parent_map(&mut retained, 2, (0, 0, key), &validation()).expect("failure fits until the cache is full");
+        }
+        let error = admit_parent_map(&mut retained, 2, overflow, &validation()).expect_err("retained failure cache is full");
+        assert!(error.message.contains("validation cache is full"), "{error}");
     }
 
     #[test]

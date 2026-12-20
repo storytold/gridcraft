@@ -429,6 +429,87 @@ fn a_dense_relationship_graph_reports_ambiguity_instead_of_searching_forever() {
 }
 
 #[test]
+fn pivot_cross_passes_the_leaf_grouping_scope_to_isinscope() {
+    let mut model = model();
+    model.measures.push(Measure {
+        name: "Region In Scope".into(),
+        formula: "IF(ISINSCOPE(Sales[Region]), 1, 0)".into(),
+        table: Some("Sales".into()),
+        format: None,
+        expr: None,
+    });
+    model.measures.push(Measure {
+        name: "Category In Scope".into(),
+        formula: "IF(ISINSCOPE(Sales[Category]), 1, 0)".into(),
+        table: Some("Sales".into()),
+        format: None,
+        expr: None,
+    });
+    model.parse_formulas().expect("model parses");
+    let rows = pivot_fields(&model, &["Sales[Region]".into()]).expect("row fields");
+    let columns = pivot_fields(&model, &["Sales[Category]".into()]).expect("column fields");
+    let expected = vec![
+        vec![Scalar::Blank, Scalar::Integer(1), Scalar::Blank],
+        vec![text("East"), Scalar::Integer(1), Scalar::Integer(1)],
+        vec![text("West"), Scalar::Blank, Scalar::Integer(1)],
+    ];
+    let table = pivot_cross(&model, "Region In Scope", &rows, &columns).expect("pivot");
+    assert_eq!(table.rows, expected);
+    let categories = pivot_cross(&model, "Category In Scope", &rows, &columns).expect("pivot");
+    assert_eq!(categories.rows, expected);
+
+    // With no row fields, the column field is the entire grouping scope; Region is out of scope.
+    let no_rows = pivot_cross(&model, "Region In Scope", &[], &columns).expect("pivot");
+    assert_eq!(no_rows.rows, vec![vec![Scalar::Integer(0), Scalar::Integer(0)]], "{:?}", no_rows.rows);
+}
+
+#[test]
+fn pivot_cross_preserves_error_text_that_mentions_the_memory_budget() {
+    let mut model = model();
+    model.measures.push(Measure {
+        name: "Budget Error".into(),
+        formula: "ERROR(\"my own memory budget message\")".into(),
+        table: Some("Sales".into()),
+        format: None,
+        expr: None,
+    });
+    model.parse_formulas().expect("model parses");
+    let rows = pivot_fields(&model, &["Sales[Region]".into()]).expect("row fields");
+    let error = pivot_cross(&model, "Budget Error", &rows, &[]).expect_err("ERROR propagates");
+    let PivotError::Eval(error) = error else { panic!("expected an evaluation error, got {error:?}") };
+    assert_eq!(error.message, "my own memory budget message");
+}
+
+#[test]
+fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
+    // Two 1,000,001-ID hierarchies cannot fit together in the 2,000,000-ID scratch budget even on
+    // a fresh evaluation; the formula handles that intrinsic refusal with IFERROR.
+    let rows: Vec<Vec<Scalar>> = (0..=1_000_000).map(|id| vec![Scalar::Integer(id), Scalar::Blank, Scalar::Blank]).collect();
+    let mut model = DataModel {
+        tables: vec![ModelTable {
+            name: "Node".into(),
+            columns: vec![
+                ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "P1".into(), data_type: Some("Int64".into()) },
+                ModelColumn { name: "P2".into(), data_type: Some("Int64".into()) },
+            ],
+            rows,
+        }],
+        relationships: Vec::new(),
+        measures: vec![Measure {
+            name: "Handled Path".into(),
+            formula: "IFERROR(SUMX(Node, LEN(PATH(Node[Id], Node[P1])) + LEN(PATH(Node[Id], Node[P2]))), 0)".into(),
+            table: Some("Node".into()),
+            format: None,
+            expr: None,
+        }],
+    };
+    model.parse_formulas().expect("model parses");
+    let table = pivot_cross(&model, "Handled Path", &[], &[]).expect("the handled fallback is preserved");
+    assert_eq!(table.rows, vec![vec![Scalar::Integer(0)]]);
+}
+
+#[test]
 fn pivot_cross_returns_blank_for_absent_combinations() {
     // Source tuples (East, A) and (West, B): the crossed (East, B) and (West, A) cells do not exist.
     let mut model = DataModel {

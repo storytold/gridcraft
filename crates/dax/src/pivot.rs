@@ -114,10 +114,13 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
             for (field, key) in column_fields.iter().zip(column_key) {
                 crate::pivot_table::narrow_to_key(&mut filters, field.table, field.column, key);
             }
+            // `pivot_cross` emits only leaf rows and leaf columns, so each cell's active grouping
+            // scope is every row field and every column field, matching `PivotTable::render`.
+            let scope: Vec<(usize, usize)> = row_fields.iter().chain(column_fields).map(|field| (field.table, field.column)).collect();
             let value = evaluator.evaluate_measure_with_scratch_retry(
                 measure,
                 filters,
-                None,
+                Some(scope),
                 &mut scratch_retries,
                 crate::eval::MAX_RENDER_SCRATCH_RETRIES,
             )?;
