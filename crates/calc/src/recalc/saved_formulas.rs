@@ -122,12 +122,13 @@ fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
                     }
                     continue;
                 }
-                // NUMBERSTRING depends on the region and evaluated arguments. Keep a saved
-                // result eligible until evaluation determines whether we support this call.
-                if name == "NUMBERSTRING" {
-                    return true;
-                }
-                if !is_known_function(name) && !locals.iter().any(|local| same_name(local, name)) {
+                // Match dispatch even when file prefixes survive parsing. NUMBERSTRING can
+                // need the saved result depending on the region and evaluated arguments.
+                if let Some(spec) = gridcraft_functions::lookup(name) {
+                    if spec.name == "NUMBERSTRING" {
+                        return true;
+                    }
+                } else if !is_known_function(name) && !locals.iter().any(|local| same_name(local, name)) {
                     let visible_name = wb.parsed_name_reference(sheet, name).and_then(|(_, _, definition)| definition);
                     if visible_name.is_none() {
                         return true;

@@ -121,6 +121,10 @@ Excel's solver gives up (very large rates); roots at 0% differ only by rounding 
 With the Korean workbook region, `NUMBERSTRING(amount,1)` spells whole amounts from 0 to
 999,999,999,999 in Hangul. It keeps explicit ones as in the [published amount examples](https://codeup.kr/problem.php?id=2024).
 Other regions, styles and amounts remain unavailable (`#NAME?` without a saved result).
+Errors in either argument propagate even when a saved result exists.
+As with other built-ins, a direct call takes precedence over a same-named LAMBDA in every region.
+To call a custom LAMBDA named NUMBERSTRING, use a different name or bind the bare name
+to an alias, for example `=LET(custom,NUMBERSTRING,custom(A1,1))`.
 
 TEXT() and cell display share `crates/numfmt`; checked against Excel-cached results in
 number- and text-format test workbooks (352 TEXT cells), all match:

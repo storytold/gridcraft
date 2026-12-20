@@ -488,6 +488,10 @@ fn dollar(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 /// examples at <https://codeup.kr/problem.php?id=2024>. For zero and the group range see
 /// <https://moamoang.co.kr/excel/numberstring/>. Other regions can use different scripts.
 fn numberstring(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    // An input error takes precedence over a saved result, even for an unavailable variant.
+    if let Some(error) = a.iter().find_map(|arg| scalar(arg).as_error()) {
+        return Err(error);
+    }
     if c.region().tag != "ko-KR" || num(a, 1)? != 1.0 {
         return Err(c.unavailable_function());
     }
@@ -1250,6 +1254,8 @@ mod tests {
         is_text(spell(t("500300")), "오십만삼백");
         is_err(spell(t("abc")), CellError::Value);
         is_err(spell(e(CellError::Div0)), CellError::Div0);
+        // The default (US) region cannot render the amount, but errors still take precedence.
+        is_err(ev("NUMBERSTRING", vec![e(CellError::Div0), n(1.0)]), CellError::Div0);
         for unsupported in [-1.0, 0.5, 1e12, f64::MAX] {
             is_err(spell(n(unsupported)), CellError::Name);
         }

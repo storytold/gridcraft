@@ -1630,18 +1630,52 @@ fn numberstring_recalculates_korean_invoice() {
 
 #[test]
 fn numberstring_retains_saved_text_only_for_unavailable_variants() {
+    use crate::SavedFormulaReason::UnknownFunction;
+
     let mut t = T::new();
     t.wb.region = gridcraft_core::region::lookup("zh-CN");
     t.set("A1", "1");
-    let cell = Cell { value: Value::text("saved"), ..Cell::formula(Formula::new("=NUMBERSTRING(30000,A1)")) };
-    t.wb.sheet_mut(0).unwrap().cells.set(c("B1"), cell);
-    assert_eq!(t.calc.recalc_all_with_saved_unavailable(&mut t.wb), [((0, c("B1")), crate::SavedFormulaReason::UnknownFunction)]);
+    t.set("A2", "30000");
+    for (at, formula) in [("B1", "=_xlws._xlfn.NUMBERSTRING(A2,A1)"), ("B2", "=NUMBERSTRING(30000,A1)")] {
+        let cell = Cell { value: Value::text("saved"), ..Cell::formula(Formula::new(formula)) };
+        t.wb.sheet_mut(0).unwrap().cells.set(c(at), cell);
+    }
+    let retained = t.calc.recalc_all_with_saved_unavailable(&mut t.wb);
+    assert_eq!(retained, [((0, c("B1")), UnknownFunction), ((0, c("B2")), UnknownFunction)]);
     assert_eq!(t.get("B1"), Value::from("saved"));
+    assert_eq!(t.get("B2"), Value::from("saved"));
+    t.set("A1", "=NA()");
+    assert_eq!(t.get("B1"), Value::Error(CellError::NA));
+    t.set("A1", "1");
     t.wb.region = gridcraft_core::region::lookup("ko-KR");
     t.calc.recalc_all(&mut t.wb);
     assert_eq!(t.get("B1"), Value::from("삼만"));
+    assert_eq!(t.get("B2"), Value::from("삼만"));
     t.set("A1", "2");
     assert_eq!(t.get("B1"), Value::from("saved"));
+    assert_eq!(t.get("B2"), Value::from("saved"));
+    t.set("A2", "=1/0");
+    assert_eq!(t.get("B1"), Value::Error(CellError::Div0));
+}
+
+#[test]
+fn numberstring_alias_keeps_the_custom_lambda_and_its_precedents() {
+    let mut t = T::new();
+    t.wb.region = gridcraft_core::region::lookup("ko-KR");
+    names::define(&mut t, "NUMBERSTRING", None, "LAMBDA(amount,style,amount+style+$A$1)");
+    t.set("A1", "4");
+    t.set("B1", "=LET(custom,NUMBERSTRING,custom(3,1))");
+    t.set("B2", "=LET(NUMBERSTRING,LAMBDA(x,y,x+y),NUMBERSTRING(3,1))");
+    t.set("B3", "=NUMBERSTRING(3,1)");
+    assert_eq!(t.num("B1"), 8.0);
+    assert_eq!(t.get("B2"), Value::from("삼"));
+    assert_eq!(t.get("B3"), Value::from("삼"));
+    t.set("A1", "5");
+    assert_eq!(t.num("B1"), 9.0);
+    t.wb.region = gridcraft_core::region::lookup("en-US");
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("B1"), 9.0);
+    assert_eq!(t.get("B3"), Value::Error(CellError::Name));
 }
 
 #[test]
