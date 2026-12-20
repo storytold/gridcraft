@@ -184,7 +184,9 @@ impl ScriptHost for BunHost {
             let _ = child.wait();
         }
         let _ = watchdog.join();
-        let stderr = stderr_reader.join().unwrap_or_default();
+        // A descendant can inherit stderr and keep it open after Bun is killed; never let the
+        // cleanup wait on that EOF forever.
+        let stderr = stderr_reader.recv_timeout(std::time::Duration::from_secs(1)).unwrap_or_default();
         result.map_err(|e| with_stderr(e, &stderr))
     }
 }
@@ -295,7 +297,8 @@ fn write_line(stdin: &mut impl Write, text: &str) -> Result<(), ScriptError> {
 
 /// A thread that keeps the runtime's stderr for an error message, bounded. The pipe is drained so
 /// a chatty child never blocks on a full buffer, but no more than [`MAX_STDERR`] bytes are kept.
-fn read_stderr(stderr: std::process::ChildStderr) -> std::thread::JoinHandle<String> {
+fn read_stderr(stderr: std::process::ChildStderr) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stderr);
         let mut kept = Vec::new();
@@ -307,8 +310,9 @@ fn read_stderr(stderr: std::process::ChildStderr) -> std::thread::JoinHandle<Str
             let room = MAX_STDERR.saturating_sub(kept.len());
             kept.extend_from_slice(&chunk[..n.min(room)]);
         }
-        String::from_utf8_lossy(&kept).trim().to_string()
-    })
+        let _ = tx.send(String::from_utf8_lossy(&kept).trim().to_string());
+    });
+    rx
 }
 
 /// The environment a run gets: `NO_COLOR`, the user's home folder (Bun puts its cache under it)

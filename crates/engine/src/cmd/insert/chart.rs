@@ -317,7 +317,7 @@ pub(super) fn insert_chart(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
     let d = s.doc()?;
-    let sheet = d.wb.active_sheet();
+    let sheet = p.get("sheet").and_then(Json::as_str).and_then(|name| d.wb.sheet_index(name)).unwrap_or_else(|| d.wb.active_sheet());
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let idx = match u32_param(p, "chart") {
         Some(id) => sh.charts.iter().position(|c| c.id == id),

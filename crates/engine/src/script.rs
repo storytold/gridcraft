@@ -639,16 +639,18 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             if !chart_name_known(&name) {
                 return Err(BridgeError::not_supported(format!("Chart.setChartType({name})")));
             }
-            let chart = chart_id(s, params)?;
-            command(s, "chart.changeType", json!({"chart": chart, "type": kind, "subtype": subtype}))?;
+            let info = chart_info(s, params)?;
+            let chart = info["id"].clone();
+            command(s, "chart.changeType", json!({"sheet": info["worksheet"], "chart": chart, "type": kind, "subtype": subtype}))?;
             Ok(Json::Null)
         }
         "Chart.getRange" => Ok(chart_info(s, params)?["source"].clone()),
         "Chart.getName" => Ok(chart_info(s, params)?["name"].clone()),
         "Chart.setName" => {
-            let chart = chart_id(s, params)?;
+            let info = chart_info(s, params)?;
+            let chart = info["id"].clone();
             let name = member_str(params, "name")?;
-            command(s, "chart.set", json!({"chart": chart, "title": name}))?;
+            command(s, "chart.set", json!({"sheet": info["worksheet"], "chart": chart, "title": name}))?;
             Ok(Json::Null)
         }
         "Chart.getPosition" => {
@@ -656,9 +658,11 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             Ok(json!({"left": info["left"], "top": info["top"], "width": info["width"], "height": info["height"]}))
         }
         "Chart.setPosition" => {
-            let chart = chart_id(s, params)?;
+            let info = chart_info(s, params)?;
+            let chart = info["id"].clone();
             let mut p = Map::new();
-            p.insert("chart".into(), json!(chart));
+            p.insert("sheet".into(), info["worksheet"].clone());
+            p.insert("chart".into(), chart);
             if let Some(at) = params.get("at") {
                 p.insert("at".into(), at.clone());
             }
@@ -687,7 +691,8 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             Ok(info[key].clone())
         }
         "Chart.setLeft" | "Chart.setTop" | "Chart.setWidth" | "Chart.setHeight" => {
-            let chart = chart_id(s, params)?;
+            let info = chart_info(s, params)?;
+            let chart = info["id"].clone();
             let value = params.get("value").and_then(Json::as_f64).ok_or_else(|| BridgeError::invalid_argument("this setter takes a number"))?;
             let key = match method {
                 "Chart.setLeft" => "dx",
@@ -695,12 +700,12 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
                 "Chart.setWidth" => "width",
                 _ => "height",
             };
-            command(s, "chart.set", json!({"chart": chart, key: value}))?;
+            command(s, "chart.set", json!({"sheet": info["worksheet"], "chart": chart, key: value}))?;
             Ok(Json::Null)
         }
         "Chart.delete" => {
-            let chart = chart_id(s, params)?;
-            command(s, "chart.delete", json!({"chart": chart}))?;
+            let info = chart_info(s, params)?;
+            command(s, "chart.delete", json!({"sheet": info["worksheet"], "chart": info["id"]}))?;
             Ok(Json::Null)
         }
 
@@ -1273,10 +1278,6 @@ fn chart_info(s: &mut Session, params: &Json) -> Result<Json, BridgeError> {
         }
     }
     Err(BridgeError::invalid_argument(format!("there is no chart with id {id}")))
-}
-
-fn chart_id(s: &mut Session, params: &Json) -> Result<u32, BridgeError> {
-    Ok(chart_info(s, params)?["id"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0))
 }
 
 fn comment_get(s: &mut Session, method: &str, params: &Json) -> Result<Json, BridgeError> {

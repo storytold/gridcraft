@@ -40,7 +40,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save Script",
             ["Automate", "Scripting Tools"],
             None,
-            "{name, code} saves the script under the name (replacing a script with that name, ignoring case) → {id, name, code, created, modified}; the code is checked for balanced strings, comments and brackets, and the run reports the real error",
+            "{name, code, id?} saves the script under the name (replacing a script with that name, ignoring case) → {id, name, code, created, modified}; the code is checked for balanced strings, comments and brackets, and the run reports the real error",
             super::always,
             save
         ),
@@ -221,7 +221,8 @@ fn list(s: &mut Session, _: &Json) -> Result<Json> {
 fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let name = str_param(p, "name").ok_or_else(|| bad("script.save", "missing `name`"))?;
     let code = str_param(p, "code").ok_or_else(|| bad("script.save", "missing `code`"))?;
-    let record = write_store(s)?.save(name, code).map_err(|e| store_error("script.save", e))?;
+    let expected = str_param(p, "id");
+    let record = write_store(s)?.save_checked(name, code, expected).map_err(|e| store_error("script.save", e))?;
     serde_json::to_value(record).map_err(|e| EngineError::Other(e.to_string()))
 }
 
@@ -1652,6 +1653,29 @@ mod tests {
         assert!((width - 8.43).abs() < 0.001, "the standard width is characters, not pixels: {width}");
         let height = gridcraft_script::BridgeExecutor::execute(&mut bridge, &BridgeCall::new("Worksheet.getStandardHeight", json!({}))).unwrap();
         assert_eq!(height, json!(20.0), "the height path is unchanged");
+    }
+
+    #[test]
+    fn a_chart_on_another_sheet_can_be_renamed_and_deleted() {
+        let mut s = session("chart-owner");
+        s.execute("home.insertSheet", json!({"name": "Data"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Data"})).unwrap();
+        s.execute("insert.chart", json!({"type": "line"})).unwrap();
+        let id = s.execute("script.charts", json!({"sheet": "Data"})).unwrap()[0]["id"].as_u64().unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let rename = BridgeCall::new("Chart.setName", json!({"id": id, "name": "Renamed"}));
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &rename).unwrap();
+        }
+        let charts = s.execute("script.charts", json!({"sheet": "Data"})).unwrap();
+        assert_eq!(charts[0]["name"], "Renamed", "the inactive sheet's chart was renamed");
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let delete = BridgeCall::new("Chart.delete", json!({"id": id}));
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &delete).unwrap();
+        }
+        assert!(s.execute("script.charts", json!({"sheet": "Data"})).unwrap().as_array().is_some_and(Vec::is_empty));
     }
 
     #[test]

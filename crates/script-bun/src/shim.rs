@@ -185,27 +185,35 @@ function sheetParams(name: string | undefined): any {
 }
 
 class Worksheet {
-  constructor(public sheetName?: string) {
+  public sheet: { name?: string };
+  constructor(sheetName?: string) {
+    this.sheet = { name: sheetName };
     return guarded("Worksheet", this);
   }
+  get sheetName(): string | undefined {
+    return this.sheet.name;
+  }
+  set sheetName(name: string | undefined) {
+    this.sheet.name = name;
+  }
   getRange(address: string): Range {
-    return new Range(addressOf(parseAddress(address)), this.sheetName);
+    return new Range(addressOf(parseAddress(address)), this.sheet);
   }
   getCell(row: number, column: number): Range {
     if (!Number.isInteger(row) || !Number.isInteger(column) || row < 0 || column < 0) {
       throw new Error("getCell takes non-negative whole row and column numbers");
     }
-    return new Range(columnName(column) + String(row + 1), this.sheetName);
+    return new Range(columnName(column) + String(row + 1), this.sheet);
   }
   getRangeByIndexes(startRow: number, startColumn: number, rowCount: number, columnCount: number): Range {
     const r0 = startRow;
     const c0 = startColumn;
     const a: Address = { r0, c0, r1: r0 + Math.max(0, rowCount - 1), c1: c0 + Math.max(0, columnCount - 1) };
-    return new Range(addressOf(a), this.sheetName);
+    return new Range(addressOf(a), this.sheet);
   }
   getUsedRange(): Range {
     const info = bridge("Worksheet.getUsedRange", sheetParams(this.sheetName));
-    return new Range(String(info.address), this.sheetName);
+    return new Range(String(info.address), this.sheet);
   }
   getName(): string {
     // The engine answers with the name itself, not an object: `Worksheet.getName` returns a string.
@@ -213,11 +221,11 @@ class Worksheet {
   }
   setName(name: string): void {
     bridge("Worksheet.setName", { ...sheetParams(this.sheetName), name });
-    this.sheetName = name;
+    this.sheet.name = name;
   }
   activate(): void {
     bridge("Worksheet.activate", sheetParams(this.sheetName));
-    this.sheetName = this.getName();
+    this.sheet.name = this.getName();
   }
   delete(): void {
     bridge("Worksheet.delete", sheetParams(this.sheetName));
@@ -463,14 +471,19 @@ class DataValidation {
 }
 
 class Range {
+  public sheet: { name?: string };
   constructor(
     public address: string,
-    public sheetName?: string,
+    sheet?: string | { name?: string },
   ) {
+    this.sheet = typeof sheet === "object" ? sheet : { name: sheet };
     return guarded("Range", this);
   }
+  get sheetName(): string | undefined {
+    return this.sheet.name;
+  }
   params(extra: any): any {
-    const params: any = { range: this.address, ...sheetParams(this.sheetName) };
+    const params: any = { range: this.address, ...sheetParams(this.sheet.name) };
     for (const key of Object.keys(extra)) params[key] = extra[key];
     return params;
   }
@@ -554,7 +567,7 @@ class Range {
     if (!Number.isInteger(row) || !Number.isInteger(column) || row < 0 || column < 0) {
       throw new Error("getCell takes non-negative whole row and column numbers");
     }
-    return new Range(columnName(a.c0 + column) + String(a.r0 + row + 1), this.sheetName);
+    return new Range(columnName(a.c0 + column) + String(a.r0 + row + 1), this.sheet);
   }
   getOffsetRange(rowOffset: number, columnOffset: number): Range {
     const a = parseAddress(this.address);
@@ -565,11 +578,11 @@ class Range {
   }
   getEntireRow(): Range {
     const a = parseAddress(this.address);
-    return new Range(String(a.r0 + 1) + ":" + String(a.r1 + 1), this.sheetName);
+    return new Range(String(a.r0 + 1) + ":" + String(a.r1 + 1), this.sheet);
   }
   getEntireColumn(): Range {
     const a = parseAddress(this.address);
-    return new Range(columnName(a.c0) + ":" + columnName(a.c1), this.sheetName);
+    return new Range(columnName(a.c0) + ":" + columnName(a.c1), this.sheet);
   }
   getBoundingRect(anotherRange: Range): Range {
     if (anotherRange.sheetName !== this.sheetName) throw new Error("getBoundingRect needs both ranges on one worksheet");
@@ -641,14 +654,17 @@ class RangeAreas {
 
 class TableColumn {
   constructor(
-    public tableName: string,
+    public tableRef: { name: string },
     public columnName: string,
     public index: number,
   ) {
     return guarded("TableColumn", this);
   }
+  get tableName(): string {
+    return this.tableRef.name;
+  }
   params(extra: any): any {
-    return { table: this.tableName, column: this.columnName, ...extra };
+    return { table: this.tableRef.name, column: this.columnName, ...extra };
   }
   getRange(): Range {
     const info = bridge("TableColumn.getRange", this.params({}));
@@ -679,11 +695,19 @@ class TableColumn {
 }
 
 class Table {
-  constructor(public tableName: string) {
+  public table: { name: string };
+  constructor(tableName: string) {
+    this.table = { name: tableName };
     return guarded("Table", this);
   }
+  get tableName(): string {
+    return this.table.name;
+  }
+  set tableName(name: string) {
+    this.table.name = name;
+  }
   params(extra: any): any {
-    return { table: this.tableName, ...extra };
+    return { table: this.table.name, ...extra };
   }
   getRange(): Range {
     const info = bridge("Table.getRange", this.params({}));
@@ -706,17 +730,17 @@ class Table {
   }
   setName(name: string): void {
     bridge("Table.setName", this.params({ name }));
-    this.tableName = name;
+    this.table.name = name;
   }
   getColumns(): TableColumn[] {
     const list = bridge("Table.getColumns", this.params({})) as any[];
-    return list.map((c) => new TableColumn(this.tableName, String(c.name), Number(c.index)));
+    return list.map((c) => new TableColumn(this.table, String(c.name), Number(c.index)));
   }
   getColumn(name: string): TableColumn | undefined {
     // ExcelScript returns `undefined` for a column the table does not have.
     const info = bridge("Table.getColumn", this.params({ name }));
     if (!info) return undefined;
-    return new TableColumn(this.tableName, String(info.name), Number(info.index));
+    return new TableColumn(this.table, String(info.name), Number(info.index));
   }
   getPredefinedTableStyle(): string {
     return String(bridge("Table.getPredefinedTableStyle", this.params({})) ?? "");

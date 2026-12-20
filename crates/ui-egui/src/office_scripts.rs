@@ -510,7 +510,11 @@ fn save(app: &mut SheetApp) {
         app.office_scripts.status = Some(Status::failed(format!("A script called `{}` already exists; choose another name.", existing.name)));
         return;
     }
-    let params = json!({"name": app.office_scripts.name, "code": app.office_scripts.code});
+    let params = json!({
+        "name": app.office_scripts.name,
+        "code": app.office_scripts.code,
+        "id": app.office_scripts.selected.clone().unwrap_or_default()
+    });
     match app.session.run("script.save", params) {
         Ok(saved) => {
             match serde_json::from_value::<ScriptRecord>(saved) {

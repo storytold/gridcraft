@@ -354,16 +354,22 @@ impl ScriptStore {
     /// Saves `code` under `name`: an existing script with that name (ignoring case) is replaced
     /// and keeps its id and creation time; otherwise a new id is made from the name.
     pub fn save(&self, name: &str, code: &str) -> Result<ScriptRecord, StoreError> {
-        self.save_with(name, code, None)
+        self.save_with(name, code, None, None)
+    }
+
+    /// Saves with the record the caller had selected (`Some("")` for a new draft): the save fails
+    /// when another window's script now owns that name or the selected record disappeared.
+    pub fn save_checked(&self, name: &str, code: &str, expected_id: Option<&str>) -> Result<ScriptRecord, StoreError> {
+        self.save_with(name, code, None, expected_id)
     }
 
     /// Saves a script imported from an `.osts` file, keeping its fields. Saving over the same
     /// name keeps the file's metadata unless this import has its own.
     pub fn save_imported(&self, name: &str, code: &str, meta: crate::osts::OstsMeta) -> Result<ScriptRecord, StoreError> {
-        self.save_with(name, code, Some(meta))
+        self.save_with(name, code, Some(meta), None)
     }
 
-    fn save_with(&self, name: &str, code: &str, meta: Option<crate::osts::OstsMeta>) -> Result<ScriptRecord, StoreError> {
+    fn save_with(&self, name: &str, code: &str, meta: Option<crate::osts::OstsMeta>, expected_id: Option<&str>) -> Result<ScriptRecord, StoreError> {
         // Same-name saves from the desktop and the CLI target one folder: serialize the name
         // lookup and creation across processes so two saves cannot pick two ids for one name.
         #[cfg(not(target_arch = "wasm32"))]
@@ -373,6 +379,20 @@ impl ScriptStore {
         let mut records = self.list()?;
         let now = now_millis();
         let existing = records.iter().position(|r| r.name.eq_ignore_ascii_case(name));
+        if let Some(expected) = expected_id {
+            match existing {
+                Some(_) if expected.is_empty() => {
+                    return Err(StoreError::Invalid(format!("a script called `{name}` already exists; choose another name")));
+                }
+                Some(i) if records[i].id != expected => {
+                    return Err(StoreError::Invalid(format!("`{name}` changed in another window; reload it before saving")));
+                }
+                None if !expected.is_empty() => {
+                    return Err(StoreError::Invalid("the script no longer exists; save it under a new name".into()));
+                }
+                _ => {}
+            }
+        }
         let record = match existing {
             Some(i) => {
                 let mut record = records.remove(i);
@@ -794,6 +814,19 @@ mod tests {
         s.delete(&b.id).unwrap();
         assert!(s.list().unwrap().is_empty());
         assert!(matches!(s.load("band"), Err(StoreError::NotFound(_))));
+    }
+
+    #[test]
+    fn save_checked_requires_the_selected_record() {
+        let s = store("save-checked");
+        let a = s.save_checked("Band", &code("1"), Some("")).unwrap();
+        assert_eq!(a.id, "band");
+        let error = s.save_checked("Band", &code("2"), Some("")).unwrap_err().to_string();
+        assert!(error.contains("already exists"), "{error}");
+        let error = s.save_checked("Band", &code("2"), Some("other")).unwrap_err().to_string();
+        assert!(error.contains("changed"), "{error}");
+        s.save_checked("Band", &code("2"), Some(&a.id)).unwrap();
+        assert!(s.list().unwrap()[0].code.contains("setValue(2)"));
     }
 
     #[test]
