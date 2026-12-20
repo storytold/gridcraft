@@ -74,9 +74,11 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
     let __k = big_button(ui, Icon::Script, "Record\nActions", "Record the commands you run as a script", false);
     control_keytip(app, ui, &__k, "automate.recordActions");
     // While the script recorder runs, the button is outlined like the other toggles, so the state
-    // is visible and a second click reads as "stop".
-    if app.session.recording.is_some() {
+    // is visible to the eye and to assistive technology: the name says the recorder is on.
+    let recording = app.session.recording.is_some();
+    if recording {
         ui.painter().rect_stroke(__k.rect, 5.0, egui::Stroke::new(1.0, Tokens::get(ui.ctx()).accent), egui::StrokeKind::Inside);
+        __k.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Record Actions, recording"));
     }
     if __k.clicked() {
         act(app, "automate.recordActions", json!({}));

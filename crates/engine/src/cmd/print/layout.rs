@@ -143,11 +143,15 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         let y = sh.row_top(s.anchor.cell.row) + s.anchor.dy as f64;
         let mut frame = (x, y, s.anchor.width.max(0.0) as f64, s.anchor.height.max(0.0) as f64);
         // Printed text is not clipped to the frame: a turned text box can paint its line past it,
-        // so the box grows by an estimate of the longest line before it is turned.
-        if s.rotation != 0.0 && !s.text.is_empty() {
+        // so the box grows by an estimate of the longest line before it is turned. An equation is
+        // drawn inside its frame and the widening would add empty columns. The turn is about the
+        // frame's centre, so the extra width is added on both sides to keep that centre.
+        if s.kind != gridcraft_model::ShapeKind::Equation && s.rotation != 0.0 && !s.text.is_empty() {
             let line = s.text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64;
             let size = f64::from(s.format.font_size.unwrap_or(11.0));
-            frame.2 += line * size * 0.6;
+            let extra = line * size * 0.6;
+            frame.0 -= extra / 2.0;
+            frame.2 += extra;
         }
         // The PDF renderer ignores a rotation on an equation: its frame is its printed bounds.
         let turned = if s.kind == gridcraft_model::ShapeKind::Equation { frame } else { super::objects::rotated_bounds(frame, s.rotation) };

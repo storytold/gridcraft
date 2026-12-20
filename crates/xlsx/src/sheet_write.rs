@@ -259,7 +259,15 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         // An `AlternateContent` wrapper (any namespace prefix) holds a controls block when the file
         // uses extension markup, so the picture must come before the wrapper to stay a worksheet
         // child.
-        let wrapper = xml.find("AlternateContent").and_then(|i| xml[..i].rfind('<'));
+        // Only an element start counts: a cell text `="AlternateContent"` must not move the
+        // picture inside a `<c>` element. The wrapper is a worksheet child, so its tag follows the
+        // previous element's `>` (or the root's start).
+        let wrapper = xml.match_indices("AlternateContent").find_map(|(i, _)| {
+            let lt = xml[..i].rfind('<')?;
+            let name = &xml[lt + 1..i];
+            let element = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_' || c == '-');
+            (element && xml[..lt].trim_end().ends_with('>')).then_some(lt)
+        });
         let pos = ["<oleObjects", "<controls", "<tableParts", "<extLst", "</worksheet>"]
             .iter()
             .filter_map(|tag| xml.find(tag))
