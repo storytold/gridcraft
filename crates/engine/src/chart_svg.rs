@@ -62,6 +62,56 @@ fn shared_pictures(prims: &[Prim]) -> Vec<(&std::sync::Arc<Vec<u8>>, &str)> {
     pictures
 }
 
+/// `<defs>` for the shared picture payloads, or `None` when their base64 text cannot fit.
+fn picture_defs(pictures: &[(&std::sync::Arc<Vec<u8>>, &str)], ids: &[String], used: usize, budget: usize) -> Option<String> {
+    let mut defs = String::from("<defs>");
+    for (i, (data, mime)) in pictures.iter().enumerate() {
+        let b64_len = data.len().div_ceil(3).saturating_mul(4);
+        if used.saturating_add(defs.len()).saturating_add(b64_len).saturating_add(512) > budget {
+            return None;
+        }
+        let _ = write!(
+            defs,
+            "<symbol id=\"{id}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" image-rendering=\"auto\" href=\"data:{};base64,{}\"/></symbol>",
+            esc(mime),
+            crate::io::base64_encode(data),
+            id = ids[i]
+        );
+    }
+    defs.push_str("</defs>");
+    Some(defs)
+}
+
+/// `<defs>` for the text gradients, keyed by primitive index so the `<text>` reference resolves.
+fn text_gradient_defs(text_gradients: &[(usize, gridcraft_chart::ChartGradient, [f32; 4])], ns: &str) -> String {
+    let mut defs = String::from("<defs>");
+    for (index, gradient, box_) in text_gradients {
+        let [x0, y0, w, h] = *box_;
+        let Some(local) = LinearTextGradient::new(gradient, w, h) else { continue };
+        let start = local.start();
+        let end = local.end();
+        let _ = write!(
+            defs,
+            "<linearGradient id=\"chart-{ns}text-grad-{index}\" gradientUnits=\"userSpaceOnUse\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\">",
+            num(x0 + start[0]),
+            num(y0 + start[1]),
+            num(x0 + end[0]),
+            num(y0 + end[1])
+        );
+        for stop in local.stops() {
+            let color = LinearTextGradient::stop_color(stop);
+            let _ = write!(defs, "<stop offset=\"{:.4}\" stop-color=\"{}\"", stop.pos as f32 / 1000.0, hex(color));
+            if color[3] != 255 {
+                let _ = write!(defs, " stop-opacity=\"{:.2}\"", color[3] as f32 / 255.0);
+            }
+            defs.push_str("/>");
+        }
+        defs.push_str("</linearGradient>");
+    }
+    defs.push_str("</defs>");
+    defs
+}
+
 /// The `<svg>` element, or `None` as soon as it grows past `budget` bytes.
 fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, ns: &str) -> Option<String> {
     let mut out = String::new();
@@ -75,53 +125,14 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, budget: usize, 
     let pictures = shared_pictures(prims);
     let ids: Vec<String> = (0..pictures.len()).map(|i| format!("chart-{ns}pic-{i}")).collect();
     if !pictures.is_empty() {
-        let mut defs = String::from("<defs>");
-        for (i, (data, mime)) in pictures.iter().enumerate() {
-            let b64_len = data.len().div_ceil(3).saturating_mul(4);
-            if out.len().saturating_add(defs.len()).saturating_add(b64_len).saturating_add(512) > budget {
-                return None;
-            }
-            let _ = write!(
-                defs,
-                "<symbol id=\"{id}\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" image-rendering=\"auto\" href=\"data:{};base64,{}\"/></symbol>",
-                esc(mime),
-                crate::io::base64_encode(data),
-                id = ids[i]
-            );
-        }
-        defs.push_str("</defs>");
-        out.push_str(&defs);
+        out.push_str(&picture_defs(&pictures, &ids, out.len(), budget)?);
     }
     // Text gradients use `userSpaceOnUse` over the run's own box, so the SVG gradient spans the
     // measured text and rotates with the `<text>` transform exactly like the screen fill.
     let text_gradients = text_gradients(prims);
     let mut text_gradients_emitted = false;
     if !text_gradients.is_empty() {
-        let mut defs = String::from("<defs>");
-        for (index, gradient, box_) in &text_gradients {
-            let [x0, y0, w, h] = *box_;
-            let Some(local) = LinearTextGradient::new(gradient, w, h) else { continue };
-            let start = local.start();
-            let end = local.end();
-            let _ = write!(
-                defs,
-                "<linearGradient id=\"chart-{ns}text-grad-{index}\" gradientUnits=\"userSpaceOnUse\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\">",
-                num(x0 + start[0]),
-                num(y0 + start[1]),
-                num(x0 + end[0]),
-                num(y0 + end[1])
-            );
-            for stop in local.stops() {
-                let color = LinearTextGradient::stop_color(stop);
-                let _ = write!(defs, "<stop offset=\"{:.4}\" stop-color=\"{}\"", stop.pos as f32 / 1000.0, hex(color));
-                if color[3] != 255 {
-                    let _ = write!(defs, " stop-opacity=\"{:.2}\"", color[3] as f32 / 255.0);
-                }
-                defs.push_str("/>");
-            }
-            defs.push_str("</linearGradient>");
-        }
-        defs.push_str("</defs>");
+        let defs = text_gradient_defs(&text_gradients, ns);
         // Past the budget the run keeps its solid colour rather than referencing a missing def.
         if out.len().saturating_add(defs.len()) <= budget {
             out.push_str(&defs);
@@ -465,7 +476,7 @@ mod tests {
             source: None,
             clip: None,
         };
-        let svg = prims_svg(&[prim.clone()], 100.0, 100.0, "");
+        let svg = prims_svg(std::slice::from_ref(&prim), 100.0, 100.0, "");
         assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"10\" y=\"20\" width=\"30\" height=\"40\""), "{svg}");
         // Two charts in one HTML document must not share definition ids.
         let ns = prims_svg_within(&[prim], 100.0, 100.0, "", usize::MAX, "7-").expect("svg");

@@ -390,7 +390,7 @@ pub(crate) fn picture_prims_within(
     if crop[2] - crop[0] <= EPS || crop[3] - crop[1] <= EPS {
         return Some(Vec::new());
     }
-    let shape_clip = shape_mask.and_then(|c| clip_polygon(c));
+    let shape_clip = shape_mask.and_then(clip_polygon);
     let image = |x: f32, y: f32, w: f32, h: f32, source: Option<[f32; 4]>, clip: Option<Vec<[f32; 2]>>| Prim::Image {
         x,
         y,

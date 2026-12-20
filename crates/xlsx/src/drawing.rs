@@ -273,10 +273,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                                 }
                                 collect(&cx_xml, &mut referenced);
                                 let mut pictures = std::collections::HashMap::new();
-                                let rels = match cx.pkg.rels(&target) {
-                                    Ok(r) => r,
-                                    Err(_) => Vec::new(),
-                                };
+                                let rels = cx.pkg.rels(&target).unwrap_or_default();
                                 for rel in rels {
                                     if rel.external || !(rel.kind == "image" || rel.kind.ends_with("/image")) {
                                         continue;

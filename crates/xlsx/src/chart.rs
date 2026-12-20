@@ -2490,14 +2490,16 @@ pub(crate) fn read_custom_format(root: &El) -> Option<gridcraft_model::ChartForm
 }
 
 /// The GridCraft extension for `format`, without picture fills: their bytes live in media parts
-/// referenced from the native XML, never base64-inlined in the chart part.
+/// referenced from the native XML, never base64-inlined in the chart part. Test-only helper;
+/// production paths that may omit native output use `format_extension_native`.
+#[cfg(test)]
 pub(crate) fn format_extension(format: &gridcraft_model::ChartFormat, prefix: &str) -> String {
     let mut stored = format.clone();
     clear_pictures(&mut stored, None);
     extension_xml(&stored, prefix)
 }
 
-/// As [`format_extension`], but keeps pictures whose native output was omitted as an extension
+/// As `format_extension`, but keeps pictures whose native output was omitted as an extension
 /// fallback, so a hidden element's fill survives a save/reopen cycle.
 pub(crate) fn format_extension_native(format: &gridcraft_model::ChartFormat, prefix: &str, written: &std::collections::HashSet<[u8; 32]>) -> String {
     let mut stored = format.clone();
@@ -3640,17 +3642,9 @@ struct Ax<'a> {
     crosses_max: bool,
 }
 
-/// Writes supported primary-axis options; secondary axes keep native automatic defaults.
-fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
-    let automatic = gridcraft_model::ChartAxis::default();
-    let options = if a.id > 2 {
-        &automatic
-    } else if matches!(a.pos, "b" | "t") {
-        &chart.format.x_axis
-    } else {
-        &chart.format.y_axis
-    };
-    let mut s = format!("<c:{0}><c:axId val=\"{1}\"/><c:scaling>", if a.cat { "catAx" } else { "valAx" }, a.id,);
+/// The `<c:scaling>` children for `options` on axis `a`; value axes alone carry log/max/min.
+fn axis_scaling(a: &Ax<'_>, options: &gridcraft_model::ChartAxis) -> String {
+    let mut s = String::new();
     if options.logarithmic && !a.cat {
         s.push_str("<c:logBase val=\"10\"/>");
     }
@@ -3663,7 +3657,27 @@ fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
             let _ = write!(s, "<c:min val=\"{v}\"/>");
         }
     }
-    let _ = write!(s, "</c:scaling><c:delete val=\"{}\"/><c:axPos val=\"{}\"/>", a.delete as u8, a.pos);
+    s
+}
+
+/// Writes supported primary-axis options; secondary axes keep native automatic defaults.
+fn axis_xml(a: &Ax<'_>, chart: &Chart, sink: &mut dyn PictureSink) -> String {
+    let automatic = gridcraft_model::ChartAxis::default();
+    let options = if a.id > 2 {
+        &automatic
+    } else if matches!(a.pos, "b" | "t") {
+        &chart.format.x_axis
+    } else {
+        &chart.format.y_axis
+    };
+    let mut s = format!(
+        "<c:{0}><c:axId val=\"{1}\"/><c:scaling>{2}</c:scaling><c:delete val=\"{3}\"/><c:axPos val=\"{4}\"/>",
+        if a.cat { "catAx" } else { "valAx" },
+        a.id,
+        axis_scaling(a, options),
+        a.delete as u8,
+        a.pos,
+    );
     let scatter = matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
     // Tick styles follow where the axis is drawn, like the options above; title styles follow the
     // title text, which keeps the category axis in the X titles (a scatter chart's bottom value
