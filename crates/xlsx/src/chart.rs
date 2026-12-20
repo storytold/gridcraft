@@ -1166,33 +1166,30 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
         {
             let scheme = gradient_scheme_stops(d);
             match overlay.gradient.take() {
-                Some(mut gradient) => {
-                    // Keep the native stops, positions, angle and path; only a scheme-colour
-                    // stop needs the stored workbook colour. RGB stops already carry their real
-                    // (possibly edited) colour. Positions are matched after the model's stop
-                    // normalization, so differing stop counts still line up.
-                    let same_count = gradient.stops.len() == stored.stops.len();
-                    for (index, stop) in gradient.stops.iter_mut().enumerate() {
-                        // `sanitized()` keeps the last stop at a duplicated position, so that is
-                        // the flag that belongs to the surviving stop.
-                        let is_scheme = scheme.iter().rev().find(|(pos, _)| *pos == stop.pos).is_some_and(|(_, flag)| *flag);
-                        if !is_scheme {
-                            continue;
-                        }
-                        // An unchanged position keeps its own stored colour; the index (equal
-                        // counts) or the nearest position (different counts) covers moved stops.
-                        let old = stored.stops.iter().find(|old| old.pos == stop.pos).or_else(|| {
-                            if same_count {
-                                stored.stops.get(index)
-                            } else {
-                                stored.stops.iter().min_by_key(|old| (old.pos as i32 - stop.pos as i32).abs())
-                            }
-                        });
-                        if let Some(old) = old {
+                // Stop identity is only unambiguous when the positions still line up. There the
+                // surviving scheme stops take their stored workbook colour and RGB stops keep
+                // their native (possibly edited) colour.
+                Some(mut gradient)
+                    if gradient.stops.len() == stored.stops.len()
+                        && gradient.stops.iter().all(|stop| stored.stops.iter().any(|old| old.pos == stop.pos)) =>
+                {
+                    for stop in &mut gradient.stops {
+                        if scheme.iter().rev().find(|(pos, _)| *pos == stop.pos).is_some_and(|(_, flag)| *flag)
+                            && let Some(old) = stored.stops.iter().find(|old| old.pos == stop.pos)
+                        {
                             stop.color = old.color;
                         }
                     }
                     overlay.gradient = Some(gradient);
+                }
+                // A moved stop cannot be identified without the workbook theme (the chart reader
+                // has none), so keep the stored gradient's colours and positions rather than
+                // guessing; the native angle/path still apply.
+                Some(gradient) => {
+                    let mut merged = stored;
+                    merged.angle = gradient.angle;
+                    merged.path = gradient.path;
+                    overlay.gradient = Some(merged);
                 }
                 None => label.text.gradient = Some(stored),
             }
@@ -1769,6 +1766,11 @@ fn gradient_scheme_stops(part: &El) -> Vec<(u16, bool)> {
     .map(|list| {
         list.kids("gs")
             .filter_map(|gs| {
+                // Only stops `read_gradient_stop` keeps take part: it requires one of these
+                // colour children, so a `prstClr` stop must not shadow a scheme stop's flag.
+                if gs.child("srgbClr").is_none() && gs.child("schemeClr").is_none() && gs.child("sysClr").is_none() {
+                    return None;
+                }
                 let pos = gs.attr_u32("pos")?;
                 let normalized = ((pos.min(100_000) + 50) / 100).min(1000) as u16;
                 Some((normalized, gs.children.iter().any(|c| c.name == "schemeClr")))
