@@ -906,22 +906,25 @@ impl Session {
             }
         }
         if n > 0 {
-            self.journal.drain(..n);
-            self.journal_sizes.drain(..n);
-            self.journal_bytes = kept;
             if let Some(start) = self.recording {
-                // The dropped range is [0, n): the recorded part of it is what lies at or after the
-                // start, and only entries that would have been script steps count — trimming the
-                // recorder's own start entry or a selection change loses nothing from the script.
+                // Count the recorded script steps of the dropped range [start, n) before draining:
+                // `start` indexes the journal as it was. The stop handler expands a script run into
+                // its steps, so one counts; other automate commands and non-recorded ones do not.
                 let lost = self
                     .journal
                     .iter()
                     .skip(start)
                     .take(n.saturating_sub(start))
-                    .filter(|(id, _)| !id.starts_with("automate.") && !crate::record::NOT_RECORDED.contains(&id.as_str()))
+                    .filter(|(id, params)| {
+                        (id == "automate.runScript" && params.get("commands").and_then(Json::as_array).is_some_and(|a| !a.is_empty()))
+                            || (!id.starts_with("automate.") && !crate::record::NOT_RECORDED.contains(&id.as_str()))
+                    })
                     .count() as u32;
                 self.recording_lost = self.recording_lost.saturating_add(lost);
             }
+            self.journal.drain(..n);
+            self.journal_sizes.drain(..n);
+            self.journal_bytes = kept;
             self.recording = self.recording.map(|r| r.saturating_sub(n));
         }
     }
