@@ -208,10 +208,19 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// Whether saving `wb` as CSV/TSV drops workbook content (extra sheets, formulas, Python code,
-/// or non-default cell formatting).
+/// non-default cell formatting, or non-cell sheet state).
 fn csv_loses_content(wb: &gridcraft_model::Workbook) -> bool {
     let [sheet] = wb.sheets.as_slice() else { return true };
-    sheet.cells.iter().any(|(_, c)| c.formula.is_some() || c.py.is_some() || c.style != gridcraft_model::StyleId::DEFAULT)
+    !sheet.comments.is_empty()
+        || !sheet.cols.is_empty()
+        || !sheet.rows.is_empty()
+        || !sheet.merges.is_empty()
+        || sheet.freeze.is_some()
+        || !sheet.validations.is_empty()
+        || !sheet.cond_formats.is_empty()
+        || !sheet.tables.is_empty()
+        || sheet.autofilter.is_some()
+        || sheet.cells.iter().any(|(_, c)| c.formula.is_some() || c.py.is_some() || c.style != gridcraft_model::StyleId::DEFAULT)
 }
 
 /// The format saving `d` at `path` writes: the document's own file keeps the format its content
