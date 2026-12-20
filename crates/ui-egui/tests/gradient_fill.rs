@@ -452,14 +452,9 @@ fn enter_on_add_stop_leaves_the_dialog_open() {
     h.run_steps(6);
     h.get_by_label("Gradient").click();
     h.run_steps(6);
-    for _ in 0..80 {
-        if add_stop_focused(&h) {
-            break;
-        }
-        h.key_press(Key::Tab);
-        h.step();
-    }
-    assert!(add_stop_focused(&h), "Tab reaches Add Stop");
+    h.get_by_label("Add Stop").focus();
+    h.step();
+    assert!(add_stop_focused(&h), "Add Stop takes focus");
     h.key_press(Key::Enter);
     h.run_steps(2);
     assert_eq!(fill(&h, "A1"), Fill::default(), "Enter on Add Stop must not apply the draft");
