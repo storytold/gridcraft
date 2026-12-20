@@ -2570,6 +2570,7 @@ fn chart_pattern_motif(painter: &egui::Painter, rect: egui::Rect, preset: &str, 
 
 /// Presets, type (linear angle or radial path) and the stop list. Stops stay sanitized on write.
 fn chart_gradient_controls(ui: &mut Ui, gradient: &mut ChartGradient) -> bool {
+    let original = gradient.clone();
     let mut changed = false;
     chart_section(ui, "Presets", |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -2623,8 +2624,15 @@ fn chart_gradient_controls(ui: &mut Ui, gradient: &mut ChartGradient) -> bool {
         ui.small(crate::widgets::tr(ui, "Two to ten stops, from 0% to 100%."));
         changed |= chart_gradient_stops(ui, gradient);
     });
-    if changed && let Some(clean) = gradient.sanitized() {
-        *gradient = clean;
+    if changed {
+        match gradient.sanitized() {
+            Some(clean) => *gradient = clean,
+            None => {
+                // An invalid draft (e.g. a stop past 100%) is not committed.
+                *gradient = original;
+                return false;
+            }
+        }
     }
     changed
 }

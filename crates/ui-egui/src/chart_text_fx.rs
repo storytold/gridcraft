@@ -279,6 +279,11 @@ pub(crate) fn paint(
         }
     }
     let pixels: usize = images.iter().map(|layer| layer.image.size[0].saturating_mul(layer.image.size[1])).sum();
+    // Never ask the backend for a texture larger than it accepts: fall back to plain text.
+    let max_side = p.ctx().input(|input| input.max_texture_side).max(1);
+    if images.iter().any(|layer| layer.image.size[0] > max_side || layer.image.size[1] > max_side) {
+        return false;
+    }
     let layers: Vec<CachedLayer> = images
         .into_iter()
         .enumerate()
