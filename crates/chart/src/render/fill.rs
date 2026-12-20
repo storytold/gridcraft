@@ -464,16 +464,13 @@ pub(crate) fn picture_prims_within(
                 poly
             });
             // A tile outside the shape clips to nothing; emitting it would paint outside the
-            // slice once finalisation drops the empty clip. A three-point clip can still have no
-            // area (a tile corner touching a shape vertex), so test the area too.
-            if let Some(poly) = tile_clip.as_ref() {
-                // Absolute terms: a self-intersecting mask whose lobes cancel has zero signed
-                // area but still paints (even-odd fill), so only a degenerate point/line mask
-                // is rejected.
-                let area: f32 = poly.iter().zip(poly.iter().cycle().skip(1)).map(|(a, b)| (a[0] * b[1] - b[0] * a[1]).abs()).sum();
-                if poly.len() < 3 || area <= 1e-6 {
-                    continue;
-                }
+            // slice once finalisation drops the empty clip. A three-point clip can still be a
+            // line, and a self-intersecting mask can have cancelling signed lobes, so reject
+            // only fewer-than-three or fully collinear points.
+            if let Some(poly) = tile_clip.as_ref()
+                && (poly.len() < 3 || !polygon_has_area(poly))
+            {
+                continue;
             }
             // Checked only for tiles that will actually be emitted, so an exact fit that ends in
             // an out-of-slice cell is not rejected.
@@ -487,6 +484,18 @@ pub(crate) fn picture_prims_within(
     }
     *remaining -= out.len();
     Some(out)
+}
+
+/// Whether a polygon's points span two dimensions rather than one line. Absolute cross terms
+/// keep self-intersecting masks whose signed lobes cancel (they still paint even-odd).
+fn polygon_has_area(poly: &[[f32; 2]]) -> bool {
+    let origin = poly[0];
+    let distance = |p: &[f32; 2]| (p[0] - origin[0]).hypot(p[1] - origin[1]);
+    let Some(far) = poly.iter().reduce(|a, b| if distance(a) >= distance(b) { a } else { b }) else {
+        return false;
+    };
+    let (dx, dy) = (far[0] - origin[0], far[1] - origin[1]);
+    poly.iter().any(|p| ((p[0] - origin[0]) * dy - (p[1] - origin[1]) * dx).abs() > 1e-6)
 }
 
 /// The tile grid's anchor inside the shape for a DrawingML `a:tile@algn` token.

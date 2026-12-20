@@ -1164,12 +1164,25 @@ fn read_point_labels(points: &mut std::collections::BTreeMap<u16, gridcraft_mode
         if text_gradient_uses_scheme(d)
             && let Some(stored) = label.text.gradient.take()
         {
-            match overlay.gradient.take().filter(|gradient| gradient.stops.len() == stored.stops.len()) {
-                Some(mut gradient) => {
-                    for (stop, old) in gradient.stops.iter_mut().zip(&stored.stops) {
-                        stop.color = old.color;
+            let scheme = gradient_scheme_stops(d);
+            match overlay.gradient.take() {
+                Some(mut gradient) if gradient.stops.len() == stored.stops.len() => {
+                    // Only scheme-colour stops are approximations; an RGB stop already carries
+                    // its real (possibly edited) native colour.
+                    for (index, (stop, old)) in gradient.stops.iter_mut().zip(&stored.stops).enumerate() {
+                        if scheme.get(index).copied().unwrap_or(true) {
+                            stop.color = old.color;
+                        }
                     }
                     overlay.gradient = Some(gradient);
+                }
+                Some(gradient) => {
+                    // Different stop counts: keep the stored stops and colours, but take the
+                    // theme-independent native angle and path.
+                    let mut merged = stored;
+                    merged.angle = gradient.angle;
+                    merged.path = gradient.path;
+                    overlay.gradient = Some(merged);
                 }
                 None => label.text.gradient = Some(stored),
             }
@@ -1729,13 +1742,8 @@ fn stated_caps(part: &El) -> Option<bool> {
     .find_map(|rpr| rpr.attr("cap").map(|cap| cap == "all"))
 }
 
-/// Recursively looks for a `schemeClr` under a DrawingML colour element.
-fn contains_scheme_color(el: &El) -> bool {
-    el.children.iter().any(|child| child.name == "schemeClr" || contains_scheme_color(child))
-}
-
-/// Whether a part's nearest explicit text fill is a gradient with scheme-colour stops.
-fn text_gradient_uses_scheme(part: &El) -> bool {
+/// Which stops of a part's nearest explicit text gradient use a scheme colour, in stop order.
+fn gradient_scheme_stops(part: &El) -> Vec<bool> {
     let txpr = if part.name == "txPr" { Some(part) } else { part.child("txPr") };
     [
         part.path(&["tx", "rich", "p", "r", "rPr"]),
@@ -1745,7 +1753,14 @@ fn text_gradient_uses_scheme(part: &El) -> bool {
     .into_iter()
     .flatten()
     .find_map(|rpr| rpr.child("gradFill"))
-    .is_some_and(contains_scheme_color)
+    .and_then(|fill| fill.child("gsLst"))
+    .map(|list| list.children.iter().filter(|gs| gs.name == "gs").map(|gs| gs.children.iter().any(|c| c.name == "schemeClr")).collect())
+    .unwrap_or_default()
+}
+
+/// Whether a part's nearest explicit text gradient uses any scheme-colour stop.
+fn text_gradient_uses_scheme(part: &El) -> bool {
+    gradient_scheme_stops(part).contains(&true)
 }
 
 /// Whether any text-property layer of a part states an `a:effectLst`, even an empty one.
