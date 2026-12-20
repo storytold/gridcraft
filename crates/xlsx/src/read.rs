@@ -479,7 +479,8 @@ fn keep_table_queries(
             }
         }
         t.preserved = preserved;
-        if t.connection_id.is_some() && !connections_kept {
+        let has_query_connection = query_text.as_deref().is_some_and(query_names_connection);
+        if (t.connection_id.is_some() || has_query_connection) && !connections_kept {
             cx.warn(format!("table \"{}\": its data connections were not kept; the table was kept as a plain table", t.name));
             make_table_plain(t);
         } else if let Some(text) = query_text {
@@ -489,6 +490,11 @@ fn keep_table_queries(
             make_table_plain(t);
         }
     }
+}
+
+/// Whether a kept query table part names a data connection.
+fn query_names_connection(query: &str) -> bool {
+    xml::parse(query.as_bytes()).ok().and_then(|root| root.attr_u32("connectionId")).is_some()
 }
 
 /// Converts a table to a plain one, clearing the table and column bindings as `table.unlink`

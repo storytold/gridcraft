@@ -646,7 +646,7 @@ fn a_query_table_part_is_decoded_and_escaped_on_save() {
     );
     // The part is written in UTF-16, names its column with a character reference and quotes an
     // attribute with single quotes around a value that holds a double quote.
-    let query = r#"<?xml version="1.0"?><queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:ext="urn:gridcraft:test" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="3"><queryTableFields count="2"><queryTableField id="1" tableColumnId="&#53;" name='Note"x'/><queryTableField id="2" tableColumnId="9" name="Qty"/></queryTableFields><ext:note ext:tableColumnId="7"/></queryTableRefresh></queryTable>"#;
+    let query = r#"<?xml version="1.0" encoding="UTF-16" standalone="yes"?><queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:ext="urn:gridcraft:test" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="3"><queryTableFields count="2"><queryTableField id="1" tableColumnId="&#53;" name='Note"x'/><queryTableField id="2" tableColumnId="9" name="Qty"/></queryTableFields><ext:note ext:tableColumnId="7"/></queryTableRefresh></queryTable>"#;
     let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
     let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "connections", "connections.xml")]);
     let sheet_rels = rels(&[("rId2", "table", "../tables/table1.xml")]);
@@ -676,6 +676,11 @@ fn a_query_table_part_is_decoded_and_escaped_on_save() {
     u.assert_valid();
     let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
     let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
+    assert!(
+        u.text(&query_part).starts_with(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#),
+        "the remapped part declares the UTF-8 it was written as: {}",
+        u.text(&query_part)
+    );
     assert_eq!(
         fields(u.text(&query_part).as_bytes()),
         [("Note\"x".to_string(), 1), ("Qty".to_string(), 2)],
@@ -893,7 +898,7 @@ fn a_query_table_without_column_ids_follows_query_field_ids() {
         r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:B2" tableType="queryTable" connectionId="1" totalsRowShown="0"><tableColumns count="2"><tableColumn name="Item" queryTableFieldId="1"/><tableColumn name="Qty" queryTableFieldId="2"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
     );
     let query = format!(
-        r#"<?xml version="1.0"?><queryTable xmlns="{NS_MAIN}" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="3"><queryTableFields count="2"><queryTableField id="1" name="Item" tableColumnId="1"/><queryTableField id="2" name="Qty" tableColumnId="2"/></queryTableFields></queryTableRefresh></queryTable>"#
+        r#"<?xml version="1.0"?><queryTable xmlns="{NS_MAIN}" name="ExternalData_1" connectionId="1"><queryTableRefresh nextId="3"><queryTableFields count="3"><queryTableField id="1" name="Item" tableColumnId="1"/><queryTableField id="2" name="Qty" tableColumnId="2"/><queryTableField id="3" name="Unbound" tableColumnId="0"/></queryTableFields></queryTableRefresh></queryTable>"#
     );
     let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
     let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml"), ("rId2", "connections", "connections.xml")]);
@@ -922,6 +927,7 @@ fn a_query_table_without_column_ids_follows_query_field_ids() {
     let text = u.text(&query_part);
     assert!(text.contains(r#"<queryTableField id="1" name="Item" tableColumnId="2"/>"#), "{text}");
     assert!(text.contains(r#"<queryTableField id="2" name="Qty" tableColumnId="1"/>"#), "{text}");
+    assert!(text.contains(r#"<queryTableField id="3" name="Unbound" tableColumnId="0"/>"#), "{text}");
 
     Arc::make_mut(&mut wb.sheets[0]).tables[0].columns.pop();
     let u = Unpacked::new(&write_xlsx(&wb).unwrap());
@@ -929,8 +935,9 @@ fn a_query_table_without_column_ids_follows_query_field_ids() {
     let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();
     let (_, query_part) = u.rels(&table_part).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/queryTable")).unwrap();
     let text = u.text(&query_part);
-    assert!(text.contains(r#"<queryTableFields count="1">"#), "{text}");
+    assert!(text.contains(r#"<queryTableFields count="2">"#), "{text}");
     assert!(text.contains(r#"<queryTableField id="2" name="Qty" tableColumnId="1"/>"#), "{text}");
+    assert!(text.contains(r#"<queryTableField id="3" name="Unbound" tableColumnId="0"/>"#), "{text}");
     assert!(!text.contains("Item"), "{text}");
 }
 
@@ -946,9 +953,10 @@ fn a_query_table_without_its_connections_is_kept_plain() {
         r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_R}">{cells}<tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>"#
     );
     let table = format!(
-        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:A2" tableType="queryTable" connectionId="1" totalsRowShown="0"><tableColumns count="1"><tableColumn id="1" uniqueName="ItemField" queryTableFieldId="1" name="Item"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
+        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:A2" tableType="queryTable" totalsRowShown="0"><tableColumns count="1"><tableColumn id="1" uniqueName="ItemField" queryTableFieldId="1" name="Item"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
     );
     let query = format!(r#"<?xml version="1.0"?><queryTable xmlns="{NS_MAIN}" name="ExternalData_1" connectionId="1"/>"#);
+    // The query part's own connectionId still names a connection that is not kept.
     let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
     let wb_rels = rels(&[("rId1", "worksheet", "worksheets/sheet1.xml")]);
     let sheet_rels = rels(&[("rId2", "table", "../tables/table1.xml")]);
@@ -967,6 +975,7 @@ fn a_query_table_without_its_connections_is_kept_plain() {
     ]);
     let (wb, rep) = read_xlsx(&package).unwrap();
     assert!(rep.warnings.iter().any(|w| w.contains("connections")), "{:?}", rep.warnings);
+    assert!(wb.sheet(0).unwrap().tables[0].columns.iter().all(|c| c.unique_name.is_none()));
     let t = &wb.sheet(0).unwrap().tables[0];
     assert_eq!((t.table_type.as_deref(), t.connection_id, t.preserved.is_some()), (None, None, false));
     assert!(t.query_table.is_none());

@@ -297,6 +297,7 @@ fn walk_query_fields(
         }
         let empty = matches!(&event, Event::Empty(_));
         let out = match event {
+            Event::Decl(d) => Event::Decl(utf8_decl(&d)),
             Event::Start(e) | Event::Empty(e) => {
                 let level = query_level(ancestors.last().copied(), e.local_name().as_ref(), spreadsheet);
                 let mut element = e.to_owned();
@@ -341,6 +342,21 @@ fn walk_query_fields(
     Some((writer.into_inner(), found))
 }
 
+/// A declaration whose encoding matches the UTF-8 bytes the remap writes; an original non-UTF-8
+/// encoding is replaced, keeping `standalone`.
+fn utf8_decl(d: &quick_xml::events::BytesDecl<'_>) -> quick_xml::events::BytesDecl<'static> {
+    let non_utf8 = match d.encoding() {
+        Some(Ok(encoding)) => !encoding.eq_ignore_ascii_case("utf-8"),
+        _ => false,
+    };
+    if !non_utf8 {
+        return d.clone().into_owned();
+    }
+    let version = d.version().ok().map(|v| v.into_owned()).unwrap_or_else(|| "1.0".to_string());
+    let standalone = d.standalone().and_then(|s| s.ok()).map(|s| s.into_owned());
+    quick_xml::events::BytesDecl::new(&version, Some("UTF-8"), standalone.as_deref())
+}
+
 /// A `queryTableField` with its `tableColumnId` set to its column's new id; None when the field
 /// names a column that is gone. A field that names no column is kept unchanged.
 fn query_field_el(e: &BytesStart, columns: Option<&HashMap<u32, u32>>, field_ids: &HashMap<u32, u32>) -> Option<BytesStart<'static>> {
@@ -357,8 +373,7 @@ fn query_field_el(e: &BytesStart, columns: Option<&HashMap<u32, u32>>, field_ids
     if let Some(new) = new {
         return Some(set_attr(e, "tableColumnId", &new.to_string()));
     }
-    let named_column = column.is_some_and(|c| c != 0) || (id.is_some() && !field_ids.is_empty());
-    if named_column { None } else { Some(e.to_owned()) }
+    if column.is_some_and(|c| c != 0) { None } else { Some(e.to_owned()) }
 }
 
 /// The element with attribute `key` set to `value`, every other attribute kept in order. Values
