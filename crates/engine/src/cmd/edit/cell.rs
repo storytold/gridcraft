@@ -30,9 +30,11 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
     if input.is_empty() {
         let c = Cell { value: Value::Empty, formula: None, style, py: None };
-        // Keep the empty cell when it overrides an inherited row/column style: removing it
-        // would make the cell inherit that style again. A default style needs no cell.
-        return Ok(if style == StyleId::DEFAULT { None } else { Some(c) });
+        // Keep the empty cell when it overrides an inherited row/column style or when a stored
+        // cell already exists: removing it would make the cell inherit that style again. A
+        // default-style cell in a default context needs no cell.
+        let exists = wb.sheet(sheet).is_some_and(|sh| sh.cells.get(at).is_some());
+        return Ok(if style == StyleId::DEFAULT && !exists { None } else { Some(c) });
     }
     let fmt_is_text = wb.styles.get(style).num_fmt.as_str() == "@";
     if fmt_is_text {
@@ -146,6 +148,9 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
     let verbatim = bool_param(p, "verbatim").unwrap_or(false);
+    if array && verbatim {
+        return Err(bad("cell.set", "verbatim applies to a single cell"));
+    }
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
         && sh.is_protected()

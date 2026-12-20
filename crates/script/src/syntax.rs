@@ -56,8 +56,10 @@ struct Open {
     for_header: bool,
     /// A `{` that opened a statement block (not an object literal).
     block: bool,
-    /// A `(` of an anonymous function expression: its `{` body is an expression, not a block.
-    function_params: bool,
+    /// A function parameter list: `Some(true)` for a declaration, `Some(false)` for an expression.
+    function_decl: Option<bool>,
+    /// A `=` appeared inside this `for` header, so `of` there is an identifier, not the separator.
+    for_assign: bool,
 }
 
 struct Scan {
@@ -96,9 +98,13 @@ struct Scan {
     after_control: bool,
     /// The last significant character closed a statement block, so a `/` starts a statement.
     after_statement: bool,
-    /// The last significant character closed an anonymous function's parameter list, whose `{`
-    /// opens an expression body.
-    after_function_params: bool,
+    /// The last significant character closed a function's parameter list: `Some(true)` for a
+    /// declaration, `Some(false)` for an expression.
+    after_function: Option<bool>,
+    /// A `function` keyword is waiting for its parameter list.
+    pending_function: Option<bool>,
+    /// The next word starts a statement (start of input, or after `;`/a block).
+    statement_start: bool,
     saw_code: bool,
 }
 
@@ -131,7 +137,9 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         word_gap: false,
         after_control: false,
         after_statement: false,
-        after_function_params: false,
+        after_function: None,
+        pending_function: None,
+        statement_start: true,
         saw_code: false,
     };
     s.run()?;
@@ -151,47 +159,24 @@ impl Scan {
     }
 
     /// Remembers the last significant character and the identifier it ends, for the `/` heuristic.
-    /// The identifiers immediately before the current character, nearest first.
-    fn words_before(&self, count: usize) -> Vec<String> {
-        let mut at = self.at;
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            loop {
-                while at > 0 && self.chars[at - 1].is_whitespace() {
-                    at -= 1;
-                }
-                // A comment between two words is not a word: step over a block comment's `*/`
-                // and a line comment's text before looking for the previous identifier.
-                if at >= 2 && self.chars[at - 2] == '*' && self.chars[at - 1] == '/' {
-                    let mut start = at - 2;
-                    while start > 1 && !(self.chars[start - 2] == '/' && self.chars[start - 1] == '*') {
-                        start -= 1;
-                    }
-                    at = start.saturating_sub(2);
-                    continue;
-                }
-                let line = self.chars[..at].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
-                if let Some(rel) = self.chars[line..at].windows(2).position(|w| w == ['/', '/']) {
-                    at = line + rel;
-                    continue;
-                }
-                break;
-            }
-            let end = at;
-            while at > 0 && (self.chars[at - 1].is_alphanumeric() || matches!(self.chars[at - 1], '_' | '$')) {
-                at -= 1;
-            }
-            if end == at {
-                break;
-            }
-            out.push(self.chars[at..end].iter().collect());
+    /// Ends the identifier being read: a `function` keyword remembers whether it starts a
+    /// declaration, and ordinary words end the statement-start context.
+    fn end_word(&mut self) {
+        if self.word.is_empty() {
+            return;
         }
-        out
+        let word = std::mem::take(&mut self.word);
+        if word == "function" && !self.word_property {
+            self.pending_function = Some(self.statement_start);
+        }
+        if !matches!(word.as_str(), "export" | "default" | "async") {
+            self.statement_start = false;
+        }
     }
 
     fn note(&mut self, c: char) {
         if c != ')' {
-            self.after_function_params = false;
+            self.after_function = None;
         }
         let starts_word = (self.word.is_empty() || self.word_gap) && (c.is_alphanumeric() || c == '_' || c == '$');
         let property = starts_word && self.previous == Some('.');
@@ -217,15 +202,25 @@ impl Scan {
         }
         if c.is_alphanumeric() || c == '_' || c == '$' {
             if self.word_gap || self.word.is_empty() {
-                self.word.clear();
+                self.end_word();
                 self.word_gap = false;
                 self.word_property = property;
             }
             self.word.push(c);
         } else {
-            self.word.clear();
+            self.end_word();
             self.word_property = false;
             self.word_gap = false;
+        }
+        if c == '=' {
+            if let Some(open) = self.open.iter_mut().rev().find(|o| o.for_header) {
+                open.for_assign = true;
+            }
+        }
+        if matches!(c, ';' | '{') {
+            self.statement_start = true;
+        } else if !(c.is_alphanumeric() || c == '_' || c == '$') && c != '}' {
+            self.statement_start = false;
         }
     }
 
@@ -299,7 +294,8 @@ impl Scan {
                             control: false,
                             for_header: false,
                             block: false,
-                            function_params: false,
+                            function_decl: None,
+                            for_assign: false,
                         });
                         self.mode = Mode::Normal;
                         self.note('{');
@@ -365,7 +361,7 @@ impl Scan {
                 self.postfix,
                 self.after_control || self.after_statement,
                 self.word_property,
-                self.word == "of" && self.open.iter().any(|o| o.for_header),
+                self.word == "of" && self.open.iter().any(|o| o.for_header && !o.for_assign),
             ) =>
             {
                 self.bump();
@@ -385,26 +381,33 @@ impl Scan {
                 self.opened_at = (line, column);
             }
             '(' | '[' | '{' => {
-                // Read before the bump: `at` still points at the delimiter, so the words before
-                // it can be recognised.
-                let words = self.words_before(4);
+                let function_decl = if c == '(' {
+                    if self.word == "function" && !self.word_property { Some(self.statement_start) } else { self.pending_function.take() }
+                } else {
+                    None
+                };
                 self.bump();
                 let control = c == '(' && !self.word_property && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
                 let for_header = c == '(' && self.word == "for";
                 let block = c == '{'
-                    && !self.after_function_params
+                    && self.after_function != Some(false)
                     && (self.previous.is_none_or(|p| matches!(p, ')' | ';' | '{' | '}'))
                         || matches!(self.word.as_str(), "else" | "do" | "try" | "finally"));
-                // An anonymous function is an expression unless it is a default export
-                // (`export default [async] function () {}`), whose body is a declaration block.
-                let declaration = (words.get(1).is_some_and(|w| w == "default") && words.get(2).is_some_and(|w| w == "export"))
-                    || (words.get(1).is_some_and(|w| w == "async")
-                        && words.get(2).is_some_and(|w| w == "default")
-                        && words.get(3).is_some_and(|w| w == "export"));
-                let function_params = c == '(' && !self.word_property && self.word == "function" && !declaration;
-                self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal, control, for_header, block, function_params });
+                self.open.push(Open {
+                    ch: c,
+                    line,
+                    column,
+                    template: false,
+                    return_mode: Mode::Normal,
+                    control,
+                    for_header,
+                    block,
+                    function_decl,
+                    for_assign: false,
+                });
                 self.saw_code = true;
                 self.note(c);
+                self.pending_function = None;
             }
             ')' | ']' | '}' => {
                 self.bump();
@@ -447,7 +450,10 @@ impl Scan {
             self.mode = top.return_mode;
             self.note('}');
         }
-        self.after_function_params = c == ')' && top.function_params;
+        self.after_function = if c == ')' { top.function_decl } else { None };
+        if c == '}' {
+            self.statement_start = top.block;
+        }
         Ok((top.ch == '(' && top.control, c == '}' && top.block))
     }
 
@@ -543,6 +549,15 @@ mod tests {
         assert!(check("function main() {}\nexport default /*gap*/ function() {}\n/\"/.test(\"x\");").is_ok());
         // A function inside the default export expression still divides.
         assert!(check("function main() {}\nexport default typeof function() {} / 2;").is_ok());
+        // A named or generator function expression still divides.
+        assert!(check("function main(){ const n = function g() {} / 2; }").is_ok());
+        assert!(check("function main(){ const n = function* g() {} / 2; }").is_ok());
+        // A comment containing an opener is still one comment in the header.
+        assert!(check("function main(){}\nexport default /* a /* b */ function() {}\n/\"/.test(\"x\");").is_ok());
+        // `//` inside a string is not a comment.
+        assert!(check("function main() {} const url = \"https://example.com\"; export default function() {}\n/\"/.test(\"x\");").is_ok());
+        // An identifier named `of` in a for initializer divides.
+        assert!(check("function main(){ for (let i = of / 2; i < 3; i++) {} }").is_ok());
     }
 
     #[test]
