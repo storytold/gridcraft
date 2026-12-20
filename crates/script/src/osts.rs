@@ -281,6 +281,22 @@ fn has_main(body: &str) -> bool {
                     prev = c;
                 }
             }
+            // A comment marker inside a literal is text, not a comment: keep the literal whole.
+            quote @ ('"' | '\'' | '`') => {
+                compact.push(quote);
+                while let Some(c) = chars.next() {
+                    compact.push(c);
+                    if c == '\\' {
+                        if let Some(escaped) = chars.next() {
+                            compact.push(escaped);
+                        }
+                        continue;
+                    }
+                    if c == quote {
+                        break;
+                    }
+                }
+            }
             c if c.is_whitespace() => {}
             c => compact.push(c),
         }
@@ -358,6 +374,12 @@ mod tests {
         parsed.set_code("function main() {\n  console.log(1);\n}\n");
         assert!(parsed.body.contains("\r\n"));
         assert!(!parsed.code().contains('\r'));
+    }
+
+    #[test]
+    fn a_comment_marker_inside_a_literal_does_not_hide_main() {
+        let body = "const marker = \"/*\";\nfunction main() {}\n";
+        assert!(has_main(body), "the literal's comment marker must not consume the function");
     }
 
     #[test]

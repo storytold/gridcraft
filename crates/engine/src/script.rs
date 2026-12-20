@@ -234,7 +234,8 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "Range.getFormulas" => {
             let info = range_info(s, params)?;
-            Ok(text_or_empty(info.get("formulas").cloned().unwrap_or_else(|| Json::Array(Vec::new()))))
+            // ExcelScript returns the value as text where the cell holds no formula.
+            Ok(formulas_with_values(&info))
         }
         "Range.getNumberFormat" => {
             let info = range_info(s, params)?;
@@ -485,7 +486,7 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "RangeFill.getColor" => {
             let info = range_info(s, params)?;
-            Ok(style_field(&info, &["fill", "color"]))
+            Ok(style_field(&info, &["style", "fill", "color"]))
         }
         "RangeFill.setColor" => {
             let color = member_str(params, "color")?;
@@ -724,6 +725,7 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
                 "DataValidation.getIgnoreBlanks" => rule["allowBlank"].clone(),
                 "DataValidation.getErrorAlert" => json!({
                     "message": rule["errorMessage"],
+                    "showAlert": rule["showError"],
                     "style": rule["errorStyle"],
                     "title": rule["errorTitle"],
                 }),
@@ -747,7 +749,7 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             let alert = params.get("alert").and_then(Json::as_object).cloned().unwrap_or_default();
             let (sheet, cell) = checked_cell(s, params, "cell")?;
             let mut p = validation_rule(s, sheet, cell)?;
-            for (from, to) in [("message", "errorMessage"), ("title", "errorTitle")] {
+            for (from, to) in [("message", "errorMessage"), ("title", "errorTitle"), ("showAlert", "showError")] {
                 if let Some(v) = alert.get(from) {
                     p.insert(to.into(), v.clone());
                 }
@@ -884,6 +886,42 @@ fn range_borders(s: &mut Session, params: &Json) -> Result<Json, BridgeError> {
     command(s, "script.rangeBorders", Json::Object(p))
 }
 
+/// `Range.getFormulas`: formula text where a cell holds a formula, otherwise the value as text.
+fn formulas_with_values(info: &Json) -> Json {
+    let rows = info.get("formulas").and_then(Json::as_array).cloned().unwrap_or_default();
+    let values = info.get("values").and_then(Json::as_array).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for (ri, row) in rows.into_iter().enumerate() {
+        let value_row = values.get(ri).and_then(Json::as_array);
+        let mut cells = Vec::new();
+        match row {
+            Json::Array(row) => {
+                for (ci, cell) in row.into_iter().enumerate() {
+                    if cell.is_null() {
+                        cells.push(value_text(value_row.and_then(|r| r.get(ci)).cloned().unwrap_or(Json::Null)));
+                    } else {
+                        cells.push(text_or_empty(cell));
+                    }
+                }
+            }
+            other => cells.push(text_or_empty(other)),
+        }
+        out.push(Json::Array(cells));
+    }
+    Json::Array(out)
+}
+
+/// A cell value as the text `getFormulas` reports for a non-formula cell.
+fn value_text(value: Json) -> Json {
+    match value {
+        Json::Null => Json::String(String::new()),
+        Json::String(text) => Json::String(text),
+        Json::Bool(true) => Json::String("TRUE".into()),
+        Json::Bool(false) => Json::String("FALSE".into()),
+        other => Json::String(other.to_string()),
+    }
+}
+
 /// The top-left cell's value or text from a `script.rangeInfo` reply, empty cells as `""`
 /// (ExcelScript never returns null for a cell).
 fn cell_value(info: &Json, key: &str) -> Json {
@@ -1001,12 +1039,25 @@ fn border_style_for(style: &str, weight: &str) -> String {
 
 fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, BridgeError> {
     let sheet = sheet_name(s, params)?;
-    let range = parse_range(params)?.a1();
+    let range_ref = parse_range(params)?;
+    let range = range_ref.a1();
     match method {
         "Range.setValue" | "Range.setValues" => {
             let key = if method == "Range.setValue" { "value" } else { "values" };
             let value = params.get(key).cloned().ok_or_else(|| BridgeError::invalid_argument(format!("missing `{key}`")))?;
-            let values = if method == "Range.setValue" { json!([[value]]) } else { value };
+            let values = if method == "Range.setValue" {
+                // ExcelScript ignores a null scalar; an explicit clear is `Range.clear`.
+                if value.is_null() {
+                    return Ok(Json::Null);
+                }
+                if range_ref.count() > MAX_CELLS {
+                    return Err(BridgeError::invalid_argument("setValue range is too large"));
+                }
+                let row = vec![value; range_ref.width() as usize];
+                Json::Array(vec![Json::Array(row); range_ref.height() as usize])
+            } else {
+                value
+            };
             if !values.is_array() {
                 return Err(BridgeError::invalid_argument("setValues takes rows of values"));
             }
@@ -1020,7 +1071,12 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
             let key = if method == "Range.setFormula" { "formula" } else { "formulas" };
             let value = params.get(key).cloned().ok_or_else(|| BridgeError::invalid_argument(format!("missing `{key}`")))?;
             let values = if method == "Range.setFormula" {
-                json!([[formula(value.as_str().ok_or_else(|| BridgeError::invalid_argument("setFormula takes text"))?)]])
+                let text = value.as_str().ok_or_else(|| BridgeError::invalid_argument("setFormula takes text"))?;
+                if range_ref.count() > MAX_CELLS {
+                    return Err(BridgeError::invalid_argument("setFormula range is too large"));
+                }
+                let row = vec![Json::String(formula(text)); range_ref.width() as usize];
+                Json::Array(vec![Json::Array(row); range_ref.height() as usize])
             } else {
                 let rows = value.as_array().ok_or_else(|| BridgeError::invalid_argument("setFormulas takes rows of formulas"))?;
                 let mut out = Vec::new();

@@ -1588,6 +1588,46 @@ mod tests {
     }
 
     #[test]
+    fn scalar_range_setters_fill_the_whole_range_and_ignore_null() {
+        let mut s = session("scalar-fill");
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let value = BridgeCall::new("Range.setValue", json!({"range": "A1:B2", "value": 7}));
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &value).unwrap();
+        }
+        for cell in ["A1", "A2", "B1", "B2"] {
+            assert_eq!(value(&s, 0, cell), Value::Number(7.0), "{cell}");
+        }
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            // ExcelScript ignores a null scalar; it is not a clear.
+            let null = BridgeCall::new("Range.setValue", json!({"range": "A1:B2", "value": null}));
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &null).unwrap();
+            let formula = BridgeCall::new("Range.setFormula", json!({"range": "C1:C2", "formula": "=A1+1"}));
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &formula).unwrap();
+        }
+        assert_eq!(value(&s, 0, "A1"), Value::Number(7.0), "null did not clear the cell");
+        assert_eq!(value(&s, 0, "C1"), Value::Number(8.0));
+        assert_eq!(value(&s, 0, "C2"), Value::Number(8.0), "the formula filled both cells");
+    }
+
+    #[test]
+    fn formulas_report_constants_and_fill_reads_the_style() {
+        let mut s = session("formulas-and-fill");
+        s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "=1+1"})).unwrap();
+        let mut bridge = crate::script::SessionBridge { session: &mut s };
+        let formulas = BridgeCall::new("Range.getFormulas", json!({"range": "A1:A2"}));
+        let formulas = gridcraft_script::BridgeExecutor::execute(&mut bridge, &formulas).unwrap();
+        assert_eq!(formulas, json!([["kept"], ["=1+1"]]));
+        let set = BridgeCall::new("RangeFill.setColor", json!({"range": "A1", "color": "#ff0000"}));
+        gridcraft_script::BridgeExecutor::execute(&mut bridge, &set).unwrap();
+        let color = BridgeCall::new("RangeFill.getColor", json!({"range": "A1"}));
+        let color = gridcraft_script::BridgeExecutor::execute(&mut bridge, &color).unwrap();
+        assert!(color.as_str().unwrap_or_default().to_ascii_lowercase().contains("ff0000"), "{color}");
+    }
+
+    #[test]
     fn a_range_clear_applies_only_what_was_asked() {
         let mut s = session("clear-apply");
         s.execute("cell.set", json!({"cell": "A1", "input": "Text"})).unwrap();

@@ -74,8 +74,11 @@ it up without a restart. Without Bun, Run is disabled and `script.runtime` says 
 ## The object model
 
 The shim (`crates/script-bun/src/shim.rs`) defines these globals over a synchronous bridge. Members
-not implemented throw a typed `OfficeScriptsError` whose message names the class and member
-(`Range.getHyperlink is not supported…`), and the engine refuses the same way if one reaches it.
+not implemented on a guarded object-model class throw a typed `OfficeScriptsError` whose message
+names the class and member (`Range.getHyperlink is not supported…`), and the engine refuses the
+same way if one reaches it. Plain data objects a getter returns (`getRule`, `getErrorAlert`,
+`getPrompt`, and the like) are not guarded: an unsupported field reads as `undefined` rather than
+throwing, as the coverage report records.
 
 | Family | Backed by | Implemented members (summary) |
 |---|---|---|
