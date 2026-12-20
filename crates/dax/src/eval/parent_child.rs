@@ -174,6 +174,13 @@ impl ParentScratchState {
     pub(crate) fn weight(&self) -> usize {
         self.entries.iter().map(|(_, outcome)| outcome_weight(outcome)).sum()
     }
+
+    /// Releases successful map entries (including oversized first maps) while keeping the
+    /// zero-weight validation outcomes and remembered refusals, so a parked state always fits
+    /// the aggregate budget without losing the information that prevents repeated refused builds.
+    pub(crate) fn drop_maps(&mut self) {
+        self.entries.retain(|(_, outcome)| outcome_weight(outcome) == 0);
+    }
 }
 
 /// One render-attempt observation of the scratch cache.

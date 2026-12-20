@@ -506,28 +506,28 @@ fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
         measures: vec![
             Measure {
                 name: "Handled Path".into(),
-                formula: "IFERROR(SUMX(Node, LEN(PATH(Node[Id], Node[P1])) + LEN(PATH(Node[Id], Node[P2]))), 0)".into(),
+                formula: "IFERROR(SUMX(CALCULATETABLE(Node, Node[Id] = 0), LEN(PATH(Node[Id], Node[P1])) + LEN(PATH(Node[Id], Node[P2]))), 0)".into(),
                 table: Some("Node".into()),
                 format: None,
                 expr: None,
             },
             Measure {
                 name: "Lazy Path".into(),
-                formula: "IFERROR(SUMX(Node, IF(SELECTEDVALUE(S[K]) = 1, LEN(PATH(Node[Id], Node[P1])), 0) + LEN(PATH(Node[Id], Node[P2]))), -1)".into(),
+                formula: "IFERROR(SUMX(CALCULATETABLE(Node, Node[Id] = 0), IF(SELECTEDVALUE(S[K]) = 1, LEN(PATH(Node[Id], Node[P1])), 0) + LEN(PATH(Node[Id], Node[P2]))), -1)".into(),
                 table: Some("S".into()),
                 format: None,
                 expr: None,
             },
             Measure {
                 name: "P2 Only".into(),
-                formula: "SUMX(Node, 0 + LEN(PATH(Node[Id], Node[P2])))".into(),
+                formula: "SUMX(CALCULATETABLE(Node, Node[Id] = 0), 0 + LEN(PATH(Node[Id], Node[P2])))".into(),
                 table: Some("Node".into()),
                 format: None,
                 expr: None,
             },
             Measure {
                 name: "Order Path".into(),
-                formula: "IF(SELECTEDVALUE(S[K]) = 1, IFERROR(IFERROR(LEN(PATH(Node[Id], Node[P1])), 11) + LEN(PATH(Node[Id], Node[P2])), 111), IFERROR(IFERROR(LEN(PATH(Node[Id], Node[P2])), 22) + LEN(PATH(Node[Id], Node[P1])), 222))".into(),
+                formula: "SUMX(CALCULATETABLE(Node, Node[Id] = 0), IF(SELECTEDVALUE(S[K]) = 1, IFERROR(IFERROR(LEN(PATH(Node[Id], Node[P1])), 11) + LEN(PATH(Node[Id], Node[P2])), 111), IFERROR(IFERROR(LEN(PATH(Node[Id], Node[P2])), 22) + LEN(PATH(Node[Id], Node[P1])), 222)))".into(),
                 table: Some("S".into()),
                 format: None,
                 expr: None,
@@ -554,10 +554,10 @@ fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
     // The first group admits P1 then refuses P2; the second requests P2 first and P1 second with
     // distinct fallbacks, so the saved refusal must not be reused for the reversed order.
     let ordered = pivot_cross(&model, "Order Path", &rows, &[]).expect("evaluation order is validated");
-    assert_eq!(ordered.rows[0], vec![Scalar::Integer(1), Scalar::Integer(111)]);
+    assert_eq!(ordered.rows[0], vec![Scalar::Integer(1), Scalar::Decimal(111.0)]);
     for (index, row) in ordered.rows.iter().enumerate().skip(1) {
         assert_eq!(row[0], Scalar::Integer(index as i64 + 1));
-        assert_eq!(row[1], Scalar::Integer(222), "group K={} retries in its own evaluation order", index + 1);
+        assert_eq!(row[1], Scalar::Decimal(222.0), "group K={} retries in its own evaluation order", index + 1);
     }
 }
 

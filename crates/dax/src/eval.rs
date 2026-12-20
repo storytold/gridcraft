@@ -908,7 +908,7 @@ impl<'a> Evaluator<'a> {
                 // A saved intrinsic refusal belongs to the evaluation order that produced it:
                 // the cell must request the same distinct hierarchy order, serve every cached
                 // entry, and refuse the same keys before it is reused.
-                let same_working_set = !before.entries.is_empty()
+                let same_working_set = !before.refused.is_empty()
                     && before.entries.is_subset(&after.entry_hits)
                     && after.refused == before.refused
                     && after.touches == saved_touches;
@@ -941,11 +941,7 @@ impl<'a> Evaluator<'a> {
                 guard.take_state()
             };
             if retain_new_state {
-                if !self.park_intrinsic_state(&states, name, current, parking_touches)
-                    && let Some(original) = original_saved
-                {
-                    states.lock().unwrap_or_else(|poison| poison.into_inner()).insert(name.to_string(), original);
-                }
+                self.park_intrinsic_state(&states, name, current, parking_touches);
             } else if let Some(original) = original_saved {
                 states.lock().unwrap_or_else(|poison| poison.into_inner()).insert(name.to_string(), original);
             }
@@ -957,28 +953,32 @@ impl<'a> Evaluator<'a> {
                 let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
                 guard.take_state()
             };
-            let _ = self.park_intrinsic_state(&states, name, current, parking_touches);
+            self.park_intrinsic_state(&states, name, current, parking_touches);
         }
         result
     }
 
-    /// Parks one intrinsic measure state when it fits the render-wide aggregate hierarchy budget.
+    /// Parks one intrinsic measure state within the render-wide aggregate hierarchy budget. When
+    /// the new state would exceed the budget, older states release only their successful maps
+    /// (keeping zero-weight validation outcomes and remembered refusals), so refusal work is not
+    /// repeated and the newest/recovered state is always retained.
     fn park_intrinsic_state(
         &self,
         states: &IntrinsicScratchStates,
         name: &str,
         state: parent_child::ParentScratchState,
         touches: Vec<parent_child::ParentKey>,
-    ) -> bool {
+    ) {
         let weight = state.weight();
         let mut map = states.lock().unwrap_or_else(|poison| poison.into_inner());
         let total: usize = map.values().map(|parked| parked.state.weight()).sum();
-        let fits = if weight > MAX_PARKED_SCRATCH_ENTRIES { total == 0 } else { total.saturating_add(weight) <= MAX_PARKED_SCRATCH_ENTRIES };
-        if !fits {
-            return false;
+        let exceeds = weight > MAX_PARKED_SCRATCH_ENTRIES || total.saturating_add(weight) > MAX_PARKED_SCRATCH_ENTRIES;
+        if exceeds {
+            for parked in map.values_mut() {
+                parked.state.drop_maps();
+            }
         }
         map.insert(name.to_string(), ParkedScratchState { state, touches });
-        true
     }
 
     fn intrinsic_scratch_states(&self) -> Result<IntrinsicScratchStates, EvalError> {
