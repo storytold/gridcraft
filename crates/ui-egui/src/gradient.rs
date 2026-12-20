@@ -238,11 +238,34 @@ fn path_mesh(
         }
     }
     let row = cols as u32;
+    let limit = MAX_PATH_LINES * MAX_PATH_LINES;
     for y in 0..rows as u32 - 1 {
         for x in 0..cols as u32 - 1 {
             let i = y * row + x;
-            mesh.add_triangle(i, i + 1, i + row);
-            mesh.add_triangle(i + 1, i + row + 1, i + row);
+            let c0 = mesh.vertices[i as usize].color;
+            let c1 = mesh.vertices[(i + 1) as usize].color;
+            let c2 = mesh.vertices[(i + row) as usize].color;
+            let c3 = mesh.vertices[(i + row + 1) as usize].color;
+            // A path ramp can bend inside a quad (the contour through a corner): the fixed
+            // diagonal then joins two equal-colour corners and paints the whole tile that colour.
+            // Give such a quad its true centre and fan four triangles around it, within the same
+            // vertex budget; quads whose corners already agree keep the cheap diagonal.
+            let bends = !(c0 == c1 && c1 == c2 && c2 == c3);
+            if bends && mesh.vertices.len() < limit {
+                let u_mid = (us[x as usize] + us[x as usize + 1]) * 0.5;
+                let v_mid = (vs[y as usize] + vs[y as usize + 1]) * 0.5;
+                let rgb = gradient.sample_resolved(stops, u_mid, v_mid).unwrap_or([0, 0, 0]);
+                let u = if mirror_x { 1.0 - u_mid } else { u_mid };
+                let pos = pos2(rect.left() + rect.width() * u as f32, rect.top() + rect.height() * v_mid as f32);
+                let centre = mesh.vertices.len() as u32;
+                mesh.colored_vertex(pos, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                for (a, b) in [(i, i + 1), (i + 1, i + row + 1), (i + row + 1, i + row), (i + row, i)] {
+                    mesh.add_triangle(a, b, centre);
+                }
+            } else {
+                mesh.add_triangle(i, i + 1, i + row);
+                mesh.add_triangle(i + 1, i + row + 1, i + row);
+            }
         }
     }
 }
@@ -322,6 +345,24 @@ mod tests {
         assert!(centre.contains(&Color32::from_rgb(0, 0, 255)), "the right side of the step is blue: {centre:?}");
         let end = at(200.0);
         assert!(end.iter().all(|c| *c == Color32::from_rgb(0, 0, 255)), "the right half stays blue: {end:?}");
+    }
+
+    #[test]
+    fn a_corner_path_tile_samples_its_true_centre() {
+        let th = Theme::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(16.0, 16.0));
+        let g = GradientFill::path(
+            0.5,
+            0.5,
+            0.5,
+            0.5,
+            vec![GradientStop { position: 0.0, color: Color::Rgb(0x000000) }, GradientStop { position: 1.0, color: Color::Rgb(0xFFFFFF) }],
+        );
+        let stops = g.resolved_stops(&th);
+        let mesh = tessellate(rect, &g, &stops, false);
+        let centre =
+            mesh.vertices.iter().find(|v| (v.pos.x - 4.0).abs() < 0.01 && (v.pos.y - 4.0).abs() < 0.01).expect("the upper-left tile's centre vertex");
+        assert!(centre.color != Color32::WHITE && centre.color != Color32::BLACK, "a bent path quad keeps its mid-grey centre: {:?}", centre.color);
     }
 
     #[test]

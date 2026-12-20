@@ -1970,7 +1970,7 @@ fn gradient_cells_are_tessellated_into_the_pdf() {
 fn gradient_stop_inside_the_cell_keeps_its_colour_in_the_pdf() {
     use gridcraft_model::{Fill, GradientKind, GradientStop};
     let mut s = s();
-    s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+    // Blank: the test's black must come from the gradient band, not from A1's text.
     let fill = Fill::gradient(
         GradientKind::Linear { degree: 90.0 },
         vec![
