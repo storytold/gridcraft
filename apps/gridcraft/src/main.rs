@@ -931,7 +931,7 @@ mod region_tests {
     fn native_region_override_does_not_persist_across_launches() {
         for saved in ["en-US", "en-GB"] {
             let mut s = gridcraft_engine::Session::new();
-            s.prefs = serde_json::from_value(serde_json::json!({"region": saved})).unwrap();
+            s.prefs = serde_json::from_value(serde_json::json!({"numberRegion": saved})).unwrap();
             let region = desktop_args(&args(&["--region=it_IT"]), None, None).region;
             s.set_region_override(region.unwrap());
             s.new_workbook();

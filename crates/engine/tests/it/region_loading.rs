@@ -30,6 +30,11 @@ fn regional_preferences_default_and_validate_supported_tags() {
     assert_eq!(Prefs::default().region, "auto");
     assert_eq!(serde_json::from_value::<Prefs>(json!({})).unwrap().region, "auto");
     assert_eq!(Session::new().region().tag, "en-US", "without a host, automatic uses the canonical default");
+    // Older builds saved `region: "en-US"` for everyone; it doesn't override System.
+    assert_eq!(serde_json::from_value::<Prefs>(json!({"region": "en-US"})).unwrap().region, "auto");
+    let saved = serde_json::to_value(Prefs { region: "it-IT".into(), ..Prefs::default() }).unwrap();
+    assert_eq!(saved["numberRegion"], "it-IT");
+    assert_eq!(serde_json::from_value::<Prefs>(saved).unwrap().region, "it-IT");
     for (tag, canonical) in [("en-US", "en-US"), ("it_IT", "it-IT"), ("EN-gb", "en-GB"), ("ja-JP", "ja-JP")] {
         assert_eq!(find_region(tag).unwrap().tag, canonical);
     }

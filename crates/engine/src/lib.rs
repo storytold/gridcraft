@@ -502,6 +502,9 @@ pub struct Prefs {
     pub formula_bar: bool,
     /// The formatting and date-text region, independent of interface language. `auto` uses the
     /// host default, or en-US in headless mode. This runtime option is not saved in XLSX.
+    /// Stored as `numberRegion`: builds before System existed wrote `region: "en-US"` for everyone,
+    /// which would otherwise pin those users to en-US.
+    #[serde(rename = "numberRegion")]
     pub region: String,
     /// The statistics the status bar shows for a selection (right-click the status bar).
     pub status_bar: StatusBarStats,
