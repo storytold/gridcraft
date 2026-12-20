@@ -320,6 +320,33 @@ fn calculate_rejects_multi_column_same_table_tuple_filters() {
 }
 
 #[test]
+fn calculate_allows_redundant_same_table_tuple_filters() {
+    // Duplicate tuples and tuples varying in one column are exactly representable by
+    // independent per-column sets, so the compatibility guard must not reject them.
+    let model = relationship_model();
+    let duplicate = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {1, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("duplicate tuples are representable");
+    assert_eq!(duplicate.to_number(), Some(1.0));
+    let single_varying = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 10}}), Sales[ProductId], Sales[Amount]))"#,
+    )
+    .expect("one varying column is representable");
+    assert_eq!(single_varying.to_number(), Some(1.0));
+}
+
+#[test]
+fn relatedtable_rejects_a_projection_without_the_key() {
+    let model = relationship_model();
+    let error = eval_scalar_in(&model, r#"SUMX(Products, COUNTROWS(RELATEDTABLE(TREATAS(SELECTCOLUMNS({10}, "Amount", 10), Sales[Amount]))))"#)
+        .expect_err("an explicit map without the key must not fall back to the physical slot");
+    assert!(error.contains("relationship key"), "{error}");
+}
+
+#[test]
 fn relatedtable_uses_every_active_row_frame() {
     // The outer Stores frame must restrict the related Sales rows as well as the inner
     // Products frame; otherwise each store iteration counts both stores' rows (2 each, total 4).

@@ -1179,7 +1179,11 @@ impl<'a> Evaluator<'a> {
                 // A single-table projection may reorder the model columns; the output slot of the
                 // row key comes from the recorded lineage, not the physical model column number.
                 let row_position = if table.column_lineage.len() == table.columns.len() {
-                    table.column_lineage.iter().position(|mapped| *mapped == Some((lineage, row_col))).unwrap_or(row_col)
+                    table
+                        .column_lineage
+                        .iter()
+                        .position(|mapped| *mapped == Some((lineage, row_col)))
+                        .ok_or_else(|| EvalError::new("RELATEDTABLE needs the relationship key in its table argument"))?
                 } else {
                     row_col
                 };
@@ -1784,19 +1788,35 @@ impl<'a> Evaluator<'a> {
 
     /// A table filter that projects several columns of one table needs tuple membership; the
     /// filter context stores independent per-column sets, which would accept cross-combinations
-    /// the projection never contained. Reject that shape instead of silently widening it.
-    fn reject_multi_column_table_filter(&self, table: usize, project: &[(usize, usize)], rows: usize) -> Result<(), EvalError> {
-        if rows <= 1 {
+    /// the projection never contained. Reject only when the projected tuples are a strict subset
+    /// of the per-column Cartesian product; one tuple, duplicates, and tuples varying in a single
+    /// column are representable exactly and keep working.
+    fn reject_multi_column_table_filter(&self, targets: &[(usize, usize)], rows: &[Vec<Scalar>]) -> Result<(), EvalError> {
+        if rows.len() <= 1 {
             return Ok(());
         }
-        let mut columns = 0usize;
-        for (mapped_table, _) in project {
-            if *mapped_table == table {
-                columns += 1;
-            }
+        let mut grouped: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (position, (table, _)) in targets.iter().enumerate() {
+            grouped.entry(*table).or_default().push(position);
         }
-        if columns > 1 {
-            return Err(EvalError::new("CALCULATE table filter over multiple columns of one table needs tuple membership and is not supported"));
+        for positions in grouped.values() {
+            if positions.len() <= 1 {
+                continue;
+            }
+            let mut tuples: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
+            let mut columns: Vec<BTreeSet<ScalarKey>> = vec![BTreeSet::new(); positions.len()];
+            for row in rows {
+                let tuple: Vec<ScalarKey> =
+                    positions.iter().map(|position| folded_key(&ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank)))).collect();
+                for (slot, key) in tuple.iter().enumerate() {
+                    columns[slot].insert(key.clone());
+                }
+                tuples.insert(tuple);
+            }
+            let product: usize = columns.iter().map(BTreeSet::len).product();
+            if tuples.len() < product {
+                return Err(EvalError::new("CALCULATE table filter over multiple columns of one table needs tuple membership and is not supported"));
+            }
         }
         Ok(())
     }
@@ -1874,9 +1894,7 @@ impl<'a> Evaluator<'a> {
                     .iter()
                     .map(|column_expr| self.resolve_column(column_expr).ok_or_else(|| EvalError::new("TREATAS needs column references")))
                     .collect::<Result<_, _>>()?;
-                for (target_table, _) in &resolved {
-                    self.reject_multi_column_table_filter(*target_table, &resolved, table.rows.len())?;
-                }
+                self.reject_multi_column_table_filter(&resolved, &table.rows)?;
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
                         return Err(EvalError::new("TREATAS needs column references"));
@@ -1946,10 +1964,22 @@ impl<'a> Evaluator<'a> {
                 };
                 filters.remove_table(table_index);
                 let mapped = table.column_lineage.len() == table.columns.len();
-                if mapped {
-                    let project: Vec<(usize, usize)> = table.column_lineage.iter().flatten().copied().collect();
-                    self.reject_multi_column_table_filter(table_index, &project, table.rows.len())?;
-                }
+                // Resolve every output column to its model column (explicit mapping when present,
+                // otherwise by name) so the tuple guard also covers unmapped projections.
+                let projected: Vec<Option<(usize, usize)>> = table
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .map(|(position, column)| {
+                        if mapped {
+                            table.column_lineage[position]
+                        } else {
+                            self.model.column_index(table_index, &column.name).map(|index| (table_index, index))
+                        }
+                    })
+                    .collect();
+                let ordered_targets: Vec<(usize, usize)> = projected.iter().flatten().copied().collect();
+                self.reject_multi_column_table_filter(&ordered_targets, &table.rows)?;
                 for (position, column) in table.columns.iter().enumerate() {
                     // A table expression may expose a subset/reordering of the model columns
                     // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.
