@@ -1257,12 +1257,17 @@ fn read_data_label_options(
     let groups: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).collect();
     // The first group whose `dLbls` actually shows labels speaks for the options; a later group
     // can be the visible one when an earlier chart group deletes or hides its labels. When every
-    // group hides its labels, fall back to the first group so stored options still read back.
-    let group = label_group(plot);
+    // group hides its labels, fall back to the first group for text/style only: its disabled
+    // show flags and point switches are not content and must not become options.
+    let visible_group = groups.iter().find_map(|g| g.child("dLbls").filter(|dl| d_lbls_shows(dl)));
+    let group = visible_group.or_else(|| groups.iter().find_map(|g| g.child("dLbls")));
+    let hidden_only = visible_group.is_none();
     let mut points = std::collections::BTreeMap::new();
-    for g in &groups {
-        if let Some(dl) = g.child("dLbls") {
-            read_point_labels(&mut points, dl, pictures);
+    if !hidden_only {
+        for g in &groups {
+            if let Some(dl) = g.child("dLbls") {
+                read_point_labels(&mut points, dl, pictures);
+            }
         }
     }
     let xml_series: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).flat_map(|g| g.kids("ser")).collect();
@@ -1272,32 +1277,34 @@ fn read_data_label_options(
     }
     let mut options = format.data_label_options.take().unwrap_or_default();
     if let Some(dl) = group {
-        let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
-        if let Some(value) = flag("showVal") {
-            options.show_value = value;
+        if !hidden_only {
+            let flag = |name: &str| dl.child(name).map(|e| e.flag("val", true));
+            if let Some(value) = flag("showVal") {
+                options.show_value = value;
+            }
+            if let Some(value) = flag("showSerName") {
+                options.show_series_name = value;
+            }
+            if let Some(value) = flag("showCatName") {
+                options.show_category_name = value;
+            }
+            if let Some(value) = flag("showPercent") {
+                options.show_percentage = value;
+            }
+            if let Some(value) = flag("showLegendKey") {
+                options.show_legend_key = value;
+            }
+            if let Some(separator) = dl.child("separator") {
+                options.separator = Some(separator.text.clone());
+            }
+            if let Some(position) = dl.child_val("dLblPos").and_then(label_position_to_model) {
+                options.position = Some(position.to_string());
+            }
+            if let Some(num_fmt) = dl.child("numFmt") {
+                options.number_format = unlinked_number_format(num_fmt).map(str::to_string);
+            }
+            merge_native_surface_with(&mut options.fill, dl.child("spPr"), pictures);
         }
-        if let Some(value) = flag("showSerName") {
-            options.show_series_name = value;
-        }
-        if let Some(value) = flag("showCatName") {
-            options.show_category_name = value;
-        }
-        if let Some(value) = flag("showPercent") {
-            options.show_percentage = value;
-        }
-        if let Some(value) = flag("showLegendKey") {
-            options.show_legend_key = value;
-        }
-        if let Some(separator) = dl.child("separator") {
-            options.separator = Some(separator.text.clone());
-        }
-        if let Some(position) = dl.child_val("dLblPos").and_then(label_position_to_model) {
-            options.position = Some(position.to_string());
-        }
-        if let Some(num_fmt) = dl.child("numFmt") {
-            options.number_format = unlinked_number_format(num_fmt).map(str::to_string);
-        }
-        merge_native_surface_with(&mut options.fill, dl.child("spPr"), pictures);
         // Native `dLbls` text belongs to the chart-wide role (`merge_native_text` reads it there):
         // copying it into the label options would mask later role edits (Home ▸ Font) after a
         // reopen. Only an explicit empty effect list still clears a stored label shadow.
