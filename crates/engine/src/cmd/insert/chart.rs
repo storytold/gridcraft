@@ -159,15 +159,20 @@ fn series_from_areas(sh: &Sheet, areas: &[RangeRef]) -> Result<(RangeRef, bool, 
     // merged group header above the value columns (e.g. C3:H3) and non-empty series headers on the
     // bottom row of that merge (e.g. years in C4:H4).
     let has_group_header = |rows: u32| {
-        value_cols.iter().all(|col| {
-            sh.merges.iter().any(|m| {
-                m.end.col > m.start.col
-                    && m.start.row >= col.start.row
-                    && m.end.row <= col.start.row + rows - 2
-                    && m.start.col <= col.start.col
-                    && m.end.col >= col.start.col
-            })
-        })
+        let mut by_row: std::collections::HashMap<u32, Vec<(u32, u32)>> = std::collections::HashMap::new();
+        for col in &value_cols {
+            let intervals = by_row.entry(col.start.row).or_insert_with(|| {
+                sh.merges
+                    .iter()
+                    .filter(|m| m.end.col > m.start.col && m.start.row >= col.start.row && m.end.row <= col.start.row + rows - 2)
+                    .map(|m| (m.start.col, m.end.col))
+                    .collect()
+            });
+            if !intervals.iter().any(|&(s, e)| s <= col.start.col && e >= col.start.col) {
+                return false;
+            }
+        }
+        true
     };
     let merged_header_rows = sh
         .merge_at(first.start)
