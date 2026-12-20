@@ -15,11 +15,10 @@ impl SheetApp {
 }
 
 /// The series names shown by the Current Selection combo, resolved from the chart's source range.
-pub(crate) fn series_names(app: &SheetApp, chart: &Chart) -> Vec<String> {
-    app.session
-        .active()
-        .map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart).series.into_iter().map(|s| s.name).collect())
-        .unwrap_or_default()
+pub(crate) fn series_names(_app: &SheetApp, chart: &Chart) -> Vec<String> {
+    // The names live on the chart itself: resolving the data would evaluate every series value on
+    // every Format-tab frame just to show the combo.
+    chart.series.iter().map(|s| s.name.clone()).collect()
 }
 
 /// The chart-format text role of an element, when the element carries editable text.
@@ -49,8 +48,17 @@ pub(crate) fn reset_element_format(format: &mut ChartFormat, element: ChartEleme
         ChartElement::Series(i) => {
             format.series.remove(&i);
         }
-        ChartElement::XAxis => format.x_axis.line = Default::default(),
-        ChartElement::YAxis => format.y_axis.line = Default::default(),
+        ChartElement::XAxis => {
+            format.x_axis.line = Default::default();
+            format.text.remove("x_axis");
+            format.text.remove("x_axis_title");
+        }
+        ChartElement::YAxis => {
+            format.y_axis.line = Default::default();
+            format.text.remove("y_axis");
+            format.text.remove("y_axis_title");
+        }
+        ChartElement::Legend => format.legend = Default::default(),
         ChartElement::Gridlines => {
             format.horizontal_gridline = Default::default();
             format.vertical_gridline = Default::default();

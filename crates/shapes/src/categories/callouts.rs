@@ -19,6 +19,10 @@ const WEDGE_BODY: f32 = 0.82;
 /// below the box. Scaling that offset from the centre until it meets the box gives the canonical
 /// down-left pointer at `(w / 3, h)` for every box size.
 fn wedge_tip(w: f32, h: f32) -> [f32; 2] {
+    // A zero-by-zero frame has no tip to place; the adjust fractions would be NaN.
+    if !(w > 0.0 && h > 0.0) {
+        return [0.0, 0.0];
+    }
     let dx = -0.20833 * w;
     let dy = 0.625 * h;
     let t_x = (0.5 * w) / -dx;
