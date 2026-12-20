@@ -3,6 +3,21 @@ use super::geo::Geo;
 use super::tables::filter_table_range;
 use super::{Arc, Drag, FillTag, RangeRef, Rect, Sense, Sheet, SheetApp, Stroke, Tokens, col_to_letters, json, pos2, vec2};
 
+/// What a filter list entry shows. The blanks' own entry is the engine's English `(Blanks)`, shown in
+/// the interface language; a value is shown as it is, but quoted when it reads as the translated
+/// blanks' entry, as the engine quotes a value that reads `(Blanks)`, so the two stay apart.
+fn filter_choice_label(label: &str, blanks_entry: bool, lang: crate::i18n::Language) -> std::borrow::Cow<'_, str> {
+    if blanks_entry {
+        return lang.tr(label).into();
+    }
+    let blanks = lang.tr("(Blanks)");
+    let mut inner = label;
+    while let Some(unquoted) = inner.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')) {
+        inner = unquoted;
+    }
+    if blanks != "(Blanks)" && inner.eq_ignore_ascii_case(blanks) { format!("'{label}'").into() } else { label.into() }
+}
+
 /// Draws the filter-header popup: sort, search/select-all, apply/clear, a lazily installed table autofilter, new-open search focus and dismissal.
 pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool) {
     let Some((col, row, at)) = app.grid.filter_menu else { return };
@@ -74,8 +89,8 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             // worked over the values themselves (#432).
             egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                 for c in checks.iter_mut().filter(|c| matches(&c.label)) {
-                    // The blanks' own entry is the engine's English `(Blanks)`; a value is shown as it is.
-                    ui.checkbox(&mut c.checked, if c.value.is_none() { lang.tr(&c.label) } else { c.label.as_str() });
+                    let shown = filter_choice_label(&c.label, c.value.is_none(), lang);
+                    ui.checkbox(&mut c.checked, shown.as_ref());
                 }
             });
             app.grid.filter_checks = Some(checks.clone());
