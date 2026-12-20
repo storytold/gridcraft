@@ -210,9 +210,7 @@ fn create_with(
         (true, Some(name)) => previous_report(s, name)?,
         _ => None,
     };
-    let previous_fingerprint = report_fingerprint(&new_cells, |at| new_cells.value_at(at, &report));
-
-    let (reply, package) = edit(s, |cx| {
+    let reply = edit(s, |cx| {
         let sheet_index = cx.wb.sheet_index(&sheet).ok_or_else(|| bad(CMD, format!("no sheet named `{sheet}`")))?;
         let name = pivot_name(&cx.wb, requested_name, replace)?;
         if area.end.row >= gridcraft_core::MAX_ROWS || area.end.col >= gridcraft_core::MAX_COLS {
@@ -329,12 +327,6 @@ fn create_with(
         // implicit measure summarizes even when the workbook has no model database.
         store_measure_formulas(&mut cx.wb, &spec);
         store_generated_measures(&mut cx.wb, &spec, generated);
-        store_report_fingerprint(&mut cx.wb, &spec, previous_fingerprint);
-        let bytes = if package {
-            Some(gridcraft_xlsx::write_xlsx(&cx.wb).map_err(|error| other(format!("the workbook could not be written: {error}")))?)
-        } else {
-            None
-        };
         cx.wb.active_sheet = sheet_index.into();
         *cx.sel = crate::Selection::at(at);
         cx.structural = true;
@@ -350,8 +342,26 @@ fn create_with(
             // nothing about.
             "cached": true,
         });
-        Ok((reply, bytes))
+        Ok(reply)
     })?;
+    // Commit applies precision-as-displayed after the closure, so fingerprint the finalized cells
+    // and serialize the package from the finalized workbook: both must describe the same state.
+    let pivot_name = reply["name"].as_str().unwrap_or_default().to_string();
+    let sheet_name = reply["sheet"].as_str().unwrap_or_default().to_string();
+    let fingerprint = {
+        let d = s.doc()?;
+        let sheet = d.wb.sheet_index(&sheet_name).and_then(|index| d.wb.sheet(index));
+        report_fingerprint(&new_cells, |at| sheet.and_then(|sheet| sheet.cell(at)).map(|cell| cell.value.clone()).unwrap_or(CoreValue::Empty))
+    };
+    if let Ok(d) = s.doc_mut() {
+        store_report_fingerprint(std::sync::Arc::make_mut(&mut d.wb), &pivot_name, fingerprint);
+    }
+    let package = if package {
+        let d = s.doc()?;
+        Some(gridcraft_xlsx::write_xlsx(&d.wb).map_err(|error| other(format!("the workbook could not be written: {error}")))?)
+    } else {
+        None
+    };
     Ok((reply, package))
 }
 
@@ -564,8 +574,8 @@ fn with_generated_measures(xml: &str, names: &[String]) -> Option<String> {
 
 /// Stores the fingerprint of the values this report wrote in its cache definition, so a later
 /// replacement can prove the cells are still the report's without re-rendering today's model.
-fn store_report_fingerprint(wb: &mut Workbook, spec: &ModelPivotSpec, fingerprint: u64) {
-    let Some(cache_part) = pivot_cache_part_for(wb, &spec.name) else { return };
+fn store_report_fingerprint(wb: &mut Workbook, pivot: &str, fingerprint: u64) {
+    let Some(cache_part) = pivot_cache_part_for(wb, pivot) else { return };
     let Some(preserved) = wb.preserved.as_mut() else { return };
     let preserved = Arc::make_mut(preserved);
     let Some(part) = preserved.parts.iter_mut().find(|part| part.name.eq_ignore_ascii_case(&cache_part)) else { return };
@@ -783,20 +793,6 @@ impl ReportCells {
                 visit(CellRef::new(row, col));
             }
         }
-    }
-
-    /// The value the report wrote at `at`, from its page rows and `body` grid.
-    fn value_at(&self, at: CellRef, body: &[Vec<CoreValue>]) -> CoreValue {
-        if let Some(row) = self.pages.get(at.row.saturating_sub(self.page_top.row) as usize)
-            && let Some(text) = row.get(at.col.saturating_sub(self.page_top.col) as usize)
-            && !text.is_empty()
-        {
-            return CoreValue::text(text.as_str());
-        }
-        body.get(at.row.saturating_sub(self.body.start.row) as usize)
-            .and_then(|row| row.get(at.col.saturating_sub(self.body.start.col) as usize))
-            .cloned()
-            .unwrap_or(CoreValue::Empty)
     }
 
     fn contains(&self, at: CellRef) -> bool {
@@ -1837,8 +1833,12 @@ fn measures_identify_embedded(
     generated: &std::collections::BTreeSet<String>,
 ) -> bool {
     let session = model.measures.get(..measure_count.min(model.measures.len())).unwrap_or(&model.measures);
-    let embedded_measures: Vec<_> =
-        embedded.measures.iter().filter(|measure| !generated.iter().any(|name| name.eq_ignore_ascii_case(&measure.name))).collect();
+    let session_has = |name: &str| session.iter().any(|measure| measure.name.trim().eq_ignore_ascii_case(name));
+    let embedded_measures: Vec<_> = embedded
+        .measures
+        .iter()
+        .filter(|measure| !(generated.iter().any(|name| name.eq_ignore_ascii_case(&measure.name)) && !session_has(&measure.name)))
+        .collect();
     if session.len() != embedded_measures.len() {
         return false;
     }
