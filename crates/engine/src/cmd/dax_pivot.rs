@@ -157,10 +157,11 @@ fn create(s: &mut Session, p: &Json, package: bool) -> Result<(Json, Option<Vec<
         values_area(model, p, &kept)?
     };
     let base = s.dax_model.as_ref().map_or(0, |model| model.measures.len());
+    let generated: Vec<String> = area.implicit.iter().map(|measure| measure.name.clone()).collect();
     if let Some(model) = s.dax_model.as_mut() {
         model.measures.extend(area.implicit);
     }
-    let out = create_with(s, p, &area.names, base, package);
+    let out = create_with(s, p, &area.names, base, &generated, package);
     if let Some(model) = s.dax_model.as_mut() {
         model.measures.truncate(base);
     }
@@ -168,7 +169,14 @@ fn create(s: &mut Session, p: &Json, package: bool) -> Result<(Json, Option<Vec<
 }
 
 /// [`create`] with the implicit value measures already in the model.
-fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count: usize, package: bool) -> Result<(Json, Option<Vec<u8>>)> {
+fn create_with(
+    s: &mut Session,
+    p: &Json,
+    value_fields: &[String],
+    measure_count: usize,
+    generated: &[String],
+    package: bool,
+) -> Result<(Json, Option<Vec<u8>>)> {
     let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
     let pivot = pivot_param(model, p, value_fields)?;
     let table = pivot.render(model).map_err(|error| other(error.to_string()))?;
@@ -255,6 +263,19 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
             let old_sheet = cx.wb.sheet(index).ok_or_else(|| bad(CMD, format!("no sheet named `{}`", previous.sheet)))?;
             refuse_legacy_array(old_sheet, &previous.sheet, previous.area)?;
             let same_sheet = previous.sheet.eq_ignore_ascii_case(&sheet);
+            // A formula or Python cell can compute the same value the report wrote, so the
+            // fingerprint would accept it; ownership also means the cell is still the report's,
+            // not user logic that happens to evaluate to the same display.
+            if old_sheet
+                .cells
+                .iter_range(previous.area)
+                .any(|(at, cell)| previous.cells.contains(at) && (cell.formula.is_some() || cell.py.is_some()))
+            {
+                return Err(other(format!(
+                    "{} in the previous PivotTable report has a formula or Python code, so re-applying the PivotTable can't clear it safely. Clear those cells or restore the report, then try again.",
+                    crate::pivot::quote_sheet(&previous.sheet)
+                )));
+            }
             let needs_clear =
                 old_sheet.cells.iter_range(previous.area).any(|(at, _)| previous.cells.contains(at) && !(same_sheet && new_cells.contains(at)));
             if needs_clear {
@@ -278,13 +299,7 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
             let cleared: Vec<CellRef> = cx
                 .wb
                 .sheet(index)
-                .map(|sh| {
-                    sh.cells
-                        .iter_range(previous.area)
-                        .filter(|(cell, _)| previous.cells.contains(*cell) && !(same_sheet && new_cells.contains(*cell)))
-                        .map(|(cell, _)| cell)
-                        .collect()
-                })
+                .map(|sh| sh.cells.iter_range(previous.area).filter(|(cell, _)| previous.cells.contains(*cell)).map(|(cell, _)| cell).collect())
                 .unwrap_or_default();
             for cell in &cleared {
                 cx.touch(index, *cell);
@@ -313,6 +328,7 @@ fn create_with(s: &mut Session, p: &Json, value_fields: &[String], measure_count
         // cache field, where Office forbids `formula`): the readback can prove which column an
         // implicit measure summarizes even when the workbook has no model database.
         store_measure_formulas(&mut cx.wb, &spec);
+        store_generated_measures(&mut cx.wb, &spec, generated);
         store_report_fingerprint(&mut cx.wb, &spec, previous_fingerprint);
         let bytes = if package {
             Some(gridcraft_xlsx::write_xlsx(&cx.wb).map_err(|error| other(format!("the workbook could not be written: {error}")))?)
@@ -486,6 +502,65 @@ fn store_measure_formulas(wb: &mut Workbook, spec: &ModelPivotSpec) {
 /// Inserts the measure-formula extension into the cache definition's `<extLst>`; `None` when the
 /// XML already carries it unchanged.
 const REPORT_FINGERPRINT_EXT_URI: &str = "{2D2C8F1B-6A4E-4B7A-9D3E-5F8C1A7B4E62}";
+const GENERATED_MEASURES_EXT_URI: &str = "{7E1B9C42-5A3D-4F8B-A6C2-1D9E4B7F3A56}";
+
+/// Records which value measures this writer generated, so a reload can exclude exactly those
+/// embedded definitions instead of inferring provenance from aggregate syntax.
+fn store_generated_measures(wb: &mut Workbook, spec: &ModelPivotSpec, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    let Some(cache_part) = pivot_cache_part_for(wb, &spec.name) else { return };
+    let Some(preserved) = wb.preserved.as_mut() else { return };
+    let preserved = Arc::make_mut(preserved);
+    let Some(part) = preserved.parts.iter_mut().find(|part| part.name.eq_ignore_ascii_case(&cache_part)) else { return };
+    let Ok(xml) = std::str::from_utf8(&part.data) else { return };
+    if let Some(rewritten) = with_generated_measures(xml, names) {
+        part.data = Arc::from(rewritten.into_bytes());
+    }
+}
+
+fn read_generated_measures(s: &Session, pivot: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let Ok(d) = s.doc() else { return out };
+    let Some(cache_part) = pivot_cache_part_for(&d.wb, pivot) else { return out };
+    let Some(preserved) = d.wb.preserved.as_ref() else { return out };
+    let Some(part) = preserved.parts.iter().find(|part| part.name.eq_ignore_ascii_case(&cache_part)) else { return out };
+    let Ok(xml) = std::str::from_utf8(&part.data) else { return out };
+    let open = format!("<ext uri=\"{GENERATED_MEASURES_EXT_URI}\"");
+    let Some(start) = xml.find(&open) else { return out };
+    let Some(end) = xml.get(start..).and_then(|rest| rest.find("</ext>")).map(|offset| start + offset) else { return out };
+    let body = &xml[start..end];
+    let mut from = 0usize;
+    while let Some(found) = body.get(from..).and_then(|rest| rest.find("<gc:generated name=\"")) {
+        let at = from + found + "<gc:generated name=\"".len();
+        let Some(value) = body.get(at..).and_then(|rest| rest.split('"').next()) else { break };
+        if !value.is_empty() {
+            out.insert(value.to_ascii_lowercase());
+        }
+        from = at + value.len();
+    }
+    out
+}
+
+fn with_generated_measures(xml: &str, names: &[String]) -> Option<String> {
+    let mut ext = format!("<ext uri=\"{GENERATED_MEASURES_EXT_URI}\" xmlns:gc=\"https://gridcraft.app/xml/pivot-cache/generated\">");
+    for name in names {
+        ext.push_str(&format!("<gc:generated name=\"{}\"/>", encode_attr(name)));
+    }
+    ext.push_str("</ext>");
+    let open = format!("<ext uri=\"{GENERATED_MEASURES_EXT_URI}\"");
+    let rewritten = if let Some(start) = xml.find(&open) {
+        let end = start + xml.get(start..)?.find("</ext>")? + "</ext>".len();
+        format!("{}{}{}", &xml[..start], ext, &xml[end..])
+    } else if let Some(close) = xml.rfind("</extLst>") {
+        format!("{}{}{}", &xml[..close], ext, &xml[close..])
+    } else {
+        let close = xml.rfind("</pivotCacheDefinition>")?;
+        format!("{}<extLst>{ext}</extLst>{}", &xml[..close], &xml[close..])
+    };
+    (rewritten != xml).then_some(rewritten)
+}
 
 /// Stores the fingerprint of the values this report wrote in its cache definition, so a later
 /// replacement can prove the cells are still the report's without re-rendering today's model.
@@ -1783,32 +1858,8 @@ fn measures_identify_embedded(
 /// definitions from the measure-identity check.
 fn generated_implicit_measures(s: &Session, parts: &[ModelPivotPartInfo]) -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
-    let Some(model) = s.dax_model.as_ref() else {
-        return out;
-    };
     for part in parts {
-        let formulas = measure_formulas(s, &part.spec.name);
-        for value in &part.spec.values {
-            if model.measure_index(&value.measure).is_some() {
-                continue;
-            }
-            let Some(formula) = formulas.get(&value.measure.to_ascii_lowercase()) else {
-                continue;
-            };
-            let target = normalize_formula(formula);
-            let is_aggregate = model.tables.iter().any(|table| {
-                table.columns.iter().any(|column| {
-                    ["Sum", "Average", "Count", "Min", "Max"].iter().any(|label| {
-                        Aggregate::parse(label)
-                            .and_then(|aggregate| aggregate.formula(&table.name, &column.name))
-                            .is_some_and(|expected| normalize_formula(&expected) == target)
-                    })
-                })
-            });
-            if is_aggregate {
-                out.insert(value.measure.to_lowercase());
-            }
-        }
+        out.extend(read_generated_measures(s, &part.spec.name));
     }
     out
 }
