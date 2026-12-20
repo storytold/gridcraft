@@ -785,9 +785,11 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
     let mut count = 0;
     for (id, st) in wb.styles.iter() {
         if !used.get(id.0 as usize).copied().unwrap_or(true) {
-            // Keep a placeholder so later style ids stay valid, without interning a fill, font,
-            // border or number format nothing uses.
-            xfs.push_str("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>");
+            // Keep a placeholder so later style ids stay valid, without interning a fill, border
+            // or number format nothing uses. The font still comes from every XF: a shared string's
+            // `phoneticPr fontId` can point at a font that only an otherwise unused XF holds.
+            let font = intern(&mut fonts, &mut font_map, &st.font);
+            let _ = write!(xfs, "<xf numFmtId=\"0\" fontId=\"{font}\" fillId=\"0\" borderId=\"0\"/>");
             count += 1;
             continue;
         }
@@ -1094,6 +1096,19 @@ mod tests {
         wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), id);
         let err = write_styles(&wb, &[], &[], NumFmts::default()).expect_err("over the node budget");
         assert!(matches!(&err, IoError::TooLarge(m) if m.contains("styles.xml")), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn an_unused_styles_font_is_written_for_phonetic_references() {
+        // A used shared string can carry `phoneticPr fontId="1"` while the only XF holding font 1
+        // is otherwise unused; dropping that font would leave a dangling reference.
+        let mut wb = Workbook::new();
+        let mut st = Style::default();
+        st.font.name = "Phonetic Face".into();
+        let unused = wb.styles.intern(st);
+        assert!(!used_styles(&wb).get(unused.0 as usize).copied().unwrap_or(false));
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default()).unwrap();
+        assert!(xml.contains("Phonetic Face"), "the unused XF's font survives: {xml}");
     }
 
     #[test]

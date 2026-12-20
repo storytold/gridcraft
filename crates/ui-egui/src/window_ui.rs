@@ -113,6 +113,16 @@ impl SheetApp {
     /// a script) switched windows: the previous window's state is parked, the active one's swapped
     /// in (a window never seen before starts fresh). A closed window's state is dropped.
     pub fn follow_active_window(&mut self) {
+        self.sync_active_window(true);
+    }
+
+    /// The same field swap without restoring a held AutoSave warning: the per-frame swap back to
+    /// the window that was already focused is not an activation, so a dismissed warning stays gone.
+    fn follow_active_window_quiet(&mut self) {
+        self.sync_active_window(false);
+    }
+
+    fn sync_active_window(&mut self, restore_warning: bool) {
         let active = self.session.active_window();
         // A window hidden while parked (from another window's View › Hide) isn't drawn either:
         // its waiting key tip request goes, as it does for a window hidden as it is left.
@@ -128,7 +138,9 @@ impl SheetApp {
         let Some(previous) = self.ui_window else {
             // The first window: the fields are already its state.
             self.ui_window = active;
-            self.show_held_save_error();
+            if restore_warning {
+                self.show_held_save_error();
+            }
             return;
         };
         let mut outgoing = WindowUi::fresh(&self.grid, &self.ui.ribbon_tab);
@@ -149,7 +161,9 @@ impl SheetApp {
         self.parked.retain(|w, _| session.window(*w).is_some());
         // A new window, or the window left after closing the one that showed the warning, still
         // has to show AutoSave's refused save for this workbook and revision.
-        self.show_held_save_error();
+        if restore_warning {
+            self.show_held_save_error();
+        }
     }
 
     /// The workbook whose notice the current window's fields hold.
@@ -187,11 +201,18 @@ impl SheetApp {
         self.follow_active_window();
     }
 
+    /// Activates `id` for the per-frame draw pass without treating it as a real activation: the
+    /// window fields swap, but a held AutoSave warning is not re-shown.
+    pub fn enter_window_quiet(&mut self, id: u64) {
+        self.session.activate_window(id);
+        self.follow_active_window_quiet();
+    }
+
     /// Makes window `id` and its interface state current while it is drawn, without changing
     /// which window counts as most recently active.
     pub fn show_window(&mut self, id: u64) {
         self.session.show_window(id);
-        self.follow_active_window();
+        self.follow_active_window_quiet();
     }
 
     /// Puts back a dialog that was taken out of window `home`'s fields while it ran. A command
