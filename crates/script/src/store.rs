@@ -430,7 +430,7 @@ impl ScriptStore {
         }
         // An `.osts` file with this slug may be hidden by the JSON record `list` shows. Removing
         // the JSON would bring the file's old code back as if the delete had failed.
-        if self.osts_with_id(id) {
+        if self.osts_with_id(id)? {
             return Err(StoreError::Invalid(format!("`{id}` is also an .osts file in the scripts folder; remove the file itself")));
         }
         match self.remove_at(&name) {
@@ -448,14 +448,29 @@ impl ScriptStore {
         }
     }
 
-    /// Whether an `.osts` file in the folder has this record id.
-    fn osts_with_id(&self, id: &str) -> bool {
-        self.entry_names().is_ok_and(|names| {
-            names.iter().any(|path| {
-                path.extension().and_then(|e| e.to_str()) == Some("osts")
-                    && path.file_stem().and_then(|s| s.to_str()).is_some_and(|stem| slug(stem) == id)
-            })
-        })
+    /// Whether `list` would accept an `.osts` file in the folder under this record id. A malformed
+    /// file is skipped by `list`, so it cannot resurface and must not block a delete.
+    fn osts_with_id(&self, id: &str) -> Result<bool, StoreError> {
+        for path in self.entry_names()? {
+            if path.extension().and_then(|e| e.to_str()) != Some("osts") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            if slug(stem) != id {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            let limit = crate::osts::MAX_OSTS_BYTES as u64 + 1;
+            let read = self.open_at(&path).and_then(|file| std::io::Read::read_to_end(&mut file.take(limit), &mut bytes));
+            if read.is_err() || bytes.len() > crate::osts::MAX_OSTS_BYTES {
+                continue;
+            }
+            let Ok(text) = String::from_utf8(bytes) else { continue };
+            if crate::osts::OstsFile::parse(&text).is_ok() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// A name not in use: `base`, then `base 2`, `base 3`…
@@ -813,6 +828,10 @@ mod tests {
         let error = s.delete("band").unwrap_err().to_string();
         assert!(error.contains("remove the file itself"), "{error}");
         assert!(s.root().join("band.json").exists(), "the JSON record was not removed");
+        // A malformed `.osts` file is skipped by `list`; it cannot resurface and does not block.
+        std::fs::write(s.root().join("band.osts"), b"{ not json").unwrap();
+        s.delete("band").unwrap();
+        assert!(!s.root().join("band.json").exists());
     }
 
     #[test]

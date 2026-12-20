@@ -1691,10 +1691,11 @@ mod tests {
         s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
         s.execute("cell.set", json!({"cell": "A2", "input": "=1+1"})).unwrap();
         s.execute("cell.set", json!({"cell": "A3", "input": "=1/0"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A4", "input": "#N/A"})).unwrap();
         let mut bridge = crate::script::SessionBridge { session: &mut s };
-        let formulas = BridgeCall::new("Range.getFormulas", json!({"range": "A1:A3"}));
+        let formulas = BridgeCall::new("Range.getFormulas", json!({"range": "A1:A4"}));
         let formulas = gridcraft_script::BridgeExecutor::execute(&mut bridge, &formulas).unwrap();
-        assert_eq!(formulas, json!([["kept"], ["=1+1"], ["#DIV/0!"]]));
+        assert_eq!(formulas, json!([["kept"], ["=1+1"], ["=1/0"], ["#N/A"]]));
         let set = BridgeCall::new("RangeFill.setColor", json!({"range": "A1", "color": "#ff0000"}));
         gridcraft_script::BridgeExecutor::execute(&mut bridge, &set).unwrap();
         let color = BridgeCall::new("RangeFill.getColor", json!({"range": "A1"}));

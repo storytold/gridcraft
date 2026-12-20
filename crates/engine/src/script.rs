@@ -1360,7 +1360,9 @@ fn set_rule_param(p: &mut Map<String, Json>, key: &str, value: &Json) {
     };
     let key = match key {
         "allowBlank" | "ignoreBlanks" => "ignoreBlank",
-        "inCellDropdown" => "dropdown",
+        "inCellDropdown" | "inCellDropDown" => "dropdown",
+        // `list.source` and `custom.formula` carry the criterion the engine calls `formula1`.
+        "source" | "formula" => "formula1",
         "showAlert" => "showError",
         other => other,
     };
