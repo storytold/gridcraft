@@ -601,11 +601,7 @@ fn mantissa_chars(head: &str) -> Vec<(usize, char)> {
 /// Byte positions of the decimal placeholders after `dot` in the mantissa (quoted literals and the
 /// exponent excluded, so `0.0" v0"` and `0.00E+00` keep their literals and exponent padding).
 fn decimal_digits(head: &str, dot: usize) -> Vec<usize> {
-    mantissa_chars(head)
-        .into_iter()
-        .filter(|(index, c)| *index > dot && matches!(c, '0' | '#' | '?'))
-        .map(|(index, _)| index)
-        .collect()
+    mantissa_chars(head).into_iter().filter(|(index, c)| *index > dot && matches!(c, '0' | '#' | '?')).map(|(index, _)| index).collect()
 }
 
 /// The byte position of the mantissa's decimal point, when it has one.
@@ -1597,11 +1593,7 @@ fn view_state_json(model: Option<&DataModel>, view: &ModelView, table: &str) -> 
 /// The sort in force for `table` and, when it follows a related table, the map from the table's
 /// key values to the related sort-key values. A sort whose relationship or column is gone returns
 /// as inactive (`None`) instead of falling back to the table's own key column.
-fn effective_sort(
-    model: &DataModel,
-    view: &ModelView,
-    table: &str,
-) -> (Option<TableSort>, Option<Option<BTreeMap<ScalarKey, ScalarKey>>>) {
+fn effective_sort(model: &DataModel, view: &ModelView, table: &str) -> (Option<TableSort>, Option<Option<BTreeMap<ScalarKey, ScalarKey>>>) {
     let Some(index) = model.table_index(table) else { return (None, None) };
     let state = view.tables.get(&table.to_ascii_lowercase());
     let sort = state.and_then(|state| state.sort.clone());
@@ -1741,7 +1733,9 @@ fn sort_by_column(s: &mut Session, p: &Json) -> Result<Json> {
                     _ => {
                         return Err(bad(
                             CMD,
-                            format!("more than one relationship joins `{table}` and `{by_table}` on `{column}`; pass a column that selects one relationship"),
+                            format!(
+                                "more than one relationship joins `{table}` and `{by_table}` on `{column}`; pass a column that selects one relationship"
+                            ),
                         ));
                     }
                 }
@@ -1829,11 +1823,7 @@ fn set_format(s: &mut Session, p: &Json) -> Result<Json> {
     // a later command's explicit format (CodeRabbit, #3412).
     let explicit = !(p.get("format").is_none() && p.get("preset").is_none() && p.get("decimals").is_some_and(|value| value.as_i64() == Some(0)));
     let measure_name = model.measures[index].name.clone();
-    if explicit {
-        commit_explicit(s, CMD, model, &[ExplicitModel::MeasureFormat(measure_name)])
-    } else {
-        commit(s, CMD, model)
-    }
+    if explicit { commit_explicit(s, CMD, model, &[ExplicitModel::MeasureFormat(measure_name)]) } else { commit(s, CMD, model) }
 }
 
 /// `dataModel.setColumnHidden`: hides a column in the Data View (metadata, saved with the model
@@ -1978,7 +1968,8 @@ fn validate_loaded_date_tables(model: &DataModel, metadata: &ModelMetadata) -> R
         let Some(date) = table.date_column.as_deref() else { continue };
         let table_index = model.table_index(&table.name).ok_or_else(|| bad(CMD, format!("date table `{}` is not in the model", table.name)))?;
         let column = known_column(model, CMD, &table.name, date)?;
-        let column_index = model.column_index(table_index, &column).ok_or_else(|| bad(CMD, format!("unknown column `{column}` in table `{}`", table.name)))?;
+        let column_index =
+            model.column_index(table_index, &column).ok_or_else(|| bad(CMD, format!("unknown column `{column}` in table `{}`", table.name)))?;
         if let Some(declared) = model.tables[table_index].columns[column_index].data_type.clone()
             && ModelType::parse(&declared) != Some(ModelType::DateTime)
         {
@@ -2690,11 +2681,7 @@ mod tests {
         s.group_rollback(first).expect("roll back A");
         assert_eq!(formula(&s), "1", "B's equal later assignment survives A's rollback");
         s.group_rollback(second).expect("roll back B");
-        assert_eq!(
-            measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["formula"],
-            original,
-            "both writes went back"
-        );
+        assert_eq!(measure(&s.execute("dataModel.status", json!({})).expect("status"), "Total Sales")["formula"], original, "both writes went back");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

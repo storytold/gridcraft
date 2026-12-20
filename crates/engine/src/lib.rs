@@ -955,27 +955,18 @@ impl Session {
                     Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(&params), r),
                     _ => cmd::journal_params(&params),
                 };
-                    let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
-                    if kept {
-                        // A group owns the step even when its document closed while it was running:
-                        // its rollback must take the step out of the recording (CodeRabbit, #3412).
-                        // The closed-group fallback applies only to a step that actually edited
-                        // DAX state (the closed group is the one that recorded the change), not
-                        // to a step another workbook's command made (CodeRabbit, #3412).
-                        let closed = if self.dax_writes.recorded() > dax_recorded_before {
-                            self.groups.iter().rposition(|g| g.doc_state.is_none())
-                        } else {
-                            None
-                        };
-                        let owner = self
-                            .groups
-                            .iter()
-                            .rposition(|g| g.doc == doc)
-                            .or(closed)
-                            .map(|index| self.groups[index].doc)
-                            .unwrap_or(doc);
-                        rec.set_owner(rec.steps.len() - 1, owner);
-                    }
+                let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
+                if kept {
+                    // A group owns the step even when its document closed while it was running:
+                    // its rollback must take the step out of the recording (CodeRabbit, #3412).
+                    // The closed-group fallback applies only to a step that actually edited
+                    // DAX state (the closed group is the one that recorded the change), not
+                    // to a step another workbook's command made (CodeRabbit, #3412).
+                    let closed =
+                        if self.dax_writes.recorded() > dax_recorded_before { self.groups.iter().rposition(|g| g.doc_state.is_none()) } else { None };
+                    let owner = self.groups.iter().rposition(|g| g.doc == doc).or(closed).map(|index| self.groups[index].doc).unwrap_or(doc);
+                    rec.set_owner(rec.steps.len() - 1, owner);
+                }
                 // A script or macro run is kept with the steps it ran, so editing or deleting the
                 // script or macro before the recording stops does not change what was recorded.
                 if let Some(ran) = self.script_ran.take()
@@ -1103,7 +1094,7 @@ impl Session {
 
     /// Replaces the model with explicit assignments recorded even when their values did not
     /// change, so a group rollback can restore the right write (CodeRabbit, #3412).
-    pub fn set_dax_model_explicit(&mut self, model: Option<gridcraft_dax::DataModel>, explicit: &[daxstate::ExplicitModel]) {
+    pub(crate) fn set_dax_model_explicit(&mut self, model: Option<gridcraft_dax::DataModel>, explicit: &[daxstate::ExplicitModel]) {
         self.begin_dax_edit();
         let before = std::mem::replace(&mut self.dax_model, model);
         let mut changes = daxstate::model_changes(&before, self.dax_model.as_ref());

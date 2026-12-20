@@ -140,19 +140,6 @@ impl Change {
     fn new(key: Key, before: Entity, after: Entity, at: usize) -> Change {
         Change { key, before, after, at, write: 0, previous: 0 }
     }
-    /// Whether this change already records the named measure as a whole, so an explicit
-    /// assignment is not stamped twice.
-    pub(crate) fn is_measure(&self, name: &str) -> bool {
-        matches!(&self.key, Key::Measure(existing) if existing.eq_ignore_ascii_case(name))
-    }
-    /// Whether this change already records the named measure's formula.
-    pub(crate) fn is_measure_formula(&self, name: &str) -> bool {
-        matches!(&self.key, Key::MeasureFormula(existing) if existing.eq_ignore_ascii_case(name))
-    }
-    /// Whether this change already records the named measure's format.
-    pub(crate) fn is_measure_format(&self, name: &str) -> bool {
-        matches!(&self.key, Key::MeasureFormat(existing) if existing.eq_ignore_ascii_case(name))
-    }
 }
 
 /// Which write each entity of the session's data-model state holds.
@@ -312,11 +299,7 @@ impl Writes {
         if id <= change.write || id == change.write || id == 0 {
             return None;
         }
-        if self.is_live(id) {
-            Some(Blocker::Wait(id))
-        } else {
-            Some(Blocker::Superseded)
-        }
+        if self.is_live(id) { Some(Blocker::Wait(id)) } else { Some(Blocker::Superseded) }
     }
 
     /// Dependencies the value-equality check alone would miss: a table removed while a surviving
@@ -404,9 +387,7 @@ impl Writes {
                 if let Entity::Relationship(Some(relationship)) = &change.before
                     && let Some(model) = model.as_ref()
                 {
-                    let present = |table: &str, column: &str| {
-                        model.table_index(table).and_then(|index| model.column_index(index, column)).is_some()
-                    };
+                    let present = |table: &str, column: &str| model.table_index(table).and_then(|index| model.column_index(index, column)).is_some();
                     if !present(&relationship.from_table, &relationship.from_column) || !present(&relationship.to_table, &relationship.to_column) {
                         return Some(Blocker::Superseded);
                     }
@@ -426,10 +407,7 @@ impl Writes {
                             if !crate::cmd::dax::measure_references_target(model, expr, name) {
                                 continue;
                             }
-                            for key in [
-                                Key::Measure(measure.name.to_ascii_lowercase()),
-                                Key::MeasureFormula(measure.name.to_ascii_lowercase()),
-                            ] {
+                            for key in [Key::Measure(measure.name.to_ascii_lowercase()), Key::MeasureFormula(measure.name.to_ascii_lowercase())] {
                                 if let Some(&id) = self.current.get(&key)
                                     && id > change.write
                                 {
@@ -769,9 +747,7 @@ pub(crate) fn explicit_view_change(before: &ModelView, after: &ModelView, target
                 .and_then(|state| state.filters.iter().position(|filter| filter.column.eq_ignore_ascii_case(column)))
                 .unwrap_or(0);
             let find = |view: &ModelView| {
-                view.tables
-                    .get(&name)
-                    .and_then(|state| state.filters.iter().find(|filter| filter.column.eq_ignore_ascii_case(column)).cloned())
+                view.tables.get(&name).and_then(|state| state.filters.iter().find(|filter| filter.column.eq_ignore_ascii_case(column)).cloned())
             };
             let was_filter = find(before);
             let is_filter = find(after);
@@ -836,7 +812,12 @@ fn model_entities(before: &DataModel, after: &DataModel, out: &mut Vec<Change>) 
     let after_measures: Vec<String> = after.measures.iter().map(|measure| measure.name.to_ascii_lowercase()).collect();
     let mut collection: Vec<Change> = Vec::new();
     if relative_order_changed(&before_measures, &after_measures) {
-        collection.push(Change::new(Key::MeasureOrder, Entity::MeasureOrder(before_measures.clone()), Entity::MeasureOrder(after_measures.clone()), 0));
+        collection.push(Change::new(
+            Key::MeasureOrder,
+            Entity::MeasureOrder(before_measures.clone()),
+            Entity::MeasureOrder(after_measures.clone()),
+            0,
+        ));
     }
     let mut removed: Vec<Change> = Vec::new();
     let mut changed: Vec<Change> = Vec::new();

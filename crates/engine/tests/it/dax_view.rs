@@ -191,8 +191,9 @@ fn sort_by_column_needs_a_relationship_and_disambiguates_its_key() {
     }"#;
     let mut s = Session::new();
     s.execute("dataModel.load", json!({"json": shared})).expect("load shared key");
-    let error =
-        s.execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label", "column": "K1"})).expect_err("still ambiguous");
+    let error = s
+        .execute("dataModel.sortByColumn", json!({"table": "A", "by_table": "B", "by_column": "Label", "column": "K1"}))
+        .expect_err("still ambiguous");
     assert!(error.to_string().contains("more than one relationship"), "{error}");
 }
 

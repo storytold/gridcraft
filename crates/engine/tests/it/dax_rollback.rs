@@ -80,8 +80,7 @@ fn visibility_and_summarization_roll_back_independently() {
     let a = s.group_begin("A").expect("group A");
     s.execute("dataModel.setColumnHidden", json!({"table": "Sales", "column": "Amount"})).expect("A hides Amount");
     s.new_workbook();
-    s.execute("dataModel.setSummarizeBy", json!({"table": "Sales", "column": "Amount", "summarize_by": "Average"}))
-        .expect("B sets Average");
+    s.execute("dataModel.setSummarizeBy", json!({"table": "Sales", "column": "Amount", "summarize_by": "Average"})).expect("B sets Average");
     s.group_rollback(a).expect("roll back A");
     let state = status(&mut s);
     assert_eq!(column(&state, "Sales", "Amount")["hidden"], json!(false), "A's hidden flag went back");
@@ -220,7 +219,10 @@ fn a_measure_rollback_waits_for_a_dependent_measure() {
     assert!(state["measures"].as_array().expect("measures").iter().any(|measure| measure["name"] == "Derived"));
     s.group_rollback(b).expect("roll back B");
     let state = status(&mut s);
-    assert!(!state["measures"].as_array().expect("measures").iter().any(|measure| measure["name"] == "Base"), "Base goes once Derived is rolled back");
+    assert!(
+        !state["measures"].as_array().expect("measures").iter().any(|measure| measure["name"] == "Base"),
+        "Base goes once Derived is rolled back"
+    );
 
     // A measure with no dependent rolls back immediately and leaves another group's measure alone.
     let mut s = Session::new();
@@ -294,7 +296,10 @@ fn measure_cycles_are_rejected_and_imported_cycles_repaired() {
     load(&mut s, SALES);
     let error = s.execute("dataModel.addMeasure", json!({"name": "Selfie", "formula": "[Selfie]"})).expect_err("self-reference is a cycle");
     assert!(error.to_string().contains("circular"), "{error}");
-    assert!(status(&mut s)["measures"].as_array().expect("measures").iter().all(|measure| measure["name"] != "Selfie"), "the refused add left no measure");
+    assert!(
+        status(&mut s)["measures"].as_array().expect("measures").iter().all(|measure| measure["name"] != "Selfie"),
+        "the refused add left no measure"
+    );
     let error = s.execute("dataModel.updateMeasure", json!({"name": "Total", "formula": "[Total] + 1"})).expect_err("self-reference update");
     assert!(error.to_string().contains("circular"), "{error}");
     assert_eq!(measure(&status(&mut s), "Total")["formula"], json!("SUM(Sales[Amount])"), "the refused update left the formula");
