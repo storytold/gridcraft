@@ -1,7 +1,7 @@
 use super::day_count::{
     basis_arg, coup_daybs, coup_days, coup_daysnc, coupons, date, date_in, day_count, freq_arg, shift_months, year_frac, year_length, ymd,
 };
-use super::{Arg, CellError, Ctx, DateSystem, R, Value, days_in_month, has, num, num_val, opt_bool};
+use super::{Arg, CellError, Ctx, DateSystem, R, Value, datetime_from_serial, days_in_month, has, num, num_val, opt_bool, serial_from_ymd};
 
 // ---------------------------------------------------------------------------------------------
 // Securities
@@ -136,9 +136,10 @@ fn tbill_args(a: &[Arg], sys: DateSystem) -> R<(f64, f64)> {
     if s >= m || x <= 0.0 {
         return Err(CellError::Num);
     }
-    // At most one year after settlement.
-    let (y, mo, d) = ymd(sys, s)?;
-    let limit = shift_months(sys, (y, mo, d), 12, false)?;
+    // The one-year limit uses DATE-style rollover, unlike a coupon's month-end clamp.
+    // Preserve January day 0 and let February 29 (including serial 60) roll to March 1.
+    let dt = datetime_from_serial(sys, s).ok_or(CellError::Num)?;
+    let limit = serial_from_ymd(sys, i64::from(dt.year) + 1, dt.month.into(), dt.day.into()).ok_or(CellError::Num)?;
     if m > limit {
         return Err(CellError::Num);
     }
