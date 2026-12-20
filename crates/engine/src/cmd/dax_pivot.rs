@@ -158,10 +158,15 @@ fn create(s: &mut Session, p: &Json, package: bool) -> Result<(Json, Option<Vec<
     };
     let base = s.dax_model.as_ref().map_or(0, |model| model.measures.len());
     let generated: Vec<String> = area.implicit.iter().map(|measure| measure.name.clone()).collect();
+    let inherited_generated = if p.get("replace").and_then(Json::as_bool).unwrap_or(false) {
+        p.get("name").and_then(Json::as_str).map(|name| read_generated_measures(s, name.trim())).unwrap_or_default()
+    } else {
+        Default::default()
+    };
     if let Some(model) = s.dax_model.as_mut() {
         model.measures.extend(area.implicit);
     }
-    let out = create_with(s, p, &area.names, base, &generated, package);
+    let out = create_with(s, p, &area.names, base, &generated, &inherited_generated, package);
     if let Some(model) = s.dax_model.as_mut() {
         model.measures.truncate(base);
     }
@@ -175,6 +180,7 @@ fn create_with(
     value_fields: &[String],
     measure_count: usize,
     generated: &[String],
+    inherited_generated: &std::collections::BTreeSet<String>,
     package: bool,
 ) -> Result<(Json, Option<Vec<u8>>)> {
     let model = s.dax_model.as_ref().ok_or_else(|| bad(CMD, "no data model loaded"))?;
@@ -326,7 +332,20 @@ fn create_with(
         // cache field, where Office forbids `formula`): the readback can prove which column an
         // implicit measure summarizes even when the workbook has no model database.
         store_measure_formulas(&mut cx.wb, &spec);
-        store_generated_measures(&mut cx.wb, &spec, generated);
+        let mut marked: Vec<String> = generated.to_vec();
+        for name in inherited_generated {
+            if !marked.iter().any(|existing| existing.eq_ignore_ascii_case(name))
+                && spec.measures.iter().any(|measure| measure.name.eq_ignore_ascii_case(name))
+            {
+                marked.push(name.clone());
+            }
+        }
+        store_generated_measures(&mut cx.wb, &spec, &marked);
+        if package {
+            // Validate the package shape before the edit commits; the final bytes are serialized
+            // again after commit so they include precision-as-displayed rounding.
+            gridcraft_xlsx::write_xlsx(&cx.wb).map_err(|error| other(format!("the workbook could not be written: {error}")))?;
+        }
         cx.wb.active_sheet = sheet_index.into();
         *cx.sel = crate::Selection::at(at);
         cx.structural = true;
