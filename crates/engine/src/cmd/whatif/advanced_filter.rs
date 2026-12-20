@@ -216,6 +216,9 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
         })?;
         return Ok(json!({"matched": matched, "range": out_range.a1()}));
     }
+    // Filtering out rows changes their visibility, which a protected sheet allows only with the
+    // Filtering permission; the copy-to-output branch above changes no row state.
+    crate::cmd::refuse_unless_allowed(s, si, "Filtering", |p| p.autofilter)?;
     let hidden = keep.iter().filter(|(_, k)| !*k).count();
     edit(s, |cx| {
         let shm = cx.sheet_mut(si)?;
