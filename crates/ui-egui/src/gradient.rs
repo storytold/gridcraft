@@ -137,7 +137,9 @@ fn capped_columns(columns: Vec<(f64, [u8; 3])>, max: usize) -> Vec<(f64, [u8; 3]
     // A hard transition is the pair (left colour, right colour); keep both or neither, so the
     // cap never leaves only the B column and blends A into B across the preceding span.
     for i in 1..n {
-        if columns[i].1 == columns[i - 1].1 {
+        // Only a coincident-position colour change is a hard step (left/right of one stop); an
+        // ordinary ramp change is handled by the even fill and must not eat the pair budget.
+        if columns[i].1 == columns[i - 1].1 || (columns[i].0 - columns[i - 1].0).abs() > 1e-12 {
             continue;
         }
         let mut pair = vec![i - 1, i];
