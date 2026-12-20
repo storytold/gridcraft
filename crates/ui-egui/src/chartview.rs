@@ -976,28 +976,90 @@ fn paint_gradient_text(p: &Painter, galley: &egui::Galley, origin: Pos2, angle: 
     let inv = vec2(1.0 / fw as f32, 1.0 / fh as f32);
     let (s, c) = angle.sin_cos();
     let rotate = |v: egui::Vec2| if angle == 0.0 { v } else { vec2(v.x * c - v.y * s, v.x * s + v.y * c) };
+    let t_of = |g: [f32; 2]| {
+        let start = gradient.start();
+        let end = gradient.end();
+        let (dx, dy) = (end[0] - start[0], end[1] - start[1]);
+        let len2 = dx * dx + dy * dy;
+        if len2 <= 1e-9 { 0.0 } else { (((g[0] - start[0]) * dx + (g[1] - start[1]) * dy) / len2).clamp(0.0, 1.0) }
+    };
+    // Subdivide until a triangle spans less than one stop interval: a glyph quad only has
+    // corner vertices, so a middle stop's colour would otherwise never be sampled.
+    let min_gap = gradient.stops().windows(2).map(|w| (w[1].pos as f32 - w[0].pos as f32) / 1000.0).fold(f32::INFINITY, f32::min).max(0.02);
     let mut mesh = egui::Mesh::with_texture(egui::TextureId::default());
     for row in &galley.rows {
         if row.visuals.mesh.is_empty() {
             continue;
         }
         let row_origin = origin + rotate(row.pos.to_vec2());
-        let base = mesh.vertices.len() as u32;
-        for vertex in &row.visuals.mesh.vertices {
-            // The gradient lives in the galley's unrotated coordinates.
-            let local = row.pos + vertex.pos.to_vec2();
-            let color = gradient.at([local.x, local.y - box_top]);
-            mesh.vertices.push(Vertex {
-                pos: row_origin + rotate(vertex.pos.to_vec2()),
-                uv: pos2(vertex.uv.x * inv.x, vertex.uv.y * inv.y),
-                color: rgba(color),
-            });
+        let verts: Vec<GlyphVertex> = row
+            .visuals
+            .mesh
+            .vertices
+            .iter()
+            .map(|vertex| {
+                // The gradient lives in the galley's unrotated coordinates.
+                let local = row.pos + vertex.pos.to_vec2();
+                GlyphVertex { g: [local.x, local.y - box_top], world: vertex.pos.to_vec2(), uv: vec2(vertex.uv.x * inv.x, vertex.uv.y * inv.y) }
+            })
+            .collect();
+        for tri in row.visuals.mesh.indices.chunks_exact(3) {
+            let Some(&a) = verts.get(tri[0] as usize) else { continue };
+            let Some(&b) = verts.get(tri[1] as usize) else { continue };
+            let Some(&c) = verts.get(tri[2] as usize) else { continue };
+            emit_gradient_triangle(&mut mesh, gradient, row_origin, &rotate, &t_of, min_gap, 0, [a, b, c]);
         }
-        mesh.indices.extend(row.visuals.mesh.indices.iter().map(|index| index + base));
     }
     if !mesh.is_empty() {
         p.add(egui::Shape::mesh(mesh));
     }
+}
+
+/// A glyph-mesh vertex in gradient space (`g`), the row's unrotated space (`world`) and the font
+/// atlas (`uv`).
+#[derive(Clone, Copy)]
+struct GlyphVertex {
+    g: [f32; 2],
+    world: egui::Vec2,
+    uv: egui::Vec2,
+}
+
+/// Emits `tri`, splitting it at its centroid while its gradient parameter still spans a stop
+/// interval, so middle gradient stops get vertices of their own.
+#[allow(clippy::too_many_arguments)]
+fn emit_gradient_triangle(
+    mesh: &mut egui::Mesh,
+    gradient: &LinearTextGradient,
+    row_origin: Pos2,
+    rotate: &impl Fn(egui::Vec2) -> egui::Vec2,
+    t_of: &impl Fn([f32; 2]) -> f32,
+    min_gap: f32,
+    depth: u8,
+    tri: [GlyphVertex; 3],
+) {
+    let ts = tri.map(|v| t_of(v.g));
+    let span = ts.iter().copied().fold(f32::NEG_INFINITY, f32::max) - ts.iter().copied().fold(f32::INFINITY, f32::min);
+    if depth < 3 && span > min_gap * 0.6 {
+        let mid = |a: GlyphVertex, b: GlyphVertex| GlyphVertex {
+            g: [(a.g[0] + b.g[0]) / 2.0, (a.g[1] + b.g[1]) / 2.0],
+            world: (a.world + b.world) / 2.0,
+            uv: (a.uv + b.uv) / 2.0,
+        };
+        let centre = GlyphVertex {
+            g: [(tri[0].g[0] + tri[1].g[0] + tri[2].g[0]) / 3.0, (tri[0].g[1] + tri[1].g[1] + tri[2].g[1]) / 3.0],
+            world: (tri[0].world + tri[1].world + tri[2].world) / 3.0,
+            uv: (tri[0].uv + tri[1].uv + tri[2].uv) / 3.0,
+        };
+        for sub in [[tri[0], tri[1], centre], [tri[1], tri[2], centre], [tri[2], tri[0], centre]] {
+            emit_gradient_triangle(mesh, gradient, row_origin, rotate, t_of, min_gap, depth + 1, sub);
+        }
+        return;
+    }
+    let base = mesh.vertices.len() as u32;
+    for v in tri {
+        mesh.vertices.push(Vertex { pos: row_origin + rotate(v.world), uv: pos2(v.uv.x, v.uv.y), color: rgba(gradient.at(v.g)) });
+    }
+    mesh.indices.extend([base, base + 1, base + 2]);
 }
 
 fn is_convex(v: &[Pos2]) -> bool {
