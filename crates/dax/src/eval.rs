@@ -191,6 +191,18 @@ impl FilterContext {
         self.filters.retain(|(t, _), _| *t != table);
     }
 
+    /// Whether a model row survives every direct filter this context holds on `table`.
+    fn rows_keep(&self, table: usize, row: &[Scalar]) -> bool {
+        self.filters.iter().filter(|((filter_table, _), _)| *filter_table == table).all(|((_, column), values)| {
+            let Some(value) = row.get(*column) else { return true };
+            let exact = ScalarKey::from(value);
+            values.contains(&exact) || {
+                let wanted = folded_key(&exact);
+                values.iter().any(|allowed| folded_key(allowed) == wanted)
+            }
+        })
+    }
+
     fn matches(&self, table: usize, column: usize, value: &Scalar) -> bool {
         match self.filters.get(&(table, column)) {
             // Both sides fold through the same rule, so text ignores case and a numeric key
@@ -1795,7 +1807,12 @@ impl<'a> Evaluator<'a> {
     /// projection never contained. Reject only when those sets actually select a target row that
     /// the projected tuples exclude; duplicates, one varying column, and combinations absent from
     /// the target table stay representable exactly and keep working.
-    fn reject_multi_column_table_filter(&self, targets: &[(usize, usize)], rows: &[Vec<Scalar>]) -> Result<(), EvalError> {
+    fn reject_multi_column_table_filter(
+        &self,
+        targets: &[(usize, usize)],
+        rows: &[Vec<Scalar>],
+        current: Option<&FilterContext>,
+    ) -> Result<(), EvalError> {
         if rows.len() <= 1 {
             return Ok(());
         }
@@ -1829,6 +1846,11 @@ impl<'a> Evaluator<'a> {
             let mut loose = 0usize;
             let mut exact = 0usize;
             for model_row in &model_table.rows {
+                if let Some(current) = current
+                    && !current.rows_keep(*table, model_row)
+                {
+                    continue;
+                }
                 let keys: Vec<ScalarKey> =
                     columns.iter().map(|(_, column)| folded_key(&ScalarKey::from(model_row.get(*column).unwrap_or(&Scalar::Blank)))).collect();
                 if keys.iter().zip(&value_sets).all(|(key, values)| values.contains(key)) {
@@ -1918,7 +1940,7 @@ impl<'a> Evaluator<'a> {
                     .iter()
                     .map(|column_expr| self.resolve_column(column_expr).ok_or_else(|| EvalError::new("TREATAS needs column references")))
                     .collect::<Result<_, _>>()?;
-                self.reject_multi_column_table_filter(&resolved, &table.rows)?;
+                self.reject_multi_column_table_filter(&resolved, &table.rows, Some(filters))?;
                 for (index, column_expr) in targets.iter().enumerate() {
                     let Some((target_table, target_column)) = self.resolve_column(column_expr) else {
                         return Err(EvalError::new("TREATAS needs column references"));
@@ -2003,7 +2025,7 @@ impl<'a> Evaluator<'a> {
                     })
                     .collect();
                 let ordered_targets: Vec<(usize, usize)> = projected.iter().flatten().copied().collect();
-                self.reject_multi_column_table_filter(&ordered_targets, &table.rows)?;
+                self.reject_multi_column_table_filter(&ordered_targets, &table.rows, None)?;
                 for (position, column) in table.columns.iter().enumerate() {
                     // A table expression may expose a subset/reordering of the model columns
                     // (VALUES(Sales[Amount]), DATESMTD(...)), so map by name, not by position.

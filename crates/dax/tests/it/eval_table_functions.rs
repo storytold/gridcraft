@@ -330,6 +330,20 @@ fn calculate_allows_a_full_table_filter() {
 }
 
 #[test]
+fn keepfilters_allows_a_correlated_tuple_filter_the_context_narrows() {
+    // The target has (1, 20), which the projection omits, but Sales[Amount] = 10 already
+    // excludes it; KEEPFILTERS makes the effective selection exact, so the guard must allow it.
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(1), Scalar::Integer(20)]);
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), Sales[Amount] = 10, KEEPFILTERS(TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount])))"#,
+    )
+    .expect("KEEPFILTERS narrows the tuple filter");
+    assert_eq!(count.to_number(), Some(1.0));
+}
+
+#[test]
 fn calculate_allows_redundant_same_table_tuple_filters() {
     // Duplicate tuples and tuples varying in one column are exactly representable by
     // independent per-column sets, so the compatibility guard must not reject them.
