@@ -311,14 +311,20 @@ fn decode(trace: &El, context: Option<&str>, definitions: &El) -> Option<(Vec<[f
         names.push(name);
         let prop = props.and_then(|p| p.kids("channelProperty").find(|c| c.attr("channel") == Some(name) && c.attr("name") == Some("resolution")));
         let resolution = prop.and_then(|c| c.attr_f64("value")).filter(|v| v.is_finite() && *v > 0.0 && *v <= 1e9).unwrap_or(1000.0);
-        let unit = match prop.and_then(|c| c.attr("units")) {
-            None => 1.0,
-            Some(u) => match u.trim() {
-                "1/cm" | "cm^-1" | "cm-1" | "/cm" => 1.0,
-                "1/in" | "in^-1" | "in-1" | "/in" => 2.54,
-                "1/mm" | "mm^-1" | "mm-1" | "/mm" => 0.1,
-                _ => return None,
-            },
+        // Only the coordinate channels are converted; the F channel and any other channel
+        // carry their own units and are not used for sheet geometry.
+        let unit = if matches!(name, "X" | "Y") {
+            match prop.and_then(|c| c.attr("units")) {
+                None => 1.0,
+                Some(u) => match u.trim() {
+                    "1/cm" | "cm^-1" | "cm-1" | "/cm" => 1.0,
+                    "1/in" | "in^-1" | "in-1" | "/in" => 2.54,
+                    "1/mm" | "mm^-1" | "mm-1" | "/mm" => 0.1,
+                    _ => return None,
+                },
+            }
+        } else {
+            1.0
         };
         res.push(resolution);
         units_cm.push(unit);
@@ -491,8 +497,22 @@ fn brush(definitions: &El, reference: Option<&str>) -> Option<(InkStyle, Color)>
     for p in brush.kids("brushProperty") {
         let (Some(name), Some(value)) = (p.attr("name"), p.attr("value")) else { continue };
         match name {
-            "width" => width = Some(brush_cm(value, p.attr("units"))?),
-            "height" => height = Some(brush_cm(value, p.attr("units"))?),
+            "width" | "height" => {
+                let unit = match p.attr("units").map(str::trim) {
+                    None | Some("cm") => 1.0,
+                    Some("mm") => 0.1,
+                    Some("in") => 2.54,
+                    Some(_) => return None,
+                };
+                if let Some(v) = finite(value) {
+                    let cm = ((f64::from(v) * unit) as f32).clamp(gridcraft_model::MIN_INK_CM, gridcraft_model::MAX_INK_CM);
+                    if name == "width" {
+                        width = Some(cm);
+                    } else {
+                        height = Some(cm);
+                    }
+                }
+            }
             "color" => color = Color::from_hex(value).unwrap_or(color),
             "tip" => mask_pen |= value.trim() == "rectangle",
             "rasterOp" => mask_pen |= value.trim() == "maskPen",
@@ -526,18 +546,6 @@ fn brush(definitions: &El, reference: Option<&str>) -> Option<(InkStyle, Color)>
         _ => InkTool::Pen,
     };
     Some((style, color))
-}
-
-/// A brush dimension in cm, converted from its declared length unit and clamped to the range
-/// Excel accepts; an unsupported unit or non-finite value rejects the part.
-fn brush_cm(v: &str, units: Option<&str>) -> Option<f32> {
-    let unit = match units.map(str::trim) {
-        None | Some("cm") => 1.0,
-        Some("mm") => 0.1,
-        Some("in") => 2.54,
-        Some(_) => return None,
-    };
-    finite(v).map(|v| (f64::from(v) * unit) as f32).map(|v| v.clamp(gridcraft_model::MIN_INK_CM, gridcraft_model::MAX_INK_CM))
 }
 
 /// The first finite `f32` in `v`, ignoring surrounding whitespace.
