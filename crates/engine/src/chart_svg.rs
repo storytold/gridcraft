@@ -348,12 +348,14 @@ fn write_reflection(out: &mut String, text_id: &str, key: &str, index: usize, ba
     }
     let start = reflection.start_alpha.unwrap_or(100).min(100) as f32 / 100.0;
     let end = reflection.end_alpha.unwrap_or(0).min(100) as f32 / 100.0;
+    let start_pos = reflection.start_pos.map_or(0.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 0.0 });
+    let end_pos = reflection.end_pos.map_or(1.0, |v| if v.is_finite() { v.clamp(0.0, 100.0) / 100.0 } else { 1.0 });
     let gradient = format!("{key}chart-reflect-g-{index}");
     let mask = format!("{key}chart-reflect-m-{index}");
     let blur = format!("{key}chart-reflect-b-{index}");
     let _ = write!(
         out,
-        "<defs><linearGradient id=\"{gradient}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\"{start:.2}\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\"{end:.2}\"/></linearGradient><mask id=\"{mask}\" maskUnits=\"userSpaceOnUse\"><rect x=\"-1e5\" y=\"{}\" width=\"2e5\" height=\"{}\" fill=\"url(#{gradient})\"/></mask>",
+        "<defs><linearGradient id=\"{gradient}\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"{start_pos:.2}\" stop-color=\"#fff\" stop-opacity=\"{start:.2}\"/><stop offset=\"{end_pos:.2}\" stop-color=\"#fff\" stop-opacity=\"{end:.2}\"/></linearGradient><mask id=\"{mask}\" maskUnits=\"userSpaceOnUse\"><rect x=\"-1e5\" y=\"{}\" width=\"2e5\" height=\"{}\" fill=\"url(#{gradient})\"/></mask>",
         num(baseline + distance),
         num(height)
     );
@@ -802,6 +804,8 @@ mod tests {
                 size_y: Some(50.0),
                 start_alpha: Some(80),
                 end_alpha: Some(10),
+                start_pos: Some(25.0),
+                end_pos: Some(75.0),
                 ..Default::default()
             }),
             ..Default::default()
@@ -827,13 +831,22 @@ mod tests {
                 size_y: Some(50.0),
                 start_alpha: Some(80),
                 end_alpha: Some(10),
+                start_pos: Some(25.0),
+                end_pos: Some(75.0),
                 ..Default::default()
             }),
             ..Default::default()
         };
         let svg = prims_svg(&[effect_text(effects)], 100.0, 50.0, "");
-        for part in ["<text id=\"chart-text-0\"", "scale(1 -1)", "mask=\"url(#chart-reflect-m-0)\"", "stop-opacity=\"0.80\"", "stop-opacity=\"0.10\""]
-        {
+        for part in [
+            "<text id=\"chart-text-0\"",
+            "scale(1 -1)",
+            "mask=\"url(#chart-reflect-m-0)\"",
+            "stop-opacity=\"0.80\"",
+            "stop-opacity=\"0.10\"",
+            "offset=\"0.25\"",
+            "offset=\"0.75\"",
+        ] {
             assert!(svg.contains(part), "missing {part}: {svg}");
         }
     }
