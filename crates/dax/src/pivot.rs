@@ -51,32 +51,13 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
 
     let mut row_groups: BTreeMap<Vec<ScalarKey>, Vec<Scalar>> = BTreeMap::new();
     let mut column_groups: BTreeMap<Vec<ScalarKey>, Vec<Scalar>> = BTreeMap::new();
-    // The joint tuples the source actually holds: a crossed cell with no source row must stay
-    // BLANK instead of evaluating the measure in an empty invented group.
-    let mut existing: BTreeSet<(Vec<ScalarKey>, Vec<ScalarKey>)> = BTreeSet::new();
     for row in &source.rows {
         let row_values = group_values(row, row_fields)?;
-        let row_key: Vec<ScalarKey> = row_values.iter().map(crate::value::distinct_key).collect();
-        row_groups.entry(row_key.clone()).or_insert(row_values);
-        let column_key = if column_fields.is_empty() {
-            Vec::new()
-        } else {
+        row_groups.entry(row_values.iter().map(crate::value::distinct_key).collect()).or_insert(row_values);
+        if !column_fields.is_empty() {
             let column_values = group_values(row, column_fields)?;
-            let column_key: Vec<ScalarKey> = column_values.iter().map(crate::value::distinct_key).collect();
-            column_groups.entry(column_key.clone()).or_insert(column_values);
-            column_key
-        };
-        // Check the axis product as it grows, before retaining this row's joint key: a request
-        // whose axes already exceed the cell ceiling is refused without building the joint index.
-        if row_groups.len().checked_mul(column_groups.len().max(1)).is_none_or(|cells| cells > DEFAULT_MAX_CELLS) {
-            return Err(PivotError::Eval(EvalError::new(format!(
-                "pivot would materialize {} rows x {} columns, over the limit of {} cells",
-                row_groups.len(),
-                column_groups.len().max(1),
-                DEFAULT_MAX_CELLS
-            ))));
+            column_groups.entry(column_values.iter().map(crate::value::distinct_key).collect()).or_insert(column_values);
         }
-        existing.insert((row_key, column_key));
     }
     if column_fields.is_empty() {
         column_groups.insert(Vec::new(), Vec::new());
@@ -88,6 +69,22 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
             column_groups.len(),
             DEFAULT_MAX_CELLS
         ))));
+    }
+    // The joint tuples the source actually holds: a crossed cell with no source row must stay
+    // BLANK instead of evaluating the measure in an empty invented group. Build the index only
+    // after the cell budget admitted the layout, so a refused request never retains per-pair
+    // metadata for its rows.
+    let mut existing: BTreeSet<(Vec<ScalarKey>, Vec<ScalarKey>)> = BTreeSet::new();
+    for row in &source.rows {
+        let row_values = group_values(row, row_fields)?;
+        let row_key: Vec<ScalarKey> = row_values.iter().map(crate::value::distinct_key).collect();
+        let column_key = if column_fields.is_empty() {
+            Vec::new()
+        } else {
+            let column_values = group_values(row, column_fields)?;
+            column_values.iter().map(crate::value::distinct_key).collect()
+        };
+        existing.insert((row_key, column_key));
     }
 
     let mut columns = row_fields.iter().map(|field| TableColumn { name: field.name.clone() }).collect::<Vec<_>>();

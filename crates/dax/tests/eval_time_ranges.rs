@@ -11,6 +11,7 @@ use gridcraft_dax::{Binder, BoundExpr, Evaluator, FilterContext, Literal, Scalar
 const DATE_TABLE: usize = 0;
 const DATE_COLUMN: usize = 0;
 const YEAR_COLUMN: usize = 1;
+const MONTH_COLUMN: usize = 3;
 const SALES_TABLE: usize = 1;
 const AMOUNT_COLUMN: usize = 1;
 
@@ -380,47 +381,21 @@ fn range_filters_override_other_filters_on_the_date_table() {
 }
 
 #[test]
-fn untyped_date_columns_still_override_other_date_filters() {
-    let mut model = DataModel {
-        tables: vec![
-            ModelTable {
-                name: "Date".into(),
-                columns: vec![
-                    ModelColumn { name: "Date".into(), data_type: None },
-                    ModelColumn { name: "Month".into(), data_type: Some("Int64".into()) },
-                ],
-                rows: vec![
-                    vec![Scalar::DateTime(serial(2024, 1, 1)), Scalar::Integer(1)],
-                    vec![Scalar::DateTime(serial(2024, 2, 1)), Scalar::Integer(2)],
-                ],
-            },
-            ModelTable {
-                name: "Sales".into(),
-                columns: vec![
-                    ModelColumn { name: "Date".into(), data_type: None },
-                    ModelColumn { name: "Amount".into(), data_type: Some("Double".into()) },
-                ],
-                rows: vec![
-                    vec![Scalar::DateTime(serial(2024, 1, 1)), Scalar::Decimal(10.0)],
-                    vec![Scalar::DateTime(serial(2024, 2, 1)), Scalar::Decimal(20.0)],
-                ],
-            },
-        ],
-        relationships: vec![Relationship {
-            from_table: "Sales".into(),
-            from_column: "Date".into(),
-            to_table: "Date".into(),
-            to_column: "Date".into(),
-            bidirectional: false,
-            inactive: false,
-        }],
-        measures: Vec::new(),
-    };
-    model.parse_formulas().expect("model parses");
-    let mut filters = FilterContext::default();
-    filters.set(0, 1, [ScalarKey::from(&Scalar::Integer(2))]);
-    let value = evaluate_in(&model, "CALCULATE(SUM(Sales[Amount]), PREVIOUSMONTH('Date'[Date]))", filters).expect("evaluates");
-    assert_eq!(value, Scalar::Decimal(10.0));
+fn range_filters_override_other_date_filters_when_the_columns_have_no_declared_type() {
+    // A model document may omit column types. The date key is then judged by its stored values,
+    // so the shifted window still replaces the Year and Month slicers instead of intersecting.
+    let mut untyped = model();
+    for table in &mut untyped.tables {
+        for column in &mut table.columns {
+            column.data_type = None;
+        }
+    }
+    untyped.parse_formulas().expect("model parses");
+    let run = |source: &str, filters: FilterContext| evaluate_in(&untyped, source, filters).expect("expression evaluates");
+    assert_eq!(run("CALCULATE([Sales Amount], SAMEPERIODLASTYEAR('Date'[Date]))", year(2024)), Scalar::Decimal(150.0));
+    let mut march_2024 = year(2024);
+    march_2024.set(DATE_TABLE, MONTH_COLUMN, [ScalarKey::from(&Scalar::Integer(3))]);
+    assert_eq!(run("CALCULATE([Sales Amount], PREVIOUSMONTH('Date'[Date]))", march_2024), Scalar::Decimal(300.0));
 }
 
 #[test]

@@ -2615,25 +2615,21 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Whether `column` of `table` is a date column and the key on the one side of a model
-    /// relationship (`Date[Date]`): the date-dimension rule for whole-table replacement. An
-    /// undeclared type is judged by the column's first non-blank cell, as an untyped date table is
-    /// still a calendar.
+    /// relationship (`Date[Date]`): the date-dimension rule for whole-table replacement.
+    ///
+    /// A declared type decides. A column without one is judged the way the time-intelligence
+    /// functions treat it, as a date; to keep the narrowing for other keys, its first non-blank
+    /// stored value must be a `DateTime`.
     fn is_dimension_key(&self, table: usize, column: usize) -> bool {
-        let is_date = match self
-            .model
-            .tables
-            .get(table)
-            .and_then(|model_table| model_table.columns.get(column).map(|model_column| (model_table, model_column)))
-        {
-            Some((model_table, model_column)) => match model_column.data_type.as_deref() {
-                Some(kind) => time_intelligence::is_date_type(kind),
-                None => model_table
-                    .rows
-                    .iter()
-                    .filter_map(|row| row.get(column))
-                    .find(|value| !value.is_blank())
-                    .is_some_and(|value| matches!(value, Scalar::DateTime(_))),
-            },
+        let Some(model_table) = self.model.tables.get(table) else { return false };
+        let is_date = match model_table.columns.get(column).map(|declared| declared.data_type.as_deref()) {
+            Some(Some(kind)) => time_intelligence::is_date_type(kind.trim()),
+            Some(None) => model_table
+                .rows
+                .iter()
+                .filter_map(|row| row.get(column))
+                .find(|value| !value.is_blank())
+                .is_some_and(|value| matches!(value, Scalar::DateTime(_))),
             None => false,
         };
         is_date
