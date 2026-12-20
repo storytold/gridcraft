@@ -638,7 +638,7 @@ fn print_bounds(shp: &gridcraft_model::Shape, r: (f64, f64, f64, f64), scale: f3
 
 /// The AABB of the shape-rotated (not camera-projected) flat rectangle.
 fn rotated_flat_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
-    let angle = if shp.rotation.is_finite() { shp.rotation.to_radians() } else { 0.0 };
+    let angle = if shp.rotation.is_finite() { f64::from(shp.rotation.to_radians()) } else { 0.0 };
     let (sn, cs) = angle.sin_cos();
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
