@@ -28,6 +28,9 @@ impl Scale {
         if self.logarithmic {
             let first = self.min.log10().ceil() as i32;
             let last = self.max.log10().floor() as i32;
+            if first > last {
+                return vec![self.min, self.max];
+            }
             let count = (i64::from(last) - i64::from(first) + 1).max(1);
             let stride = ((count + 50) / 51).max(1) as i32;
             let ticks: Vec<_> = (0..count).step_by(stride as usize).map(|i| 10f64.powi(first + i as i32)).collect();
