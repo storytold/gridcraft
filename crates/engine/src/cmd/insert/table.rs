@@ -494,7 +494,9 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
     // removed filter covered: a retained filter elsewhere on the sheet is not this table's
     // business, and its criteria need not have been reapplied since.
     for row in covered.iter().filter(|row| excluded.contains(row)) {
-        sh.rows.entry(*row).or_default().hidden = true;
+        let e = sh.rows.entry(*row).or_default();
+        e.hidden = true;
+        e.filtered = true;
     }
 }
 
