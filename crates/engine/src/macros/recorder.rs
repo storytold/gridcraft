@@ -519,7 +519,7 @@ mod tests {
         let rows = json!({"rows": [["=SUM(B2:C3)", "Part"]]});
         assert_eq!(relative(&rows, ex, "Sheet1", true, &mut used, None), rows, "preview text is not a formula");
         assert!(!used, "no input reference is consumed");
-        let formula = json!({"formula": "=SUM(B2:C3)"});
+        let formula = json!({"formula": "=SUM(C3:C5)"});
         assert_ne!(relative(&formula, ex, "Sheet1", true, &mut used, None), formula, "a formula still follows the input");
     }
 

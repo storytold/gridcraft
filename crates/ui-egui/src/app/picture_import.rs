@@ -82,10 +82,20 @@ impl SheetApp {
     /// Show the preview, or ask for a picture when the command ran without one.
     pub(crate) fn show_picture_dialog(&mut self, params: Json) -> Result<(), String> {
         if params.get("rows").and_then(Json::as_array).is_some() {
+            // A control request can switch the engine's target without loading that window's
+            // interface: a preview then belongs to a window this app is not showing, and must
+            // not replace its dialog from here.
+            if self.ui_window() != self.session.active_window() {
+                return Err("From Picture's preview can only open in the window that is showing it.".into());
+            }
             // A late picker may finish while another dialog is picking a reference: end that
-            // pick before the preview replaces the dialog, as closing it does.
+            // pick before the preview replaces the dialog, as closing it does. If the pick
+            // cannot be put back, keep the dialog and report why.
             if let Some(mut previous) = self.dialog.take() {
-                let _ = previous.end_pick(self);
+                if let Err(error) = previous.end_pick(self) {
+                    self.dialog = Some(previous);
+                    return Err(error);
+                }
             }
             self.dialog = Some(crate::dialogs::Dialog::custom("fromPicture", "From Picture", params));
             Ok(())
