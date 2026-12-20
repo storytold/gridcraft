@@ -515,9 +515,7 @@ fn keep_table_queries(
 /// Whether a kept query table part names a data connection. `connectionId="0"` names none; any
 /// other value, including a malformed one, requires the connections part.
 fn query_names_connection(query: &str) -> bool {
-    xml::parse(query.as_bytes())
-        .ok()
-        .is_some_and(|root| root.attr("connectionId").is_some_and(|id| id.trim().parse::<u32>().map_or(true, |id| id != 0)))
+    xml::parse(query.as_bytes()).ok().is_some_and(|root| root.attr("connectionId").is_some_and(|id| id.trim().parse::<u32>() != Ok(0)))
 }
 
 /// Converts a table to a plain one, clearing the table and column bindings as `table.unlink`
