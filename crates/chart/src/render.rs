@@ -192,8 +192,14 @@ pub(crate) fn point_label<'a>(
     Some(PointLabel {
         text,
         position: point.and_then(|p| p.position.as_deref()).or_else(|| options.and_then(|o| o.position.as_deref())),
-        fill: point.map(|p| &p.fill).filter(|surface| !surface.is_default()),
-        text_format: point.map(|p| &p.text).filter(|text| **text != ChartTextFormat::default()),
+        fill: point
+            .map(|p| &p.fill)
+            .filter(|surface| !surface.is_default())
+            .or_else(|| series_options.map(|o| &o.fill).filter(|surface| !surface.is_default())),
+        text_format: point
+            .map(|p| &p.text)
+            .filter(|text| **text != ChartTextFormat::default())
+            .or_else(|| series_options.map(|o| &o.text).filter(|text| **text != ChartTextFormat::default())),
         legend_key: show_legend_key,
     })
 }

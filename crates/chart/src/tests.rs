@@ -4701,6 +4701,25 @@ fn a_point_only_series_label_block_uses_default_content_without_group_options() 
 }
 
 #[test]
+fn a_series_label_block_supplies_fill_and_text_when_the_point_does_not() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.data_labels = true;
+    let fill = gridcraft_model::ChartSurface { fill: Some([1, 2, 3, 255]), ..Default::default() };
+    let text = gridcraft_model::ChartTextFormat { size: Some(14.0), ..Default::default() };
+    c.format.series.insert(
+        0,
+        gridcraft_model::ChartSeriesFormat {
+            data_labels: Some(ChartDataLabels { fill: fill.clone(), text: text.clone(), ..Default::default() }),
+            data_labels_inherit: true,
+            ..Default::default()
+        },
+    );
+    let label = crate::render::point_label(&c, 0, 0, 12.0, ("0", "North", None, None)).expect("series label");
+    assert_eq!(label.fill, Some(&fill));
+    assert_eq!(label.text_format, Some(&text));
+}
+
+#[test]
 fn a_series_label_block_inherits_the_group_number_format() {
     let mut c = chart(ChartKind::ColumnClustered);
     c.data_labels = true;

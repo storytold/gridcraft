@@ -326,9 +326,9 @@ fn draw_chart_picture(
     pg.image_rgba(Rect::new(px, py, dw, dh), &rgba, [pw, ph]);
 }
 
-/// Zeroes the alpha of every pixel of a `pw`×`ph` picture whose centre, mapped back onto the
-/// `x`/`y`/`w`/`h` chart box, falls outside the even-odd `clip` polygon in chart coordinates.
-/// Pixels only ever lose opacity, so the picture can be embedded with a soft mask.
+/// Clears every pixel of a `pw`×`ph` picture whose centre, mapped back onto the `x`/`y`/`w`/`h`
+/// chart box, falls outside the even-odd `clip` polygon. Both the RGB and alpha samples are
+/// cleared so the shape is a data boundary: a PDF soft mask cannot expose hidden colour.
 fn mask_picture_to_polygon(rgba: &mut [u8], pw: u32, ph: u32, (x, y, w, h): (f32, f32, f32, f32), clip: &[[f32; 2]]) {
     let (pw, ph) = (pw as usize, ph as usize);
     if pw == 0 || ph == 0 || rgba.len() < pw * ph * 4 || !(w > 0.0 && h > 0.0) {
@@ -359,7 +359,8 @@ fn mask_picture_to_polygon(rgba: &mut [u8], pw: u32, ph: u32, (x, y, w, h): (f32
                 crossings += 1;
             }
             if crossings % 2 == 0 {
-                rgba[base + col * 4 + 3] = 0;
+                let pixel = base + col * 4;
+                rgba[pixel..pixel + 4].fill(0);
             }
         }
     }
@@ -858,6 +859,13 @@ mod image_tests {
         assert_eq!(at(&pixels, 1, 1), [0, 0, 7, 255]);
     }
 
+    #[test]
+    fn a_polygon_mask_clears_hidden_rgb_samples() {
+        let mut rgba = vec![0xFFu8; 2 * 4];
+        mask_picture_to_polygon(&mut rgba, 2, 1, (0.0, 0.0, 1.0, 1.0), &[[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]);
+        assert_eq!(&rgba[0..4], &[0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(&rgba[4..8], &[0, 0, 0, 0], "outside pixels keep no recoverable colour");
+    }
     #[test]
     fn an_image_prim_embeds_one_pdf_image_object() {
         let text = String::from_utf8_lossy(&render(&[image_prim("image/png", 1.0, None)])).into_owned();
