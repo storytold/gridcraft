@@ -1679,6 +1679,32 @@ fn imported_xlsx_b5_envelope_uses_iso_b5_print_dimensions() {
 }
 
 #[test]
+fn automatic_print_range_covers_a_3d_shapes_extrusion() {
+    use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().shapes.push(Shape {
+        id: 1,
+        kind: ShapeKind::WordArt,
+        anchor: Anchor { cell: gridcraft_core::CellRef::new(2, 2), width: 40.0, height: 40.0, ..Anchor::default() },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: "A".into(),
+        format: ShapeFormat {
+            three_d: Some(Shape3d { format: Sp3d { extrusion_height: Some(100.0), ..Sp3d::default() }, scene: None }),
+            ..ShapeFormat::default()
+        },
+        rotation: 0.0,
+        math: Default::default(),
+    });
+    let range = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert!(range.end.row > 2, "the downward extrusion grows the automatic range: {range:?}");
+    // An explicit print area still bounds the page.
+    wb.sheet_mut(0).unwrap().print.print_area = Some(RangeRef::parse("A1:B2"));
+    let area = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
+    assert_eq!(area, RangeRef::parse("A1:B2"));
+}
+
+#[test]
 fn hollow_wordart_without_a_card_leaves_the_cell_visible() {
     use gridcraft_model::{Anchor, Color, Shape, Shape3d, ShapeFormat, ShapeKind, Sp3d};
     let mut s = s();

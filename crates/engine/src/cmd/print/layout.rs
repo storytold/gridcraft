@@ -138,6 +138,20 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     }
     for s in &sh.shapes {
         grow(&s.anchor);
+        // A 3-D shape paints its extrusion beyond the anchor; the automatic range has to reach
+        // it, or the body clip cuts the sides off. An explicit print area still wins above.
+        let Some(td) = &s.format.three_d else { continue };
+        let depth = f64::from(td.format.extrusion_height.unwrap_or(6.0)) * 96.0 / 72.0;
+        if depth <= 0.0 {
+            continue;
+        }
+        let a = &s.anchor;
+        let x = sh.col_left(a.cell.col) + a.dx as f64;
+        let y = sh.row_top(a.cell.row) + a.dy as f64;
+        // The extruder sends the copies down and slightly right in view space.
+        let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64 + depth), sh.col_at(x + a.width.max(0.0) as f64 + depth * 0.35));
+        let ar = RangeRef::new(a.cell, end);
+        r = Some(r.map_or(ar, |u| u.union(&ar)));
     }
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.
