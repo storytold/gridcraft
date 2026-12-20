@@ -606,7 +606,7 @@ fn read_column_values(base: &Base<'_>, column: &ColumnMeta, row_count: usize) ->
     };
     let idf_index = base.find(idf_name).ok_or_else(|| ModelFileError::Corrupt(format!("missing column data file {idf_name}")))?;
     let idf = base.decode(idf_index)?;
-    let ids = decode_column_ids(&idf, &column.segments)?;
+    let ids = decode_column_ids(&idf, &column.segments, row_count)?;
     if ids.len() != row_count {
         return Err(ModelFileError::Corrupt(format!("column {} decodes {} rows but the metadata declares {row_count}", column.storage, ids.len())));
     }
@@ -790,7 +790,7 @@ pub fn column_metrics(data: &[u8]) -> Result<Vec<ModelColumnMetrics>> {
             let Some(idf_name) = &column.idf else { continue };
             let idf_index = base.find(idf_name).ok_or_else(|| ModelFileError::Corrupt(format!("missing column data file {idf_name}")))?;
             let idf = base.decode(idf_index)?;
-            let ids = decode_column_ids(&idf, &column.segments)?;
+            let ids = decode_column_ids(&idf, &column.segments, row_count)?;
             let nulls = ids.contains(&2);
             let dictionary_bytes = match &column.encoding {
                 ColumnEncoding::HashString { dictionary, .. } | ColumnEncoding::HashNumeric { dictionary, .. } => {
