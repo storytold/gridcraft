@@ -167,8 +167,17 @@ fn linear_mesh(mesh: &mut Mesh, rect: Rect, stops: &[(f64, [u8; 3])], degree: f6
     for &(position, _) in stops {
         ts.push(position.clamp(0.0, 1.0));
     }
-    let changes: Vec<f64> =
-        stops.iter().map(|&(position, _)| position.clamp(0.0, 1.0)).filter(|t| incident_colours(stops, *t).is_some_and(|(l, r)| l != r)).collect();
+    // A stop whose colour differs from an adjacent stop is a colour change worth a line; sampling
+    // exactly at the stop returns its own colour on both sides, so compare neighbours instead.
+    let changes: Vec<f64> = stops
+        .iter()
+        .enumerate()
+        .filter(|(i, (_, colour))| {
+            i.checked_sub(1).and_then(|p| stops.get(p)).is_some_and(|(_, prev)| prev != *colour)
+                || stops.get(i + 1).is_some_and(|(_, next)| next != *colour)
+        })
+        .map(|(_, &(position, _))| position.clamp(0.0, 1.0))
+        .collect();
     let ts = capped_lines_keeping(ts, &changes, MAX_LINEAR_COLUMNS);
     let mut columns = Vec::with_capacity(ts.len());
     for &t in &ts {
