@@ -315,20 +315,16 @@ fn rels_source_dir(key: &str) -> Option<String> {
     Some(dir.strip_suffix("_rels")?.trim_end_matches('/').to_string())
 }
 
-/// Whether a part has content: an element under its root, or for comments (whose authors list
-/// comes first) a comment, for VML a shape. Read only as far as needed; an unreadable part counts.
+/// Whether a part has content: a child element, a comment in a comments part, a VML shape,
+/// or the control-properties root that can hold its data in attributes. An unreadable part counts.
 /// `verdicts` remembers the answer per (part, named content); `budget` is the decompression this
 /// package's remaining checks may cause, and once it is spent the part counts as having content.
 fn holds_something(zip: &mut Zip<'_>, index: usize, kind: &str, verdicts: &mut HashMap<(usize, &'static str), bool>, budget: &mut u64) -> bool {
-    let wanted: Option<&'static [u8]> = match kind.to_ascii_lowercase().as_str() {
-        "comments" => Some(b"comment"),
-        "vmldrawing" => Some(b"shape"),
-        _ => None,
-    };
-    let marker = match wanted {
-        Some(b"comment") => "comment",
-        Some(_) => "shape",
-        None => "any",
+    let marker = match kind.to_ascii_lowercase().as_str() {
+        "comments" => "comment",
+        "vmldrawing" => "shape",
+        "ctrlprop" => "formControlPr",
+        _ => "any",
     };
     if let Some(v) = verdicts.get(&(index, marker)) {
         return *v;
@@ -347,19 +343,17 @@ fn holds_something_uncached(zip: &mut Zip<'_>, index: usize, marker: &'static st
     let take = f.size().min(MAX_XML_PART).min(*budget);
     *budget -= take;
     let mut reader = quick_xml::Reader::from_reader(std::io::BufReader::new(f.take(take)));
-    let wanted: Option<&'static str> = match marker {
-        "comment" => Some("comment"),
-        "shape" => Some("shape"),
-        _ => None,
-    };
     let mut buf = Vec::new();
     let mut in_root = false;
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                let found = match wanted {
-                    Some(w) => local_name(e.name().as_ref()) == w,
-                    None => in_root,
+                let qualified_name = e.name();
+                let name = local_name(qualified_name.as_ref());
+                let found = match marker {
+                    "any" => in_root,
+                    "formControlPr" => in_root || name == marker,
+                    _ => name == marker,
                 };
                 if found {
                     return true;
@@ -446,6 +440,22 @@ mod tests {
         let kinds = relationship_kinds(&bytes).unwrap();
         assert!(kinds.contains_key("custom"), "{kinds:?}");
         assert!(kinds.contains_key("audio"), "{kinds:?}");
+    }
+
+    #[test]
+    fn relationship_kinds_keeps_attributes_only_form_control_properties() {
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="control" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/ctrlProp" Target="../ctrlProps/control.xml"/></Relationships>"#;
+        let properties = r#"<x14:formControlPr xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="CheckBox" checked="Checked"/>"#;
+        for (xml, expected) in [(properties, true), ("<unrelated/>", false)] {
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("xl/worksheets/_rels/sheet1.xml.rels", opts).unwrap();
+            zip.write_all(rels.as_bytes()).unwrap();
+            zip.start_file("xl/ctrlProps/control.xml", opts).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+            let kinds = relationship_kinds(&zip.finish().unwrap().into_inner()).unwrap();
+            assert_eq!(kinds.contains_key("ctrlprop"), expected, "{kinds:?}");
+        }
     }
 
     #[test]
