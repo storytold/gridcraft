@@ -211,8 +211,16 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         .iter()
         .map(|shp| {
             let r = anchor_rect(sh, &shp.anchor);
-            // An off-page shape's text never reaches this page, so it must not hold page room.
-            if !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+            let rotated_3d = shp
+                .format
+                .three_d
+                .as_ref()
+                .and_then(|td| td.scene.as_ref())
+                .and_then(|s| s.camera.rotation.as_ref())
+                .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+            // An off-page shape's text never reaches this page, so it must not hold page room;
+            // a camera-rotated one keeps its room because it can project into the page.
+            if !rotated_3d && !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
                 return 0;
             }
             required_text_room(shp, place(r).2, b.scale, b.k)
@@ -220,7 +228,16 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         .sum();
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
-        if !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+        // A rotated camera projects the card and letters outside the anchor, so the anchor alone
+        // cannot decide whether this shape reaches the page.
+        let rotated_3d = shp
+            .format
+            .three_d
+            .as_ref()
+            .and_then(|td| td.scene.as_ref())
+            .and_then(|s| s.camera.rotation.as_ref())
+            .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+        if !rotated_3d && !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
             continue;
         }
         let (x, y, w, h) = place(r);
@@ -354,8 +371,9 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     let text_box_frame = shp.format.tx_box.unwrap_or(matches!(shp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
     let card =
         shp.format.three_d.as_ref().filter(|_| (fill.is_some() || !text_box_frame) && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox));
-    // This shape's own required text is drawn below, so only later shapes still need the reserve.
-    *reserve = reserve.saturating_sub(required_text_room(shp, w, b.scale, b.k));
+    // This shape's own required text stays reserved until its last line is drawn, so the first
+    // line's decorative copies cannot spend the room a later line of the same shape needs.
+    let own_room = required_text_room(shp, w, b.scale, b.k);
     let mut card_front = None;
     if let Some(td) = card {
         let base = fill.unwrap_or([0xC8, 0xC8, 0xC8]);
@@ -373,6 +391,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         draw_card_3d(pg, td, base, depth, rotated, &outline);
     }
     if shp.text.is_empty() {
+        *reserve = reserve.saturating_sub(own_room);
         return;
     }
     use gridcraft_model::{ShapeTextAlign, ShapeTextAnchor};
@@ -483,6 +502,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         }
         yy += size * 1.2;
     }
+    *reserve = reserve.saturating_sub(own_room);
 }
 /// A shape's card solid: sides, bevel rim and front at positive depth, the camera-projected face
 /// alone at zero depth (the front text is projected too), and nothing when the card is flat.

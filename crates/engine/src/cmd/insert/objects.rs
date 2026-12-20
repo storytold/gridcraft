@@ -264,7 +264,12 @@ fn keep_unchanged(parsed: &mut Shape3d, prev: &Shape3d, p: &Json) {
             ("bevelTop", &mut parsed.format.bevel_top, prev.format.bevel_top),
             ("bevelBottom", &mut parsed.format.bevel_bottom, prev.format.bevel_bottom),
         ] {
-            let (Some(raw), Some(mut bevel), Some(prev)) = (f.get(key).and_then(|b| b.as_object()), parsed_bevel.take(), prev_bevel) else {
+            let (Some(raw), Some(mut bevel)) = (f.get(key).and_then(|b| b.as_object()), parsed_bevel.take()) else {
+                continue;
+            };
+            // A bevel the user just enabled has no stored counterpart: keep it as parsed.
+            let Some(prev) = prev_bevel else {
+                *parsed_bevel = Some(bevel);
                 continue;
             };
             if same(raw.get("width").and_then(|v| v.as_f64()), Some(prev.width)) {
