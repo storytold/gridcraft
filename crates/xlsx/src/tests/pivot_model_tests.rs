@@ -12,7 +12,7 @@ use super::minimal;
 use crate::{
     IoError, ModelPivotColumn, ModelPivotDataType, ModelPivotFieldRef, ModelPivotFilter, ModelPivotLayout, ModelPivotMeasure, ModelPivotRelationship,
     ModelPivotReport, ModelPivotRow, ModelPivotRowKind, ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot,
-    read_model_pivots, read_xlsx, write_model_pivot, write_model_pivot_report, write_xlsx,
+    attach_model_pivot_report, read_model_pivots, read_xlsx, write_model_pivot, write_model_pivot_report, write_xlsx,
 };
 use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel};
 
@@ -805,6 +805,100 @@ fn attaching_a_model_that_evicts_retained_content_refuses_before_changing_the_wo
     let error = result.expect_err("a model that evicts retained content must be refused");
     assert!(error.to_string().contains("customxml/item1.xml"), "{error}");
     assert_eq!(wb.preserved, before, "a refused attachment leaves the workbook untouched");
+}
+
+#[test]
+fn supplied_model_attachment_keeps_renamed_chart_sheets() {
+    let (mut wb, _) = read_xlsx(&super::passthrough_tests::chartsheet_package()).unwrap();
+    attach_model_pivot(&mut wb, "Data", at("A3"), &spec(), &report(), Some(b"fresh model")).expect("attach a model beside chart sheets");
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let sheets: Vec<&str> = reopened.preserved.as_ref().unwrap().sheets.iter().map(|s| s.name.as_str()).collect();
+    assert!(sheets.contains(&"Chart1") && sheets.contains(&"Last"), "supplied model attachment must retain the renamed chart sheets: {sheets:?}");
+
+    let (mut wb, _) = read_xlsx(&super::passthrough_tests::chartsheet_package()).unwrap();
+    let structured = ModelPivotReport { cells: report(), rows: vec![], columns: vec![], header_row: None, data_start: None, data_col: None };
+    attach_model_pivot_report(&mut wb, "Data", at("A3"), &spec(), &structured, Some(b"fresh model"))
+        .expect("structured attach a model beside chart sheets");
+    let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(reopened.preserved.as_ref().unwrap().sheets.len(), 2, "structured attachment must retain the renamed chart sheets");
+}
+
+#[test]
+fn supplied_model_attachment_allows_orphaned_pivot_cleanup_during_serialization() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect("attach the pivot");
+    wb.sheets.retain(|sheet| sheet.name != "Pivot");
+    let mut other = spec();
+    other.name = "Other".into();
+    other.cache_id = 2;
+    attach_model_pivot(&mut wb, "Data", at("A3"), &other, &report(), Some(b"fresh model"))
+        .expect("serialization prunes the orphaned pivot, not a live attachment");
+    let bytes = write_xlsx(&wb).unwrap();
+    let parts = entries(&bytes);
+    let tables: Vec<&String> = parts.keys().filter(|name| name.starts_with("xl/pivotTables/") && name.ends_with(".xml")).collect();
+    let caches: Vec<&String> = parts.keys().filter(|name| name.starts_with("xl/pivotCache/") && name.ends_with(".xml")).collect();
+    assert_eq!(tables.len(), 1, "the orphaned definition is pruned and the live one kept: {tables:?}");
+    assert_eq!(caches.len(), 1, "the orphaned cache is pruned and the live one kept: {caches:?}");
+}
+
+#[test]
+fn reusing_the_existing_model_refuses_attachment_that_would_evict_retained_content() {
+    let mut wb = workbook();
+    let preserved = wb.preserved.get_or_insert_with(|| Arc::new(Preserved::default()));
+    let model_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData";
+    let custom_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
+    Arc::make_mut(preserved).rels.push(PreservedRel {
+        id: "rId7".into(),
+        rel_type: model_rel.into(),
+        target: crate::pivot_model::MODEL_DATA_PART.into(),
+        external: false,
+    });
+    Arc::make_mut(preserved).rels.push(PreservedRel {
+        id: "rId8".into(),
+        rel_type: custom_rel.into(),
+        target: "customXml/item1.xml".into(),
+        external: false,
+    });
+    Arc::make_mut(preserved).parts.push(PreservedPart {
+        name: crate::pivot_model::MODEL_DATA_PART.into(),
+        content_type: crate::pivot_model::CT_MODEL_DATA.into(),
+        data: Arc::from(vec![b'o'; 100]),
+        ..Default::default()
+    });
+    Arc::make_mut(preserved).parts.push(PreservedPart {
+        name: "customXml/item1.xml".into(),
+        content_type: "application/xml".into(),
+        data: Arc::from(vec![b'x'; 200]),
+        ..Default::default()
+    });
+    // Find the smallest keep budget where the serialized candidate keeps the model but drops the
+    // later custom XML part: attaching without replacement model bytes must refuse under it.
+    let mut probe = wb.clone();
+    attach_model_pivot(&mut probe, "Pivot", at("A3"), &spec(), &report(), None).expect("probe attach");
+    let bytes = write_xlsx(&probe).unwrap();
+    let (mut low, mut high) = (0usize, 1_000_000usize);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(mid));
+        let (reopened, _) = read_xlsx(&bytes).unwrap();
+        if reopened.dropped_model.is_none() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(low));
+    let (reopened, _) = read_xlsx(&bytes).unwrap();
+    assert!(reopened.dropped_model.is_none(), "budget {low} keeps the model");
+    assert!(!crate::preserved_names(&reopened).contains("customxml/item1.xml"), "budget {low} drops customXml");
+    let before = wb.preserved.clone();
+    let before_cell = wb.sheet(0).unwrap().value(at("A3"));
+    let result = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None);
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
+    let error = result.expect_err("reusing the model must not evict retained content on reopen");
+    assert!(error.to_string().contains("customxml/item1.xml"), "{error}");
+    assert_eq!(wb.preserved, before, "a refused attachment leaves the workbook untouched");
+    assert_eq!(wb.sheet(0).unwrap().value(at("A3")), before_cell, "a refused attachment leaves the report cells unwritten");
 }
 
 #[test]

@@ -2083,32 +2083,71 @@ fn attach_model_pivot_view(
     report: ReportView<'_>,
     model_data: Option<&[u8]>,
 ) -> Result<(), IoError> {
-    let Some(model_data) = model_data else {
-        return attach_model_pivot_inner(wb, sheet, location, spec, report, None);
-    };
-    // A replacement model can fit MAX_KEPT_PART and still exceed the reader's whole keep budget
-    // once the workbook's other retained content is counted. Build on a copy and reopen the exact
-    // serialized output before making it the caller's workbook, so a package that would lose its
-    // model or other kept content on the next open is refused here instead of after attachment.
+    // Attaching a pivot adds kept parts, which can push retained content past the reader's whole
+    // keep budget on the next open, whether a replacement model is supplied or the workbook's own
+    // model is reused. Build on a copy and reopen the exact serialized output before making it the
+    // caller's workbook, so a package that would lose its model or other kept content is refused
+    // here instead of after attachment.
     let before = crate::preserved_names(wb);
     let mut candidate = wb.clone();
-    attach_model_pivot_inner(&mut candidate, sheet, location, spec, report, Some(model_data))?;
+    attach_model_pivot_inner(&mut candidate, sheet, location, spec, report, model_data)?;
     let expected = crate::preserved_names(&candidate);
     // Only PivotTable parts may disappear as an intentional replacement of a stale pivot.
     if let Some(lost) = before.difference(&expected).find(|name| !(name.starts_with("xl/pivottables/") || name.starts_with("xl/pivotcache/"))) {
         return Err(IoError::Format(format!("attaching the pivot would drop retained content {lost}")));
     }
-    let bytes = crate::write_xlsx(&candidate)?;
+    let (bytes, written_names) = crate::write_xlsx_with_kept_names(&candidate)?;
     let (reopened, _) = crate::read_xlsx(&bytes)?;
     if let Some(model) = reopened.dropped_model {
         return Err(IoError::DroppedPart { part: model.name, reason: model.reason.to_string() });
     }
     let kept = crate::preserved_names(&reopened);
-    if let Some(missing) = expected.iter().find(|name| !kept.contains(*name)) {
+    // With replacement model bytes, verify everything the candidate claims to retain (the new
+    // pivot parts included). Without them, adding a pivot to a workbook that reuses its existing
+    // model must still not evict any non-pivot content retained before the attachment.
+    let missing = if model_data.is_some() {
+        missing_retained_content(&expected, &written_names, &kept)
+    } else {
+        let pre_existing: std::collections::BTreeSet<String> =
+            before.iter().filter(|name| !(name.starts_with("xl/pivottables/") || name.starts_with("xl/pivotcache/"))).cloned().collect();
+        missing_retained_content(&pre_existing, &written_names, &kept)
+    };
+    if let Some(missing) = missing {
         return Err(IoError::Format(format!("the rewritten workbook would no longer keep {missing}")));
     }
     *wb = candidate;
     Ok(())
+}
+
+/// The first expected retained content missing from the reopened workbook, following the writer's
+/// source → written part-name mapping. Parts the writer intentionally omitted (orphaned pivots,
+/// unusable chart-sheet graph parts) have no written name and are excluded; live content must
+/// survive.
+fn missing_retained_content(
+    expected: &std::collections::BTreeSet<String>,
+    written: &std::collections::HashMap<String, String>,
+    kept: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    for token in expected {
+        if let Some(sheet) = token.strip_prefix("chartsheet:") {
+            if !kept.contains(&format!("chartsheet:{sheet}")) {
+                return Some(token.clone());
+            }
+        } else if let Some(part) = token.strip_prefix("chart:") {
+            let Some(mapped) = written.get(part) else { continue };
+            let mapped = format!("chart:{}", mapped.to_ascii_lowercase());
+            if !kept.contains(&mapped) {
+                return Some(mapped);
+            }
+        } else {
+            let Some(mapped) = written.get(token) else { continue };
+            let mapped = mapped.to_ascii_lowercase();
+            if !kept.contains(&mapped) {
+                return Some(mapped);
+            }
+        }
+    }
+    None
 }
 
 fn attach_model_pivot_inner(

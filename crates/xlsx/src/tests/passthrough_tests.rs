@@ -846,7 +846,7 @@ fn worksheet_xml(value: &str) -> String {
 
 /// Sheets in file order: Data, Chart1 (a chart sheet on Data), More, Spare, Last (a hidden chart
 /// sheet on More, last in the list). "More" has a print area; the active tab is "More".
-fn chartsheet_package() -> Vec<u8> {
+pub(super) fn chartsheet_package() -> Vec<u8> {
     let workbook = format!(
         r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><bookViews><workbookView activeTab="2"/></bookViews><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Chart1" sheetId="2" r:id="rId2"/><sheet name="More" sheetId="3" r:id="rId3"/><sheet name="Spare" sheetId="4" r:id="rId4"/><sheet name="Last" sheetId="9" state="hidden" r:id="rId5"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="2">More!$A$1:$B$2</definedName></definedNames></workbook>"#
     );

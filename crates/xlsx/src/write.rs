@@ -306,6 +306,17 @@ fn validate_xlsx_workbook(wb: &Workbook) -> Result<(), IoError> {
 }
 
 pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, functions: FunctionInfo) -> Result<Vec<u8>, IoError> {
+    Ok(write_xlsx_with_kept_names(wb, kind, book_name, functions)?.0)
+}
+
+/// Writes `wb` and returns the kept-part source → written name mapping alongside the bytes, so
+/// callers can follow retained parts the writer renamed (chart-sheet, drawing, chart parts).
+pub(crate) fn write_xlsx_with_kept_names(
+    wb: &Workbook,
+    kind: XlsxKind,
+    book_name: Option<&str>,
+    functions: FunctionInfo,
+) -> Result<(Vec<u8>, HashMap<String, String>), IoError> {
     // Fail closed: the reader dropped the data model because the part is above the keep limit, so
     // this package can't be written back without losing the model. Refuse before writing anything.
     if let Some(model) = wb.dropped_model.as_ref() {
@@ -489,7 +500,9 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     for (name, data) in &parts {
         zip.add(name, data)?;
     }
-    zip.finish()
+    let bytes = zip.finish()?;
+    let names = out.kept.written_names().clone();
+    Ok((bytes, names))
 }
 
 struct WorkbookHeader<'a> {

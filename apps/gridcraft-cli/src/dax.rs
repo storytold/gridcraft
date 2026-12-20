@@ -302,8 +302,12 @@ fn open_destination_nofollow(target: &std::path::Path) -> std::io::Result<Option
     }
 }
 
-/// Refuses publication when the destination's access policy changed since it was sampled, so an
-/// access revocation made while the temporary file is being written cannot be undone.
+/// Refuses publication when the destination's access policy changed since it was sampled.
+///
+/// The check runs immediately before the rename, but Linux `rename(2)` cannot test mode or ACL:
+/// a policy change made by a concurrent writer between this check and the rename is still
+/// overwritten. Closing that window would require coordinating with every writer of the
+/// destination's policy.
 #[cfg(unix)]
 fn verify_destination_policy(target: &std::path::Path, existing: Option<&ExistingAccess>) -> std::io::Result<()> {
     let now = existing_access(target)?;
@@ -502,8 +506,20 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
         return Err(format!("can't write {path}: {error}"));
     }
     let renamed = std::fs::rename(&source, target);
-    let _ = std::fs::remove_dir(&private_dir);
+    if renamed.is_err() {
+        discard_private_temporary(&temporary, &private_dir);
+    } else {
+        let _ = std::fs::remove_dir(&private_dir);
+    }
     renamed.map_err(|e| format!("can't write {path}: {e}"))
+}
+
+/// Removes the temporary workbook left inside the private directory after a failed publication
+/// attempt, then the directory itself.
+#[cfg(target_os = "linux")]
+fn discard_private_temporary(temporary: &std::path::Path, private_dir: &std::path::Path) {
+    let _ = std::fs::remove_file(temporary);
+    let _ = std::fs::remove_dir(private_dir);
 }
 
 /// Writes `bytes` to a temporary file beside `path`, then renames it over `path`.
@@ -970,6 +986,22 @@ mod tests {
         assert!(error.to_string().contains("access policy changed"), "{error}");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         verify_destination_policy(&path, Some(&existing))?;
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_rename_removes_the_private_temporary() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!("gridcraft-dax-cleanup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let private_dir = private_temp_directory(&directory, std::ffi::OsStr::new("out.xlsx"))?;
+        let temporary = private_dir.join("out.tmp");
+        std::fs::write(&temporary, b"data")?;
+        discard_private_temporary(&temporary, &private_dir);
+        assert!(!temporary.exists(), "the temporary workbook is removed");
+        assert!(!private_dir.exists(), "the private directory is removed once empty");
         std::fs::remove_dir_all(&directory)?;
         Ok(())
     }

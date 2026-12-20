@@ -319,6 +319,13 @@ pub fn write_xlsx_with(wb: &Workbook, kind: XlsxKind, functions: FunctionInfo) -
     write::write_xlsx(wb, kind, functions)
 }
 
+/// [`write_xlsx`] plus the kept-part source → written name mapping, for callers checking that a
+/// rewrite retains content the writer renamed.
+pub(crate) fn write_xlsx_with_kept_names(wb: &Workbook) -> Result<(Vec<u8>, std::collections::HashMap<String, String>), IoError> {
+    let kind = if wb.vba_project.is_some() { XlsxKind::MacroWorkbook } else { XlsxKind::Workbook };
+    write::write_xlsx_with_kept_names(wb, kind, None, FunctionInfo::default())
+}
+
 /// Writes a workbook as the given member of the `.xlsx` family for the file `book_name` (a bare
 /// file name, used for the workbook in a PivotChart's link to its PivotTable).
 pub fn write_xlsx_named(wb: &Workbook, kind: XlsxKind, book_name: &str) -> Result<Vec<u8>, IoError> {

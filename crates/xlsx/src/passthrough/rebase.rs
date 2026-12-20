@@ -64,6 +64,7 @@ impl<'a> SheetKept<'a> {
     /// object shapes.
     pub fn notes_vml(&self, ours: String, name: &str, out: &mut Out) -> String {
         let Some(vml) = self.vml() else { return ours };
+        out.kept.record_name(&vml.name, name);
         self.write_vml_rels(vml, name, out);
         merge_vml(&String::from_utf8_lossy(&vml.data), &ours)
     }
@@ -72,6 +73,7 @@ impl<'a> SheetKept<'a> {
     pub fn lone_vml(&self, rels: &mut Rels, out: &mut Out) -> Option<String> {
         let vml = self.vml()?;
         let name = out.kept.claim(&vml.name);
+        out.kept.record_name(&vml.name, &name);
         out.part(&name, Some(CT_VML), vml.data.to_vec());
         self.write_vml_rels(vml, &name, out);
         Some(rels.add("vmlDrawing", &format!("/{name}")))

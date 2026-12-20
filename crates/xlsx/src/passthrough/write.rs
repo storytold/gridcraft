@@ -104,6 +104,16 @@ impl KeptOut {
     pub(crate) fn claim(&mut self, original: &str) -> String {
         claim_name(&mut self.used, &mut self.n, original)
     }
+
+    /// Records the written name of a kept part that bypasses [`write_parts_named`] (a kept VML).
+    pub(crate) fn record_name(&mut self, original: &str, written: &str) {
+        self.names.entry(normalize(original)).or_insert_with(|| written.to_string());
+    }
+
+    /// Source part name (normalized) → written part name for every kept part emitted so far.
+    pub(crate) fn written_names(&self) -> &HashMap<String, String> {
+        &self.names
+    }
 }
 
 /// [`KeptOut::claim`] over the naming state, so names can be settled before they are committed.
