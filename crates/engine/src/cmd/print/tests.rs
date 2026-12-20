@@ -1704,9 +1704,9 @@ fn hollow_wordart_without_a_card_leaves_the_cell_visible() {
     let page = pdf_pages(&mut s).remove(0);
     assert!(contains(page.as_bytes(), "HOLLOW"), "the WordArt still prints: {page}");
     assert!(contains(page.as_bytes(), "3 Tr"), "the hollow front keeps one logical run: {page}");
-    assert!(contains(page.as_bytes(), "1 Tr"), "its outline is stroked, not filled copies: {page}");
-    assert!(!contains(page.as_bytes(), "0 0 0 rg"), "no filled outline copies in the outline colour: {page}");
-    assert!(contains(page.as_bytes(), "0 0 0 RG"), "the outline is a stroke in that colour: {page}");
+    assert_eq!(page.matches("1 Tr").count(), 1, "one stroke-only outline run: {page}");
+    assert_eq!(page.matches("3 Tr").count(), 1, "one invisible logical front run: {page}");
+    assert!(contains(page.as_bytes(), "0 0 0 RG"), "the outline is stroked in its colour: {page}");
     assert!(!contains(page.as_bytes(), "1 1 1 rg"), "a hollow front with no card keeps the cell visible: {page}");
 }
 
@@ -1750,5 +1750,8 @@ fn zero_depth_wordart_draws_the_projected_card_face() {
     let flat = zero_depth_page(None);
     let turned = zero_depth_page(Some(30.0));
     let fills = |page: &str| page.matches(" f\n").count();
-    assert_eq!(fills(&turned), fills(&flat) + 1, "zero depth still projects the face under the text:\n{turned}");
+    assert_eq!(fills(&turned), fills(&flat), "the projected face replaces the flat one, it is not added");
+    assert_eq!(fills(&turned), 1, "one card face");
+    assert!(contains(flat.as_bytes(), "h f") && contains(turned.as_bytes(), "h f"), "both cards are filled paths");
+    assert_ne!(turned, flat, "the rotated card's path uses projected coordinates");
 }
