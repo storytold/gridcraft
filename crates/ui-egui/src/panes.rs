@@ -66,7 +66,7 @@ fn chart_series_controls(
         point = picked;
         ui.ctx().data_mut(|d| d.insert_temp(key, picked));
     }
-    if page == 0 && point == 0 {
+    if page == 0 && (point == 0 || matches!(chart.kind, ChartKind::Radar | ChartKind::Histogram)) {
         ui.menu_button(crate::widgets::tr(ui, "Series Color…"), |ui| {
             if let Some(color) = crate::widgets::color_palette(ui, &colors, crate::widgets::tr(ui, "Automatic")) {
                 app.run_or_alert("chart.formatSelection", json!({"chart":id,"series":i,"color":if color=="none" {Json::Null}else{json!(color)}}));

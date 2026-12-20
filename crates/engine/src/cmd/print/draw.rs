@@ -884,6 +884,7 @@ mod image_tests {
             alpha: 1.0,
             source: None,
             clip: Some(vec![[10.0, 20.0], [60.0, 20.0], [10.0, 70.0]]),
+            fallback: None,
         };
         let text = String::from_utf8_lossy(&render(&[clipped])).into_owned();
         // The picture and the soft mask built from its polygon are both image objects; the
@@ -904,6 +905,7 @@ mod image_tests {
             alpha: 1.0,
             source: None,
             clip: Some(vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]),
+            fallback: None,
         };
         let text = String::from_utf8_lossy(&render(&[covered])).into_owned();
         assert_eq!(text.matches("/Subtype /Image").count(), 1, "no pixel loses opacity: {text}");

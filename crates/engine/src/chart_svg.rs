@@ -536,6 +536,7 @@ mod tests {
             alpha: 0.4,
             source: None,
             clip: None,
+            fallback: None,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert!(svg.contains("<use href=\"#chart-pic-0\" x=\"10\" y=\"20\" width=\"30\" height=\"40\""), "{svg}");
@@ -558,6 +559,7 @@ mod tests {
             alpha: 1.0,
             source: Some([0.25, 0.0, 0.75, 0.5]),
             clip: None,
+            fallback: None,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert!(svg.contains("href=\"data:image/jpeg;base64,"), "{svg}");
@@ -587,6 +589,7 @@ mod tests {
             alpha: 1.0,
             source: None,
             clip: Some(clip),
+            fallback: None,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert!(svg.contains("<clipPath id=\"img-clip-"), "{svg}");
@@ -613,6 +616,7 @@ mod tests {
             alpha: 1.0,
             source: Some([0.25, 0.0, 0.75, 0.5]),
             clip: Some(vec![[10.0, 20.0], [50.0, 20.0], [30.0, 40.0]]),
+            fallback: None,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert_eq!(svg.matches("<clipPath id=").count(), 2, "{svg}");
@@ -641,6 +645,7 @@ mod tests {
             alpha: 1.0,
             source: None,
             clip: Some(vec![[0.0, 0.0], [1.0, 1.0]]),
+            fallback: None,
         };
         let svg = prims_svg(&[prim], 100.0, 100.0, "");
         assert!(!svg.contains("clipPath"), "two points mask nothing: {svg}");
@@ -649,8 +654,18 @@ mod tests {
     #[test]
     fn tiles_sharing_a_picture_payload_encode_it_once() {
         let data = std::sync::Arc::new(b"shared-picture".to_vec());
-        let tile =
-            |x: f32| Prim::Image { x, y: 0.0, w: 10.0, h: 10.0, data: data.clone(), mime: "image/png".into(), alpha: 1.0, source: None, clip: None };
+        let tile = |x: f32| Prim::Image {
+            x,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            data: data.clone(),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
+            fallback: None,
+        };
         let svg = prims_svg(&[tile(0.0), tile(10.0)], 100.0, 100.0, "");
         assert_eq!(svg.matches("image/png;base64,").count(), 1, "the payload is encoded once: {svg}");
         assert_eq!(svg.matches("<use href=\"#chart-pic-0\"").count(), 2, "both tiles reference it: {svg}");
@@ -668,6 +683,7 @@ mod tests {
             alpha: 1.0,
             source: None,
             clip: None,
+            fallback: None,
         };
         assert_eq!(prims_svg_within(std::slice::from_ref(&prim), 10.0, 10.0, "", "", 1_000), None);
         assert!(prims_svg(&[prim], 10.0, 10.0, "").contains("data:image/png;base64,"));
@@ -716,7 +732,8 @@ mod tests {
     #[test]
     fn each_chart_gets_its_own_svg_ids() {
         let data = std::sync::Arc::new(b"png-bytes".to_vec());
-        let picture = Prim::Image { x: 0.0, y: 0.0, w: 10.0, h: 10.0, data, mime: "image/png".into(), alpha: 1.0, source: None, clip: None };
+        let picture =
+            Prim::Image { x: 0.0, y: 0.0, w: 10.0, h: 10.0, data, mime: "image/png".into(), alpha: 1.0, source: None, clip: None, fallback: None };
         let effects = ChartEffects {
             inner_shadow: Some(ChartShadow { color: Some([255, 0, 0, 255]), distance: Some(1.0), direction: Some(0.0), ..Default::default() }),
             reflection: Some(ChartReflection {
