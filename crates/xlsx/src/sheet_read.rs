@@ -1373,6 +1373,7 @@ mod tests {
             styles: Default::default(),
             persons: Default::default(),
             next_id: 1,
+            sheet_background: false,
             num_fmts: Default::default(),
             cell_pictures: vec![],
             cf_ext_ids: vec![],
