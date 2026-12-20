@@ -177,7 +177,8 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     // those in print too, including when it lies exactly on a page band's top edge. Closed shapes
     // with a zero extent still contribute nothing and stay out.
     let visible = |r: (f64, f64, f64, f64), thin_line: bool| {
-        let vertical = if thin_line { r.1 <= sy1 && r.1 + r.3 >= sy0 } else { r.1 < sy1 && r.1 + r.3 > sy0 };
+        // Top-inclusive, bottom-exclusive: a zero-height line on a band edge prints on one page.
+        let vertical = if thin_line { r.1 <= sy1 && r.1 + r.3 > sy0 } else { r.1 < sy1 && r.1 + r.3 > sy0 };
         r.2 > 0.0 && (r.3 > 0.0 || thin_line) && r.0 < sx1 && r.0 + r.2 > sx0 && vertical
     };
     let place = |r: (f64, f64, f64, f64)| {
@@ -211,16 +212,8 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         .iter()
         .map(|shp| {
             let r = anchor_rect(sh, &shp.anchor);
-            let rotated_3d = shp
-                .format
-                .three_d
-                .as_ref()
-                .and_then(|td| td.scene.as_ref())
-                .and_then(|s| s.camera.rotation.as_ref())
-                .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
-            // An off-page shape's text never reaches this page, so it must not hold page room;
-            // a camera-rotated one keeps its room because it can project into the page.
-            if !rotated_3d && !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+            let thin = matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow);
+            if !projected_bounds(shp, r).map_or_else(|| visible(r, thin), |p| visible(p, false)) {
                 return 0;
             }
             required_text_room(shp, place(r).2, b.scale, b.k)
@@ -228,16 +221,11 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         .sum();
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
-        // A rotated camera projects the card and letters outside the anchor, so the anchor alone
-        // cannot decide whether this shape reaches the page.
-        let rotated_3d = shp
-            .format
-            .three_d
-            .as_ref()
-            .and_then(|td| td.scene.as_ref())
-            .and_then(|s| s.camera.rotation.as_ref())
-            .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
-        if !rotated_3d && !visible(r, matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow)) {
+        // A rotated camera projects the card and letters outside the anchor, so judge the shape
+        // by its projected bounds; a shape whose projection cannot reach the page still skips.
+        let thin = matches!(shp.kind, ShapeKind::Line | ShapeKind::Arrow);
+        let shown = projected_bounds(shp, r).map_or_else(|| visible(r, thin), |p| visible(p, false));
+        if !shown {
             continue;
         }
         let (x, y, w, h) = place(r);
@@ -361,8 +349,19 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             }
         }
         _ => {
-            let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(turn);
-            pg.polygon(&pts, fill, line);
+            // A projected zero-depth card replaces the flat face; painting both leaves the flat
+            // one visible beside the projection.
+            let projected = shp
+                .format
+                .three_d
+                .as_ref()
+                .and_then(|td| td.scene.as_ref())
+                .and_then(|s| s.camera.rotation.as_ref())
+                .is_some_and(|rot| rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0);
+            if !(projected && matches!(shp.kind, ShapeKind::WordArt | ShapeKind::TextBox)) {
+                let pts = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(turn);
+                pg.polygon(&pts, fill, line);
+            }
         }
     }
     // A shape's 3-D form is the card itself: side faces, bevel rim and front from the shared
@@ -577,6 +576,26 @@ fn required_text_room(shp: &gridcraft_model::Shape, w: f32, scale: f32, k: f32) 
     let outlined = fm.text_outline.is_some() || shp.format.three_d.is_some();
     let copies = 1 + usize::from(fm.text_shadow.is_some()) + 8 * usize::from(outlined);
     lines.iter().take(500).map(|l| text_room(&l.text).saturating_mul(copies)).sum()
+}
+
+/// The sheet-space AABB of a 3-D shape's projected card, or `None` without a camera rotation.
+fn projected_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f64)) -> Option<(f64, f64, f64, f64)> {
+    let rot = shp.format.three_d.as_ref()?.scene.as_ref()?.camera.rotation.as_ref()?;
+    if rot.x == 0.0 && rot.y == 0.0 && rot.z == 0.0 {
+        return None;
+    }
+    let (cx, cy) = ((x + w / 2.0) as f32, (y + h / 2.0) as f32);
+    let angle = if shp.rotation.is_finite() { shp.rotation.to_radians() } else { 0.0 };
+    let (sn, cs) = angle.sin_cos();
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for q in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
+        let p = rotate_card([q[0] as f32, q[1] as f32], [cx, cy], (rot.x, rot.y, rot.z));
+        let (dx, dy) = (p[0] - cx, p[1] - cy);
+        let p = [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs];
+        (min_x, min_y) = (min_x.min(p[0]), min_y.min(p[1]));
+        (max_x, max_y) = (max_x.max(p[0]), max_y.max(p[1]));
+    }
+    Some((f64::from(min_x), f64::from(min_y), f64::from(max_x - min_x), f64::from(max_y - min_y)))
 }
 
 /// Rotates a card corner around `center` by the camera rotation, foreshortening the axes the
