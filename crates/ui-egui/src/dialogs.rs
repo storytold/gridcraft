@@ -1306,7 +1306,12 @@ fn pivot_chart_dialog(app: &mut SheetApp) -> Dialog {
     // The value submitted is always the row's numeric `id`: the engine reads a string
     // `pivot` as a name or a cell, so a report named `A1` would be taken for a cell.
     if let Some(pivots) = list.as_array() {
-        let matched = d.values.get("pivot").and_then(|sel| pivots.iter().find(|p| p.get("name") == Some(sel) || p.get("id") == Some(sel)));
+        // A recorded numeric choice is an id: comparing it with a row's name first could match a
+        // row that has no name at all. Ids govern; a name is only for a caller that sent one.
+        let matched = d.values.get("pivot").and_then(|sel| match sel {
+            Json::Number(_) => pivots.iter().find(|p| p.get("id") == Some(sel)),
+            _ => pivots.iter().find(|p| p.get("name") == Some(sel) || p.get("id") == Some(sel)),
+        });
         if let Some(id) = matched.or_else(|| pivots.first()).and_then(|p| p.get("id")).cloned() {
             d.values.insert("pivot".into(), id);
         }
