@@ -205,25 +205,37 @@ impl FilterContext {
         self.filters.insert((table, column), values.into_iter().collect());
     }
 
-    /// Projects tuple proofs onto a replaced column's new key set, preserving the untouched
-    /// coordinates instead of discarding the whole proof.
-    fn restrict_tuple_proofs(&mut self, table: usize, column: usize, keys: &BTreeSet<ScalarKey>) {
+    /// Projects tuple proofs onto a replaced column's new key set. Tuples whose replaced
+    /// coordinate falls outside the new keys are dropped; when that empties the proof the
+    /// replacement is disjoint from the accepted selection, so it is rejected instead of being
+    /// silently widened. Untouched coordinates remain constrained.
+    fn restrict_tuple_proofs(&mut self, table: usize, column: usize, keys: &BTreeSet<ScalarKey>) -> Result<(), EvalError> {
         let allowed: BTreeSet<ScalarKey> = keys.iter().map(folded_key).collect();
         for tuple_filter in &mut self.tuple_filters {
             if tuple_filter.table != table {
                 continue;
             }
-            if let Some(position) = tuple_filter.columns.iter().position(|candidate| *candidate == column) {
-                tuple_filter.tuples = tuple_filter
-                    .tuples
-                    .iter()
-                    .filter(|tuple| tuple.get(position).is_some_and(|key| allowed.contains(&folded_key(key))))
-                    .cloned()
-                    .collect();
+            let Some(position) = tuple_filter.columns.iter().position(|candidate| *candidate == column) else {
+                continue;
+            };
+            let projected: BTreeSet<Vec<ScalarKey>> = tuple_filter
+                .tuples
+                .iter()
+                .filter(|tuple| tuple.get(position).is_some_and(|key| allowed.contains(&folded_key(key))))
+                .map(|tuple| {
+                    let mut coordinates = tuple.clone();
+                    coordinates.remove(position);
+                    coordinates
+                })
+                .collect();
+            if projected.is_empty() {
+                return Err(EvalError::new("CALCULATE table filter over multiple columns of one table needs tuple membership and is not supported"));
             }
+            tuple_filter.columns.remove(position);
+            tuple_filter.tuples = projected;
         }
-        self.tuple_filters
-            .retain(|tuple_filter| tuple_filter.table != table || !tuple_filter.columns.contains(&column) || !tuple_filter.tuples.is_empty());
+        self.tuple_filters.retain(|tuple_filter| !tuple_filter.columns.is_empty());
+        Ok(())
     }
 
     pub fn remove_table(&mut self, table: usize) {
@@ -1948,8 +1960,7 @@ impl<'a> Evaluator<'a> {
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
                 filters.set(table, column, keys.clone());
-                // Project the proof onto the replacing key set, preserving untouched coordinates.
-                filters.restrict_tuple_proofs(table, column, &keys);
+                filters.restrict_tuple_proofs(table, column, &keys)?;
                 Ok(())
             }
             BoundExpr::Binary { op: BinaryOp::In, left, right } => {
@@ -1972,7 +1983,7 @@ impl<'a> Evaluator<'a> {
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
                 filters.set(*table, *column, keys.clone());
-                filters.restrict_tuple_proofs(*table, *column, &keys);
+                filters.restrict_tuple_proofs(*table, *column, &keys)?;
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "USERELATIONSHIP" || spec.name == "CROSSFILTER" => {
