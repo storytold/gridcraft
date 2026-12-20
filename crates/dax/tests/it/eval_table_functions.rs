@@ -88,15 +88,35 @@ fn relationship_model() -> DataModel {
                 columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
                 rows: vec![vec![Scalar::Integer(1)]],
             },
+            ModelTable {
+                name: "Ctx".into(),
+                columns: vec![ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "Weird".into(),
+                columns: vec![ModelColumn { name: "Value".into(), data_type: Some("Double".into()) }],
+                rows: vec![vec![Scalar::Decimal(f64::NAN)]],
+            },
         ],
-        relationships: vec![Relationship {
-            from_table: "Sales".into(),
-            from_column: "ProductId".into(),
-            to_table: "Products".into(),
-            to_column: "Id".into(),
-            bidirectional: false,
-            inactive: false,
-        }],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "ProductId".into(),
+                to_table: "Products".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Other".into(),
+                from_column: "Key".into(),
+                to_table: "Products".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
         measures: vec![],
     };
     model.parse_formulas().expect("model parses");
@@ -159,6 +179,112 @@ fn addcolumns_computed_alias_does_not_become_a_calculate_table_filter() {
     assert_eq!(counted, Scalar::Integer(1));
 }
 
+fn nested_relationship_model() -> DataModel {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Stores".into(),
+                columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "Products".into(),
+                columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "Sales".into(),
+                columns: vec![
+                    ModelColumn { name: "StoreId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "ProductId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(20)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "StoreId".into(),
+                to_table: "Stores".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Sales".into(),
+                from_column: "ProductId".into(),
+                to_table: "Products".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    model
+}
+
+#[test]
+fn related_skips_origins_without_a_mapped_key() {
+    // The frame maps Sales[Amount] (not the relationship key) and Other[Key]; only the Other
+    // origin can reach Products, so RELATED must skip the Sales origin instead of erroring.
+    let model = relationship_model();
+    let related = eval_scalar_in(
+        &model,
+        r#"COUNTROWS(FILTER(TREATAS(SELECTCOLUMNS({10}, "Amount", 10, "Key", 1), Sales[Amount], Other[Key]), RELATED(Products[Name]) = "A"))"#,
+    )
+    .expect("RELATED skips the origin without a mapped key");
+    assert_eq!(related, Scalar::Integer(1));
+}
+
+#[test]
+fn relationship_navigation_rejects_two_mapped_origins() {
+    // Sales[ProductId] and Other[Key] both reach Products; choosing one silently would return
+    // the wrong origin's value, so the evaluator reports the ambiguity instead.
+    let model = relationship_model();
+    let error = eval_scalar_in(
+        &model,
+        r#"SUMX(TREATAS(SELECTCOLUMNS({1}, "ProductId", 1, "Key", 1), Sales[ProductId], Other[Key]), RELATED(Products[Name]))"#,
+    )
+    .expect_err("two mapped origins are ambiguous");
+    assert!(error.contains("ambiguous"), "{error}");
+}
+
+#[test]
+fn related_ignores_filters_on_the_lookup_table() {
+    // CROSSFILTER(..., NONE) stops Products filters from reaching Sales, so ALL(Sales) keeps
+    // every row. RELATED is a row lookup by key and must still return the filtered-out name.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(FILTER(ALL(Sales), RELATED(Products[Name]) = "A")), Products[Name] = "B", CROSSFILTER(Sales[ProductId], Products[Id], NONE))"#,
+    )
+    .expect("RELATED ignores the lookup table's filters");
+    assert_eq!(count, Scalar::Integer(1));
+}
+
+#[test]
+fn relatedtable_uses_every_active_row_frame() {
+    // The outer Stores frame must restrict the related Sales rows as well as the inner
+    // Products frame; otherwise each store iteration counts both stores' rows (2 each, total 4).
+    let model = nested_relationship_model();
+    let count = eval_scalar_in(&model, r#"SUMX(Stores, SUMX(Products, COUNTROWS(RELATEDTABLE(Sales))))"#)
+        .expect("RELATEDTABLE applies every active row frame");
+    assert_eq!(count.to_number(), Some(2.0));
+}
+
+#[test]
+fn treatas_does_not_join_nan_keys() {
+    let model = relationship_model();
+    let count = eval_scalar_in(&model, r#"COUNTROWS(TREATAS(Weird, Weird[Value]))"#).expect("NaN TREATAS");
+    assert!(count.is_blank(), "expected an empty match, got {count:?}");
+}
+
 #[test]
 fn related_and_relatedtable_navigate_from_a_mixed_table_frame() {
     // The TREATAS projection maps Sales[ProductId] and Other[Key] in one row, so the frame has
@@ -167,13 +293,13 @@ fn related_and_relatedtable_navigate_from_a_mixed_table_frame() {
     let model = relationship_model();
     let related = eval_scalar_in(
         &model,
-        r#"COUNTROWS(FILTER(TREATAS(SELECTCOLUMNS({1}, "ProductId", 1, "Key", 1), Sales[ProductId], Other[Key]), RELATED(Products[Name]) = "A"))"#,
+        r#"COUNTROWS(FILTER(TREATAS(SELECTCOLUMNS({1}, "ProductId", 1, "Key", 1), Sales[ProductId], Ctx[Key]), RELATED(Products[Name]) = "A"))"#,
     )
     .expect("RELATED from a mixed frame");
     assert_eq!(related, Scalar::Integer(1));
     let related_table = eval_scalar_in(
         &model,
-        r#"SUMX(TREATAS(SELECTCOLUMNS({1}, "Id", 1, "Key", 1), Products[Id], Other[Key]), SUMX(RELATEDTABLE(Sales), Sales[Amount]))"#,
+        r#"SUMX(TREATAS(SELECTCOLUMNS({1}, "Id", 1, "Key", 1), Products[Id], Ctx[Key]), SUMX(RELATEDTABLE(Sales), Sales[Amount]))"#,
     )
     .expect("RELATEDTABLE from a mixed frame");
     assert_eq!(related_table.to_number(), Some(10.0));

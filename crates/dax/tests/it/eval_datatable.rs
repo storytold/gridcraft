@@ -61,6 +61,17 @@ fn a_cell_that_computes_a_value_is_rejected() {
 }
 
 #[test]
+fn out_of_range_numeric_integer_cells_are_rejected() {
+    // A finite number outside the i64 range must be rejected, not saturated to i64::MAX/MIN.
+    for source in [r#"DATATABLE("A", INTEGER, {{100000000000000000000.0}})"#, r#"DATATABLE("A", INTEGER, {{-100000000000000000000.0}})"#] {
+        let error = eval_table(source).expect_err("outside the INTEGER range");
+        assert!(error.contains("INTEGER"), "{source}: {error}");
+    }
+    let table = eval_table(r#"DATATABLE("A", INTEGER, {{-9223372036854775808.0}})"#).expect("i64::MIN is inclusive");
+    assert_eq!(table.rows[0][0], Scalar::Integer(i64::MIN));
+}
+
+#[test]
 fn datatable_applies_declared_column_types() {
     // Declared types are enforced instead of keeping whatever scalar the cell evaluated to.
     for source in [r#"DATATABLE("A", INTEGER, {{"not a number"}})"#, r#"DATATABLE("A", "INTEGER", {{"not a number"}})"#] {

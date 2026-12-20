@@ -532,6 +532,25 @@ impl<'a> Evaluator<'a> {
         filters
     }
 
+    /// Filter context produced by every active row frame, outermost first.
+    ///
+    /// `transitioned_filters` converts only the innermost frame, which is right for `CALCULATE`
+    /// and measure references. `RELATEDTABLE` inside nested iterators must also honour outer
+    /// rows: a store iterator around a product iterator otherwise counts every store's rows.
+    fn all_row_filters(&self, ctx: &Context) -> FilterContext {
+        let mut filters = ctx.filters.clone();
+        for frame in &ctx.rows {
+            for (index, mapped) in frame.model_columns.iter().enumerate() {
+                if let (Some((table, column)), Some(value)) = (mapped, frame.values.get(index))
+                    && self.model.tables.get(*table).is_some()
+                {
+                    filters.set(*table, *column, [ScalarKey::from(value)]);
+                }
+            }
+        }
+        filters
+    }
+
     pub(crate) fn eval_measure(&self, index: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
         let expr = self.measures.get(index).ok_or_else(|| EvalError::new(format!("measure index {index} is out of range")))?;
         // The binder proves the acyclic chain, but evaluation still recurses per link; cap the
@@ -1109,33 +1128,29 @@ impl<'a> Evaluator<'a> {
             }
             "RELATEDTABLE" => {
                 let argument = args.first().ok_or_else(|| EvalError::new("RELATEDTABLE needs a table"))?;
-                // A plain model table over a row context needs no materialized source table: the
-                // index gives the matching row ids directly.
-                if let BoundExpr::Table(lineage) = argument
-                    && let Some(frame) = ctx.rows.last()
-                {
-                    for frame_table in frame.mapped_tables() {
-                        if let Some(rows) = self.related_table_via_index(*lineage, frame_table, frame, &ctx.filters) {
-                            let columns = self
-                                .model
-                                .tables
-                                .get(*lineage)
-                                .map(|table| table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect())
-                                .unwrap_or_default();
-                            return Ok(TableValue::new(columns, rows).with_lineage(*lineage));
-                        }
-                    }
-                }
-                let table = self.eval_table(argument, ctx)?;
                 let Some(frame) = ctx.rows.last() else {
                     return Err(EvalError::new("RELATEDTABLE needs a row context"));
                 };
                 if frame.model_columns.iter().all(|mapped| mapped.is_none()) {
                     return Err(EvalError::new("RELATEDTABLE needs a row context over a model table"));
                 }
+                // Every active row frame restricts the related rows, and the fallback table
+                // expression must be evaluated under the same restrictions.
+                let filters = self.all_row_filters(ctx);
+                let mut inner = Context {
+                    filters: filters.clone(),
+                    rows: Vec::new(),
+                    vars: ctx.vars.clone(),
+                    grouping_scope: ctx.grouping_scope.clone(),
+                    measure_depth: ctx.measure_depth,
+                };
+                let table = self.eval_table(argument, &mut inner)?;
                 let Some(lineage) = table.lineage else {
                     return Err(EvalError::new("RELATEDTABLE needs a model table"));
                 };
+                // A mixed-table projection has no single lineage; each mapped column names the
+                // table it came from. Exactly one origin may supply the relationship key.
+                let mut candidates: Vec<(usize, &crate::model::Relationship)> = Vec::new();
                 for frame_table in frame.mapped_tables() {
                     for relationship in &self.model.relationships {
                         if relationship.inactive {
@@ -1145,21 +1160,51 @@ impl<'a> Evaluator<'a> {
                         let to = self.model.table_index(&relationship.to_table);
                         // Many-to-one (`Sales` row -> `Products`) and one-to-many (`Products` row ->
                         // `Sales`) both use RELATEDTABLE, so either end can be the current frame.
-                        let (key_column, row_column) = if from == Some(frame_table) && to == Some(lineage) {
-                            (&relationship.from_column, &relationship.to_column)
+                        let key_column = if from == Some(frame_table) && to == Some(lineage) {
+                            &relationship.from_column
                         } else if to == Some(frame_table) && from == Some(lineage) {
-                            (&relationship.to_column, &relationship.from_column)
+                            &relationship.to_column
                         } else {
                             continue;
                         };
-                        let key_col = self.model.column_index(frame_table, key_column).ok_or_else(|| EvalError::new("bad relationship"))?;
-                        let row_col = self.model.column_index(lineage, row_column).ok_or_else(|| EvalError::new("bad relationship"))?;
-                        let key = frame.get_column(frame_table, key_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
-                        let rows = table.rows.iter().filter(|row| row.get(row_col).is_some_and(|value| value.strict_eq(&key))).cloned().collect();
-                        return Ok(TableValue::new(table.columns, rows).with_lineage(lineage));
+                        let Some(key_col) = self.model.column_index(frame_table, key_column) else {
+                            return Err(EvalError::new("bad relationship"));
+                        };
+                        if frame.get_column(frame_table, key_col).is_some() {
+                            candidates.push((frame_table, relationship));
+                            break;
+                        }
                     }
                 }
-                Err(EvalError::new("no active relationship for RELATEDTABLE"))
+                if candidates.len() > 1 {
+                    return Err(EvalError::new("RELATEDTABLE is ambiguous: the row context maps relationship keys from more than one table"));
+                }
+                let Some(&(frame_table, relationship)) = candidates.first() else {
+                    return Err(EvalError::new("no active relationship for RELATEDTABLE"));
+                };
+                // A plain model table over a row context needs no materialized source table: the
+                // index gives the matching row ids directly.
+                if let Some(rows) = self.related_table_via_index(lineage, frame_table, frame, &filters) {
+                    let columns = self
+                        .model
+                        .tables
+                        .get(lineage)
+                        .map(|table| table.columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect())
+                        .unwrap_or_default();
+                    return Ok(TableValue::new(columns, rows).with_lineage(lineage));
+                }
+                let from = self.model.table_index(&relationship.from_table);
+                let to = self.model.table_index(&relationship.to_table);
+                let (key_column, row_column) = if from == Some(frame_table) && to == Some(lineage) {
+                    (&relationship.from_column, &relationship.to_column)
+                } else {
+                    (&relationship.to_column, &relationship.from_column)
+                };
+                let key_col = self.model.column_index(frame_table, key_column).ok_or_else(|| EvalError::new("bad relationship"))?;
+                let row_col = self.model.column_index(lineage, row_column).ok_or_else(|| EvalError::new("bad relationship"))?;
+                let key = frame.get_column(frame_table, key_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
+                let rows = table.rows.iter().filter(|row| row.get(row_col).is_some_and(|value| value.strict_eq(&key))).cloned().collect();
+                Ok(TableValue::new(table.columns, rows).with_lineage(lineage))
             }
             "ALL" | "ALLNOBLANKROW" => {
                 // ALL removes the target's filters from the context it reads the table in; the
@@ -1441,6 +1486,11 @@ impl<'a> Evaluator<'a> {
             let keep = groups.iter().zip(&domains).all(|((table, positions), domain)| {
                 let tuple: Vec<ScalarKey> =
                     positions.iter().map(|(index, _)| folded_key(&ScalarKey::from(row.get(*index).unwrap_or(&Scalar::Blank)))).collect();
+                // A NaN key never joins, matching the relationship paths; without this guard the
+                // direct scan and the domain lookup would both accept a NaN equal to itself.
+                if tuple.iter().any(crate::value::is_nan_key) {
+                    return false;
+                }
                 match domain {
                     Some(domain) => domain.contains(&tuple),
                     None => self.model.tables[*table].rows.iter().any(|target| {
@@ -1533,7 +1583,12 @@ impl<'a> Evaluator<'a> {
                         // Integer text parses directly so values beyond 2^53 stay exact and
                         // out-of-range text is rejected instead of falling back to `f64`.
                         Scalar::String(text) => text.trim().parse::<i64>().ok().map(Scalar::Integer),
-                        _ => evaluated.to_number().filter(|n| n.is_finite()).map(|n| Scalar::Integer(n as i64)),
+                        // Reject finite numbers outside the i64 range instead of saturating;
+                        // the lower bound stays inclusive so `i64::MIN` remains representable.
+                        _ => evaluated
+                            .to_number()
+                            .filter(|n| n.is_finite() && *n >= -9_223_372_036_854_775_808.0 && *n < 9_223_372_036_854_775_808.0)
+                            .map(|n| Scalar::Integer(n as i64)),
                     },
                     DatatableType::Double => evaluated.to_number().map(Scalar::Decimal),
                     DatatableType::Currency => datatable_currency(&evaluated),
@@ -1998,45 +2053,58 @@ impl<'a> Evaluator<'a> {
             return Err(EvalError::new("RELATED needs a row context over a model table"));
         }
         // A mixed-table projection has no single lineage, but each mapped column names the table
-        // it came from; navigate from any of them that carries the relationship key.
+        // it came from. Exactly one origin may supply a relationship key to the requested table;
+        // choosing between two would silently return one origin's value for the other's row.
+        let mut candidates: Vec<(usize, &crate::model::Relationship, usize, usize)> = Vec::new();
         for frame_table in frame.mapped_tables() {
-            if let Some(result) = self.related_via_index(*table, *column, frame_table, frame, &ctx.filters) {
-                return result;
-            }
             for relationship in &self.model.relationships {
                 if relationship.inactive {
                     continue;
                 }
                 let from = self.model.table_index(&relationship.from_table);
                 let to = self.model.table_index(&relationship.to_table);
-                if from == Some(frame_table) && to == Some(*table) {
-                    let from_col =
-                        self.model.column_index(frame_table, &relationship.from_column).ok_or_else(|| EvalError::new("bad relationship"))?;
-                    let to_col = self.model.column_index(*table, &relationship.to_column).ok_or_else(|| EvalError::new("bad relationship"))?;
-                    let key = frame.get_column(frame_table, from_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
-                    let related = self.table(*table, &ctx.filters);
-                    for row in &related.rows {
-                        if row.get(to_col).is_some_and(|value| value.strict_eq(&key)) {
-                            return row.get(*column).cloned().ok_or_else(|| EvalError::new("column is out of range"));
-                        }
-                    }
+                if from != Some(frame_table) || to != Some(*table) {
+                    continue;
                 }
+                let Some(from_col) = self.model.column_index(frame_table, &relationship.from_column) else {
+                    return Err(EvalError::new("bad relationship"));
+                };
+                let Some(to_col) = self.model.column_index(*table, &relationship.to_column) else {
+                    return Err(EvalError::new("bad relationship"));
+                };
+                if frame.get_column(frame_table, from_col).is_some() {
+                    candidates.push((frame_table, relationship, from_col, to_col));
+                    break;
+                }
+            }
+        }
+        if candidates.len() > 1 {
+            return Err(EvalError::new("RELATED is ambiguous: the row context maps relationship keys from more than one table"));
+        }
+        let Some(&(frame_table, _relationship, from_col, to_col)) = candidates.first() else {
+            return Err(EvalError::new("no active relationship for RELATED"));
+        };
+        if let Some(result) = self.related_via_index(*table, *column, frame_table, frame) {
+            return result;
+        }
+        // `RELATED` is a row lookup: filters on the lookup table must not hide the related row.
+        let key = frame.get_column(frame_table, from_col).cloned().ok_or_else(|| EvalError::new("row is out of range"))?;
+        let Some(related) = self.model.tables.get(*table) else {
+            return Err(EvalError::new("RELATED needs a model table"));
+        };
+        for row in &related.rows {
+            if row.get(to_col).is_some_and(|value| value.strict_eq(&key)) {
+                return row.get(*column).cloned().ok_or_else(|| EvalError::new("column is out of range"));
             }
         }
         Err(EvalError::new("no active relationship for RELATED"))
     }
 
-    /// `RELATED` through the relationship index: the frame's key selects related row ids, so the
-    /// related key column is never scanned. `None` keeps the row path, which also reproduces its
-    /// errors (no row context, no active relationship, a key with no match).
-    fn related_via_index(
-        &self,
-        table: usize,
-        column: usize,
-        frame_table: usize,
-        frame: &RowFrame,
-        filters: &FilterContext,
-    ) -> Option<Result<Scalar, EvalError>> {
+    /// `RELATED` through the relationship index: the frame's key selects the related row, so the
+    /// related key column is never scanned. `RELATED` is a row lookup, so filters on the lookup
+    /// table are not applied here. `None` keeps the row path, which also reproduces its errors
+    /// (no row context, no active relationship, a key with no match).
+    fn related_via_index(&self, table: usize, column: usize, frame_table: usize, frame: &RowFrame) -> Option<Result<Scalar, EvalError>> {
         let storage = self.substrate()?;
         for relationship in storage.relationships() {
             if relationship.inactive || relationship.from_table != frame_table || relationship.to_table != table {
@@ -2050,16 +2118,12 @@ impl<'a> Evaluator<'a> {
             }
             let key = ScalarKey::from(key);
             self.bump(|counters| &counters.relationship_lookups);
-            let rows = self.filtered_row_ids(table, filters)?;
-            let found = relationship.rows_to(&key).iter().copied().find(|row| rows.binary_search(row).is_ok());
-            // A matching relationship whose key is absent from the filtered rows falls through to
-            // the next candidate relationship, like the key-column scan does.
-            if let Some(matched) = found
-                && let Some(value) = storage.value(table, column, matched)
-            {
-                self.bump(|counters| &counters.related);
-                self.note_rows(1);
-                return Some(Ok(value));
+            for matched in relationship.rows_to(&key).iter().copied() {
+                if let Some(value) = storage.value(table, column, matched) {
+                    self.bump(|counters| &counters.related);
+                    self.note_rows(1);
+                    return Some(Ok(value));
+                }
             }
         }
         None
