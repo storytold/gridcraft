@@ -36,7 +36,19 @@ impl SheetApp {
     pub(crate) fn selected_chart_font(&self) -> Option<gridcraft_engine::model::ChartTextFormat> {
         let (id, role) = self.chart_font_target()?;
         let doc = self.session.active()?;
-        let mut style = doc.wb.active()?.charts.iter().find(|c| c.id == id)?.format.text_style(role);
+        let chart = doc.wb.active()?.charts.iter().find(|c| c.id == id)?;
+        let mut style = chart.format.text_style(role);
+        // The renderer overlays `data_label_options.text` on the `data_labels` role, so the
+        // ribbon must show that overlay rather than the role alone.
+        if role == "data_labels"
+            && let Some(options) = chart.format.data_label_options.as_ref()
+        {
+            style.name = options.text.name.clone().or(style.name);
+            style.size = options.text.size.or(style.size);
+            style.bold = options.text.bold.or(style.bold);
+            style.italic = options.text.italic.or(style.italic);
+            style.color = options.text.color.or(style.color);
+        }
         style.size.get_or_insert(Self::chart_font_default_size(role));
         style.name.get_or_insert(doc.wb.theme.minor_font.clone());
         Some(style)
