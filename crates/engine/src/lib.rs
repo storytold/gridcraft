@@ -344,33 +344,53 @@ fn trim_to_budget(history: &mut Vec<HistoryEntry>, byte_budget: usize) {
     }
 }
 
-/// Whether `text` (upper case) uses `name` (upper case) as a whole word.
-fn mentions(text: &str, name: &str) -> bool {
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.');
-    text.match_indices(name).any(|(at, _)| {
-        let before = text.get(..at).and_then(|t| t.chars().next_back());
-        let after = text.get(at + name.len()..).and_then(|t| t.chars().next());
-        !word(before) && !word(after)
-    })
+/// A defined name as the evaluator finds it: its scope (`None`: the workbook) and its name, upper case.
+type NameKey = (Option<usize>, String);
+
+/// Whether `e`, written on sheet `from` (`None`: in a workbook-scoped name, whose sheet is not
+/// known), calls WEBSERVICE or uses a name in `hits`. A sheet-scoped name of that spelling wins over
+/// the workbook's, as it does in evaluation. Text that only spells the word (a string, a sheet
+/// name) does not count: the parsed calls and names are inspected.
+fn reaches_web(
+    e: &gridcraft_formula::Expr,
+    from: Option<usize>,
+    defined: &std::collections::HashSet<NameKey>,
+    hits: &std::collections::HashSet<NameKey>,
+) -> bool {
+    use gridcraft_formula::Expr;
+    let mut found = false;
+    e.walk(&mut |x| match x {
+        Expr::Call(n, _) if n == "WEBSERVICE" => found = true,
+        Expr::Name(n) => {
+            let up = n.to_ascii_uppercase();
+            found |= match from {
+                Some(si) if defined.contains(&(Some(si), up.clone())) => hits.contains(&(Some(si), up)),
+                Some(_) => hits.contains(&(None, up)),
+                // Which sheet's name this reads is unknown: any of that spelling counts.
+                None => hits.iter().any(|(_, h)| *h == up),
+            };
+        }
+        _ => {}
+    });
+    found
 }
 
 /// The formula cells of `wb` that reach WEBSERVICE: they call it, or use a defined name that does
-/// (through other names too).
+/// (through other names too, each resolved from the sheet that uses it).
 fn web_formula_cells(wb: &Workbook) -> Vec<calc::Key> {
-    let mut names: Vec<String> = vec![];
-    let reaches = |formula: &str, names: &[String]| {
-        let up = formula.to_ascii_uppercase();
-        up.contains("WEBSERVICE") || names.iter().any(|n| mentions(&up, n))
-    };
+    use std::collections::HashSet;
+    let defs: Vec<(NameKey, Option<gridcraft_formula::Expr>)> =
+        (&wb.names).into_iter().map(|n| ((n.scope, n.name.to_ascii_uppercase()), gridcraft_formula::parse_name(&n.formula).ok())).collect();
+    let defined: HashSet<NameKey> = defs.iter().map(|(k, _)| k.clone()).collect();
+    let mut hits: HashSet<NameKey> = HashSet::new();
     loop {
-        let known = names.len();
-        for n in &wb.names {
-            let name = n.name.to_ascii_uppercase();
-            if !names.contains(&name) && reaches(&n.formula, &names) {
-                names.push(name);
+        let known = hits.len();
+        for (key, expr) in &defs {
+            if !hits.contains(key) && expr.as_ref().is_some_and(|e| reaches_web(e, key.0, &defined, &hits)) {
+                hits.insert(key.clone());
             }
         }
-        if names.len() == known {
+        if hits.len() == known {
             break;
         }
     }
@@ -378,7 +398,7 @@ fn web_formula_cells(wb: &Workbook) -> Vec<calc::Key> {
     for (si, s) in wb.sheets.iter().enumerate() {
         let Some(used) = s.used_range() else { continue };
         for (at, c) in s.cells.iter_range(used) {
-            if c.formula.as_ref().is_some_and(|f| reaches(&f.text, &names)) {
+            if c.formula.as_ref().and_then(|f| f.with_expr(|e| reaches_web(e, Some(si), &defined, &hits))).unwrap_or(false) {
                 cells.push((si, at));
             }
         }

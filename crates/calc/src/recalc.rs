@@ -41,6 +41,15 @@ use pass_host::{PassHost, spills_as_before};
 use saved_formulas::SavedFormula;
 pub use saved_formulas::SavedFormulaReason;
 
+/// Which dynamic formulas a dirty-set walk adds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dynamic {
+    /// Those that can read cells no graph edge names ([`Calc::recalc_cells`]).
+    Reading,
+    /// All of them, as every edit does.
+    All,
+}
+
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]
 pub struct Calc {
@@ -55,6 +64,9 @@ pub struct Calc {
     web: Option<std::sync::Arc<dyn gridcraft_functions::WebFetcher>>,
     /// [`Calc::recalc_all`] has run.
     full_pass: bool,
+    /// A [`Calc::recalc_cells`] pass is running: its spill rounds recalculate only the dynamic
+    /// formulas that can read cells no graph edge names (see [`Dynamic::Reading`]).
+    selective: bool,
     /// Which anchors held a spill when the current calculation started (see [`Standing`]).
     standing: Standing,
     /// The cells whose value is `#SPILL!`, kept so that finding the formulas an emptied cell or a
@@ -180,6 +192,7 @@ impl Default for Calc {
             last_recalc_cells: 0,
             web: None,
             full_pass: false,
+            selective: false,
             standing: Standing::default(),
             spill_errors: SpillErrors::default(),
             name_areas: 0,
@@ -685,23 +698,41 @@ impl Calc {
     }
 
     /// Recalculates `cells`, whose formulas and graph entries are as they were, and the formulas
-    /// that depend on them. Unlike [`Calc::cells_changed`] it leaves out the dynamic formulas
-    /// (INDIRECT, OFFSET, volatile ones) that every edit recalculates, so nothing unrelated moves.
-    /// In manual calculation only the cells themselves are evaluated.
+    /// that depend on them. Of the dynamic formulas that every edit recalculates it takes only
+    /// those that can read a cell no graph edge names (INDIRECT, OFFSET, names that resolve late),
+    /// since one of them may read what changed; formulas whose only dynamic part is a clock or
+    /// random function (`=RAND()`, `=NOW()+A1`) have static edges for everything they read, so
+    /// they stay out and nothing unrelated moves, also through the rounds a spill needs. In manual
+    /// calculation only the cells themselves are evaluated.
     pub fn recalc_cells(&mut self, wb: &mut Workbook, cells: &[Key]) {
         let own: Vec<Key> = cells.iter().copied().filter(|k| self.graph.nodes.contains_key(k)).collect();
-        let dirty = if wb.calc.mode == CalcMode::Manual { own } else { self.closure(wb, &own, &[], false) };
+        let dirty = if wb.calc.mode == CalcMode::Manual { own } else { self.closure(wb, &own, &[], Dynamic::Reading) };
+        self.selective = true;
         self.run_and_resolve(wb, dirty, false, None);
+        self.selective = false;
+    }
+
+    /// Whether the dynamic formula at `k` may read cells no graph edge names. Clock and random
+    /// functions mark a formula dynamic but read no cell, so with those calls turned into SUM
+    /// (their arguments stay) the formula is still dynamic only if something else makes it so.
+    fn reads_dynamically(wb: &Workbook, k: Key) -> bool {
+        let Some(formula) = wb.sheet(k.0).and_then(|sh| sh.cells.get(k.1)).and_then(|c| c.formula.as_ref()) else { return true };
+        let Some(expr) = formula.expr() else { return true };
+        let masked = expr.map(&mut |e| match e {
+            Expr::Call(n, args) if matches!(n.as_str(), "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | "RANDARRAY") => Expr::Call("SUM".into(), args),
+            other => other,
+        });
+        precedents_with(wb, k.0, &masked, &mut NameCache::default()).1
     }
 
     /// The formulas to recalculate after `seeds` and every cell of `areas` changed: the seeds
     /// that are formulas, and everything that reads them, directly or through other formulas.
     fn dirty_closure(&self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)]) -> Vec<Key> {
-        self.closure(wb, seeds, areas, true)
+        self.closure(wb, seeds, areas, if self.selective { Dynamic::Reading } else { Dynamic::All })
     }
 
-    /// [`Calc::dirty_closure`], and with `dynamic`, every dynamic formula and what reads it too.
-    fn closure(&self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)], dynamic: bool) -> Vec<Key> {
+    /// [`Calc::dirty_closure`], and with `dynamic` the dynamic formulas it names and what reads them too.
+    fn closure(&self, wb: &Workbook, seeds: &[Key], areas: &[(usize, RangeRef)], dynamic: Dynamic) -> Vec<Key> {
         let mut seen: HashSet<Key> = HashSet::default();
         let mut queue: VecDeque<Key> = VecDeque::new();
         // Each range-index entry is listed once in the whole walk: many changed cells under one
@@ -737,11 +768,9 @@ impl Calc {
                 }
             }
         }
-        if dynamic {
-            for k in &self.graph.dynamic {
-                if seen.insert(*k) {
-                    queue.push_back(*k);
-                }
+        for k in &self.graph.dynamic {
+            if (dynamic == Dynamic::All || Self::reads_dynamically(wb, *k)) && seen.insert(*k) {
+                queue.push_back(*k);
             }
         }
         while let Some(k) = queue.pop_front() {
@@ -840,7 +869,7 @@ impl Calc {
             // a spill area before it was laid out: they are evaluated once more.
             if dynamic_again && !spills.is_empty() {
                 dynamic_again = false;
-                spill_changes.extend(self.graph.dynamic.iter().copied());
+                spill_changes.extend(self.graph.dynamic.iter().copied().filter(|&k| !self.selective || Self::reads_dynamically(wb, k)));
             }
             if full {
                 // Everything was already evaluated once; spill dependents need another pass.

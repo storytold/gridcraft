@@ -20,6 +20,7 @@ impl WebFetcher for CannedWeb {
             "https://api.test/huge" => Some("x".repeat(32_768)),
             "https://api.test/limit" => Some("y".repeat(32_767)),
             "https://api.test/empty" => Some(String::new()),
+            "https://api.test/list" => Some("a,b".into()),
             _ => None,
         }
     }
@@ -126,7 +127,8 @@ fn from_saved_documents_keep_their_values() {
 }
 
 /// Only the formulas that reach WEBSERVICE are calculated when a document opens: an unused name
-/// that mentions it, and unrelated formulas (dynamic ones included), are left alone.
+/// that mentions it, and unrelated formulas (volatile ones included), are left alone. INDIRECT and
+/// OFFSET are calculated too, since either may read a fetched cell.
 #[test]
 fn opening_calculates_only_formulas_that_reach_webservice() {
     let mut writer = Session::new();
@@ -155,5 +157,85 @@ fn opening_calculates_only_formulas_that_reach_webservice() {
     s.add_document(d);
     assert_eq!(value(&s, "A1"), Value::from("hello"));
     assert_eq!(value(&s, "A3"), rand_before, "RAND() must not be recalculated by the open-time pass");
-    assert_eq!(s.doc().unwrap().calc.last_recalc_cells, 1, "only the WEBSERVICE cell is calculated");
+    // The WEBSERVICE cell and the two formulas that may read it through a computed reference.
+    assert_eq!(s.doc().unwrap().calc.last_recalc_cells, 3, "RAND() and unrelated formulas are not calculated");
+}
+
+/// A document for `writer`'s workbook as an open would build it, before a session adds it.
+fn document(writer: &Session, title: &str) -> DocState {
+    DocState::new((*writer.doc().unwrap().wb).clone(), None, title.into(), Trust::FromFile)
+}
+
+fn cell_of(d: &DocState, cell: &str) -> Value {
+    d.wb.sheet(0).unwrap().value(CellRef::parse(cell).unwrap())
+}
+
+fn session_with_fetcher() -> Session {
+    let mut s = Session::new();
+    s.set_web_fetcher(Some(Arc::new(CannedWeb)));
+    s
+}
+
+/// A formula that reads a fetched cell through INDIRECT has no graph edge to it, so it is
+/// recalculated too; a volatile formula that reads nothing dynamically is not.
+#[test]
+fn opening_recalculates_dynamic_readers_of_fetched_cells() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "=WEBSERVICE(\"https://api.test/hello\")");
+    set(&mut w, "C1", "=INDIRECT(\"A1\")");
+    set(&mut w, "C2", "=RAND()");
+    let d = document(&w, "indirect");
+    let rand = cell_of(&d, "C2");
+    let mut s = session_with_fetcher();
+    s.add_document(d);
+    assert_eq!(value(&s, "A1"), Value::from("hello"));
+    assert_eq!(value(&s, "C1"), Value::from("hello"));
+    assert_eq!(value(&s, "C2"), rand);
+}
+
+/// A response that spills brings more rounds of calculation, which still leave out unrelated
+/// volatile formulas.
+#[test]
+fn opening_a_spilled_response_leaves_unrelated_volatile_formulas_alone() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "=TEXTSPLIT(WEBSERVICE(\"https://api.test/list\"),\",\")");
+    set(&mut w, "A5", "=RAND()");
+    let d = document(&w, "spill");
+    let rand = cell_of(&d, "A5");
+    let mut s = session_with_fetcher();
+    s.add_document(d);
+    assert_eq!(value(&s, "A1"), Value::from("a"));
+    assert_eq!(value(&s, "B1"), Value::from("b"));
+    assert_eq!(value(&s, "A5"), rand, "RAND() must not move in the spill rounds");
+}
+
+/// Only calls and names are looked at, not text that spells WEBSERVICE.
+#[test]
+fn opening_ignores_text_that_only_spells_webservice() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    set(&mut w, "A1", "=RAND()+N(\"WEBSERVICE\")");
+    let d = document(&w, "literal");
+    let rand = cell_of(&d, "A1");
+    let mut s = session_with_fetcher();
+    s.add_document(d);
+    assert_eq!(value(&s, "A1"), rand);
+}
+
+/// A sheet-scoped name wins over a workbook name of the same spelling, as in evaluation: a cell
+/// using it is selected only when the name it resolves to reaches WEBSERVICE.
+#[test]
+fn opening_resolves_names_from_the_sheet_that_uses_them() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    w.execute("formulas.defineName", json!({"name": "Remote", "refersTo": "=WEBSERVICE(\"https://api.test/hello\")"})).unwrap();
+    w.execute("formulas.defineName", json!({"name": "Remote", "scope": "Sheet1", "refersTo": "=RAND()"})).unwrap();
+    set(&mut w, "A1", "=Remote");
+    let d = document(&w, "scoped");
+    let local = cell_of(&d, "A1");
+    let mut s = session_with_fetcher();
+    s.add_document(d);
+    assert_eq!(value(&s, "A1"), local, "the sheet's own RAND() name must not be recalculated");
 }
