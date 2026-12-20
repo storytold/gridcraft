@@ -113,6 +113,11 @@ pub(crate) fn set_line(format: &mut ChartFormat, element: ChartElement, color: [
             if series.line_width.is_none_or(|w| w <= 0.0) {
                 series.line_width = Some(2.25);
             }
+            // Bar and area writers draw their outline from `border_width`; line and scatter
+            // writers use `line_width`, so setting both keeps the choice for every series kind.
+            if series.border_width.is_none_or(|w| w <= 0.0) {
+                series.border_width = series.line_width;
+            }
             series.no_line = false;
         }
         ChartElement::XAxis => {
@@ -246,7 +251,7 @@ mod tests {
             let widths = match element {
                 ChartElement::ChartArea => vec![format.chart_area.border_width],
                 ChartElement::PlotArea => vec![format.plot_area.border_width],
-                ChartElement::Series(i) => vec![format.series.get(&i).and_then(|s| s.line_width)],
+                ChartElement::Series(i) => vec![format.series.get(&i).and_then(|s| s.line_width), format.series.get(&i).and_then(|s| s.border_width)],
                 ChartElement::XAxis => vec![format.x_axis.line.width],
                 ChartElement::YAxis => vec![format.y_axis.line.width],
                 ChartElement::Gridlines => vec![format.horizontal_gridline.width, format.vertical_gridline.width],

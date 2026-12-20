@@ -663,9 +663,16 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
 /// series ranges it was drawn between.
 fn owned(ctx: Ctx, w: f32, h: f32) -> Drawing {
     let (prims, kept) = finalize_mapped(ctx.out, w, h);
+    // Ranges are emitted in draw order; sort once and binary-search so a drawing with one range
+    // per primitive stays O(P log P) rather than quadratic.
+    let mut ranges = ctx.series_ranges;
+    ranges.sort_unstable_by_key(|range| range.0);
     let owners = kept
         .iter()
-        .map(|&before| ctx.series_ranges.iter().find(|&&(from, to, _)| before >= from && before < to).map(|&(_, _, series)| series))
+        .map(|&before| {
+            let after = ranges.partition_point(|range| range.0 <= before);
+            after.checked_sub(1).and_then(|i| ranges.get(i)).filter(|range| before < range.1).map(|range| range.2)
+        })
         .collect();
     let ticks = kept.iter().enumerate().filter_map(|(after, before)| ctx.ticks.contains(before).then_some(after)).collect();
     Drawing { prims, owners, ticks }
