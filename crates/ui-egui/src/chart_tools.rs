@@ -75,16 +75,11 @@ pub(crate) fn reset_data_labels(format: &mut ChartFormat) {
 
 /// Clears only the series-local surface properties whose chart-wide value changed.
 fn clear_changed_surface(old: &ChartSurface, new: &ChartSurface, local: &mut ChartSurface) {
-    if old.fill != new.fill {
+    // The fill family is one choice: changing any member must clear the whole local family.
+    if old.fill != new.fill || old.gradient != new.gradient || old.pattern != new.pattern || old.picture != new.picture {
         local.fill = None;
-    }
-    if old.gradient != new.gradient {
         local.gradient = None;
-    }
-    if old.pattern != new.pattern {
         local.pattern = None;
-    }
-    if old.picture != new.picture {
         local.picture = None;
     }
     if old.border != new.border {
@@ -121,16 +116,11 @@ fn clear_changed_text(old: &ChartTextFormat, new: &ChartTextFormat, local: &mut 
     if old.size != new.size {
         local.size = None;
     }
-    if old.color != new.color {
+    // The text fill family is one choice: changing any member clears the whole local family.
+    if old.color != new.color || old.gradient != new.gradient || old.pattern != new.pattern || old.picture != new.picture {
         local.color = None;
-    }
-    if old.gradient != new.gradient {
         local.gradient = None;
-    }
-    if old.pattern != new.pattern {
         local.pattern = None;
-    }
-    if old.picture != new.picture {
         local.picture = None;
     }
     if old.bold != new.bold {
