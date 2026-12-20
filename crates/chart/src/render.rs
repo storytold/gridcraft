@@ -358,7 +358,8 @@ impl Ctx<'_> {
         let style = self.label_style(Some(label));
         let size = style.size.unwrap_or(LABEL_SIZE);
         let text = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
-        self.tw_weight(&text, size, style.bold.unwrap_or(false))
+        let text = self.tw_weight(&text, size, style.bold.unwrap_or(false));
+        if label.legend_key { text + (size * 0.85).max(1.0) + 2.0 } else { text }
     }
 
     #[allow(clippy::too_many_arguments)]
