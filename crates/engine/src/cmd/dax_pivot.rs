@@ -1007,13 +1007,16 @@ fn normalize_formula(text: &str) -> String {
                     '[' => ']',
                     _ => '"',
                 };
-                out.push(character.to_ascii_lowercase());
+                // DAX names are case-insensitive, but a double-quoted string literal is data:
+                // `"US"` and `"us"` are different measures.
+                let fold = |text: &str| if character == '"' { text.to_string() } else { text.to_ascii_lowercase() };
+                out.push_str(&fold(&character.to_string()));
                 while let Some(next) = chars.next() {
-                    out.push(next.to_ascii_lowercase());
+                    out.push_str(&fold(&next.to_string()));
                     if next == close {
                         if chars.peek() == Some(&close) {
                             if let Some(escaped) = chars.next() {
-                                out.push(escaped.to_ascii_lowercase());
+                                out.push_str(&fold(&escaped.to_string()));
                             }
                         } else {
                             break;
@@ -1628,11 +1631,26 @@ fn same_scalar(left: &Scalar, right: &Scalar) -> bool {
         (Scalar::Blank, Scalar::Blank) => true,
         (Scalar::Boolean(left), Scalar::Boolean(right)) => left == right,
         (Scalar::String(left), Scalar::String(right)) => left == right,
+        // Integers are exact: converting two Int64 values to f64 first would merge values above
+        // 2^53 (9007199254740992 and 9007199254740993).
+        (Scalar::Integer(left), Scalar::Integer(right)) => left == right,
+        (Scalar::Currency(left), Scalar::Currency(right)) => left == right,
+        (Scalar::DateTime(left), Scalar::DateTime(right)) => left == right,
+        (Scalar::Decimal(left), Scalar::Decimal(right)) => left == right,
+        (Scalar::Integer(integer), Scalar::Decimal(decimal)) | (Scalar::Decimal(decimal), Scalar::Integer(integer)) => {
+            decimal_is_exact_integer(*decimal, *integer)
+        }
         _ => match (scalar_number(left), scalar_number(right)) {
             (Some(left), Some(right)) => left == right,
             _ => false,
         },
     }
+}
+
+/// Whether `decimal` is exactly the integer `integer`: finite, integral, in `i64` range and
+/// losslessly castable. `decimal as i64` saturates, so the range check comes first.
+fn decimal_is_exact_integer(decimal: f64, integer: i64) -> bool {
+    decimal.is_finite() && decimal.fract() == 0.0 && decimal >= i64::MIN as f64 && decimal < 9_223_372_036_854_775_808.0 && decimal as i64 == integer
 }
 
 /// A numeric model scalar as a number for comparing two representations of the same value.
@@ -2173,6 +2191,40 @@ mod tests {
         };
         assert!(model_matches_embedded(&model, &embedded(1_000_000_000)), "equal large integers match");
         assert!(!model_matches_embedded(&model, &embedded(1_000_000_001)), "large integers differing by one do not");
+    }
+
+    #[test]
+    fn integers_beyond_f64_precision_compare_exactly_when_binding() {
+        let model = |amount: i64| DataModel {
+            tables: vec![gridcraft_dax::model::ModelTable {
+                name: "Sales".into(),
+                columns: vec![ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(amount)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        let embedded = |amount: i64| gridcraft_dax::model_file::ModelData {
+            tables: vec![gridcraft_dax::model_file::ModelTableData {
+                name: "Sales".into(),
+                visible: true,
+                columns: vec![gridcraft_dax::model_file::ModelColumnData {
+                    name: "Amount".into(),
+                    data_type: "Int64".into(),
+                    values: vec![Scalar::Integer(amount)],
+                }],
+            }],
+            ..Default::default()
+        };
+        assert!(!model_matches_embedded(&model(9_007_199_254_740_993), &embedded(9_007_199_254_740_992)));
+        assert!(!model_matches_embedded(&model(9_007_199_254_740_992), &embedded(9_007_199_254_740_993)));
+        assert!(model_matches_embedded(&model(9_007_199_254_740_993), &embedded(9_007_199_254_740_993)));
+    }
+
+    #[test]
+    fn measure_formula_identity_preserves_string_literal_case() {
+        assert_ne!(normalize_formula(r#""US""#), normalize_formula(r#""us""#), "string literals are data, not names");
+        assert_eq!(normalize_formula("SUM(Sales[Amount])"), normalize_formula("sum(sales[amount])"), "names stay case-insensitive");
     }
 
     #[test]
