@@ -128,6 +128,26 @@ fn a_column_type_rollback_waits_for_a_later_table_replacement() {
     assert_eq!(state["tables"][0]["rows"], json!(2), "the original rows returned");
 }
 
+/// A same-layout load restores its rows without taking back a later document's column type
+/// (CodeRabbit, #3412).
+#[test]
+fn a_same_layout_load_restores_rows_under_a_later_column_type() {
+    let mut s = Session::new();
+    s.new_workbook();
+    load(&mut s, SALES);
+    let a = s.group_begin("A").expect("group A");
+    load(
+        &mut s,
+        r#"{"tables":[{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["North",30]]}],"relationships":[],"measures":[]}"#,
+    );
+    s.new_workbook();
+    s.execute("dataModel.setColumnType", json!({"table": "Sales", "column": "Amount", "data_type": "Decimal"})).expect("B sets Decimal");
+    s.group_rollback(a).expect("roll back A");
+    let state = status(&mut s);
+    assert_eq!(state["tables"][0]["rows"], json!(2), "A's load put its original rows back");
+    assert_eq!(column(&state, "Sales", "Amount")["type"], json!("Decimal"), "B's later column type stayed");
+}
+
 /// A load's rollback does not delete a table a surviving relationship still references, and a
 /// later load of an equal model owns the model write (CodeRabbit, #3412).
 #[test]

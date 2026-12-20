@@ -1678,6 +1678,14 @@ pub fn attach_model_pivot(
     Ok(())
 }
 
+/// Whether a kept sheet relationship names the PivotTable definition part (an external or
+/// non-PivotTable relationship to that path must not make the sheet the report's owner).
+pub(crate) fn sheet_owns_pivot_table(rel: &PreservedRel, table_part: &str) -> bool {
+    !rel.external
+        && rel.rel_type.rsplit('/').next() == Some(REL_PIVOT_TABLE)
+        && crate::package::normalize(&rel.target) == crate::package::normalize(table_part)
+}
+
 /// Clears the cells a kept PivotTable definition previously wrote, on the sheet that relates it.
 fn clear_previous_report(wb: &mut Workbook, table_part: &str, _fallback_sheet: usize) -> Result<(), IoError> {
     let Some(part) = kept_part(wb, table_part) else { return Ok(()) };
@@ -1695,10 +1703,7 @@ fn clear_previous_report(wb: &mut Workbook, table_part: &str, _fallback_sheet: u
         return Err(IoError::TooLarge(format!("the previous PivotTable report has more than {MAX_REPORT_CELLS} cells")));
     }
     let Some(owner) = wb.sheets.iter().position(|sheet| {
-        sheet
-            .preserved
-            .as_deref()
-            .is_some_and(|preserved| preserved.rels.iter().any(|rel| crate::package::normalize(&rel.target) == crate::package::normalize(table_part)))
+        sheet.preserved.as_deref().is_some_and(|preserved| preserved.rels.iter().any(|rel| sheet_owns_pivot_table(rel, table_part)))
     }) else {
         return Ok(());
     };

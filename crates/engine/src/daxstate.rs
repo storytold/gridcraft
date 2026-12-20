@@ -22,7 +22,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gridcraft_dax::model::ModelMetadata;
-use gridcraft_dax::{DataModel, Expr, Measure, ModelTable, Relationship};
+use gridcraft_dax::{DataModel, Expr, Measure, ModelTable, Relationship, Scalar};
 
 use crate::cmd::dax::{ColumnFilter, ModelView, TableSort, TableView};
 
@@ -35,6 +35,8 @@ enum Key {
     /// The whole metadata, for the same reason (a load adds or drops tables and columns).
     Metadata,
     Table(String),
+    /// One table's inline rows, independently of its columns and their types.
+    TableRows(String),
     /// The order of the model's tables (surviving tables moved by a load).
     TableOrder,
     /// The order of the model's measures.
@@ -102,6 +104,7 @@ enum Entity {
     Model(Option<DataModel>),
     Metadata(ModelMetadata),
     Table(Option<ModelTable>),
+    TableRows(Option<Vec<Vec<Scalar>>>),
     TableOrder(Vec<String>),
     MeasureOrder(Vec<String>),
     RelationshipOrder(Vec<RelKey>),
@@ -163,7 +166,9 @@ pub(crate) struct Writes {
 /// has none.
 fn table_of(key: &Key) -> Option<&str> {
     match key {
-        Key::Table(t) | Key::ColumnType(t, _) | Key::ColumnHidden(t, _) | Key::ColumnSummarize(t, _) | Key::TableDate(t) => Some(t),
+        Key::Table(t) | Key::TableRows(t) | Key::ColumnType(t, _) | Key::ColumnHidden(t, _) | Key::ColumnSummarize(t, _) | Key::TableDate(t) => {
+            Some(t)
+        }
         _ => None,
     }
 }
@@ -182,6 +187,7 @@ fn is_child_key(key: &Key) -> bool {
     matches!(
         key,
         Key::Table(_)
+            | Key::TableRows(_)
             | Key::TableOrder
             | Key::MeasureOrder
             | Key::RelationshipOrder
@@ -512,6 +518,23 @@ impl Writes {
                 None
             }
             Key::Metadata => self.child_blocker(change),
+            Key::TableRows(name) => {
+                if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
+                    return Some(blocker);
+                }
+                if let Some(blocker) = self.parent_blocker(change, &Key::Table(name.clone())) {
+                    return Some(blocker);
+                }
+                if let Entity::TableRows(Some(rows)) = &change.before
+                    && let Some(model) = model.as_ref()
+                {
+                    let Some(table) = model.table_index(name) else { return Some(Blocker::Superseded) };
+                    if rows.iter().any(|row| row.len() != model.tables[table].columns.len()) {
+                        return Some(Blocker::Superseded);
+                    }
+                }
+                None
+            }
             Key::Table(name) => {
                 if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
                     return Some(blocker);
@@ -1011,6 +1034,14 @@ fn model_entities(before: &DataModel, after: &DataModel, out: &mut Vec<Change>) 
                     continue;
                 }
                 if same_table_shape(was, is) {
+                    if was.rows != is.rows {
+                        changed.push(Change::new(
+                            Key::TableRows(name.clone()),
+                            Entity::TableRows(Some(was.rows.clone())),
+                            Entity::TableRows(Some(is.rows.clone())),
+                            at,
+                        ));
+                    }
                     column_types(&name, was, is, &mut changed);
                 } else {
                     changed.push(Change::new(Key::Table(name), Entity::Table(Some(was.clone())), Entity::Table(Some(is.clone())), at));
@@ -1114,13 +1145,10 @@ fn relative_order_changed<T: PartialEq>(before: &[T], after: &[T]) -> bool {
     before_common != after_common
 }
 
-/// A table whose columns and rows are the same on both sides: only their declared types can have
-/// changed, and each is a change of its own.
+/// A table whose columns are the same on both sides: its rows and each declared type can change
+/// independently, so each is a change of its own.
 fn same_table_shape(was: &ModelTable, is: &ModelTable) -> bool {
-    was.name == is.name
-        && was.rows == is.rows
-        && was.columns.len() == is.columns.len()
-        && was.columns.iter().zip(&is.columns).all(|(was, is)| was.name == is.name)
+    was.name == is.name && was.columns.len() == is.columns.len() && was.columns.iter().zip(&is.columns).all(|(was, is)| was.name == is.name)
 }
 
 /// Appends a change for every column of a same-shape table whose declared type differs.
@@ -1311,6 +1339,11 @@ fn read(model: &Option<DataModel>, metadata: &ModelMetadata, view: &ModelView, k
             let model = model.as_ref()?;
             Entity::Table(model.table_index(name).map(|index| model.tables[index].clone()))
         }
+        Key::TableRows(name) => {
+            let model = model.as_ref()?;
+            let table = model.table_index(name)?;
+            Entity::TableRows(Some(model.tables[table].rows.clone()))
+        }
         Key::TableOrder => {
             let model = model.as_ref()?;
             Entity::TableOrder(model.tables.iter().map(|table| table.name.clone()).collect())
@@ -1383,6 +1416,13 @@ fn write(model: &mut Option<DataModel>, metadata: &mut ModelMetadata, view: &mut
                     model.tables.remove(index);
                 }
                 (None, None) => {}
+            }
+        }
+        (Key::TableRows(name), Entity::TableRows(rows)) => {
+            let Some(model) = model.as_mut() else { return };
+            let Some(table) = model.table_index(name) else { return };
+            if let Some(rows) = rows {
+                model.tables[table].rows = rows;
             }
         }
         (Key::TableOrder, Entity::TableOrder(names)) => {

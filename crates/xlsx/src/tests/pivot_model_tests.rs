@@ -483,6 +483,20 @@ fn an_existing_model_connection_id_wins() {
 }
 
 #[test]
+fn only_an_internal_pivot_table_relationship_owns_the_report() {
+    let rel = |kind: &str, external: bool| PreservedRel {
+        id: "rId1".into(),
+        rel_type: format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"),
+        target: "xl/pivotTables/pivotTable1.xml".into(),
+        external,
+    };
+    assert!(crate::pivot_model::sheet_owns_pivot_table(&rel("pivotTable", false), "xl/pivotTables/pivotTable1.xml"));
+    assert!(!crate::pivot_model::sheet_owns_pivot_table(&rel("pivotTable", true), "xl/pivotTables/pivotTable1.xml"));
+    assert!(!crate::pivot_model::sheet_owns_pivot_table(&rel("hyperlink", false), "xl/pivotTables/pivotTable1.xml"));
+    assert!(!crate::pivot_model::sheet_owns_pivot_table(&rel("pivotTable", false), "xl/pivotTables/pivotTable2.xml"));
+}
+
+#[test]
 fn empty_workbooks_read_as_no_model_pivots() {
     let bytes = write_xlsx(&Workbook::new()).unwrap();
     let (pivots, report) = read_model_pivots(&bytes).unwrap();
