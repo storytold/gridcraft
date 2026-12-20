@@ -349,6 +349,14 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
             if range.count() > MAX_CELLS {
                 return Err(BridgeError::invalid_argument("setNumberFormats range is too large"));
             }
+            // Validate the whole matrix before the first write: a bad entry must not leave the
+            // earlier cells changed when the script catches the error.
+            for row in &rows {
+                let Some(row) = row.as_array() else { return Err(BridgeError::invalid_argument("setNumberFormats takes rows of formats")) };
+                if row.iter().any(|code| !code.is_string()) {
+                    return Err(BridgeError::invalid_argument("a number format is text"));
+                }
+            }
             let sheet = sheet_name(s, params)?;
             for (ri, row) in rows.iter().enumerate() {
                 let Some(row) = row.as_array() else { return Err(BridgeError::invalid_argument("setNumberFormats takes rows of formats")) };
@@ -402,8 +410,9 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "Range.merge" => {
             let range = parse_range(params)?;
+            let across = params.get("across").and_then(Json::as_bool).unwrap_or(false);
             let sheet = sheet_name(s, params)?;
-            command(s, "home.mergeCells", json!({"sheet": sheet, "range": range.a1()}))?;
+            command(s, if across { "home.mergeAcross" } else { "home.mergeCells" }, json!({"sheet": sheet, "range": range.a1()}))?;
             Ok(Json::Null)
         }
         "Range.unmerge" => {

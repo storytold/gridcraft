@@ -54,6 +54,8 @@ struct Open {
     control: bool,
     /// The `(` that follows `for`: inside it `of` is the for-of separator, not an identifier.
     for_header: bool,
+    /// A `{` that opened a statement block (not an object literal).
+    block: bool,
 }
 
 struct Scan {
@@ -90,6 +92,8 @@ struct Scan {
     word_gap: bool,
     /// The last significant character closed a control condition's `)`.
     after_control: bool,
+    /// The last significant character closed a statement block, so a `/` starts a statement.
+    after_statement: bool,
     saw_code: bool,
 }
 
@@ -121,6 +125,7 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         word_property: false,
         word_gap: false,
         after_control: false,
+        after_statement: false,
         saw_code: false,
     };
     s.run()?;
@@ -159,6 +164,9 @@ impl Scan {
         self.previous = Some(c);
         if c != ')' {
             self.after_control = false;
+        }
+        if c != '}' {
+            self.after_statement = false;
         }
         if c.is_alphanumeric() || c == '_' || c == '$' {
             if self.word_gap || self.word.is_empty() {
@@ -243,6 +251,7 @@ impl Scan {
                             return_mode: Mode::Template,
                             control: false,
                             for_header: false,
+                            block: false,
                         });
                         self.mode = Mode::Normal;
                         self.note('{');
@@ -306,7 +315,7 @@ impl Scan {
                 self.previous,
                 &self.word,
                 self.postfix,
-                self.after_control,
+                self.after_control || self.after_statement,
                 self.word_property,
                 self.word == "of" && self.open.iter().any(|o| o.for_header),
             ) =>
@@ -331,16 +340,20 @@ impl Scan {
                 self.bump();
                 let control = c == '(' && !self.word_property && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
                 let for_header = c == '(' && self.word == "for";
-                self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal, control, for_header });
+                let block = c == '{'
+                    && (self.previous.is_none_or(|p| matches!(p, ')' | ';' | '{' | '}'))
+                        || matches!(self.word.as_str(), "else" | "do" | "try" | "finally"));
+                self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal, control, for_header, block });
                 self.saw_code = true;
                 self.note(c);
             }
             ')' | ']' | '}' => {
                 self.bump();
                 self.saw_code = true;
-                let control = self.close(c, line, column)?;
+                let (control, _block) = self.close(c, line, column)?;
                 self.note(c);
                 self.after_control = c == ')' && control;
+                self.after_statement = c == '}';
             }
             _ => {
                 self.bump();
@@ -357,7 +370,7 @@ impl Scan {
         Ok(())
     }
 
-    fn close(&mut self, c: char, line: u32, column: u32) -> Result<bool, SyntaxError> {
+    fn close(&mut self, c: char, line: u32, column: u32) -> Result<(bool, bool), SyntaxError> {
         let Some(top) = self.open.pop() else {
             return Err(SyntaxError::new(format!("`{c}` closes nothing"), line, column));
         };
@@ -373,7 +386,7 @@ impl Scan {
             self.mode = top.return_mode;
             self.note('}');
         }
-        Ok(top.ch == '(' && top.control)
+        Ok((top.ch == '(' && top.control, top.ch == '}' && top.block))
     }
 
     fn finish(&mut self) -> Result<(), SyntaxError> {
@@ -456,6 +469,8 @@ mod tests {
         assert!(check("const of = 4; function main() { const n = of/*gap*/ / 2; }").is_ok());
         // In a for-of header `of` separates the binding from an iterable expression.
         assert!(check("function main(){ for (const s of /\"/.exec(\"x\") || []) {} }").is_ok());
+        // A statement block may be followed by a regex statement.
+        assert!(check("function main(){ if(true) {} /\"/.test(\"x\"); }").is_ok());
     }
 
     #[test]

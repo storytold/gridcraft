@@ -628,8 +628,8 @@ class Range {
   clear(applyTo?: string): void {
     bridge("Range.clear", this.params({ applyTo: applyTo ?? "All" }));
   }
-  merge(): void {
-    bridge("Range.merge", this.params({}));
+  merge(across?: boolean): void {
+    bridge("Range.merge", this.params({ across: !!across }));
   }
   unmerge(): void {
     bridge("Range.unmerge", this.params({}));
