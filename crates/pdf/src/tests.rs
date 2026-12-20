@@ -1476,6 +1476,28 @@ fn indic_text_is_shaped_in_an_embedded_face() {
 }
 
 #[test]
+fn a_character_the_indic_face_lacks_is_reported_missing() {
+    let text = "ગુજરાતી";
+    if !arabic::shaped(Font::Helvetica, text) {
+        return;
+    }
+    // A Gujarati-block character the face has no glyph for (an unassigned one, if need be).
+    let Some(lacking) =
+        (0x0a80..=0x0aff).filter_map(char::from_u32).find(|&ch| arabic::glyph_id(arabic::Script::Gujarati, Font::Helvetica, ch).is_none())
+    else {
+        return;
+    };
+    let mut doc = PdfDoc::new();
+    doc.add_page(600.0, 300.0).text(30.0, 70.0, 20.0, Font::Helvetica, [0, 0, 0], text);
+    assert!(!doc.missing_indic_font(), "the face draws all of {text}");
+    let with_lacking = format!("{text}{lacking}");
+    let mut doc = PdfDoc::new();
+    doc.add_page(600.0, 300.0).text(30.0, 70.0, 20.0, Font::Helvetica, [0, 0, 0], &with_lacking);
+    assert!(doc.missing_indic_font(), "U+{:04X} falls back to the standard fonts, so the export warns", lacking as u32);
+    check_xref(&doc.finish().unwrap()).unwrap();
+}
+
+#[test]
 fn indic_text_keeps_latin_in_the_standard_font_and_is_drawn_bold() {
     let text = "Total कुल 12";
     if !arabic::shaped(Font::Helvetica, text) {

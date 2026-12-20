@@ -186,10 +186,24 @@ pub(crate) fn shaping(font: Font, text: &str) -> Shaping {
     for script in scripts(text) {
         match face(script, bold(font)) {
             Ok(None) => shaping.missing |= script.bit(),
-            Ok(Some(_)) | Err(_) => shaping.shaped = true,
+            Ok(Some(face)) => {
+                shaping.shaped = true;
+                // A character the face lacks is drawn by the standard fonts as a missing glyph.
+                if !covers(face, script, text) {
+                    shaping.missing |= script.bit();
+                }
+            }
+            Err(_) => shaping.shaped = true,
         }
     }
     shaping
+}
+
+/// Whether `face` draws every character of `script` in `text`.
+fn covers(face: &Face, script: Script, text: &str) -> bool {
+    let Ok(raw) = face.font() else { return false };
+    let charmap = raw.charmap();
+    text.chars().filter(|&ch| Script::of(ch) == Some(script)).all(|ch| charmap.map(ch).is_some())
 }
 
 pub(crate) fn shaped(font: Font, text: &str) -> bool {
@@ -626,11 +640,15 @@ pub(crate) fn vertical_extents(font: Font, text: &str, direction: TextDirection)
                 let (bottom, top) = if let Some(bounds) = raw.glyph_metrics(Size::new(1000.0), location).bounds(id.into()) {
                     (bounds.y_min, bounds.y_max)
                 } else {
-                    let glyph = raw.outline_glyphs().get(id.into()).ok_or_else(|| Error(format!("Missing {} PDF glyph outline", script.name())))?;
+                    // A glyph that can't be drawn is left blank (see `Subset::insert`) and adds no height.
                     let mut pen = Pen::default();
-                    glyph
-                        .draw(DrawSettings::unhinted(Size::new(1000.0), location), &mut pen)
-                        .map_err(|e| Error(format!("Cannot measure {} PDF glyph: {e}", script.name())))?;
+                    let drawn = raw
+                        .outline_glyphs()
+                        .get(id.into())
+                        .is_some_and(|glyph| glyph.draw(DrawSettings::unhinted(Size::new(1000.0), location), &mut pen).is_ok());
+                    if !drawn {
+                        pen = Pen::default();
+                    }
                     if pen.full {
                         return Err(Error(format!("{} PDF glyph exceeds the outline size limit", script.name())));
                     }
@@ -720,6 +738,8 @@ pub(crate) struct Subset {
     pub(crate) uses_cid: bool,
     /// The faces (by [`Font::index`]) whose Latin Extended-A font some text on the page used.
     pub(crate) uses_ext: [bool; FONT_COUNT],
+    /// Scripts (a [`Script::bit`] mask) with a glyph whose outline couldn't be drawn, left blank.
+    pub(crate) missing: u8,
 }
 
 struct Glyph {
@@ -751,15 +771,18 @@ impl Subset {
         let face = loaded_face(script, font)?;
         let raw = face.font()?;
         let location = skrifa::instance::LocationRef::new(face.instance.coords());
-        let glyph = raw.outline_glyphs().get(id.into()).ok_or_else(|| Error(format!("Missing {} PDF glyph outline", script.name())))?;
-        let width = raw
-            .glyph_metrics(Size::new(1000.0), location)
-            .advance_width(id.into())
-            .ok_or_else(|| Error(format!("Missing {} PDF glyph width", script.name())))?;
+        let width = raw.glyph_metrics(Size::new(1000.0), location).advance_width(id.into()).unwrap_or(0.0);
         let mut pen = Pen { shear: if italic(font) { 0.212_556_56 } else { 0.0 }, ..Default::default() };
-        glyph
-            .draw(DrawSettings::unhinted(Size::new(1000.0), location), &mut pen)
-            .map_err(|e| Error(format!("Cannot draw {} PDF glyph: {e}", script.name())))?;
+        // A glyph the face can't draw is left blank, keeping its advance, and its script is
+        // reported missing: one damaged glyph doesn't stop the rest of the document.
+        let drawn = raw
+            .outline_glyphs()
+            .get(id.into())
+            .is_some_and(|glyph| glyph.draw(DrawSettings::unhinted(Size::new(1000.0), location), &mut pen).is_ok());
+        if !drawn {
+            pen = Pen::default();
+            self.missing |= script.bit();
+        }
         if pen.full || self.bytes.saturating_add(pen.path.len()).saturating_add(source.len().saturating_mul(2)) > MAX_SUBSET_BYTES {
             return Err(Error("Shaped PDF outlines exceed the page size limit".into()));
         }

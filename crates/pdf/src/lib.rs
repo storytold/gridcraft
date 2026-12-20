@@ -1247,17 +1247,17 @@ impl PdfDoc {
         Some(page)
     }
 
-    /// Whether some Arabic text was set in the standard and CID fonts, which have no Arabic glyphs,
-    /// because no Arabic face was found for its weight.
+    /// Whether some Arabic text could not be drawn: no Arabic face was found for its weight, the
+    /// face lacks one of its characters, or a glyph's outline couldn't be read.
     pub fn missing_arabic_font(&self) -> bool {
-        self.pages.iter().any(|page| arabic::Script::Arabic.in_mask(page.missing_scripts))
+        self.pages.iter().any(|page| arabic::Script::Arabic.in_mask(page.missing_scripts | page.arabic.missing))
     }
 
-    /// Whether some Devanagari or Gujarati text was set in the standard and CID fonts, which have
-    /// no glyphs for it, because no face for its script and weight was found.
+    /// Whether some Devanagari or Gujarati text could not be drawn: no face for its script and
+    /// weight was found, the face lacks one of its characters, or a glyph's outline couldn't be read.
     pub fn missing_indic_font(&self) -> bool {
         let indic = [arabic::Script::Devanagari, arabic::Script::Gujarati];
-        self.pages.iter().any(|page| indic.into_iter().any(|script| script.in_mask(page.missing_scripts)))
+        self.pages.iter().any(|page| indic.into_iter().any(|script| script.in_mask(page.missing_scripts | page.arabic.missing)))
     }
 
     /// Serializes the document. A document without pages gets one blank Letter page.
