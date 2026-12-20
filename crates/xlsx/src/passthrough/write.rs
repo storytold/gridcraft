@@ -456,26 +456,57 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         .filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]))
         .map(|r| normalize(&r.target))
         .collect();
-    // A PivotTable can name its cache only by the workbook's `cacheId`.
-    let cache_of_id: HashMap<u32, String> = p
-        .elements
-        .iter()
-        .filter(|e| e.slot == "pivotCache")
-        .filter_map(|e| {
-            let x = xml::parse(e.xml.as_bytes()).ok()?;
-            let rel = p.rels.iter().find(|r| Some(r.id.as_str()) == x.attr("id"))?;
-            Some((x.attr_u32("cacheId")?, normalize(&rel.target)))
-        })
-        .collect();
+    // Cache registrations, in both the per-cache `pivotCache` slot and the whole
+    // `<pivotCaches>` element. A PivotTable can name its cache only by the workbook's `cacheId`
+    // (#3412).
+    let registered: HashMap<u32, String> = {
+        let mut out: HashMap<u32, String> = HashMap::new();
+        for element in p.elements.iter().filter(|e| e.slot == "pivotCache") {
+            let Ok(x) = xml::parse(element.xml.as_bytes()) else { continue };
+            if let (Some(id), Some(rel)) = (x.attr_u32("cacheId"), x.attr("id").and_then(|rid| p.rels.iter().find(|r| r.id == rid))) {
+                out.insert(id, normalize(&rel.target));
+            }
+        }
+        for element in p.elements.iter().filter(|e| e.slot == "pivotCaches") {
+            let Ok(x) = xml::parse(element.xml.as_bytes()) else { continue };
+            for cache in x.children.iter().filter(|child| child.name == "pivotCache") {
+                if let (Some(id), Some(rel)) = (cache.attr_u32("cacheId"), cache.attr("id").and_then(|rid| p.rels.iter().find(|r| r.id == rid))) {
+                    out.insert(id, normalize(&rel.target));
+                }
+            }
+        }
+        out
+    };
     used_caches.extend(
         sheet_parts()
             .filter(|part| part.content_type == CT_PIVOT_TABLE)
             .filter_map(|part| xml::parse(&part.data).ok()?.attr_u32("cacheId"))
-            .filter_map(|id| cache_of_id.get(&id).cloned()),
+            .filter_map(|id| registered.get(&id).cloned()),
     );
-    // Data-model PivotTables attach a whole `<pivotCaches>` element to the workbook's kept
-    // content (#3412). Their caches are in use as surely as those named by a sheet's PivotTable,
-    // and they join the one `<pivotCaches>` element the writer emits below.
+    // Data-model PivotTables attach their definitions to the workbook and relate them from a
+    // sheet. Only a definition a surviving sheet still relates is in use; an orphaned one is
+    // dropped, and its cache goes too unless another pivot uses it (CodeRabbit, #3412).
+    let sheet_pivot_targets: HashSet<String> = wb
+        .sheets
+        .iter()
+        .filter_map(|s| s.preserved.as_deref())
+        .flat_map(|q| q.rels.iter())
+        .filter(|r| !r.external && is_kind(r, &["pivotTable"]))
+        .map(|r| normalize(&r.target))
+        .collect();
+    let live_model_pivots: Vec<&PreservedPart> =
+        p.parts.iter().filter(|part| part.content_type == CT_PIVOT_TABLE && sheet_pivot_targets.contains(&normalize(&part.name))).collect();
+    used_caches.extend(
+        live_model_pivots.iter().filter_map(|part| xml::parse(&part.data).ok()?.attr_u32("cacheId")).filter_map(|id| registered.get(&id).cloned()),
+    );
+    let orphan_model_pivots: HashSet<String> = p
+        .parts
+        .iter()
+        .filter(|part| part.content_type == CT_PIVOT_TABLE && !sheet_pivot_targets.contains(&normalize(&part.name)))
+        .map(|part| normalize(&part.name))
+        .collect();
+    // The registrations of the caches live model pivots still use; an orphan's registration is
+    // not emitted (CodeRabbit, #3412).
     let model_caches: Vec<(u32, String)> = p
         .elements
         .iter()
@@ -484,8 +515,8 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         .flat_map(|x| x.children)
         .filter(|x| x.name == "pivotCache")
         .filter_map(|x| Some((x.attr_u32("cacheId")?, x.attr("id")?.to_string())))
+        .filter(|(_, rid)| p.rels.iter().find(|r| &r.id == rid).is_some_and(|r| used_caches.contains(&normalize(&r.target))))
         .collect();
-    used_caches.extend(model_caches.iter().filter_map(|(_, rid)| p.rels.iter().find(|r| &r.id == rid).map(|r| normalize(&r.target))));
     let unused_caches: Vec<&PreservedRel> =
         p.rels.iter().filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]) && !used_caches.contains(&normalize(&r.target))).collect();
     let mut dropped_ids: HashSet<&str> = dropped.iter().map(|s| s.rel_id.as_str()).collect();
@@ -499,7 +530,8 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             gone.remove(&n);
         }
     }
-    let parts: Vec<PreservedPart> = p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name))).cloned().collect();
+    let parts: Vec<PreservedPart> =
+        p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name)) && !orphan_model_pivots.contains(&normalize(&q.name))).cloned().collect();
     let rels: Vec<PreservedRel> = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).cloned().collect();
     let names = write_parts(out, &parts);
     let ids = attach(wb_rels, &rels, &names);

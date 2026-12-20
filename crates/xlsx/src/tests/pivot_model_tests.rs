@@ -11,8 +11,8 @@ use gridcraft_model::{Cell, PivotField, PivotFunc, PivotTable, PivotValue, Sheet
 use super::minimal;
 use crate::{
     IoError, ModelPivotColumn, ModelPivotDataType, ModelPivotFieldRef, ModelPivotFilter, ModelPivotLayout, ModelPivotMeasure, ModelPivotRelationship,
-    ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_model_pivots, read_xlsx, write_model_pivot,
-    write_xlsx,
+    ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_kept_model_pivots, read_model_pivots, read_xlsx,
+    write_model_pivot, write_xlsx,
 };
 use gridcraft_model::preserved::{Preserved, PreservedPart, PreservedRel, PreservedXml};
 
@@ -574,7 +574,12 @@ fn deeply_nested_pivot_xml_is_refused() {
     for _ in 0..600 {
         cache.push_str("<a>");
     }
+    for _ in 0..600 {
+        cache.push_str("</a>");
+    }
     cache.push_str("</pivotCacheDefinition>");
+    let shallow = r#"<?xml version="1.0"?><pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><a></a></pivotCacheDefinition>"#;
+    assert!(crate::xml::parse(shallow.as_bytes()).is_ok(), "the shallow fixture is well formed, so only depth can be rejected");
     let sheet_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/></Relationships>"#;
     let table_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/></Relationships>"#;
     let table = r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="P" cacheId="1"><location ref="A3"/></pivotTableDefinition>"#;
@@ -591,23 +596,41 @@ fn deeply_nested_pivot_xml_is_refused() {
 #[allow(clippy::type_complexity)] // Each case carries the mutation that makes the spec invalid.
 #[test]
 fn invalid_specs_are_refused_before_anything_is_written() {
-    let mutations: Vec<(&str, Box<dyn Fn(&mut ModelPivotSpec)>)> = vec![
-        ("unknown column", Box::new(|s| s.row_fields.push(field("Sales", "Nope")))),
-        ("twice on an axis", Box::new(|s| s.column_fields.push(field("Sales", "Region")))),
+    let mutations: Vec<(&str, &str, Box<dyn Fn(&mut ModelPivotSpec)>)> = vec![
         (
+            "unknown column",
+            "unknown column",
+            // Keep the member list aligned so the unknown-column check, not the length check,
+            // is the one under test (CodeRabbit, #3412).
+            Box::new(|s| {
+                s.row_fields.push(field("Sales", "Nope"));
+                s.row_members.push(vec![ModelPivotScalar::Text("x".into())]);
+            }),
+        ),
+        (
+            "twice on an axis",
+            "more than one axis",
+            Box::new(|s| {
+                s.column_fields.push(field("Sales", "Region"));
+                s.column_members.push(vec![ModelPivotScalar::Text("x".into())]);
+            }),
+        ),
+        (
+            "not a declared measure",
             "not a declared measure",
             Box::new(|s| s.values.push(ModelPivotValue { measure: "Nope".into(), caption: String::new(), number_format: None })),
         ),
-        ("no name", Box::new(|s| s.name = "  ".into())),
-        ("filter on an axis", Box::new(|s| s.filters[0].field = field("Sales", "Region"))),
-        ("filter keeps nothing", Box::new(|s| s.filters[0].allowed.clear())),
+        ("no name", "needs a name", Box::new(|s| s.name = "  ".into())),
+        ("filter on an axis", "both as a page filter and on an axis", Box::new(|s| s.filters[0].field = field("Sales", "Region"))),
+        ("filter keeps nothing", "keeps no values", Box::new(|s| s.filters[0].allowed.clear())),
     ];
-    for (why, change) in mutations {
+    for (why, expected, change) in mutations {
         let mut wb = workbook();
         let mut spec = spec();
         change(&mut spec);
         let err = write_model_pivot(&mut wb, "Pivot", at("A1"), &spec, &report(), None).expect_err(why);
         assert!(matches!(err, IoError::Format(_)), "{why}: {err:?}");
+        assert!(err.to_string().contains(expected), "{why}: {err}");
         // The workbook is untouched: no cell, no kept content.
         assert_eq!(wb.sheet(1).map(|s| s.value(at("A1"))), Some(Value::default()), "{why}");
         assert!(wb.preserved.is_none(), "{why}");
@@ -766,6 +789,93 @@ fn axis_fields_are_marked_all_drilled() {
     let data = table.split("dataField=\"1\"").nth(1).expect("a data field");
     let tag = data.split('>').next().unwrap_or_default();
     assert!(!tag.contains("allDrilled"), "a data field must not be allDrilled: {tag}");
+}
+
+#[test]
+fn a_member_value_containing_the_delimiter_round_trips() {
+    let mut spec = spec();
+    spec.filters[0].allowed = vec![ModelPivotScalar::Text("A.&[B".into())];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    assert_eq!(pivots[0].spec.filters[0].allowed, vec![ModelPivotScalar::Text("A.&[B".into())], "the delimiter inside the member is data");
+}
+
+#[test]
+fn each_value_field_keeps_its_own_caption() {
+    let mut spec = spec();
+    spec.values = vec![
+        ModelPivotValue { measure: "Total Amount".into(), caption: "Actual".into(), number_format: None },
+        ModelPivotValue { measure: "Total Amount".into(), caption: "Comparison".into(), number_format: None },
+    ];
+    let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let (pivots, _) = read_model_pivots(&bytes).unwrap();
+    let captions: Vec<&str> = pivots[0].spec.values.iter().map(|value| value.caption.as_str()).collect();
+    assert_eq!(captions, ["Actual", "Comparison"], "both values share the measure but keep their captions");
+}
+
+#[test]
+fn a_worksheet_pivot_with_the_same_name_is_a_conflict() {
+    let mut wb = workbook();
+    wb.sheet_mut(1).expect("Pivot sheet").pivots.push(PivotTable { name: "ModelPivot".into(), ..PivotTable::default() });
+    let err = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect_err("the name belongs to a worksheet pivot");
+    assert!(matches!(err, IoError::Format(_)), "{err:?}");
+    assert!(err.to_string().contains("worksheet PivotTable"), "{err}");
+    assert_eq!(wb.sheet(1).map(|sheet| sheet.value(at("A3"))), Some(Value::default()), "neither pivot changed");
+}
+
+#[test]
+fn a_reapplied_pivot_clears_the_cells_it_no_longer_owns() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let smaller = vec![vec![Value::text("Segment")], vec![Value::text("Region")]];
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &smaller, None).unwrap();
+    let sheet = wb.sheet(1).expect("Pivot sheet");
+    assert_eq!(sheet.value(at("A4")), Value::text("Region"), "the new report is written");
+    assert_eq!(sheet.value(at("A5")), Value::default(), "the old data rows are cleared");
+    assert_eq!(sheet.value(at("A7")), Value::default(), "the old report footprint is cleared");
+}
+
+#[test]
+fn a_failed_save_leaves_the_workbook_unchanged() {
+    let mut wb = workbook();
+    wb.sheets.push(Arc::new(Sheet::new("Bad/Name")));
+    let err = write_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect_err("the invalid sheet name fails serialization");
+    assert!(matches!(err, IoError::Format(_)), "{err:?}");
+    assert_eq!(wb.sheet(1).map(|sheet| sheet.value(at("A3"))), Some(Value::default()), "no report cells were committed");
+    assert!(wb.preserved.is_none(), "no pivot parts were committed");
+}
+
+#[test]
+fn a_flagged_model_connection_is_reused() {
+    let mut wb = workbook();
+    let kept = r#"<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connection id="7" name="Local Model" type="5"><extLst><ext uri="{DE250136-89BD-433C-8126-D09CA5730AF9}" xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"><x15:connection id="" model="1"/></ext></extLst></connection></connections>"#;
+    wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
+        parts: vec![gridcraft_model::PreservedPart {
+            name: "xl/connections.xml".into(),
+            content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
+            data: Arc::from(kept.as_bytes().to_vec()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut spec = spec();
+    spec.connection_id = 3;
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let parts = entries(&write_xlsx(&wb).unwrap());
+    let cache = text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml");
+    assert!(cache.contains("connectionId=\"7\""), "the flagged model connection keeps its id: {cache}");
+}
+
+#[test]
+fn kept_model_pivots_read_the_model_metadata() {
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+    let (pivots, warnings) = read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(pivots.len(), 1, "{:?}", warnings.warnings);
+    let read = &pivots[0].spec;
+    assert_eq!(read.relationships, relationships(), "relationships come from the kept dataModel extension");
+    let sales = read.tables.iter().find(|table| table.name == "Sales").expect("Sales table");
+    assert_eq!(sales.connection, "WorksheetConnection_book.xlsx!Sales", "connection names come from the kept extension");
 }
 
 #[test]
