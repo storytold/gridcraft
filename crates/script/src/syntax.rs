@@ -212,10 +212,10 @@ impl Scan {
             self.word_property = false;
             self.word_gap = false;
         }
-        if c == '=' {
-            if let Some(open) = self.open.iter_mut().rev().find(|o| o.for_header) {
-                open.for_assign = true;
-            }
+        if c == '='
+            && let Some(open) = self.open.iter_mut().rev().find(|o| o.for_header)
+        {
+            open.for_assign = true;
         }
         if matches!(c, ';' | '{') {
             self.statement_start = true;
