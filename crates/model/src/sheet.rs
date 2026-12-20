@@ -203,8 +203,9 @@ pub struct Sheet {
     pub images: Vec<Image>,
     /// The sheet background picture (Page Layout › Background), named by its id in `images`. The
     /// field is the background's identity: the picture's description stays the person's text and
-    /// clearing a background leaves ordinary pictures alone, whatever their description says.
-    #[serde(default)]
+    /// clearing a background leaves ordinary pictures alone, whatever their description says. A
+    /// sheet without one writes no field, so a workbook with no background keeps its saved form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<u32>,
     pub shapes: Vec<Shape>,
     pub sparklines: Vec<Sparkline>,
