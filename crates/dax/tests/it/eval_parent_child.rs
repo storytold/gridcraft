@@ -311,6 +311,9 @@ mod inner {
         // A parent of a different type than its ID is rejected as well.
         let error = table(vec![vec![Scalar::Integer(1), Scalar::String("root".into())]], "Int64", "String").expect_err("mixed types");
         assert!(error.contains("like the ID"), "{error}");
+        // The declared column types must agree even when every parent is BLANK.
+        let error = table(vec![vec![Scalar::Integer(1), Scalar::Blank]], "Int64", "String").expect_err("mismatched declared types");
+        assert!(error.contains("like the ID"), "{error}");
         // Text hierarchies stay valid.
         let paths = build_paths(
             vec![vec![Scalar::String("child".into()), Scalar::String("root".into())], vec![Scalar::String("root".into()), Scalar::Blank]],

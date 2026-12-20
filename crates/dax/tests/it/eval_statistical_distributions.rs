@@ -541,4 +541,53 @@ mod inner {
         close(number("CONFIDENCE.T(5e-324, 5e-324, 2)"), 0.450_158_158_078_553_1);
         close(number("CONFIDENCE.T(5e-324, 1e-323, 2)"), 0.900_316_316_157_106_2);
     }
+
+    #[test]
+    fn beta_inv_keeps_relative_accuracy_for_subnormal_roots() {
+        // An absolute tolerance floor accepted a bracket ~1e-315 wide for a root of 1e-320.
+        let root = number("BETA.INV(1e-320, 1, 1)");
+        assert!(root.is_finite() && (root / 1e-320 - 1.0).abs() < 1e-3, "BETA.INV(1e-320) = {root:e}");
+    }
+
+    #[test]
+    fn t_inv_2t_solves_subnormal_probabilities_in_log_tail_space() {
+        // Halving 5e-324 underflowed to zero and returned the underflow boundary instead of the
+        // quantile (about 6e107 for three degrees of freedom).
+        let quantile = number("T.INV.2T(5e-324, 3)");
+        assert!(quantile.is_finite() && quantile > 4e107 && quantile < 2e108, "T.INV.2T(5e-324, 3) = {quantile:e}");
+        let width = number("CONFIDENCE.T(5e-324, 1, 4)");
+        assert!(width.is_finite() && width > 2e107 && width < 1e108, "CONFIDENCE.T(5e-324, 1, 4) = {width:e}");
+    }
+
+    #[test]
+    fn linest_preserves_the_standard_error_of_tiny_residuals() {
+        // Squaring residuals around 1e-200 underflowed to zero, reporting StandardError = 0.
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "TinyResidual".into(),
+                columns: vec![
+                    ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Decimal(0.0), Scalar::Decimal(0.0)],
+                    vec![Scalar::Decimal(1.0), Scalar::Decimal(1e-200)],
+                    vec![Scalar::Decimal(2.0), Scalar::Decimal(3e-200)],
+                ],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let expr = parse_expression("LINEST(TinyResidual[Y], TinyResidual[X])").expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("LINEST evaluates");
+        let standard_error = cell(&table, "StandardError");
+        let expected = 4.082_482_904_64e-201;
+        assert!(
+            standard_error.is_finite() && (standard_error / expected - 1.0).abs() < 0.05,
+            "StandardError = {standard_error:e}, expected {expected:e}"
+        );
+    }
 }

@@ -331,7 +331,13 @@ fn confidence_t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         }
         return decimal("CONFIDENCE.T", confidence_width(t_inv_upper(alpha / 2.0, 1.0), standard_deviation, size));
     }
-    decimal("CONFIDENCE.T", confidence_width(t_inv_upper(alpha / 2.0, size - 1.0), standard_deviation, size))
+    let freedom = size - 1.0;
+    let quantile = if alpha < 2.0 * f64::MIN_POSITIVE {
+        t_inv_upper_log_tail(alpha.ln() - std::f64::consts::LN_2, freedom)
+    } else {
+        t_inv_upper(alpha / 2.0, freedom)
+    };
+    decimal("CONFIDENCE.T", confidence_width(quantile, standard_deviation, size))
 }
 
 /// `quantile * standard_deviation / sqrt(size)`, scaling the deviation first when the direct
@@ -525,7 +531,13 @@ fn t_inv_2t(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     if probability == 1.0 {
         return Ok(Scalar::Decimal(0.0));
     }
-    let value = t_inv_upper(probability / 2.0, freedom);
+    let value = if probability < 2.0 * f64::MIN_POSITIVE {
+        // Halving a subnormal underflows to zero before `t_inv_upper` can solve for the tail; work
+        // in log-tail space instead.
+        t_inv_upper_log_tail(probability.ln() - std::f64::consts::LN_2, freedom)
+    } else {
+        t_inv_upper(probability / 2.0, freedom)
+    };
     if !value.is_finite() {
         return Err(domain("T.INV.2T", "the inverse did not converge"));
     }
@@ -787,13 +799,28 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let slopes: Vec<f64> = scaled_slopes.iter().zip(&scales).map(|(slope, scale)| slope / scale).collect();
     let scaled_means: Vec<f64> = x_bar.iter().zip(&scales).map(|(mean, scale)| mean / scale).collect();
     let intercept = if constant { y_bar - scaled_slopes.iter().zip(&scaled_means).map(|(slope, mean)| slope * mean).sum::<f64>() } else { 0.0 };
-    let mut ssresid = 0.0;
+    // Accumulate a scaled residual norm: squaring residuals around 1e-200 underflows to zero even
+    // though the standard error is representable, so keep the scale separate from the normalized
+    // sum and rebuild the standard error from both.
+    let mut residual_scale = 0.0_f64;
+    let mut residual_scaled = 0.0_f64;
     let mut sstot = 0.0;
     for (index, y_value) in y.iter().enumerate() {
         let predicted = intercept + xs.iter().zip(&slopes).map(|(column, slope)| slope * column.get(index).copied().unwrap_or(0.0)).sum::<f64>();
-        ssresid += (y_value - predicted).powi(2);
+        let residual = (y_value - predicted).abs();
+        if residual > 0.0 {
+            if residual > residual_scale {
+                let ratio = residual_scale / residual;
+                residual_scaled = residual_scaled * ratio * ratio + 1.0;
+                residual_scale = residual;
+            } else {
+                let ratio = residual / residual_scale;
+                residual_scaled += ratio * ratio;
+            }
+        }
         sstot += if constant { (y_value - y_bar).powi(2) } else { y_value * y_value };
     }
+    let ssresid = if residual_scale == 0.0 { 0.0 } else { residual_scale * residual_scale * residual_scaled };
     let fitted = dropped.iter().filter(|dropped| !**dropped).count();
     let used = fitted + usize::from(constant);
     let degrees = nf - used as f64;
@@ -802,6 +829,7 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     }
     let ssreg = sstot - ssresid;
     let variance = ssresid / degrees;
+    let residual_error = residual_scale * (residual_scaled / degrees).max(0.0).sqrt();
     let r2 = if sstot > 0.0 {
         let value = ssreg / sstot;
         value.is_finite().then_some(value)
@@ -823,7 +851,7 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
                 // Take the square roots separately: the product `diagonal * variance` can overflow
                 // even when the standard error itself is representable.
                 let root = diagonal.max(0.0).sqrt();
-                let residual_root = variance.max(0.0).sqrt();
+                let residual_root = residual_error;
                 let scale = scales.get(i).copied().unwrap_or(1.0);
                 if scale > 1.0 { (root / scale) * residual_root } else { root * residual_root / scale }
             }
@@ -844,8 +872,9 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
                 quadratic += left * (right * inverse.get(i).and_then(|row| row.get(j)).copied().unwrap_or(0.0));
             }
         }
-        let value = variance * (1.0 / nf + quadratic);
-        value.is_finite().then(|| value.max(0.0).sqrt())
+        let factor = (1.0 / nf + quadratic).max(0.0);
+        let value = residual_error * factor.sqrt();
+        value.is_finite().then_some(value)
     } else {
         None
     };
@@ -854,12 +883,13 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
         && ssreg.is_finite()
         && ssresid.is_finite()
         && variance.is_finite()
+        && residual_error.is_finite()
         && slope_se.iter().all(|value| value.is_finite())
         && intercept_se.is_none_or(|value| value.is_finite());
     if !finite {
         return Err(domain("LINEST", "the regression produced a non-finite statistic"));
     }
-    Ok(Fit { slopes, intercept, slope_se, intercept_se, r2, standard_error: variance.max(0.0).sqrt(), f, degrees, ssreg, ssresid })
+    Ok(Fit { slopes, intercept, slope_se, intercept_se, r2, standard_error: residual_error, f, degrees, ssreg, ssresid })
 }
 
 /// Gauss-Jordan inverse of a symmetric positive semi-definite matrix, zeroing collinear columns.
@@ -1298,7 +1328,7 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
         } else {
             hi = mid;
         }
-        if (hi - lo).abs() <= 1e-15 * mid.abs().max(1e-300) {
+        if (hi - lo).abs() <= 1e-15 * mid.abs() {
             converged = true;
             break;
         }
@@ -1351,18 +1381,51 @@ fn t_cdf(t: f64, freedom: f64) -> f64 {
     if t >= 0.0 { 1.0 - t_upper(t, freedom) } else { t_upper(-t, freedom) }
 }
 
+/// `ln(1 + t^2 / freedom)` without forming an overflowing square when `t` is huge.
+fn ln_one_plus_square_ratio(t: f64, freedom: f64) -> f64 {
+    let squared = t * t;
+    if squared.is_finite() { (squared / freedom).ln_1p() } else { 2.0 * t.abs().ln() - freedom.ln() }
+}
+
 fn t_pdf(t: f64, freedom: f64) -> f64 {
-    let log_ratio = {
-        let squared = t * t;
-        if squared.is_finite() { (squared / freedom).ln_1p() } else { 2.0 * t.abs().ln() - freedom.ln() }
-    };
+    let log_ratio = ln_one_plus_square_ratio(t, freedom);
     (ln_gamma((freedom + 1.0) / 2.0) - ln_gamma(freedom / 2.0) - 0.5 * (freedom * PI).ln() - (freedom + 1.0) / 2.0 * log_ratio).exp()
+}
+
+/// Natural logarithm of `P(T > t)` for `t > 0`. When the tail itself underflows to zero, the
+/// small-x beta asymptotic keeps the log-tail finite so subnormal targets still invert.
+fn t_upper_log(t: f64, freedom: f64) -> f64 {
+    if t <= 0.0 {
+        return 0.5_f64.ln();
+    }
+    if freedom == 1.0 {
+        let inverse = 1.0 / t;
+        let tail = if inverse.is_finite() { inverse.atan() / PI } else { 0.0 };
+        return if tail > 0.0 { tail.ln() } else { -(PI * t).ln() };
+    }
+    let tail = t_upper(t, freedom);
+    if tail > 0.0 {
+        return tail.ln();
+    }
+    // `0.5 * I_x(a, 0.5)` with `x = f / (f + t^2)`, `a = f / 2`; for tiny `x`,
+    // `I_x(a, b) = x^a / (a * B(a, b))` up to a negligible `O(x)` correction.
+    let a = freedom / 2.0;
+    let log_x = -ln_one_plus_square_ratio(t, freedom);
+    0.5_f64.ln() - ln_beta(a, 0.5) + a * log_x - a.ln()
+}
+
+/// Solves `P(T > t) = exp(log_q)` in log-tail space, for tails too small to represent directly.
+fn t_inv_upper_log_tail(log_q: f64, freedom: f64) -> f64 {
+    invert(|t| t_upper_log(t, freedom), log_q, 0.0, 1.0, 1e300)
 }
 
 /// The non-negative t with P(T > t) = q, for q in (0, 0.5].
 fn t_inv_upper(q: f64, freedom: f64) -> f64 {
     if q >= 0.5 {
         return 0.0;
+    }
+    if q <= 0.0 {
+        return f64::NAN;
     }
     // A Cauchy (one degree of freedom) has the closed-form quantile tan(pi*(1/2 - q)).
     // For small q, `0.5 - q` loses the tail digits; use the reciprocal tangent cot(pi*q) instead.

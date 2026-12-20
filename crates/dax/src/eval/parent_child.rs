@@ -48,6 +48,14 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
         return Err(EvalError::new(format!("{name} ID `{}` contains the hierarchy separator", id.to_text())));
     }
     let table = ev.model().tables.get(id_table).ok_or_else(|| EvalError::new(format!("{name} table is out of range")))?;
+    // The catalog requires both columns to share a data type (integer or text). Check the
+    // declared column types here so a mismatched pair is rejected even when every parent is
+    // BLANK and the value-level check below would not fire.
+    if let (Some(id_integer), Some(parent_integer)) = (declared_hierarchy_type(table, id_column), declared_hierarchy_type(table, parent_column))
+        && id_integer != parent_integer
+    {
+        return Err(EvalError::new(format!("{name} parent column must be a {} like the ID", if id_integer { "integer" } else { "text" })));
+    }
 
     // The parent map and its validation depend only on the hierarchy columns, so one evaluation
     // builds them once: `ADDCOLUMNS(Sales, "Path", PATH(...))` would otherwise rescan the whole
@@ -225,6 +233,17 @@ fn build_parent_map(name: &str, table: &crate::model::ModelTable, id_column: usi
         }
     }
     Ok(parents)
+}
+
+/// The declared type family of a `PATH` column: `Some(true)` for an integer column, `Some(false)`
+/// for a text column, and `None` when the model declares neither family.
+fn declared_hierarchy_type(table: &crate::model::ModelTable, column: usize) -> Option<bool> {
+    let declared = table.columns.get(column)?.data_type.as_deref()?.trim().to_ascii_lowercase();
+    match declared.as_str() {
+        "int64" | "integer" | "int" | "whole" | "long" => Some(true),
+        "string" | "text" => Some(false),
+        _ => None,
+    }
 }
 
 /// The table and column a `PATH` argument names; anything else is an error, as the catalog says.
