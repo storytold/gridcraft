@@ -370,6 +370,12 @@ fn chart_selection_elements(chart: &gridcraft_engine::model::Chart) -> Vec<crate
     elements
 }
 
+/// Whether focus currently sits on chart `id`'s Current Selection combo.
+pub(crate) fn chart_selection_focused(ctx: &egui::Context, id: u32) -> bool {
+    let target = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id))));
+    target.is_some_and(|target| ctx.memory(|memory| memory.focused() == Some(target)))
+}
+
 /// The pane's Current Selection combo is the accessible control for the chosen chart element:
 /// its selected text names the element, so focusing it also announces the change to screen readers.
 fn chart_selection_focus(ctx: &egui::Context, id: u32) {
@@ -522,6 +528,16 @@ mod chart_cycle_tests {
         assert!(!elements.contains(&crate::chartview::ChartElement::Gridlines));
         assert!(elements.contains(&crate::chartview::ChartElement::Series(0)));
     }
+    #[test]
+    fn chart_selection_focus_is_recognised_for_key_routing() {
+        let ctx = egui::Context::default();
+        let widget = egui::Id::unique("the pane combo");
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("chart_current_selection_id", 7)), widget));
+        chart_selection_focus(&ctx, 7);
+        assert!(chart_selection_focused(&ctx, 7), "focus parked on the combo still belongs to the chart");
+        assert!(!chart_selection_focused(&ctx, 8), "another chart's combo is not this chart's focus");
+    }
+
     #[test]
     fn chart_selection_shortcut_focuses_the_current_selection_combo() {
         let ctx = egui::Context::default();

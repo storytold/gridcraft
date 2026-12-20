@@ -317,7 +317,36 @@ fn draw_chart_picture(
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
         mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
     }
-    pg.image_rgba(Rect::new(px, py, dw, dh), &rgba, [pw, ph]);
+    if pg.image_rgba(Rect::new(px, py, dw, dh), &rgba, [pw, ph]) {
+        return;
+    }
+    // The document image budget rejected a replacement-filter mark. Its pixels are the original
+    // solid fill (blurred/feathered), so an alpha-weighted average keeps a borderless column or
+    // area strip visible instead of silently dropping the only fill it had.
+    if let Some(color) = average_rgba(&rgba) {
+        if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
+            pg.polygon(&xf.pts(poly), Some(blend(color)), None);
+        } else {
+            pg.fill_rect(px, py, dw, dh, blend(color));
+        }
+    }
+}
+
+/// The alpha-weighted average RGBA of a straight-alpha image, or `None` when it is fully
+/// transparent. Used as the vector fallback for a replacement-filter mark the PDF budget refused.
+fn average_rgba(rgba: &[u8]) -> Option<[u8; 4]> {
+    let (mut r, mut g, mut b, mut a) = (0u64, 0u64, 0u64, 0u64);
+    for p in rgba.as_chunks::<4>().0 {
+        let alpha = u64::from(p[3]);
+        r += u64::from(p[0]) * alpha;
+        g += u64::from(p[1]) * alpha;
+        b += u64::from(p[2]) * alpha;
+        a += alpha;
+    }
+    if a == 0 {
+        return None;
+    }
+    Some([(r / a) as u8, (g / a) as u8, (b / a) as u8, (a / (rgba.len() as u64 / 4)).min(255) as u8])
 }
 
 /// Zeroes the alpha of every pixel of a `pw`×`ph` picture whose centre, mapped back onto the
@@ -978,5 +1007,17 @@ mod merge_tests {
         assert_eq!(merges, vec![r("A1:B200")]);
         let mut covered = Covered::new(&merges, block);
         assert_eq!(block.iter().filter(|c| covered.covers(*c)).count(), 400);
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::average_rgba;
+
+    #[test]
+    fn a_filtered_mark_average_is_alpha_weighted() {
+        let rgba = [255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0];
+        assert_eq!(average_rgba(&rgba), Some([255, 0, 0, 85]), "transparent pixels do not tint the solid fallback");
+        assert_eq!(average_rgba(&[0, 0, 0, 0]), None, "a fully transparent layer has no fallback");
     }
 }

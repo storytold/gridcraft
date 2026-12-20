@@ -14,7 +14,10 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
     if !editing && ctx.memory(|m| m.focused()).is_some_and(|f| stale.contains(&f)) {
         resp.request_focus();
     }
-    let other_focus = ctx.memory(|m| m.focused()).is_some_and(|f| f != resp.id && (editing || !stale.contains(&f)));
+    // Focus parked on the chart pane's Current Selection combo still belongs to the chart: the
+    // next arrow/Delete/Escape must reach the grid's chart handlers instead of being swallowed.
+    let chart_focus = app.selected_chart().is_some_and(|id| crate::keymap::chart_selection_focused(ctx, id));
+    let other_focus = !chart_focus && ctx.memory(|m| m.focused()).is_some_and(|f| f != resp.id && (editing || !stale.contains(&f)));
     // An open filter menu owns the keyboard even when a click inside it left focus on nothing (#1516).
     // So do the fill menu (its Esc closes it, not the copy) and the right-drag that opens it (an
     // arrow key would move the selection the menu fills from), and a macro's question.

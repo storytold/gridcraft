@@ -1440,3 +1440,13 @@ fn latin_extended_letters_use_each_faces_own_resource() {
         assert!(find(&pdf, CID_BASE_FONT.as_bytes()).is_none(), "{name}: CJK font used");
     }
 }
+
+#[test]
+fn image_admission_reports_refusal_and_acceptance() {
+    let mut d = PdfDoc::new();
+    d.set_image_budget(64);
+    let mut p = d.add_page(100.0, 100.0);
+    let held = [9u8; 4 * 4 * 4];
+    assert!(p.image_rgba(Rect::new(0.0, 0.0, 10.0, 10.0), &held, [4, 4]), "a picture in budget is admitted");
+    assert!(!p.image_rgba(Rect::new(10.0, 0.0, 10.0, 10.0), &[7u8; 4 * 4 * 4], [4, 4]), "a new picture over budget is refused");
+}

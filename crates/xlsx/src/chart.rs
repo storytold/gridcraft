@@ -894,15 +894,16 @@ fn read_format(
         .map(|s| s.child_val("order").and_then(|v| v.parse::<u32>().ok()))
         .collect::<Option<_>>()
         .filter(|_| xml_series.len() == series.len());
-    let model_index = |ordinal: usize| -> usize {
-        match &orders {
-            Some(orders) => {
-                let key = orders[ordinal];
-                orders.iter().enumerate().filter(|(j, k)| **k < key || (**k == key && *j < ordinal)).count()
-            }
-            None => ordinal,
+    let ranks: Option<Vec<usize>> = orders.as_ref().map(|orders| {
+        let mut sorted: Vec<usize> = (0..orders.len()).collect();
+        sorted.sort_by_key(|&i| (orders[i], i));
+        let mut ranks = vec![0usize; orders.len()];
+        for (rank, &i) in sorted.iter().enumerate() {
+            ranks[i] = rank;
         }
-    };
+        ranks
+    });
+    let model_index = |ordinal: usize| ranks.as_ref().map_or(ordinal, |ranks| ranks[ordinal]);
     let custom_series = std::mem::take(&mut format.series);
     let mut series_index = 0;
     for group in plot.children.iter().filter(|g| group_kind(g).is_some()) {
@@ -1146,6 +1147,7 @@ pub(crate) fn unlinked_number_format(num_fmt: &El) -> Option<&str> {
 
 /// One native `c:dLbl` plus which properties DrawingML explicitly stated, so the merge can tell
 /// an explicit clear (`sourceLinked="1"`, an empty `a:effectLst`) from an absent element.
+#[derive(Clone)]
 struct NativePointLabel {
     label: gridcraft_model::ChartPointLabels,
     number_format_stated: bool,
@@ -1263,17 +1265,55 @@ fn read_data_label_options(
     let group = visible_group.or_else(|| groups.iter().find_map(|g| g.child("dLbls")));
     let hidden_only = visible_group.is_none();
     let mut points = std::collections::BTreeMap::new();
-    if !hidden_only {
-        for g in &groups {
-            if let Some(dl) = g.child("dLbls") {
-                read_point_labels(&mut points, dl, pictures);
-            }
+    if !hidden_only && groups.len() == 1 {
+        if let Some(dl) = groups[0].child("dLbls") {
+            read_point_labels(&mut points, dl, pictures);
         }
     }
     let xml_series: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).flat_map(|g| g.kids("ser")).collect();
+    let orders: Option<Vec<u32>> = xml_series
+        .iter()
+        .map(|s| s.child_val("order").and_then(|v| v.parse::<u32>().ok()))
+        .collect::<Option<_>>()
+        .filter(|_| xml_series.len() == series_len);
+    let ranks: Option<Vec<usize>> = orders.as_ref().map(|orders| {
+        let mut sorted: Vec<usize> = (0..orders.len()).collect();
+        sorted.sort_by_key(|&i| (orders[i], i));
+        let mut ranks = vec![0usize; orders.len()];
+        for (rank, &i) in sorted.iter().enumerate() {
+            ranks[i] = rank;
+        }
+        ranks
+    });
+    let model_index = |ordinal: usize| ranks.as_ref().map_or(ordinal, |ranks| ranks[ordinal]);
     let has_series_points = xml_series.iter().any(|s| s.child("dLbls").is_some_and(|dl| dl.child("dLbl").is_some()));
-    if group.is_none() && points.is_empty() && !has_series_points {
+    if group.is_none() && points.is_empty() && !has_series_points && (hidden_only || groups.len() <= 1) {
         return;
+    }
+    // A combo plot has several groups. Each group's point overrides belong to that group's
+    // member series only, so they go to the series-local label records instead of the chart-wide
+    // point map (a line group's point deletion must not hide a column series' label).
+    if !hidden_only && groups.len() > 1 {
+        let mut ordinal = 0usize;
+        for g in &groups {
+            let members = g.kids("ser").count();
+            if let Some(dl) = g.child("dLbls") {
+                let mut native_points = std::collections::BTreeMap::new();
+                read_point_labels(&mut native_points, dl, pictures);
+                for (point_index, native) in native_points {
+                    for member in 0..members {
+                        let index = model_index(ordinal + member);
+                        let style = format.series.entry(index).or_default();
+                        let merged = match style.label_points.get(&point_index) {
+                            Some(stored) => merge_point_label(stored, native.clone()),
+                            None => native.label.clone(),
+                        };
+                        style.label_points.insert(point_index, merged);
+                    }
+                }
+            }
+            ordinal += members;
+        }
     }
     let mut options = format.data_label_options.take().unwrap_or_default();
     if let Some(dl) = group {
@@ -1333,20 +1373,6 @@ fn read_data_label_options(
     // Series-local `c:dLbl` entries belong to their series and stay on that series' format
     // through rendering and save. Missing properties resolve against the chart-wide point entry
     // when rendering, so an inherited group value never becomes a local override.
-    let orders: Option<Vec<u32>> = xml_series
-        .iter()
-        .map(|s| s.child_val("order").and_then(|v| v.parse::<u32>().ok()))
-        .collect::<Option<_>>()
-        .filter(|_| xml_series.len() == series_len);
-    let model_index = |ordinal: usize| -> usize {
-        match &orders {
-            Some(orders) => {
-                let key = orders[ordinal];
-                orders.iter().enumerate().filter(|(j, k)| **k < key || (**k == key && *j < ordinal)).count()
-            }
-            None => ordinal,
-        }
-    };
     for (ordinal, ser) in xml_series.iter().enumerate() {
         let Some(dl) = ser.child("dLbls") else { continue };
         let mut native_points = std::collections::BTreeMap::new();

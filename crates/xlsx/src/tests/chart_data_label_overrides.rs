@@ -348,3 +348,18 @@ fn a_series_point_label_can_explicitly_keep_a_group_deleted_label() {
     let round = read(&saved);
     assert_eq!(round.format.series[&0].label_points[&0].delete, Some(false));
 }
+
+#[test]
+fn a_combo_group_point_label_stays_with_its_member_series() {
+    let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:dLbls><c:showVal val="1"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="1"/><c:order val="1"/></c:ser><c:dLbls><c:dLbl><c:idx val="0"/><c:delete val="1"/></c:dLbl><c:showVal val="1"/></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:lineChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let back = read(xml);
+    assert_eq!(
+        back.format.series.get(&1).and_then(|style| style.label_points.get(&0)).and_then(|label| label.delete),
+        Some(true),
+        "the line group's point deletion stays on its member series"
+    );
+    assert!(
+        back.format.data_label_options.is_none_or(|options| !options.points.contains_key(&0)),
+        "the group point deletion is not promoted to the chart-wide map"
+    );
+}

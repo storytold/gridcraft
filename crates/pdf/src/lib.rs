@@ -1078,18 +1078,19 @@ impl Page {
     }
 
     /// Draws an RGBA image (`pw`×`ph` pixels, row-major, straight alpha) into the box
-    /// `(x, y, w, h)`. Malformed or oversized buffers are ignored, and so are images that do not
-    /// fit in what is left of the document's image budget ([`Page::image_room`]).
-    pub fn image_rgba(&mut self, destination: Rect, rgba: &[u8], pixel_size: [u32; 2]) {
+    /// `(x, y, w, h)`. Returns whether the image was admitted; malformed or oversized buffers are
+    /// refused, and so are images that do not fit in what is left of the document's image budget
+    /// ([`Page::image_room`]).
+    pub fn image_rgba(&mut self, destination: Rect, rgba: &[u8], pixel_size: [u32; 2]) -> bool {
         let Rect { x, y, width: w, height: h } = destination;
         let [pw, ph] = pixel_size;
         let px = pw as u64 * ph as u64;
         if pw == 0 || ph == 0 || px > MAX_IMAGE_PIXELS || (rgba.len() as u64) < px * 4 || !(extent(w) && extent(h) && finite(&[x, y])) {
-            return;
+            return false;
         }
         // The image is drawn inside its own q/Q, which counts towards the nesting limit.
         if self.saved.len() >= MAX_SAVE_DEPTH {
-            return;
+            return false;
         }
         // Room for the worst case (RGB plus an alpha plane) is checked before anything is
         // allocated, so the document's image bytes stay bounded however many pages it has. Past
@@ -1099,7 +1100,7 @@ impl Page {
         // `px * 4` bytes) and is dropped when nothing matches.
         let over_budget = px * 4 > self.image_room;
         if over_budget && !self.images.iter().any(|o| o.width == pw && o.height == ph) {
-            return;
+            return false;
         }
         let px = px as usize;
         let mut rgb = Vec::with_capacity(px * 3);
@@ -1136,7 +1137,7 @@ impl Page {
         });
         let idx = match known {
             Some(i) => i,
-            None if over_budget => return,
+            None if over_budget => return false,
             None => {
                 // Only a picture this page doesn't hold yet spends the document's image budget.
                 let kept = (img.rgb.len() as u64).saturating_add(img.alpha.as_ref().map_or(0, |a| a.len() as u64));
@@ -1150,6 +1151,7 @@ impl Page {
         };
         let s = format!("q {} 0 0 {} {} {} cm /Im{} Do Q", n(w), n(h), n(x), n(self.y(y + h)), idx + 1);
         self.op(&s);
+        true
     }
 }
 

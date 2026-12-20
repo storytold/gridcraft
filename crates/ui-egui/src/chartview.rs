@@ -470,7 +470,7 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             }
             // A picture-filled bar is an image rather than a coloured rect: it selects through the
             // series that drew it. A background picture has no owner, so it stays the chart area's.
-            Prim::Image { .. } if bounds.contains(p.to_pos2()) => {
+            Prim::Image { clip, .. } if bounds.contains(p.to_pos2()) && clip.as_ref().is_none_or(|c| c.len() < 3 || polygon_contains(c)) => {
                 if let Some(i) = drawing.owner(index) {
                     return remember(ChartElement::Series(i));
                 }

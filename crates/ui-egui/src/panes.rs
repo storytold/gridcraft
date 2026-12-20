@@ -311,6 +311,7 @@ fn chart_data_label_point_controls(
             ) {
                 if code.trim().is_empty() {
                     spec.number_format = None;
+                    spec.number_format_linked = false;
                 } else {
                     spec.number_format = Some(code);
                     // An explicit format unlinks the point from its source cells.
