@@ -1,7 +1,10 @@
 //! Formatting: Home › Font, Alignment, Number, Styles, Cells › Format.
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, Fill, HAlign, NumFmt, Style, StyleId, Theme, Underline, VAlign, VertAlign};
+use gridcraft_model::{
+    BorderLine, BorderStyle, Borders, Color, Fill, GradientFill, HAlign, NumFmt, PatternType, SharedGradient, Style, StyleId, Theme, Underline,
+    VAlign, VertAlign,
+};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -647,12 +650,32 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
     let merged = merge_style_json(base, &patch);
     let _: Style = parse_style(merged)?;
+    // A replacement gradient is parsed and normalised once; each derived style gets the same
+    // shared handle, so N distinct source styles do not retain N copies of its stops. The patch
+    // used per cell drops the gradient JSON, which the handle supplies instead.
+    let shared_gradient = patch
+        .get("fill")
+        .and_then(|f| f.get("gradient"))
+        .and_then(|g| serde_json::from_value::<GradientFill>(g.clone()).ok())
+        .map(|g| SharedGradient::new(GradientFill::new(g.kind, g.stops)));
+    let mut cell_patch = patch.clone();
+    if shared_gradient.is_some()
+        && let Some(fill) = cell_patch.get_mut("fill").and_then(Json::as_object_mut)
+    {
+        fill.remove("gradient");
+    }
     // The warning is for an edit that turns an effect on, not one that leaves it as it was.
     let turned_on = std::cell::Cell::new(false);
     apply_style(s, p, |st| {
         if let Ok(cur) = serde_json::to_value(&*st)
-            && let Ok(new) = parse_style(merge_style_json(cur, &patch))
+            && let Ok(mut new) = parse_style(merge_style_json(cur, &cell_patch))
         {
+            if let Some(shared) = &shared_gradient {
+                new.fill.gradient = Some(shared.clone());
+                new.fill.pattern = PatternType::None;
+                new.fill.fg = Color::Auto;
+                new.fill.bg = Color::Auto;
+            }
             let (old, now) = (&st.font, &new.font);
             if (now.outline && !old.outline) || (now.shadow && !old.shadow) || (now.condense && !old.condense) || (now.extend && !old.extend) {
                 turned_on.set(true);
@@ -1512,6 +1535,32 @@ mod tests {
         assert_eq!(fill.fg, Color::Theme(4, 0));
         assert_eq!(fill.bg, Color::Auto);
         assert!(fill.gradient.is_none());
+    }
+
+    /// A fill-only patch applied to two distinct source styles parses its gradient once and
+    /// clones the shared handle into both derived styles.
+    #[test]
+    fn a_fill_only_patch_shares_one_gradient_across_distinct_styles() {
+        use gridcraft_core::CellRef;
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1:B1", "values": [[1, 2]]})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"numFmt": "0.0"}})).unwrap();
+        s.execute("home.formatCells", json!({"range": "B1", "style": {"numFmt": "0.00"}})).unwrap();
+        let gradient = json!({"fill": {"gradient": {
+            "kind": {"Linear": {"degree": 90.0}},
+            "stops": [{"position": 0.0, "color": {"Rgb": 16711680}}, {"position": 1.0, "color": {"Rgb": 255}}]
+        }}});
+        s.execute("home.formatCells", json!({"range": "A1:B1", "style": gradient})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(0).unwrap();
+        let (a, b) = (sh.style_id(CellRef::new(0, 0)), sh.style_id(CellRef::new(0, 1)));
+        let sa = d.wb.styles.get(a);
+        let sb = d.wb.styles.get(b);
+        assert_ne!(sa.num_fmt, sb.num_fmt, "the two destinations keep distinct number formats");
+        let ga = sa.fill.gradient.as_ref().expect("A1 gradient");
+        let gb = sb.fill.gradient.as_ref().expect("B1 gradient");
+        assert!(ga.ptr_eq(gb), "both styles share one parsed gradient handle");
     }
 
     /// A colour-only patch names no fill type, so it keeps the pattern and the unnamed colour but
