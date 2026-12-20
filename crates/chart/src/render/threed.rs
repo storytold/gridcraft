@@ -269,6 +269,12 @@ fn axis_scale(chart: &Chart, lo: f64, hi: f64) -> Scale {
             scale.max = scale.min + scale.min.abs().max(1.0);
         }
     }
+    // An explicit 1e20-scale bound can leave the automatic step tiny; repair it from the final
+    // span so ticks cover the axis instead of saturating their count.
+    let span = scale.max - scale.min;
+    if !(scale.step.is_finite() && scale.step > 0.0) || span / scale.step > 1_000.0 {
+        scale.step = nice_step(span / 10.0).max(f64::from_bits(1));
+    }
     if let Some(step) = axis.major_unit.filter(|v| v.is_finite() && *v > 0.0) {
         scale.step = step;
     }
