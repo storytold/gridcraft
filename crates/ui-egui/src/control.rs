@@ -575,6 +575,10 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
 /// Drains queued control requests, drops requests whose client stopped waiting, handles immediate outcomes and admits screenshots, then requests a repaint while synthetic input remains.
 pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
     let Some(rx) = app.control_rx.take() else { return };
+    // A hidden browser tab can poll the queue without a frame to drain screenshots.
+    if app.shots.in_flight() {
+        screenshots::expire_screenshots(app);
+    }
     while let Ok(req) = rx.try_recv() {
         // A request whose sender stopped waiting is dropped unrun: running it would apply a
         // command the client was told had failed, and its reply would go nowhere (#1914).

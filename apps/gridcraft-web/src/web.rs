@@ -107,6 +107,7 @@ pub fn start() {
                         // request stays queued for the next poll or frame.
                         if let Some(mut shell) = api_runner.app_mut::<WebShell>() {
                             gridcraft_ui_egui::control::poll(&mut shell.app, ctx);
+                            shell.store_preferences();
                             shell.sync_host();
                         }
                     });
@@ -151,6 +152,24 @@ fn stored(key: &str) -> Option<String> {
 }
 
 impl WebShell {
+    // A reload or closed tab runs no exit code (#1562). Store changes before returning
+    // to the page, including after a command that did not need a frame.
+    fn store_preferences(&mut self) {
+        let changed = self.prefs.changed(&self.app);
+        if !changed.is_empty() {
+            match local_storage() {
+                Some(store) => {
+                    for (key, json) in changed {
+                        if let Err(e) = store.set_item(key, &json) {
+                            log::warn!("preferences: cannot save {key}: {e:?}");
+                        }
+                    }
+                }
+                None => log::warn!("preferences: browser storage is unavailable"),
+            }
+        }
+    }
+
     fn sync_host(&mut self) {
         if let Some(bridge) = &self.bridge {
             bridge.sync(&mut self.app);
@@ -181,20 +200,7 @@ impl eframe::App for WebShell {
         }
         self.app.logic(ctx);
         self.app.close_path(ctx);
-        // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
-        let changed = self.prefs.changed(&self.app);
-        if !changed.is_empty() {
-            match local_storage() {
-                Some(store) => {
-                    for (key, json) in changed {
-                        if let Err(e) = store.set_item(key, &json) {
-                            log::warn!("preferences: cannot save {key}: {e:?}");
-                        }
-                    }
-                }
-                None => log::warn!("preferences: browser storage is unavailable"),
-            }
-        }
+        self.store_preferences();
     }
 
     /// Forwards a browser frame's raw input to the shared app before eframe handles it.
