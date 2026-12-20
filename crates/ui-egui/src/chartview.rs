@@ -791,7 +791,7 @@ fn sample_indices(pts: &[Pos2], taper: Option<(&[u16], f32)>, max: usize) -> Vec
         return (0..len).collect();
     }
     let widths: Vec<f32> = match taper {
-        Some((pressure, width)) => (0..len).map(|i| ink_pressure(pressure, i, i, len) * width).collect(),
+        Some((pressure, width)) => (0..len).map(|i| ink_pressure(pressure, i, len) * width).collect(),
         None => Vec::new(),
     };
     let deviation = |a: usize, b: usize| -> (usize, f32) {
@@ -913,14 +913,13 @@ pub(crate) fn paint_brush(p: &Painter, pts: &[Pos2], brush: BrushPaint<'_>) {
 }
 
 /// A point's pressure as a fraction of the brush width: recorded when the stroke has it, else
-/// the smooth swell a stroke without pressure gets. `point` indexes the recorded pressure, `k`
-/// the position among the painted points and `count` their number, so a decimated sample keeps
-/// the same swell shape.
-fn ink_pressure(pressure: &[u16], point: usize, k: usize, count: usize) -> f32 {
+/// the smooth swell a stroke without pressure gets. `point` indexes the recorded pressure and
+/// original stroke, so a decimated sample keeps the original point's swell shape too.
+fn ink_pressure(pressure: &[u16], point: usize, original_len: usize) -> f32 {
     match pressure.get(point) {
         Some(v) => (*v as f32 / 32767.0).clamp(0.05, 1.0),
         None => {
-            let t = k as f32 / count.saturating_sub(1).max(1) as f32;
+            let t = point as f32 / original_len.saturating_sub(1).max(1) as f32;
             0.35 + 0.65 * (std::f32::consts::PI * t).sin()
         }
     }
@@ -928,21 +927,23 @@ fn ink_pressure(pressure: &[u16], point: usize, k: usize, count: usize) -> f32 {
 
 /// One width per point for a pressure-tapered mesh: the same recorded pressure (or fallback
 /// swell) `paint_tapered` uses, with the one-pixel floor a painted segment has. `point_at(k)` maps
-/// painted point `k` to the recorded point whose pressure it takes.
-fn pressure_widths(count: usize, width: f32, point_at: impl Fn(usize) -> usize, pressure: &[u16]) -> Vec<f32> {
-    (0..count).map(|k| (width * ink_pressure(pressure, point_at(k), k, count)).max(1.0)).collect()
+/// painted point `k` to the recorded point whose pressure it takes, and `original_len` is the
+/// stroke's recorded point count, so fallback pressure keeps its original position.
+fn pressure_widths(count: usize, width: f32, point_at: impl Fn(usize) -> usize, original_len: usize, pressure: &[u16]) -> Vec<f32> {
+    (0..count).map(|k| (width * ink_pressure(pressure, point_at(k), original_len)).max(1.0)).collect()
 }
 
 /// [`pressure_widths`] over every recorded point of a stroke painted at full detail.
 pub(crate) fn ink_pressure_widths(count: usize, width: f32, pressure: &[u16]) -> Vec<f32> {
-    pressure_widths(count, width, |k| k, pressure)
+    pressure_widths(count, width, |k| k, count, pressure)
 }
 
 /// [`pressure_widths`] over the points a decimated stroke kept: `idx[k]` is the recorded point
-/// whose pressure paints point `k`, so a stroke that loses points to the paint bound keeps each
-/// surviving point's own pressure.
-pub(crate) fn ink_pressure_widths_at(idx: &[usize], width: f32, pressure: &[u16]) -> Vec<f32> {
-    pressure_widths(idx.len(), width, |k| idx[k], pressure)
+/// whose pressure paints point `k`, and `original_len` is the stroke's recorded point count, so a
+/// stroke that loses points to the paint bound keeps each surviving point's own pressure and
+/// fallback swell.
+pub(crate) fn ink_pressure_widths_at(idx: &[usize], original_len: usize, width: f32, pressure: &[u16]) -> Vec<f32> {
+    pressure_widths(idx.len(), width, |k| idx[k], original_len, pressure)
 }
 
 /// The brush and texture geometry a stroke painted with an imported texture is drawn with.
@@ -965,11 +966,12 @@ pub(crate) fn textured_mesh(pts: &[Pos2], stroke: TexturedStroke<'_>) -> egui::M
     let TexturedStroke { tool, width, pressure, tint, texture, aspect, tile } = stroke;
     let taper =
         matches!(tool, gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen).then_some((pressure, width));
+    let total = pts.len();
     let idx = sample_indices(pts, taper, MAX_PAINT_POINTS);
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     match tool {
         gridcraft_engine::model::InkTool::FountainPen | gridcraft_engine::model::InkTool::BrushPen => {
-            let widths = ink_pressure_widths_at(&idx, width, pressure);
+            let widths = ink_pressure_widths_at(&idx, total, width, pressure);
             crate::ink_textures::tapered_stroke_mesh(&pts, width, &widths, tint, texture, aspect, tile)
         }
         _ => crate::ink_textures::stroke_mesh(&pts, width, tint, texture, aspect, tile),
@@ -979,13 +981,13 @@ pub(crate) fn textured_mesh(pts: &[Pos2], stroke: TexturedStroke<'_>) -> egui::M
 /// A pressure-tapered line: each point's pressure sets the segment's width, and a stroke without
 /// recorded pressure gets a smooth swell instead.
 fn paint_tapered(p: &Painter, pts: &[Pos2], width: f32, pressure: &[u16], color: Color32) {
-    if pts.len() < 2 {
+    let total = pts.len();
+    if total < 2 {
         return;
     }
     let idx = sample_indices(pts, Some((pressure, width)), MAX_PAINT_POINTS);
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
-    let n = pts.len();
-    let press = |k: usize| ink_pressure(pressure, idx[k], k, n);
+    let press = |k: usize| ink_pressure(pressure, idx[k], total);
     for (i, pair) in pts.windows(2).enumerate() {
         let w = width * (press(i) + press(i + 1)) / 2.0;
         p.line_segment([pair[0], pair[1]], Stroke::new(w.max(1.0), color));
@@ -1056,13 +1058,13 @@ fn paint_tapered_texture(
     z: f32,
 ) {
     let bands = crate::pen_icon::effect_colors(gridcraft_engine::cmd::draw::effect_name(effect));
-    if bands.is_empty() || pts.len() < 2 {
+    let total = pts.len();
+    if bands.is_empty() || total < 2 {
         return;
     }
     let idx = sample_indices(pts, Some((pressure, width)), MAX_PAINT_POINTS);
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
-    let n = pts.len();
-    let press = |k: usize| ink_pressure(pressure, idx[k], k, n);
+    let press = |k: usize| ink_pressure(pressure, idx[k], total);
     let period = effect_period(width);
     let mut travelled = effect_phase(anchor, z);
     let mut budget = MAX_EFFECT_SEGMENTS;
@@ -1263,6 +1265,23 @@ pub(crate) mod tests {
         );
         let lowest = mesh.vertices.iter().map(|v| v.pos.y).fold(f32::NEG_INFINITY, f32::max);
         assert!(lowest > 100.0, "the bend at index 128 is painted: {lowest}");
+    }
+
+    /// A decimated taper keeps the original fallback pressure at each kept point, not the
+    /// fallback value of that point's rank in the sampled list.
+    #[test]
+    fn decimated_fallback_pressure_uses_the_original_index() {
+        let idx = [0usize, 100, 101, 999];
+        let widths = ink_pressure_widths_at(&idx, 1000, 4.0, &[]);
+        for (k, &i) in idx.iter().enumerate() {
+            let expected = (4.0 * ink_pressure(&[], i, 1000)).max(1.0);
+            assert!((widths[k] - expected).abs() < 1e-4, "index {i} at rank {k}: {} vs {expected}", widths[k]);
+        }
+        let recorded = ink_pressure_widths_at(&[0, 1, 2, 999], 1000, 4.0, &[32_767, 0, 16_384]);
+        assert_eq!(recorded[0], 4.0);
+        assert_eq!(recorded[1], 0.2);
+        assert!((recorded[2] - 4.0 * 16_384.0 / 32_767.0).abs() < 1e-4);
+        assert!((recorded[3] - (4.0 * ink_pressure(&[], 999, 1000)).max(1.0)).abs() < 1e-4);
     }
 
     /// A long tapered stroke keeps its smooth pressure swell when it is decimated.
