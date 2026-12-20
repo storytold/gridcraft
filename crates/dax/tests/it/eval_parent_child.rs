@@ -81,8 +81,8 @@ mod inner {
 
     #[test]
     fn path_keeps_answers_across_more_hierarchies_than_the_cache_retains() {
-        // Six hierarchies exceed the retained-map cap, so earlier maps are evicted and rebuilt;
-        // every row must still get its own hierarchy's path.
+        // Six hierarchies share one evaluation: the evaluation-scoped scratch cache holds every
+        // hierarchy used, so each map is built once and every row gets its own hierarchy's path.
         let mut columns = Vec::new();
         for chain in 1..=6 {
             columns.push(ModelColumn { name: format!("Id{chain}"), data_type: Some("Int64".into()) });
@@ -227,8 +227,10 @@ mod inner {
         assert_eq!(path_of(chain(), Scalar::Integer(2)), Ok(Scalar::String("1|2".into())));
         // A blank parent ends the chain: the root's path is its own ID.
         assert_eq!(path_of(chain(), Scalar::Integer(1)), Ok(Scalar::String("1".into())));
-        // A blank ID is BLANK.
-        assert_eq!(path_of(chain(), Scalar::Blank), Ok(Scalar::Blank));
+        // A blank ID is BLANK: a row whose ID is blank gives the column that value.
+        let mut with_blank = chain();
+        with_blank.push(vec![Scalar::Blank, Scalar::Blank]);
+        assert_eq!(path_of(with_blank, Scalar::Blank), Ok(Scalar::Blank));
     }
 
     #[test]

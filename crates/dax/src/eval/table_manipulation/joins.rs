@@ -206,8 +206,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
                         return Err(EvalError::new(format!("GENERATE column `{}` appears in both tables", column.name)));
                     }
                 }
-                let mut origins = right.origins.clone();
-                origins.resize(right.columns.len(), None);
+                let origins: Vec<Option<(usize, usize)>> = (0..right.columns.len()).map(|position| resolved_origin(ev, right, position)).collect();
                 schema = Some((right.columns.clone(), origins));
             }
             Some((known, _)) => {
@@ -221,7 +220,7 @@ fn generate(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, keep_empt
 
     let fill = schema.as_ref().map_or(0, |(columns, _)| columns.len());
     let mut columns = left.columns.clone();
-    let mut origins = left.origins.clone();
+    let mut origins: Vec<Option<(usize, usize)>> = (0..left.columns.len()).map(|position| resolved_origin(ev, &left, position)).collect();
     if let Some((schema_columns, schema_origins)) = &schema {
         columns.extend(schema_columns.iter().cloned());
         origins.extend(schema_origins.iter().copied());

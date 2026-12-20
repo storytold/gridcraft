@@ -765,17 +765,30 @@ impl<'a> Evaluator<'a> {
         self.evaluate_with(expr, FilterContext::default())
     }
 
+    /// Drops the evaluation-scoped PATH cache on entry and exit of a public evaluation, so a
+    /// hierarchy map never outlives the calculation that built it.
+    fn reset_parent_scratch(&self) {
+        let mut memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
+        memo.remove(parent_child::PARENT_SCRATCH_TAG);
+    }
+
     pub fn evaluate_with(&self, expr: &BoundExpr, filters: FilterContext) -> Result<Scalar, EvalError> {
         visual::reset_budget();
+        self.reset_parent_scratch();
         let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope: None, window_filters: None, depth: 0 };
-        self.eval(expr, &mut ctx)
+        let result = self.eval(expr, &mut ctx);
+        self.reset_parent_scratch();
+        result
     }
 
     pub fn evaluate_table(&self, expr: &BoundExpr) -> Result<TableValue, EvalError> {
         visual::reset_budget();
+        self.reset_parent_scratch();
         let mut ctx =
             Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, window_filters: None, depth: 0 };
-        self.eval_table(expr, &mut ctx)
+        let result = self.eval_table(expr, &mut ctx);
+        self.reset_parent_scratch();
+        result
     }
 
     pub fn evaluate_measure(&self, name: &str, filters: FilterContext) -> Result<Scalar, EvalError> {
@@ -792,9 +805,12 @@ impl<'a> Evaluator<'a> {
         grouping_scope: Option<Vec<(usize, usize)>>,
     ) -> Result<Scalar, EvalError> {
         visual::reset_budget();
+        self.reset_parent_scratch();
         let index = self.model.measure_index(name).ok_or_else(|| EvalError::new(format!("unknown measure `{name}`")))?;
         let mut ctx = Context { filters, rows: Vec::new(), vars: Vec::new(), grouping_scope, window_filters: None, depth: 0 };
-        self.eval_measure(index, &mut ctx)
+        let result = self.eval_measure(index, &mut ctx);
+        self.reset_parent_scratch();
+        result
     }
 
     /// Total expression depth on the current measure-reference path. The parser bounds a single
@@ -901,29 +917,41 @@ impl<'a> Evaluator<'a> {
         if direct.is_none() && !tuples {
             return None;
         }
-        // Only a tuple group needs whole rows. A plain column filter reads just that column of the
-        // model rows (a missing cell is BLANK, as in `table`), so the call never copies every
-        // column of a large table.
-        let candidates: Vec<Scalar> = if tuples {
+        // Fold the scalar filter's allowed keys once, so a row's value is a set lookup instead of
+        // a scan over every filter key.
+        let allowed: Option<BTreeSet<ScalarKey>> = direct.map(|keys| keys.iter().map(folded_key).collect());
+        let mut seen = BTreeSet::new();
+        let mut values = Vec::new();
+        let mut keep = |value: &Scalar| {
+            let folded = folded_key(&ScalarKey::from(value));
+            if allowed.as_ref().is_some_and(|allowed| !allowed.contains(&folded)) {
+                return;
+            }
+            if seen.insert(folded) {
+                values.push(value.clone());
+            }
+        };
+        if tuples {
+            // Only a tuple group needs whole rows; stream the matching rows through the filter and
+            // deduplication so a tall column of repeated text is never cloned before dedup.
             let source = self.table(table, &FilterContext::default());
-            source.rows.iter().filter(|row| filters.matches_tuples(table, row)).filter_map(|row| row.get(column).cloned()).collect()
+            for row in &source.rows {
+                if filters.matches_tuples(table, row)
+                    && let Some(value) = row.get(column)
+                {
+                    keep(value);
+                }
+            }
         } else {
             let Some(model_table) = self.model.tables.get(table).filter(|model_table| column < model_table.columns.len()) else {
                 return Some(Vec::new());
             };
-            model_table.rows.iter().map(|row| row.get(column).cloned().unwrap_or(Scalar::Blank)).collect()
-        };
-        let mut seen = BTreeSet::new();
-        let values = candidates
-            .into_iter()
-            .filter(|value| {
-                direct.is_none_or(|keys| {
-                    let wanted = folded_key(&ScalarKey::from(value));
-                    keys.iter().any(|allowed| folded_key(allowed) == wanted)
-                })
-            })
-            .filter(|value| seen.insert(folded_key(&ScalarKey::from(value))))
-            .collect();
+            // A plain column filter reads just that column of the model rows (a missing cell is
+            // BLANK, as in `table`), so the call never copies every column of a large table.
+            for row in &model_table.rows {
+                keep(row.get(column).unwrap_or(&Scalar::Blank));
+            }
+        }
         Some(values)
     }
 

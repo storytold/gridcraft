@@ -52,35 +52,17 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
 
     // The parent map and its validation depend only on the hierarchy columns, so one evaluation
     // builds them once: `ADDCOLUMNS(Sales, "Path", PATH(...))` would otherwise rescan the whole
-    // hierarchy for every row. The cache sits in the evaluator's memo slot for this evaluation
-    // and hands out `Arc` copies, so a lookup never clones the map itself; it keeps at most
-    // `MAX_PARENT_ENTRIES` IDs in total, evicting the oldest hierarchies when a new one arrives.
-    let cache: ParentCache =
-        ev.memoized("parent_child_path", || Arc::new(Mutex::new(VecDeque::new())), |cache| Ok::<ParentCache, EvalError>(Arc::clone(cache)))?;
+    // hierarchy for every row. The evaluation-scoped scratch cache holds every hierarchy the
+    // running calculation uses (dropped by the evaluator's public entry points), and the retained
+    // cache reuses maps across evaluations while staying within `MAX_PARENT_ENTRIES` IDs. Both
+    // hand out `Arc` copies, so a lookup never clones the map itself.
     let columns = (id_table, id_column, parent_column);
-    // The lookup guard is released before the miss path takes the lock again: a temporary in the
-    // match scrutinee would stay alive for the whole block and deadlock on the second lock.
-    let existing = {
-        let guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
-        guard.iter().find(|(key, _)| *key == columns).map(|(_, outcome)| outcome.clone())
-    };
-    let parents: Arc<ParentMap> = match existing {
-        Some(Ok(map)) => map,
-        Some(Err(error)) => return Err(error),
-        None => {
-            let cached = build_parent_map(name, table, id_column, parent_column).map(Arc::new);
-            let mut guard = cache.lock().unwrap_or_else(|poison| poison.into_inner());
-            let mut retained: usize = guard.iter().map(|(_, outcome)| outcome_weight(outcome)).sum();
-            let incoming = outcome_weight(&cached);
-            while retained.saturating_add(incoming) > MAX_PARENT_ENTRIES {
-                let Some((_, evicted)) = guard.pop_front() else { break };
-                retained = retained.saturating_sub(outcome_weight(&evicted));
-            }
-            guard.push_back((columns, cached.clone()));
-            drop(guard);
-            cached?
-        }
-    };
+    let scratch: ParentScratch =
+        ev.memoized(PARENT_SCRATCH_TAG, || Arc::new(Mutex::new(BTreeMap::new())), |scratch| Ok::<ParentScratch, EvalError>(Arc::clone(scratch)))?;
+    let retained: ParentCache =
+        ev.memoized(PARENT_RETAINED_TAG, || Arc::new(Mutex::new(VecDeque::new())), |cache| Ok::<ParentCache, EvalError>(Arc::clone(cache)))?;
+    let parents: Arc<ParentMap> =
+        parent_map_for(&scratch, &retained, MAX_PARENT_ENTRIES, columns, || build_parent_map(name, table, id_column, parent_column).map(Arc::new))?;
 
     // Hierarchy identity follows the model's text collation: a filter spelling `"ROOT"` names the
     // same row as stored `"root"`. The map keeps each stored ID's spelling for the path output.
@@ -116,22 +98,85 @@ fn hierarchy_key(value: &Scalar) -> ScalarKey {
 
 /// The parent map of one hierarchy, validated once per evaluation: one parent per ID, no ID with
 /// two different parents, and every parent itself an ID of the hierarchy.
-/// The cache keeps the validation outcome, not only successful maps: a hierarchy with a bad
+/// The caches keep the validation outcome, not only successful maps: a hierarchy with a bad
 /// parent fails once and every later row returns the same error instead of rebuilding the map.
 type ParentMap = BTreeMap<ScalarKey, (Scalar, ScalarKey)>;
 type ParentOutcome = Result<Arc<ParentMap>, EvalError>;
+type ParentKey = (usize, usize, usize);
 /// The retained hierarchies in insertion order, so the oldest one is the first to go.
-type ParentEntries = VecDeque<((usize, usize, usize), ParentOutcome)>;
+type ParentEntries = VecDeque<(ParentKey, ParentOutcome)>;
 type ParentCache = Arc<Mutex<ParentEntries>>;
-/// The most IDs one evaluator retains across all cached parent maps. The cap is by size, not by
-/// hierarchy count: several small hierarchies must all stay cached (a count cap would evict them
-/// in turn and rebuild a map for every row), while a long-lived evaluator still cannot accumulate
-/// a model-sized map for every hierarchy it has ever evaluated.
+/// The hierarchies used by the running evaluation. The evaluator's public entry points clear this
+/// slot on entry and exit, so a map never outlives the calculation that built it.
+type ParentScratch = Arc<Mutex<BTreeMap<ParentKey, ParentOutcome>>>;
+/// Memo tags for the two PATH caches.
+pub(crate) const PARENT_RETAINED_TAG: &str = "parent_child_path";
+pub(crate) const PARENT_SCRATCH_TAG: &str = "parent_child_scratch";
+/// The most IDs the evaluator-lifetime cache retains across all parent maps. The cap is by size,
+/// not by hierarchy count, and a map larger than the whole budget is never admitted. The
+/// evaluation-scoped scratch cache is not limited by this budget: it holds the hierarchies the
+/// running calculation uses (each built once, then dropped when the entry point returns), so a
+/// working set larger than the retained budget does not rebuild maps on every row.
 const MAX_PARENT_ENTRIES: usize = 2_000_000;
 
 /// How many cap units an outcome occupies: a map holds one per ID, a failure one.
 fn outcome_weight(outcome: &ParentOutcome) -> usize {
     outcome.as_ref().map_or(1, |map| map.len().max(1))
+}
+
+/// Returns the parent map for one hierarchy, building it at most once per evaluation.
+///
+/// The scratch cache is consulted first and holds every hierarchy the running evaluation touches,
+/// so a working set larger than the retained budget builds each map once instead of rebuilding on
+/// every row. The retained cache is reused across evaluations when the map fits its budget.
+fn parent_map_for(
+    scratch: &Mutex<BTreeMap<ParentKey, ParentOutcome>>,
+    retained: &Mutex<ParentEntries>,
+    budget: usize,
+    key: ParentKey,
+    build: impl FnOnce() -> ParentOutcome,
+) -> ParentOutcome {
+    {
+        let guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(outcome) = guard.get(&key) {
+            return outcome.clone();
+        }
+    }
+    let reused = {
+        let guard = retained.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.iter().find(|(known, _)| *known == key).map(|(_, outcome)| outcome.clone())
+    };
+    if let Some(outcome) = reused {
+        let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.insert(key, outcome.clone());
+        return outcome;
+    }
+    let built = build();
+    {
+        let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.insert(key, built.clone());
+    }
+    {
+        let mut guard = retained.lock().unwrap_or_else(|poison| poison.into_inner());
+        admit_parent_map(&mut guard, budget, key, &built);
+    }
+    built
+}
+
+/// Admits one built hierarchy to the retained cache when it fits `budget`, evicting the oldest
+/// maps first. A map larger than the whole budget is never admitted, so the retained cache never
+/// exceeds `budget` IDs and never evicts entries for a map it cannot keep.
+fn admit_parent_map(cache: &mut ParentEntries, budget: usize, key: ParentKey, outcome: &ParentOutcome) {
+    let incoming = outcome_weight(outcome);
+    if incoming > budget {
+        return;
+    }
+    let mut retained: usize = cache.iter().map(|(_, existing)| outcome_weight(existing)).sum();
+    while retained.saturating_add(incoming) > budget {
+        let Some((_, evicted)) = cache.pop_front() else { break };
+        retained = retained.saturating_sub(outcome_weight(&evicted));
+    }
+    cache.push_back((key, outcome.clone()));
 }
 
 fn build_parent_map(name: &str, table: &crate::model::ModelTable, id_column: usize, parent_column: usize) -> Result<ParentMap, EvalError> {
@@ -233,5 +278,55 @@ fn item_reverse(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Co
         item.trim().parse::<i64>().map(Scalar::Integer).map_err(|_| EvalError::new(format!("{name} item `{item}` is not an integer")))
     } else {
         Ok(Scalar::String((*item).to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map_of(len: i64) -> ParentOutcome {
+        let mut map = ParentMap::new();
+        for index in 0..len {
+            map.insert(ScalarKey::Integer(index), (Scalar::Integer(index), ScalarKey::Blank));
+        }
+        Ok(Arc::new(map))
+    }
+
+    #[test]
+    fn oversized_maps_are_not_admitted_and_do_not_evict_retained_entries() {
+        let mut cache = VecDeque::new();
+        admit_parent_map(&mut cache, 2, (0, 0, 1), &map_of(3));
+        assert!(cache.is_empty(), "a map larger than the whole budget is never retained");
+
+        admit_parent_map(&mut cache, 2, (0, 0, 1), &map_of(1));
+        admit_parent_map(&mut cache, 2, (0, 0, 2), &map_of(3));
+        assert_eq!(cache.len(), 1, "an oversized map does not evict a retained entry");
+        assert_eq!(cache[0].0, (0, 0, 1));
+
+        admit_parent_map(&mut cache, 2, (0, 0, 2), &map_of(2));
+        assert_eq!(cache.len(), 1, "a map that fits replaces the oldest entry within the budget");
+        assert_eq!(cache[0].0, (0, 0, 2));
+    }
+
+    #[test]
+    fn parent_maps_build_once_per_evaluation_when_the_working_set_exceeds_the_retained_budget() {
+        let scratch = Mutex::new(BTreeMap::new());
+        let retained = Mutex::new(VecDeque::new());
+        let mut builds = 0usize;
+        let keys = [(0, 0, 1), (0, 1, 2), (0, 2, 3)];
+        // The retained budget holds one two-ID map; three hierarchies cycle across rows.
+        for _row in 0..5 {
+            for key in keys {
+                let outcome = parent_map_for(&scratch, &retained, 2, key, || {
+                    builds += 1;
+                    map_of(2)
+                });
+                assert!(outcome.is_ok());
+            }
+        }
+        assert_eq!(builds, 3, "each hierarchy is built once in the evaluation, not once per row");
+        assert_eq!(retained.lock().expect("retained lock").len(), 1, "the retained cache stays within its budget");
+        assert_eq!(scratch.lock().expect("scratch lock").len(), 3, "the evaluation scratch keeps the whole working set");
     }
 }

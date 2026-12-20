@@ -901,7 +901,11 @@ fn hasonefilter_recognizes_tuple_filters_and_folds_values() {
                     ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
                     ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
                 ],
-                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Integer(20)]],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(1), Scalar::Integer(20)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20)],
+                ],
             },
             ModelTable {
                 name: "S".into(),

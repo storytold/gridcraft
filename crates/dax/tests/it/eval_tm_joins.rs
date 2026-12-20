@@ -303,6 +303,21 @@ mod inner {
     }
 
     #[test]
+    fn generate_keeps_model_column_origins_for_qualified_grouping() {
+        // A model table carries its column identity through table lineage rather than recorded
+        // origins, so GENERATE must resolve the effective origin on both sides for GROUPBY to
+        // name a qualified column after it.
+        let left_model = table("GROUPBY ( GENERATE ( Sales, ROW ( \"X\", 1 ) ), Sales[Region] )");
+        assert_eq!(names(&left_model), vec!["Region"]);
+        assert_eq!(left_model.column_origin(0), Some((0, 0)));
+
+        let right_model = table("GROUPBY ( GENERATE ( ROW ( \"K\", 1 ), Product ), Product[Category] )");
+        assert_eq!(names(&right_model), vec!["Category"]);
+        assert_eq!(right_model.column_origin(0), Some((1, 1)));
+        assert_eq!(right_model.rows.len(), 2);
+    }
+
+    #[test]
     fn natural_inner_join_of_related_tables_joins_on_the_relationship_key() {
         // The common `ProductKey` has a different table lineage on each side, but the active
         // relationship makes it the same key, so the natural join matches instead of erroring.
