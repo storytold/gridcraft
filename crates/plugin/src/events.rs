@@ -301,4 +301,19 @@ mod native {
         }
         true
     }
+
+    #[cfg(test)]
+    mod enqueue_tests {
+        use super::*;
+
+        #[test]
+        fn the_event_queue_is_bounded() {
+            let mut q = Queue { jobs: std::collections::VecDeque::new(), pending: 0, worker: false };
+            for _ in 0..=MAX_JOBS {
+                push_job(&mut q, "documentSaved", Json::Null, Vec::new());
+            }
+            assert_eq!(q.jobs.len(), MAX_JOBS, "the oldest event is dropped past the cap");
+            assert_eq!(q.pending, MAX_JOBS, "a dropped job is not left pending");
+        }
+    }
 }
