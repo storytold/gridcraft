@@ -495,6 +495,7 @@ fn keep_table_queries(
 ) {
     for (i, (part, numbered)) in table_parts.iter().enumerate() {
         let Some(t) = sheet.tables.get_mut(i) else { continue };
+        let had_query = kept.has_query_table(cx, part);
         let graph = kept.table(cx, part, *numbered);
         let info = graph.as_ref().and_then(|(p, _, _)| kept_query_info(p));
         let query_names_connection = info.as_ref().is_some_and(|(_, names)| *names);
@@ -505,7 +506,7 @@ fn keep_table_queries(
             kept.accept_table(spent, spent_parts);
             t.preserved = Some(graph);
             t.query_table = Some(text);
-        } else if t.table_type.as_deref() == Some("queryTable") {
+        } else if had_query || t.table_type.as_deref() == Some("queryTable") {
             cx.warn(format!("table \"{}\": its query table could not be kept; the table was kept as a plain table", t.name));
             make_table_plain(t);
         }

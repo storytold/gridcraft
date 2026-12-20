@@ -631,6 +631,12 @@ impl KeptReader {
         self.table_parts_left = self.table_parts_left.saturating_sub(spent_parts);
     }
 
+    /// Whether the table part declares a `queryTable` relationship, even when its graph was
+    /// rejected or not kept.
+    pub fn has_query_table(&self, cx: &mut Ctx<'_>, part: &str) -> bool {
+        raw_rels(cx, part).is_ok_and(|rels| rels.iter().any(|r| !r.external && is_kind(r, &["queryTable"])))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn sheet_elements(
         &mut self,
