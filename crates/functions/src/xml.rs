@@ -38,18 +38,6 @@ impl Dom {
     pub(crate) fn node(&self, i: usize) -> Option<&Node> {
         self.nodes.get(i)
     }
-
-    /// Appends the text under `i` (an element's descendants, a text node itself) to `out`.
-    pub(crate) fn push_text(&self, i: usize, out: &mut String) {
-        let mut stack = vec![i];
-        while let Some(n) = stack.pop() {
-            let Some(node) = self.node(n) else { continue };
-            match &node.kind {
-                Kind::Text(t) => out.push_str(t),
-                _ => stack.extend(node.children.iter().rev().copied()),
-            }
-        }
-    }
 }
 
 /// Parses `src` as one well-formed XML document; `None` when it isn't or is too big.
@@ -319,9 +307,13 @@ mod tests {
     use super::*;
 
     fn text_of(dom: &Dom) -> String {
-        let mut s = String::new();
-        dom.push_text(0, &mut s);
-        s
+        dom.nodes
+            .iter()
+            .filter_map(|n| match &n.kind {
+                Kind::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]

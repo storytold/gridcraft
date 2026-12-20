@@ -231,6 +231,10 @@ mod tests {
         assert_eq!(run(laughs, "//l"), bad());
         assert_eq!(run("<r><a>1</a></r>", &format!("//a[{}]", "9".repeat(30_000))), bad());
         assert_eq!(run("<r>&#xD800;&#0;</r>", "//r"), bad());
+        // Reading the text of many empty elements costs work too, though every string is empty.
+        let empties = format!("<r>{}</r>", "<v/>".repeat(4_000));
+        let concat = format!("//v[concat({})='']", vec!["/"; 4_000].join(","));
+        assert_eq!(run(&empties, &concat), bad());
         let wide = format!("<r>{}</r>", "<a>1</a>".repeat(40_000));
         assert_eq!(run(&wide, "//a[//a=//a]"), bad());
     }

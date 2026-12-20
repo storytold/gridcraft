@@ -16,6 +16,7 @@
 //! Expressions come from cells, so nesting is capped and evaluation spends a fixed amount of work
 //! ([`FUEL`]); past it the evaluation gives up and the caller answers `#VALUE!`.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use crate::xml::{Dom, Kind};
@@ -607,7 +608,9 @@ struct Cx {
 
 struct Eval<'d> {
     dom: &'d Dom,
-    fuel: usize,
+    /// Work left; a [`Cell`] so that reading a string value, which only borrows, can charge too.
+    /// Once it runs out it stays at zero and the evaluation fails.
+    fuel: Cell<usize>,
 }
 
 /// The attributes the XPath data model sees (namespace declarations are not among them).
@@ -617,7 +620,9 @@ fn visible_attrs(dom: &Dom, i: usize) -> impl Iterator<Item = (usize, &(String, 
 
 impl Eval<'_> {
     fn spend(&mut self, n: usize) -> Option<()> {
-        self.fuel = self.fuel.checked_sub(n)?;
+        let left = self.fuel.get().checked_sub(n);
+        self.fuel.set(left.unwrap_or(0));
+        left?;
         Some(())
     }
 
@@ -627,14 +632,37 @@ impl Eval<'_> {
         self.spend(len / 4)
     }
 
+    /// The node's string value. Every node visited costs one unit of fuel, so a value of empty
+    /// elements still costs its walk; when fuel runs out the value is cut short and the fuel stays
+    /// at zero, which fails the evaluation ([`Eval::exhausted`]).
     fn string_value(&self, n: Nr) -> String {
         let (i, a) = n;
-        if a > 0 {
-            return self.dom.node(i).and_then(|node| node.attrs.get(a - 1)).map(|(_, v)| v.clone()).unwrap_or_default();
-        }
         let mut s = String::new();
-        self.dom.push_text(i, &mut s);
+        if a > 0 {
+            if self.fuel.get() > 0 {
+                self.fuel.set(self.fuel.get() - 1);
+                if let Some((_, v)) = self.dom.node(i).and_then(|node| node.attrs.get(a - 1)) {
+                    s.push_str(v);
+                }
+            }
+            return s;
+        }
+        let mut stack = vec![i];
+        while let Some(k) = stack.pop() {
+            let Some(left) = self.fuel.get().checked_sub(1) else { return s };
+            self.fuel.set(left);
+            let Some(node) = self.dom.node(k) else { continue };
+            match &node.kind {
+                Kind::Text(t) => s.push_str(t),
+                _ => stack.extend(node.children.iter().rev().copied()),
+            }
+        }
         s
+    }
+
+    /// Whether the work budget ran out (the result, if any, is not to be trusted).
+    fn exhausted(&self) -> bool {
+        self.fuel.get() == 0
     }
 
     /// The string value of each node, charged for the text copied.
@@ -1083,7 +1111,6 @@ impl Eval<'_> {
 }
 
 /// XPath's `round`: halves go toward positive infinity.
-/// XPath's `round`: halves go toward positive infinity.
 /// XPath's `round`: halves go up, and from -0.5 up to zero the result is negative zero.
 fn round(x: f64) -> f64 {
     if !x.is_finite() || x == 0.0 {
@@ -1130,7 +1157,7 @@ fn node_text(ev: &Eval<'_>, n: Nr) -> Option<Option<String>> {
 /// ([`node_text`]). The whole result is `None` when the evaluation fails or runs out of work, the
 /// expression does not select a node-set, or it selects anything but elements and attributes.
 pub(crate) fn evaluate(dom: &Dom, xpath: &XPath) -> Option<Vec<Option<String>>> {
-    let mut ev = Eval { dom, fuel: FUEL };
+    let mut ev = Eval { dom, fuel: Cell::new(FUEL) };
     let Val::Nodes(ns) = ev.run(&xpath.0, Cx { node: (0, 0), pos: 1, size: 1 })? else { return None };
     let mut out = Vec::with_capacity(ns.len().min(1024));
     for n in ns {
@@ -1140,7 +1167,7 @@ pub(crate) fn evaluate(dom: &Dom, xpath: &XPath) -> Option<Vec<Option<String>>> 
         }
         out.push(text);
     }
-    Some(out)
+    (!ev.exhausted()).then_some(out)
 }
 
 #[cfg(test)]
@@ -1163,8 +1190,11 @@ mod tests {
 
     /// Evaluates any expression, not only a node-set (`count(//a)`, `string(.)`).
     fn evaluate_any(dom: &Dom, xpath: &XPath) -> Option<Vec<Value>> {
-        let mut ev = Eval { dom, fuel: FUEL };
+        let mut ev = Eval { dom, fuel: Cell::new(FUEL) };
         let v = ev.run(&xpath.0, Cx { node: (0, 0), pos: 1, size: 1 })?;
+        if ev.exhausted() {
+            return None;
+        }
         match v {
             Val::Nodes(ns) => Some(ns.into_iter().map(|n| cell_value(ev.string_value(n))).collect()),
             Val::Num(n) if n.is_finite() => Some(vec![Value::from(n)]),
