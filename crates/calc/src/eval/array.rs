@@ -69,12 +69,18 @@ impl Acc {
 
 // ---------------------------------------------------------------- operators
 
-pub(super) fn map_unary(v: &Value, f: &dyn Fn(f64) -> Value, plus: bool, sys: gridcraft_core::DateSystem) -> Value {
+fn arithmetic_number(v: &Value, sys: gridcraft_core::DateSystem, text_as_zero: bool) -> Result<f64, CellError> {
+    if text_as_zero && v.is_text() { Ok(0.0) } else { v.to_number_in(sys) }
+}
+
+pub(super) fn map_unary(v: &Value, f: &dyn Fn(f64) -> Value, plus: bool, sys: gridcraft_core::DateSystem, text_as_zero: bool) -> Value {
     match v {
-        Value::Array(a) => Value::from(Array { rows: a.rows, cols: a.cols, data: a.data.iter().map(|x| map_unary(x, f, plus, sys)).collect() }),
+        Value::Array(a) => {
+            Value::from(Array { rows: a.rows, cols: a.cols, data: a.data.iter().map(|x| map_unary(x, f, plus, sys, text_as_zero)).collect() })
+        }
         Value::Error(e) => Value::Error(*e),
-        Value::Text(_) if plus => v.clone(),
-        other => match other.to_number_in(sys) {
+        Value::Text(_) if plus && !text_as_zero => v.clone(),
+        other => match arithmetic_number(other, sys, text_as_zero) {
             Ok(n) => f(n),
             Err(e) => Value::Error(e),
         },
@@ -182,17 +188,21 @@ pub(super) fn single(v: Value) -> Option<Value> {
 pub(super) const MAX_CONCAT_ARRAY_BYTES: usize = 512 * 1024 * 1024;
 
 pub fn binary_values(op: BinOp, x: &Value, y: &Value, sys: gridcraft_core::DateSystem) -> Value {
+    binary_values_in(op, x, y, sys, false)
+}
+
+pub(super) fn binary_values_in(op: BinOp, x: &Value, y: &Value, sys: gridcraft_core::DateSystem, text_as_zero: bool) -> Value {
     if op == BinOp::Concat && (matches!(x, Value::Array(_)) || matches!(y, Value::Array(_))) {
         return concat_arrays(x, y, sys, MAX_CONCAT_ARRAY_BYTES);
     }
-    zip2(x, y, |a, b| binary_scalar(op, a, b, sys))
+    zip2(x, y, |a, b| binary_scalar(op, a, b, sys, text_as_zero))
 }
 
 /// `a + b` or `a - b` with Excel's snap to zero (see [`super::Evaluator::value_root`]).
-pub(super) fn binary_scalar_snapped(op: BinOp, a: &Value, b: &Value, sys: gridcraft_core::DateSystem) -> Value {
+pub(super) fn binary_scalar_snapped(op: BinOp, a: &Value, b: &Value, sys: gridcraft_core::DateSystem, text_as_zero: bool) -> Value {
     match (a, b) {
-        (Value::Error(_), _) | (_, Value::Error(_)) => binary_scalar(op, a, b, sys),
-        _ => match (a.to_number_in(sys), b.to_number_in(sys)) {
+        (Value::Error(_), _) | (_, Value::Error(_)) => binary_scalar(op, a, b, sys, text_as_zero),
+        _ => match (arithmetic_number(a, sys, text_as_zero), arithmetic_number(b, sys, text_as_zero)) {
             (Ok(x), Ok(y)) => Value::number(gridcraft_core::arith::snap_add(x, if op == BinOp::Sub { -y } else { y })),
             (Err(e), _) | (_, Err(e)) => Value::Error(e),
         },
@@ -204,7 +214,7 @@ pub(super) fn binary_scalar_snapped(op: BinOp, a: &Value, b: &Value, sys: gridcr
 fn concat_arrays(x: &Value, y: &Value, sys: gridcraft_core::DateSystem, budget: usize) -> Value {
     let mut used = 0usize;
     try_zip2(x, y, |a, b| {
-        let v = binary_scalar(BinOp::Concat, a, b, sys);
+        let v = binary_scalar(BinOp::Concat, a, b, sys, false);
         if let Value::Text(t) = &v {
             used = used.saturating_add(t.len());
             if used > budget {
@@ -216,14 +226,14 @@ fn concat_arrays(x: &Value, y: &Value, sys: gridcraft_core::DateSystem, budget: 
     .unwrap_or(Value::Error(CellError::Num))
 }
 
-fn binary_scalar(op: BinOp, a: &Value, b: &Value, sys: gridcraft_core::DateSystem) -> Value {
+fn binary_scalar(op: BinOp, a: &Value, b: &Value, sys: gridcraft_core::DateSystem, text_as_zero: bool) -> Value {
     if let Value::Error(e) = a {
         return Value::Error(*e);
     }
     if let Value::Error(e) = b {
         return Value::Error(*e);
     }
-    let num = |f: fn(f64, f64) -> Value| match (a.to_number_in(sys), b.to_number_in(sys)) {
+    let num = |f: fn(f64, f64) -> Value| match (arithmetic_number(a, sys, text_as_zero), arithmetic_number(b, sys, text_as_zero)) {
         (Ok(x), Ok(y)) => f(x, y),
         (Err(e), _) | (_, Err(e)) => Value::Error(e),
     };
