@@ -1958,6 +1958,22 @@ fn shape_set3d_refuses_an_equation() {
 }
 
 #[test]
+fn shape_set3d_keeps_an_untouched_imported_z() {
+    let mut s = s();
+    s.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
+    let id = s.doc().unwrap().wb.active().unwrap().shapes[0].id;
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let td = wb.sheet_mut(0).unwrap().shapes[0].format.three_d.get_or_insert_with(Default::default);
+        td.format.z = Some(2000.0);
+    }
+    s.execute("shape.set3D", json!({"id": id, "threeD": {"format": {"z": 2000.0, "extrusionHeight": 10.0}}})).unwrap();
+    let td = s.doc().unwrap().wb.active().unwrap().shapes[0].format.three_d.clone().unwrap();
+    assert_eq!(td.format.z, Some(2000.0), "an untouched imported z is not clamped");
+    assert_eq!(td.format.extrusion_height, Some(10.0));
+}
+
+#[test]
 fn shape_set3d_keeps_camera_fields_backdrop_and_stored_presets() {
     let mut s = s();
     s.execute("insert.wordArt", json!({"at": "C3"})).unwrap();
