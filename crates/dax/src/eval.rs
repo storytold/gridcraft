@@ -783,6 +783,24 @@ impl<'a> Evaluator<'a> {
         self.evaluate_with(expr, FilterContext::default())
     }
 
+    /// The current thread's evaluation scratch cache for `PATH`, registered while holding the memo
+    /// lock so a concurrent reset cannot detach the map before this call enters it.
+    pub(crate) fn parent_scratch_for_thread(&self) -> parent_child::ParentScratch {
+        let mut memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
+        let map = match memo.get(parent_child::PARENT_SCRATCH_TAG).and_then(|slot| slot.downcast_ref::<parent_child::ParentScratchMap>()) {
+            Some(map) => Arc::clone(map),
+            None => {
+                let map: parent_child::ParentScratchMap = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+                memo.insert(parent_child::PARENT_SCRATCH_TAG, Box::new(Arc::clone(&map)));
+                map
+            }
+        };
+        let mut guard = map.lock().unwrap_or_else(|poison| poison.into_inner());
+        Arc::clone(
+            guard.entry(std::thread::current().id()).or_insert_with(|| Arc::new(std::sync::Mutex::new(parent_child::ParentScratchCache::default()))),
+        )
+    }
+
     /// Drops the evaluation-scoped PATH cache on entry and exit of a public evaluation, so a
     /// hierarchy map never outlives the calculation that built it.
     fn reset_parent_scratch(&self) {

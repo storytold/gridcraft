@@ -71,15 +71,7 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
     // cache reuses maps across evaluations while staying within `MAX_PARENT_ENTRIES` IDs. Both
     // hand out `Arc` copies, so a lookup never clones the map itself.
     let columns = (id_table, id_column, parent_column);
-    let scratch_map: ParentScratchMap = ev.memoized(
-        PARENT_SCRATCH_TAG,
-        || Arc::new(Mutex::new(std::collections::HashMap::new())),
-        |map| Ok::<ParentScratchMap, EvalError>(Arc::clone(map)),
-    )?;
-    let scratch: ParentScratch = {
-        let mut guard = scratch_map.lock().unwrap_or_else(|poison| poison.into_inner());
-        Arc::clone(guard.entry(std::thread::current().id()).or_insert_with(|| Arc::new(Mutex::new(ParentScratchCache::default()))))
-    };
+    let scratch = ev.parent_scratch_for_thread();
     let retained: ParentCache =
         ev.memoized(PARENT_RETAINED_TAG, || Arc::new(Mutex::new(VecDeque::new())), |cache| Ok::<ParentCache, EvalError>(Arc::clone(cache)))?;
     let parents: Arc<ParentMap> =

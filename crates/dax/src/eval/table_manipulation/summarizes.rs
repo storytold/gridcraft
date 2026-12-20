@@ -255,6 +255,8 @@ type RelatedKeyCache = BTreeMap<(usize, usize), RelatedKeyMap>;
 /// key column.
 #[derive(Clone)]
 struct RelatedHop {
+    /// Index of the relationship this hop follows.
+    relationship: usize,
     /// Key column index in the current table's row: a position in the summarized row for the
     /// first hop, a model column index of the previous hop's target row afterwards.
     from_key: usize,
@@ -325,7 +327,10 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
         }
         let Some(from_key) = table.column_index(from_key_name) else { continue };
         let Some(to_key) = model.column_index(target, to_key_name) else { continue };
-        links.push(RelatedLink { hops: vec![RelatedHop { from_key, target_table: target, target_key: to_key, reverse }], target_column });
+        links.push(RelatedLink {
+            hops: vec![RelatedHop { relationship: index, from_key, target_table: target, target_key: to_key, reverse }],
+            target_column,
+        });
     }
     // Multi-hop chains use one breadth-first walk over the table graph, so each table is reached
     // once and shared suffixes cannot multiply the work exponentially. Every edge that reaches
@@ -347,7 +352,7 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
         if let Some(entry) = visited.get_mut(next) {
             *entry = true;
         }
-        parents[next] = Some((base, RelatedHop { from_key, target_table: next, target_key: to_key, reverse }));
+        parents[next] = Some((base, RelatedHop { relationship: index, from_key, target_table: next, target_key: to_key, reverse }));
         queue.push_back(next);
     }
     while let Some(current) = queue.pop_front() {
@@ -355,7 +360,7 @@ fn related_links(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
             let Some((next, from_key_name, to_key_name, reverse)) = directed_hop(model, relationship, index, current, filters) else { continue };
             let Some(to_key) = model.column_index(next, to_key_name) else { continue };
             let Some(from_key) = model.column_index(current, from_key_name) else { continue };
-            let hop = RelatedHop { from_key, target_table: next, target_key: to_key, reverse };
+            let hop = RelatedHop { relationship: index, from_key, target_table: next, target_key: to_key, reverse };
             if next == target {
                 target_parents.push((current, hop));
                 continue;
@@ -811,11 +816,19 @@ fn prepare_group(
         }
         let keys: BTreeSet<ScalarKey> = std::iter::once(folded_key(&ScalarKey::from(value))).collect();
         // A related column's value propagates through every relationship chain to the source
-        // table; when the exact source rows are already installed and several eligible chains
-        // reach the related table, the column filter would let a non-matching chain remove the
-        // row. With one chain the related filter is still needed for extension expressions.
-        if !on_source && rows_filter_installed && related_links(ev, group.source, column.table, column.column, &filters).len() > 1 {
-            continue;
+        // table. With multiple eligible chains, stop a filter on the related table from
+        // propagating backward into the source rows along any chain; the related filter itself is
+        // still installed so extension expressions over the related table see the group's value.
+        if !on_source && rows_filter_installed {
+            let chains = related_links(ev, group.source, column.table, column.column, &filters);
+            if chains.len() > 1 {
+                for link in &chains {
+                    for hop in &link.hops {
+                        let flow = if hop.reverse { RelationshipFlow::ONE_TO_MANY } else { RelationshipFlow::MANY_TO_ONE };
+                        filters.relationships.entry(hop.relationship).or_insert(flow);
+                    }
+                }
+            }
         }
         filters.set(column.table, column.column, keys.clone());
         group_sets.push((column.table, column.column, keys));
@@ -858,7 +871,7 @@ fn prepare_group(
             // this check exists to catch. A set the outer filter already admits narrows exactly,
             // so the common `CALCULATE(SUMMARIZE(...), Sales[Region] = "East")` case still
             // rebuilds nothing.
-            let replaces_outer = group_sets.iter().any(|(table, column, keys)| {
+            let replaces_outer = group_sets.iter().filter(|(table, _, _)| *table == lineage).any(|(table, column, keys)| {
                 // The group's keys are folded and the outer filter keeps the spelling of the
                 // source row, so the two are compared under the model collation.
                 ctx.filters
@@ -880,7 +893,10 @@ fn prepare_group(
                     tuple_elsewhere = true;
                 }
             }
-            let narrowed = !replaces_outer && !tuple_elsewhere && group_sets.iter().all(|(table, _, _)| *table == lineage);
+            // Sets on another table are applied to the lineage through relationships, but the
+            // installed source-row tuple already bounds the group; `matching` ignores non-lineage
+            // sets, so the leak check stays on the indexed lineage rows instead of rescanning.
+            let narrowed = !replaces_outer && !tuple_elsewhere;
             let lineage_rows = if narrowed {
                 base.get_or_insert_with(|| LineageBase::new(ev, lineage, &ctx.filters)).matching(&group_sets, group_tuples)
             } else {
