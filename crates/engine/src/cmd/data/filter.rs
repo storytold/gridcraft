@@ -864,27 +864,48 @@ pub fn filter_by_cell_params(wb: &Workbook, sh: &Sheet, c: CellRef, col: &str) -
 
 /// Escapes literal text whose trimmed form is `(Blanks)` or `'...(Blanks)...'` by wrapping one
 /// outer pair of single quotes, keeping `(Blanks)`, `'(Blanks)'`, and `''(Blanks)''` distinct.
-fn escape_reserved_blanks_label(trimmed: &str) -> String {
+fn escape_reserved_blanks_label(trimmed: &str, blanks: &str) -> String {
     let mut inner = trimmed;
     while inner.len() >= 2 && inner.starts_with('\'') && inner.ends_with('\'') {
         inner = &inner[1..inner.len() - 1];
     }
-    if inner.eq_ignore_ascii_case("(Blanks)") { format!("'{trimmed}'") } else { trimmed.to_string() }
+    if inner.eq_ignore_ascii_case("(Blanks)") || (blanks != "(Blanks)" && inner.starts_with('(') && filter_case_key(inner) == filter_case_key(blanks))
+    {
+        format!("'{trimmed}'")
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Distinct checklist entries from rows matching the other columns' criteria.
 /// The current criterion only determines checkboxes, so its unchecked alternatives stay available.
 pub fn filter_choices(wb: &Workbook, sheet: usize, col: u32) -> Vec<FilterChoice> {
-    column_filter_choices(wb, sheet, col, true)
+    filter_choices_localized(wb, sheet, col, std::convert::identity)
+}
+
+/// Translate generated labels only, preserving worksheet strings and criterion identities.
+pub fn filter_choices_localized(wb: &Workbook, sheet: usize, col: u32, tr: impl Fn(&'static str) -> &'static str) -> Vec<FilterChoice> {
+    column_filter_choices(wb, sheet, col, true, tr)
 }
 
 /// Applies edited eligible checklist choices to the whole column's checkbox state, retaining choices hidden by other filters.
 pub fn filter_choices_selection(wb: &Workbook, sheet: usize, col: u32, choices: &[FilterChoice]) -> Vec<FilterChoice> {
+    filter_choices_selection_localized(wb, sheet, col, choices, std::convert::identity)
+}
+
+/// Use the same labels when matching a search against the whole column.
+pub fn filter_choices_selection_localized(
+    wb: &Workbook,
+    sheet: usize,
+    col: u32,
+    choices: &[FilterChoice],
+    tr: impl Fn(&'static str) -> &'static str,
+) -> Vec<FilterChoice> {
     let mut edited: std::collections::BTreeMap<Option<String>, bool> = std::collections::BTreeMap::new();
     for c in choices {
         *edited.entry(c.identity.clone()).or_insert(false) |= c.checked;
     }
-    let mut selection = column_filter_choices(wb, sheet, col, false);
+    let mut selection = column_filter_choices(wb, sheet, col, false, tr);
     for c in &mut selection {
         if let Some(&checked) = edited.get(&c.identity) {
             c.checked = checked;
@@ -899,7 +920,8 @@ pub fn filter_selection(wb: &Workbook, sheet: usize, col: u32, choices: &[(Strin
     for (value, on) in choices {
         *edited.entry(filter_case_key(value)).or_insert(false) |= *on;
     }
-    let mut selection: Vec<(String, bool)> = column_filter_choices(wb, sheet, col, false).into_iter().map(|c| (c.label, c.checked)).collect();
+    let mut selection: Vec<(String, bool)> =
+        column_filter_choices(wb, sheet, col, false, std::convert::identity).into_iter().map(|c| (c.label, c.checked)).collect();
     for (value, on) in &mut selection {
         if let Some(checked) = edited.get(&filter_case_key(value)) {
             *on = *checked;
@@ -908,7 +930,10 @@ pub fn filter_selection(wb: &Workbook, sheet: usize, col: u32, choices: &[(Strin
     selection
 }
 
-fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: bool) -> Vec<FilterChoice> {
+fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: bool, tr: impl Fn(&'static str) -> &'static str) -> Vec<FilterChoice> {
+    let blanks = tr("(Blanks)");
+    let (number, text, boolean, error) = (tr("number"), tr("text"), tr("boolean"), tr("error"));
+    let (result, formula, value, formatted_blank) = (tr("result"), tr("formula"), tr("value"), tr("formatted blank"));
     let Some(sh) = wb.sheet(sheet) else { return vec![] };
     let Some(af) = &sh.autofilter else { return vec![] };
     if col < af.range.start.col || col > af.range.end.col {
@@ -936,7 +961,7 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
             let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, None));
             seen.entry(None).and_modify(|(_, entry, _)| entry.checked |= on).or_insert((
                 sort_key(&Value::Empty),
-                FilterChoice { label: "(Blanks)".to_string(), value: None, identity: None, checked: on },
+                FilterChoice { label: blanks.to_string(), value: None, identity: None, checked: on },
                 (String::new(), ""),
             ));
             continue;
@@ -960,23 +985,23 @@ fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: b
         let has_visible_formula = sh.show_formulas && formula_src.is_some();
         let trimmed = t.trim();
         let disp_empty = trimmed.is_empty();
-        let base_label = if disp_empty { escape_reserved_blanks_label(&val_trimmed) } else { escape_reserved_blanks_label(trimmed) };
+        let base_label = escape_reserved_blanks_label(if disp_empty { &val_trimmed } else { trimmed }, blanks);
         let raw_value = Some(if has_visible_formula || disp_empty { val_trimmed.clone() } else { trimmed.to_string() });
         let sort = if matches!(v, Value::Text(_)) { (1, 0, base_label.to_ascii_lowercase()) } else { sort_key(&v) };
         let kind_label = match v {
-            Value::Number(_) => "number",
-            Value::Text(_) => "text",
-            Value::Bool(_) => "boolean",
-            _ => "error",
+            Value::Number(_) => number,
+            Value::Text(_) => text,
+            Value::Bool(_) => boolean,
+            _ => error,
         };
         let qualifier = if has_visible_formula {
-            format!("result: {val_trimmed}")
+            format!("{result}: {val_trimmed}")
         } else if split_formulas && let Some(ft) = formula_src {
-            format!("formula: ={ft}")
+            format!("{formula}: ={ft}")
         } else if disp_empty {
-            "formatted blank".to_string()
+            formatted_blank.to_string()
         } else if !val_trimmed.eq_ignore_ascii_case(base_label.trim()) {
-            format!("value: {val_trimmed}")
+            format!("{value}: {val_trimmed}")
         } else {
             kind_label.to_string()
         };

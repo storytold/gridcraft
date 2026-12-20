@@ -346,6 +346,29 @@ fn dropdown_can_change_and_clear_a_column_while_another_filter_stays_active() {
 }
 
 #[test]
+fn russian_filter_search_distinguishes_blanks_from_literal_labels() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range":"A1","values":[["Name"],["Apply"],[null],["(Пустые)"],["A|B"]]})).unwrap();
+    session.execute("data.filter", json!({"range":"A1:A5"})).unwrap();
+    session.execute("selection.set", json!({"cell":"A1"})).unwrap();
+    let mut h = common::os_harness(session, egui::os::OperatingSystem::Windows);
+    h.state_mut().run("app.language.set", json!({"code":"ru"})).unwrap();
+    h.run_steps(2);
+    key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    for label in ["↑  По возрастанию", "↓  По убыванию", "(Выбрать всё)", "Очистить фильтр", "Применить", "Apply", "A|B", "(Пустые)", "'(Пустые)'"]
+    {
+        assert!(h.query_by_label(label).is_some(), "missing label {label}");
+    }
+    h.input_mut().events.push(Event::Text("пустые".into()));
+    h.run_steps(3);
+    assert!(h.query_by_label("(Выбрать все результаты поиска)").is_some());
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    let sheet = h.state().session.active().unwrap().wb.active().unwrap();
+    assert_eq!((1..=4).map(|row| sheet.is_row_hidden(row)).collect::<Vec<_>>(), [true, false, false, true]);
+}
+
+#[test]
 fn clear_filter_button_uses_the_interface_language_and_works_from_the_keyboard() {
     for (language, label) in [("en", "Clear Filter"), ("pt-BR", "Limpar Filtro")] {
         let mut session = Session::new();
