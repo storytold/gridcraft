@@ -634,9 +634,10 @@ fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f3
                         continue;
                     }
                     let uv = pos2(b0 * uvs[0].x + b1 * uvs[1].x + b2 * uvs[2].x, b0 * uvs[0].y + b1 * uvs[1].y + b2 * uvs[2].y);
-                    // egui mesh UVs are normalized 0..1 atlas coordinates, not pixel indices.
-                    let sx = (uv.x * aw as f32).floor().clamp(0.0, aw as f32 - 1.0) as usize;
-                    let sy = (uv.y * ah as f32).floor().clamp(0.0, ah as f32 - 1.0) as usize;
+                    // `galley.rows[*].row.visuals.mesh` stores raw atlas-pixel UVs; the pinned
+                    // egui tessellator multiplies them by 1/atlas_size only when emitting shapes.
+                    let sx = (uv.x.round() as i64).clamp(0, aw as i64 - 1) as usize;
+                    let sy = (uv.y.round() as i64).clamp(0, ah as i64 - 1) as usize;
                     let cov = atlas.pixels[sy * aw + sx].a() as f32 / 255.0;
                     let i = y * w + x;
                     if cov > alpha[i] {

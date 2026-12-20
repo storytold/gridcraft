@@ -3,11 +3,13 @@ use crate::{SheetApp, chartview::ChartElement};
 use serde_json::{Value as Json, json};
 
 /// The same element hierarchy is used by the ribbon and chart context menu.
-pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) {
-    let Some(chart) = app.selected_chart_snapshot().filter(|c| c.id == id) else { return };
+pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) -> bool {
+    let Some(chart) = app.selected_chart_snapshot().filter(|c| c.id == id) else { return false };
     let lang = app.ui.language;
+    let mut close = false;
     if ui.button(lang.tr("Chart Title…")).clicked() {
         app.open_dialog("chartTitle", json!({"chart":id}));
+        close = true;
         ui.close();
     }
     ui.menu_button(lang.tr("Axis Titles"), |ui| {
@@ -21,12 +23,14 @@ pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) {
                 p[key] = value;
                 app.run_or_alert("chart.set", p);
                 crate::chartview::select_element(ui.ctx(), id, element);
+                close = true;
                 ui.close();
             }
         }
     });
     if ui.selectable_label(chart.data_labels, lang.tr("Data Labels")).clicked() {
         app.run_or_alert("chart.set", json!({"chart":id,"dataLabels":!chart.data_labels}));
+        close = true;
         ui.close();
     }
     ui.menu_button(lang.tr("Data Table"), |ui| {
@@ -37,6 +41,7 @@ pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) {
         ] {
             if ui.button(lang.tr(label)).clicked() {
                 app.run_or_alert("chart.addElement", params);
+                close = true;
                 ui.close();
             }
         }
@@ -54,31 +59,35 @@ pub(crate) fn element_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) {
             if bars { ("Primary Vertical", "Primary Horizontal") } else { ("Primary Horizontal", "Primary Vertical") };
         if ui.selectable_label(chart.gridlines, lang.tr(gridlines_label)).clicked() {
             app.run_or_alert("chart.set", json!({"chart":id,"gridlines":!chart.gridlines}));
+            close = true;
             ui.close();
         }
         if ui.selectable_label(chart.format.vertical_gridlines, lang.tr(vertical_label)).clicked() {
             let mut f = chart.format.clone();
             f.vertical_gridlines = !f.vertical_gridlines;
             app.run_or_alert("chart.set", json!({"chart":id,"format":f}));
+            close = true;
             ui.close();
         }
     });
     ui.menu_button(lang.tr("Legend"),|ui| {
         for (label,pos) in [("None","none"),("Bottom","bottom"),("Top","top"),("Left","left"),("Right","right")] {
-            if ui.button(lang.tr(label)).clicked() {app.run_or_alert("chart.set",json!({"chart":id,"legend":pos}));ui.close();}
+            if ui.button(lang.tr(label)).clicked() {app.run_or_alert("chart.set",json!({"chart":id,"legend":pos}));close = true; ui.close();}
         }
         if ui.selectable_label(chart.format.legend_overlay,lang.tr("Overlay Legend")).clicked() {
             let mut f=chart.format.clone();f.legend_overlay = !f.legend_overlay;
             app.run_or_alert("chart.set",json!({"chart":id,"legend":if chart.legend==gridcraft_engine::model::LegendPos::None {"right"} else {
                 match chart.legend {gridcraft_engine::model::LegendPos::Top=>"top",gridcraft_engine::model::LegendPos::Left=>"left",gridcraft_engine::model::LegendPos::Bottom=>"bottom",_=>"right"}
-            },"format":f}));ui.close();
+            },"format":f}));close = true; ui.close();
         }
     });
     if gridcraft_chart::supports_trendline(chart.kind) && ui.button(lang.tr("Trendline…")).clicked() {
         crate::chartview::select_element(ui.ctx(), id, ChartElement::TrendlineText);
         app.grid.pane = Some("formatChart".into());
+        close = true;
         ui.close();
     }
+    close
 }
 
 /// Chart-only actions; reports whether the containing object popup should close.
@@ -103,11 +112,14 @@ pub(crate) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui, id: u32) -> bo
             if ui.button(lang.tr(label)).clicked() {
                 app.run_or_alert("chart.set", json!({"chart":id,"type":kind}));
                 close = true;
+                close = true;
                 ui.close();
             }
         }
     });
-    ui.menu_button(lang.tr("Add Chart Element"), |ui| element_menu(app, ui, id));
+    let mut element_close = false;
+    ui.menu_button(lang.tr("Add Chart Element"), |ui| element_close = element_menu(app, ui, id));
+    close |= element_close;
     ui.separator();
     if ui.button(lang.tr("Format Selection…")).clicked() {
         app.grid.pane = Some("formatChart".into());

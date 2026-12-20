@@ -65,7 +65,9 @@ fn a_hidden_only_group_still_reads_back_label_options() {
     let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:dLbls><c:delete val="1"/><c:dLbl><c:idx val="1"/><c:showSerName val="1"/></c:dLbl><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1200"/></a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr></c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
     let back = read(xml);
     assert_eq!(back.format.text.get("data_labels").and_then(|text| text.size), Some(12.0), "the hidden group still supplies the label text style");
-    assert!(back.format.data_label_options.is_none(), "a hidden group's disabled show flags are not stored as content options");
+    let options = back.format.data_label_options.expect("the explicit point override is kept");
+    assert_eq!(options.points.get(&1).and_then(|point| point.show_series_name), Some(true), "a hidden group's explicit point override is read");
+    assert!(!options.show_series_name && !options.show_category_name, "the hidden group's disabled content flags are not stored");
 }
 #[test]
 fn a_deleted_point_label_keeps_its_picture_fills() {

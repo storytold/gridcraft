@@ -1265,9 +1265,13 @@ fn read_data_label_options(
     let group = visible_group.or_else(|| groups.iter().find_map(|g| g.child("dLbls")));
     let hidden_only = visible_group.is_none();
     let mut points = std::collections::BTreeMap::new();
-    if !hidden_only && groups.len() == 1 {
+    if groups.len() == 1 {
         if let Some(dl) = groups[0].child("dLbls") {
-            read_point_labels(&mut points, dl, pictures);
+            // Hidden content flags do not erase explicit point overrides (they can enable a
+            // single point independently of the group), but their disabled flags are not copied.
+            if !hidden_only || dl.child("dLbl").is_some() {
+                read_point_labels(&mut points, dl, pictures);
+            }
         }
     }
     let xml_series: Vec<&El> = plot.children.iter().filter(|g| group_kind(g).is_some()).flat_map(|g| g.kids("ser")).collect();
@@ -1293,19 +1297,30 @@ fn read_data_label_options(
     // A combo plot has several groups. Each group's point overrides belong to that group's
     // member series only, so they go to the series-local label records instead of the chart-wide
     // point map (a line group's point deletion must not hide a column series' label).
-    if !hidden_only && groups.len() > 1 {
+    if groups.len() > 1 {
         let mut ordinal = 0usize;
         for g in &groups {
             let members = g.kids("ser").count();
             if let Some(dl) = g.child("dLbls") {
                 let mut native_points = std::collections::BTreeMap::new();
-                read_point_labels(&mut native_points, dl, pictures);
+                if !hidden_only || dl.child("dLbl").is_some() {
+                    read_point_labels(&mut native_points, dl, pictures);
+                }
                 for (point_index, native) in native_points {
                     for member in 0..members {
                         let index = model_index(ordinal + member);
                         let style = format.series.entry(index).or_default();
+                        // The group-point layer sits below the stored series-local layer.
                         let merged = match style.label_points.get(&point_index) {
-                            Some(stored) => merge_point_label(stored, native.clone()),
+                            Some(stored) => merge_point_label(
+                                &native.label,
+                                NativePointLabel {
+                                    label: stored.clone(),
+                                    number_format_stated: stored.number_format.is_some() || stored.number_format_linked,
+                                    fill_states_effects: false,
+                                    text_states_effects: false,
+                                },
+                            ),
                             None => native.label.clone(),
                         };
                         style.label_points.insert(point_index, merged);
@@ -1343,8 +1358,10 @@ fn read_data_label_options(
             if let Some(num_fmt) = dl.child("numFmt") {
                 options.number_format = unlinked_number_format(num_fmt).map(str::to_string);
             }
-            merge_native_surface_with(&mut options.fill, dl.child("spPr"), pictures);
         }
+        // The surface is non-visibility content: a disabled group still emits it so a point
+        // override can enable labels and reveal the stored picture.
+        merge_native_surface_with(&mut options.fill, dl.child("spPr"), pictures);
         // Native `dLbls` text belongs to the chart-wide role (`merge_native_text` reads it there):
         // copying it into the label options would mask later role edits (Home ▸ Font) after a
         // reopen. Only an explicit empty effect list still clears a stored label shadow.

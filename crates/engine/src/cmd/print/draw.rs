@@ -346,7 +346,13 @@ fn average_rgba(rgba: &[u8]) -> Option<[u8; 4]> {
     if a == 0 {
         return None;
     }
-    Some([(r / a) as u8, (g / a) as u8, (b / a) as u8, (a / (rgba.len() as u64 / 4)).min(255) as u8])
+    let average_alpha = a / (rgba.len() as u64 / 4);
+    // A replacement-filter fill is mostly opaque; an inner-shadow/reflection overlay is mostly
+    // transparent and must not be turned into a solid block when its image is refused.
+    if average_alpha < 128 {
+        return None;
+    }
+    Some([(r / a) as u8, (g / a) as u8, (b / a) as u8, average_alpha.min(255) as u8])
 }
 
 /// Zeroes the alpha of every pixel of a `pw`×`ph` picture whose centre, mapped back onto the
@@ -1017,7 +1023,9 @@ mod fallback_tests {
     #[test]
     fn a_filtered_mark_average_is_alpha_weighted() {
         let rgba = [255, 0, 0, 255, 0, 0, 255, 0, 0, 0, 255, 0];
-        assert_eq!(average_rgba(&rgba), Some([255, 0, 0, 85]), "transparent pixels do not tint the solid fallback");
+        assert_eq!(average_rgba(&rgba), None, "a mostly transparent inner-shadow overlay has no solid fallback");
+        let opaque = [255, 0, 0, 255, 255, 0, 0, 255];
+        assert_eq!(average_rgba(&opaque), Some([255, 0, 0, 255]), "an opaque filtered fill keeps its solid fallback");
         assert_eq!(average_rgba(&[0, 0, 0, 0]), None, "a fully transparent layer has no fallback");
     }
 }
