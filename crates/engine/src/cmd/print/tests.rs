@@ -2330,10 +2330,12 @@ fn automatic_print_range_covers_a_3d_shapes_extrusion() {
     // Measure the range without 3-D first: the anchor alone already reaches past row 2.
     wb.sheet_mut(0).unwrap().shapes[0].format.three_d = None;
     let flat_end = super::layout::print_range(wb.sheet(0).unwrap()).unwrap().end.row;
+    let flat_start = super::layout::print_range(wb.sheet(0).unwrap()).unwrap().start.row;
     wb.sheet_mut(0).unwrap().shapes[0].format.three_d =
         Some(Shape3d { format: Sp3d { extrusion_height: Some(100.0), ..Sp3d::default() }, scene: None });
     let range = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
     assert!(range.end.row > flat_end, "the extrusion grows the range past the anchor: {range:?}");
+    assert_eq!(range.start.row, flat_start, "a downward extrusion does not move the start");
     // An explicit print area still bounds the page.
     wb.sheet_mut(0).unwrap().print.print_area = RangeRef::parse("A1:B2");
     let area = super::layout::print_range(wb.sheet(0).unwrap()).unwrap();
