@@ -98,7 +98,9 @@ impl OstsFile {
         if !has_main(&body) {
             return Err(OstsError::NoMain);
         }
-        syntax::check(&body)?;
+        // The character limit applies to the editor's LF text; the file carries CRLF and
+        // `code()` normalizes it, so count the normalized form.
+        syntax::check(&body.replace("\r\n", "\n"))?;
         Ok(OstsFile {
             version,
             body,

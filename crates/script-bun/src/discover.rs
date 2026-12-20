@@ -243,8 +243,11 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert_eq!(first_existing([missing.clone(), file, real.clone()]), Some(real));
         assert_eq!(first_existing([missing.clone()]), None);
-        // Whatever the machine has, a model root that is found exists.
-        if let Some(root) = models_root() {
+        // An explicit override may name a folder that is not created yet; only an installed root
+        // is guaranteed to exist.
+        if std::env::var_os("GRIDCRAFT_MODELS").is_none()
+            && let Some(root) = models_root()
+        {
             assert!(root.is_dir(), "{} is not a folder", root.display());
         }
         let _ = std::fs::remove_dir_all(&base);

@@ -207,7 +207,15 @@ impl Scan {
                 Mode::Single | Mode::Double => {
                     self.bump();
                     if c == '\\' {
-                        self.bump();
+                        // A line continuation may be backslash-CRLF; consume both characters.
+                        if self.peek() == Some('\r') {
+                            self.bump();
+                            if self.peek() == Some('\n') {
+                                self.bump();
+                            }
+                        } else {
+                            self.bump();
+                        }
                     } else if (self.mode == Mode::Single && c == '\'') || (self.mode == Mode::Double && c == '"') {
                         self.mode = Mode::Normal;
                         self.note(c);

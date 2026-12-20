@@ -1275,7 +1275,6 @@ fn chart_name_known(name: &str) -> bool {
             | "pieofpie"
             | "barofpie"
             | "doughnut"
-            | "doughnutexploded"
             | "area"
             | "areastacked"
             | "areastacked100"
@@ -1521,7 +1520,7 @@ fn chart_kind_from_name(name: &str) -> (&'static str, &'static str) {
         "linestacked" | "linemarkersstacked" => ("line", "stacked"),
         "linestacked100" | "linemarkersstacked100" => ("line", "stacked100"),
         "linestacked100markers" | "linemarkersstacked100markers" => ("line", "stacked100Markers"),
-        "pie" | "pieexploded" | "pieofpie" | "barofpie" | "doughnutexploded" => ("pie", ""),
+        "pie" | "pieexploded" | "pieofpie" | "barofpie" => ("pie", ""),
         "doughnut" => ("doughnut", ""),
         "area" => ("area", ""),
         "areastacked" => ("area", "stacked"),
