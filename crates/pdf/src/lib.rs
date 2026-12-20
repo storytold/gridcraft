@@ -994,6 +994,31 @@ impl Page {
         self.op("EMC");
     }
 
+    /// A text outline drawn as a stroke (`1 Tr`) in artifact scope: one run, no filled interior,
+    /// unlike offset filled copies.
+    pub fn text_transformed_stroked_artifact(
+        &mut self,
+        at: Affine,
+        size: f32,
+        font: Font,
+        color: Rgb,
+        width: f32,
+        text: &str,
+        direction: TextDirection,
+    ) {
+        if text.is_empty() || !width.is_finite() || width <= 0.0 {
+            return;
+        }
+        let mut s = String::new();
+        self.set_stroke(&mut s, color, width, "", JOIN_ROUND);
+        self.op(&s);
+        self.op("/Artifact BMC");
+        self.op("1 Tr");
+        self.text_transformed(at, size, font, color, text, direction);
+        self.op("0 Tr");
+        self.op("EMC");
+    }
+
     /// Logical text with no paint (`3 Tr`): extraction sees one real run while nothing is drawn.
     /// A hollow front with no card used to skip its only non-artifact run, leaving only the
     /// outline/shadow/extrusion copies for artifact-aware consumers.

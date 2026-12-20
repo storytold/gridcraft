@@ -385,10 +385,12 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let (rx, ry, rz) = td.scene.as_ref().and_then(|s| s.camera.rotation.as_ref()).map_or((0.0, 0.0, 0.0), |r| (r.x, r.y, r.z));
         let mut outline = vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
         for q in &mut outline {
-            *q = turn(rotate_card(*q, [cx, cy], (rx, ry, rz)));
+            *q = rotate_card(*q, [cx, cy], (rx, ry, rz));
         }
         let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
-        draw_card_3d(pg, td, base, depth, rotated, &outline);
+        // The shape's own rotation is applied to the extruded faces, not before they are extruded:
+        // the extruder's depth offset is view-space, so rotating first would turn the offset too.
+        draw_card_3d(pg, td, base, depth, rotated, &outline, &turn);
     }
     if shp.text.is_empty() {
         *reserve = reserve.saturating_sub(own_room);
@@ -479,19 +481,24 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
             let off = (size * 0.06).max(0.5);
             pg.text_transformed_artifact(at(off, off), size, font, sc, &l.text, l.direction);
         }
-        // WordArt's text outline, as on screen: the line in the outline colour, offset in eight
-        // directions by half the outline width, under the filled text.
+        // A 3-D WordArt's letters are hollow only while the outline draws them: the front text is
+        // then the card colour inside it, as Excel paints a:noFill run text.
+        let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
+        // WordArt's text outline: eight filled copies as on screen under a card, but a stroked run
+        // when there is no card — the copies' filled glyphs would paint the hollow interiors.
         if let Some((oc, ow)) = &outline {
-            let d = (*ow * b.scale / 2.0).clamp(0.25, 20.0);
-            for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                pg.text_transformed_artifact(at(dx * d, dy * d), size, font, *oc, &l.text, l.direction);
+            let width = (*ow * b.scale).clamp(0.25, 20.0);
+            if hollow && card_front.is_none() {
+                pg.text_transformed_stroked_artifact(at(0.0, 0.0), size, font, *oc, width, &l.text, l.direction);
+            } else {
+                let d = (*ow * b.scale / 2.0).clamp(0.25, 20.0);
+                for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                    pg.text_transformed_artifact(at(dx * d, dy * d), size, font, *oc, &l.text, l.direction);
+                }
             }
         }
-        // A 3-D WordArt's letters are hollow only while the outline copies draw them: the front
-        // text is then the card colour inside those copies, as Excel paints a:noFill run text.
         // Without an outline — and for every other shape — the configured colour keeps the text
         // visible instead of disappearing into the card.
-        let hollow = shp.kind == ShapeKind::WordArt && shp.format.three_d.is_some() && outline.is_some();
         // With no card there is nothing opaque to put inside the hollow letters: leave their
         // interior unpainted so the cell behind shows through, as Excel's a:noFill run text does.
         match (hollow, card_front) {
@@ -506,10 +513,19 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
 }
 /// A shape's card solid: sides, bevel rim and front at positive depth, the camera-projected face
 /// alone at zero depth (the front text is projected too), and nothing when the card is flat.
-fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], depth: f32, rotated: bool, outline: &[[f32; 2]]) {
+fn draw_card_3d(
+    pg: &mut Page,
+    td: &gridcraft_model::Shape3d,
+    base: [u8; 3],
+    depth: f32,
+    rotated: bool,
+    outline: &[[f32; 2]],
+    turn: &impl Fn([f32; 2]) -> [f32; 2],
+) {
     if depth <= 0.0 {
         if rotated {
-            pg.polygon(outline, Some(base), None);
+            let face: Vec<[f32; 2]> = outline.iter().map(|q| turn(*q)).collect();
+            pg.polygon(&face, Some(base), None);
         }
         return;
     }
@@ -527,7 +543,7 @@ fn draw_card_3d(pg: &mut Page, td: &gridcraft_model::Shape3d, base: [u8; 3], dep
     let mut rim = Vec::new();
     for face in mesh.faces {
         if let craft_drawingml::chart3d::render::Face::Polygon { points, fill, depth: d, .. } = face {
-            let pts: Vec<[f32; 2]> = points.iter().map(|q| [q[0] as f32, q[1] as f32]).collect();
+            let pts: Vec<[f32; 2]> = points.iter().map(|q| turn([q[0] as f32, q[1] as f32])).collect();
             if d > 0.0 && d < 1.0 {
                 rim.push((pts, fill));
             } else {
