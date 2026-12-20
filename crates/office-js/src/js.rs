@@ -111,7 +111,7 @@ async fn send(actions: Vec<Json>) -> Result<Json, OfficeError> {
         WAITING.with(|w| w.borrow_mut().insert(id, resolve));
         let lost = Closure::<dyn FnMut()>::new(move || {
             if let Some(resolve) = WAITING.with(|w| w.borrow_mut().remove(&id)) {
-                let timeout = json!({"error": {"code": "GeneralException", "message": "GridCraft didn't answer the request in time; the page can retry the read, but it must not repeat a write."}});
+                let timeout = json!({"error": {"code": "RequestTimeout", "message": "GridCraft didn't answer the request in time; the page can retry the read, but it must not repeat a write."}});
                 let _ = resolve.call1(&JsValue::UNDEFINED, &timeout.to_string().into());
             }
             // The timer has fired: drop its closure only after the callback returns (dropping
@@ -319,12 +319,21 @@ async fn sync(ctx: Rc<RefCell<Ctx>>) -> Result<(), JsValue> {
         return Ok(());
     }
     let answer = match send(actions).await {
+        Ok(answer) if answer.pointer("/error/code").and_then(Json::as_str) == Some("RequestTimeout") => {
+            // The host may have committed the batch after all: keep the speculative renames and
+            // writes instead of applying a rollback that could disagree with the workbook.
+            let e = OfficeError::new(
+                "RequestTimeout",
+                answer.pointer("/error/message").and_then(Json::as_str).unwrap_or("the host didn't answer in time"),
+            );
+            ctx.borrow_mut().apply_unknown(pending);
+            return Err(js_error(&e));
+        }
         Ok(answer) => answer,
         Err(e) => {
-            // The host may have seen the batch before the transport failed: settle every
-            // speculative read, write and rename as a rejection instead of leaving stale state.
-            let answer = json!({"error": {"code": e.code, "message": e.message, "action": 0}});
-            let _ = ctx.borrow_mut().apply(pending, &answer);
+            // The host may have seen the batch before the transport failed: keep the
+            // speculative state for the same reason.
+            ctx.borrow_mut().apply_unknown(pending);
             return Err(js_error(&e));
         }
     };

@@ -87,6 +87,8 @@ struct SpeculativeRename {
     moved_gen: std::collections::HashMap<String, u64>,
     /// What the destination path held before the speculative move, restored on rejection.
     previous: Map<String, Json>,
+    /// Cache generation of each destination property before the speculative move.
+    previous_gen: HashMap<String, u64>,
 }
 
 /// Applies one rename to a mapping list, chaining a rename of a name already renamed.
@@ -257,6 +259,13 @@ impl Ctx {
                 *first = json!(new);
             }
             let previous = self.cache.get(&key(&new_path)).cloned().unwrap_or_default();
+            let previous_gen: HashMap<String, u64> = previous
+                .keys()
+                .map(|prop_name| {
+                    let generation = self.cache_gen.get(&format!("{}::{prop_name}", key(&new_path))).copied().unwrap_or(0);
+                    (prop_name.clone(), generation)
+                })
+                .collect();
             let moved = self.cache.remove(&key(path)).unwrap_or_default();
             self.cache.entry(key(&new_path)).or_default().extend(moved.clone());
             let mut moved_gen = HashMap::new();
@@ -264,7 +273,15 @@ impl Ctx {
                 let generation = self.touch_cache(&new_path, moved_prop);
                 moved_gen.insert(moved_prop.clone(), generation);
             }
-            self.batch_renames.push(SpeculativeRename { op, old_path: path.to_vec(), new_path: new_path.clone(), moved, moved_gen, previous });
+            self.batch_renames.push(SpeculativeRename {
+                op,
+                old_path: path.to_vec(),
+                new_path: new_path.clone(),
+                moved,
+                moved_gen,
+                previous,
+                previous_gen,
+            });
             renamed_to = Some(new_path);
         }
         let cache_path = renamed_to.as_deref().unwrap_or(path);
@@ -281,9 +298,8 @@ impl Ctx {
         let cache_generation = self.touch_cache(cache_path, prop);
         if renamed_to.is_some()
             && let Some(rename) = self.batch_renames.last_mut()
-            && let Some(generation) = rename.moved_gen.get_mut(prop)
         {
-            *generation = cache_generation;
+            rename.moved_gen.insert(prop.to_string(), cache_generation);
         }
     }
 
@@ -345,16 +361,17 @@ impl Ctx {
         let new_key = key(&rename.new_path);
         // Only properties still owned by the speculative move are rolled back; a later successful
         // load has a newer cache generation even if it wrote the same value.
-        let owned: Vec<(String, Json)> = rename
-            .moved
+        let owned: Vec<String> = rename
+            .moved_gen
             .iter()
-            .filter(|(prop, _)| self.cache_gen.get(&format!("{}::{prop}", key(&rename.new_path))) == rename.moved_gen.get(*prop))
-            .map(|(prop, value)| (prop.clone(), value.clone()))
+            .filter(|(prop, generation)| self.cache_gen.get(&format!("{}::{prop}", key(&rename.new_path))) == Some(*generation))
+            .map(|(prop, _)| prop.clone())
             .collect();
         let mut restored = Vec::new();
-        for (prop, value) in &owned {
+        for prop in &owned {
+            let moved_value = rename.moved.get(prop);
             if let Some(entry) = self.cache.get_mut(&new_key) {
-                if entry.get(prop) == Some(value) {
+                if moved_value.is_none_or(|value| entry.get(prop) == Some(value)) {
                     entry.remove(prop);
                 }
                 if let Some(old) = rename.previous.get(prop) {
@@ -375,7 +392,13 @@ impl Ctx {
             }
         }
         for prop in restored {
-            self.touch_cache(&rename.new_path, &prop);
+            // An earlier rename in the same batch keeps the generation it saw, so it can still
+            // undo its own move; do not pretend this rollback value is a fresh load.
+            if let Some(generation) = rename.previous_gen.get(&prop).copied().filter(|g| *g > 0) {
+                self.cache_gen.insert(format!("{}::{prop}", key(&rename.new_path)), generation);
+            } else {
+                self.cache_gen.remove(&format!("{}::{prop}", key(&rename.new_path)));
+            }
         }
         let old_entry = self.cache.entry(key(&rename.old_path)).or_default();
         for (prop, value) in &rename.moved {
@@ -576,6 +599,13 @@ impl Ctx {
         }
         self.finish_renames(&rename_ids, false);
         Ok(Json::Array(results.to_vec()))
+    }
+
+    /// A batch whose outcome is unknown (transport failure or timeout): keep speculative renames
+    /// and writes, because the host may have committed them, but settle the rename bookkeeping.
+    pub fn apply_unknown(&mut self, pending: Pending) {
+        let ids: Vec<u64> = pending.renames.iter().map(|r| r.op).collect();
+        self.finish_renames(&ids, false);
     }
 }
 
@@ -818,6 +848,36 @@ mod tests {
         assert_eq!(c.get(&revenue, "name"), Some(&json!("Revenue")), "the destination table's cached properties are restored");
         assert_eq!(c.get(&revenue, "values"), Some(&json!([[9]])), "the destination values are not the moved table's");
         assert_eq!(c.get(&sales, "values"), Some(&json!([[1]])), "the rejected table keeps its own cache");
+    }
+
+    #[test]
+    fn a_failed_rename_restores_a_setter_only_destination_property() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        let revenue = child(&tables, method("getItem", vec![json!("Revenue")]));
+        c.load(&revenue, &["name".into()]);
+        let (_, p) = c.take();
+        c.apply(p, &json!({"results": [{"name": "Revenue"}]})).unwrap();
+        c.set(&sales, "name", json!("Revenue"));
+        let (_, p) = c.take();
+        c.apply(p, &json!({"error": {"code": "GeneralException", "message": "duplicate table name"}})).unwrap_err();
+        assert_eq!(c.get(&revenue, "name"), Some(&json!("Revenue")), "the setter-only destination name is restored");
+    }
+
+    #[test]
+    fn an_unknown_batch_outcome_keeps_the_speculative_rename() {
+        let mut c = Ctx::new();
+        let tables = vec![prop("workbook"), prop("tables")];
+        let sales = child(&tables, method("getItem", vec![json!("Sales")]));
+        c.set(&sales, "name", json!("Revenue"));
+        let (_, pending) = c.take();
+        c.apply_unknown(pending);
+        assert_eq!(
+            c.with_current_names(&sales),
+            child(&tables, method("getItem", vec![json!("Revenue")])),
+            "a timeout does not undo a rename the host may have committed"
+        );
     }
 
     #[test]

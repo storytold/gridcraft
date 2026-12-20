@@ -771,7 +771,11 @@ impl Plugin {
         {
             // Published under the state lock: a flood from the old generation either sees the old
             // generation and fails first, or sees G+1 atomically and cannot fail the restart.
-            let _guard = lock(&self.state);
+            // A failure that won the race against the earlier check is honored here too.
+            let guard = lock(&self.state);
+            if let State::Failed(why) = &guard.0 {
+                return Err(why.clone());
+            }
             self.latest_generation.store(generation, std::sync::atomic::Ordering::SeqCst);
         }
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
