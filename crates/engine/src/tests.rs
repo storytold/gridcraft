@@ -1604,6 +1604,47 @@ fn no_border_handles_sheet_corners_without_creating_out_of_bounds_cells() {
     }
 }
 
+/// A preset in the allow-list must be listed in the command's catalog text and style the cells
+/// (or clear them, for `none`); a name outside the list fails without touching the workbook.
+#[test]
+fn borders_accept_every_listed_preset_and_reject_the_rest() {
+    use gridcraft_core::RangeRef;
+    use gridcraft_model::Borders;
+
+    let params = s().commands().into_iter().find(|c| c.id == "home.borders").unwrap().params;
+    for preset in crate::cmd::format::BORDER_PRESETS {
+        assert!(params.contains(preset), "{preset} missing from the catalog text");
+        let mut s = s();
+        if preset == "none" {
+            s.execute("home.borders", json!({"range": "A1:C3", "preset": "all"})).unwrap();
+        }
+        s.execute("home.borders", json!({"range": "A1:C3", "preset": preset})).unwrap();
+        let styled = RangeRef::parse("A1:C3")
+            .unwrap()
+            .iter()
+            .any(|c| s.execute("cell.get", json!({"cell": c.a1()})).unwrap()["style"]["borders"] != json!(Borders::default()));
+        assert_eq!(styled, preset != "none", "{preset}");
+    }
+    let mut s = s();
+    let undo_count = s.doc().unwrap().undo.len();
+    for bad in [json!("outsidee"), json!(""), json!(42), json!(true), json!(["all"])] {
+        assert!(s.execute("home.borders", json!({"range": "A1", "preset": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(s.doc().unwrap().undo.len(), undo_count);
+    assert!(s.doc().unwrap().wb.active().unwrap().cells.iter().next().is_none());
+}
+
+#[test]
+fn borders_treat_a_missing_or_null_preset_as_bottom() {
+    for params in [json!({"range": "A1"}), json!({"range": "A1", "preset": null})] {
+        let mut s = s();
+        s.execute("home.borders", params).unwrap();
+        let borders = &s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"]["borders"];
+        assert_ne!(borders["bottom"]["style"], "None");
+        assert_eq!(borders["top"]["style"], "None");
+    }
+}
+
 #[test]
 fn borders_respect_sheet_formatting_protection() {
     let mut s = s();
@@ -3467,6 +3508,59 @@ fn slicer_filters_table() {
 
     // A bad value is rejected, not panicked.
     assert!(s.execute("slicer.toggle", json!({"value": "Nowhere"})).is_err());
+}
+
+#[test]
+fn accounting_default_currency_uses_preference_and_position() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+
+    let text = |s: &Session| {
+        let d = s.doc().unwrap();
+        crate::display::cell_text(&d.wb, d.wb.active().unwrap(), CellRef::parse("A1").unwrap())
+    };
+
+    // A damaged value loses only that setting: the other preferences load.
+    let damaged: crate::Prefs =
+        serde_json::from_str(r#"{"userName":"Kept","defaultAccountingCurrency":5,"accountingSymbolPosition":"JPY"}"#).unwrap();
+    assert_eq!(damaged.user_name, "Kept");
+    assert_eq!(damaged.default_accounting_currency, "USD");
+    assert_eq!(damaged.accounting_symbol_position, "auto");
+    let unknown: crate::Prefs = serde_json::from_str(r#"{"defaultAccountingCurrency":"JPY"}"#).unwrap();
+    assert_eq!(unknown.default_accounting_currency, "USD");
+
+    // Old preferences keep the historical USD default.
+    let old: crate::Prefs = serde_json::from_str(r#"{"userName":"Old"}"#).unwrap();
+    assert_eq!(old.default_accounting_currency, "USD");
+    assert_eq!(old.accounting_symbol_position, "auto");
+
+    s.prefs.default_accounting_currency = "EUR".into();
+    s.execute("home.accounting", json!({"range": "A1"})).unwrap();
+    assert!(text(&s).contains("1,234.50 €"), "{:?}", text(&s));
+
+    // The Number Format dropdown must use the same saved preference.
+    s.execute("home.numberFormat", json!({"range": "A1", "format": "Accounting"})).unwrap();
+    assert!(text(&s).contains("1,234.50 €"), "{:?}", text(&s));
+
+    // Explicit format codes must take precedence over preferences.
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "\"XYZ\"0.00"})).unwrap();
+    assert!(text(&s).contains("XYZ"), "{:?}", text(&s));
+
+    s.prefs.accounting_symbol_position = "before".into();
+    s.execute("home.accounting", json!({"range": "A1"})).unwrap();
+    assert!(text(&s).contains("€ 1,234.50"), "{:?}", text(&s));
+
+    s.execute("home.numberFormat", json!({"range": "A1", "format": "Accounting"})).unwrap();
+    assert!(text(&s).contains("€ 1,234.50"), "{:?}", text(&s));
+
+    // Explicit symbols remain compatible with existing callers.
+    s.execute("home.accounting", json!({"range": "A1", "symbol": "L"})).unwrap();
+    assert!(text(&s).contains("L 1,234.50"), "{:?}", text(&s));
+
+    let saved = serde_json::to_string(&s.prefs).unwrap();
+    let restored: crate::Prefs = serde_json::from_str(&saved).unwrap();
+    assert_eq!(restored.default_accounting_currency, "EUR");
+    assert_eq!(restored.accounting_symbol_position, "before");
 }
 
 #[test]
@@ -7372,6 +7466,107 @@ fn paste_special_validation_moves_relative_references() {
     s.execute("edit.pasteSpecial", json!({"what": "validation", "at": "C3"})).unwrap();
     assert!(!ok(&mut s, "C3", "5"), "the pasted rule checks C3, not A1");
     assert!(ok(&mut s, "C3", "20"));
+}
+
+/// A dropdown label is the region's text; the canonical spelling a script passes still works,
+/// unless it is the label of another cell.
+#[test]
+fn filter_labels_are_the_regions_text_not_the_canonical_value() {
+    let mut s = s();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).region = gridcraft_core::region::find("de-DE").unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["n"], [1234], [1.234]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A2", "code": "#,##0"})).unwrap();
+    assert_eq!(crate::display::cell_text(&s.doc().unwrap().wb, s.doc().unwrap().wb.active().unwrap(), CellRef::parse("A2").unwrap()), "1.234");
+    assert_eq!(crate::display::cell_text(&s.doc().unwrap().wb, s.doc().unwrap().wb.active().unwrap(), CellRef::parse("A3").unwrap()), "1,234");
+    s.execute("data.filter", json!({})).unwrap();
+    let hidden = |s: &Session| -> Vec<u32> {
+        let mut h: Vec<u32> = s.doc().unwrap().wb.sheet(0).unwrap().rows.iter().filter(|(_, r)| r.hidden).map(|(k, _)| *k).collect();
+        h.sort();
+        h
+    };
+    // The label `1.234` is A2's text only: A3 holds 1.234 but is shown `1,234`.
+    s.execute("data.filterBy", json!({"column": "A", "values": ["1.234"]})).unwrap();
+    assert_eq!(hidden(&s), vec![2]);
+    s.execute("data.filterBy", json!({"column": "A", "values": ["1,234"]})).unwrap();
+    assert_eq!(hidden(&s), vec![1]);
+    // Canonical values that no cell shows as a label still select by value.
+    s.execute("data.filterBy", json!({"column": "A", "values": ["1234"]})).unwrap();
+    assert_eq!(hidden(&s), vec![2]);
+}
+
+/// The labels that keep a canonical spelling from matching are the dropdown's: blank rows offer
+/// none, a label blocks only a value it matches itself, and the dropdown checks what the filter
+/// shows.
+#[test]
+fn canonical_filter_values_follow_the_dropdown_labels() {
+    // A de-DE sheet with column A, formulas and number formats by cell, filtered by `values`.
+    let filtered = |cells: serde_json::Value, formulas: &[(&str, &str)], codes: &[(&str, &str)], values: &[&str]| -> Session {
+        let mut s = s();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).region = gridcraft_core::region::find("de-DE").unwrap();
+        s.execute("range.setValues", json!({"range": "A1", "values": cells})).unwrap();
+        for (cell, input) in formulas {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        for (range, code) in codes {
+            s.execute("home.numberFormat", json!({"range": range, "code": code})).unwrap();
+        }
+        s.execute("data.filter", json!({})).unwrap();
+        s.execute("data.filterBy", json!({"column": "A", "values": values})).unwrap();
+        s
+    };
+    let text =
+        |s: &Session, a: &str| crate::display::cell_text(&s.doc().unwrap().wb, s.doc().unwrap().wb.active().unwrap(), CellRef::parse(a).unwrap());
+    let hidden = |s: &Session| -> Vec<u32> {
+        let mut h: Vec<u32> = s.doc().unwrap().wb.sheet(0).unwrap().rows.iter().filter(|(_, r)| r.hidden).map(|(k, _)| *k).collect();
+        h.sort();
+        h
+    };
+    // A2 is blank (an empty text) shown `1234` by its text section; A3 holds 1234 shown `1.234`.
+    let s = filtered(json!([["n"], ["-"], [1234], ["x"]]), &[("A2", "=\"\"")], &[("A2", "0;0;0;\"1234\""), ("A3", "#,##0")], &["1234"]);
+    assert_eq!((text(&s, "A2"), text(&s, "A3")), ("1234".into(), "1.234".into()));
+    assert_eq!(hidden(&s), vec![1, 3]);
+    // No cell shows `1.234` but A2 holds it: its row stays, and its dropdown entry is checked.
+    let s = filtered(json!([["n"], [1.234], ["x"]]), &[], &[], &["1.234"]);
+    assert_eq!(text(&s, "A2"), "1,234");
+    assert_eq!(hidden(&s), vec![2]);
+    assert_eq!(crate::cmd::data::filter_values(&s.doc().unwrap().wb, 0, 0), vec![("1,234".to_string(), true), ("x".to_string(), false)]);
+    // Under Unicode case folding, `ä1` is a displayed label for `Ä1` and blocks A3's canonical value.
+    let s = filtered(json!([["t"], ["ä1"], ["Ä1"], ["x"]]), &[], &[("A3", "\"prefix\"@")], &["Ä1"]);
+    assert_eq!(text(&s, "A3"), "prefixÄ1");
+    assert_eq!(hidden(&s), vec![2, 3]);
+    let choices = crate::cmd::data::filter_values(&s.doc().unwrap().wb, 0, 0);
+    assert!(choices.contains(&("ä1".to_string(), true)));
+    assert!(choices.contains(&("prefixÄ1".to_string(), false)));
+}
+
+/// The dropdown lists at most a million rows, but a label below them still decides its checkbox.
+#[test]
+fn a_label_past_the_dropdown_cap_still_blocks_the_canonical_spelling() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["n"], [1234]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A2", "code": "#,##0"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1000003", "input": "'1234"})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:A1000003"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["1234"]})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    assert!(wb.sheet(0).unwrap().is_row_hidden(1), "A2 shows 1,234 and `1234` is A1000003's label");
+    assert!(crate::cmd::data::filter_values(wb, 0, 0).contains(&("1,234".to_string(), false)));
+}
+
+/// The clipboard's text is read back by `edit.paste`, which reads en-US: a number copied from a
+/// region pastes back as the same number, not as the region's grouped text read the en-US way.
+#[test]
+fn copied_numbers_paste_back_as_the_same_numbers_in_a_region() {
+    let mut s = s();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).region = gridcraft_core::region::find("de-DE").unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1234.5]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "#,##0.00"})).unwrap();
+    assert_eq!(crate::display::cell_text(&s.doc().unwrap().wb, s.doc().unwrap().wb.active().unwrap(), CellRef::parse("A1").unwrap()), "1.234,50");
+    let text = s.execute("edit.copy", json!({"range": "A1"})).unwrap()["text"].as_str().unwrap().to_string();
+    // Another session has no internal clipboard, so the paste goes through the text.
+    let mut other = self::s();
+    other.execute("edit.paste", json!({"text": text, "at": "B2"})).unwrap();
+    assert_eq!(v(&other, "B2").as_f64(), Some(1234.5), "{text:?}");
 }
 
 /// "Set precision as displayed" (formulas.calculationOptions `precisionAsDisplayed`). Behaviour
