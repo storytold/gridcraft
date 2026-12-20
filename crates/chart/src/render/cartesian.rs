@@ -74,7 +74,7 @@ fn is_line(f: Fam) -> bool {
 /// Whether a line-series kind or an explicit series marker override requests point markers.
 fn has_markers(chart: &Chart, series: usize, kind: ChartKind) -> bool {
     matches!(kind, ChartKind::LineMarkers | ChartKind::LineStacked100Markers)
-        || chart.format.series.get(&series).is_some_and(|style| style.marker.is_some())
+        || chart.format.series.get(&series).is_some_and(|style| style.marker.is_some() || style.marker_size.is_some())
 }
 
 /// Stroke widths for explicitly selected Excel chart styles.

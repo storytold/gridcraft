@@ -351,7 +351,7 @@ impl Ctx<'_> {
         let format = self.format.text_style(role);
         let text = if format.caps { s.to_uppercase() } else { s.to_string() };
         let size = format.size.unwrap_or(size);
-        self.text_picture(x, y, &text, size, align, valign, format.picture.as_ref());
+        self.text_picture(x, y, &text, size, align, valign, format.picture.as_ref(), format.bold.unwrap_or(false));
         self.text_prim(Prim::Text {
             x,
             y,
@@ -385,14 +385,16 @@ impl Ctx<'_> {
     fn data_label_point(&mut self, x: f32, y: f32, label: &PointLabel, size: f32, color: Rgba, align: HAlign, valign: VAlign, key: Rgba) {
         let style = self.label_style(Some(label));
         let size = style.size.unwrap_or(size);
+        let bold = style.bold.unwrap_or(false);
         let (x, align) = if label.legend_key {
             let text = if style.caps { label.text.to_uppercase() } else { label.text.clone() };
             let side = (size * 0.85).max(1.0);
             let gap = 2.0;
+            let text_w = self.tw_weight(&text, size, bold);
             let start = match align {
                 HAlign::Left => x,
-                HAlign::Center => x - (side + gap + self.tw(&text, size)) / 2.0,
-                HAlign::Right => x - side - gap - self.tw(&text, size),
+                HAlign::Center => x - (side + gap + text_w) / 2.0,
+                HAlign::Right => x - side - gap - text_w,
             };
             let cy = match valign {
                 VAlign::Top => y + size / 2.0,
@@ -499,7 +501,7 @@ impl Ctx<'_> {
             }
             self.out.extend(effects::overlay(&shape, backdrop, &surface.effects, &mut self.raster, fill_filter));
         }
-        self.text_picture(x, y, &text, size, align, valign, style.picture.as_ref());
+        self.text_picture(x, y, &text, size, align, valign, style.picture.as_ref(), style.bold.unwrap_or(false));
         self.text_prim(Prim::Text {
             x,
             y,
@@ -555,9 +557,9 @@ impl Ctx<'_> {
     /// Paints a text role's picture fill behind its text box (the glyphs themselves cannot take a
     /// picture fill, so the image covers the box the text spans).
     #[allow(clippy::too_many_arguments)]
-    fn text_picture(&mut self, x: f32, y: f32, s: &str, size: f32, align: HAlign, valign: VAlign, picture: Option<&ChartPictureFill>) {
+    fn text_picture(&mut self, x: f32, y: f32, s: &str, size: f32, align: HAlign, valign: VAlign, picture: Option<&ChartPictureFill>, bold: bool) {
         let Some(picture) = picture else { return };
-        let w = self.tw(s, size);
+        let w = self.tw_weight(s, size, bold);
         if w <= 0.0 {
             return;
         }

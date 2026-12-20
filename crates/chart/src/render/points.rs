@@ -117,13 +117,13 @@ pub(super) fn draw_mark(ctx: &mut super::Ctx, p: [f32; 2], m: &Mark) {
         "diamond" => ctx.out.push(poly(vec![[x, y - r], [x + r, y], [x, y + r], [x - r, y]])),
         "triangle" => ctx.out.push(poly(vec![[x, y - r], [x + r, y + r], [x - r, y + r]])),
         "cross" => {
-            let color = m.stroke.map(|(c, _)| c).or(m.fill).unwrap_or(WHITE);
+            let color = m.fill.or_else(|| m.stroke.map(|(c, _)| c)).unwrap_or(WHITE);
             let width = m.stroke.map_or(1.5, |(_, w)| w);
             ctx.line(vec![[x - r, y - r], [x + r, y + r]], color, width);
             ctx.line(vec![[x - r, y + r], [x + r, y - r]], color, width);
         }
         "plus" | "dash" => {
-            let color = m.stroke.map(|(c, _)| c).or(m.fill).unwrap_or(WHITE);
+            let color = m.fill.or_else(|| m.stroke.map(|(c, _)| c)).unwrap_or(WHITE);
             let width = m.stroke.map_or(1.5, |(_, w)| w);
             ctx.line(vec![[x - r, y], [x + r, y]], color, width);
             if m.symbol == "plus" {
