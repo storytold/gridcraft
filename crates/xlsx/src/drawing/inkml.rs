@@ -174,7 +174,8 @@ fn read_traces(
     let mut total = 0usize;
     let mut decoded = Vec::new();
     for (trace, context, brush_ref) in traces(&root)? {
-        let (style, color) = brush(definitions, brush_ref)?;
+        let context_brush = context.and_then(|c| referenced(definitions, "context", Some(c))).and_then(|ctx| ctx.attr("brushRef"));
+        let (style, color) = brush(definitions, brush_ref.or(context_brush))?;
         let (points, pressure) = decode(trace, context, definitions)?;
         total = total.checked_add(points.len())?;
         if total > MAX_POINTS {

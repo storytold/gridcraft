@@ -793,7 +793,7 @@ const PAINT_TOLERANCE: f32 = 0.1;
 /// retrace or a texture-phase boundary stays a retained point instead of collapsing into one
 /// segment whose UVs compress the repeats. The same indices sample the pressure, so each kept
 /// point keeps its own pressure.
-fn sample_indices(pts: &[Pos2], taper: Option<(&[u16], f32)>, travel: Option<&[f32]>, max: usize) -> Vec<usize> {
+fn sample_indices(pts: &[Pos2], taper: Option<(&[u16], f32)>, travel: Option<&[f64]>, max: usize) -> Vec<usize> {
     let len = pts.len();
     if len <= max || max < 2 {
         return (0..len).collect();
@@ -819,7 +819,7 @@ fn sample_indices(pts: &[Pos2], taper: Option<(&[u16], f32)>, travel: Option<&[f
             }
             if let Some(travel) = travel {
                 let si = travel.get(i).copied().unwrap_or(sa);
-                dev = dev.max((si - (sa + (sb - sa) * t)).abs());
+                dev = dev.max((si - (sa + (sb - sa) * f64::from(t))).abs() as f32);
             }
             if dev > worst.1 {
                 worst = (i, dev);
@@ -975,12 +975,12 @@ pub(crate) struct TexturedStroke<'a> {
 /// tiles by these distances rather than by the simplified path's own segments, so retraced or
 /// densely sampled stretches keep the pattern's phase; a retained-point budget spent partway
 /// through still uses the original travel for every point it kept.
-fn cumulative_travel(pts: &[Pos2]) -> Vec<f32> {
+fn cumulative_travel(pts: &[Pos2]) -> Vec<f64> {
     let mut travel = Vec::with_capacity(pts.len());
-    let mut along = 0.0f32;
+    let mut along = 0.0f64;
     for (i, p) in pts.iter().enumerate() {
         if i > 0 {
-            let len = (*p - pts[i - 1]).length();
+            let len = f64::from((*p - pts[i - 1]).length());
             if len.is_finite() {
                 along += len;
             }
@@ -1008,7 +1008,7 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<us
     for q in 1..kept.len().saturating_sub(1) {
         let (prev, mid, next) = (pts[kept[q - 1]], pts[kept[q]], pts[kept[q + 1]]);
         let (Some(a), Some(b)) = (unit(mid - prev), unit(next - mid)) else { continue };
-        if (a + b).length() <= 1e-3 {
+        if (a + b).length() <= 0.2 {
             let at = kept[q];
             shoulders.push(at);
             if at > 0 {
@@ -1057,10 +1057,10 @@ fn with_reversal_shoulders(pts: &[Pos2], kept: Vec<usize>, max: usize) -> Vec<us
 
 /// Samples an effect stroke's points and cumulative travel together, keeping the reversals and
 /// phase boundaries the textured mesh keeps so bands follow the full recorded path.
-fn effect_samples(pts: &[Pos2], taper: Option<(&[u16], f32)>) -> (Vec<usize>, Vec<Pos2>, Vec<f32>) {
+fn effect_samples(pts: &[Pos2], taper: Option<(&[u16], f32)>) -> (Vec<usize>, Vec<Pos2>, Vec<f64>) {
     let travel = cumulative_travel(pts);
     let idx = with_reversal_shoulders(pts, sample_indices(pts, taper, Some(&travel), MAX_PAINT_POINTS), MAX_PAINT_POINTS);
-    let kept_travel: Vec<f32> = idx.iter().map(|i| travel[*i]).collect();
+    let kept_travel: Vec<f64> = idx.iter().map(|i| travel[*i]).collect();
     let kept_pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     (idx, kept_pts, kept_travel)
 }
@@ -1079,7 +1079,7 @@ pub(crate) fn textured_mesh(pts: &[Pos2], stroke: TexturedStroke<'_>) -> egui::M
     let total = pts.len();
     let travel = cumulative_travel(pts);
     let idx = with_reversal_shoulders(pts, sample_indices(pts, taper, Some(&travel), MAX_PAINT_POINTS), MAX_PAINT_POINTS);
-    let kept_travel: Vec<f32> = idx.iter().map(|i| travel[*i]).collect();
+    let kept_travel: Vec<f32> = idx.iter().map(|i| travel[*i] as f32).collect();
     let pts: Vec<Pos2> = idx.iter().map(|i| pts[*i]).collect();
     let texture = crate::ink_textures::MeshTexture { id: texture, aspect, tile };
     match tool {
@@ -1118,7 +1118,7 @@ fn effect_period(width: f32) -> f32 {
 }
 
 /// The effect band at a distance along the stroke.
-fn effect_band(travelled: f32, period: f32, bands: usize) -> usize {
+fn effect_band(travelled: f64, period: f64, bands: usize) -> usize {
     ((travelled / period).floor() as i64).rem_euclid(bands as i64) as usize
 }
 
@@ -1131,7 +1131,7 @@ const MAX_EFFECT_SEGMENTS: usize = 1024;
 /// fractions of the segment and its band. `budget` bounds how many boundaries one paint pass may
 /// split on: once it is spent the rest of the segment is one piece, so an extremely long stroke
 /// stays bounded. Pressure at the split points is interpolated by the caller.
-fn walk_effect_segment(travelled: f32, len: f32, period: f32, bands: usize, budget: &mut usize, mut piece: impl FnMut(f32, f32, usize)) {
+fn walk_effect_segment(travelled: f64, len: f64, period: f64, bands: usize, budget: &mut usize, mut piece: impl FnMut(f32, f32, usize)) {
     let end = travelled + len;
     let mut d = travelled;
     // Advance the boundary index instead of deriving it from the rounded distance: at a large
@@ -1152,7 +1152,7 @@ fn walk_effect_segment(travelled: f32, len: f32, period: f32, bands: usize, budg
             end
         };
         let band = effect_band((d + mid) * 0.5, period, bands);
-        piece((d - travelled) / len, (mid - travelled) / len, band);
+        piece(((d - travelled) / len) as f32, ((mid - travelled) / len) as f32, band);
         d = mid;
         boundary += 1.0;
     }
@@ -1177,8 +1177,8 @@ fn paint_tapered_texture(
     }
     let (idx, pts, travel) = effect_samples(pts, Some((pressure, width)));
     let press = |k: usize| ink_pressure(pressure, idx[k], total);
-    let period = effect_period(width);
-    let phase = effect_phase(anchor, z);
+    let period = f64::from(effect_period(width));
+    let phase = f64::from(effect_phase(anchor, z));
     let mut budget = MAX_EFFECT_SEGMENTS;
     for (i, pair) in pts.windows(2).enumerate() {
         let delta = pair[1] - pair[0];
@@ -1216,8 +1216,8 @@ fn paint_ink_texture(p: &Painter, pts: &[Pos2], width: f32, effect: gridcraft_en
         if alpha < 255 { Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha) } else { c }
     };
     let (_, pts, travel) = effect_samples(pts, None);
-    let period = effect_period(width);
-    let phase = effect_phase(anchor, z);
+    let period = f64::from(effect_period(width));
+    let phase = f64::from(effect_phase(anchor, z));
     let mut budget = MAX_EFFECT_SEGMENTS;
     // Consecutive pieces of one band are drawn as one path, so a stroke costs one shape per
     // colour run instead of one per piece.
@@ -1495,6 +1495,22 @@ pub(crate) mod tests {
         assert!((travel[0] - 0.0).abs() < 1e-4);
         assert!((travel.last().copied().unwrap_or(0.0) - 400.0).abs() < 1e-2, "full 400-unit travel is kept");
         assert!(kept.iter().any(|p| (p.x - 140.0).abs() < 1.0) && kept.iter().any(|p| (p.x - 40.0).abs() < 1.0));
+    }
+
+    /// Unit-length segments after an out-and-back longer than the f32 integer range still add
+    /// positive travel, so the effect painters do not skip the stroke's tail.
+    #[test]
+    fn cumulative_travel_keeps_short_segments_past_f32_rounding() {
+        let mut pts = vec![pos2(0.0, 0.0), pos2(8_388_608.0, 0.0), pos2(0.0, 0.0)];
+        for i in 1..=100 {
+            pts.push(pos2(i as f32, 0.0));
+        }
+        let travel = cumulative_travel(&pts);
+        let last = travel.last().copied().unwrap_or(0.0);
+        assert!((last - (16_777_216.0 + 100.0)).abs() < 1e-3, "cumulative travel {last}");
+        for pair in travel.windows(2) {
+            assert!(pair[1] - pair[0] > 0.0, "every retained segment has positive length");
+        }
     }
 
     /// Even when the retained-point budget runs out, the simplified mesh tiles by the original

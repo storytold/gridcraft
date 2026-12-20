@@ -384,6 +384,13 @@ fn workbook_with_ink_sheet(wb: &Workbook) -> Result<Option<Workbook>, IoError> {
             data.traces.len()
         )));
     }
+    let records = crate::ink_sheet::records_bytes(&data);
+    if records > crate::ink_sheet::MAX_INK_SHEET_BYTES {
+        return Err(IoError::TooLarge(format!(
+            "the ink sheet's records hold {records} bytes, more than the {} the reader retains",
+            crate::ink_sheet::MAX_INK_SHEET_BYTES
+        )));
+    }
     let name = crate::ink_sheet::unique_name(wb);
     let mut copy = wb.clone();
     copy.sheets.push(std::sync::Arc::new(crate::ink_sheet::build(&name, &data)));

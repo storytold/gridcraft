@@ -135,6 +135,15 @@ impl Tier {
         }
     }
 
+    /// Evicts stale uploads until an incoming `bytes` upload can be admitted, so a hard-ceiling
+    /// refusal does not ignore stale entries that could have made room.
+    fn evict_stale_for(&mut self, frame: u64, bytes: usize) {
+        while self.is_full_with(bytes) {
+            let Some(oldest) = self.oldest_drawn_before(frame) else { break };
+            self.remove(&oldest);
+        }
+    }
+
     /// Whether the tier already holds twice its item budget: past this no new upload is admitted,
     /// so the item-capacity decision runs before any decode or GPU upload. (The byte ceiling
     /// needs the decoded size, so it stays inside `insert`.)
@@ -253,11 +262,12 @@ impl Cache {
         }
         // A known-size upload that the hard byte ceiling cannot admit is denied before the
         // decode, so a frame of many denied textures never pays a repeated decode each repaint.
-        if let Some(bytes) = decoded_bytes(ink.width, ink.height, MAX_SIDE)
-            && self.strokes.is_full_for(Some(bytes))
-        {
-            self.strokes.note_overflow(&ink.id, Some(bytes));
-            return self.strokes.fallback(ctx);
+        if let Some(bytes) = decoded_bytes(ink.width, ink.height, MAX_SIDE) {
+            self.strokes.evict_stale_for(frame, bytes);
+            if self.strokes.is_full_for(Some(bytes)) {
+                self.strokes.note_overflow(&ink.id, Some(bytes));
+                return self.strokes.fallback(ctx);
+            }
         }
         let image = decode(&ink.data, MAX_SIDE, Some((ink.width, ink.height)));
         if !self.thumbs.entries.contains_key(&ink.id) {

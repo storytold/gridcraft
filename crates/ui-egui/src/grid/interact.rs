@@ -329,6 +329,7 @@ fn handle_draw_tool(app: &mut SheetApp, input: &InteractionInput<'_>) -> bool {
                 // (undone import, another workbook) would be refused as a caller's typo.
                 let params = match pen_texture(app, input.workbook) {
                     Some((texture, scale)) => json!({"points": pts, "texture": texture.id.clone(), "textureScale": scale}),
+                    None if !app.session.draw_texture.is_empty() => json!({"points": pts, "texture": ""}),
                     None => json!({"points": pts}),
                 };
                 // The buffer is already drained, so a refusal the caller never hears about would

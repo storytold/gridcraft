@@ -80,7 +80,7 @@ std::thread_local! {
 const MAX_INK_TRACE_BYTES: usize = 4 * 1024 * 1024;
 /// The most decoded trace/extras bytes one ink sheet may retain, so many valid rows cannot make
 /// the reader keep an unbounded set of records.
-const MAX_INK_SHEET_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_INK_SHEET_BYTES: usize = 64 * 1024 * 1024;
 /// The most bytes of stroke text, brush and pressure the fallback-picture recovery may clone
 /// across one workbook. Many pictures can name the same trace in their `descr`, so charging each
 /// recovered copy against this workbook-wide budget keeps one trace's text from being cloned once
@@ -427,17 +427,17 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 let Some(key) = gridcraft_model::ink_guid(&text(1)) else { continue };
                 let parts = chunks(2);
                 let Some(encoded) = join_base64(parts.iter().map(|c| c.as_ref()), MAX_INK_TRACE_BYTES) else { continue };
-                if records_bytes.saturating_add(encoded.len()) > MAX_INK_SHEET_BYTES {
+                let Some(bytes) = gridcraft_model::b64::decode(&encoded) else { continue };
+                if bytes.len() > MAX_INK_TRACE_BYTES {
+                    continue;
+                }
+                if records_bytes.saturating_add(bytes.len()) > MAX_INK_SHEET_BYTES {
                     if !records_warned {
                         records_warned = true;
                         warnings.push(format!(
                             "the GridCraft ink sheet's records exceed the {MAX_INK_SHEET_BYTES}-byte budget; the later traces were skipped"
                         ));
                     }
-                    continue;
-                }
-                let Some(bytes) = gridcraft_model::b64::decode(&encoded) else { continue };
-                if bytes.len() > MAX_INK_TRACE_BYTES {
                     continue;
                 }
                 let Ok(mut trace) = serde_json::from_slice::<InkTrace>(&bytes) else { continue };
@@ -454,6 +454,16 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
         }
     }
     Some(ParsedInkSheet { data, warnings })
+}
+
+/// The bytes the writer's hidden sheet will hold for `data` under the reader's record budget.
+pub(crate) fn records_bytes(data: &InkSheetData) -> usize {
+    let extras = data.ink.values().fold(0usize, |total, extras| {
+        total
+            .saturating_add(serde_json::to_string(extras).map_or(usize::MAX, |s| s.len()))
+            .saturating_add(extras.pressure.as_ref().map_or(0, |p| p.len().saturating_mul(2)))
+    });
+    data.traces.values().fold(extras, |total, trace| total.saturating_add(serde_json::to_vec(trace).map_or(usize::MAX, |v| v.len())))
 }
 
 /// The cell's text without copying a shared string; numbers and booleans format small strings.
