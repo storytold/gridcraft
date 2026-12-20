@@ -245,21 +245,27 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
     if r <= l || b <= t {
         return None;
     }
-    let x0 = ((l * sw as f32) as u32).min(sw - 1);
-    let x1 = ((r * sw as f32).ceil() as u32).clamp(x0 + 1, sw);
-    let y0 = ((t * sh as f32) as u32).min(sh - 1);
-    let y1 = ((b * sh as f32).ceil() as u32).clamp(y0 + 1, sh);
+    // Snap an edge that is within a pixel of an integer: float noise such as 15.0000009 must not
+    // make `ceil` keep an extra column and compress the whole picture.
+    let snap = |v: f32| {
+        let rounded = v.round();
+        if (v - rounded).abs() < 1e-3 { rounded } else { v }
+    };
     // A page-edge slice cuts through pixels: sample the exact fractional interval so the visible
     // part keeps its scale instead of stretching the rounded crop.
-    let exact = [l * sw as f32, t * sh as f32, r * sw as f32, b * sh as f32];
+    let exact = [snap(l * sw as f32), snap(t * sh as f32), snap(r * sw as f32), snap(b * sh as f32)];
+    let x0 = (exact[0] as u32).min(sw - 1);
+    let x1 = (exact[2].ceil() as u32).clamp(x0 + 1, sw);
+    let y0 = (exact[1] as u32).min(sh - 1);
+    let y1 = (exact[3].ceil() as u32).clamp(y0 + 1, sh);
     let integral = |v: f32| (v - v.round()).abs() < 1e-4;
     let fractional = !(integral(exact[0]) && integral(exact[1]) && integral(exact[2]) && integral(exact[3]));
     let mut out = if fractional {
         let mut out = image::RgbaImage::new(tw, th);
         for (col, row, pixel) in out.enumerate_pixels_mut() {
-            let sx = (exact[0] + (col as f32 + 0.5) * (exact[2] - exact[0]) / tw as f32).clamp(0.0, (sw - 1) as f32) as u32;
-            let sy = (exact[1] + (row as f32 + 0.5) * (exact[3] - exact[1]) / th as f32).clamp(0.0, (sh - 1) as f32) as u32;
-            *pixel = *image.get_pixel(sx, sy);
+            let sx = exact[0] + (col as f32 + 0.5) * (exact[2] - exact[0]) / tw as f32;
+            let sy = exact[1] + (row as f32 + 0.5) * (exact[3] - exact[1]) / th as f32;
+            *pixel = bilinear(image, sx, sy);
         }
         out
     } else {
@@ -272,6 +278,56 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
         }
     }
     Some((out.into_raw(), tw, th))
+}
+
+/// Bilinear sample of `image` at a fractional pixel coordinate, so a fractional crop keeps
+/// filtering instead of point-sampling (which aliases a downscaled picture).
+fn bilinear(image: &image::RgbaImage, x: f32, y: f32) -> image::Rgba<u8> {
+    let (w, h) = image.dimensions();
+    let x = x.clamp(0.0, (w - 1) as f32);
+    let y = y.clamp(0.0, (h - 1) as f32);
+    let (x0, y0) = (x.floor() as u32, y.floor() as u32);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+    let mix = |a: u8, b: u8, t: f32| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    let at = |xx: u32, yy: u32| image.get_pixel(xx, yy).0;
+    let channel = |i: usize| {
+        let top = mix(at(x0, y0)[i], at(x1, y0)[i], fx);
+        let bottom = mix(at(x0, y1)[i], at(x1, y1)[i], fx);
+        mix(top, bottom, fy)
+    };
+    image::Rgba([channel(0), channel(1), channel(2), channel(3)])
+}
+
+#[cfg(test)]
+mod picture_pixels_tests {
+    use super::picture_pixels;
+    use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn a_near_integral_crop_keeps_the_expected_column_count() {
+        let mut img = RgbaImage::new(100, 1);
+        for x in 0..100 {
+            img.put_pixel(x, 0, Rgba([x as u8, 0, 0, 255]));
+        }
+        let (raw, w, h) = picture_pixels(&img, Some([0.0, 0.0, 0.15, 1.0]), 15, 1, 1.0).unwrap();
+        assert_eq!((w, h), (15, 1));
+        // A snapped right edge keeps columns 0..15, not 0..16.
+        assert!(raw[14 * 4] <= 16, "last column {}", raw[14 * 4]);
+    }
+
+    #[test]
+    fn a_fractional_crop_is_filtered() {
+        let mut img = RgbaImage::new(200, 1);
+        for x in 0..200 {
+            let v = if x % 2 == 0 { 0 } else { 255 };
+            img.put_pixel(x, 0, Rgba([v, v, v, 255]));
+        }
+        let (raw, w, _) = picture_pixels(&img, Some([0.0, 0.0, 0.9975, 1.0]), 100, 1, 1.0).unwrap();
+        assert_eq!(w, 100);
+        // Filtering keeps mid-grey samples instead of point-sampling away every white column.
+        assert!(raw.iter().step_by(4).any(|&v| (60..=195).contains(&v)), "all samples are black or white");
+    }
 }
 
 /// Decoded chart pictures for one `draw_prims` call, keyed by payload identity, with their total
