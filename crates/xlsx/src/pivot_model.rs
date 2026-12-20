@@ -844,6 +844,22 @@ fn build_cache_xml(spec: &ModelPivotSpec, connection_id: u32) -> Result<String, 
     Ok(s)
 }
 
+/// The `<dataFields>` element, including each value's own caption.
+fn data_fields_xml(spec: &ModelPivotSpec, field_index: &impl Fn(&str, &str) -> Option<usize>) -> String {
+    if spec.values.is_empty() {
+        return String::new();
+    }
+    let mut out = format!("<dataFields count=\"{}\">", spec.values.len());
+    for value in &spec.values {
+        if let Some(idx) = field_index("", &value.measure) {
+            let caption = if value.caption.trim().is_empty() { value.measure.clone() } else { value.caption.clone() };
+            let _ = write!(out, "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>", esc_attr(&caption));
+        }
+    }
+    out.push_str("</dataFields>");
+    out
+}
+
 fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: usize) -> String {
     let (hierarchies, fields, field_pos) = plan_fields(spec);
     let last_row = u32::try_from(rows.saturating_sub(1)).unwrap_or(u32::MAX);
@@ -1041,19 +1057,7 @@ fn build_table_xml(spec: &ModelPivotSpec, anchor: CellRef, rows: usize, cols: us
         s.push_str("</pageFields>");
     }
 
-    if !spec.values.is_empty() {
-        let _ = write!(s, "<dataFields count=\"{}\">", spec.values.len());
-        for value in &spec.values {
-            if let Some(idx) = field_index("", &value.measure) {
-                // Each data field carries its own caption: two values over one measure can be
-                // labelled differently, and the cache field keeps only the first of them
-                // (CodeRabbit, #3412).
-                let caption = if value.caption.trim().is_empty() { value.measure.clone() } else { value.caption.clone() };
-                let _ = write!(s, "<dataField name=\"{}\" fld=\"{idx}\" subtotal=\"count\" baseField=\"0\" baseItem=\"0\"/>", esc_attr(&caption));
-            }
-        }
-        s.push_str("</dataFields>");
-    }
+    s.push_str(&data_fields_xml(spec, &field_index));
 
     let _ = write!(s, "<pivotHierarchies count=\"{}\">", hierarchies.len());
     for h in &hierarchies {

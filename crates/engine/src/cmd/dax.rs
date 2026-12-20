@@ -630,7 +630,7 @@ fn increase_decimal(head: &mut String) {
                 .into_iter()
                 .filter(|(_, c)| matches!(c, '0' | '#' | '?'))
                 .map(|(index, _)| index + 1)
-                .last()
+                .next_back()
                 .unwrap_or(head.len());
             head.insert_str(at, ".0");
         }
