@@ -83,17 +83,32 @@ pub fn open(app: &mut SheetApp) -> Dialog {
 /// Re-reads the script list and the runtime's state. Called when the pane opens and after an
 /// action that can change either.
 pub fn refresh(app: &mut SheetApp) {
-    let list = app.session.run("script.list", json!({})).ok().and_then(|v| serde_json::from_value::<Vec<ScriptRecord>>(v).ok()).unwrap_or_default();
+    let list = match app.session.run("script.list", json!({})) {
+        Ok(value) => match serde_json::from_value::<Vec<ScriptRecord>>(value) {
+            Ok(list) => Some(list),
+            Err(e) => {
+                app.office_scripts.status = Some(Status::failed(e.to_string()));
+                None
+            }
+        },
+        Err(e) => {
+            app.office_scripts.status = Some(Status::failed(clean_error(&e)));
+            None
+        }
+    };
     let runtime = app.session.run("script.runtime", json!({})).ok().and_then(|v| serde_json::from_value::<RuntimeInfo>(v).ok());
     let folder = app.session.run("script.folder", json!({})).ok().and_then(|v| v.get("folder").and_then(Json::as_str).map(str::to_string));
     let pane = &mut app.office_scripts;
-    pane.list = list;
-    if pane.selected.as_ref().is_some_and(|id| !pane.list.iter().any(|r| &r.id == id)) {
-        pane.selected = None;
+    if let Some(list) = list {
+        // A failed read keeps the previous list and selection; only a successful one replaces it.
+        pane.list = list;
+        if pane.selected.as_ref().is_some_and(|id| !pane.list.iter().any(|r| &r.id == id)) {
+            pane.selected = None;
+        }
+        pane.loaded = true;
     }
     pane.runtime = runtime;
     pane.folder = folder;
-    pane.loaded = true;
 }
 
 /// Finds the runtime again when the pane opens or the user installed Bun while GridCraft runs.
@@ -533,6 +548,10 @@ fn save(app: &mut SheetApp) {
             let text = clean_error(&e);
             app.office_scripts.error_line = error_line(&text).and_then(|n| u32::try_from(n).ok());
             app.office_scripts.status = Some(Status::failed(text));
+            // The selected record may have been deleted in another window: refresh and drop the
+            // stale storage association, keeping the dirty draft so it can be saved under a new
+            // name.
+            refresh(app);
         }
     }
 }
