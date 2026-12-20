@@ -337,7 +337,7 @@ impl Ctx for FnCtx<'_, '_> {
     fn date_system(&self) -> gridcraft_core::DateSystem {
         self.ev.host.workbook().date_system
     }
-    /// Expose the workbook runtime region to DATEVALUE and TIMEVALUE.
+    /// Expose the workbook runtime region to date and time functions.
     fn region(&self) -> &gridcraft_core::Region {
         self.ev.host.workbook().region
     }

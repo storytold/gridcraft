@@ -207,6 +207,14 @@ pub fn starts_formula(input: &str) -> bool {
             && !input.strip_prefix('+').is_some_and(|time| time.contains(':') && parse_number_text(time).is_some()))
 }
 
+/// Text consumed by a date-serial argument: numeric serials retain canonical en-US coercion,
+/// while date/time text uses the workbook's region. Invalid regional dates never fall back to MDY.
+/// Surrounding whitespace is accepted for numeric forms, but not for date/time strings.
+pub fn parse_date_argument_text_in(s: &str, sys: DateSystem, region: &Region) -> Option<f64> {
+    let trimmed = s.trim();
+    parse_numeric_regions(trimmed, sys, &EN_US, (trimmed == s).then_some(region)).map(|(n, _)| n)
+}
+
 /// Text that Excel's "Number Stored as Text" check flags: it would be a number if typed (signs,
 /// thousands separators, currency, percent, exponent, a parenthesised negative). Dates, times and
 /// fractions kept as text are not flagged, as in Excel.
@@ -222,6 +230,11 @@ pub fn number_stored_as_text(s: &str) -> Option<f64> {
 
 /// Parse regional numeric text, rejecting signed or nested accounting parentheses.
 fn parse_numeric(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, Option<&'static str>)> {
+    parse_numeric_regions(t, sys, r, Some(r))
+}
+
+/// Parse numbers in `r` and date/time text in `date_region` when supplied.
+fn parse_numeric_regions(t: &str, sys: DateSystem, r: &Region, date_region: Option<&Region>) -> Option<(f64, Option<&'static str>)> {
     // Parenthesised negatives: (100) = -100, and the accounting forms `$(100)` and `(5)%`.
     if let Some(inner) = parenthesized(t) {
         // Excel reads no sign and no nested parentheses inside: `(-5)`, `($-5)`, `((5))`.
@@ -231,11 +244,6 @@ fn parse_numeric(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, Option<&'
         let parsed = parse_plain(&inner, r).or_else(|| parse_fraction(&inner, r).map(|n| (n, Some("# ?/?"))));
         return parsed.map(|(n, f)| (-n, f));
     }
-    parse_unparenthesised(t, sys, r)
-}
-
-/// Try regional numbers, mixed fractions and date/time text without accounting parentheses.
-fn parse_unparenthesised(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, Option<&'static str>)> {
     if t.is_empty() {
         return None;
     }
@@ -245,10 +253,7 @@ fn parse_unparenthesised(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, O
     if let Some(res) = parse_fraction(t, r) {
         return Some((res, Some("# ?/?")));
     }
-    if let Some(res) = parse_datetime(t, sys, r) {
-        return Some(res);
-    }
-    None
+    date_region.and_then(|region| parse_datetime(t, sys, region))
 }
 
 /// The number inside accounting parentheses, as plain text: `(5)` gives `5`. A dollar sign may
@@ -633,6 +638,27 @@ fn parse_datetime(t: &str, sys: DateSystem, r: &Region) -> Option<(f64, Option<&
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Implicit date arguments reject padded dates without changing numeric or typed-cell parsing.
+    #[test]
+    fn implicit_date_text_rejects_outer_whitespace_only_for_dates() {
+        for sys in [DateSystem::D1900, DateSystem::D1904] {
+            for tag in ["en-US", "it-IT"] {
+                let region = crate::region::find(tag).unwrap();
+                let day = if tag == "en-US" { 2 } else { 1 };
+                let month = if tag == "en-US" { 1 } else { 2 };
+                let serial = serial_from_ymd(sys, 2026, month, day).unwrap();
+                assert_eq!(parse_date_argument_text_in("01/02/2026", sys, region), Some(serial));
+                for input in [" 01/02/2026", "01/02/2026 ", "   01/02/2026  ", " 01/02/2026 10:30 "] {
+                    assert_eq!(parse_date_argument_text_in(input, sys, region), None, "{tag}: {input:?}");
+                }
+                for (input, expected) in [(" 45000 ", 45000.0), (" 1,234.5 ", 1234.5), (" 50% ", 0.5), (" 1 1/2 ", 1.5), (" $(5) ", -5.0)] {
+                    assert_eq!(parse_date_argument_text_in(input, sys, region), Some(expected), "{tag}: {input:?}");
+                }
+                assert_eq!(parse_input_in(" 01/02/2026 ", sys, region).value, Value::number(serial));
+            }
+        }
+    }
 
     fn p(s: &str) -> Parsed {
         parse_input(s, DateSystem::D1900)
