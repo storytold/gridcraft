@@ -230,6 +230,9 @@ impl FilterContext {
                 .collect();
             if projected.is_empty() {
                 if intersection {
+                    // An empty intersection is a valid empty selection; drop the proof so a
+                    // later comparison on another coordinate cannot reject it.
+                    tuple_filter.columns.clear();
                     tuple_filter.tuples.clear();
                     continue;
                 }
@@ -2728,7 +2731,9 @@ fn datatable_time_constant(expr: &BoundExpr) -> bool {
 fn contains_time_intelligence(expr: &BoundExpr) -> bool {
     match expr {
         BoundExpr::Call { spec, args } => {
-            spec.category == crate::functions::FunctionCategory::TimeIntelligence || args.iter().any(contains_time_intelligence)
+            (spec.category == crate::functions::FunctionCategory::TimeIntelligence
+                && matches!(spec.return_type, crate::functions::ReturnType::Table | crate::functions::ReturnType::DateTime))
+                || args.iter().any(contains_time_intelligence)
         }
         BoundExpr::Unary { expr, .. } => contains_time_intelligence(expr),
         BoundExpr::Binary { left, right, .. } => contains_time_intelligence(left) || contains_time_intelligence(right),
