@@ -1510,10 +1510,13 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
             }
         }
     });
-    if result.is_err()
-        && let Some(key) = new_approval
-    {
-        // The run did not complete, so a grant this call added must not authorize a later run.
+    let confined_refusal = result.as_ref().err().is_some_and(|error| {
+        let text = error.to_string();
+        text.contains("automation path rejected") || text.contains("automation filesystem access is not granted")
+    });
+    if confined_refusal && let Some(key) = new_approval {
+        // A grant added by a run that automation confinement refused before the file step must
+        // not authorize a later unconfined run.
         s.macro_approvals.remove(&key);
     }
     result
