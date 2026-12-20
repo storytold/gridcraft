@@ -2336,6 +2336,8 @@ fn hollow_wordart_without_a_card_leaves_the_cell_visible() {
     assert!(contains(page.as_bytes(), "HOLLOW"), "the WordArt still prints: {page}");
     assert!(contains(page.as_bytes(), "3 Tr"), "the hollow front keeps one logical run: {page}");
     assert!(contains(page.as_bytes(), "1 Tr"), "its outline is stroked, not filled copies: {page}");
+    assert!(!contains(page.as_bytes(), "0 0 0 rg"), "no filled outline copies in the outline colour: {page}");
+    assert!(contains(page.as_bytes(), "0 0 0 RG"), "the outline is a stroke in that colour: {page}");
     assert!(!contains(page.as_bytes(), "1 1 1 rg"), "a hollow front with no card keeps the cell visible: {page}");
 }
 
