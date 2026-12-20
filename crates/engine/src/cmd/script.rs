@@ -1690,8 +1690,8 @@ mod tests {
         let mut s = session("formulas-and-fill");
         s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
         s.execute("cell.set", json!({"cell": "A2", "input": "=1+1"})).unwrap();
-        let mut bridge = crate::script::SessionBridge { session: &mut s };
         s.execute("cell.set", json!({"cell": "A3", "input": "=1/0"})).unwrap();
+        let mut bridge = crate::script::SessionBridge { session: &mut s };
         let formulas = BridgeCall::new("Range.getFormulas", json!({"range": "A1:A3"}));
         let formulas = gridcraft_script::BridgeExecutor::execute(&mut bridge, &formulas).unwrap();
         assert_eq!(formulas, json!([["kept"], ["=1+1"], ["#DIV/0!"]]));

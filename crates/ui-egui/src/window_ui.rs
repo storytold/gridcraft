@@ -266,7 +266,8 @@ mod tests {
         app.office_scripts.loaded = true;
         let folder = std::env::temp_dir().join(format!("gridcraft-ui-folder-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        app.run("script.folder", serde_json::json!({"path": folder.display().to_string()}));
+        let result = app.run("script.folder", serde_json::json!({"path": folder.display().to_string()}));
+        assert!(result.is_ok(), "{}", result.err().map(|e| e.to_string()).unwrap_or_default());
         assert_eq!(app.office_scripts.selected, None, "a programmatic folder change forgets the old id");
         assert!(!app.office_scripts.loaded, "the pane refreshes against the new folder");
         let _ = std::fs::remove_dir_all(&folder);

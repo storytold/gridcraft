@@ -273,15 +273,16 @@ impl Scan {
                 self.bump();
                 self.bump();
                 self.mode = Mode::LineComment;
-                // A comment is a word boundary: `else/*gap*/return` is two keywords, not one.
-                self.word.clear();
+                // A comment is a word boundary, but it does not erase the word before it:
+                // `return/*gap*/ /"/` still classifies that slash as a regex.
+                self.word_gap = true;
             }
             '/' if self.peek_next() == Some('*') => {
                 self.bump();
                 self.bump();
                 self.mode = Mode::BlockComment;
                 self.opened_at = (line, column);
-                self.word.clear();
+                self.word_gap = true;
             }
             '/' if regex_starts(self.previous, &self.word, self.postfix, self.after_control, self.word_property) => {
                 self.bump();
@@ -302,7 +303,7 @@ impl Scan {
             }
             '(' | '[' | '{' => {
                 self.bump();
-                let control = c == '(' && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
+                let control = c == '(' && !self.word_property && matches!(self.word.as_str(), "if" | "while" | "for" | "with");
                 self.open.push(Open { ch: c, line, column, template: false, return_mode: Mode::Normal, control });
                 self.saw_code = true;
                 self.note(c);
@@ -435,12 +436,16 @@ mod tests {
         // An expression parenthesis is followed by division, and a property named like a keyword
         // (`x.of`) is not an expression keyword.
         assert!(check("function main() { const d = (1 + 2) / 2; const x = {of: 4}; const n = x.of / 2; }").is_ok());
+        // A method named `if` is a property call, not a control condition.
+        assert!(check("function main() { const x = {if() { return 4; }}; const n = x.if() / 2; }").is_ok());
     }
 
     #[test]
     fn a_comment_separates_keyword_words() {
         // `else/*gap*/return` is valid JavaScript; the comment must not join the two words.
         assert!(check("function main() { if (false) {} else/*gap*/return /\"/.test(\"x\"); }").is_ok());
+        // The word before the comment still classifies the slash after it.
+        assert!(check("function main(){ return/*gap*/ /\"/.test(\"x\"); }").is_ok());
     }
 
     #[test]

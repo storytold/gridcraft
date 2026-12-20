@@ -78,8 +78,9 @@ impl SheetApp {
             }
             params["fitZoomMultiplier"] = json!(f64::from(crate::grid::COMPACT_DISPLAY_SCALE) / f64::from(crate::grid::DISPLAY_SCALE));
         }
+        let scripts_before = self.session.scripts_dir.clone();
         let r = self.session.run(id, params);
-        if id == "script.folder" && r.is_ok() {
+        if id == "script.folder" && r.is_ok() && self.session.scripts_dir != scripts_before {
             // A programmatic folder change must not let a selected id from the old folder save
             // its code into the new one; dirty drafts stay, their storage association goes.
             self.forget_scripts_selection();

@@ -371,7 +371,7 @@ class Format {
   getBorders(): Border[] {
     // The official declaration returns `RangeBorder[]`; keep `getRangeBorder(side)` for a
     // direct lookup and give array callers every side the bridge can address.
-    return ["EdgeTop", "EdgeBottom", "EdgeLeft", "EdgeRight", "InsideHorizontal", "InsideVertical", "DiagonalDown", "DiagonalUp"].map(
+    return ["EdgeTop", "EdgeBottom", "EdgeLeft", "EdgeRight", "DiagonalDown", "DiagonalUp"].map(
       (side) => new Border(this.rangeAddress, side),
     );
   }
@@ -431,7 +431,7 @@ class DataValidation {
     return { ...sheetParams(this.sheetName), cell: this.cell, range: this.range, ...extra };
   }
   getType(): string {
-    return String(bridge("DataValidation.getType", this.params({})) ?? "none");
+    return String(bridge("DataValidation.getType", this.params({})) ?? "None");
   }
   getRule(): any {
     return bridge("DataValidation.getRule", this.params({}));

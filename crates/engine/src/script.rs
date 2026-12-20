@@ -606,9 +606,11 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "Table.delete" => {
             let table = table_info(s, params)?;
-            // `Table.delete` removes the table's data and formatting, not just the table object.
-            command(s, "edit.clearAll", json!({"sheet": table["worksheet"], "range": table["range"]}))?;
+            // Remove the table (and its filter) first, then clear its range: converting first also
+            // drops the filter, so the clear reaches rows a filter was hiding, and it removes the
+            // table look the conversion writes instead of leaving it on blank cells.
             command(s, "table.convertToRange", json!({"table": table["name"]}))?;
+            command(s, "edit.clearAll", json!({"sheet": table["worksheet"], "range": table["range"]}))?;
             Ok(Json::Null)
         }
         "TableColumn.getRange"
@@ -1302,6 +1304,11 @@ fn validation_rule(s: &mut Session, sheet: String, cell: CellRef, range: &str) -
     let mut p = Map::new();
     p.insert("sheet".into(), Json::String(sheet));
     p.insert("range".into(), Json::String(range.to_string()));
+    if !p.contains_key("type") {
+        // A setter on a blank validation handle creates an `Any` rule (prompt/alert without a
+        // criterion); without a type `data.validation` would open the dialog instead.
+        p.insert("type".into(), Json::String("any".into()));
+    }
     if let Json::Object(fields) = rule {
         for key in [
             "type",
