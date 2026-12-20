@@ -24,6 +24,7 @@ const STEP_POINTS: f32 = 0.72;
 struct Edit {
     active: bool,
     commit: bool,
+    cancel: bool,
 }
 
 /// A 20 px dimension glyph: a double-headed arrow alongside the edge it measures.
@@ -113,8 +114,14 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
         if resp.dragged() || resp.has_focus() {
             edit.active = true;
         }
-        if resp.drag_stopped() || resp.lost_focus() {
+        if resp.drag_stopped() {
             edit.commit = true;
+        } else if resp.lost_focus() {
+            if crate::framework::escape_pressed(ui.ctx()) {
+                edit.cancel = true;
+            } else {
+                edit.commit = true;
+            }
         }
     });
     edit
@@ -163,7 +170,9 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
         app.grid.pane = Some("formatChart".into());
     }
 
-    if height_edit.commit || width_edit.commit {
+    if height_edit.cancel || width_edit.cancel {
+        ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
+    } else if height_edit.commit || width_edit.commit {
         ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
         // Send only the field the user committed: the other value in the draft can be stale
         // after an external `chart.set` changes that dimension.
