@@ -355,9 +355,61 @@ impl Writes {
     /// Retires snapshot writes no surviving group owns, so a restored snapshot cannot wait on a
     /// live inverse whose group is already gone (CodeRabbit, #3412).
     pub(crate) fn retire_unowned(&mut self, owned: &HashSet<u64>) {
+        let mut keep = owned.clone();
+        // A blocked or deferred change is live rollback work even when its group token is gone.
+        for waiting in self.blocked.values() {
+            keep.insert(waiting.write);
+        }
+        for waiting in self.deferred.values().flatten() {
+            keep.insert(waiting.write);
+        }
+        // A kept change may restore to its predecessor, so that write is still reachable.
+        loop {
+            let mut added = false;
+            for change in self.history.values() {
+                if keep.contains(&change.write) && change.previous != 0 && keep.insert(change.previous) {
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
         let retired: Vec<Change> =
-            self.history.iter().filter(|(id, _)| !owned.contains(*id) && !self.permanent.contains(id)).map(|(_, change)| change.clone()).collect();
+            self.history.iter().filter(|(id, _)| !keep.contains(*id) && !self.permanent.contains(id)).map(|(_, change)| change.clone()).collect();
         self.mark_permanent(&retired);
+    }
+
+    /// Whether restoring a table's before snapshot would make a surviving date mark invalid.
+    fn table_breaks_date_mark(&self, change: &Change, model: &Option<DataModel>, metadata: &ModelMetadata) -> bool {
+        let (Key::Table(name), Entity::Table(Some(candidate))) = (&change.key, &change.before) else { return false };
+        let Some(mut probe) = model.clone() else { return false };
+        let Some(index) = probe.table_index(name) else { return false };
+        probe.tables[index] = candidate.clone();
+        crate::cmd::dax::validate_loaded_date_tables(&probe, metadata).is_err()
+    }
+
+    /// The blocker for a date mark that a candidate restoration would invalidate.
+    fn date_mark_blocker(&self, change: &Change) -> Blocker {
+        let mut wait: Option<u64> = None;
+        let mut permanent = false;
+        for (key, id) in &self.current {
+            if !matches!(key, Key::TableDate(_)) || *id <= change.write {
+                continue;
+            }
+            if self.is_live(*id) {
+                wait = Some(wait.map_or(*id, |current| current.max(*id)));
+            } else if self.permanent.contains(id) {
+                permanent = true;
+            }
+        }
+        if let Some(id) = wait {
+            Blocker::Wait(id)
+        } else if permanent {
+            Blocker::Superseded
+        } else {
+            Blocker::Superseded
+        }
     }
 
     /// A later write to `parent` (a whole model, metadata or table) supersedes a child change that
@@ -387,30 +439,18 @@ impl Writes {
                 if let Entity::Model(Some(candidate)) = &change.before
                     && crate::cmd::dax::validate_loaded_date_tables(candidate, metadata).is_err()
                 {
-                    let mut wait: Option<u64> = None;
-                    let mut permanent = false;
-                    for (key, id) in &self.current {
-                        if !matches!(key, Key::TableDate(_)) || *id <= change.write {
-                            continue;
-                        }
-                        if self.is_live(*id) {
-                            wait = Some(wait.map_or(*id, |current| current.max(*id)));
-                        } else if self.permanent.contains(id) {
-                            permanent = true;
-                        }
-                    }
-                    if let Some(id) = wait {
-                        return Some(Blocker::Wait(id));
-                    }
-                    if permanent {
-                        return Some(Blocker::Superseded);
-                    }
-                    return Some(Blocker::Superseded);
+                    return Some(self.date_mark_blocker(change));
                 }
                 None
             }
             Key::Metadata => self.child_blocker(change),
             Key::Table(name) => {
+                if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
+                    return Some(blocker);
+                }
+                if self.table_breaks_date_mark(change, model, metadata) {
+                    return Some(self.date_mark_blocker(change));
+                }
                 // Reverting a table addition removes the table: keep it while a surviving
                 // relationship still references it.
                 if matches!(change.before, Entity::Table(None)) && matches!(change.after, Entity::Table(Some(_))) {

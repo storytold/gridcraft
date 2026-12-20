@@ -480,6 +480,12 @@ pub fn compare_scalars(left: &Scalar, right: &Scalar) -> Ordering {
                 let ordering = i128::from(*currency).cmp(&scaled);
                 return if matches!(left, Scalar::Integer(_)) { ordering.reverse() } else { ordering };
             }
+            (Scalar::Currency(currency), Scalar::Decimal(number) | Scalar::DateTime(number))
+            | (Scalar::Decimal(number) | Scalar::DateTime(number), Scalar::Currency(currency)) => {
+                if let Some(ordering) = compare_currency_float(*currency, *number) {
+                    return if matches!(left, Scalar::Decimal(_) | Scalar::DateTime(_)) { ordering.reverse() } else { ordering };
+                }
+            }
             (Scalar::Integer(integer), Scalar::Decimal(number) | Scalar::DateTime(number))
             | (Scalar::Decimal(number) | Scalar::DateTime(number), Scalar::Integer(integer)) => {
                 let ordering = compare_integer_float(*integer, *number);
@@ -496,6 +502,42 @@ pub fn compare_scalars(left: &Scalar, right: &Scalar) -> Ordering {
 
 /// Compares an integer with a float exactly enough that an integer is never rounded onto a
 /// neighbouring float: values beyond the integer range only need a sign comparison.
+/// The exact ratio of a finite `f64` when both numerator and denominator fit `i128`; used to
+/// compare Currency's scaled integer with a Decimal without rounding either through `f64`.
+fn float_ratio(number: f64) -> Option<(i128, i128)> {
+    if !number.is_finite() {
+        return None;
+    }
+    let bits = number.to_bits();
+    let negative = bits >> 63 == 1;
+    let exponent = ((bits >> 52) & 0x7ff) as i32;
+    let mantissa = bits & ((1u64 << 52) - 1);
+    let (mantissa, exponent) = if exponent == 0 { (mantissa, -1022) } else { (mantissa | (1u64 << 52), exponent - 1023) };
+    let shift = exponent - 52;
+    let signed = |value: i128| if negative { -value } else { value };
+    if shift >= 0 {
+        if shift > 100 {
+            return None;
+        }
+        let numerator = i128::from(mantissa).checked_shl(shift as u32)?;
+        Some((signed(numerator), 1))
+    } else {
+        if -shift > 100 {
+            return None;
+        }
+        let denominator = 1i128.checked_shl((-shift) as u32)?;
+        Some((signed(i128::from(mantissa)), denominator))
+    }
+}
+
+/// Compares a Currency's scaled integer with a Decimal exactly when both fit in a small rational.
+fn compare_currency_float(currency: i64, number: f64) -> Option<Ordering> {
+    let (numerator, denominator) = float_ratio(number)?;
+    let left = i128::from(currency).checked_mul(denominator)?;
+    let right = numerator.checked_mul(10_000)?;
+    Some(left.cmp(&right))
+}
+
 fn compare_integer_float(integer: i64, number: f64) -> Ordering {
     if number.is_infinite() {
         return if number.is_sign_positive() { Ordering::Less } else { Ordering::Greater };

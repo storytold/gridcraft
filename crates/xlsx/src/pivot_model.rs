@@ -103,6 +103,8 @@ const NS_X15: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/
 const MODEL_CONNECTION_NAME: &str = "ThisWorkbookDataModel";
 /// Most tables, columns, fields and measures accepted in one spec.
 const MAX_ITEMS: usize = 65_536;
+/// The most report cells a model PivotTable may write and later have to clear.
+const MAX_REPORT_CELLS: u64 = 1_000_000;
 
 // ================================================================ public description
 
@@ -1685,7 +1687,7 @@ fn clear_previous_report(wb: &mut Workbook, table_part: &str, fallback_sheet: us
     // footprint is cleared (CodeRabbit, #3412).
     let rows = u64::from(range.end.row.saturating_sub(range.start.row)) + 1;
     let columns = u64::from(range.end.col.saturating_sub(range.start.col)) + 1;
-    if rows.saturating_mul(columns) > 1_000_000 {
+    if rows.saturating_mul(columns) > MAX_REPORT_CELLS {
         return;
     }
     let owner = wb
@@ -1729,6 +1731,9 @@ fn stage_model_pivot(
     let cols = report.iter().map(Vec::len).max().unwrap_or(0);
     if rows as u64 > MAX_ROWS as u64 - location.row as u64 || cols as u64 > MAX_COLS as u64 - location.col as u64 {
         return Err(IoError::Format("the PivotTable report does not fit on the sheet".into()));
+    }
+    if (rows as u64).saturating_mul(cols as u64) > MAX_REPORT_CELLS {
+        return Err(IoError::TooLarge(format!("the PivotTable report has more than {MAX_REPORT_CELLS} cells")));
     }
     if let Some(data) = model_data
         && data.len() as u64 > MAX_PART
