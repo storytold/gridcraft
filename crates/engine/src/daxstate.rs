@@ -592,6 +592,9 @@ impl Writes {
                 None
             }
             Key::Measure(name) => {
+                if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
+                    return Some(blocker);
+                }
                 // Removing a measure must not leave a surviving measure's formula referring to it.
                 if matches!(change.before, Entity::Measure(None)) && matches!(change.after, Entity::Measure(Some(_))) {
                     if let Some(model) = model.as_ref() {
@@ -643,6 +646,7 @@ impl Writes {
                 }
                 None
             }
+            Key::TableOrder | Key::MeasureOrder | Key::RelationshipOrder => self.parent_blocker(change, &Key::Model),
             _ => None,
         }
     }
@@ -671,11 +675,6 @@ impl Writes {
                 }
                 continue;
             }
-            if is_order_key(&change.key) {
-                write(model, metadata, view, &change.key, change.before.clone(), change.at);
-                self.finish_reverted(&change, &mut done, &mut queue);
-                continue;
-            }
             match self.dependency_blocker(&change, model, metadata) {
                 Some(Blocker::Wait(id)) => {
                     self.deferred.entry(id).or_default().push(change);
@@ -686,6 +685,17 @@ impl Writes {
                     continue;
                 }
                 None => {}
+            }
+            if is_order_key(&change.key) {
+                write(model, metadata, view, &change.key, change.before.clone(), change.at);
+                self.finish_reverted(&change, &mut done, &mut queue);
+                continue;
+            }
+            if read(model, metadata, view, &change.key).as_ref() == Some(&change.before) {
+                // Entity inverses already restored this write's before-state, so the load marker
+                // becomes its predecessor without deferring (CodeRabbit, #3412).
+                self.finish_reverted(&change, &mut done, &mut queue);
+                continue;
             }
             if read(model, metadata, view, &change.key).as_ref() != Some(&change.after) {
                 // A whole-model write whose value a child edit since replaced, or a target a

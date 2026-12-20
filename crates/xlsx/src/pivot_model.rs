@@ -1675,7 +1675,7 @@ pub fn attach_model_pivot(
 }
 
 /// Clears the cells a kept PivotTable definition previously wrote, on the sheet that relates it.
-fn clear_previous_report(wb: &mut Workbook, table_part: &str, fallback_sheet: usize) -> Result<(), IoError> {
+fn clear_previous_report(wb: &mut Workbook, table_part: &str, _fallback_sheet: usize) -> Result<(), IoError> {
     let Some(part) = kept_part(wb, table_part) else { return Ok(()) };
     let Some(range) = crate::xml::parse(&part.data)
         .ok()
@@ -1690,15 +1690,14 @@ fn clear_previous_report(wb: &mut Workbook, table_part: &str, fallback_sheet: us
     if rows.saturating_mul(columns) > MAX_REPORT_CELLS {
         return Err(IoError::TooLarge(format!("the previous PivotTable report has more than {MAX_REPORT_CELLS} cells")));
     }
-    let owner = wb
-        .sheets
-        .iter()
-        .position(|sheet| {
-            sheet.preserved.as_deref().is_some_and(|preserved| {
-                preserved.rels.iter().any(|rel| crate::package::normalize(&rel.target) == crate::package::normalize(table_part))
-            })
-        })
-        .unwrap_or(fallback_sheet);
+    let Some(owner) = wb.sheets.iter().position(|sheet| {
+        sheet
+            .preserved
+            .as_deref()
+            .is_some_and(|preserved| preserved.rels.iter().any(|rel| crate::package::normalize(&rel.target) == crate::package::normalize(table_part)))
+    }) else {
+        return Ok(());
+    };
     let Some(sheet) = wb.sheet_mut(owner) else { return Ok(()) };
     for row in range.start.row..=range.end.row {
         for column in range.start.col..=range.end.col {
