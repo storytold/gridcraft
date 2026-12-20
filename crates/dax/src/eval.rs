@@ -242,6 +242,31 @@ impl FilterContext {
         Ok(())
     }
 
+    /// Drops one coordinate from tuple proofs on `table`, keeping correlations on the remaining
+    /// columns. Proofs that become zero-column are removed.
+    fn remove_tuple_column(&mut self, table: usize, column: usize) {
+        for tuple_filter in &mut self.tuple_filters {
+            if tuple_filter.table != table {
+                continue;
+            }
+            if let Some(position) = tuple_filter.columns.iter().position(|candidate| *candidate == column) {
+                tuple_filter.columns.remove(position);
+                tuple_filter.tuples = tuple_filter
+                    .tuples
+                    .iter()
+                    .map(|tuple| {
+                        let mut coordinates = tuple.clone();
+                        if position < coordinates.len() {
+                            coordinates.remove(position);
+                        }
+                        coordinates
+                    })
+                    .collect();
+            }
+        }
+        self.tuple_filters.retain(|tuple_filter| !tuple_filter.columns.is_empty());
+    }
+
     pub fn remove_table(&mut self, table: usize) {
         self.filters.retain(|(t, _), _| *t != table);
         self.tuple_filters.retain(|tuple| tuple.table != table);
@@ -2017,10 +2042,9 @@ impl<'a> Evaluator<'a> {
                     .collect::<Result<_, _>>()?;
                 // Plain TREATAS replaces its target columns; inherited proofs that touch them no
                 // longer describe the selection. KEEPFILTERS re-adds the outer proofs on merge.
-                filters.tuple_filters.retain(|tuple| {
-                    tuple.scope >= filters.tuple_scope
-                        || !resolved.iter().any(|(target_table, target_column)| tuple.table == *target_table && tuple.columns.contains(target_column))
-                });
+                for (target_table, target_column) in &resolved {
+                    filters.remove_tuple_column(*target_table, *target_column);
+                }
                 // Discard source rows whose values are absent from a target, matching the
                 // table-returning TREATAS path; discarded rows must not supply keys or proofs.
                 let mut groups: Vec<(usize, Vec<(usize, usize)>)> = Vec::new();
@@ -2095,7 +2119,7 @@ impl<'a> Evaluator<'a> {
                     for arg in args {
                         if let BoundExpr::Column { table, column } = arg {
                             filters.filters.remove(&(*table, *column));
-                            filters.tuple_filters.retain(|tuple| tuple.table != *table || !tuple.columns.contains(column));
+                            filters.remove_tuple_column(*table, *column);
                         }
                     }
                 } else if let Some(BoundExpr::Table(table)) = args.first() {
@@ -2117,8 +2141,17 @@ impl<'a> Evaluator<'a> {
                     })
                     .collect();
                 filters.filters.retain(|(filter_table, column), _| filter_table != table || keep.contains(column));
-                // Keep a proof when every column it constrains survives the modifier.
-                filters.tuple_filters.retain(|tuple| tuple.table != *table || tuple.columns.iter().all(|column| keep.contains(column)));
+                // Project away the columns the modifier removes, keeping surviving correlations.
+                let dropped: Vec<usize> = filters
+                    .tuple_filters
+                    .iter()
+                    .filter(|tuple| tuple.table == *table)
+                    .flat_map(|tuple| tuple.columns.clone())
+                    .filter(|column| !keep.contains(column))
+                    .collect();
+                for column in dropped {
+                    filters.remove_tuple_column(*table, column);
+                }
                 Ok(())
             }
             BoundExpr::Call { spec, args } if spec.name == "KEEPFILTERS" => {
@@ -2173,26 +2206,33 @@ impl<'a> Evaluator<'a> {
                 // A time-intelligence filter emits the date-dimension key but must override every
                 // filter on the date table (a Month slicer); other table filters replace only the
                 // model columns they actually emit, keeping sibling restrictions.
-                let dimension_key = ordered_targets.iter().any(|(target_table, target_column)| {
-                    let is_date_column = self
-                        .model
-                        .tables
-                        .get(*target_table)
-                        .and_then(|model_table| model_table.columns.get(*target_column))
-                        .is_some_and(|column| matches!(column.data_type.as_deref(), Some("DateTime" | "Date")));
-                    is_date_column
-                        && self.model.relationships.iter().any(|relationship| {
-                            self.model.table_index(&relationship.to_table) == Some(*target_table)
-                                && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
-                        })
-                });
+                let time_intelligence =
+                    matches!(expr, BoundExpr::Call { spec, .. } if spec.category == crate::functions::FunctionCategory::TimeIntelligence);
+                let dimension_key = time_intelligence
+                    && ordered_targets.iter().any(|(target_table, target_column)| {
+                        let is_date_column = self
+                            .model
+                            .tables
+                            .get(*target_table)
+                            .and_then(|model_table| model_table.columns.get(*target_column))
+                            .is_some_and(|column| {
+                                column.data_type.as_deref().is_none_or(|ty| ty.eq_ignore_ascii_case("date") || ty.eq_ignore_ascii_case("datetime"))
+                            });
+                        is_date_column
+                            && self.model.relationships.iter().any(|relationship| {
+                                self.model.table_index(&relationship.to_table) == Some(*target_table)
+                                    && self.model.column_index(*target_table, &relationship.to_column) == Some(*target_column)
+                            })
+                    });
                 if dimension_key {
                     filters.remove_table(table_index);
                 } else {
                     let emitted: BTreeSet<usize> =
                         ordered_targets.iter().filter(|(table, _)| *table == table_index).map(|(_, column)| *column).collect();
                     filters.filters.retain(|(filter_table, column), _| *filter_table != table_index || !emitted.contains(column));
-                    filters.tuple_filters.retain(|tuple| tuple.table != table_index || !tuple.columns.iter().any(|column| emitted.contains(column)));
+                    for column in &emitted {
+                        filters.remove_tuple_column(table_index, *column);
+                    }
                 }
                 self.record_tuple_filter(&ordered_targets, &table.rows, filters);
                 for (position, column) in table.columns.iter().enumerate() {

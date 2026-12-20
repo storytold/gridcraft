@@ -97,6 +97,7 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
         None => window,
     };
     filters.set(dates.table, dates.column, keys);
+    ev.validate_tuple_filters(&filters)?;
     let mut inner = nested_context(filters, ctx);
     ev.eval(&args[0], &mut inner)
 }
@@ -148,6 +149,7 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
         None => boundary_keys,
     };
     filters.set(dates.table, dates.column, keys);
+    ev.validate_tuple_filters(&filters)?;
     let mut inner = nested_context(filters, ctx);
     ev.eval(&args[0], &mut inner)
 }
@@ -286,7 +288,7 @@ fn date_table_filters(ev: &Evaluator<'_>, filters: &FilterContext, dates: DateCo
         filters.tuple_filters.retain(|tuple| tuple.table != dates.table);
     } else {
         filters.filters.remove(&(dates.table, dates.column));
-        filters.tuple_filters.retain(|tuple| tuple.table != dates.table || !tuple.columns.contains(&dates.column));
+        filters.remove_tuple_column(dates.table, dates.column);
     }
     filters
 }
@@ -373,8 +375,10 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 .column(column)
                 .into_iter()
                 .filter(|candidate| keep(candidate))
-                .map(|candidate| ScalarKey::from(&candidate));
-            filters.set(table, column, keys);
+                .map(|candidate| ScalarKey::from(&candidate))
+                .collect::<BTreeSet<ScalarKey>>();
+            filters.set(table, column, keys.clone());
+            filters.restrict_tuple_proofs(table, column, &keys, false)?;
             Ok(())
         }
         BoundExpr::Call { spec, args } if spec.name.eq_ignore_ascii_case("ALL") || spec.name.eq_ignore_ascii_case("REMOVEFILTERS") => {
@@ -389,7 +393,7 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                         filters.filters.remove(&(table, column));
                         // Removal broadens the selection; an inherited proof on that column no
                         // longer describes the rows the window hands to the measure.
-                        filters.tuple_filters.retain(|tuple| tuple.table != table || !tuple.columns.contains(&column));
+                        filters.remove_tuple_column(table, column);
                     }
                 }
                 Some(BoundExpr::Table(table)) => filters.remove_table(*table),
