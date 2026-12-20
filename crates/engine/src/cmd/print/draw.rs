@@ -317,90 +317,47 @@ fn draw_chart_picture(
     if !px.is_finite() || !py.is_finite() {
         return;
     }
+    // A chart can straddle the page edge: rasterise only the visible intersection at the same
+    // 150 dpi scale, so no pixels outside the page are embedded and the image keeps its scale.
+    let vx0 = px.max(0.0);
+    let vy0 = py.max(0.0);
+    let vx1 = (px + dw).min(pg.width());
+    let vy1 = (py + dh).min(pg.height());
+    if !(vx1 > vx0 && vy1 > vy0) {
+        return;
+    }
+    let (vw, vh) = (vx1 - vx0, vy1 - vy0);
+    let source = visible_source(source, ((vx0 - px) / dw, (vy0 - py) / dh, (vx1 - px) / dw, (vy1 - py) / dh));
     // About 150 dpi is plenty for print, as for inserted pictures.
-    let tw = ((dw / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
-    let th = ((dh / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
+    let tw = ((vw / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
+    let th = ((vh / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32;
     let format = image::ImageFormat::from_mime_type(mime);
     let Some(image) = cache.get_or_decode(data, mime, format) else { return };
-    let Some((mut rgba, pw, ph)) = picture_pixels(image, source, tw, th, alpha) else { return };
+    let Some((mut rgba, pw, ph)) = picture_pixels(image, Some(source), tw, th, alpha) else { return };
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
         mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
     }
-    // A chart can straddle the page edge. Crop the embedded pixels to the page itself, so the
-    // file does not carry the part of the picture that lies outside the printed area.
-    let Some((rgba, pw, ph, (px, py, dw, dh))) = crop_picture_to_page(rgba, (pw, ph), (px, py, dw, dh), (pg.width(), pg.height())) else {
-        return;
-    };
-    pg.image_rgba(Rect::new(px, py, dw, dh), &rgba, [pw, ph]);
+    pg.image_rgba(Rect::new(vx0, vy0, vw, vh), &rgba, [pw, ph]);
 }
 
-/// A page-cropped picture: its RGBA pixels, pixel size and destination rectangle.
-type CroppedPicture = (Vec<u8>, u32, u32, (f32, f32, f32, f32));
-
-/// Crops a picture's pixels to the page rectangle. Returns the cropped RGBA, its pixel size and
-/// the destination rectangle that keeps the remaining pixels at the same scale, or `None` when
-/// nothing of the picture falls on the page.
-fn crop_picture_to_page(
-    rgba: Vec<u8>,
-    (pw, ph): (u32, u32),
-    (px, py, dw, dh): (f32, f32, f32, f32),
-    (page_w, page_h): (f32, f32),
-) -> Option<CroppedPicture> {
-    if pw == 0 || ph == 0 || !(dw > 0.0 && dh > 0.0) {
-        return None;
-    }
-    let x0 = px.max(0.0);
-    let y0 = py.max(0.0);
-    let x1 = (px + dw).min(page_w);
-    let y1 = (py + dh).min(page_h);
-    if !(x1 > x0 && y1 > y0) {
-        return None;
-    }
-    if x0 == px && y0 == py && x1 == px + dw && y1 == py + dh {
-        return Some((rgba, pw, ph, (px, py, dw, dh)));
-    }
-    // Include a partially visible boundary pixel: the intersection can cut through it.
-    let col = |edge: f32| (((edge - px) / dw) * pw as f32).floor().clamp(0.0, pw as f32) as u32;
-    let col_end = |edge: f32| (((edge - px) / dw) * pw as f32).ceil().clamp(0.0, pw as f32) as u32;
-    let row = |edge: f32| (((edge - py) / dh) * ph as f32).floor().clamp(0.0, ph as f32) as u32;
-    let row_end = |edge: f32| (((edge - py) / dh) * ph as f32).ceil().clamp(0.0, ph as f32) as u32;
-    let (col0, col1) = (col(x0), col_end(x1).max(col(x0) + 1).min(pw));
-    let (row0, row1) = (row(y0), row_end(y1).max(row(y0) + 1).min(ph));
-    if col1 <= col0 || row1 <= row0 {
-        return None;
-    }
-    let (nw, nh) = (col1 - col0, row1 - row0);
-    let mut out = Vec::with_capacity((nw as usize) * (nh as usize) * 4);
-    for line in row0..row1 {
-        let start = ((line * pw + col0) * 4) as usize;
-        let end = ((line * pw + col1) * 4) as usize;
-        out.extend_from_slice(rgba.get(start..end)?);
-    }
-    // Map the kept pixels back to the exact page intersection, so a partial boundary pixel is
-    // scaled rather than dropped.
-    Some((out, nw, nh, (x0, y0, x1 - x0, y1 - y0)))
+/// The crop (`[left, top, right, bottom]`, percent) covering the destination fractions
+/// `(u0, v0, u1, v1)` of a picture's box.
+fn visible_source(source: Option<[f32; 4]>, (u0, v0, u1, v1): (f32, f32, f32, f32)) -> [f32; 4] {
+    let [l, t, r, b] = source.unwrap_or([0.0, 0.0, 100.0, 100.0]);
+    let x = |f: f32| l + (r - l) * f.clamp(0.0, 1.0);
+    let y = |f: f32| t + (b - t) * f.clamp(0.0, 1.0);
+    [x(u0), y(v0), x(u1), y(v1)]
 }
 
 #[cfg(test)]
-mod crop_tests {
-    use super::crop_picture_to_page;
+mod visible_source_tests {
+    use super::visible_source;
 
     #[test]
-    fn a_picture_crossing_the_page_edge_is_cropped_to_the_page() {
-        let rgba = vec![7u8; 4 * 4 * 4];
-        let (pixels, w, h, (_, _, dw, dh)) = crop_picture_to_page(rgba.clone(), (4, 4), (50.0, 0.0, 40.0, 40.0), (60.0, 100.0)).unwrap();
-        assert_eq!((w, h), (1, 4));
-        assert_eq!(pixels.len(), 4 * 4);
-        assert!((dw - 10.0).abs() < 1e-4 && (dh - 40.0).abs() < 1e-4);
-        // Fully inside the page: untouched.
-        let (same, w, h, _) = crop_picture_to_page(rgba.clone(), (4, 4), (10.0, 10.0, 20.0, 20.0), (60.0, 100.0)).unwrap();
-        assert!(same == rgba && (w, h) == (4, 4));
-        // A partial boundary pixel is kept and rescaled to the exact page intersection.
-        let (_, w, h, (_, _, dw, _)) = crop_picture_to_page(rgba.clone(), (4, 4), (58.5, 0.0, 3.0, 40.0), (60.0, 100.0)).unwrap();
-        assert_eq!((w, h), (2, 4));
-        assert!((dw - 1.5).abs() < 1e-4);
-        // Entirely off the page: nothing to embed.
-        assert!(crop_picture_to_page(rgba, (4, 4), (100.0, 0.0, 20.0, 20.0), (60.0, 100.0)).is_none());
+    fn the_visible_fraction_maps_into_the_pictures_crop() {
+        assert_eq!(visible_source(None, (0.0, 0.0, 1.0, 1.0)), [0.0, 0.0, 100.0, 100.0]);
+        assert_eq!(visible_source(None, (0.0, 0.0, 0.5, 1.0)), [0.0, 0.0, 50.0, 100.0]);
+        assert_eq!(visible_source(Some([10.0, 20.0, 90.0, 80.0]), (0.5, 0.0, 1.0, 1.0)), [50.0, 20.0, 90.0, 80.0]);
     }
 }
 
