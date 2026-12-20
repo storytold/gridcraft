@@ -137,6 +137,8 @@ interface Address {
   c0: number;
   r1: number;
   c1: number;
+  /** The worksheet named before `!`, when the address was sheet-qualified. */
+  sheet?: string;
 }
 
 const CELL = /^\$?([A-Za-z]{1,3})\$?(\d+)$/;
@@ -145,12 +147,18 @@ const ROWS = /^\$?(\d+):\$?(\d+)$/;
 
 function parseAddress(address: string): Address {
   let text = String(address ?? "").trim();
-  // `getAddress()` returns a sheet-qualified address; range constructors accept it too.
+  // `getAddress()` returns a sheet-qualified address; range constructors accept it too. Keep
+  // the qualifier so a receiver can reject a range that names another worksheet.
+  let sheet: string | undefined;
   const bang = text.lastIndexOf("!");
-  if (bang >= 0) text = text.slice(bang + 1).trim();
+  if (bang >= 0) {
+    sheet = text.slice(0, bang).trim().replace(/^'(.*)'$/, "$1");
+    text = text.slice(bang + 1).trim();
+  }
   if (text === "") throw new Error('a range needs an address such as "A1:B2"');
   const parts = text.split(":");
   if (parts.length > 2) throw new Error("bad range address " + text);
+  const qualified = (a: Address): Address => (sheet === undefined ? a : { ...a, sheet });
   const one = (s: string): { r: number; c: number } | null => {
     const m = CELL.exec(s);
     if (!m) return null;
@@ -160,18 +168,18 @@ function parseAddress(address: string): Address {
   };
   const a = one(parts[0]);
   const b = parts.length > 1 ? one(parts[1]) : a;
-  if (a && b) return { r0: Math.min(a.r, b.r), c0: Math.min(a.c, b.c), r1: Math.max(a.r, b.r), c1: Math.max(a.c, b.c) };
+  if (a && b) return qualified({ r0: Math.min(a.r, b.r), c0: Math.min(a.c, b.c), r1: Math.max(a.r, b.r), c1: Math.max(a.c, b.c) });
   const cols = COLS.exec(text);
   if (cols) {
     const c0 = columnIndex(cols[1]);
     const c1 = columnIndex(cols[2]);
-    return { r0: 0, c0: Math.min(c0, c1), r1: 1048575, c1: Math.max(c0, c1) };
+    return qualified({ r0: 0, c0: Math.min(c0, c1), r1: 1048575, c1: Math.max(c0, c1) });
   }
   const rows = ROWS.exec(text);
   if (rows) {
     const r0 = Number(rows[1]);
     const r1 = Number(rows[2]);
-    if (r0 >= 1 && r1 >= 1) return { r0: Math.min(r0, r1) - 1, c0: 0, r1: Math.max(r0, r1) - 1, c1: 16383 };
+    if (r0 >= 1 && r1 >= 1) return qualified({ r0: Math.min(r0, r1) - 1, c0: 0, r1: Math.max(r0, r1) - 1, c1: 16383 });
   }
   throw new Error("bad range address " + text);
 }
@@ -201,7 +209,12 @@ class Worksheet {
     this.sheet.name = name;
   }
   getRange(address: string): Range {
-    return new Range(addressOf(parseAddress(address)), this.sheet);
+    const a = parseAddress(address);
+    const name = this.sheetName;
+    if (a.sheet !== undefined && name !== undefined && a.sheet !== name) {
+      throw new Error(`range address names worksheet "${a.sheet}", not "${name}"`);
+    }
+    return new Range(addressOf(a), this.sheet);
   }
   getCell(row: number, column: number): Range {
     if (!Number.isInteger(row) || !Number.isInteger(column) || row < 0 || column < 0) {

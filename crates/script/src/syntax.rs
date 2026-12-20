@@ -350,10 +350,12 @@ impl Scan {
             ')' | ']' | '}' => {
                 self.bump();
                 self.saw_code = true;
-                let (control, _block) = self.close(c, line, column)?;
+                let (control, block) = self.close(c, line, column)?;
                 self.note(c);
                 self.after_control = c == ')' && control;
-                self.after_statement = c == '}';
+                // Only a statement block ends a statement; `{} / 2` is an object literal followed
+                // by a division, so a regex must not start there.
+                self.after_statement = c == '}' && block;
             }
             _ => {
                 self.bump();

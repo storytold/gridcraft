@@ -762,10 +762,16 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
                         info["anchor"].as_str().and_then(CellRef::parse).ok_or_else(|| BridgeError::invalid_argument("the chart has no anchor"))?;
                     let (rows, cols) = chart_axes(s, sheet).ok_or_else(|| BridgeError::invalid_argument("the chart's worksheet is gone"))?;
                     p["at"] = Json::String(anchor.a1());
+                    // Keep the anchor cell at (or before) the requested position: the writer
+                    // clamps a negative offset but keeps the old cell, which would move the chart.
                     if method == "Chart.setLeft" {
-                        p["dx"] = json!(px - cols.start(anchor.col));
+                        let col = cols.at(px);
+                        p["at"] = Json::String(CellRef::new(anchor.row, col).a1());
+                        p["dx"] = json!(px - cols.start(col));
                     } else {
-                        p["dy"] = json!(px - rows.start(anchor.row));
+                        let row = rows.at(px);
+                        p["at"] = Json::String(CellRef::new(row, anchor.col).a1());
+                        p["dy"] = json!(px - rows.start(row));
                     }
                 }
                 "Chart.setWidth" => p["width"] = json!(px),
@@ -1208,10 +1214,32 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                 }
                 Json::Array(out)
             };
-            let verbatim = values.as_array().is_some_and(|rows| {
+            let has_formula = values.as_array().is_some_and(|rows| {
+                rows.iter().any(|row| row.as_array().is_some_and(|cells| cells.iter().any(|c| c.as_str().is_some_and(|t| t.starts_with('=')))))
+            });
+            let has_constant = values.as_array().is_some_and(|rows| {
                 rows.iter().any(|row| row.as_array().is_some_and(|cells| cells.iter().any(|c| c.as_str().is_some_and(|t| !t.starts_with('=')))))
             });
-            command(s, "range.setValues", json!({"sheet": sheet, "range": range, "values": values, "parse": false, "verbatim": verbatim}))?;
+            if has_formula && has_constant {
+                // One flag covers the whole range, so a mixed matrix cannot be one write:
+                // formulas need parsing, constants need verbatim (a literal leading apostrophe).
+                for (r, row) in values.as_array().into_iter().flatten().enumerate() {
+                    for (c, value) in row.as_array().into_iter().flatten().enumerate() {
+                        let text = value.as_str().unwrap_or_default();
+                        let cell = CellRef::new(range_ref.start.row + r as u32, range_ref.start.col + c as u32);
+                        let mut p = json!({"sheet": sheet, "cell": cell.a1()});
+                        if text.starts_with('=') {
+                            p["input"] = Json::String(formula(text));
+                        } else {
+                            p["input"] = Json::String(text.to_string());
+                            p["verbatim"] = Json::Bool(true);
+                        }
+                        command(s, "cell.set", p)?;
+                    }
+                }
+            } else {
+                command(s, "range.setValues", json!({"sheet": sheet, "range": range, "values": values, "parse": false, "verbatim": has_constant}))?;
+            }
         }
         _ => {
             // setText / setTexts: the text exactly as given. A leading apostrophe is text here,

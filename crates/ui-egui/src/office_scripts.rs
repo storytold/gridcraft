@@ -105,8 +105,10 @@ pub fn refresh(app: &mut SheetApp) {
         if pane.selected.as_ref().is_some_and(|id| !pane.list.iter().any(|r| &r.id == id)) {
             pane.selected = None;
         }
-        pane.loaded = true;
     }
+    // Initialization is done even when the read failed: the error is shown and the person can
+    // retry, instead of every UI pass repeating Bun discovery and the list call.
+    pane.loaded = true;
     pane.runtime = runtime;
     pane.folder = folder;
 }
