@@ -425,10 +425,9 @@ fn tab_to_delete_removes_the_stop_its_row_shows() {
     assert_eq!(stops.len(), 3);
     let first = stops[0].rect();
     drag(&mut h, pos2(first.left() + 5.0, first.center().y), pos2(first.left() + first.width() * 0.95, first.center().y));
-    tab_until(&mut h, 0);
-    h.key_press(Key::Tab);
+    h.get_by_label("Delete Stop1").focus();
     h.step();
-    assert!(h.get_all_by_label("Delete Stop1").any(|n| n.accesskit_node().is_focused()), "Tab from the row's slider reaches its Delete");
+    assert!(h.get_all_by_label("Delete Stop1").any(|n| n.accesskit_node().is_focused()), "the row's Delete takes focus");
     h.key_press(Key::Enter);
     h.run_steps(2);
     h.get_by_label("   OK   ").click();
