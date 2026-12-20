@@ -89,6 +89,7 @@ the same:
 Open workbooks that call a plugin's functions are recalculated when it loads or unloads.
 
 ```sh
+mkdir -p ~/plugins/example
 gridcraft-example-plugin --manifest > ~/plugins/example/plugin.json
 gridcraft-cli --plugin ~/plugins/example eval '=EXAMPLE.HELLO("world")'     # Hello, world!
 gridcraft-cli --plugin ~/plugins/example run --sample sales --quiet \
@@ -237,8 +238,12 @@ for a cell without a formula) are included for selections up to 100,000 cells. E
 hidden ones) and `context.names` (`[{name, scope, hidden, refersTo}]`, at most 10,000, with
 `namesTruncated: true` when there were more). The plugin answers with engine
 commands to run. They are the same commands the CLI, MCP and control channel use (see
-`gridcraft-cli commands`), except `plugins.*`. GridCraft runs them in order, as **one undoable
-step**: if any fails, the workbook goes back to how it was and the error is shown. `message` is
+`gridcraft-cli commands`), except `plugins.*`, `edit.undo`/`edit.redo`, `file.new`/`file.open`/
+`file.close`, `window.activate`/`window.close`, and `collab.join`/`collab.share`/`collab.leave`;
+host-sync batches refuse those before running anything. GridCraft runs them in order, as **one undoable
+step**: if any fails, the workbook goes back to how it was and the error is shown. Settings saved
+through `host/sync` live in the settings store, not the workbook: undo restores the workbook but
+does not roll back a settings save. `message` is
 shown to the user, and `result` is passed back to the caller of `plugins.run`. A command may
 take up to 60 s.
 

@@ -199,18 +199,22 @@ impl Run<'_> {
         self.call("office.eval", json!({"pane": pane, "script": script, "timeoutMs": 10_000}))
     }
 
-    /// Calls `f` until it answers `Some`, at most `ms` milliseconds of polls.
+    /// Calls `f` until it answers `Some` or `ms` milliseconds have elapsed, including the time
+    /// each call takes.
     pub fn wait<T>(&mut self, ms: u64, mut f: impl FnMut(&mut Self) -> Result<Option<T>, Abort>) -> Result<Option<T>, Abort> {
-        let polls = (ms / POLL_MS).max(1);
-        for i in 0..polls {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        loop {
             if let Some(v) = f(self)? {
                 return Ok(Some(v));
             }
-            if i + 1 < polls && self.poll_ms > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(self.poll_ms));
+            if std::time::Instant::now() >= deadline {
+                return Ok(None);
+            }
+            if self.poll_ms > 0 {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                std::thread::sleep(std::time::Duration::from_millis(self.poll_ms).min(left));
             }
         }
-        Ok(None)
     }
 
     /// The sample's manifest, in the samples checkout (as written when there is none: dry runs).

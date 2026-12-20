@@ -62,6 +62,10 @@ undo history. Saving works as usual: each person saves their own copy.
 | `collab.status` | `{}` | `{rooms: [{room, plugin, state, peers, listed, role, encrypted, clientId, user, title, document, message, canUndo, canRedo}], transports, user}` |
 | `collab.setUser` | `{name?, color?}` | Your name (the same as File › Options › User name) and colour (`#RRGGBB`) |
 
+Omit the parameter object entirely to open the Share/Join dialog from a menu or keytip.
+`collab.share({})` and `collab.join({})` are programmatic calls: an empty object is not a menu
+invocation, and they return an error without `plugin` and `room`.
+
 A plugin command's result may carry `collab: {join: {…}}` (with protocol 1.2's `open`,
 `dialog` and `message`): `plugins.run` returns it to the caller, and the interface runs
 `collab.join` with it (the plugin's id as `plugin` unless given) when a button, menu item or
