@@ -368,14 +368,30 @@ fn manual_hides_ext(sheet: &Sheet) -> String {
     if manual.is_empty() && advanced.is_empty() {
         return String::new();
     }
+    // A single `hidden` bit is all an ordinary row costs, but one element per hide can exceed the
+    // worksheet's XML node budget (and a fragment that fails to parse would take sparklines and
+    // x14 formats with it). Bounded: skip this optional metadata above the cap, and write runs.
+    const MAX_ROWS: usize = 20_000;
+    if manual.len().saturating_add(advanced.len()) > MAX_ROWS {
+        return String::new();
+    }
     let mut s = format!("<ext uri=\"{GC_SHEET_EXT_URI}\" xmlns:gc=\"{GC_SHEET_NS}\">");
     for (tag, list) in [("manualHiddenRows", manual), ("advancedHiddenRows", advanced)] {
         if list.is_empty() {
             continue;
         }
         let _ = write!(s, "<gc:{tag}>");
-        for row in list {
-            let _ = write!(s, "<gc:row r=\"{}\"/>", row + 1);
+        let mut it = list.into_iter().peekable();
+        while let Some(start) = it.next() {
+            let mut end = start;
+            while it.peek().is_some_and(|next| *next == end + 1) {
+                end = it.next().unwrap_or(end);
+            }
+            if start == end {
+                let _ = write!(s, "<gc:row r=\"{}\"/>", start + 1);
+            } else {
+                let _ = write!(s, "<gc:row r=\"{}:{}\"/>", start + 1, end + 1);
+            }
         }
         let _ = write!(s, "</gc:{tag}>");
     }

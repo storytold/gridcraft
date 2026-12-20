@@ -215,15 +215,18 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
     let (si, ti) = find_table(s, p)?;
     // Turning the header off removes the table's filter and can reveal the rows it hid, which a
     // protected sheet allows only with the Filtering permission, as Data › Filter does.
-    let clears_filter = s.doc()?.wb.sheet(si).is_some_and(|sh| {
-        sh.tables.get(ti).is_some_and(|t| {
+    let Some((clears_filter, restores_filter)) = s.doc()?.wb.sheet(si).and_then(|sh| {
+        sh.tables.get(ti).map(|t| {
             let want = on.unwrap_or(!t.header_row);
             // The Filter Button arrows are the table's filter too: turning the header off removes
-            // them even when no criteria are active.
-            !want && t.header_row && (t.filter_button || table_has_filter(sh, ti))
+            // them even when no criteria are active. Turning it on restores them, which also
+            // changes what Filtering allows on a protected sheet.
+            (!want && t.header_row && (t.filter_button || table_has_filter(sh, ti)), want && !t.header_row)
         })
-    });
-    if clears_filter {
+    }) else {
+        return Ok(Json::Null);
+    };
+    if clears_filter || restores_filter {
         crate::cmd::refuse_unless_allowed(s, si, "Filtering", |p| p.autofilter)?;
     }
     // The insertion path moves cells, so a cut waiting in the clipboard would paste from cells
@@ -438,11 +441,14 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
     // evaluated). Evaluate them without touching row state, so a manually hidden row that passes
     // them keeps its own state.
     let mut excluded: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    if let Some(sh) = cx.wb.sheet(si) {
+    let candidates: Vec<u32> = covered.iter().copied().collect();
+    if !candidates.is_empty()
+        && let Some(sh) = cx.wb.sheet(si)
+    {
         if let Some(a) = &saved_af
             && !a.criteria.is_empty()
         {
-            excluded.extend(crate::cmd::data::criteria_hide_rows(&cx.wb, sh, a.range, &a.criteria));
+            excluded.extend(crate::cmd::data::criteria_hide_candidate_rows(&cx.wb, sh, a.range, &a.criteria, &candidates));
         }
         let others = sh
             .tables
@@ -451,7 +457,7 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
             .filter(|(i, t)| *i != ti && !t.filter.is_empty())
             .filter_map(|(_, t)| t.filter_range().map(|r| (r, t.filter.clone())));
         for (range, criteria) in others {
-            excluded.extend(crate::cmd::data::criteria_hide_rows(&cx.wb, sh, range, &criteria));
+            excluded.extend(crate::cmd::data::criteria_hide_candidate_rows(&cx.wb, sh, range, &criteria, &candidates));
         }
     }
     let Some(sh) = cx.wb.sheet_mut(si) else { return };

@@ -458,8 +458,15 @@ impl Sheet {
 
     /// Whether this cell has a table or ordinary AutoFilter dropdown.
     pub fn has_filter_button(&self, c: CellRef) -> bool {
-        self.autofilter.as_ref().is_some_and(|af| af.range.start.row == c.row && af.range.contains(c))
-            || self.tables.iter().any(|t| t.filter_button && t.header_row && t.range.start.row == c.row && t.range.contains(c))
+        let sheet_button = self.autofilter.as_ref().is_some_and(|af| {
+            if af.range.start.row != c.row || !af.range.contains(c) {
+                return false;
+            }
+            // A sheet AutoFilter hosted on a table's header row is that table's dropdowns: respect
+            // the table's Filter Button state (the sheet still owns ordinary filters elsewhere).
+            !self.tables.iter().any(|t| t.header_row && !t.filter_button && t.range.start.row == af.range.start.row && t.range.contains(c))
+        });
+        sheet_button || self.tables.iter().any(|t| t.filter_button && t.header_row && t.range.start.row == c.row && t.range.contains(c))
     }
 
     /// Horizontal header space in unzoomed grid units (96 units per inch).

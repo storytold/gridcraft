@@ -1048,14 +1048,25 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
                 "conditionalFormattings" => read_x14_cf(cx, c, sheet, cf_kept_cells),
                 "manualHiddenRows" | "advancedHiddenRows" => {
                     for r in c.kids("row") {
-                        let Some(row) = r.attr_u32("r").and_then(|n| n.checked_sub(1)) else { continue };
-                        if let Some(info) = sheet.rows.get_mut(&row)
-                            && info.hidden
-                        {
-                            if c.name == "advancedHiddenRows" {
-                                info.advanced = true;
-                            } else {
-                                info.manual = true;
+                        let Some(text) = r.attr("r") else { continue };
+                        let (first, last) = match text.split_once(':') {
+                            Some((a, b)) => (a.trim().parse::<u32>().ok(), b.trim().parse::<u32>().ok()),
+                            None => (text.trim().parse::<u32>().ok(), text.trim().parse::<u32>().ok()),
+                        };
+                        let (Some(first), Some(last)) = (first.and_then(|n| n.checked_sub(1)), last.and_then(|n| n.checked_sub(1))) else { continue };
+                        let last = last.min(MAX_ROWS.saturating_sub(1));
+                        if first > last {
+                            continue;
+                        }
+                        for row in first..=last {
+                            if let Some(info) = sheet.rows.get_mut(&row)
+                                && info.hidden
+                            {
+                                if c.name == "advancedHiddenRows" {
+                                    info.advanced = true;
+                                } else {
+                                    info.manual = true;
+                                }
                             }
                         }
                     }

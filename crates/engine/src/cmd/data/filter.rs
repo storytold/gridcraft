@@ -64,21 +64,21 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
                 .sheet(sheet)
                 .map(|sh| sh.tables.iter().filter(|t| !t.filter.is_empty()).filter_map(|t| t.filter_range().map(|r| (r, t.filter.clone()))).collect())
                 .unwrap_or_default();
-            let excluded: HashSet<u32> = match cx.wb.sheet(sheet) {
-                Some(sh) => retained.iter().flat_map(|(r, c)| criteria_hide_rows(&cx.wb, sh, *r, c)).collect(),
-                None => HashSet::new(),
-            };
-            let reveal: Vec<u32> = af
+            let candidates: Vec<u32> = af
                 .as_ref()
                 .map(|a| {
                     (a.range.start.row.saturating_add(1)..=a.range.end.row)
-                        .filter(|r| {
-                            cx.wb.sheet(sheet).is_some_and(|sh| sh.rows.get(r).is_some_and(|i| i.hidden && !i.manual && !i.advanced))
-                                && !excluded.contains(r)
-                        })
+                        .filter(|r| cx.wb.sheet(sheet).is_some_and(|sh| sh.rows.get(r).is_some_and(|i| i.hidden && !i.manual && !i.advanced)))
                         .collect()
                 })
                 .unwrap_or_default();
+            let excluded: HashSet<u32> = match cx.wb.sheet(sheet) {
+                Some(sh) if !candidates.is_empty() => {
+                    retained.iter().flat_map(|(r, c)| criteria_hide_candidate_rows(&cx.wb, sh, *r, c, &candidates)).collect()
+                }
+                _ => HashSet::new(),
+            };
+            let reveal: Vec<u32> = candidates.into_iter().filter(|r| !excluded.contains(r)).collect();
             let sh = cx.sheet_mut(sheet)?;
             sh.autofilter = None;
             for r in reveal {
@@ -829,15 +829,6 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
             }
         }
     }
-}
-
-/// The rows of `r` (below its header) that `criteria` hide. Shared by the sheet AutoFilter and by
-/// a table's own AutoFilter: a table read from XLSX keeps its criteria in `Table::filter`, not in
-/// `Sheet::autofilter`, so turning its filter off must use the same evaluation to reveal exactly
-/// the rows the filter hid (manually hidden rows keep their state).
-pub(crate) fn criteria_hide_rows(wb: &Workbook, sh: &Sheet, r: RangeRef, criteria: &[(u32, FilterCriterion)]) -> std::collections::HashSet<u32> {
-    let prepared = PreparedFilter::new(sh, r, criteria);
-    (prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).filter(|&row| !prepared.row_passes(wb, sh, row, false)).collect()
 }
 
 /// The rows of `candidates` that `criteria` over `r` hide. The filter is prepared once over its
