@@ -171,6 +171,18 @@ pub(crate) fn clear_line(format: &mut ChartFormat, element: ChartElement) -> boo
 
 /// Sets the selected element's text colour; returns whether the element has modelled text.
 pub(crate) fn set_text_color(format: &mut ChartFormat, element: ChartElement, color: [u8; 4]) -> bool {
+    // The renderer overlays `data_label_options.text` on the `data_labels` role, so a colour that
+    // only lands in the role is ignored while that block exists. Update the overriding block and
+    // drop its competing decorative fill.
+    if element == ChartElement::DataLabels
+        && let Some(options) = format.data_label_options.as_mut()
+    {
+        options.text.color = Some(color);
+        options.text.gradient = None;
+        options.text.pattern = None;
+        options.text.picture = None;
+        return true;
+    }
     let Some(role) = text_role(element) else { return false };
     format.text.entry(role.into()).or_default().color = Some(color);
     true

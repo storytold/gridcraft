@@ -19,10 +19,13 @@ const WEDGE_BODY: f32 = 0.82;
 /// below the box. Scaling that offset from the centre until it meets the box gives the canonical
 /// down-left pointer at `(w / 3, h)` for every box size.
 fn wedge_tip(w: f32, h: f32) -> [f32; 2] {
-    // A zero-by-zero frame has no tip to place; a zero width or height on its own still has a
-    // well-defined edge (the `min` below ignores the NaN that edge's fraction produces).
-    if w <= 0.0 && h <= 0.0 {
+    // A zero height has no tip to place (rounding could put it outside the box); a zero width
+    // still has a well-defined bottom edge.
+    if h <= 0.0 {
         return [0.0, 0.0];
+    }
+    if w <= 0.0 {
+        return [0.0, h];
     }
     let dx = -0.20833 * w;
     let dy = 0.625 * h;
