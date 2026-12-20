@@ -129,7 +129,7 @@ pub(crate) struct ParentScratchCache {
     entries: ParentScratchEntries,
     /// Hierarchies refused by the scratch budget in this evaluation, so an `IFERROR`-caught
     /// refusal is returned again instead of rebuilding the rejected map on every row.
-    refused: BTreeSet<ParentKey>,
+    pub(crate) refused: BTreeSet<ParentKey>,
 }
 pub(crate) type ParentScratch = Arc<Mutex<ParentScratchCache>>;
 /// Each thread/evaluation owns its scratch budget; pivot cells rendered on one thread share it.
@@ -152,6 +152,9 @@ const MAX_PARENT_ENTRIES: usize = 2_000_000;
 fn outcome_weight(outcome: &ParentOutcome) -> usize {
     outcome.as_ref().map_or(0, |map| map.len().max(1))
 }
+
+/// Upper bound on cached validation-failure entries, which consume no ID budget.
+const MAX_PARENT_FAILURES: usize = 4096;
 
 /// Returns the parent map for one hierarchy, building it at most once per evaluation.
 ///
@@ -191,8 +194,9 @@ fn parent_map_for(
     }
     let available = {
         let guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        // The first hierarchy in an empty scratch cache is exempt from the budget.
-        if guard.entries.is_empty() {
+        // The first successful hierarchy is exempt from the budget; cached validation failures
+        // weigh zero and must not consume that exception.
+        if guard.entries.iter().all(|(_, outcome)| outcome_weight(outcome) == 0) {
             usize::MAX
         } else {
             let retained: usize = guard.entries.iter().map(|(_, outcome)| outcome_weight(outcome)).sum();
@@ -237,10 +241,14 @@ fn push_parent_scratch(cache: &mut ParentScratchCache, budget: usize, key: Paren
     }
     let incoming = outcome_weight(outcome);
     let retained: usize = cache.entries.iter().map(|(_, existing)| outcome_weight(existing)).sum();
-    // An empty cache always accepts the first map, even one larger than the budget (evaluating a
-    // single huge hierarchy still needs its map); a second map that would overflow the budget
-    // errors. Validation failures cost no units and are always cached.
-    if incoming > 0 && !cache.entries.is_empty() && retained.saturating_add(incoming) > budget {
+    // The first successful map is exempt from the budget; a second map that would overflow it
+    // errors. Validation failures cost no units and are bounded separately.
+    if incoming == 0 {
+        let failures = cache.entries.iter().filter(|(_, existing)| outcome_weight(existing) == 0).count();
+        if failures >= MAX_PARENT_FAILURES {
+            return Ok(());
+        }
+    } else if retained > 0 && retained.saturating_add(incoming) > budget {
         return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
     }
     cache.entries.push_back((key, outcome.clone()));
@@ -252,7 +260,12 @@ fn push_parent_scratch(cache: &mut ParentScratchCache, budget: usize, key: Paren
 /// exceeds `budget` IDs and never evicts entries for a map it cannot keep.
 fn admit_parent_map(cache: &mut ParentEntries, budget: usize, key: ParentKey, outcome: &ParentOutcome) {
     let incoming = outcome_weight(outcome);
-    if incoming > budget {
+    if incoming == 0 {
+        let failures = cache.iter().filter(|(_, existing)| outcome_weight(existing) == 0).count();
+        if failures >= MAX_PARENT_FAILURES {
+            return;
+        }
+    } else if incoming > budget {
         return;
     }
     let mut retained: usize = cache.iter().map(|(_, existing)| outcome_weight(existing)).sum();
@@ -445,6 +458,28 @@ mod tests {
         assert!(error.message.contains("memory budget"), "{error}");
         assert!(cache.refused.contains(&(0, 0, 2)));
         assert_eq!(cache.entries.len(), 1);
+    }
+
+    #[test]
+    fn validation_failure_does_not_block_the_first_oversized_hierarchy() {
+        let table = crate::model::ModelTable {
+            name: "Node".into(),
+            columns: vec![
+                crate::model::ModelColumn { name: "Id".into(), data_type: None },
+                crate::model::ModelColumn { name: "Parent".into(), data_type: None },
+            ],
+            rows: vec![
+                vec![Scalar::Integer(1), Scalar::Blank],
+                vec![Scalar::Integer(2), Scalar::Integer(1)],
+                vec![Scalar::Integer(3), Scalar::Integer(2)],
+            ],
+        };
+        let scratch = Mutex::new(ParentScratchCache::default());
+        let retained = Mutex::new(VecDeque::new());
+        let failed = parent_map_for(&scratch, &retained, 2, 2, (0, 0, 9), |_| Err(EvalError::new("bad hierarchy")));
+        assert!(failed.is_err());
+        let built = parent_map_for(&scratch, &retained, 2, 2, (0, 0, 1), |limit| build_parent_map("PATH", &table, 0, 1, limit).map(Arc::new));
+        assert!(built.is_ok(), "an errored hierarchy must not consume the first-map exception");
     }
 
     #[test]

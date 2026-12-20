@@ -68,6 +68,10 @@ use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distin
 
 use support::*;
 
+/// Maximum fresh-scratch retries a pivot render spends when a shared PATH budget refusal masks
+/// or fails a cell; bounds rebuild work across all cells of one render.
+pub(crate) const MAX_RENDER_SCRATCH_RETRIES: usize = 4;
+
 /// A family's scalar dispatch: `None` means "not my function", so the next family is asked.
 type ScalarDispatch = fn(&Evaluator<'_>, &str, &[BoundExpr], &mut Context) -> Option<Result<Scalar, EvalError>>;
 /// A family's table-function dispatch, asked after the scalar families.
@@ -843,6 +847,46 @@ impl<'a> Evaluator<'a> {
         let result = self.evaluate_measure_in_scope(name, filters, None);
         self.reset_parent_scratch();
         result
+    }
+
+    /// Evaluates one measure for a render cell. When a shared PATH scratch refusal occurs
+    /// (including one masked by `IFERROR`), the cell is retried once on fresh scratch; `retries`
+    /// and `limit` bound the total number of resets across one render.
+    pub(crate) fn evaluate_measure_with_scratch_retry(
+        &self,
+        name: &str,
+        filters: FilterContext,
+        scope: Option<Vec<(usize, usize)>>,
+        retries: &mut usize,
+        limit: usize,
+    ) -> Result<Scalar, EvalError> {
+        for attempt in 0..2 {
+            let outcome = self.evaluate_measure_in_scope(name, filters.clone(), scope.clone());
+            let refused = match &outcome {
+                Ok(_) => self.parent_scratch_has_refusal(),
+                Err(error) => error.message.contains("memory budget"),
+            };
+            if !refused {
+                return outcome;
+            }
+            if attempt == 1 || *retries >= limit {
+                return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
+            }
+            *retries += 1;
+            self.reset_parent_scratch();
+        }
+        Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"))
+    }
+
+    /// Whether this thread's PATH scratch cache recorded a budget refusal.
+    pub(crate) fn parent_scratch_has_refusal(&self) -> bool {
+        let memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG) else { return false };
+        let Some(map) = slot.downcast_ref::<parent_child::ParentScratchMap>() else { return false };
+        let guard = map.lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(scratch) = guard.get(&std::thread::current().id()) else { return false };
+        let scratch = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        !scratch.refused.is_empty()
     }
 
     /// Evaluates a measure with an explicit grouping scope. A caller that renders a shaped table (a

@@ -99,6 +99,7 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
     }
 
     let mut rows = Vec::with_capacity(row_groups.len());
+    let mut scratch_retries = 0usize;
     for (row_key, row_values) in row_groups {
         let mut out = row_values;
         for (column_key, _) in &column_headers {
@@ -113,14 +114,13 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
             for (field, key) in column_fields.iter().zip(column_key) {
                 crate::pivot_table::narrow_to_key(&mut filters, field.table, field.column, key);
             }
-            let value = match evaluator.evaluate_measure_in_scope(measure, filters.clone(), None) {
-                Ok(value) => value,
-                Err(error) if error.message.contains("memory budget") => {
-                    evaluator.reset_parent_scratch();
-                    evaluator.evaluate_measure_in_scope(measure, filters, None)?
-                }
-                Err(error) => return Err(PivotError::from(error)),
-            };
+            let value = evaluator.evaluate_measure_with_scratch_retry(
+                measure,
+                filters,
+                None,
+                &mut scratch_retries,
+                crate::eval::MAX_RENDER_SCRATCH_RETRIES,
+            )?;
             out.push(value);
         }
         rows.push(out);
