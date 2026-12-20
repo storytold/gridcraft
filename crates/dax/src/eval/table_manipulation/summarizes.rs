@@ -814,7 +814,7 @@ fn prepare_group(
         // table; when the exact source rows are already installed and several eligible chains
         // reach the related table, the column filter would let a non-matching chain remove the
         // row. With one chain the related filter is still needed for extension expressions.
-        if !on_source && rows_filter_installed && related_links(ev, &group.source, column.table, column.column, &filters).len() > 1 {
+        if !on_source && rows_filter_installed && related_links(ev, group.source, column.table, column.column, &filters).len() > 1 {
             continue;
         }
         filters.set(column.table, column.column, keys.clone());
