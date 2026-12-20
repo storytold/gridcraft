@@ -157,11 +157,11 @@ fn parent_map_for(
 ) -> ParentOutcome {
     {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
-        if let Some(position) = guard.iter().position(|(known, _)| *known == key) {
-            if let Some((_, outcome)) = guard.remove(position) {
-                guard.push_back((key, outcome.clone()));
-                return outcome;
-            }
+        if let Some(position) = guard.iter().position(|(known, _)| *known == key)
+            && let Some((_, outcome)) = guard.remove(position)
+        {
+            guard.push_back((key, outcome.clone()));
+            return outcome;
         }
     }
     let reused = {

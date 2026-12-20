@@ -1715,6 +1715,95 @@ impl<'a> Evaluator<'a> {
         None
     }
 
+    /// Effective model origins of a table's columns: its recorded origins, or for a lineage table
+    /// with no recorded origins, its model columns matched by name. An appended column in a table
+    /// that records origins has `None` and stays derived.
+    fn resolved_origins(&self, table: &TableValue) -> Vec<Option<(usize, usize)>> {
+        let recorded = table.origins.iter().any(Option::is_some);
+        (0..table.columns.len())
+            .map(|position| {
+                table.column_origin(position).or_else(|| {
+                    if recorded {
+                        return None;
+                    }
+                    let lineage = table.lineage?;
+                    let column = table.columns.get(position)?;
+                    self.model.column_index(lineage, &column.name).map(|index| (lineage, index))
+                })
+            })
+            .collect()
+    }
+
+    /// `CROSSJOIN`: evaluates every operand once so a later empty operand yields an empty product,
+    /// validates model-column identity across the combined schema, and folds the rows under the
+    /// row and byte budgets.
+    fn crossjoin(&self, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
+        if args.is_empty() {
+            return Ok(TableValue::new(Vec::new(), Vec::new()));
+        }
+        let evaluated = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
+        let mut columns: Vec<TableColumn> = Vec::new();
+        let mut result_origins: Vec<Option<(usize, usize)>> = Vec::new();
+        for table in &evaluated {
+            let right_origins = self.resolved_origins(table);
+            // Only the same model column appearing twice is ambiguous; distinct model columns may
+            // share a bare name (Sales[ProductKey] and Product[ProductKey]). Anonymous columns are
+            // still ambiguous when they share a name.
+            for (right_position, column) in table.columns.iter().enumerate() {
+                let right_origin = right_origins.get(right_position).copied().flatten();
+                for (left_position, existing) in columns.iter().enumerate() {
+                    let left_origin = result_origins.get(left_position).copied().flatten();
+                    let duplicate = match (left_origin, right_origin) {
+                        (Some(left_origin), Some(right_origin)) => left_origin == right_origin,
+                        (None, None) => existing.name.eq_ignore_ascii_case(&column.name),
+                        _ => false,
+                    };
+                    if duplicate {
+                        return Err(EvalError::new(format!("CROSSJOIN cannot join two inputs with the column `{}`", column.name)));
+                    }
+                }
+            }
+            columns.extend(table.columns.iter().cloned());
+            result_origins.extend(right_origins);
+        }
+        if evaluated.iter().any(|table| table.rows.is_empty()) {
+            return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins));
+        }
+        let mut rows_total = 1usize;
+        for table in &evaluated {
+            rows_total = rows_total.saturating_mul(table.rows.len());
+        }
+        if rows_total > MAX_CROSSJOIN_ROWS {
+            return Err(EvalError::new("CROSSJOIN would produce too many rows"));
+        }
+        let mut tables = evaluated.into_iter();
+        let Some(mut result) = tables.next() else {
+            return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins));
+        };
+        // The Cartesian product folds over every input, not only the first two: each step keeps
+        // the previous argument order and multiplies the current rows.
+        for right in tables {
+            // The byte budget is checked before rows are allocated: a million rows carrying large
+            // cells would otherwise clone tens of gigabytes of text.
+            let left_bytes: usize = result.rows.iter().map(|row| row_bytes(row)).sum();
+            let right_bytes: usize = right.rows.iter().map(|row| row_bytes(row)).sum();
+            let bytes = result.rows.len().saturating_mul(right_bytes).saturating_add(right.rows.len().saturating_mul(left_bytes));
+            if bytes > MAX_CROSSJOIN_BYTES {
+                return Err(EvalError::new("CROSSJOIN result is too large to materialize"));
+            }
+            let mut rows = Vec::with_capacity(result.rows.len().saturating_mul(right.rows.len()));
+            for left_row in &result.rows {
+                for right_row in &right.rows {
+                    let mut row = left_row.clone();
+                    row.extend(right_row.clone());
+                    rows.push(row);
+                }
+            }
+            result = TableValue::new(Vec::new(), rows);
+        }
+        Ok(TableValue::new(columns, result.rows).with_column_origins(result_origins))
+    }
+
     // The table dispatcher is a flat switch over the catalog families; each branch delegates its
     // semantics to a helper rather than nesting further decisions here.
     fn call_table(&self, name: &str, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -1942,19 +2031,7 @@ impl<'a> Evaluator<'a> {
                 let origins = if select {
                     vec![None; columns.len()]
                 } else {
-                    let recorded = table.origins.iter().any(Option::is_some);
-                    let mut base: Vec<Option<(usize, usize)>> = (0..table.columns.len())
-                        .map(|position| {
-                            table.column_origin(position).or_else(|| {
-                                if recorded {
-                                    return None;
-                                }
-                                let lineage = table.lineage?;
-                                let column = table.columns.get(position)?;
-                                self.model.column_index(lineage, &column.name).map(|index| (lineage, index))
-                            })
-                        })
-                        .collect();
+                    let mut base = self.resolved_origins(&table);
                     base.resize(columns.len(), None);
                     base
                 };
@@ -1985,89 +2062,7 @@ impl<'a> Evaluator<'a> {
                     .collect();
                 Ok(TableValue::new(left.columns, rows))
             }
-            "CROSSJOIN" => {
-                let origins_of = |table: &TableValue| -> Vec<Option<(usize, usize)>> {
-                    let recorded = table.origins.iter().any(Option::is_some);
-                    (0..table.columns.len())
-                        .map(|position| {
-                            table.column_origin(position).or_else(|| {
-                                if recorded {
-                                    return None;
-                                }
-                                let lineage = table.lineage?;
-                                let column = table.columns.get(position)?;
-                                self.model.column_index(lineage, &column.name).map(|index| (lineage, index))
-                            })
-                        })
-                        .collect()
-                };
-                if args.is_empty() {
-                    return Ok(TableValue::new(Vec::new(), Vec::new()));
-                }
-                // Evaluate every operand first, so a zero-row operand later in the fold can empty
-                // the final product instead of an oversized intermediate being rejected.
-                let evaluated = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
-                let mut columns: Vec<TableColumn> = Vec::new();
-                let mut result_origins: Vec<Option<(usize, usize)>> = Vec::new();
-                for table in &evaluated {
-                    let right_origins = origins_of(table);
-                    // Only the same model column appearing twice is ambiguous; distinct model
-                    // columns may share a bare name (Sales[ProductKey] and Product[ProductKey]).
-                    // Anonymous columns are still ambiguous when they share a name.
-                    for (right_position, column) in table.columns.iter().enumerate() {
-                        let right_origin = right_origins.get(right_position).copied().flatten();
-                        for (left_position, existing) in columns.iter().enumerate() {
-                            let left_origin = result_origins.get(left_position).copied().flatten();
-                            let duplicate = match (left_origin, right_origin) {
-                                (Some(left_origin), Some(right_origin)) => left_origin == right_origin,
-                                (None, None) => existing.name.eq_ignore_ascii_case(&column.name),
-                                _ => false,
-                            };
-                            if duplicate {
-                                return Err(EvalError::new(format!("CROSSJOIN cannot join two inputs with the column `{}`", column.name)));
-                            }
-                        }
-                    }
-                    columns.extend(table.columns.iter().cloned());
-                    result_origins.extend(right_origins);
-                }
-                if evaluated.iter().any(|table| table.rows.is_empty()) {
-                    return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins));
-                }
-                let mut rows_total = 1usize;
-                for table in &evaluated {
-                    rows_total = rows_total.saturating_mul(table.rows.len());
-                }
-                if rows_total > MAX_CROSSJOIN_ROWS {
-                    return Err(EvalError::new("CROSSJOIN would produce too many rows"));
-                }
-                let mut tables = evaluated.into_iter();
-                let Some(mut result) = tables.next() else {
-                    return Ok(TableValue::new(columns, Vec::new()).with_column_origins(result_origins));
-                };
-                // The Cartesian product folds over every input, not only the first two: each step
-                // keeps the previous argument order and multiplies the current rows.
-                for right in tables {
-                    // The byte budget is checked before rows are allocated: a million rows
-                    // carrying large cells would otherwise clone tens of gigabytes of text.
-                    let left_bytes: usize = result.rows.iter().map(|row| row_bytes(row)).sum();
-                    let right_bytes: usize = right.rows.iter().map(|row| row_bytes(row)).sum();
-                    let bytes = result.rows.len().saturating_mul(right_bytes).saturating_add(right.rows.len().saturating_mul(left_bytes));
-                    if bytes > MAX_CROSSJOIN_BYTES {
-                        return Err(EvalError::new("CROSSJOIN result is too large to materialize"));
-                    }
-                    let mut rows = Vec::with_capacity(result.rows.len().saturating_mul(right.rows.len()));
-                    for left_row in &result.rows {
-                        for right_row in &right.rows {
-                            let mut row = left_row.clone();
-                            row.extend(right_row.clone());
-                            rows.push(row);
-                        }
-                    }
-                    result = TableValue::new(Vec::new(), rows);
-                }
-                Ok(TableValue::new(columns, result.rows).with_column_origins(result_origins))
-            }
+            "CROSSJOIN" => self.crossjoin(args, ctx),
             "TOPN" => {
                 let n = self.eval(args.first().ok_or_else(|| EvalError::new("TOPN needs N"))?, ctx)?.to_number().unwrap_or(0.0).max(0.0) as usize;
                 let table = self.eval_table(args.get(1).ok_or_else(|| EvalError::new("TOPN needs a table"))?, ctx)?;
