@@ -434,27 +434,60 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
         .text_outline
         .or_else(|| (sp.kind == ShapeKind::WordArt && f.three_d.is_some()).then_some((Color::Rgb(0x1F3864), 1.5)))
         .and_then(|(c, w)| c.resolve(&wb.theme).map(theme::color32).map(|c| (c, w)));
-    if let Some((oc, w)) = outline {
-        let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
-        for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-            draw(text.pos + vec2(dx * d, dy * d), g.clone(), oc);
-        }
-    }
-    // A 3-D WordArt's letters are hollow only while the outline copies draw them: outline
-    // colour around a card-coloured (white when no card is behind) inside, as Excel paints
-    // a:noFill run text. Without an outline — and for every other shape — the configured
-    // colour keeps the text visible instead of disappearing into the card.
-    let fill = if sp.kind == ShapeKind::WordArt && f.three_d.is_some() && outline.is_some() {
+    // A 3-D WordArt's letters are hollow only while the outline draws them. With a card the
+    // outline is eight filled copies under a card-coloured front; with no card the interior must
+    // stay transparent, so the glyph contours themselves are stroked instead.
+    let hollow = (sp.kind == ShapeKind::WordArt && f.three_d.is_some() && outline.is_some()).then(|| {
         // The same effective-frame rule as the extrusion above: an absent txBox is Excel's text
         // frame, so only Some(false) or a fill makes a card behind the hollow letters.
         let text_box_frame = f.tx_box.unwrap_or(matches!(sp.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation));
-        let card = !text_box_frame || sp.fill.resolve(&wb.theme).is_some();
-        // Artwork drawn on the sheet keeps its light values whatever the UI theme.
-        if card { sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Tokens::light().wordart_card) } else { Tokens::light().wordart_front }
-    } else {
-        color
+        !text_box_frame || sp.fill.resolve(&wb.theme).is_some()
+    });
+    if let Some((oc, w)) = outline {
+        if hollow == Some(false) {
+            let glyphs: Vec<crate::wordart_glyphs::Glyph> = g
+                .rows
+                .iter()
+                .flat_map(|row| {
+                    row.glyphs.iter().map(move |glyph| crate::wordart_glyphs::Glyph {
+                        ch: glyph.chr,
+                        origin: pos2(text.pos.x + row.pos.x + glyph.pos.x, text.pos.y + row.pos.y + glyph.pos.y),
+                        size,
+                    })
+                })
+                .collect();
+            let definitions = p.ctx().fonts(|fonts| fonts.definitions().clone());
+            let mut paths = crate::wordart_glyphs::outlines(&definitions, &text.font.family, &glyphs);
+            if let Some(rot) = rot {
+                crate::wordart_glyphs::rotate(&mut paths, r.center(), rot);
+            }
+            let width = (w * 96.0 / 72.0 * z).clamp(0.5, 20.0);
+            for glyph in &paths {
+                for contour in &glyph.contours {
+                    let pts: Vec<Pos2> = contour.iter().map(|q| pos2(q[0], q[1])).collect();
+                    p.add(PathShape::closed_line(pts, PathStroke::new(width, oc)));
+                }
+            }
+        } else {
+            let d = (w * 96.0 / 72.0 * z / 2.0).clamp(0.5, 20.0);
+            for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                draw(text.pos + vec2(dx * d, dy * d), g.clone(), oc);
+            }
+        }
+    }
+    // With no card the interior stays unpainted (the stroked outline above is the whole mark);
+    // otherwise the card colour fills the hollow letters, as Excel paints a:noFill run text.
+    let fill = match hollow {
+        Some(true) => {
+            // Artwork drawn on the sheet keeps its light values whatever the UI theme.
+            sp.fill.resolve(&wb.theme).map(theme::color32).unwrap_or(Tokens::light().wordart_card)
+        }
+        Some(false) => Color32::TRANSPARENT,
+        None => color,
     };
-    draw(text.pos, g, fill);
+    if fill != Color32::TRANSPARENT {
+        draw(text.pos, g, fill);
+    }
 }
 
 /// Resolves and renders `ch` (chart `ci` of sheet `si`), at zoom `z`.
