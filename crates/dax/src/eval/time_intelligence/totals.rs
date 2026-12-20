@@ -426,7 +426,11 @@ fn apply_filter_arg_with(
                 };
                 filters.filters.insert(key, merged);
             }
-            filters.tuple_filters = applied.tuple_filters;
+            for tuple in applied.tuple_filters {
+                if !filters.tuple_filters.contains(&tuple) {
+                    filters.tuple_filters.push(tuple);
+                }
+            }
             Ok(())
         }
         _ => {
@@ -434,6 +438,12 @@ fn apply_filter_arg_with(
             let Some(index) = table.lineage else {
                 return Err(EvalError::new("a filter table needs a source table"));
             };
+            let targets: Vec<(usize, usize)> = table
+                .columns
+                .iter()
+                .filter_map(|column| ev.model().column_index(index, &column.name).map(|model_column| (index, model_column)))
+                .collect();
+            ev.record_tuple_filter(&targets, &table.rows, filters);
             for (position, column) in table.columns.iter().enumerate() {
                 let Some(model_column) = ev.model().column_index(index, &column.name) else { continue };
                 let mut keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();

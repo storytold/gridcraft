@@ -2257,7 +2257,7 @@ impl<'a> Evaluator<'a> {
                         ordered_targets.iter().filter(|(table, _)| *table == table_index).map(|(_, column)| *column).collect();
                     filters.filters.retain(|(filter_table, column), _| *filter_table != table_index || !emitted.contains(column));
                     for column in &emitted {
-                        filters.remove_tuple_column(table_index, *column);
+                        filters.remove_inherited_tuple_column(table_index, *column);
                     }
                 }
                 self.record_tuple_filter(&ordered_targets, &table.rows, filters);
