@@ -26,3 +26,6 @@ log = { workspace = true }
 # `check`: validating the packages GridCraft writes (content types, relationships).
 zip = { workspace = true }
 quick-xml = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+xattr = "1.6.1"

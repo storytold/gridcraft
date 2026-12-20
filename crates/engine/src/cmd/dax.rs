@@ -2102,6 +2102,27 @@ mod tests {
     }
 
     #[test]
+    fn rolling_back_a_closed_group_removes_its_recorded_steps() {
+        let (path, dir) = write_model("closed-doc-recording", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.start_recording();
+        let token = s.group_begin("Debug Macro").expect("group");
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("model edit");
+        s.close_document(s.active_index());
+        s.group_rollback(token).expect("rollback after close");
+        let recording = s.stop_recording().expect("recording");
+        assert!(
+            recording.steps.iter().all(|step| step.id != "dataModel.addMeasure"),
+            "the reverted model edit left the recording: {:?}",
+            recording.steps
+        );
+        assert!(s.dax_model.as_ref().is_some_and(|model| model.measure_index("Extra").is_none()), "the model reverted");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn inline_model_loads_stay_out_of_the_journal_and_recordings() {
         let (path, dir) = write_model("journal-load", SALES_MODEL);
         let mut s = Session::new();

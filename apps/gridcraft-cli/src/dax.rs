@@ -267,9 +267,94 @@ fn measures(args: &[String]) -> Result<(), String> {
     // Refuse to publish a package the workbook reader would open without its Data Model: the
     // output may grow the model past the reader's kept-part/keep-budget limits and push other
     // preserved content over them. Check the exact output bytes before replacing any copy.
-    gridcraft_xlsx::check_model_preservation(&package).map_err(|e| format!("can't publish the rewritten workbook: {e}"))?;
+    gridcraft_xlsx::check_rewrite_preservation(&bytes, &package).map_err(|e| format!("can't publish the rewritten workbook: {e}"))?;
     write_atomically(out, &package)?;
     outln!("{}", serde_json::to_string_pretty(&measures).map_err(|e| e.to_string())?);
+    Ok(())
+}
+
+/// The access policy of an existing output file that an in-place rewrite must preserve.
+#[cfg(unix)]
+struct ExistingAccess {
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    acl: Option<Vec<u8>>,
+}
+
+/// Reads the existing destination's owner, group, mode and (on Linux) POSIX access ACL, or
+/// `None` when the destination does not exist. A non-regular destination (including a symlink) is
+/// refused: replacing it would not preserve the file it named.
+#[cfg(unix)]
+fn existing_access(target: &std::path::Path) -> std::io::Result<Option<ExistingAccess>> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = match std::fs::symlink_metadata(target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !metadata.file_type().is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the output path is not a regular file; refusing in-place publication"));
+    }
+    #[cfg(target_os = "linux")]
+    let acl = {
+        use xattr::FileExt;
+        std::fs::File::open(target)?.get_xattr("system.posix_acl_access")?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let acl = None;
+    Ok(Some(ExistingAccess { uid: metadata.uid(), gid: metadata.gid(), mode: metadata.mode() & 0o7777, acl }))
+}
+
+/// Gives the temporary file the existing destination's owner, group, mode and access ACL, or
+/// refuses before publication when any of them cannot be preserved. The temporary file is still
+/// owner-only until the caller verifies it is the same inode it created.
+#[cfg(unix)]
+fn apply_existing_access(file: &std::fs::File, existing: Option<&ExistingAccess>) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Some(existing) = existing else { return Ok(()) };
+    let before = file.metadata()?;
+    if before.uid() != existing.uid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "cannot preserve the destination's owner; refusing in-place publication",
+        ));
+    }
+    if before.gid() != existing.gid {
+        let _ = std::os::unix::fs::fchown(file, None, Some(existing.gid));
+    }
+    let after = file.metadata()?;
+    if after.uid() != existing.uid || after.gid() != existing.gid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "cannot preserve the destination's group; refusing in-place publication",
+        ));
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(existing.mode))?;
+    #[cfg(target_os = "linux")]
+    {
+        use xattr::FileExt;
+        if file.get_xattr("system.posix_acl_access")? != existing.acl {
+            match &existing.acl {
+                Some(acl) => file.set_xattr("system.posix_acl_access", acl)?,
+                None => {
+                    let _ = file.remove_xattr("system.posix_acl_access");
+                }
+            }
+            if file.get_xattr("system.posix_acl_access")? != existing.acl {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "cannot preserve the destination's access ACL; refusing in-place publication",
+                ));
+            }
+        }
+    }
+    if file.metadata()?.mode() & 0o7777 != existing.mode {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "cannot preserve the destination's access mode; refusing in-place publication",
+        ));
+    }
     Ok(())
 }
 
@@ -282,6 +367,8 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
     let target = std::path::Path::new(path);
     let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
     let file_name = target.file_name().ok_or_else(|| format!("can't write {path}: no file name"))?;
+    #[cfg(unix)]
+    let existing = existing_access(target).map_err(|e| format!("can't write {path}: {e}"))?;
     // The name is unpredictable and the file is created exclusively: the process id alone is
     // guessable, and `File::create` would truncate a link another user placed under that name
     // before the rename. The counter is process-local (each process draws a distinct sequence)
@@ -302,7 +389,7 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
     let written = (|| -> std::io::Result<()> {
         file.write_all(bytes)?;
         #[cfg(unix)]
-        copy_target_permissions(target, &file)?;
+        apply_existing_access(&file, existing.as_ref())?;
         file.sync_all()
     })();
     written.map_err(|e| {
@@ -370,19 +457,6 @@ fn create_temporary(temporary: &std::path::Path) -> std::io::Result<Option<std::
     match std::fs::OpenOptions::new().write(true).create_new(true).open(temporary) {
         Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-/// Gives the open `temporary` the permissions of an existing `target`, so an in-place rewrite keeps
-/// the workbook's mode instead of the temporary's `0600`. The mode is set through the open file
-/// rather than through its name, so a link planted at that name cannot redirect it.
-#[cfg(unix)]
-fn copy_target_permissions(target: &std::path::Path, temporary: &std::fs::File) -> std::io::Result<()> {
-    match std::fs::metadata(target) {
-        Ok(metadata) => temporary.set_permissions(metadata.permissions()),
-        // A new output file keeps the restrictive mode the temporary was created with.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
 }

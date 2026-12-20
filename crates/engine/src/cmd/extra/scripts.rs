@@ -64,6 +64,11 @@ fn denied_script_step(id: &str, params: &Json) -> Option<String> {
     if id.starts_with("file.") || id.starts_with("link.") {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
     }
+    // The Data Model is session state shared across workbooks, not workbook content: a stored
+    // script must not replace or edit it, including through inline JSON that reads no file.
+    if id.starts_with("dataModel.") {
+        return Some(format!("scripts can't run `{id}`: the Data Model is shared across workbooks"));
+    }
     // Scripts are scoped to their workbook: a step that switches the active window would
     // point every later step at another open document, so those are refused too.
     if id.starts_with("window.") || matches!(id, "view.switchWindows" | "view.newWindow" | "view.hideWindow" | "view.unhideWindow") {

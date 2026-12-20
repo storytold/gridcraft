@@ -3024,6 +3024,7 @@ dependencies = [
  "log",
  "quick-xml 0.42.0",
  "serde_json",
+ "xattr",
  "zip",
 ]
 

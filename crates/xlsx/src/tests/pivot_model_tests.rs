@@ -930,6 +930,37 @@ fn with_model_part_at(target: &str, entry: &str, data: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn check_rewrite_preservation_refuses_content_a_grown_model_evicts() {
+    let package = |model_size: usize| {
+        let model_bytes = vec![b'a'; model_size];
+        let rel = r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/powerPivotData" Target="model/item.data"/><Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml" Target="../customXml/item1.xml"/>"#;
+        let ct = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="data" ContentType="application/vnd.openxmlformats-officedocument.model+data"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#;
+        let wb = r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+        let rels = format!(
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>{rel}</Relationships>"#
+        );
+        let sheet = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
+        let custom = b"<root>0123456789012345678901234567890123456789</root>";
+        super::make_zip(&[
+            ("[Content_Types].xml", ct.as_bytes()),
+            ("_rels/.rels", super::ROOT_RELS.as_bytes()),
+            ("xl/workbook.xml", wb.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+            ("xl/model/item.data", &model_bytes),
+            ("customXml/item1.xml", custom),
+        ])
+    };
+    let original = package(100);
+    let rewritten = package(160);
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(180));
+    let result = crate::check_rewrite_preservation(&original, &rewritten);
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
+    let error = result.expect_err("a grown model that evicts kept content must refuse before publishing");
+    assert!(error.to_string().contains("customxml/item1.xml"), "{error}");
+}
+
+#[test]
 fn check_model_preservation_refuses_a_model_dropped_by_the_keep_budget() {
     let bytes = with_model_part();
     crate::check_model_preservation(&bytes).expect("a model within the keep budget passes");

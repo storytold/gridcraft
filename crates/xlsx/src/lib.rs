@@ -199,6 +199,47 @@ pub fn check_model_preservation(bytes: &[u8]) -> Result<(), IoError> {
 ///
 /// A caller editing `xl/model/item.data` uses this to bind its edit to the part the workbook
 /// actually names: a canonical entry can exist while the declared relationship points elsewhere.
+pub fn check_rewrite_preservation(original: &[u8], rewritten: &[u8]) -> Result<(), IoError> {
+    let (before, _) = read_xlsx(original)?;
+    let (after, _) = read_xlsx(rewritten)?;
+    if let Some(model) = after.dropped_model {
+        return Err(IoError::DroppedPart { part: model.name, reason: model.reason.to_string() });
+    }
+    let before_kept = preserved_names(&before);
+    let after_kept = preserved_names(&after);
+    if let Some(missing) = before_kept.difference(&after_kept).next() {
+        return Err(IoError::Format(format!("the rewritten workbook would no longer keep {missing}")));
+    }
+    Ok(())
+}
+
+/// The names of every part and unmodelled feature the reader kept for `wb`: its package/workbook
+/// and sheet preserved parts, chart sheets and embedded-chart parts. Comparing this set before and
+/// after a rewrite catches content a larger model pushed past the keep budget.
+fn preserved_names(wb: &Workbook) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut collect = |p: &gridcraft_model::Preserved| {
+        names.extend(p.parts.iter().map(|part| part.name.to_ascii_lowercase()));
+        if let Some(vml) = &p.vml {
+            names.insert(vml.name.to_ascii_lowercase());
+        }
+        for chart in &p.charts {
+            names.insert(format!("chart:{}", chart.part.to_ascii_lowercase()));
+            names.extend(chart.parts.iter().map(|part| part.name.to_ascii_lowercase()));
+        }
+        names.extend(p.sheets.iter().map(|sheet| format!("chartsheet:{}", sheet.name.to_ascii_lowercase())));
+    };
+    if let Some(p) = wb.preserved.as_deref() {
+        collect(p);
+    }
+    for sheet in &wb.sheets {
+        if let Some(p) = sheet.preserved.as_deref() {
+            collect(p);
+        }
+    }
+    names
+}
+
 pub fn data_model_parts(bytes: &[u8]) -> Result<Vec<String>, IoError> {
     let mut pkg = package::Package::open(bytes)?;
     let root_rels = pkg.rels("")?;

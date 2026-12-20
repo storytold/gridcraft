@@ -1169,6 +1169,12 @@ impl Session {
             self.dax_metadata = g.dax_metadata;
             self.dax_view = g.dax_view;
         }
+        // The steps recorded while the group was open go with their edits (all of them when the
+        // recording started inside the group). This runs even when the group's document closed:
+        // its rollback restored the Data Model, so its recorded steps are reverted too.
+        if let Some(rec) = self.recorder.as_mut() {
+            rec.cut_back(g.recorded.unwrap_or((0, 0)), g.doc);
+        }
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(()) };
         if !Arc::ptr_eq(&d.wb, &g.wb) {
             d.wb = g.wb;
@@ -1178,11 +1184,6 @@ impl Session {
         d.undo.truncate(g.start);
         d.redo = g.redo;
         d.revision += 1;
-        // The steps recorded while the group was open go with their edits (all of them when the
-        // recording started inside the group).
-        if let Some(rec) = self.recorder.as_mut() {
-            rec.cut_back(g.recorded.unwrap_or((0, 0)), g.doc);
-        }
         // The record of the last group step stays when the document is back exactly where that
         // step left it (this group began there); otherwise the rollback is where the group ended.
         let kept = self.group_step.as_ref().is_some_and(|st| st.doc == g.doc && st.len == g.start && Arc::ptr_eq(&st.after, &d.wb));
