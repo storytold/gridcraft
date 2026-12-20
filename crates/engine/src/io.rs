@@ -387,6 +387,7 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
             }
             warnings.extend(drop_damaged_values(&mut wb));
             normalize_json_calculation_settings(name, &mut wb.calc, &mut warnings);
+            adopt_legacy_backgrounds(&mut wb);
             Ok((wb, warnings))
         }
         Some(FileKind::Sylk) => {
@@ -422,6 +423,16 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     }
 }
 
+/// JSON workbooks saved before a sheet named its background (`Sheet.background`) marked it with
+/// the picture's description only: adopt that picture, so Clear Background and Delete keep working.
+fn adopt_legacy_backgrounds(wb: &mut gridcraft_model::Workbook) {
+    for sheet in &mut wb.sheets {
+        let sh = std::sync::Arc::make_mut(sheet);
+        if sh.background.is_none() {
+            sh.background = sh.images.iter().find(|i| i.alt == "Sheet background").map(|i| i.id);
+        }
+    }
+}
 fn normalize_json_calculation_settings(name: &str, calc: &mut CalcSettings, warnings: &mut Vec<String>) {
     let iterations = calc.max_iterations;
     calc.set_max_iterations(iterations);
