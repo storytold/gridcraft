@@ -197,7 +197,10 @@ fn path_mesh(
             if p > 0.0 && p < 1.0 {
                 let left = lo - p * lo.max(1e-9);
                 let right = hi + p * (1.0 - hi).max(1e-9);
-                let is_step = steps.iter().any(|s| (*s - position).abs() < 1e-12);
+                // `steps` is sorted (it comes from consecutive equal positions); binary search
+                // keeps the per-stop work logarithmic, so a long imported stop list stays linear
+                // overall before the mesh cap applies.
+                let is_step = steps.binary_search_by(|s| s.partial_cmp(&position).unwrap_or(std::cmp::Ordering::Equal)).is_ok();
                 for t in [left, right] {
                     if t > 0.0 && t < 1.0 {
                         transitions.push(t);
