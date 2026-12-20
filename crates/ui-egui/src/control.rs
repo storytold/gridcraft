@@ -256,32 +256,41 @@ fn filter_commands(commands: Vec<Json>, search: Option<&str>) -> Vec<Json> {
 }
 
 /// Dispatches one control request: commands, inspection, UI state, dialogs, editing, synthetic input, open/save/quit and screenshots. Unknown methods (and unknown command ids) return an error. Immediate answers request a repaint; `ui.screenshot` is admitted asynchronously instead of being answered here.
+fn preview_open(app: &SheetApp) -> bool {
+    app.dialog.as_ref().is_some_and(|d| d.name == "fromPicture")
+}
+
+fn preview_control_blocked(method: &str) -> bool {
+    matches!(
+        method,
+        "ui.click"
+            | "ui.key"
+            | "ui.text"
+            | "ui.drag"
+            | "ui.move"
+            | "ui.cell.click"
+            | "ui.cell.drag"
+            | "ui.dialog"
+            | "ui.dialog.set"
+            | "ui.dialog.confirm"
+            | "ui.dialog.cancel"
+            | "ui.screenshot"
+            | "ui.ribbon"
+            | "ui.edit.begin"
+            | "ui.edit.text"
+            | "ui.edit.commit"
+            | "ui.edit.cancel"
+    )
+}
+
+fn preview_command_blocked(id: &str) -> bool {
+    matches!(id, "ui.dialog" | "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel" | "ui.screenshot")
+}
+
 pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -> Outcome {
     // A person's uncommitted OCR preview is modal for automation: synthetic input could press
     // its buttons or open menus even though the direct setters are guarded.
-    if app.control_request
-        && app.dialog.as_ref().is_some_and(|d| d.name == "fromPicture")
-        && matches!(
-            method,
-            "ui.click"
-                | "ui.key"
-                | "ui.text"
-                | "ui.drag"
-                | "ui.move"
-                | "ui.cell.click"
-                | "ui.cell.drag"
-                | "ui.dialog"
-                | "ui.dialog.set"
-                | "ui.dialog.confirm"
-                | "ui.dialog.cancel"
-                | "ui.screenshot"
-                | "ui.ribbon"
-                | "ui.edit.begin"
-                | "ui.edit.text"
-                | "ui.edit.commit"
-                | "ui.edit.cancel"
-        )
-    {
+    if app.control_request && preview_open(app) && preview_control_blocked(method) {
         return err("From Picture's preview belongs to the person: a controller cannot drive, confirm, dismiss or capture it");
     }
     let s = |k: &str| p.get(k).and_then(Json::as_str);
@@ -289,6 +298,9 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
     let out = match method {
         "engine.execute" | "command" | "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
+            if app.control_request && preview_open(app) && preview_command_blocked(id) {
+                return err("From Picture's preview belongs to the person: a controller cannot replace it");
+            }
             let params = p.get("params").cloned().unwrap_or(json!({}));
             let target = match gridcraft_engine::Target::from_json(p) {
                 Ok(t) => t,

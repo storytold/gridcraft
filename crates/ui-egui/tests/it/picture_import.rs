@@ -284,5 +284,12 @@ fn a_controller_cannot_confirm_or_edit_the_picture_preview() {
     let edit = handle(h.state_mut(), &ctx, "ui.dialog.set", &json!({"field": "at", "value": "B2"}));
     let Outcome::Done(reply) = edit else { panic!("no reply") };
     assert_eq!(reply["ok"], json!(false), "{reply}");
-    assert!(h.state().dialog.is_some(), "the person's preview stays open");
+    let enter = handle(h.state_mut(), &ctx, "ui.key", &json!({"key": "Enter"}));
+    let Outcome::Done(reply) = enter else { panic!("no reply") };
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    let wrapped = handle(h.state_mut(), &ctx, "engine.execute", &json!({"command": "ui.dialog", "params": {"name": "modelPanel"}}));
+    let Outcome::Done(reply) = wrapped else { panic!("no reply") };
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    let dialog = h.state().dialog.as_ref().expect("the person's preview stays open");
+    assert_eq!(dialog.name.as_str(), "fromPicture");
 }
