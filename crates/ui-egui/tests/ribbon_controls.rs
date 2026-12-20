@@ -128,7 +128,8 @@ fn consolidate_opens_its_dialog_and_merges_the_named_sources() {
 }
 
 /// The Consolidate dialog defaults its destination to the active cell, not the selection's start:
-/// a B2 active cell in A1:B3 consolidates at B2 instead of overwriting A1.
+/// a B2 active cell in A1:B3 consolidates at B2 instead of overwriting A1. The address is
+/// qualified with the sheet the dialog was opened on, so OK writes where the user sees it.
 #[test]
 fn consolidate_defaults_its_destination_to_the_active_cell() {
     let mut h = harness();
@@ -139,8 +140,8 @@ fn consolidate_defaults_its_destination_to_the_active_cell() {
     let d = h.state().dialog.as_ref().expect("Consolidate opens its dialog");
     assert_eq!(
         d.values.get("destination").and_then(Json::as_str),
-        Some("B2"),
-        "the destination is the active cell: {:?}",
+        Some("Sheet1!B2"),
+        "the destination is the active cell on its own sheet: {:?}",
         d.values.get("destination")
     );
 }
