@@ -241,7 +241,9 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
                                 }
                                 super::show::enter_activated(ui, &color_resp);
                                 // A focused colour control keeps its row bound to this stop too.
-                                editing |= color_resp.has_focus();
+                                // `has_focus` includes window focus; `Memory::has_focus` keeps the
+                                // row bound when the window loses focus.
+                                editing |= ui.memory(|m| m.has_focus(color_resp.id));
                                 let color_id = color_resp.id;
                                 let mut pct = stop.position * 100.0;
                                 let resp = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"));
@@ -255,8 +257,9 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
                                     resp.request_focus();
                                 }
                                 // Keyboard changes set `changed` but not `dragged`; keep the row bound to
-                                // the same stop while its slider still owns focus as well.
-                                editing |= resp.dragged() || resp.has_focus();
+                                // the same stop while its slider still owns focus as well. Widget focus
+                                // (not window focus) is what binds the row.
+                                editing |= resp.dragged() || ui.memory(|m| m.has_focus(resp.id));
                                 let mut last_id = resp.id;
                                 if count > 2 {
                                     let remove_stop = ui.small_button("×");
@@ -268,7 +271,7 @@ fn fill_tab(ui: &mut egui::Ui, fill: &mut Fill, theme: &Theme, lang: crate::i18n
                                     super::show::enter_activated(ui, &remove_stop);
                                     // Tab moves the delete button here; sorting now would point it
                                     // at the stop that took this row's place.
-                                    editing |= remove_stop.has_focus();
+                                    editing |= ui.memory(|m| m.has_focus(remove_stop.id));
                                     last_id = remove_stop.id;
                                 }
                                 if pending.is_some_and(|(target, _)| target == i) {

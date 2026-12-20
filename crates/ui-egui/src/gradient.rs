@@ -60,13 +60,49 @@ fn capped_lines(lines: Vec<f64>, max: usize) -> Vec<f64> {
     out
 }
 
-/// Evenly reduces `columns` to at most `max`, keeping the two ends.
+/// Evenly reduces `lines` to at most `max`, but always keeps the `keep` positions (a stop whose
+/// colour changes) and the two ends: the cap must not drop the one dark stop in a long ramp.
+fn capped_lines_keeping(lines: Vec<f64>, keep: &[f64], max: usize) -> Vec<f64> {
+    let lines = sorted_unique(lines);
+    if lines.len() <= max {
+        return lines;
+    }
+    let mut chosen: Vec<f64> = lines.iter().copied().filter(|t| keep.iter().any(|k| (*k - *t).abs() <= 1e-12)).collect();
+    if chosen.len() >= max {
+        let step = (chosen.len() - 1) as f64 / (max - 1) as f64;
+        chosen = (0..max).map(|i| chosen[(i as f64 * step).round() as usize]).collect();
+    } else {
+        let need = max.saturating_sub(chosen.len());
+        let step = (lines.len() - 1) as f64 / (need.max(2) - 1) as f64;
+        for i in 0..need {
+            chosen.push(lines[(i as f64 * step).round() as usize]);
+        }
+    }
+    chosen.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    chosen.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+    chosen
+}
+
+/// Evenly reduces `columns` to at most `max`, keeping the ends and every column where the colour
+/// changes, so a cap cannot average a lone black band away.
 fn capped_columns(columns: Vec<(f64, [u8; 3])>, max: usize) -> Vec<(f64, [u8; 3])> {
     if columns.len() <= max {
         return columns;
     }
-    let step = (columns.len() - 1) as f64 / (max - 1) as f64;
-    (0..max).map(|i| columns[(i as f64 * step).round() as usize]).collect()
+    let mut chosen: Vec<usize> = (0..columns.len()).filter(|&i| i == 0 || i + 1 == columns.len() || columns[i].1 != columns[i - 1].1).collect();
+    if chosen.len() >= max {
+        let step = (chosen.len() - 1) as f64 / (max - 1) as f64;
+        chosen = (0..max).map(|i| chosen[(i as f64 * step).round() as usize]).collect();
+    } else {
+        let need = max.saturating_sub(chosen.len());
+        let step = (columns.len() - 1) as f64 / (need.max(2) - 1) as f64;
+        for i in 0..need {
+            chosen.push((i as f64 * step).round() as usize);
+        }
+    }
+    chosen.sort_unstable();
+    chosen.dedup();
+    chosen.into_iter().map(|i| columns[i]).collect()
 }
 
 /// The colours immediately before and after `t`. A single stop is continuous; coincident stops at
@@ -131,7 +167,9 @@ fn linear_mesh(mesh: &mut Mesh, rect: Rect, stops: &[(f64, [u8; 3])], degree: f6
     for &(position, _) in stops {
         ts.push(position.clamp(0.0, 1.0));
     }
-    let ts = capped_lines(ts, MAX_LINEAR_COLUMNS);
+    let changes: Vec<f64> =
+        stops.iter().map(|&(position, _)| position.clamp(0.0, 1.0)).filter(|t| incident_colours(stops, *t).is_some_and(|(l, r)| l != r)).collect();
+    let ts = capped_lines_keeping(ts, &changes, MAX_LINEAR_COLUMNS);
     let mut columns = Vec::with_capacity(ts.len());
     for &t in &ts {
         let Some((left, right)) = incident_colours(stops, t) else { continue };
@@ -348,6 +386,19 @@ mod tests {
     }
 
     #[test]
+    fn a_capped_linear_ramp_keeps_its_one_dark_stop() {
+        let th = Theme::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(200.0, 50.0));
+        let stops: Vec<GradientStop> = (0..129)
+            .map(|i| GradientStop { position: i as f64 / 128.0, color: if i == 65 { Color::Rgb(0x000000) } else { Color::Rgb(0xFFFFFF) } })
+            .collect();
+        let g = GradientFill::linear(0.0, stops);
+        let resolved = g.resolved_stops(&th);
+        let mesh = tessellate(rect, &g, &resolved, false);
+        assert!(mesh.vertices.iter().any(|v| v.color == Color32::BLACK), "the one black stop survives the column cap");
+    }
+
+    #[test]
     fn a_corner_path_tile_samples_its_true_centre() {
         let th = Theme::default();
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(16.0, 16.0));
@@ -360,9 +411,18 @@ mod tests {
         );
         let stops = g.resolved_stops(&th);
         let mesh = tessellate(rect, &g, &stops, false);
-        let centre =
-            mesh.vertices.iter().find(|v| (v.pos.x - 4.0).abs() < 0.01 && (v.pos.y - 4.0).abs() < 0.01).expect("the upper-left tile's centre vertex");
-        assert!(centre.color != Color32::WHITE && centre.color != Color32::BLACK, "a bent path quad keeps its mid-grey centre: {:?}", centre.color);
+        let index = mesh
+            .vertices
+            .iter()
+            .position(|v| (v.pos.x - 4.0).abs() < 0.01 && (v.pos.y - 4.0).abs() < 0.01)
+            .expect("the upper-left tile's centre vertex");
+        let expected = g.sample_resolved(&stops, 0.25, 0.25).expect("a sampled centre colour");
+        assert_eq!(
+            mesh.vertices[index].color,
+            Color32::from_rgb(expected[0], expected[1], expected[2]),
+            "the centre vertex carries the sampled mid-grey"
+        );
+        assert!(mesh.indices.chunks(3).any(|tri| tri.contains(&(index as u32))), "the fan's triangles reference the centre vertex");
     }
 
     #[test]

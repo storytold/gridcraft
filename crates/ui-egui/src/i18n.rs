@@ -482,7 +482,7 @@ mod tests {
         // new control cannot ship as a raw key. Translations arrive separately (craft-i18n) and
         // are not required for the dialog to work: English is the fallback.
         let src = include_str!("dialogs/format_cells.rs");
-        let start = src.find("fn fill_tab(").expect("fill_tab");
+        let start = src.find("fn fill_mode_selector(").expect("fill mode selector");
         let body = &src[start..];
         let end = body.find("\n/// Draws the six-tab Format Cells editor").expect("end marker after fill_tab");
         let body = &body[..end];
