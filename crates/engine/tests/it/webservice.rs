@@ -239,3 +239,99 @@ fn opening_resolves_names_from_the_sheet_that_uses_them() {
     s.add_document(d);
     assert_eq!(value(&s, "A1"), local, "the sheet's own RAND() name must not be recalculated");
 }
+
+fn define(s: &mut Session, name: &str, scope: Option<&str>, refers_to: &str) {
+    let mut p = json!({"name": name, "refersTo": refers_to});
+    if let Some(sheet) = scope {
+        p["scope"] = json!(sheet);
+    }
+    s.execute("formulas.defineName", p).unwrap();
+}
+
+/// Volatility inside a defined name is no reason to recalculate on open, but a name that reads
+/// cells through INDIRECT stays dynamic.
+#[test]
+fn opening_looks_through_names_for_volatility() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    define(&mut w, "Roll", None, "=RAND()");
+    define(&mut w, "Peek", None, "=INDIRECT(\"A1\")");
+    set(&mut w, "A1", "=WEBSERVICE(\"https://api.test/hello\")");
+    set(&mut w, "B1", "=Roll");
+    set(&mut w, "C1", "=Peek");
+    let d = document(&w, "names");
+    let rand = cell_of(&d, "B1");
+    let mut s = session_with_fetcher();
+    s.add_document(d);
+    assert_eq!(value(&s, "B1"), rand, "a name holding RAND() reads no cell");
+    assert_eq!(value(&s, "C1"), Value::from("hello"), "a name holding INDIRECT may read the fetched cell");
+}
+
+/// A named LAMBDA is a call, not a name, in the parse; it is followed like a name.
+#[test]
+fn opening_follows_named_lambda_calls() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    define(&mut w, "RemoteFetch", None, "=LAMBDA(e,WEBSERVICE(e))");
+    set(&mut w, "A1", "=RemoteFetch(\"https://api.test/hello\")");
+    let s = session_with_fetcher_for(&w, "lambda");
+    assert_eq!(value(&s, "A1"), Value::from("hello"));
+}
+
+fn session_with_fetcher_for(w: &Session, title: &str) -> Session {
+    let mut s = session_with_fetcher();
+    s.add_document(document(w, title));
+    s
+}
+
+/// A LET variable or LAMBDA parameter shadows a workbook name of the same spelling; a use that is
+/// not shadowed still counts.
+#[test]
+fn opening_respects_let_and_lambda_bindings() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    define(&mut w, "Remote", None, "=WEBSERVICE(\"https://api.test/hello\")");
+    set(&mut w, "A1", "=LET(Remote,RAND(),Remote*2)");
+    set(&mut w, "A2", "=LAMBDA(Remote,Remote+RAND())(1)");
+    set(&mut w, "A3", "=LET(x,1,Remote)");
+    let d = document(&w, "bindings");
+    let (a1, a2) = (cell_of(&d, "A1"), cell_of(&d, "A2"));
+    let mut s = session_with_fetcher();
+    s.add_document(d);
+    assert_eq!(value(&s, "A1"), a1, "the LET variable shadows the name");
+    assert_eq!(value(&s, "A2"), a2, "the LAMBDA parameter shadows the name");
+    assert_eq!(value(&s, "A3"), Value::from("hello"), "x does not shadow Remote");
+}
+
+/// `Sheet1!Name` is one name in the parse; it is resolved like evaluation does.
+#[test]
+fn opening_resolves_sheet_qualified_names() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    define(&mut w, "RemoteData", Some("Sheet1"), "=WEBSERVICE(\"https://api.test/hello\")");
+    set(&mut w, "A1", "=Sheet1!RemoteData");
+    let s = session_with_fetcher_for(&w, "qualified");
+    assert_eq!(value(&s, "A1"), Value::from("hello"));
+}
+
+/// A workbook-scoped name is read on the sheet of the formula using it: the same alias reaches
+/// WEBSERVICE from one sheet and RAND from another.
+#[test]
+fn opening_resolves_workbook_aliases_per_calling_sheet() {
+    let mut w = Session::new();
+    w.execute("file.new", json!({})).unwrap();
+    w.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    define(&mut w, "Alias", None, "=Remote");
+    define(&mut w, "Remote", Some("Sheet1"), "=RAND()");
+    define(&mut w, "Remote", Some("Two"), "=WEBSERVICE(\"https://api.test/hello\")");
+    w.execute("sheet.activate", json!({"name": "Sheet1"})).ok();
+    set(&mut w, "Sheet1!A1", "=Alias");
+    set(&mut w, "Two!A1", "=Alias");
+    let d = document(&w, "alias");
+    let rand = cell_of(&d, "A1");
+    let mut s = session_with_fetcher();
+    s.add_document(d);
+    assert_eq!(value(&s, "A1"), rand, "on Sheet1 the alias is RAND()");
+    let two = s.doc().unwrap().wb.sheet(1).unwrap().value(CellRef::parse("A1").unwrap());
+    assert_eq!(two, Value::from("hello"), "on Two it is WEBSERVICE");
+}
