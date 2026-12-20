@@ -286,7 +286,15 @@ fn preview_control_blocked(method: &str) -> bool {
 fn preview_command_blocked(id: &str) -> bool {
     matches!(
         id,
-        "ui.dialog" | "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel" | "ui.screenshot" | "window.close" | "file.close" | "app.quit"
+        "ui.dialog"
+            | "ui.dialog.set"
+            | "ui.dialog.confirm"
+            | "ui.dialog.cancel"
+            | "ui.screenshot"
+            | "window.close"
+            | "ui.window.close"
+            | "file.close"
+            | "app.quit"
     )
 }
 
@@ -301,7 +309,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
     let out = match method {
         "engine.execute" | "command" | "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
-            if app.control_request && preview_open(app) && preview_command_blocked(id) {
+            if app.control_request && app.from_picture_preview_open() && preview_command_blocked(id) {
                 return err("From Picture's preview belongs to the person: a controller cannot replace it");
             }
             let params = p.get("params").cloned().unwrap_or(json!({}));
@@ -586,7 +594,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         }
         // Anything else that names a command runs it.
         other if gridcraft_engine::find_command(other).is_some() => {
-            if app.control_request && preview_open(app) && preview_command_blocked(other) {
+            if app.control_request && app.from_picture_preview_open() && preview_command_blocked(other) {
                 return err("From Picture's preview belongs to the person: a controller cannot close it");
             }
             wrap(direct(app, other, p, true))
