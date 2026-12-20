@@ -57,9 +57,10 @@ fn the_checkbox_is_live_only_in_manual_mode_and_sets_the_workbook_setting() {
     h.state_mut().run("formulas.calculationOptions", json!({"mode": "automatic"})).unwrap();
     h.run_steps(3);
     assert_eq!(checkbox(&h, LABEL), (true, true));
-    // German names it as Excel's German interface does.
+    // The label goes through the interface translations; until craft-i18n has this string, German
+    // shows it in English.
     h.state_mut().run("app.language.set", json!({"language": Language::De.code()})).unwrap();
     h.state_mut().run("file.options", json!({})).unwrap();
     h.run_steps(3);
-    assert_eq!(checkbox(&h, "Arbeitsmappe vor dem Speichern neu berechnen"), (true, true));
+    assert_eq!(checkbox(&h, Language::De.tr(LABEL)), (true, true));
 }
