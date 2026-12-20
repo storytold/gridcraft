@@ -324,7 +324,8 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs]
     };
     // A replacement card fills the projected boundary, so its outline waits until after the card.
-    let mut projected_stroke: Option<(Vec<[f32; 2]>, ([u8; 3], f32))> = None;
+    type ProjectedStroke = (Vec<[f32; 2]>, ([u8; 3], f32));
+    let mut projected_stroke: Option<ProjectedStroke> = None;
     match shp.kind {
         ShapeKind::Ellipse => {
             let pts: Vec<[f32; 2]> = (0..72)
