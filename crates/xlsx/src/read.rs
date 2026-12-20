@@ -447,6 +447,32 @@ pub(crate) fn is_query_table_root(text: &str) -> bool {
     }
 }
 
+/// Whether a kept part is a query table in the SpreadsheetML namespace.
+pub(crate) fn query_table_part_valid(data: &[u8]) -> bool {
+    let data = crate::xml::to_utf8(data);
+    std::str::from_utf8(&data).is_ok_and(|text| xml::parse(text.as_bytes()).is_ok() && is_query_table_root(text))
+}
+
+/// The query text of a kept table graph when every direct `queryTable` target is valid, else None.
+fn kept_query_text(p: &gridcraft_model::Preserved) -> Option<String> {
+    let direct: Vec<&gridcraft_model::PreservedRel> = p.rels.iter().filter(|r| !r.external && r.rel_type.ends_with("/queryTable")).collect();
+    if direct.is_empty() {
+        return None;
+    }
+    let mut text = None;
+    for r in direct {
+        let q = p.parts.iter().find(|q| q.name == r.target)?;
+        if !query_table_part_valid(&q.data) {
+            return None;
+        }
+        if text.is_none() {
+            let data = crate::xml::to_utf8(&q.data);
+            text = std::str::from_utf8(&data).ok().map(str::to_string);
+        }
+    }
+    text
+}
+
 /// A table part owns the query table it defines, so it is kept with the table rather than with the
 /// sheet, where an independent worksheet query's `queryTable` relationship stays. A kept query
 /// table must have a `queryTable` root in the SpreadsheetML namespace; otherwise the table is kept
@@ -461,22 +487,9 @@ fn keep_table_queries(
     for (i, (part, numbered)) in table_parts.iter().enumerate() {
         let Some(t) = sheet.tables.get_mut(i) else { continue };
         let mut preserved = kept.table(cx, part, *numbered);
-        let mut query_text = None;
-        if let Some(p) = &preserved {
-            let mut valid = false;
-            for q in p.parts.iter().filter(|q| q.content_type.eq_ignore_ascii_case(crate::write::CT_QUERY_TABLE)) {
-                let data = crate::xml::to_utf8(&q.data);
-                if let Ok(text) = std::str::from_utf8(&data)
-                    && xml::parse(text.as_bytes()).is_ok()
-                    && is_query_table_root(text)
-                {
-                    valid = true;
-                    query_text.get_or_insert_with(|| text.to_string());
-                }
-            }
-            if !valid {
-                preserved = None;
-            }
+        let query_text = preserved.as_deref().and_then(kept_query_text);
+        if query_text.is_none() {
+            preserved = None;
         }
         t.preserved = preserved;
         let has_query_connection = query_text.as_deref().is_some_and(query_names_connection);
