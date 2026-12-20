@@ -19,6 +19,9 @@ use crate::xml::{El, esc, esc_attr};
 use gridcraft_model::{Bevel3d, BevelPreset, Camera3d, LightRig3d, Rotation3d, Scene3d, Shape3d, Sp3d};
 
 mod ink;
+mod outline;
+
+pub(crate) use outline::OutlineTheme;
 
 // ---------------------------------------------------------------- reading
 
@@ -249,7 +252,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     }
                 }
                 "sp" | "cxnSp" => {
-                    if let Some(s) = read_shape(obj, anchor) {
+                    if let Some(s) = read_shape(obj, anchor, cx.shape_outline_theme.as_ref()) {
                         let id = cx.next_object_id();
                         sheet.shapes.push(Shape { id, ..s });
                     }
@@ -262,7 +265,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     Ok(())
 }
 
-fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
+fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<Shape> {
     let sp = obj.child("spPr")?;
     if let Some(shape) = ink::read(obj, anchor) {
         return Some(shape);
@@ -334,10 +337,12 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
         });
     }
     let fill = sp.child("solidFill").and_then(dml_color).unwrap_or_default();
-    let line = ln.and_then(|l| l.child("solidFill")).and_then(dml_color).unwrap_or_default();
+    let outline = outline::read(ln, obj.path(&["style", "lnRef"]), theme);
     let text = tb.map(|tb| if has_math { math_body_text(tb) } else { body_text(tb) }).unwrap_or_default();
     let mut format = read_text_format(obj.child("txBody"));
-    format.no_line = ln.is_some_and(|l| l.child("noFill").is_some());
+    format.no_fill = sp.child("noFill").is_some();
+    format.no_line = outline.no_line;
+    format.line_width_pt = outline.width_pt;
     format.three_d = read_shape_3d(sp);
     format.tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).and_then(|c| c.attr_bool("txBox"));
     let rotation = sp
@@ -346,7 +351,7 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
         .and_then(|r| r.parse::<f64>().ok())
         .filter(|r| r.is_finite())
         .map_or(0.0, |r| ((r / 60000.0).rem_euclid(360.0)) as f32);
-    Some(Shape { id: 0, kind, anchor, fill, line, text, format, rotation, math: Default::default() })
+    Some(Shape { id: 0, kind, anchor, fill, line: outline.color, text, format, rotation, math: Default::default() })
 }
 
 /// A shape's text formatting: vertical anchor (`a:bodyPr anchor`), the first paragraph's
@@ -946,20 +951,26 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     );
     if let Some(c) = srgb(&sh.fill, theme) {
         let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
-    } else if sh.kind == ShapeKind::WordArt {
+    } else if sh.format.no_fill || sh.kind == ShapeKind::WordArt {
         // An explicit noFill keeps Excel from giving a 3-D WordArt a card.
         s.push_str("<a:noFill/>");
     }
     let line_c = srgb(&sh.line, theme);
+    let line_width = sh.format.stroke_width_pt();
     if sh.format.no_line {
         s.push_str("<a:ln><a:noFill/></a:ln>");
-    } else if line_c.is_some() || sh.kind == ShapeKind::Arrow {
-        s.push_str("<a:ln w=\"9525\">");
+    } else if line_c.is_some() || line_width.is_some() || sh.kind == ShapeKind::Arrow {
+        // The grid paints a line or arrow with no stored width 2 px thick (1.5 pt), so that is the
+        // width saved for it; it then looks the same after reopening.
+        let default_width = if matches!(sh.kind, ShapeKind::Line | ShapeKind::Arrow) { 1.5 } else { 0.75 };
+        let width = craft_drawingml::pt_to_emu(line_width.unwrap_or(default_width));
+        let _ = write!(s, "<a:ln w=\"{width}\">");
         match line_c {
             Some(c) => {
                 let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
             }
-            None => s.push_str("<a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill>"),
+            None if sh.kind == ShapeKind::Arrow => s.push_str("<a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill>"),
+            None => {}
         }
         if sh.kind == ShapeKind::Arrow {
             s.push_str("<a:tailEnd type=\"triangle\"/>");
