@@ -26,6 +26,9 @@ fn filterxml_spills_and_a_wrapped_one_sums_after_save_and_reopen() {
     let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
     let mut back = Session::new();
     back.execute("file.open", json!({"name": "x.xlsx", "base64": saved["base64"]})).unwrap();
+    // A1 must reopen as a spilling formula: a plain one would leave A2:A3 as stale cached values.
+    let a1 = back.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("A1").unwrap()).unwrap().formula.clone().unwrap();
+    assert!(a1.dynamic, "FILTERXML in A1 reopened without dynamic-array metadata");
     assert_eq!(value(&back, "A3"), Value::Number(9.0));
     assert_eq!(value(&back, "C1"), Value::Number(16.0));
 }
