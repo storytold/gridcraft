@@ -265,7 +265,7 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
         for (col, row, pixel) in out.enumerate_pixels_mut() {
             let sx = exact[0] + (col as f32 + 0.5) * (exact[2] - exact[0]) / tw as f32;
             let sy = exact[1] + (row as f32 + 0.5) * (exact[3] - exact[1]) / th as f32;
-            *pixel = bilinear(image, sx, sy);
+            *pixel = bilinear(image, sx, sy, exact);
         }
         out
     } else {
@@ -280,23 +280,41 @@ fn picture_pixels(image: &image::RgbaImage, source: Option<[f32; 4]>, tw: u32, t
     Some((out.into_raw(), tw, th))
 }
 
-/// Bilinear sample of `image` at a fractional pixel coordinate, so a fractional crop keeps
-/// filtering instead of point-sampling (which aliases a downscaled picture).
-fn bilinear(image: &image::RgbaImage, x: f32, y: f32) -> image::Rgba<u8> {
+/// Bilinear sample of `image` inside the crop `bounds` (`[left, top, right, bottom]` in texel
+/// coordinates). Samples are premultiplied, so transparent neighbours do not darken an edge, and
+/// the taps never reach outside the crop.
+fn bilinear(image: &image::RgbaImage, x: f32, y: f32, bounds: [f32; 4]) -> image::Rgba<u8> {
     let (w, h) = image.dimensions();
-    let x = x.clamp(0.0, (w - 1) as f32);
-    let y = y.clamp(0.0, (h - 1) as f32);
-    let (x0, y0) = (x.floor() as u32, y.floor() as u32);
-    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-    let mix = |a: u8, b: u8, t: f32| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-    let at = |xx: u32, yy: u32| image.get_pixel(xx, yy).0;
-    let channel = |i: usize| {
-        let top = mix(at(x0, y0)[i], at(x1, y0)[i], fx);
-        let bottom = mix(at(x0, y1)[i], at(x1, y1)[i], fx);
-        mix(top, bottom, fy)
+    let lo_x = (bounds[0].floor() as u32).min(w - 1);
+    let hi_x = ((bounds[2].ceil() as u32).clamp(lo_x + 1, w)) - 1;
+    let lo_y = (bounds[1].floor() as u32).min(h - 1);
+    let hi_y = ((bounds[3].ceil() as u32).clamp(lo_y + 1, h)) - 1;
+    // Continuous edge coordinates address texel centres at `i + 0.5`.
+    let x = (x - 0.5).clamp(lo_x as f32, hi_x as f32);
+    let y = (y - 0.5).clamp(lo_y as f32, hi_y as f32);
+    let (fx0, fy0) = (x.floor() as u32, y.floor() as u32);
+    let (fx1, fy1) = ((fx0 + 1).min(hi_x), (fy0 + 1).min(hi_y));
+    let (tx, ty) = (x - fx0 as f32, y - fy0 as f32);
+    let premul = |xx: u32, yy: u32| {
+        let p = image.get_pixel(xx, yy).0;
+        let a = f32::from(p[3]);
+        [f32::from(p[0]) * a, f32::from(p[1]) * a, f32::from(p[2]) * a, a]
     };
-    image::Rgba([channel(0), channel(1), channel(2), channel(3)])
+    let mut acc = [0.0f32; 4];
+    for (xx, wx) in [(fx0, 1.0 - tx), (fx1, tx)] {
+        for (yy, wy) in [(fy0, 1.0 - ty), (fy1, ty)] {
+            let p = premul(xx, yy);
+            for (slot, value) in acc.iter_mut().zip(p) {
+                *slot += value * wx * wy;
+            }
+        }
+    }
+    let alpha = acc[3].round().clamp(0.0, 255.0) as u8;
+    if alpha == 0 {
+        return image::Rgba([0, 0, 0, 0]);
+    }
+    let channel = |i: usize| (acc[i] / acc[3]).round().clamp(0.0, 255.0) as u8;
+    image::Rgba([channel(0), channel(1), channel(2), alpha])
 }
 
 #[cfg(test)]
@@ -312,8 +330,8 @@ mod picture_pixels_tests {
         }
         let (raw, w, h) = picture_pixels(&img, Some([0.0, 0.0, 0.15, 1.0]), 15, 1, 1.0).unwrap();
         assert_eq!((w, h), (15, 1));
-        // A snapped right edge keeps columns 0..15, not 0..16.
-        assert!(raw[14 * 4] <= 16, "last column {}", raw[14 * 4]);
+        // A snapped right edge keeps columns 0..15, not 0..16: the last red value is 14.
+        assert_eq!(raw[14 * 4], 14);
     }
 
     #[test]
