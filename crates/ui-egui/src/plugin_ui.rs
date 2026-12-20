@@ -251,6 +251,8 @@ impl DialogState {
                             f.value.clone()
                         } else if let Ok(n) = clean.parse::<i64>() {
                             json!(n)
+                        } else if let Ok(n) = clean.parse::<u64>() {
+                            json!(n)
                         } else {
                             clean.parse::<f64>().ok().filter(|x| x.is_finite()).map_or(Json::Null, |x| json!(x))
                         }

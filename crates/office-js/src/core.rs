@@ -359,7 +359,7 @@ impl Ctx {
     /// Recomputes still-queued action paths from their pre-rename paths after a rejection, so a
     /// load queued through a rejected proxy doesn't fetch the rejected destination table.
     fn rebase_queued_paths(&mut self) {
-        let updates: Vec<(usize, Path)> = self
+        let updates: Vec<(usize, Path, Path)> = self
             .queue
             .iter()
             .enumerate()
@@ -367,20 +367,20 @@ impl Ctx {
                 if action.get("_rename").is_some() {
                     return None;
                 }
-                action.get("_path_raw").and_then(Json::as_array).map(|raw| (i, self.with_current_names(raw)))
+                action.get("_path_raw").and_then(Json::as_array).map(|raw| (i, self.with_current_names(raw), self.pending_path(raw)))
             })
             .collect();
-        for (i, path) in &updates {
+        for (i, path, _) in &updates {
             self.queue[*i]["path"] = json!(path);
         }
         for (i, path) in &mut self.loads {
-            if let Some((_, new)) = updates.iter().find(|(j, _)| j == i) {
-                *path = new.clone();
+            if let Some((_, _, pending)) = updates.iter().find(|(j, _, _)| j == i) {
+                *path = pending.clone();
             }
         }
         for (i, path, _, _, _) in &mut self.sets {
-            if let Some((_, new)) = updates.iter().find(|(j, _)| j == i) {
-                *path = new.clone();
+            if let Some((_, wire, _)) = updates.iter().find(|(j, _, _)| j == i) {
+                *path = wire.clone();
             }
         }
     }

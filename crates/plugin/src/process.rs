@@ -354,7 +354,15 @@ mod native {
                 // Wait in short slices, so a stop is noticed without waiting for the timeout.
                 let wait = left.min(Duration::from_millis(25));
                 let msg = match self.from_plugin.recv_timeout(wait) {
-                    Ok(Ok(msg)) => msg,
+                    Ok(Ok(msg)) => {
+                        if self.cancel.load(Ordering::Relaxed) {
+                            return Err(RequestError::fatal("the plugin was stopped"));
+                        }
+                        if Instant::now() >= overall {
+                            return Err(RequestError::fatal(format!("{method} took longer than {} ms", timeout.as_millis())));
+                        }
+                        msg
+                    }
                     Ok(Err(e)) => return Err(RequestError::fatal(self.with_stderr(e))),
                     Err(RecvTimeoutError::Timeout) if self.cancel.load(Ordering::Relaxed) => {
                         return Err(RequestError::fatal("the plugin was stopped"));

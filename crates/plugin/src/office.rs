@@ -652,11 +652,40 @@ pub fn https_origin(url: &str) -> Option<String> {
     if authority.is_empty() || authority.starts_with(':') || authority.contains(char::is_whitespace) {
         return None;
     }
-    if let Some((_, port)) = authority.rsplit_once(':')
-        && (port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err())
-    {
-        return None;
+    let mut authority = authority.to_string();
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        let (inside, after) = bracketed.split_once(']')?;
+        if inside.is_empty() {
+            return None;
+        }
+        if let Some(port) = after.strip_prefix(':') {
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+                return None;
+            }
+            if port == "443" {
+                authority = format!("[{inside}]");
+            }
+        } else if !after.is_empty() {
+            return None;
+        }
+    } else if let Some((_, port)) = authority.rsplit_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+            return None;
+        }
+        if port == "443" {
+            authority = authority.strip_suffix(":443").unwrap_or(&authority).to_string();
+        }
     }
-    let authority = authority.strip_suffix(":443").unwrap_or(authority).to_ascii_lowercase();
-    Some(format!("https://{authority}"))
+    Some(format!("https://{}", authority.to_ascii_lowercase()))
+}
+
+#[cfg(test)]
+mod origin_tests {
+    #[test]
+    fn https_origin_accepts_bracketed_ipv6_and_rejects_bad_ports() {
+        assert_eq!(super::https_origin("https://[::1]/pane.html").as_deref(), Some("https://[::1]"));
+        assert_eq!(super::https_origin("https://[::1]:443/pane.html").as_deref(), Some("https://[::1]"));
+        assert_eq!(super::https_origin("https://[::1]:8443/pane.html").as_deref(), Some("https://[::1]:8443"));
+        assert!(super::https_origin("https://[::1]:bad/").is_none());
+    }
 }

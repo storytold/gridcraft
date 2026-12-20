@@ -1146,9 +1146,10 @@ impl Replica {
                     let yi = y_index(arr, txn, op.at);
                     let mut new = Vec::new();
                     let mut fresh: Vec<Arc<str>> = Vec::new();
+                    let mut fresh_ids = HashSet::new();
                     while fresh.len() < op.count.min(limit) as usize {
                         let id: Arc<str> = Arc::from(self.rng.id());
-                        if line.ix.contains_key(&id) || fresh.contains(&id) {
+                        if line.ix.contains_key(&id) || !fresh_ids.insert(id.clone()) {
                             continue;
                         }
                         fresh.push(id.clone());

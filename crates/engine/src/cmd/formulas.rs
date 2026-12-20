@@ -270,7 +270,7 @@ pub fn plugin_functions() -> Vec<Json> {
             } else {
                 format!("{} ({})", f.description, m.name)
             };
-            v.push(json!({"name": f.name, "category": "Add-ins", "signature": signature, "description": description, "plugin": m.id}));
+            v.push(json!({"name": f.name, "category": "AddIn", "signature": signature, "description": description, "plugin": m.id}));
         }
     }
     v.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));

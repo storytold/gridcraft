@@ -492,8 +492,12 @@ fn desktop_args(args: &[String], control_port: Option<u16>, control_token: Optio
             }
             "--plugin" => {
                 i += 1;
-                if let Some(d) = args.get(i) {
-                    parsed.plugin_dirs.push(d.into());
+                match args.get(i) {
+                    Some(d) if !d.is_empty() && !d.starts_with('-') => parsed.plugin_dirs.push(d.into()),
+                    _ => {
+                        parsed.invalid.get_or_insert_with(|| "--plugin needs a folder".into());
+                        i -= 1;
+                    }
                 }
             }
             a if a.starts_with("-psn_") => {}
@@ -883,6 +887,19 @@ mod launch_separator_tests {
         assert_eq!(next_is_an_option.control_port, Some(7979), "the option in the value position still counts");
         let read_only = desktop_args(&args(&["--control", "7979", "--automation-read-root", "in"]), None, None);
         assert_eq!((read_only.read_root.as_deref(), read_only.write_root.as_deref(), read_only.invalid), (Some("in"), None, None));
+    }
+
+    #[test]
+    fn a_plugin_option_needs_its_own_folder() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let consumed = desktop_args(&args(&["--plugin", "--sample", "sales"]), None, None);
+        assert!(consumed.invalid.is_some(), "an option is not a plugin folder");
+        assert!(consumed.plugin_dirs.is_empty());
+        let alone = desktop_args(&args(&["--plugin"]), None, None);
+        assert!(alone.invalid.is_some(), "a missing value is refused");
+        let ok = desktop_args(&args(&["--plugin", "addins"]), None, None);
+        assert_eq!(ok.plugin_dirs.len(), 1);
+        assert!(!ok.invalid.is_some());
     }
 
     #[test]
