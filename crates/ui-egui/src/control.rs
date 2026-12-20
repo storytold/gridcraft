@@ -284,7 +284,7 @@ fn preview_control_blocked(method: &str) -> bool {
 }
 
 fn preview_command_blocked(id: &str) -> bool {
-    matches!(id, "ui.dialog" | "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel" | "ui.screenshot")
+    matches!(id, "ui.dialog" | "ui.dialog.set" | "ui.dialog.confirm" | "ui.dialog.cancel" | "ui.screenshot" | "window.close")
 }
 
 pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -> Outcome {

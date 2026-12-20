@@ -243,6 +243,9 @@ impl SheetApp {
                 if self.ui_window() != self.session.active_window() {
                     return Some(Err("From Picture can only run in the window that is showing it.".into()));
                 }
+                if self.control_request && self.dialog.as_ref().is_some_and(|d| d.name == "fromPicture") {
+                    return Some(Err("Close the person's From Picture preview before acquiring another picture.".into()));
+                }
                 if let Some(error) = self.refuse_macro_replacement() {
                     return Some(Err(error));
                 }

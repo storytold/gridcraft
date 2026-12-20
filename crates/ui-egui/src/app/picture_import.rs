@@ -57,6 +57,11 @@ impl SheetApp {
     /// Finish a picker whose bytes arrived on a later frame (the web host's async picker).
     pub(super) fn poll_picture_picker(&mut self) {
         let Some(inbox) = self.pending_picture.as_ref() else { return };
+        // Keep the picker result in its inbox until controller input is done: the preview cannot
+        // open over a batch still being applied, and consuming the bytes now would lose them.
+        if self.control_input || !self.synthetic.is_empty() {
+            return;
+        }
         let arrived: Vec<(String, Vec<u8>)> = std::mem::take(&mut *inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         if arrived.is_empty() {
             return;
