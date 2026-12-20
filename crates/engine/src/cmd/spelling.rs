@@ -1,7 +1,7 @@
 //! Spelling: checks text cells against an embedded Portuguese fallback plus dictionaries installed
 //! by the operating system and the user dictionary kept in the engine preferences.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use gridcraft_core::{RangeRef, Value};
@@ -95,9 +95,9 @@ fn known(s: &Session, w: &str) -> bool {
     // stem-preserving suffixes separate from gender/verb transformations: accepting every
     // final vowel would make words such as `casaa` look valid merely because `casa` exists.
     for suf in [
-        "?es", "?es", "?os", "mente", "inhos", "inhas", "inho", "inha", "ando", "endo", "indo", "ariam", "eriam", "iriam", "assem", "essem", "issem",
-        "avam", "evam", "ivam", "ados", "idas", "idos", "adas", "amos", "emos", "imos", "aram", "eram", "iram", "ou", "ei", "em", "am", "es", "as",
-        "os", "s",
+        "\u{f5}es", "\u{e3}es", "\u{e3}os", "mente", "inhos", "inhas", "inho", "inha", "ando", "endo", "indo", "ariam", "eriam", "iriam", "assem",
+        "essem", "issem", "avam", "evam", "ivam", "ados", "idas", "idos", "adas", "amos", "emos", "imos", "aram", "eram", "iram", "ou", "ei", "em",
+        "am", "es", "as", "os", "s",
     ] {
         if let Some(stem) = l.strip_suffix(suf)
             && stem.chars().count() > 2
@@ -199,14 +199,32 @@ fn distance_at_most(a: &str, b: &str, limit: usize) -> Option<usize> {
 
 fn fold_initial(c: char) -> char {
     match c {
-        '?' | '?' | '?' | '?' | '?' => 'a',
-        '?' | '?' | '?' | '?' => 'e',
-        '?' | '?' | '?' | '?' => 'i',
-        '?' | '?' | '?' | '?' | '?' => 'o',
-        '?' | '?' | '?' | '?' => 'u',
-        '?' => 'c',
+        '\u{e1}' | '\u{e0}' | '\u{e2}' | '\u{e3}' | '\u{e4}' => 'a',
+        '\u{e9}' | '\u{e8}' | '\u{ea}' | '\u{eb}' => 'e',
+        '\u{ed}' | '\u{ec}' | '\u{ee}' | '\u{ef}' => 'i',
+        '\u{f3}' | '\u{f2}' | '\u{f4}' | '\u{f5}' | '\u{f6}' => 'o',
+        '\u{fa}' | '\u{f9}' | '\u{fb}' | '\u{fc}' => 'u',
+        '\u{e7}' => 'c',
         other => other,
     }
+}
+
+fn suggestion_buckets() -> &'static HashMap<(usize, char), Vec<&'static str>> {
+    static BUCKETS: OnceLock<HashMap<(usize, char), Vec<&'static str>>> = OnceLock::new();
+    BUCKETS.get_or_init(|| {
+        let mut buckets = HashMap::new();
+        for word in dictionary().iter() {
+            let Some(first) = word.chars().next().map(fold_initial) else { continue };
+            if !word.chars().all(char::is_alphabetic) {
+                continue;
+            }
+            buckets.entry((word.chars().count(), first)).or_insert_with(Vec::new).push(word.as_str());
+        }
+        for words in buckets.values_mut() {
+            words.sort_unstable();
+        }
+        buckets
+    })
 }
 
 fn suggestions(w: &str) -> Vec<String> {
@@ -224,15 +242,16 @@ fn suggestions(w: &str) -> Vec<String> {
     // two.  Searching only words of a plausible length avoids unrelated words
     // while still fixing common omitted accents and double typos.
     let mut candidates: HashSet<String> = edits1(&l).into_iter().filter(|c| dict.contains(c)).collect();
-    const MAX_CANDIDATES_SCANNED: usize = 16_384;
-    for candidate in dict.iter().take(MAX_CANDIDATES_SCANNED) {
-        let candidate_len = candidate.chars().count();
-        if candidate_len >= 2
-            && candidate.chars().all(char::is_alphabetic)
-            && candidate_len.abs_diff(length) <= 2
-            && (candidate.starts_with(&prefix) || first == candidate.chars().next().map(fold_initial))
-        {
-            candidates.insert(candidate.clone());
+    if let Some(first) = first {
+        let buckets = suggestion_buckets();
+        for candidate_len in length.saturating_sub(2)..=length.saturating_add(2) {
+            if let Some(bucket) = buckets.get(&(candidate_len, first)) {
+                for &candidate in bucket {
+                    if candidate.starts_with(&prefix) || candidate.chars().next().map(fold_initial) == Some(first) {
+                        candidates.insert(candidate.to_owned());
+                    }
+                }
+            }
         }
     }
     for candidate in candidates {
