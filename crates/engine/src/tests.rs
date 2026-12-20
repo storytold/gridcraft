@@ -8931,13 +8931,11 @@ fn journal_is_capped_by_serialized_size() {
 #[test]
 fn recording_that_loses_steps_to_the_journal_is_refused() {
     let mut s = s();
-    for _ in 0..9_990 {
-        s.execute("selection.set", json!({"range": "A1"})).unwrap();
-    }
     s.execute("automate.recordActions", json!({})).unwrap();
-    // The 10th entry past the start overflows the 10,000-entry cap and drops the oldest half.
-    for i in 0..20 {
-        s.execute("cell.set", json!({"cell": "B1", "input": format!("step{i}")})).unwrap();
+    // Past the 10,000-entry cap the oldest half is dropped, and these are recorded steps: the
+    // script would be missing them.
+    for _ in 0..10_020 {
+        s.execute("selection.set", json!({"range": "A1"})).unwrap();
     }
     let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Steps"}));
     assert!(r.is_err(), "{r:?}");
