@@ -22,6 +22,10 @@ use crate::{Session, cmd};
 /// Seconds a scripting call may take before the batch of formats/commands is too large.
 const MAX_CELLS: u64 = 1_000_000;
 
+/// A scalar fill may expand its text across the range; cap the expanded payload so one call
+/// cannot make the host allocate gigabytes before the engine applies its per-cell text cap.
+const MAX_FILL_BYTES: u64 = 8 * 1024 * 1024;
+
 /// Runs one bridge call as a command on the active workbook.
 // The dispatch is one large table: each arm is a thin adapter, which is clearer than a dozen
 // helper traits for this interface.
@@ -925,6 +929,11 @@ fn value_text(value: Json) -> Json {
         Json::String(text) => Json::String(text),
         Json::Bool(true) => Json::String("TRUE".into()),
         Json::Bool(false) => Json::String("FALSE".into()),
+        // `range_info` keeps an error as `{"error": "#N/A"}`; the formula matrix reports its text.
+        Json::Object(map) => match map.get("error").and_then(Json::as_str) {
+            Some(error) => Json::String(error.to_string()),
+            None => Json::String(Json::Object(map).to_string()),
+        },
         other => Json::String(other.to_string()),
     }
 }
@@ -1060,6 +1069,9 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                 if range_ref.count() > MAX_CELLS {
                     return Err(BridgeError::invalid_argument("setValue range is too large"));
                 }
+                if value.as_str().is_some_and(|text| (text.len() as u64).saturating_mul(u64::from(range_ref.count())) > MAX_FILL_BYTES) {
+                    return Err(BridgeError::invalid_argument("setValue text is too large for the range"));
+                }
                 let row = vec![value; range_ref.width() as usize];
                 Json::Array(vec![Json::Array(row); range_ref.height() as usize])
             } else {
@@ -1081,6 +1093,9 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                 let text = value.as_str().ok_or_else(|| BridgeError::invalid_argument("setFormula takes text"))?;
                 if range_ref.count() > MAX_CELLS {
                     return Err(BridgeError::invalid_argument("setFormula range is too large"));
+                }
+                if (text.len() as u64).saturating_mul(u64::from(range_ref.count())) > MAX_FILL_BYTES {
+                    return Err(BridgeError::invalid_argument("setFormula text is too large for the range"));
                 }
                 let row = vec![Json::String(formula(text)); range_ref.width() as usize];
                 Json::Array(vec![Json::Array(row); range_ref.height() as usize])
@@ -1351,11 +1366,31 @@ fn validation_set(s: &mut Session, params: &Json) -> Result<Json, BridgeError> {
     let mut p = Map::new();
     p.insert("sheet".into(), Json::String(sheet));
     p.insert("range".into(), Json::String(validation_range(params, cell)));
+    // The public rule can also name its type as a section: `{wholeNumber: {formula1, …}}`.
+    // That shape carried no `type` before and opened the dialog instead of writing a rule.
+    const PUBLIC_TYPES: [(&str, &str); 7] = [
+        ("wholeNumber", "whole"),
+        ("decimal", "decimal"),
+        ("date", "date"),
+        ("time", "time"),
+        ("textLength", "textLength"),
+        ("list", "list"),
+        ("custom", "custom"),
+    ];
+    for (key, engine_type) in PUBLIC_TYPES {
+        if let Some(section) = rule.get(key).and_then(Json::as_object) {
+            p.insert("type".into(), Json::String(engine_type.to_string()));
+            for (field, value) in section {
+                set_rule_param(&mut p, field, value);
+            }
+        }
+    }
     // The documented `DataValidationRule` is nested — `criteria` (`type`, `operator`,
     // `formula1`, `formula2`), `errorAlert`, `prompt` and `ignoreBlanks` — while the rule
     // `getRule` returns is flat. Both reach the same engine parameters, so either is accepted;
     // the nested sections win when both name the same field.
-    for (key, value) in rule.iter().filter(|(key, _)| !matches!(key.as_str(), "criteria" | "errorAlert" | "prompt")) {
+    let section = |key: &str| matches!(key, "criteria" | "errorAlert" | "prompt") || PUBLIC_TYPES.iter().any(|(name, _)| *name == key);
+    for (key, value) in rule.iter().filter(|(key, _)| !section(key)) {
         set_rule_param(&mut p, key, value);
     }
     if let Some(criteria) = rule.get("criteria").and_then(Json::as_object) {
@@ -1376,6 +1411,11 @@ fn validation_set(s: &mut Session, params: &Json) -> Result<Json, BridgeError> {
                 set_rule_param(&mut p, to, value);
             }
         }
+    }
+    if !p.contains_key("type") {
+        // Without a type `data.validation` opens the dialog and changes nothing, while the script
+        // believes the rule was written.
+        return Err(BridgeError::invalid_argument("setRule needs a validation type (wholeNumber, decimal, date, time, textLength, list, custom)"));
     }
     command(s, "data.validation", Json::Object(p))?;
     Ok(Json::Null)

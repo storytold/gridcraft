@@ -1041,6 +1041,30 @@ mod tests {
     }
 
     #[test]
+    fn set_rule_reads_the_public_typed_sections() {
+        let mut s = session("validation-public");
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let set = BridgeCall::new(
+                "DataValidation.setRule",
+                json!({"cell": "A1", "range": "A1:A3", "rule": {"wholeNumber": {"operator": "Between", "formula1": 1, "formula2": 10}}}),
+            );
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &set).unwrap();
+            assert!(s.ui_requests.is_empty(), "the public typed shape writes a rule, not a dialog");
+        }
+        let validation = s.doc().unwrap().wb.sheet(0).and_then(|sh| sh.validations.first().cloned()).expect("the rule was written");
+        assert_eq!(validation.kind, gridcraft_model::ValidationKind::Whole);
+        assert_eq!(validation.op, gridcraft_model::CfOperator::Between);
+        assert_eq!(validation.f1, "1");
+        assert!(validation.ranges.iter().any(|r| r.a1() == "A1:A3"));
+        let mut bridge = crate::script::SessionBridge { session: &mut s };
+        let bad = BridgeCall::new("DataValidation.setRule", json!({"cell": "A1", "rule": {"formula1": 1}}));
+        let error = gridcraft_script::BridgeExecutor::execute(&mut bridge, &bad).unwrap_err();
+        assert_eq!(error.code, gridcraft_script::ErrorCode::InvalidArgument);
+        assert!(error.message.contains("validation type"), "{}", error.message);
+    }
+
+    #[test]
     fn set_rule_reads_the_public_nested_rule_shape() {
         // The documented `DataValidationRule` nests its criteria and carries the alert and the
         // prompt as objects; `setRule` must apply every part instead of queueing a dialog (a rule
@@ -1652,6 +1676,13 @@ mod tests {
         assert_eq!(value(&s, 0, "A1"), Value::Number(7.0), "null did not clear the cell");
         assert_eq!(value(&s, 0, "C1"), Value::Number(8.0));
         assert_eq!(value(&s, 0, "C2"), Value::Number(8.0), "the formula filled both cells");
+        {
+            let mut bridge = crate::script::SessionBridge { session: &mut s };
+            let huge = BridgeCall::new("Range.setValue", json!({"range": "A1:A10000", "value": "x".repeat(1024 * 1024)}));
+            let error = gridcraft_script::BridgeExecutor::execute(&mut bridge, &huge).unwrap_err();
+            assert_eq!(error.code, gridcraft_script::ErrorCode::InvalidArgument);
+            assert!(error.message.contains("too large"), "{}", error.message);
+        }
     }
 
     #[test]
@@ -1660,9 +1691,10 @@ mod tests {
         s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
         s.execute("cell.set", json!({"cell": "A2", "input": "=1+1"})).unwrap();
         let mut bridge = crate::script::SessionBridge { session: &mut s };
-        let formulas = BridgeCall::new("Range.getFormulas", json!({"range": "A1:A2"}));
+        s.execute("cell.set", json!({"cell": "A3", "input": "=1/0"})).unwrap();
+        let formulas = BridgeCall::new("Range.getFormulas", json!({"range": "A1:A3"}));
         let formulas = gridcraft_script::BridgeExecutor::execute(&mut bridge, &formulas).unwrap();
-        assert_eq!(formulas, json!([["kept"], ["=1+1"]]));
+        assert_eq!(formulas, json!([["kept"], ["=1+1"], ["#DIV/0!"]]));
         let set = BridgeCall::new("RangeFill.setColor", json!({"range": "A1", "color": "#ff0000"}));
         gridcraft_script::BridgeExecutor::execute(&mut bridge, &set).unwrap();
         let color = BridgeCall::new("RangeFill.getColor", json!({"range": "A1"}));

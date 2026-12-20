@@ -428,6 +428,11 @@ impl ScriptStore {
         if self.list()?.iter().any(|r| r.id == id && r.osts_file) {
             return Err(StoreError::Invalid(format!("`{id}` is an .osts file in the scripts folder; remove the file itself")));
         }
+        // An `.osts` file with this slug may be hidden by the JSON record `list` shows. Removing
+        // the JSON would bring the file's old code back as if the delete had failed.
+        if self.osts_with_id(id) {
+            return Err(StoreError::Invalid(format!("`{id}` is also an .osts file in the scripts folder; remove the file itself")));
+        }
         match self.remove_at(&name) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -441,6 +446,16 @@ impl ScriptStore {
             }
             Err(e) => Err(StoreError::Io(e)),
         }
+    }
+
+    /// Whether an `.osts` file in the folder has this record id.
+    fn osts_with_id(&self, id: &str) -> bool {
+        self.entry_names().is_ok_and(|names| {
+            names.iter().any(|path| {
+                path.extension().and_then(|e| e.to_str()) == Some("osts")
+                    && path.file_stem().and_then(|s| s.to_str()).is_some_and(|stem| slug(stem) == id)
+            })
+        })
     }
 
     /// A name not in use: `base`, then `base 2`, `base 3`…
@@ -787,6 +802,17 @@ mod tests {
         assert!(valid_id("a"));
         assert!(valid_id("a-1"));
         assert!(valid_id("2"));
+    }
+
+    #[test]
+    fn delete_refuses_when_an_osts_file_would_resurface() {
+        let s = store("osts-delete-json");
+        std::fs::create_dir_all(s.root()).unwrap();
+        s.save("Band", &code("1")).unwrap();
+        std::fs::write(s.root().join("band.osts"), osts_text("Band")).unwrap();
+        let error = s.delete("band").unwrap_err().to_string();
+        assert!(error.contains("remove the file itself"), "{error}");
+        assert!(s.root().join("band.json").exists(), "the JSON record was not removed");
     }
 
     #[test]
