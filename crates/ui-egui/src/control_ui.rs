@@ -163,8 +163,10 @@ fn press_binding(app: &SheetApp, params: &Json) -> Option<String> {
 /// to what the question was about (see [`press_binding`]); any other error shows in a message
 /// box.
 pub fn press(app: &mut SheetApp, params: Json) {
-    let bound = press_binding(app, &params);
     let Err(e) = app.run("control.press", params.clone()) else { return };
+    // Bind the prompt to the state after the failed attempt: a rollback may have advanced the
+    // Data Model revision, and the answer applies to what is loaded now.
+    let bound = press_binding(app, &params);
     let (text, choices) = if let Some(q) = approve_text(&e) {
         (q, json!([["Run", {"approve": true}]]))
     } else if let Some(q) = confirm_text(&e) {

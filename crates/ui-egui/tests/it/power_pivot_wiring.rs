@@ -494,7 +494,7 @@ fn an_implicit_selection_requires_an_implicit_result_and_clears_when_unavailable
     enter_formula(&mut h, "[Sum of Amount]");
     {
         let v = values(&h);
-        assert!(v["error"].as_str().is_some_and(|error| error.contains("implicit measure is no longer available")), "{v}");
+        assert!(v["error"].as_str().is_some_and(|error| error.contains("Show Implicit Measures is off")), "{v}");
         assert_eq!(v["resultText"], json!(""), "the explicit measure's value (100) is not shown as the implicit result");
         assert_eq!(v["resultKind"], json!(""));
     }

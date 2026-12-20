@@ -953,7 +953,7 @@ impl Session {
                     .unwrap_or_else(|| "panic".into());
                 // Restore the workbook and its history as they were, and drop the undo groups the
                 // command opened.
-                self.groups.retain(|g| g.id < first_group);
+                self.rollback_groups_from(first_group);
                 let group_open = before.as_ref().is_some_and(|(uid, ..)| self.groups.iter().any(|g| g.doc == *uid));
                 if let Some((uid, wb, sel)) = &before
                     && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
@@ -1354,7 +1354,10 @@ impl Session {
     fn mark_rolled_back_model_journal(&mut self, start: u64) {
         for index in 0..self.journal.len() {
             let in_group = self.journal.sequence(index).is_some_and(|sequence| sequence >= start);
-            let model_command = self.journal.get(index).is_some_and(|(id, _)| macros::debug::touches_model(id));
+            let model_command = self
+                .journal
+                .get(index)
+                .is_some_and(|(id, _)| macros::debug::touches_model(id) || matches!(id.as_str(), "macro.run" | "automate.runScript"));
             if in_group && model_command {
                 self.journal.add_requirement(index, "rollback");
             }
@@ -1401,6 +1404,7 @@ impl Session {
                 self.mark_rolled_back_model_journal(start);
             }
         }
+        self.release_redundant_dax_snapshots();
         Ok(())
     }
 

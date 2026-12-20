@@ -3171,14 +3171,19 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
             d.values.insert("tableIndex".into(), json!(index));
             d.values.insert("column".into(), json!(column));
             d.values.insert("columnIndex".into(), json!(column_index));
+            let generated_formula = d.values.get("implicitMeasure").and_then(Json::as_str).filter(|name| !name.is_empty()).is_some_and(|name| {
+                d.values.get("formula").and_then(Json::as_str).is_some_and(|formula| formula.eq_ignore_ascii_case(&format!("[{name}]")))
+            });
             d.values.insert("measureIndex".into(), json!(-1));
             d.values.insert("implicitMeasure".into(), json!(""));
             d.values.insert("implicitTable".into(), json!(""));
             d.values.insert("implicitColumn".into(), json!(""));
-            d.values.insert("formula".into(), json!(""));
-            d.values.insert("resultKind".into(), json!(""));
-            d.values.insert("resultText".into(), json!(""));
-            d.result = None;
+            if generated_formula {
+                d.values.insert("formula".into(), json!(""));
+                d.values.insert("resultKind".into(), json!(""));
+                d.values.insert("resultText".into(), json!(""));
+                d.result = None;
+            }
             d.values.insert("findRow".into(), json!(row));
             d.values.insert("findColumnIndex".into(), json!(column_index));
             d.values.insert("findScroll".into(), json!(true));
