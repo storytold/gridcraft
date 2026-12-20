@@ -165,7 +165,16 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
 
     if height_edit.commit || width_edit.commit {
         ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
-        act(app, "chart.set", json!({"chart": id, "width": width, "height": height}));
+        // Send only the field the user committed: the other value in the draft can be stale
+        // after an external `chart.set` changes that dimension.
+        let mut params = json!({"chart": id});
+        if width_edit.commit {
+            params["width"] = json!(width);
+        }
+        if height_edit.commit {
+            params["height"] = json!(height);
+        }
+        act(app, "chart.set", params);
     } else if height_edit.active || width_edit.active {
         ui.data_mut(|d| d.insert_temp(draft, (width, height)));
     } else {
