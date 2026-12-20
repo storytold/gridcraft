@@ -685,6 +685,7 @@ mod tests {
             plot: None,
             pattern_ranges: Vec::new(),
             series_ranges: Vec::new(),
+            ticks: Vec::new(),
         };
         super::render(&mut ctx, &chart, &data, Bx { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }, &td);
         assert!(

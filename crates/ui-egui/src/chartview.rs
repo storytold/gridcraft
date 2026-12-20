@@ -476,8 +476,10 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             }
             Prim::Line { pts, color, .. } if near(pts) => {
                 hit = true;
-                if *color == [0xD9, 0xD9, 0xD9, 0xFF]
-                    || [chart.format.horizontal_gridline.color, chart.format.vertical_gridline.color].contains(&Some(*color))
+                let is_tick = drawing.ticks.contains(&index);
+                if !is_tick
+                    && (*color == [0xD9, 0xD9, 0xD9, 0xFF]
+                        || [chart.format.horizontal_gridline.color, chart.format.vertical_gridline.color].contains(&Some(*color)))
                 {
                     return remember(ChartElement::Gridlines);
                 }
@@ -494,7 +496,9 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                     // marks run perpendicular to the baseline they belong to. Only actual tick
                     // primitives get that precedence; a baseline whose colour happens to match
                     // the other axis's tick colour keeps its orientation rule.
-                    if drawing.ticks.contains(&index) {
+                    let horizontal_line = pts.first().zip(pts.last()).is_some_and(|(a, b)| (b[0] - a[0]).abs() > (b[1] - a[1]).abs());
+                    let horizontal_bars = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
+                    if is_tick {
                         let x_tick = chart.format.x_axis.tick_line.color == Some(*color);
                         let y_tick = chart.format.y_axis.tick_line.color == Some(*color);
                         match (x_tick, y_tick) {
@@ -502,12 +506,14 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                             (false, true) => return remember(ChartElement::YAxis),
                             _ => {}
                         }
+                        // Unset or shared tick colours do not name an axis; the tick's stroke does.
+                        // A tick runs perpendicular to its baseline, so the orientation mapping is
+                        // the inverse of the baseline rule below.
+                        return remember(if horizontal_line != horizontal_bars { ChartElement::YAxis } else { ChartElement::XAxis });
                     }
                     // Axis roles are semantic: the x role is the category axis and the y role the
                     // value axis. Horizontal bars swap their drawn orientation (x vertical, y
                     // horizontal), so a horizontal line selects the value role only there.
-                    let horizontal_line = pts.first().zip(pts.last()).is_some_and(|(a, b)| (b[0] - a[0]).abs() > (b[1] - a[1]).abs());
-                    let horizontal_bars = matches!(chart.kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
                     return remember(if horizontal_line != horizontal_bars { ChartElement::XAxis } else { ChartElement::YAxis });
                 }
                 Some(*color)
@@ -1945,6 +1951,48 @@ mod selection_tests {
                 ChartElement::YAxis,
                 "the value baseline selects the y role even when it matches the x tick colour"
             );
+            let tick_point = |chart: &gridcraft_engine::model::Chart, color: [u8; 4], horizontal: bool| {
+                let data = gridcraft_chart::resolve(wb, 0, chart);
+                let drawing = gridcraft_chart::render_drawing(
+                    chart,
+                    &data,
+                    chart.anchor.width,
+                    chart.anchor.height,
+                    &EguiMeasure { painter: ui.painter(), z: 1.0 },
+                );
+                drawing
+                    .prims
+                    .iter()
+                    .find_map(|prim| match prim {
+                        Prim::Line { pts, color: actual, .. } if *actual == color && pts.len() == 2 => {
+                            let span_x = (pts[1][0] - pts[0][0]).abs();
+                            let span_y = (pts[1][1] - pts[0][1]).abs();
+                            ((span_x > span_y) == horizontal && span_x.max(span_y) <= 6.0)
+                                .then(|| pos2((pts[0][0] + pts[1][0]) / 2.0, (pts[0][1] + pts[1][1]) / 2.0))
+                        }
+                        _ => None,
+                    })
+                    .expect("the axis tick")
+            };
+            // A tick whose colour collides with a gridline colour is still a tick, not a gridline.
+            let grid_colour = [70, 80, 90, 255];
+            chart.format.x_axis.major_tick = Some("out".into());
+            chart.format.x_axis.tick_line.color = Some(grid_colour);
+            chart.format.horizontal_gridline.color = Some(grid_colour);
+            let grid_tick_pt = tick_point(&chart, grid_colour, false);
+            assert_eq!(
+                element_at(ui, wb, 0, &chart, rect, grid_tick_pt),
+                ChartElement::XAxis,
+                "a category tick matching a gridline colour selects the x role"
+            );
+            // Unset tick colours do not name an axis: the tick's own stroke does.
+            chart.format.x_axis.major_tick = None;
+            chart.format.x_axis.tick_line.color = None;
+            chart.format.y_axis.major_tick = Some("in".into());
+            chart.format.y_axis.tick_line.color = None;
+            let axis_colour = [0xBF, 0xBF, 0xBF, 0xFF];
+            let value_tick_pt = tick_point(&chart, axis_colour, true);
+            assert_eq!(element_at(ui, wb, 0, &chart, rect, value_tick_pt), ChartElement::YAxis, "an uncoloured value tick selects the y role");
         });
         output.textures_delta.clear();
     }

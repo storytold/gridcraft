@@ -488,6 +488,7 @@ mod smooth_tests {
             plot: None,
             pattern_ranges: Vec::new(),
             series_ranges: Vec::new(),
+            ticks: Vec::new(),
         };
         draw_runs(&mut ctx, &pts, WHITE, 1.0, Some(plot));
         let total: usize = ctx.out.iter().map(|p| if let Prim::Line { pts, .. } = p { pts.len() } else { 0 }).sum();
