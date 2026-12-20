@@ -159,16 +159,22 @@ fn series_from_areas(sh: &Sheet, areas: &[RangeRef]) -> Result<(RangeRef, bool, 
     // merged group header above the value columns (e.g. C3:H3) and non-empty series headers on the
     // bottom row of that merge (e.g. years in C4:H4).
     let has_group_header = |rows: u32| {
-        (0..rows - 1).any(|r| {
-            value_cols.iter().any(|col| sh.merge_at(CellRef::new(col.start.row + r, col.start.col)).is_some_and(|m| m.end.col > m.start.col))
+        sh.merges.iter().any(|m| {
+            m.end.col > m.start.col
+                && areas[1..].iter().any(|area| {
+                    m.start.row <= area.start.row + rows - 2
+                        && m.end.row >= area.start.row
+                        && m.start.col <= area.end.col
+                        && m.end.col >= area.start.col
+                })
         })
     };
     let merged_header_rows = sh
         .merge_at(first.start)
         .map(|m| m.end.row.min(first.end.row) - first.start.row + 1)
         .filter(|&rows| rows > 1 && rows < first.height())
-        .filter(|&rows| has_group_header(rows))
-        .filter(|&rows| value_cols.iter().all(|col| !sh.value(CellRef::new(col.start.row + rows - 1, col.start.col)).is_empty()));
+        .filter(|&rows| value_cols.iter().all(|col| !sh.value(CellRef::new(col.start.row + rows - 1, col.start.col)).is_empty()))
+        .filter(|&rows| has_group_header(rows));
     if let Some(header_rows) = merged_header_rows {
         let q = gridcraft_formula::quote_sheet(&sh.name);
         let abs = |r: RangeRef| {
