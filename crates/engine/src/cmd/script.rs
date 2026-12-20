@@ -714,22 +714,28 @@ fn charts_info(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = super::target_sheet(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    let rows = gridcraft_model::LineIndex::new(&sh.rows, sh.default_row_height, gridcraft_core::MAX_ROWS);
+    let cols = gridcraft_model::LineIndex::new(&sh.cols, sh.default_col_width, gridcraft_core::MAX_COLS);
     let charts: Vec<Json> = sh
         .charts
         .iter()
         .enumerate()
         .map(|(index, c)| {
+            // ExcelScript positions are from the sheet origin and sizes are typographic points;
+            // the model keeps the anchor cell, offsets and pixels.
+            let x = cols.start(c.anchor.cell.col) + f64::from(c.anchor.dx);
+            let y = rows.start(c.anchor.cell.row) + f64::from(c.anchor.dy);
             json!({
                 "id": c.id,
                 "index": index,
                 "name": c.title.clone().unwrap_or_else(|| format!("Chart{}", c.id)),
                 "type": crate::script::chart_type_name(c.kind),
                 "source": c.source,
-                // ExcelScript positions and sizes are typographic points (the model is pixels).
-                "left": f64::from(c.anchor.dx) * 0.75,
-                "top": f64::from(c.anchor.dy) * 0.75,
+                "left": x * 0.75,
+                "top": y * 0.75,
                 "width": f64::from(c.anchor.width) * 0.75,
                 "height": f64::from(c.anchor.height) * 0.75,
+                "anchor": c.anchor.cell.a1(),
                 "worksheet": sh.name,
             })
         })

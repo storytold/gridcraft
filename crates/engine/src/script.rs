@@ -699,24 +699,42 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "Chart.setPosition" => {
             let info = chart_info(s, params)?;
-            let chart = info["id"].clone();
+            let sheet = info["worksheet"].as_str().ok_or_else(|| BridgeError::invalid_argument("the chart has no worksheet"))?;
+            let (rows, cols) = chart_axes(s, sheet).ok_or_else(|| BridgeError::invalid_argument("the chart's worksheet is gone"))?;
             let mut p = Map::new();
             p.insert("sheet".into(), info["worksheet"].clone());
-            p.insert("chart".into(), chart);
-            if let Some(at) = params.get("at") {
-                p.insert("at".into(), at.clone());
-            }
-            // ExcelScript positions and sizes are points; the model keeps pixels.
-            let px = |points: f64| points * 4.0 / 3.0;
-            if let Some(left) = params.get("left").and_then(Json::as_f64) {
-                p.insert("dx".into(), json!(px(left)));
-            }
-            if let Some(top) = params.get("top").and_then(Json::as_f64) {
-                p.insert("dy".into(), json!(px(top)));
-            }
-            for key in ["width", "height"] {
-                if let Some(v) = params.get(key).and_then(Json::as_f64) {
-                    p.insert(key.into(), json!(px(v)));
+            p.insert("chart".into(), info["id"].clone());
+            if let Some(start) = params.get("startCell").and_then(Json::as_str) {
+                let start = CellRef::parse(start).ok_or_else(|| BridgeError::invalid_argument("setPosition takes a cell address"))?;
+                let (x, y) = (cols.start(start.col), rows.start(start.row));
+                p.insert("at".into(), Json::String(start.a1()));
+                p.insert("dx".into(), json!(0.0));
+                p.insert("dy".into(), json!(0.0));
+                if let Some(end) = params.get("endCell").and_then(Json::as_str) {
+                    let end = CellRef::parse(end).ok_or_else(|| BridgeError::invalid_argument("endCell is a cell address"))?;
+                    p.insert("width".into(), json!(cols.start(end.col) - x));
+                    p.insert("height".into(), json!(rows.start(end.row) - y));
+                }
+            } else {
+                // Numeric positions are points from the sheet origin; translate them to the
+                // anchor cell and its offsets.
+                let left = params
+                    .get("left")
+                    .and_then(Json::as_f64)
+                    .ok_or_else(|| BridgeError::invalid_argument("setPosition takes cells or a number position"))?;
+                let top = params
+                    .get("top")
+                    .and_then(Json::as_f64)
+                    .ok_or_else(|| BridgeError::invalid_argument("setPosition takes cells or a number position"))?;
+                let (x, y) = (left * 4.0 / 3.0, top * 4.0 / 3.0);
+                let (row, col) = (rows.at(y), cols.at(x));
+                p.insert("at".into(), Json::String(CellRef::new(row, col).a1()));
+                p.insert("dx".into(), json!(x - cols.start(col)));
+                p.insert("dy".into(), json!(y - rows.start(row)));
+                for key in ["width", "height"] {
+                    if let Some(v) = params.get(key).and_then(Json::as_f64) {
+                        p.insert(key.into(), json!(v * 4.0 / 3.0));
+                    }
                 }
             }
             command(s, "chart.set", Json::Object(p))?;
@@ -734,15 +752,26 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "Chart.setLeft" | "Chart.setTop" | "Chart.setWidth" | "Chart.setHeight" => {
             let info = chart_info(s, params)?;
-            let chart = info["id"].clone();
             let value = params.get("value").and_then(Json::as_f64).ok_or_else(|| BridgeError::invalid_argument("this setter takes a number"))?;
-            let key = match method {
-                "Chart.setLeft" => "dx",
-                "Chart.setTop" => "dy",
-                "Chart.setWidth" => "width",
-                _ => "height",
-            };
-            command(s, "chart.set", json!({"sheet": info["worksheet"], "chart": chart, key: value * 4.0 / 3.0}))?;
+            let px = value * 4.0 / 3.0;
+            let sheet = info["worksheet"].as_str().ok_or_else(|| BridgeError::invalid_argument("the chart has no worksheet"))?;
+            let mut p = json!({"sheet": info["worksheet"], "chart": info["id"]});
+            match method {
+                "Chart.setLeft" | "Chart.setTop" => {
+                    let anchor =
+                        info["anchor"].as_str().and_then(CellRef::parse).ok_or_else(|| BridgeError::invalid_argument("the chart has no anchor"))?;
+                    let (rows, cols) = chart_axes(s, sheet).ok_or_else(|| BridgeError::invalid_argument("the chart's worksheet is gone"))?;
+                    p["at"] = Json::String(anchor.a1());
+                    if method == "Chart.setLeft" {
+                        p["dx"] = json!(px - cols.start(anchor.col));
+                    } else {
+                        p["dy"] = json!(px - rows.start(anchor.row));
+                    }
+                }
+                "Chart.setWidth" => p["width"] = json!(px),
+                _ => p["height"] = json!(px),
+            }
+            command(s, "chart.set", p)?;
             Ok(Json::Null)
         }
         "Chart.delete" => {
@@ -1324,6 +1353,17 @@ fn chart_name_known(name: &str) -> bool {
             | "boxwhisker"
             | "stock"
     )
+}
+
+/// The row and column position indexes of a chart's worksheet, for sheet-origin geometry.
+fn chart_axes(s: &Session, sheet: &str) -> Option<(gridcraft_model::LineIndex, gridcraft_model::LineIndex)> {
+    let d = s.doc().ok()?;
+    let index = d.wb.sheet_index(sheet)?;
+    let sh = d.wb.sheets.get(index)?;
+    Some((
+        gridcraft_model::LineIndex::new(&sh.rows, sh.default_row_height, gridcraft_core::MAX_ROWS),
+        gridcraft_model::LineIndex::new(&sh.cols, sh.default_col_width, gridcraft_core::MAX_COLS),
+    ))
 }
 
 fn chart_info(s: &mut Session, params: &Json) -> Result<Json, BridgeError> {

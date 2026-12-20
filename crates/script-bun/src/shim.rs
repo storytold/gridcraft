@@ -822,8 +822,12 @@ class Chart {
   setHeight(value: number): void {
     bridge("Chart.setHeight", this.params({ value }));
   }
-  setPosition(left: number, top: number, width: number, height: number): void {
-    bridge("Chart.setPosition", this.params({ left, top, width, height }));
+  setPosition(startCell: Range | string, endCell?: Range | string): void {
+    // ExcelScript takes cells, not coordinates: `startCell` anchors the top-left and the optional
+    // `endCell` gives the bottom-right.
+    const start = typeof startCell === "string" ? startCell : startCell.address;
+    const end = endCell === undefined ? undefined : typeof endCell === "string" ? endCell : endCell.address;
+    bridge("Chart.setPosition", this.params({ startCell: start, endCell: end }));
   }
   delete(): void {
     bridge("Chart.delete", this.params({}));
