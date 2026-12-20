@@ -481,19 +481,27 @@ fn keep_table_queries(
         t.preserved = preserved;
         if t.connection_id.is_some() && !connections_kept {
             cx.warn(format!("table \"{}\": its data connections were not kept; the table was kept as a plain table", t.name));
-            t.table_type = None;
-            t.connection_id = None;
-            t.query_table = None;
-            t.preserved = None;
+            make_table_plain(t);
         } else if let Some(text) = query_text {
             t.query_table = Some(text);
         } else if t.table_type.as_deref() == Some("queryTable") {
             cx.warn(format!("table \"{}\": its query table could not be kept; the table was kept as a plain table", t.name));
-            t.table_type = None;
-            t.connection_id = None;
-            t.query_table = None;
-            t.preserved = None;
+            make_table_plain(t);
         }
+    }
+}
+
+/// Converts a table to a plain one, clearing the table and column bindings as `table.unlink`
+/// does while keeping names, data, filters, styles and totals.
+fn make_table_plain(t: &mut gridcraft_model::Table) {
+    t.table_type = None;
+    t.connection_id = None;
+    t.query_table = None;
+    t.preserved = None;
+    for c in &mut t.columns {
+        c.xml = None;
+        c.unique_name = None;
+        c.query_field_id = None;
     }
 }
 

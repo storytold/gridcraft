@@ -946,7 +946,7 @@ fn a_query_table_without_its_connections_is_kept_plain() {
         r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}" xmlns:r="{NS_R}">{cells}<tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>"#
     );
     let table = format!(
-        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:A2" tableType="queryTable" connectionId="1" totalsRowShown="0"><tableColumns count="1"><tableColumn id="1" name="Item"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
+        r#"<?xml version="1.0"?><table xmlns="{NS_MAIN}" id="1" name="Table1" displayName="Table1" ref="A1:A2" tableType="queryTable" connectionId="1" totalsRowShown="0"><tableColumns count="1"><tableColumn id="1" uniqueName="ItemField" queryTableFieldId="1" name="Item"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#
     );
     let query = format!(r#"<?xml version="1.0"?><queryTable xmlns="{NS_MAIN}" name="ExternalData_1" connectionId="1"/>"#);
     let root_rels = rels(&[("rId1", "officeDocument", "xl/workbook.xml")]);
@@ -970,6 +970,9 @@ fn a_query_table_without_its_connections_is_kept_plain() {
     let t = &wb.sheet(0).unwrap().tables[0];
     assert_eq!((t.table_type.as_deref(), t.connection_id, t.preserved.is_some()), (None, None, false));
     assert!(t.query_table.is_none());
+    assert!(!t.is_external());
+    assert!(t.columns.iter().all(|c| c.unique_name.is_none() && c.xml.is_none() && c.query_field_id.is_none()));
+    assert_eq!(t.columns[0].name, "Item");
     let u = Unpacked::new(&write_xlsx(&wb).unwrap());
     u.assert_valid();
     let (_, table_part) = u.rels(&sheet_part(&u, "Data")).into_iter().map(|r| (r.1, r.2)).find(|(ty, _)| ty.ends_with("/table")).unwrap();

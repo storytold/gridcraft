@@ -111,6 +111,10 @@ fn chart_sheet_entries<'a>(wb_xml: &'a xml::El, wb_rels: &[PreservedRel], file_t
     out
 }
 
+/// Bytes and part slots a table's own query graph may use, separate from the workbook allowance.
+const TABLE_QUERY_BUDGET: usize = 2 * 1024 * 1024;
+const TABLE_QUERY_PARTS: usize = 16;
+
 /// Collects kept content while a package is read.
 pub struct KeptReader {
     on: bool,
@@ -579,11 +583,18 @@ impl KeptReader {
         }
         let mut p = Preserved::default();
         let mut seen = HashSet::new();
+        // A table's query graph has its own allowance, as main's per-part query-table limit did:
+        // a readable table query is neither lost to nor displaces the workbook's shared budget.
+        let (budget, parts_left) = (self.budget, self.parts_left);
+        self.budget = TABLE_QUERY_BUDGET;
+        self.parts_left = TABLE_QUERY_PARTS;
         for r in &roots {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
                 cx.warn(format!("{part}: a query table was dropped: {why}"));
             }
         }
+        self.budget = budget;
+        self.parts_left = parts_left;
         p.table_columns_numbered = columns_numbered;
         (!p.is_empty()).then(|| Arc::new(p))
     }

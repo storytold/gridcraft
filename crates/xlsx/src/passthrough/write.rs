@@ -341,7 +341,8 @@ fn walk_query_fields(
     Some((writer.into_inner(), found))
 }
 
-/// A `queryTableField` with its `tableColumnId` set to its column's new id; None when the column is gone.
+/// A `queryTableField` with its `tableColumnId` set to its column's new id; None when the field
+/// names a column that is gone. A field that names no column is kept unchanged.
 fn query_field_el(e: &BytesStart, columns: Option<&HashMap<u32, u32>>, field_ids: &HashMap<u32, u32>) -> Option<BytesStart<'static>> {
     let attr = |name: &str| {
         e.attributes()
@@ -350,10 +351,14 @@ fn query_field_el(e: &BytesStart, columns: Option<&HashMap<u32, u32>>, field_ids
             .and_then(|a| a.normalized_value(quick_xml::XmlVersion::Explicit1_0).ok())
             .and_then(|v| v.trim().parse::<u32>().ok())
     };
-    let new = attr("id")
-        .and_then(|f| field_ids.get(&f).copied())
-        .or_else(|| attr("tableColumnId").and_then(|c| columns.and_then(|m| m.get(&c).copied())))?;
-    Some(set_attr(e, "tableColumnId", &new.to_string()))
+    let id = attr("id");
+    let column = attr("tableColumnId");
+    let new = id.and_then(|f| field_ids.get(&f).copied()).or_else(|| column.and_then(|c| columns.and_then(|m| m.get(&c).copied())));
+    if let Some(new) = new {
+        return Some(set_attr(e, "tableColumnId", &new.to_string()));
+    }
+    let named_column = column.is_some_and(|c| c != 0) || (id.is_some() && !field_ids.is_empty());
+    if named_column { None } else { Some(e.to_owned()) }
 }
 
 /// The element with attribute `key` set to `value`, every other attribute kept in order. Values
