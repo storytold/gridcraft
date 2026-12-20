@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
 use gridcraft_model::{
-    Chart, ChartDataLabels, ChartGradient, ChartKind, ChartPattern, ChartPictureFill, ChartSurface, ChartTextFormat, LegendPos, LineDash, QuartileMethod,
-    Theme, TrendlineKind,
+    Chart, ChartDataLabels, ChartGradient, ChartKind, ChartPattern, ChartPictureFill, ChartSurface, ChartTextFormat, LegendPos, LineDash,
+    QuartileMethod, Theme, TrendlineKind,
 };
 
 use crate::axis::{Fmt, Scale, clean, configured_scale, fixed_scale, nice_scale};
@@ -163,17 +163,24 @@ pub(crate) fn point_label<'a>(
     if deleted {
         return None;
     }
-    let show_value = local.and_then(|p| p.show_value).or_else(|| group.and_then(|p| p.show_value)).unwrap_or_else(|| options.is_none_or(|o| o.show_value));
-    let show_series_name =
-        local.and_then(|p| p.show_series_name).or_else(|| group.and_then(|p| p.show_series_name)).unwrap_or_else(|| options.is_some_and(|o| o.show_series_name));
+    let show_value =
+        local.and_then(|p| p.show_value).or_else(|| group.and_then(|p| p.show_value)).unwrap_or_else(|| options.is_none_or(|o| o.show_value));
+    let show_series_name = local
+        .and_then(|p| p.show_series_name)
+        .or_else(|| group.and_then(|p| p.show_series_name))
+        .unwrap_or_else(|| options.is_some_and(|o| o.show_series_name));
     let show_category_name = local
         .and_then(|p| p.show_category_name)
         .or_else(|| group.and_then(|p| p.show_category_name))
         .unwrap_or_else(|| options.is_some_and(|o| o.show_category_name));
-    let show_percentage =
-        local.and_then(|p| p.show_percentage).or_else(|| group.and_then(|p| p.show_percentage)).unwrap_or_else(|| options.is_some_and(|o| o.show_percentage));
-    let show_legend_key =
-        local.and_then(|p| p.show_legend_key).or_else(|| group.and_then(|p| p.show_legend_key)).unwrap_or_else(|| options.is_some_and(|o| o.show_legend_key));
+    let show_percentage = local
+        .and_then(|p| p.show_percentage)
+        .or_else(|| group.and_then(|p| p.show_percentage))
+        .unwrap_or_else(|| options.is_some_and(|o| o.show_percentage));
+    let show_legend_key = local
+        .and_then(|p| p.show_legend_key)
+        .or_else(|| group.and_then(|p| p.show_legend_key))
+        .unwrap_or_else(|| options.is_some_and(|o| o.show_legend_key));
     // An explicit source link on the point overrides the chart-group format with the series'
     // own format; an explicit point format wins over both.
     let local_states_format = local.is_some_and(|p| p.number_format.is_some() || p.number_format_linked);

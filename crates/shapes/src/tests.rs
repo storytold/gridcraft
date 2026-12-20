@@ -120,14 +120,7 @@ fn only_the_holed_presets_mark_a_hole() {
 
 #[test]
 fn invalid_dimensions_return_no_geometry_instead_of_panicking() {
-    for &(width, height) in &[
-        (-20.0f32, 100.0f32),
-        (100.0, -20.0),
-        (0.0, 100.0),
-        (100.0, 0.0),
-        (f32::NAN, 100.0),
-        (100.0, f32::INFINITY),
-    ] {
+    for &(width, height) in &[(-20.0f32, 100.0f32), (100.0, -20.0), (0.0, 100.0), (100.0, 0.0), (f32::NAN, 100.0), (100.0, f32::INFINITY)] {
         let zero_side = (width == 0.0) != (height == 0.0);
         for &preset in &ShapePreset::ALL {
             if zero_side && preset.category() == Category::Lines {

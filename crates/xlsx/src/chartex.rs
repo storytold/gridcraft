@@ -899,7 +899,8 @@ mod quartile_tests {
     fn plot_area_axes(xml: &str) -> &str {
         let start = xml.find("<cx:plotArea>").expect("plot area");
         let end = xml[start..].find("</cx:plotArea>").map(|offset| start + offset).expect("plot area end");
-        let region_end = xml[start..end].find("</cx:plotAreaRegion>").map(|offset| start + offset + "</cx:plotAreaRegion>".len()).expect("plot area region end");
+        let region_end =
+            xml[start..end].find("</cx:plotAreaRegion>").map(|offset| start + offset + "</cx:plotAreaRegion>".len()).expect("plot area region end");
         &xml[region_end..end]
     }
 
@@ -948,7 +949,11 @@ mod quartile_tests {
             kind: ChartKind::Treemap,
             anchor: Default::default(),
             title: None,
-            series: vec![gridcraft_model::Series { values: "{1,2}".into(), color: Some(gridcraft_model::Color::Rgb(0x0000FF)), ..Default::default() }],
+            series: vec![gridcraft_model::Series {
+                values: "{1,2}".into(),
+                color: Some(gridcraft_model::Color::Rgb(0x0000FF)),
+                ..Default::default()
+            }],
             legend: LegendPos::None,
             data_labels: false,
             data_table: None,
@@ -962,12 +967,7 @@ mod quartile_tests {
             by_rows: false,
             pivot: None,
             format: gridcraft_model::ChartFormat {
-                series: [(
-                    0,
-                    gridcraft_model::ChartSeriesFormat { fill_color: Some([255, 0, 0, 255]), ..Default::default() },
-                )]
-                .into_iter()
-                .collect(),
+                series: [(0, gridcraft_model::ChartSeriesFormat { fill_color: Some([255, 0, 0, 255]), ..Default::default() })].into_iter().collect(),
                 ..Default::default()
             },
         };

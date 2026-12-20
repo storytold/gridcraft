@@ -139,10 +139,7 @@ fn a_horizontal_bar_maps_its_bottom_value_scale_to_x_axis() {
 fn clearing_a_series_fill_override_restores_the_base_colour() {
     let mut ch = titled_chart();
     ch.series[0].color = Some(Color::Rgb(0x0000FF));
-    ch.format.series.insert(
-        0,
-        gridcraft_model::ChartSeriesFormat { fill_color: Some([0xFF, 0, 0, 255]), ..Default::default() },
-    );
+    ch.format.series.insert(0, gridcraft_model::ChartSeriesFormat { fill_color: Some([0xFF, 0, 0, 255]), ..Default::default() });
     let xml = crate::chart::write_chart(&Workbook::default(), 0, &ch, "Book1");
     let mut back = read(&xml);
     assert_eq!(back.series[0].color, Some(Color::Rgb(0x0000FF)), "the base colour survives the override round trip");

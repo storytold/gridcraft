@@ -132,8 +132,7 @@ impl Mask {
         }
         let mut alpha = vec![0.0f32; w * h];
         for row in 0..self.h {
-            alpha[(row + border) * w + border..(row + border) * w + border + self.w]
-                .copy_from_slice(&self.alpha[row * self.w..(row + 1) * self.w]);
+            alpha[(row + border) * w + border..(row + border) * w + border + self.w].copy_from_slice(&self.alpha[row * self.w..(row + 1) * self.w]);
         }
         Some(Mask { x: self.x - border as f32, y: self.y - border as f32, w, h, alpha })
     }

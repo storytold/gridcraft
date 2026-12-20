@@ -1007,11 +1007,7 @@ fn chart_element_box_effects(
         crate::chartview::ChartElement::Legend => Some(&mut format.legend.effects),
         crate::chartview::ChartElement::DataLabels => {
             let options = format.data_label_options.get_or_insert_default();
-            if point > 0 {
-                Some(&mut options.points.entry((point - 1) as u16).or_default().fill.effects)
-            } else {
-                Some(&mut options.fill.effects)
-            }
+            if point > 0 { Some(&mut options.points.entry((point - 1) as u16).or_default().fill.effects) } else { Some(&mut options.fill.effects) }
         }
         _ => None,
     }

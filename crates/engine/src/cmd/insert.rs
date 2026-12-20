@@ -339,12 +339,10 @@ fn format_pictures(f: &ChartFormat) -> impl Iterator<Item = &gridcraft_model::Ch
             .chain(o.fill.picture.as_ref())
             .chain(o.text.picture.as_ref())
     });
-    let series_labels = f.series.values().flat_map(|style| {
-        style
-            .label_points
-            .values()
-            .flat_map(|point| point.fill.picture.as_ref().into_iter().chain(point.text.picture.as_ref()))
-    });
+    let series_labels = f
+        .series
+        .values()
+        .flat_map(|style| style.label_points.values().flat_map(|point| point.fill.picture.as_ref().into_iter().chain(point.text.picture.as_ref())));
     f.text
         .values()
         .filter_map(|t| t.picture.as_ref())
@@ -486,7 +484,10 @@ mod tests {
             assert_eq!(chart.kind, gridcraft_model::ChartKind::ColumnClustered, "{slot}: the classic chart keeps its kind");
         }
         let err = s.execute("insert.chart", json!({"range":"A1:B3","type":"treemap","format":format("fill")})).unwrap_err();
-        assert!(err.to_string().contains("Picture fills cannot be saved for this chart type"), "insertion rejects the series point-label picture: {err}");
+        assert!(
+            err.to_string().contains("Picture fills cannot be saved for this chart type"),
+            "insertion rejects the series point-label picture: {err}"
+        );
     }
 
     #[test]

@@ -902,10 +902,8 @@ mod tests {
     #[test]
     fn mixed_cost_labels_stay_stable_when_a_large_label_is_admitted() {
         let ctx = egui::Context::default();
-        let specs: Vec<(u64, u64)> = vec![(0x6b01, 2_000_000), (0x6b02, 63_000_000), (0x6b03, 1_500_000)]
-            .into_iter()
-            .chain((0..30).map(|i| (0x6b10 + i, 100_000)))
-            .collect();
+        let specs: Vec<(u64, u64)> =
+            vec![(0x6b01, 2_000_000), (0x6b02, 63_000_000), (0x6b03, 1_500_000)].into_iter().chain((0..30).map(|i| (0x6b10 + i, 100_000))).collect();
         let mut frames: Vec<Vec<bool>> = Vec::new();
         for _ in 0..4 {
             let mut input = egui::RawInput::default();

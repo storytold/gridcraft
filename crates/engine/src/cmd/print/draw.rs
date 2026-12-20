@@ -831,9 +831,7 @@ mod image_tests {
     fn the_decoded_picture_cache_is_bounded_by_bytes_and_reuses_small_decodes() {
         let png = |rgb: [u8; 3]| -> Vec<u8> {
             let mut bytes = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb(rgb)))
-                .write_to(&mut bytes, image::ImageFormat::Png)
-                .unwrap();
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb(rgb))).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
             bytes.into_inner()
         };
         let (a, b, c) = (png([255, 0, 0]), png([0, 255, 0]), png([0, 0, 255]));

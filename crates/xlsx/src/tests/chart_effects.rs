@@ -170,10 +170,8 @@ fn reflection_attributes_round_trip_in_drawing_units() {
 fn reflection_stop_positions_follow_drawingml_percentages() {
     // The UI preset uses end_pos = 100 (%): DrawingML writes fixed percentages (1000ths of %),
     // not EMU lengths, and an imported file's stPos/endPos read back as percentages.
-    let effects = ChartEffects {
-        reflection: Some(ChartReflection { start_pos: Some(0.0), end_pos: Some(100.0), ..Default::default() }),
-        ..Default::default()
-    };
+    let effects =
+        ChartEffects { reflection: Some(ChartReflection { start_pos: Some(0.0), end_pos: Some(100.0), ..Default::default() }), ..Default::default() };
     let mut ch = chart();
     ch.format.plot_area = ChartSurface { effects, ..Default::default() };
     let xml = write(&ch);
@@ -206,8 +204,10 @@ fn out_of_range_reflection_stops_are_bounded_at_export_and_import() {
     assert!(xml.contains(r#"sx="150000""#), "sx keeps its own range: {xml}");
     assert!(xml.contains(r#"sy="200000""#), "sy keeps its own range: {xml}");
 
-    let native = native_chart("", "", "", None)
-        .replace("<c:plotArea>", r#"<c:plotArea><c:spPr><a:effectLst><a:reflection stPos="150000" endPos="250000" sx="150000" sy="200000"/></a:effectLst></c:spPr>"#);
+    let native = native_chart("", "", "", None).replace(
+        "<c:plotArea>",
+        r#"<c:plotArea><c:spPr><a:effectLst><a:reflection stPos="150000" endPos="250000" sx="150000" sy="200000"/></a:effectLst></c:spPr>"#,
+    );
     let back = read(&native);
     let reflection = back.format.plot_area.effects.reflection.clone().expect("reflection");
     assert_eq!(reflection.start_pos, Some(100.0), "imported stPos is bounded");

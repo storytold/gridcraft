@@ -2247,9 +2247,11 @@ fn shadow_xml(tag: &str, shadow: &ChartShadow, outer: bool) -> String {
 
 fn reflection_xml(reflection: &ChartReflection) -> String {
     let mut attrs = String::new();
-    for (name, value) in
-        [("blurRad", emu_xml(reflection.blur)), ("stA", percent_xml(reflection.start_alpha.map(f32::from))), ("stPos", percent_stop_xml(reflection.start_pos))]
-    {
+    for (name, value) in [
+        ("blurRad", emu_xml(reflection.blur)),
+        ("stA", percent_xml(reflection.start_alpha.map(f32::from))),
+        ("stPos", percent_stop_xml(reflection.start_pos)),
+    ] {
         if let Some(value) = value {
             let _ = write!(attrs, " {name}=\"{value}\"");
         }

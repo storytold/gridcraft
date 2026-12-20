@@ -578,7 +578,6 @@ fn reset_to_match_style_sends_one_chart_set() {
     assert_eq!(chart.format.chart_area.fill, None, "the selected element's explicit fill is cleared");
 }
 
-
 /// The Format tab at `width`, with its chart selected and the Format tab open.
 fn format_at(width: f32) -> Harness {
     let (session, id) = session_with_chart();

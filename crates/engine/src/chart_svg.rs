@@ -26,14 +26,7 @@ impl gridcraft_chart::Measure for HelveticaMeasure {
 /// or an error for an element longer than `budget` bytes. `key` prefixes every id in the element
 /// (and every reference to it), so several charts in one HTML page cannot resolve each other's
 /// symbols, clips, filters, masks or text.
-pub(crate) fn chart_svg(
-    wb: &Workbook,
-    sheet: usize,
-    chart: &Chart,
-    style: &str,
-    key: &str,
-    budget: usize,
-) -> crate::Result<Option<String>> {
+pub(crate) fn chart_svg(wb: &Workbook, sheet: usize, chart: &Chart, style: &str, key: &str, budget: usize) -> crate::Result<Option<String>> {
     let (w, h) = (chart.anchor.width.min(MAX_SIDE), chart.anchor.height.min(MAX_SIDE));
     if !(w >= 1.0 && h >= 1.0) {
         return Ok(None);
@@ -723,25 +716,16 @@ mod tests {
     #[test]
     fn each_chart_gets_its_own_svg_ids() {
         let data = std::sync::Arc::new(b"png-bytes".to_vec());
-        let picture = Prim::Image {
-            x: 0.0,
-            y: 0.0,
-            w: 10.0,
-            h: 10.0,
-            data,
-            mime: "image/png".into(),
-            alpha: 1.0,
-            source: None,
-            clip: None,
-        };
+        let picture = Prim::Image { x: 0.0, y: 0.0, w: 10.0, h: 10.0, data, mime: "image/png".into(), alpha: 1.0, source: None, clip: None };
         let effects = ChartEffects {
-            inner_shadow: Some(ChartShadow {
-                color: Some([255, 0, 0, 255]),
-                distance: Some(1.0),
-                direction: Some(0.0),
+            inner_shadow: Some(ChartShadow { color: Some([255, 0, 0, 255]), distance: Some(1.0), direction: Some(0.0), ..Default::default() }),
+            reflection: Some(ChartReflection {
+                distance: Some(2.0),
+                size_y: Some(50.0),
+                start_alpha: Some(80),
+                end_alpha: Some(10),
                 ..Default::default()
             }),
-            reflection: Some(ChartReflection { distance: Some(2.0), size_y: Some(50.0), start_alpha: Some(80), end_alpha: Some(10), ..Default::default() }),
             ..Default::default()
         };
         let first_parts = [picture.clone(), effect_text(effects.clone())];
@@ -751,15 +735,9 @@ mod tests {
         assert!(first.contains("<symbol id=\"chart0-chart-pic-0\"") && first.contains("<use href=\"#chart0-chart-pic-0\""), "{first}");
         assert!(first.contains("<filter id=\"chart0-chart-text-fx-1\"") && first.contains("filter=\"url(#chart0-chart-text-fx-1)\""), "{first}");
         assert!(first.contains("<text id=\"chart0-chart-text-1\"") && first.contains("<use href=\"#chart0-chart-text-1\""), "{first}");
-        assert!(
-            first.contains("<mask id=\"chart0-chart-reflect-m-1\"") && first.contains("mask=\"url(#chart0-chart-reflect-m-1)\""),
-            "{first}"
-        );
+        assert!(first.contains("<mask id=\"chart0-chart-reflect-m-1\"") && first.contains("mask=\"url(#chart0-chart-reflect-m-1)\""), "{first}");
         assert!(second.contains("<symbol id=\"chart1-chart-pic-0\"") && second.contains("<use href=\"#chart1-chart-pic-0\""), "{second}");
-        assert!(
-            second.contains("<mask id=\"chart1-chart-reflect-m-1\"") && second.contains("mask=\"url(#chart1-chart-reflect-m-1)\""),
-            "{second}"
-        );
+        assert!(second.contains("<mask id=\"chart1-chart-reflect-m-1\"") && second.contains("mask=\"url(#chart1-chart-reflect-m-1)\""), "{second}");
         assert!(!second.contains("chart0-"), "no reference leaks into the other chart: {second}");
     }
 

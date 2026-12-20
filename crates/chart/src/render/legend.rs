@@ -161,13 +161,7 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     let filtered = filter_applies
         // No solid fill: a transparent blur must not paint a panel the legend never asked for.
         .then(|| {
-            effects::filtered_fill(
-                &shape,
-                surface.solid_fill().unwrap_or([0, 0, 0, 0]),
-                &surface.effects,
-                &mut ctx.raster,
-                &mut soft_edge_applied,
-            )
+            effects::filtered_fill(&shape, surface.solid_fill().unwrap_or([0, 0, 0, 0]), &surface.effects, &mut ctx.raster, &mut soft_edge_applied)
         })
         .flatten();
     let fill_filter = if !filter_applies {

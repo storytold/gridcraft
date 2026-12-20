@@ -158,9 +158,8 @@ pub(super) fn filtered_fill(
         let points = shape_outline(shape);
         let pad = soft.radius * 2.0 + 1.0;
         if rasterfx::try_spend(&points, pad, soft.radius, budget)
-            && let Some(prim) = rasterfx::coverage(&points, pad)
-                .map(|mask| mask.multiply(&mask.blurred(soft.radius)))
-                .and_then(|mask| mask.image(fill, 1.0))
+            && let Some(prim) =
+                rasterfx::coverage(&points, pad).map(|mask| mask.multiply(&mask.blurred(soft.radius))).and_then(|mask| mask.image(fill, 1.0))
         {
             *soft_edge_applied = true;
             return Some(prim);
@@ -372,8 +371,7 @@ fn outer_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::
     let pad = blur * 2.0 + dx.abs() + dy.abs() + 1.0;
     let points = shape_outline(shape);
     if rasterfx::try_spend(&points, pad, blur, budget)
-        && let Some(prim) =
-            rasterfx::coverage(&points, pad).map(|mask| mask.moved(dx, dy).blurred(blur)).and_then(|mask| mask.image(color, opacity))
+        && let Some(prim) = rasterfx::coverage(&points, pad).map(|mask| mask.moved(dx, dy).blurred(blur)).and_then(|mask| mask.image(color, opacity))
     {
         out.push(prim);
         return;

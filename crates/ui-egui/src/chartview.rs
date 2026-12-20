@@ -459,7 +459,8 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                 let start = a0.rem_euclid(std::f32::consts::TAU);
                 let sweep = (a1 - a0).clamp(-std::f32::consts::TAU, std::f32::consts::TAU);
                 let angle = d.x.atan2(-d.y).rem_euclid(std::f32::consts::TAU);
-                let delta = if sweep >= 0.0 { (angle - start).rem_euclid(std::f32::consts::TAU) } else { (start - angle).rem_euclid(std::f32::consts::TAU) };
+                let delta =
+                    if sweep >= 0.0 { (angle - start).rem_euclid(std::f32::consts::TAU) } else { (start - angle).rem_euclid(std::f32::consts::TAU) };
                 if inside_radii && delta <= sweep.abs() + 0.05 {
                     hit = true;
                     if fill[3] == 0 { stroke.map(|(c, _)| c) } else { Some(*fill) }
@@ -516,10 +517,7 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
         // A primitive the click missed claims nothing: without the hit test, the first owned shape
         // in reverse draw order would win over the title text the pointer is actually on.
         if hit
-            && matches!(
-                prim,
-                Prim::Rect { .. } | Prim::Circle { .. } | Prim::Polygon { .. } | Prim::Line { .. } | Prim::Wedge { .. }
-            )
+            && matches!(prim, Prim::Rect { .. } | Prim::Circle { .. } | Prim::Polygon { .. } | Prim::Line { .. } | Prim::Wedge { .. })
             && let Some(i) = drawing.owner(index)
         {
             return remember(ChartElement::Series(i));
@@ -587,7 +585,9 @@ fn series_selection_marks(drawing: &Drawing, colors: &[[u8; 4]], series: usize) 
                 Prim::Rect { x, y, w, h, fill: Some(fill), .. } if owned || matches(*fill) => {
                     marks.push(SeriesSelectionMark::Shape(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h))));
                 }
-                Prim::Circle { cx, cy, fill, stroke, .. } if owned || fill.is_some_and(matches) || stroke.is_some_and(|(color, _)| matches(color)) => {
+                Prim::Circle { cx, cy, fill, stroke, .. }
+                    if owned || fill.is_some_and(matches) || stroke.is_some_and(|(color, _)| matches(color)) =>
+                {
                     marks.push(SeriesSelectionMark::Point(pos2(*cx, *cy)));
                 }
                 Prim::Polygon { pts, fill, stroke } if owned || matches(*fill) || stroke.is_some_and(|(color, _)| matches(color)) => {
@@ -1818,11 +1818,7 @@ mod hit_tests {
 
     #[test]
     fn a_click_on_an_overlaid_legend_swatch_selects_the_legend_and_a_bar_selects_its_series() {
-        let session = session_with(
-            "column",
-            "A1:C4",
-            json!([["Month", "East", "West"], ["Jan", 5, 3], ["Feb", 7, 4], ["Mar", 9, 6]]),
-        );
+        let session = session_with("column", "A1:C4", json!([["Month", "East", "West"], ["Jan", 5, 3], ["Feb", 7, 4], ["Mar", 9, 6]]));
         let wb = &session.doc().unwrap().wb;
         let mut chart = wb.active().unwrap().charts[0].clone();
         chart.format.legend_overlay = true;
@@ -1928,12 +1924,7 @@ mod selection_tests {
         let color = [30, 100, 180, 255];
         let n = 2000;
         let prims: Vec<Prim> = (0..n).map(|i| tile(i as f32 * 20.0)).collect();
-        let drawing = Drawing {
-            prims,
-            owners: vec![Some(0); n],
-            tiles: (0..n).map(|i| (i, i + 1)).collect(),
-            legend: Vec::new(),
-        };
+        let drawing = Drawing { prims, owners: vec![Some(0); n], tiles: (0..n).map(|i| (i, i + 1)).collect(), legend: Vec::new() };
         let marks = series_selection_marks(&drawing, &[color], 0);
         assert_eq!(marks.len(), n, "each stretched picture bar is marked once, from its own tile range");
     }

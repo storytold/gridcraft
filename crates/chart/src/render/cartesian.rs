@@ -637,9 +637,8 @@ fn draw_bar_series(
             }
             let filter_applies = picture.is_none() && bar_pattern.is_none() && gradient.is_none();
             let mut soft_edge_applied = false;
-            let filtered = fx
-                .filter(|_| filter_applies)
-                .and_then(|fx| effects::filtered_fill(&shape, fill, fx, &mut ctx.raster, &mut soft_edge_applied));
+            let filtered =
+                fx.filter(|_| filter_applies).and_then(|fx| effects::filtered_fill(&shape, fill, fx, &mut ctx.raster, &mut soft_edge_applied));
             let fill_filter = if !filter_applies {
                 effects::FillFilter::Skipped
             } else if soft_edge_applied {

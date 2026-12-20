@@ -161,7 +161,8 @@ fn a_series_local_label_deletion_is_not_promoted_chart_wide() {
     let saved = crate::chart::write_chart(&Workbook::new(), 0, &back, "Book1");
     let root = crate::xml::parse(saved.as_bytes()).expect("chart XML");
     let group = root.path(&["chart", "plotArea", "barChart"]).expect("barChart");
-    let group_points: Vec<_> = group.child("dLbls").and_then(|dl| dl.child("dLbl")).map_or(Vec::new(), |_| group.kids("dLbls").flat_map(|dl| dl.kids("dLbl")).collect());
+    let group_points: Vec<_> =
+        group.child("dLbls").and_then(|dl| dl.child("dLbl")).map_or(Vec::new(), |_| group.kids("dLbls").flat_map(|dl| dl.kids("dLbl")).collect());
     assert!(group_points.is_empty(), "no chart-wide delete is written: {saved}");
     let series: Vec<_> = group.kids("ser").collect();
     let deleted = series[1].path(&["dLbls", "dLbl", "delete"]).and_then(|d| d.attr("val"));
@@ -299,11 +300,7 @@ fn out_of_range_native_label_text_does_not_clear_the_stored_option() {
 
 #[test]
 fn label_text_reconciles_from_the_visible_chart_group() {
-    let tx = |size: &str| {
-        format!(
-            r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="{size}"/></a:pPr></a:p></c:txPr>"#
-        )
-    };
+    let tx = |size: &str| format!(r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="{size}"/></a:pPr></a:p></c:txPr>"#);
     let chart = |ext: &str| {
         format!(
             r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/></c:ser><c:dLbls><c:delete val="1"/>{}</c:dLbls><c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="1"/><c:order val="1"/></c:ser><c:dLbls><c:showVal val="1"/>{}</c:dLbls><c:axId val="1"/><c:axId val="2"/></c:lineChart></c:plotArea></c:chart>{ext}</c:chartSpace>"#,
@@ -316,7 +313,11 @@ fn label_text_reconciles_from_the_visible_chart_group() {
     );
     let back = read(&chart(&ext));
     assert_eq!(back.format.data_label_style().size, Some(18.0), "the visible group's 18 pt matches the effective style");
-    assert_eq!(back.format.data_label_options.as_ref().and_then(|options| options.text.size), Some(18.0), "the matching option is not cleared by the hidden group");
+    assert_eq!(
+        back.format.data_label_options.as_ref().and_then(|options| options.text.size),
+        Some(18.0),
+        "the matching option is not cleared by the hidden group"
+    );
     assert_eq!(back.format.text.get("data_labels").and_then(|role| role.size), Some(12.0), "the role keeps its own size");
 
     let native_only = read(&chart(""));

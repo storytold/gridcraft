@@ -313,11 +313,8 @@ fn a_blurred_unfilled_legend_keeps_its_soft_edge_transparent() {
     let d = data(kind, &[10.0]);
     let mut c = chart(kind);
     c.title = None;
-    c.format.legend.effects = ChartEffects {
-        blur: Some(ChartBlur { radius: 1.0 }),
-        soft_edge: Some(ChartSoftEdge { radius: 4.0 }),
-        ..Default::default()
-    };
+    c.format.legend.effects =
+        ChartEffects { blur: Some(ChartBlur { radius: 1.0 }), soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() };
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
     assert!(prims.iter().any(|p| matches!(p, Prim::Image { .. })), "the legend blur rasterises");
     let bands: Vec<_> = prims

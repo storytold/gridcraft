@@ -952,8 +952,6 @@ fn deleting_a_data_label_point_writes_delete_true() {
 
 #[test]
 fn clearing_a_data_label_point_removes_its_override() {
-
-
     let (mut h, id) = open_pane();
     select_element(&mut h, "Chart Area", "Data Labels");
     pick_point(&mut h, "Point 2");
@@ -990,13 +988,7 @@ fn committing_a_point_number_format_unlinks_it_from_the_source() {
     select_element(&mut h, "Chart Area", "Data Labels");
     pick_point(&mut h, "Point 2");
     retype_focused(&mut h, "Number Format", "0.00");
-    let point = chart_format(&h, id)
-        .data_label_options
-        .expect("the point options stay")
-        .points
-        .get(&1)
-        .cloned()
-        .expect("point 2 keeps its override");
+    let point = chart_format(&h, id).data_label_options.expect("the point options stay").points.get(&1).cloned().expect("point 2 keeps its override");
     assert_eq!(point.number_format.as_deref(), Some("0.00"), "the explicit code is written");
     assert!(!point.number_format_linked, "committing an explicit format clears source linkage");
 }

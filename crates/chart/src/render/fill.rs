@@ -543,7 +543,13 @@ mod tests {
         let picture = gridcraft_model::ChartPictureFill {
             data: std::sync::Arc::new(vec![1, 2, 3]),
             mime: "image/png".into(),
-            tile: Some(gridcraft_model::ChartTile { offset_x: Some(10.0), offset_y: Some(10.0), scale_x: Some(50.0), scale_y: Some(50.0), ..Default::default() }),
+            tile: Some(gridcraft_model::ChartTile {
+                offset_x: Some(10.0),
+                offset_y: Some(10.0),
+                scale_x: Some(50.0),
+                scale_y: Some(50.0),
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let prims = picture_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &picture, None).expect("tiled prims");
@@ -555,7 +561,9 @@ mod tests {
             })
             .collect();
         assert!(
-            boxes.iter().any(|(x, y, w, h)| (*x - 10.0).abs() < 0.01 && (*y - 10.0).abs() < 0.01 && (*w - 50.0).abs() < 0.01 && (*h - 50.0).abs() < 0.01),
+            boxes
+                .iter()
+                .any(|(x, y, w, h)| (*x - 10.0).abs() < 0.01 && (*y - 10.0).abs() < 0.01 && (*w - 50.0).abs() < 0.01 && (*h - 50.0).abs() < 0.01),
             "the tile grid starts 10 points in: {boxes:?}"
         );
         // The strip before the shifted grid holds the wrapped part of the picture.
