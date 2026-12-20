@@ -436,6 +436,42 @@ impl Writes {
         wait.map(Blocker::Wait)
     }
 
+    /// Validates a restored table's rows against surviving date marks and column types.
+    fn table_rows_dependency_blocker(&self, change: &Change, name: &str, model: &Option<DataModel>, metadata: &ModelMetadata) -> Option<Blocker> {
+        if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
+            return Some(blocker);
+        }
+        if let Some(blocker) = self.parent_blocker(change, &Key::Table(name.to_string())) {
+            return Some(blocker);
+        }
+        let Entity::TableRows(Some(rows)) = &change.before else { return None };
+        let model = model.as_ref()?;
+        let table = model.table_index(name)?;
+        if metadata.tables.iter().any(|table| table.date_column.is_some()) {
+            let mut probe = model.clone();
+            probe.tables[table].rows = rows.clone();
+            if crate::cmd::dax::validate_loaded_date_tables(&probe, metadata).is_err() {
+                return Some(self.date_mark_blocker(change));
+            }
+        }
+        if rows.iter().any(|row| row.len() != model.tables[table].columns.len()) {
+            return Some(Blocker::Superseded);
+        }
+        for row in rows {
+            for (index, value) in row.iter().enumerate() {
+                let column = &model.tables[table].columns[index];
+                if column.data_type.as_deref().is_some_and(|kind| !crate::cmd::dax::model_value_fits(kind, value)) {
+                    let key = Key::ColumnType(name.to_string(), column.name.to_ascii_lowercase());
+                    return Some(match self.current.get(&key).copied() {
+                        Some(id) if id > change.write && self.is_live(id) => Blocker::Wait(id),
+                        _ => Blocker::Superseded,
+                    });
+                }
+            }
+        }
+        None
+    }
+
     /// Keeps a restored measure out when its formula would close a cycle with a later write.
     fn restored_measure_cycle_blocker(&self, change: &Change, name: &str, model: &Option<DataModel>) -> Option<Blocker> {
         let (Entity::Measure(Some(measure)), Entity::Measure(None)) = (&change.before, &change.after) else { return None };
@@ -539,42 +575,7 @@ impl Writes {
                 None
             }
             Key::Metadata => self.child_blocker(change),
-            Key::TableRows(name) => {
-                if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
-                    return Some(blocker);
-                }
-                if let Some(blocker) = self.parent_blocker(change, &Key::Table(name.clone())) {
-                    return Some(blocker);
-                }
-                if let Entity::TableRows(Some(rows)) = &change.before
-                    && let Some(model) = model.as_ref()
-                {
-                    let Some(table) = model.table_index(name) else { return Some(Blocker::Superseded) };
-                    if metadata.tables.iter().any(|table| table.date_column.is_some()) {
-                        let mut probe = model.clone();
-                        probe.tables[table].rows = rows.clone();
-                        if crate::cmd::dax::validate_loaded_date_tables(&probe, metadata).is_err() {
-                            return Some(self.date_mark_blocker(change));
-                        }
-                    }
-                    if rows.iter().any(|row| row.len() != model.tables[table].columns.len()) {
-                        return Some(Blocker::Superseded);
-                    }
-                    for row in rows {
-                        for (index, value) in row.iter().enumerate() {
-                            let column = &model.tables[table].columns[index];
-                            if column.data_type.as_deref().is_some_and(|kind| !crate::cmd::dax::model_value_fits(kind, value)) {
-                                let key = Key::ColumnType(name.clone(), column.name.to_ascii_lowercase());
-                                return Some(match self.current.get(&key).copied() {
-                                    Some(id) if id > change.write && self.is_live(id) => Blocker::Wait(id),
-                                    _ => Blocker::Superseded,
-                                });
-                            }
-                        }
-                    }
-                }
-                None
-            }
+            Key::TableRows(name) => self.table_rows_dependency_blocker(change, name, model, metadata),
             Key::Table(name) => {
                 if let Some(blocker) = self.parent_blocker(change, &Key::Model) {
                     return Some(blocker);
