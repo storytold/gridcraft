@@ -560,6 +560,8 @@ pub struct Session {
     /// Whether the live capture was started in a confined session, so another confined caller
     /// cannot finish and publish the local user's recording.
     pub script_recording_confined: bool,
+    /// The last journal position a Stop attempt covers: a retry publishes no later edits.
+    pub(crate) script_recording_end: Option<usize>,
     /// The sheet each journal entry named, resolved when the command ran (beside `journal`): a
     /// recording uses it so a later insert or delete cannot move the sheet a step means.
     pub(crate) sheet_names: Vec<Option<String>>,
@@ -765,6 +767,7 @@ impl Session {
             self.journal_bytes = kept;
             self.recording = self.recording.map(|r| r.saturating_sub(n));
             self.script_recording = self.script_recording.map(|r| r.saturating_sub(n));
+            self.script_recording_end = self.script_recording_end.map(|r| r.saturating_sub(n));
         }
     }
 
@@ -866,6 +869,7 @@ impl Session {
         self.cell_inputs.truncate(keep);
         self.recording = self.recording.map(|r| r.min(self.journal.len()));
         self.script_recording = self.script_recording.map(|r| r.min(self.journal.len()));
+        self.script_recording_end = self.script_recording_end.map(|r| r.min(self.journal.len()));
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {

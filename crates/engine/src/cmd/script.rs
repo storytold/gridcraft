@@ -310,6 +310,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         }
         s.script_recording = None;
         s.script_recording_confined = false;
+        s.script_recording_end = None;
         return Ok(json!({"recording": false, "discarded": true}));
     }
     let on = bool_param(p, "on").unwrap_or_else(|| s.script_recording.is_none());
@@ -325,6 +326,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
         if s.script_recording.is_none() {
             s.script_recording = Some(s.journal.len());
             s.script_recording_confined = is_confined();
+            s.script_recording_end = None;
         }
         return Ok(json!({"recording": true}));
     }
@@ -333,6 +335,8 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(start) = s.script_recording else {
         return Ok(json!({"recording": false}));
     };
+    let end = s.script_recording_end.unwrap_or(s.journal.len()).min(s.journal.len());
+    s.script_recording_end = Some(end);
     if is_confined() && !s.script_recording_confined {
         return Err(bad("script.record", "this capture was started by another session; only its owner can finish it"));
     }
@@ -346,8 +350,8 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     // formula it is; a number replays as a number (the shim drops `parse`, so the saved script
     // must carry what the cell stored, not the text typed). A stale sheet index cannot replay
     // anyway, so it stays skipped by the recorder.
-    let cell_values: Vec<Option<Json>> = s.cell_inputs.get(start..).map(|slice| slice.to_vec()).unwrap_or_default();
-    let steps: Vec<JournalStep> = s.journal[start..]
+    let cell_values: Vec<Option<Json>> = s.cell_inputs.get(start..end).map(|slice| slice.to_vec()).unwrap_or_default();
+    let steps: Vec<JournalStep> = s.journal[start..end]
         .iter()
         .enumerate()
         .filter(|(_, (id, _))| id != "script.record")
@@ -417,6 +421,7 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     };
     s.script_recording = None;
     s.script_recording_confined = false;
+    s.script_recording_end = None;
     let skipped: Vec<Json> = recording.skipped.iter().map(|s| json!({"id": s.id, "reason": s.reason})).collect();
     Ok(json!({
         "recording": false,
@@ -2033,6 +2038,7 @@ mod tests {
     #[test]
     fn a_failed_recording_save_keeps_the_capture_for_a_retry() {
         let mut s = session("record-retry");
+        let dir = s.scripts_dir.clone().unwrap();
         s.execute("script.record", json!({"on": true})).unwrap();
         s.execute("cell.set", json!({"cell": "A1", "input": 1})).unwrap();
         // A path that is a file, not a folder, makes the publication fail.
@@ -2041,6 +2047,13 @@ mod tests {
         s.scripts_dir = Some(broken.display().to_string());
         assert!(s.execute("script.record", json!({"on": false})).is_err());
         assert!(s.script_recording.is_some(), "the capture survives a failed publication");
+        // Work done after the failed Stop is not part of the retried capture.
+        s.scripts_dir = Some(dir);
+        s.execute("cell.set", json!({"cell": "A2", "input": 2})).unwrap();
+        let retried = s.execute("script.record", json!({"on": false})).unwrap();
+        let code = retried["code"].as_str().unwrap_or_default();
+        assert!(code.contains("A1"), "{code}");
+        assert!(!code.contains("A2"), "a retry publishes only the first Stop's extent: {code}");
         let _ = std::fs::remove_file(&broken);
     }
 
