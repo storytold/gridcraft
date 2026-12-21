@@ -558,6 +558,16 @@ fn parse_summarize_args<'a>(
 /// derived column can be grouped and a model column of the same name cannot silently shadow it;
 /// the model scope applies only when the input table does not provide the name.
 fn resolve_group_column(ev: &Evaluator<'_>, expr: &BoundExpr, input: Option<&TableValue>) -> Result<ColumnRef, EvalError> {
+    if let (BoundExpr::Column { table, column }, Some(input)) = (expr, input)
+        && input.origins.iter().any(Option::is_some)
+        && let Some(name) = ev.model().tables.get(*table).and_then(|table| table.columns.get(*column)).map(|column| column.name.clone())
+        && let Some(position) = input.column_index(&name)
+        && input.column_origin(position).is_none()
+    {
+        // A recorded `None` origin marks an explicitly derived slot; a qualified reference with
+        // that name must read the derived slot rather than the model column it shadows.
+        return Ok(ColumnRef { table: usize::MAX, column: position, name, derived: Some(position) });
+    }
     if let (BoundExpr::UnqualifiedColumn { name }, Some(input)) = (expr, input)
         && let Some(position) = input.column_index(name)
     {
@@ -1431,13 +1441,19 @@ fn apply_table_values(
     for (position, column) in table.columns.iter().enumerate() {
         // The recorded origin names the model column exactly. The name lookup cannot: two tables
         // may carry a column of that name, and the restriction would then land on the wrong one.
-        let target = table.column_origin(position).or_else(|| match table.lineage {
-            Some(lineage) => ev.model().column_index(lineage, &column.name).map(|index| (lineage, index)),
-            None if allow_name_fallback => {
-                let tables = ev.model().tables_with_column(&column.name);
-                if tables.len() == 1 { ev.model().column_index(tables[0], &column.name).map(|index| (tables[0], index)) } else { None }
+        let recorded = table.origins.iter().any(Option::is_some);
+        let target = table.column_origin(position).or_else(|| {
+            if recorded {
+                return None;
             }
-            None => None,
+            match table.lineage {
+                Some(lineage) => ev.model().column_index(lineage, &column.name).map(|index| (lineage, index)),
+                None if allow_name_fallback => {
+                    let tables = ev.model().tables_with_column(&column.name);
+                    if tables.len() == 1 { ev.model().column_index(tables[0], &column.name).map(|index| (tables[0], index)) } else { None }
+                }
+                None => None,
+            }
         });
         let Some((table_index, column_index)) = target else { continue };
         by_table.entry(table_index).or_default().push((position, column_index));
@@ -2356,6 +2372,17 @@ fn order_is_ascending(expr: &BoundExpr) -> bool {
     }
 }
 
+fn top_n_skip_direction(expr: &BoundExpr) -> Option<bool> {
+    match expr {
+        BoundExpr::Literal(Literal::Boolean(_)) | BoundExpr::Literal(Literal::Integer(_)) | BoundExpr::Literal(Literal::Decimal(_)) => {
+            Some(order_is_ascending(expr))
+        }
+        // The binder turns a bare `ASC`/`DESC` into a keyword. A quoted string stays a sort key.
+        BoundExpr::Keyword(word) if word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("DESC") => Some(word.eq_ignore_ascii_case("ASC")),
+        _ => None,
+    }
+}
+
 fn compare_scores(left: &[Scalar], right: &[Scalar], keys: &[(&BoundExpr, bool)]) -> Ordering {
     for ((left, right), (_, ascending)) in left.iter().zip(right).zip(keys) {
         // `Scalar::compare` returns `None` for incomparable values (mixed text and numbers, NaN);
@@ -2421,26 +2448,19 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
             && let Some(mode) = tie_mode(&args[index])
         {
             ties = mode;
-            index += 1;
-            continue;
+            break;
         }
-        match &args[index] {
-            BoundExpr::Literal(Literal::Integer(_)) | BoundExpr::Literal(Literal::Boolean(_)) | BoundExpr::Literal(Literal::Decimal(_)) => {
-                if let Some(last) = keys.last_mut() {
-                    last.1 = order_is_ascending(&args[index]);
-                }
-            }
-            // The binder turns a bare `ASC`/`DESC` into a keyword. Only an order slot takes one:
-            // a string in an order-by position stays a sort key, which is why this matches
-            // `Keyword` and not `Literal::String`.
-            BoundExpr::Keyword(word) if keys.last().is_some() && (word.eq_ignore_ascii_case("ASC") || word.eq_ignore_ascii_case("DESC")) => {
-                if let Some(last) = keys.last_mut() {
-                    last.1 = word.eq_ignore_ascii_case("ASC");
-                }
-            }
-            other => keys.push((other, false)),
-        }
+        // Each order expression is paired with an optional direction that follows it. A literal
+        // in the expression slot (after a direction was consumed) is a sort key, not a direction.
+        let expression = &args[index];
+        keys.push((expression, false));
         index += 1;
+        if let Some(direction) = args.get(index).and_then(top_n_skip_direction) {
+            if let Some(last) = keys.last_mut() {
+                last.1 = direction;
+            }
+            index += 1;
+        }
     }
     let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
     for row in &table.rows {
@@ -2643,6 +2663,9 @@ fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) ->
 /// The model origin of one output column, resolved from its recorded origin or table lineage.
 fn summarize_origin(ev: &Evaluator<'_>, table: &TableValue, position: usize) -> Option<(usize, usize)> {
     table.column_origin(position).or_else(|| {
+        if table.origins.iter().any(Option::is_some) {
+            return None;
+        }
         let lineage = table.lineage?;
         let column = table.columns.get(position)?;
         ev.model().column_index(lineage, &column.name).map(|model_column| (lineage, model_column))

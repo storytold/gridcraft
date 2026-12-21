@@ -750,45 +750,45 @@ fn default_relation<'a>(
     TableValue::new(columns, rows).with_lineage(relation_table)
 }
 
-/// When `ORDERBY` is omitted, the relation is ordered by every model column that is not part of
-/// the partition (dax.guide documents this default for the `Relation` argument).
+/// When `ORDERBY` is omitted, the relation is ordered by every relation column that is not part
+/// of the partition (dax.guide documents this default for the `Relation` argument). The key
+/// addresses the relation's column position, so derived columns are ordered too.
 fn default_order_keys<'a>(ev: &Evaluator<'_>, table: &TableValue, relation_table: usize, partition: &[&'a BoundExpr]) -> Vec<OrderKey<'a>> {
     let mut excluded = BTreeSet::new();
     for expr in partition {
-        if let Some((table_index, column)) = column_reference(expr)
-            && table_index == relation_table
-        {
-            excluded.insert(column);
-        } else if let BoundExpr::UnqualifiedColumn { name } = expr
-            && let Some(position) = table.column_index(name)
-            && let Some((source, column)) = table.column_origin(position)
-            && source == relation_table
-        {
-            excluded.insert(column);
+        match expr {
+            BoundExpr::UnqualifiedColumn { name } => {
+                if let Some(position) = table.column_index(name) {
+                    excluded.insert(position);
+                }
+            }
+            _ => {
+                if let Some((table_index, model_column)) = column_reference(expr)
+                    && table_index == relation_table
+                    && let Some(position) = relation_column_position(ev, table, relation_table, model_column)
+                {
+                    excluded.insert(position);
+                }
+            }
         }
     }
-    let mut seen = BTreeSet::new();
-    let mut keys = Vec::new();
-    for (position, column) in table.columns.iter().enumerate() {
-        // A relation column is named by its recorded model origin; a materialized model table,
-        // which carries lineage instead of per-column origins, uses its column position. A
-        // projection of the relation's table (`ALL(column)`, `VALUES(column)`) carries the lineage
-        // but not the model layout, so its position is not a model column index: its name is.
-        let Some(model_column) = table
-            .column_origin(position)
-            .filter(|(source, _)| *source == relation_table)
-            .map(|(_, column)| column)
-            .or_else(|| (table.lineage == Some(relation_table)).then(|| ev.model().column_index(relation_table, &column.name)).flatten())
-            .or_else(|| (table.lineage == Some(relation_table)).then_some(position))
-        else {
-            continue;
-        };
-        if excluded.contains(&model_column) || !seen.insert(model_column) {
-            continue;
-        }
-        keys.push(OrderKey { source: KeySource::Column(model_column), descending: false, blanks: None });
+    (0..table.columns.len())
+        .filter(|position| !excluded.contains(position))
+        .map(|position| OrderKey { source: KeySource::Column(position), descending: false, blanks: None })
+        .collect()
+}
+
+fn relation_column_position(ev: &Evaluator<'_>, table: &TableValue, relation_table: usize, model_column: usize) -> Option<usize> {
+    if let Some(position) = (0..table.columns.len()).find(|&position| table.column_origin(position) == Some((relation_table, model_column))) {
+        return Some(position);
     }
-    keys
+    // A table that recorded any column origin marks its derived slots with `None`; those slots
+    // never stand for the model column of the same name.
+    if table.origins.iter().any(Option::is_some) || table.lineage != Some(relation_table) {
+        return None;
+    }
+    let name = ev.model().tables.get(relation_table)?.columns.get(model_column)?.name.clone();
+    table.column_index(&name)
 }
 
 fn evaluate_keys(ev: &Evaluator<'_>, keys: &[OrderKey<'_>], ctx: &mut Context) -> Result<Vec<Scalar>, EvalError> {
@@ -796,10 +796,10 @@ fn evaluate_keys(ev: &Evaluator<'_>, keys: &[OrderKey<'_>], ctx: &mut Context) -
     for key in keys {
         let value = match key.source {
             KeySource::Expr(expr) => ev.eval(expr, ctx)?,
-            KeySource::Column(column) => ctx
+            KeySource::Column(position) => ctx
                 .rows
                 .last()
-                .and_then(|frame| frame.get(column))
+                .and_then(|frame| frame.values.get(position))
                 .cloned()
                 .ok_or_else(|| EvalError::new("window ordering column is not in the current row"))?,
         };

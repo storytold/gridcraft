@@ -796,6 +796,16 @@ mod inner {
         let table = eval_table("GROUPBY(TOPNPERLEVEL(2, ALL(Items[Item]), Levels, Nodes, Bounds, \"Rank\"), [Rank])").expect("groupby topnperlevel");
         assert_columns(&table, &["Rank"]);
         assert!(table.column_origin(0).is_none(), "the restart indicator is derived, not Items[Rank]");
+        let qualified = eval_table("GROUPBY(TOPNPERLEVEL(2, ALL(Items[Item]), Levels, Nodes, Bounds, \"Rank\"), Items[Rank])")
+            .expect("groupby topnperlevel qualified");
+        assert_columns(&qualified, &["Rank"]);
+        assert!(qualified.column_origin(0).is_none(), "a qualified reference must keep the derived slot derived");
+    }
+
+    #[test]
+    fn topnskip_literal_in_an_order_expression_slot_is_a_sort_key() {
+        let table = eval_table("TOPNSKIP(1, 0, Scores, Scores[Score], DESC, 1, ASC)").expect("topnskip pair sequence");
+        assert_eq!(table.rows, vec![vec![text("A"), int(10)]]);
     }
 
     #[test]

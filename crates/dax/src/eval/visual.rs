@@ -253,13 +253,13 @@ fn validate_reset_argument(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], p
             }
             return Ok(());
         }
-        BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word)) => {
-            if matches!(word.to_ascii_uppercase().as_str(), "LOWESTPARENT" | "HIGHESTPARENT") {
-                return Err(reject(word));
-            }
-            return Ok(());
-        }
-        BoundExpr::Literal(Literal::Boolean(_)) => return Ok(()),
+        BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word)) => match word.to_ascii_uppercase().as_str() {
+            "LOWESTPARENT" | "HIGHESTPARENT" => return Err(reject(word)),
+            // `NONE` is the documented no-op; every other word or text is validated as a value
+            // below, so a quoted reset such as `"1"` fails like its VAR spelling.
+            "NONE" => return Ok(()),
+            _ => {}
+        },
         BoundExpr::Call { spec, .. } if spec.name.eq_ignore_ascii_case("ORDERBY") => return Ok(()),
         BoundExpr::Unary { op, expr } if matches!(op, UnaryOp::Neg | UnaryOp::Plus) => match &**expr {
             BoundExpr::Literal(Literal::Integer(value)) if *value != 0 => {
@@ -325,26 +325,40 @@ fn first_last(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Cont
                     keys.push((key, direction));
                 }
             }
-            BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word)) => match word.to_ascii_uppercase().as_str() {
-                "ROWS" | "COLUMNS" | "COLUMN" | "NONE" | "KEEP" => {}
-                "DEFAULT" => blanks = BlanksOrder::Default,
-                "FIRST" => blanks = BlanksOrder::First,
-                "LAST" => blanks = BlanksOrder::Last,
-                // `HIGHESTPARENT`/`LOWESTPARENT` reset at a hierarchy level. A flat visual axis
-                // has no hierarchy to reset by, so the clause is reported instead of ranking the
-                // whole axis and returning a row from another partition.
-                "HIGHESTPARENT" | "LOWESTPARENT" => {
-                    return Err(EvalError::new(format!("{name} cannot apply reset {word}: the flat axis has no column hierarchy")));
-                }
-                _ => {
-                    if let Some(direction) = direction_desc(word) {
-                        match keys.last_mut() {
-                            Some(entry) => entry.1 = direction,
-                            None => return Err(EvalError::new(format!("{name} needs a sort expression before a direction"))),
+            BoundExpr::Keyword(word) | BoundExpr::Literal(Literal::String(word)) => {
+                if position == 4 {
+                    // The Reset slot accepts only its documented no-ops; a quoted value such as
+                    // `"1"` must be validated instead of silently ignored as an unknown clause.
+                    match word.to_ascii_uppercase().as_str() {
+                        "NONE" => {}
+                        "HIGHESTPARENT" | "LOWESTPARENT" => {
+                            return Err(EvalError::new(format!("{name} cannot apply reset {word}: the flat axis has no column hierarchy")));
+                        }
+                        _ => check_reset(ev, name, arg, ctx)?,
+                    }
+                } else {
+                    match word.to_ascii_uppercase().as_str() {
+                        "ROWS" | "COLUMNS" | "COLUMN" | "NONE" | "KEEP" => {}
+                        "DEFAULT" => blanks = BlanksOrder::Default,
+                        "FIRST" => blanks = BlanksOrder::First,
+                        "LAST" => blanks = BlanksOrder::Last,
+                        // `HIGHESTPARENT`/`LOWESTPARENT` reset at a hierarchy level. A flat visual axis
+                        // has no hierarchy to reset by, so the clause is reported instead of ranking the
+                        // whole axis and returning a row from another partition.
+                        "HIGHESTPARENT" | "LOWESTPARENT" => {
+                            return Err(EvalError::new(format!("{name} cannot apply reset {word}: the flat axis has no column hierarchy")));
+                        }
+                        _ => {
+                            if let Some(direction) = direction_desc(word) {
+                                match keys.last_mut() {
+                                    Some(entry) => entry.1 = direction,
+                                    None => return Err(EvalError::new(format!("{name} needs a sort expression before a direction"))),
+                                }
+                            }
                         }
                     }
                 }
-            },
+            }
             BoundExpr::Literal(Literal::Integer(value)) => {
                 // A numeric literal after the axis is the documented `reset` argument. Zero is the
                 // documented no-op; any other reset needs the column hierarchy this flat axis does

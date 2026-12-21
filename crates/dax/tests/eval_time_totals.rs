@@ -2,7 +2,7 @@
 
 use gridcraft_dax::model::{DataModel, Measure, ModelColumn, ModelTable, Relationship};
 use gridcraft_dax::value::{Scalar, ScalarKey};
-use gridcraft_dax::{BoundExpr, Evaluator, FilterContext, Literal, lookup};
+use gridcraft_dax::{Binder, BoundExpr, Evaluator, FilterContext, Literal, lookup, parse_expression};
 
 /// The calendar date of a whole-day Excel/OLE serial, via `chrono`.
 fn date_of(value: f64) -> chrono::NaiveDate {
@@ -165,6 +165,16 @@ fn assert_number(result: Result<Scalar, String>, expected: f64) {
 
 fn february_filter(model: &DataModel) -> FilterContext {
     filters(model, &[("Date", "Year", Scalar::Integer(2024)), ("Date", "Month", Scalar::Integer(2))])
+}
+
+#[test]
+fn period_to_date_totals_accept_an_origin_only_summary_filter() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("TOTALMTD(SUM(Sales[Amount]), 'Date'[Date], SUMMARIZECOLUMNS(Sales[Region]))").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let january = filters(&model, &[("Date", "Year", Scalar::Integer(2024)), ("Date", "Month", Scalar::Integer(1))]);
+    assert_number(evaluator.evaluate_with(&bound, january).map_err(|error| error.to_string()), 390.0);
 }
 
 #[test]

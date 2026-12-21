@@ -975,6 +975,13 @@ mod inner {
     }
 
     #[test]
+    fn rank_default_order_includes_derived_relation_columns() {
+        let plain = scalar("SUMX(Sales, RANK(SKIP, Sales))");
+        let derived = scalar("SUMX(Sales, RANK(SKIP, ADDCOLUMNS(Sales, \"Derived\", 1)))");
+        assert_eq!(derived, plain);
+    }
+
+    #[test]
     fn sampling_bounds_rejected_overlap_queries() {
         let mut model = model();
         let mut rows = vec![vec![Scalar::Integer(1), Scalar::Integer(1), Scalar::Blank]];

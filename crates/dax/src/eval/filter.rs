@@ -1300,7 +1300,7 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
         return Err(EvalError::new(format!("{name} did not match any row")));
     }
 
-    let mut filters = ctx.filters.clone();
+    let mut filters = ev.transitioned_filters(ctx);
     if totals {
         // Totals mode drops the column and tuple filters, but the relationship overrides stay:
         // `USERELATIONSHIP` inside the surrounding CALCULATE still names the relationship the
@@ -1369,7 +1369,18 @@ fn lookup(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, totals: boo
             if visible_rows.is_empty() {
                 Ok(Scalar::Blank)
             } else {
-                eval_with(ev, expression, ctx, &filters)
+                // Context transition has already folded the caller's row into the search
+                // coordinates; evaluate without row frames so a measure cannot transition the
+                // caller's row again over those coordinates.
+                let mut inner = Context {
+                    filters: filters.clone(),
+                    rows: Vec::new(),
+                    vars: ctx.vars.clone(),
+                    grouping_scope: ctx.grouping_scope.clone(),
+                    window_filters: ctx.window_filters.clone(),
+                    depth: ctx.depth,
+                };
+                ev.eval(expression, &mut inner)
             }
         }
     }

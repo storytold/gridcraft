@@ -15,7 +15,7 @@
 //! Week periods follow DAX's Sunday-first convention (`STARTOFWEEK`); the optional
 //! `YearEndDate` argument only contributes its month and day, as documented for `TOTALYTD`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::BinaryOp;
 use crate::value::ScalarKey;
@@ -426,34 +426,40 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
         }
         _ => {
             let table = ev.eval_table(expr, ctx)?;
-            let Some(index) = table.lineage else {
-                return Err(EvalError::new("a filter table needs a source table"));
-            };
+            // Recorded origins carry each column's source table, including a lineage-less summary
+            // such as SUMMARIZECOLUMNS(Sales[Category]). Table lineage is only the fallback for a
+            // table that recorded no origins.
             let recorded = table.origins.iter().any(Option::is_some);
-            let mut columns: Vec<usize> = Vec::new();
-            let mut positions: Vec<usize> = Vec::new();
+            let mut by_table: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
             for (position, column) in table.columns.iter().enumerate() {
-                let model_column = match table.column_origin(position) {
-                    Some((origin_table, origin_column)) => (origin_table == index).then_some(origin_column),
-                    None if recorded => None,
-                    None => ev.model().column_index(index, &column.name),
-                };
-                let Some(model_column) = model_column else { continue };
-                columns.push(model_column);
-                positions.push(position);
+                if let Some((origin_table, origin_column)) = table.column_origin(position) {
+                    by_table.entry(origin_table).or_default().push((position, origin_column));
+                } else if !recorded
+                    && let Some(index) = table.lineage
+                    && let Some(model_column) = ev.model().column_index(index, &column.name)
+                {
+                    by_table.entry(index).or_default().push((position, model_column));
+                }
             }
-            for column in &columns {
-                filters.remove_column(index, *column);
+            if by_table.is_empty() {
+                return Err(EvalError::new("a filter table needs a source table"));
             }
-            if columns.len() > 1 {
-                let rows = table
-                    .rows
-                    .iter()
-                    .map(|row| positions.iter().map(|position| ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank))).collect());
-                filters.push_tuples(index, columns, rows)?;
-            } else if let Some((position, column)) = positions.first().zip(columns.first()) {
-                let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
-                filters.set(index, *column, keys);
+            for (index, entries) in by_table {
+                let columns: Vec<usize> = entries.iter().map(|(_, column)| *column).collect();
+                let positions: Vec<usize> = entries.iter().map(|(position, _)| *position).collect();
+                for column in &columns {
+                    filters.remove_column(index, *column);
+                }
+                if columns.len() > 1 {
+                    let rows = table
+                        .rows
+                        .iter()
+                        .map(|row| positions.iter().map(|position| ScalarKey::from(row.get(*position).unwrap_or(&Scalar::Blank))).collect());
+                    filters.push_tuples(index, columns, rows)?;
+                } else if let Some((position, column)) = positions.first().zip(columns.first()) {
+                    let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+                    filters.set(index, *column, keys);
+                }
             }
             Ok(())
         }

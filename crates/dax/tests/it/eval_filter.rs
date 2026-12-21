@@ -2601,4 +2601,13 @@ mod inner {
         let table = eval_table("GROUPCROSSAPPLY(Sales[Region], Sales[ProductKey], \"Mark\", 1)").expect("no auto-exist");
         assert_eq!(table.rows.len(), 6);
     }
+
+    #[test]
+    fn lookup_coordinate_overrides_iterator_row_transition() {
+        for function in ["LOOKUP", "LOOKUPWITHTOTALS"] {
+            let source = format!("ADDCOLUMNS(VALUES(Sales[ProductKey]), \"Pick\", {function}([Total Amount], Sales[ProductKey], 3))");
+            let table = eval_table(&source).expect("lookup");
+            assert_eq!(column(&table, "Pick"), vec![Scalar::Decimal(400.0), Scalar::Decimal(400.0), Scalar::Decimal(400.0)], "{function}");
+        }
+    }
 }
