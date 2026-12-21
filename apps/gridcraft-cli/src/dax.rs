@@ -643,7 +643,7 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
 /// check and the rename is still possible without coordination with other writers.
 #[cfg(target_os = "linux")]
 fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentity>) -> Result<(), String> {
-    use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, openat, renameat, renameat_with, statat};
+    use rustix::fs::{AtFlags, Mode, OFlags, openat, statat};
     use std::os::unix::fs::MetadataExt;
     let target = std::path::Path::new(path);
     let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
@@ -700,20 +700,83 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
         discard();
         return Err(format!("can't write {path}: {error}"));
     }
-    let published = if existing.is_none() {
-        renameat_with(&staging, "out.tmp", &parent, file_name, RenameFlags::NOREPLACE)
-    } else {
-        renameat(&staging, "out.tmp", &parent, file_name)
+    let published = match expected_identity {
+        Some(identity) => publish_existing_bound(&staging, &parent, file_name, identity),
+        None => {
+            publish_fresh_bound(&staging, &parent, file_name).map_err(|error| PublishRejection { message: error.to_string(), cleanup_staging: true })
+        }
     };
     match published {
         Ok(()) => {
-            remove_private_staging(&parent, &staging_name, &staging);
+            // `out.tmp` is gone after a rename, still links the published inode after `linkat`,
+            // and holds the displaced destination after an exchange: unlink it before the rmdir.
+            discard();
             Ok(())
         }
-        Err(error) => {
-            discard();
-            Err(format!("can't write {path}: {error}"))
+        Err(rejection) => {
+            if rejection.cleanup_staging {
+                discard();
+            }
+            Err(format!("can't write {path}: {}", rejection.message))
         }
+    }
+}
+
+/// A refused publication and whether the private staging directory may be discarded. A failed
+/// exchange restore leaves the displaced destination there for recovery, so it is not deleted.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct PublishRejection {
+    message: String,
+    cleanup_staging: bool,
+}
+
+/// Publishes a fresh output without replacing a name another writer claimed. `RENAME_NOREPLACE`
+/// is the fast path; filesystems such as NFS reject every nonzero rename flag, so fall back to a
+/// descriptor-relative `linkat` (which also fails `EEXIST` when the destination is occupied).
+#[cfg(target_os = "linux")]
+fn publish_fresh_bound(staging: &std::os::fd::OwnedFd, parent: &std::os::fd::OwnedFd, file_name: &std::ffi::OsStr) -> rustix::io::Result<()> {
+    use rustix::fs::{RenameFlags, renameat_with};
+    use rustix::io::Errno;
+    match renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::NOREPLACE) {
+        Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP) => link_fresh(staging, parent, file_name),
+        other => other,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn link_fresh(staging: &std::os::fd::OwnedFd, parent: &std::os::fd::OwnedFd, file_name: &std::ffi::OsStr) -> rustix::io::Result<()> {
+    use rustix::fs::{AtFlags, linkat};
+    linkat(staging, "out.tmp", parent, file_name, AtFlags::empty())
+}
+
+/// Replaces an admitted existing destination only if the entry atomically exchanged out is still
+/// that same inode. `renameat2(RENAME_EXCHANGE)` puts the staged file at the destination and the
+/// displaced entry in staging; a mismatch is exchanged back before reporting the conflict, so a
+/// concurrent writer's newer file is not silently overwritten. Where `RENAME_EXCHANGE` is
+/// unsupported, the replacement is refused rather than falling back to an unconditional rename.
+#[cfg(target_os = "linux")]
+fn publish_existing_bound(
+    staging: &std::os::fd::OwnedFd,
+    parent: &std::os::fd::OwnedFd,
+    file_name: &std::ffi::OsStr,
+    expected: FileIdentity,
+) -> Result<(), PublishRejection> {
+    use rustix::fs::{AtFlags, RenameFlags, renameat_with, statat};
+    if let Err(error) = renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE) {
+        return Err(PublishRejection { message: error.to_string(), cleanup_staging: true });
+    }
+    let displaced = statat(staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW);
+    let same = displaced.is_ok_and(|stat| stat.st_mode & 0o170000 == 0o100000 && stat.st_dev == expected.dev && stat.st_ino == expected.ino);
+    if same {
+        return Ok(());
+    }
+    match renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE) {
+        Ok(()) => Err(PublishRejection { message: "the destination was replaced during publication".into(), cleanup_staging: true }),
+        Err(error) => Err(PublishRejection {
+            message: format!("the destination was replaced during publication and could not be restored: {error}"),
+            cleanup_staging: false,
+        }),
     }
 }
 
@@ -1556,6 +1619,75 @@ mod tests {
         assert!(created.is_some(), "a free name is created");
         drop(created);
         assert!(std::fs::read_dir(&directory)?.count() == 2, "only the planted file and the new temporary remain");
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn stage_bytes(staging: &std::os::fd::OwnedFd, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        use rustix::fs::{Mode, OFlags, openat};
+        let fd = openat(
+            staging,
+            "out.tmp",
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_bits_truncate(0o600),
+        )?;
+        let mut file = std::fs::File::from(fd);
+        file.write_all(bytes)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fresh_publication_link_fallback_never_clobbers_a_destination() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-link-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let target = directory.join("book.xlsx");
+        let parent = open_output_parent(&directory)?;
+        let name = std::ffi::OsStr::new("book.xlsx");
+        let (staging, staging_name) = create_private_staging(&parent)?;
+        stage_bytes(&staging, b"new")?;
+        link_fresh(&staging, &parent, name)?;
+        assert_eq!(std::fs::read(&target)?, b"new", "the fallback links a fresh destination");
+        discard_private_temporary(&staging, &parent, &staging_name);
+
+        let (staging, staging_name) = create_private_staging(&parent)?;
+        stage_bytes(&staging, b"other")?;
+        let error = link_fresh(&staging, &parent, name).expect_err("an occupied destination is refused");
+        assert_eq!(error, rustix::io::Errno::EXIST);
+        assert_eq!(std::fs::read(&target)?, b"new", "the occupied destination is untouched");
+        discard_private_temporary(&staging, &parent, &staging_name);
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exchange_existing_publication_refuses_a_concurrently_replaced_destination() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-exchange-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let target = directory.join("book.xlsx");
+        std::fs::write(&target, b"old")?;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+        let parent = open_output_parent(&directory)?;
+        let name = std::ffi::OsStr::new("book.xlsx");
+        let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
+        let expected = FileIdentity { dev: existing.dev, ino: existing.ino };
+        let (staging, staging_name) = create_private_staging(&parent)?;
+        stage_bytes(&staging, b"new")?;
+        let replacement = directory.join("replacement");
+        std::fs::write(&replacement, b"concurrent")?;
+        std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::rename(&replacement, &target)?;
+
+        let error = publish_existing_bound(&staging, &parent, name, expected).expect_err("a changed destination is refused");
+        assert!(error.cleanup_staging, "{error:?}");
+        assert_eq!(std::fs::read(&target)?, b"concurrent", "the concurrent writer's file is restored");
+        discard_private_temporary(&staging, &parent, &staging_name);
+        assert_eq!(std::fs::read(&target)?, b"concurrent", "cleanup keeps the restored destination");
         std::fs::remove_dir_all(&directory)?;
         Ok(())
     }
