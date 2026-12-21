@@ -178,6 +178,7 @@ struct SheetMove {
     old_path: Path,
     new_path: Path,
     moved: Vec<(String, String)>,
+    owned: Vec<(String, String, String, u64)>,
     previous: HashMap<String, Map<String, Json>>,
 }
 
@@ -356,10 +357,12 @@ impl Ctx {
                 .filter(|(k, _)| **k == new_key || k.starts_with(&format!("{new_prefix},")))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
+            let mut owned = Vec::new();
             for (from, to) in &moved {
                 if let Some(entry) = self.cache.remove(from) {
                     for prop in entry.keys() {
                         let fk = format!("{from}::{prop}");
+                        owned.push((from.clone(), to.clone(), prop.clone(), self.cache_gen.get(&fk).copied().unwrap_or(0)));
                         if let Some(g) = self.cache_gen.remove(&fk) {
                             self.cache_gen.insert(format!("{to}::{prop}"), g);
                         }
@@ -370,7 +373,7 @@ impl Ctx {
                     self.cache.entry(to.clone()).or_default().extend(entry);
                 }
             }
-            self.sheet_moves.insert(id, SheetMove { old_path: path.to_vec(), new_path: next.clone(), moved, previous });
+            self.sheet_moves.insert(id, SheetMove { old_path: path.to_vec(), new_path: next.clone(), moved, owned, previous });
             worksheet_new = Some(next);
         }
         if prop == "name"
@@ -836,7 +839,16 @@ impl Ctx {
                 }
                 return Err(OfficeError::new("GeneralException", message));
             }
-            Err(e) => Answer::Failed(e),
+            Err(e) if reply.get("error").is_some() => Answer::Failed(e),
+            Err(e) => {
+                // No `results` array and no host error: the batch's fate is unknown, not a
+                // confirmed rejection.
+                self.finish_renames(&rename_ids, false);
+                for id in &sheet_ids {
+                    self.sheet_moves.remove(id);
+                }
+                return Err(e);
+            }
         };
         let results = match answer {
             Answer::Results(r) => {
@@ -907,18 +919,24 @@ impl Ctx {
                 let rejected: HashSet<(String, String)> = pending.sets.iter().map(|(_, p, prop, _, _)| (key(p), prop.clone())).collect();
                 for id in sheet_ids.iter().rev() {
                     if let Some(m) = self.sheet_moves.remove(id) {
-                        for (old, new) in m.moved.iter().rev() {
-                            if let Some(entry) = self.cache.remove(new) {
-                                for (prop, value) in entry {
-                                    if rejected.contains(&(old.clone(), prop.clone())) {
-                                        continue;
-                                    }
-                                    self.cache.entry(old.clone()).or_default().insert(prop, value);
-                                }
+                        for (old, new, prop, g) in m.owned.iter().rev() {
+                            if rejected.contains(&(old.clone(), prop.clone())) {
+                                continue;
+                            }
+                            let current = self.cache_gen.get(&format!("{new}::{prop}")).copied().unwrap_or(0);
+                            if current != *g {
+                                continue;
+                            }
+                            let value = self.cache.get_mut(new).and_then(|entry| entry.remove(prop));
+                            if let Some(value) = value {
+                                self.cache.entry(old.clone()).or_default().insert(prop.clone(), value);
                             }
                         }
                         for (k, entry) in m.previous {
-                            self.cache.insert(k, entry);
+                            let dest = self.cache.entry(k).or_default();
+                            for (prop, value) in entry {
+                                dest.entry(prop).or_insert(value);
+                            }
                         }
                     }
                 }
