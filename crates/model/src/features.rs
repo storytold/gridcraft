@@ -1189,6 +1189,10 @@ pub struct ChartSeriesFormat {
     pub marker_border_color: Option<[u8; 4]>,
     pub marker_border_width: Option<f32>,
     pub smooth: Option<bool>,
+    /// The series' smoothing before an override was applied, so clearing the override restores
+    /// the imported native value instead of the overwritten one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth_base: Option<bool>,
     /// Effects written into the series' `a:effectLst`.
     #[serde(default, skip_serializing_if = "ChartEffects::is_default")]
     pub effects: ChartEffects,

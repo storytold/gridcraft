@@ -786,6 +786,13 @@ pub(crate) fn from_dml_chart(
         pivot,
         format,
     };
+    // Restore the base smoothing recorded beside an override; native `c:smooth` only carried
+    // the override value.
+    for (index, series) in ch.series.iter_mut().enumerate() {
+        if let Some(base) = ch.format.series.get(&index).and_then(|style| style.smooth_base) {
+            series.smooth = base;
+        }
+    }
     // Series of one family are one chart; series of other families make a combination chart.
     ch.set_drawn_kinds(&drawn, first_kind);
     (ch, caches)
@@ -1101,8 +1108,11 @@ fn read_format(
     merge_native_text(&mut format, root, plot, pictures, primary, scatter_axes);
     // `base_fill_color` is a persistence marker for the base series colour, consumed while
     // reading; the in-memory series format only carries the active override.
-    for style in format.series.values_mut() {
+    for (index, style) in format.series.iter_mut() {
         style.base_fill_color = None;
+        // Native smoothing merges into a rebuilt spec; keep the base recorded beside the
+        // override so clearing the override can restore it.
+        style.smooth_base = custom_series.get(index).and_then(|stored| stored.smooth_base);
     }
     sanitize_chart_format(&mut format);
     format
@@ -4170,6 +4180,14 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
 
 /// Chart part XML for a model chart on sheet `si`, writing picture-fill media through `sink`.
 pub(crate) fn write_chart_with_media(wb: &Workbook, si: usize, ch: &Chart, book_name: &str, sink: &mut dyn PictureSink) -> String {
+    // Record each series' base smoothing beside its override before the format extension is
+    // serialized, so reopening can still restore it after native `c:smooth` carries the override.
+    let mut owned = ch.clone();
+    let bases: Vec<bool> = owned.series.iter().map(|series| series.smooth).collect();
+    for (index, style) in owned.format.series.iter_mut() {
+        style.smooth_base = bases.get(*index).copied();
+    }
+    let ch = &owned;
     let mut sink = TrackingSink { inner: sink, written: std::collections::HashSet::new() };
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><c:roundedCorners val=\"0\"/>",

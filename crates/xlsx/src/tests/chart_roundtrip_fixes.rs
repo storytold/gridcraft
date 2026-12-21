@@ -226,3 +226,12 @@ fn an_explicit_native_series_no_fill_is_preserved() {
         "a native noFill becomes an explicit transparent override instead of being dropped"
     );
 }
+
+#[test]
+fn a_stored_smooth_base_survives_an_overriding_native_smooth() {
+    let series = r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:smooth val="0"/><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser>"#;
+    let xml = chart_xml("", series, Some(r#"{"series":{"0":{"smooth":false,"smooth_base":true}}}"#));
+    let chart = read(&xml);
+    assert_eq!(chart.series[0].smooth, true, "the stored base is restored");
+    assert_eq!(chart.format.series.get(&0).and_then(|style| style.smooth), Some(false), "the override stays an override");
+}
