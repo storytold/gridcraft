@@ -2464,6 +2464,33 @@ mod tests {
     }
 
     #[test]
+    fn recording_started_on_another_workbook_registers_with_an_open_group() {
+        let (path, dir) = write_model("open-group-other-workbook-recording", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        let before = s.dax_model.clone();
+        let group_doc = s.doc().expect("document A").uid;
+        let token = s.group_begin("Group on A").expect("group on A");
+        s.new_workbook();
+        s.start_recording();
+        let a_index = s.document_index(group_doc).expect("A still open");
+        s.set_active(a_index);
+        s.execute("dataModel.addMeasure", json!({"name": "Extra", "formula": "1", "table": "Sales"})).expect("edit on A");
+        let a_index = s.document_index(group_doc).expect("A still open");
+        s.close_document(a_index);
+        s.group_rollback(token).expect("rollback closed group A");
+        let recording = s.stop_recording().expect("recording started on B");
+        assert!(
+            recording.steps.iter().all(|step| step.id != "dataModel.addMeasure"),
+            "the group on A owns the recorder started while another workbook was active: {:?}",
+            recording.steps
+        );
+        assert_eq!(s.dax_model, before, "the group's model edit reverted");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn consuming_a_retained_group_keeps_a_successor_attachments_retained_group() {
         use crate::{DocState, Trust};
         use gridcraft_model::Workbook;

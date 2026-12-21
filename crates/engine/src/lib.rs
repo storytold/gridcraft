@@ -1326,9 +1326,8 @@ impl Session {
     pub fn start_recording(&mut self) {
         self.recorder = Some(record::Recorder::default());
         let generation = self.recorder.as_ref().map(|recorder| recorder.mark().0);
-        let active_doc = self.docs.get(self.active).map(|doc| doc.uid);
         if let Some(generation) = generation {
-            for group in self.groups.iter_mut().filter(|group| Some(group.doc) == active_doc) {
+            for group in self.groups.iter_mut() {
                 if !group.owned_recordings.contains(&generation) {
                     group.owned_recordings.push(generation);
                 }
