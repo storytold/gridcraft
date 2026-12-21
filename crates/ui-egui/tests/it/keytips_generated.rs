@@ -2692,6 +2692,13 @@ fn keytip_ww_() {
 }
 
 #[test]
+fn keytip_wy_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "WY", false);
+    assert!(h.state().message.is_some() || h.state().toast.is_some(), "WY must invoke view.chat and surface its missing-params error");
+}
+
+#[test]
 fn keytip_jam_() {
     let mut h = harness(blank());
     sequence(&mut h, "JAM", false);
@@ -3096,7 +3103,7 @@ fn keytip_q_() {
 
 #[test]
 fn generated_test_count_matches_the_table() {
-    const EXPECTED: usize = 414;
+    const EXPECTED: usize = 415;
     assert_eq!(gridcraft_ui_egui::keytips::keytip_table::SEQUENCES.len(), EXPECTED);
 }
 

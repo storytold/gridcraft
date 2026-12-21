@@ -209,7 +209,7 @@ fn valid_ms(n: i64) -> bool {
 }
 
 fn json_ms(v: &Json) -> Option<i64> {
-    let n = v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0 && f.abs() < 9.0e15).map(|f| f as i64))?;
+    let n = v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0 && f.abs() <= MAX_MS as f64).map(|f| f as i64))?;
     valid_ms(n).then_some(n)
 }
 

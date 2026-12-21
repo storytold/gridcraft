@@ -88,10 +88,11 @@ impl Ribbon {
 
     /// A control id not in use yet: `prefix1`, `prefix2`…
     pub fn fresh_id(&self, prefix: &str) -> String {
+        let used: std::collections::HashSet<&str> = self.ids().collect();
         let mut n = 1usize;
         loop {
             let id = format!("{prefix}{n}");
-            if !self.ids().any(|x| x == id) {
+            if !used.contains(id.as_str()) {
                 return id;
             }
             n = n.saturating_add(1);

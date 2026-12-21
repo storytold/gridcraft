@@ -174,7 +174,7 @@ The API is there in every mode, with or without a host. Opening a workbook, hand
 [craft-live](https://github.com/sirmmo/craft-live) (a WOPI editor Nextcloud Office uses in place
 of Collabora) serves this same bundle and frames it with `index.html#craft-live=1&…`; the app
 then edits the Nextcloud file live with everyone who has it open
-([docs/collab.md](../../docs/collab.md#in-nextcloud-craft-live)). To build what craft-live serves:
+([docs/collab.md](https://github.com/storytold/gridcraft/blob/main/docs/collab.md#in-nextcloud-craft-live)). To build what craft-live serves:
 
 ```sh
 rustup target add wasm32-unknown-unknown
