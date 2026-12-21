@@ -777,10 +777,6 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let nf = n as f64;
     let x_bar: Vec<f64> = if constant { xs.iter().map(|column| mean_without_overflow(column, nf)).collect() } else { vec![0.0; k] };
     let y_bar = if constant { mean_without_overflow(y, nf) } else { 0.0 };
-    // Scale Y inside the normal equations too: a tiny predictor cross-product can stay
-    // representable while `di * y_centered` underflows to zero.
-    let y_magnitude = y.iter().map(|value| (value - y_bar).abs()).fold(0.0, f64::max);
-    let y_scale = if y_magnitude.is_finite() && y_magnitude > 0.0 { y_magnitude } else { 1.0 };
     let magnitudes: Vec<f64> = xs
         .iter()
         .enumerate()
@@ -789,12 +785,10 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let mut scales = vec![1.0; k];
     for (column, magnitude) in magnitudes.iter().copied().enumerate() {
         if magnitude.is_finite() && magnitude > 0.0 {
-            let squared = magnitude * magnitude;
-            // Scale before squaring when the cross-product would overflow or lose its range to
-            // subnormal underflow; the zero pivot check still identifies constant predictors.
-            if !squared.is_finite() || squared < f64::MIN_POSITIVE {
-                scales[column] = magnitude;
-            }
+            // Normalize every predictor by its own centered magnitude: the cross-product is then
+            // O(1), while multiplying back preserves mixed-magnitude Y contributions that a
+            // single global Y scale would flush to zero.
+            scales[column] = magnitude;
         }
     }
     let build_normal = |scales: &[f64]| -> (Vec<Vec<f64>>, Vec<f64>) {
@@ -809,7 +803,7 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
                     (values.get(index).copied().unwrap_or(0.0) - x_bar.get(column).copied().unwrap_or(0.0)) / scale
                 })
                 .collect();
-            let y_centered = (y_value - y_bar) / y_scale;
+            let y_centered = y_value - y_bar;
             for (i, di) in centered.iter().enumerate() {
                 if let Some(total) = xty.get_mut(i) {
                     *total += di * y_centered;
@@ -846,10 +840,9 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             (0..k).map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or(0.0)).sum()
         })
         .collect();
-    let slopes: Vec<f64> = scaled_slopes.iter().zip(&scales).map(|(slope, scale)| slope * y_scale / scale).collect();
+    let slopes: Vec<f64> = scaled_slopes.iter().zip(&scales).map(|(slope, scale)| slope / scale).collect();
     let scaled_means: Vec<f64> = x_bar.iter().zip(&scales).map(|(mean, scale)| mean / scale).collect();
-    let intercept =
-        if constant { y_bar - y_scale * scaled_slopes.iter().zip(&scaled_means).map(|(slope, mean)| slope * mean).sum::<f64>() } else { 0.0 };
+    let intercept = if constant { y_bar - scaled_slopes.iter().zip(&scaled_means).map(|(slope, mean)| slope * mean).sum::<f64>() } else { 0.0 };
     // Accumulate a scaled residual norm: squaring residuals around 1e-200 underflows to zero even
     // though the standard error is representable, so keep the scale separate from the normalized
     // sum and rebuild the standard error from both.

@@ -721,6 +721,24 @@ mod inner {
     }
 
     #[test]
+    fn addmissingitems_restores_independent_rollup_dimension_subtotals() {
+        let table = eval_table(
+            "ADDMISSINGITEMS(Sales[Region], Sales[Product], \
+             SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"R\"), ROLLUPADDISSUBTOTAL(Sales[Product], \"P\"), \"Amount\", BLANK()), \
+             ROLLUPISSUBTOTAL(Sales[Region], [R]), ROLLUPISSUBTOTAL(Sales[Product], [P]))",
+        )
+        .expect("independent rollup subtotals");
+        assert!(
+            table
+                .rows
+                .iter()
+                .any(|row| row[0].is_blank() && row[1] == text("Widget") && row[2] == Scalar::Boolean(true) && row[3] == Scalar::Boolean(false)),
+            "the Product-only subtotal must be restored: {:?}",
+            table.rows
+        );
+    }
+
+    #[test]
     fn addmissingitems_marks_rollup_subtotal_columns() {
         let table = eval_table(
             "ADDMISSINGITEMS(Sales[Region], SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"IsRegionTotal\"), \"Amount\", \

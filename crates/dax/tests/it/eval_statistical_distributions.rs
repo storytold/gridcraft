@@ -55,6 +55,19 @@ mod inner {
                     ],
                 },
                 ModelTable {
+                    name: "Mixed".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Decimal(0.0), Scalar::Decimal(1e150)],
+                        vec![Scalar::Decimal(0.0), Scalar::Decimal(-1e150)],
+                        vec![Scalar::Decimal(1e-100), Scalar::Decimal(1e-180)],
+                        vec![Scalar::Decimal(-1e-100), Scalar::Decimal(-1e-180)],
+                    ],
+                },
+                ModelTable {
                     name: "Steep".into(),
                     columns: vec![
                         ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
@@ -323,6 +336,13 @@ mod inner {
         let table = eval_table("LINEST(Tiny[Y], Tiny[X])").expect("LINEST evaluates");
         let slope = cell(&table, "Slope1");
         assert!(slope.is_finite() && slope > 1.0e150, "a small-unit predictor must not be dropped, got {slope}");
+    }
+
+    #[test]
+    fn linest_preserves_mixed_magnitude_responses() {
+        let table = eval_table("LINEST(Mixed[Y], Mixed[X])").expect("LINEST evaluates");
+        let slope = cell(&table, "Slope1");
+        assert!(slope.is_finite() && (slope / 1e-80 - 1.0).abs() < 1e-9, "mixed-magnitude slope = {slope}");
     }
 
     #[test]

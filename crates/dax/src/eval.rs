@@ -2804,10 +2804,12 @@ impl<'a> Evaluator<'a> {
             {
                 // DAX boolean filters accept every comparison operator, not just equality. The
                 // column may be on either side; reverse the operator when it is on the right.
-                let (table, column, value_expr, comparison) = match (&**left, &**right) {
-                    (BoundExpr::Column { table, column }, value) => (*table, *column, value, *op),
-                    (value, BoundExpr::Column { table, column }) => (*table, *column, value, reverse_comparison(*op)),
-                    _ => return Err(EvalError::new("CALCULATE filter must compare a column")),
+                let (table, column, value_expr, comparison) = if let Some((table, column)) = self.resolve_column(left) {
+                    (table, column, &**right, *op)
+                } else if let Some((table, column)) = self.resolve_column(right) {
+                    (table, column, &**left, reverse_comparison(*op))
+                } else {
+                    return Err(EvalError::new("CALCULATE filter must compare a column"));
                 };
                 let value = self.eval(value_expr, ctx)?;
                 // Build candidates without the target column's current filter: a CALCULATE filter
@@ -2831,7 +2833,7 @@ impl<'a> Evaluator<'a> {
                 // is the membership set, and the filter keeps the rows whose column value is a
                 // member — the same per-row truth `IN` and the other comparison operators apply,
                 // so a number matches across variants and text ignores case.
-                let BoundExpr::Column { table, column } = &**left else {
+                let Some((table, column)) = self.resolve_column(left) else {
                     return Err(EvalError::new("CALCULATE filter must compare a column"));
                 };
                 let members = self.eval_table(right, ctx)?;
@@ -2839,13 +2841,13 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("CALCULATE filter IN needs a single-column table"));
                 }
                 let keys: BTreeSet<ScalarKey> = self
-                    .table(*table, &FilterContext::default())
-                    .column(*column)
+                    .table(table, &FilterContext::default())
+                    .column(column)
                     .into_iter()
                     .filter(|candidate| members.rows.iter().any(|row| row.first().is_some_and(|member| in_equals(member, candidate))))
                     .map(|candidate| ScalarKey::from(&candidate))
                     .collect();
-                Ok(vec![FilterOp::Scalar { table: *table, column: *column, keys }])
+                Ok(vec![FilterOp::Scalar { table, column, keys }])
             }
             BoundExpr::Call { spec, args } if spec.name == "USERELATIONSHIP" || spec.name == "CROSSFILTER" => {
                 let (overrides, selected) = self.resolve_relationship_modifier(spec.name, args)?;
@@ -2899,13 +2901,10 @@ impl<'a> Evaluator<'a> {
                     // Relationship overrides are not filters and stay in place.
                     return Ok(vec![FilterOp::ClearAll]);
                 }
-                if args.first().is_some_and(|arg| matches!(arg, BoundExpr::Column { .. })) {
+                if args.first().is_some_and(|arg| self.resolve_column(arg).is_some()) {
                     // ALL(column)/REMOVEFILTERS(column) clears only the named columns' filters,
                     // including the column's part in a multi-column filter of that table.
-                    let columns = args.iter().filter_map(|arg| match arg {
-                        BoundExpr::Column { table, column } => Some((*table, *column)),
-                        _ => None,
-                    });
+                    let columns = args.iter().filter_map(|arg| self.resolve_column(arg));
                     return Ok(vec![FilterOp::RemoveColumns(columns.collect())]);
                 }
                 if let Some(BoundExpr::Table(table)) = args.first() {

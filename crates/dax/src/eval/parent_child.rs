@@ -198,7 +198,8 @@ pub(crate) struct ParentScratchState {
 impl ParentScratchState {
     /// The ID weight of the hierarchy maps parked in this state.
     pub(crate) fn weight(&self) -> usize {
-        self.entries.iter().map(|(_, outcome)| outcome_weight(outcome)).sum()
+        self.entries.iter().map(|(_, outcome)| outcome_weight(outcome)).sum::<usize>()
+            + self.cycles.values().map(|cycles| cycles.len()).sum::<usize>()
     }
 
     /// Releases successful map entries (including oversized first maps) while keeping the
@@ -215,6 +216,7 @@ impl ParentScratchState {
             }
         });
         self.dropped.extend(dropped);
+        self.cycles.clear();
     }
 
     pub(crate) fn has_dropped_maps(&self) -> bool {
