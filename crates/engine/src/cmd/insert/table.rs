@@ -488,7 +488,6 @@ pub(crate) fn clear_table_filter(cx: &mut Ctx, si: usize, ti: usize) {
         if let Some(e) = sh.rows.get_mut(row)
             && e.hidden
             && !e.manual
-            && !e.advanced
         {
             e.filtered = true;
         }
