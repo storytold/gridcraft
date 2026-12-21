@@ -260,7 +260,13 @@ fn ear_clip(points: &[[f32; 2]], poly: &[usize], eps: f32, strict: bool) -> Opti
 fn is_ear(points: &[[f32; 2]], remaining: &[usize], (a, b, c): (usize, usize, usize), eps: f32, strict: bool) -> bool {
     let (pa, pb, pc) = (points[a], points[b], points[c]);
     // Reflex and collinear corners are never ears (the polygon was made counter-clockwise).
-    if cross(pa, pb, pc) <= eps {
+    // Scale the convexity tolerance by the shortest local edge: a global area epsilon rejects
+    // genuine thin ears on shapes such as a 100 x 0.1 frame.
+    let edge = ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2))
+        .min((pb[0] - pc[0]).powi(2) + (pb[1] - pc[1]).powi(2))
+        .min((pc[0] - pa[0]).powi(2) + (pc[1] - pa[1]).powi(2));
+    let local_eps = eps.min(1e-6 * edge);
+    if cross(pa, pb, pc) <= local_eps {
         return false;
     }
     let covers = |j: usize| {
