@@ -363,6 +363,24 @@ impl SheetApp {
             self.synthetic_pending = false;
             self.synthetic_injected_at_pass = None;
         }
+        // Links clicked while the widgets above render are queued in this pass's output; forward
+        // them before `end_pass` takes the commands.
+        if let Some(open_url) = &self.services.open_url {
+            let urls: Vec<String> = ctx.output_mut(|o| {
+                let mut urls = Vec::new();
+                o.commands.retain(|c| match c {
+                    egui::OutputCommand::OpenUrl(u) => {
+                        urls.push(u.url.clone());
+                        false
+                    }
+                    _ => true,
+                });
+                urls
+            });
+            for u in urls {
+                open_url(&u);
+            }
+        }
     }
 
     /// Current selection's top-left cell text as A1 (for the Name Box).

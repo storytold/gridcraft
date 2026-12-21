@@ -103,7 +103,9 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                             tabs.push(name);
                         }
                     }
-                    if !tabs.contains(&app.ui.ribbon_tab.as_str()) {
+                    if let Some(tab) = tabs.iter().find(|t| t.eq_ignore_ascii_case(&app.ui.ribbon_tab)) {
+                        app.ui.ribbon_tab = tab.to_string();
+                    } else {
                         app.ui.ribbon_tab = "Home".to_string();
                     }
                     for tab in tabs {

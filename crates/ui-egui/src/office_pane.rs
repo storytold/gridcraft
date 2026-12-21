@@ -594,7 +594,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         || app.message.is_some()
         || app.plugin_dialog.is_some()
         || app.macros.question.is_some()
-        || app.chat.confirm_clear
+        || (crate::chat_ui::open(app) && app.chat.confirm_clear)
         || crate::developer_ui::windows_open(app);
     let current = app.office.open.get(app.office.current).cloned();
     let Some(pane) = current else {

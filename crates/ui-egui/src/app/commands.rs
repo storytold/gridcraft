@@ -33,6 +33,9 @@ impl SheetApp {
         {
             return Err("Save or discard the module edits in the Visual Basic editor before closing this workbook.".into());
         }
+        if id == "file.open" {
+            self.settle_drafts()?;
+        }
         if id == "file.open"
             && !self.chat_composer.draft.trim().is_empty()
             && self.session.documents().len() == 1

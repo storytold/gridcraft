@@ -1315,7 +1315,7 @@ impl LiveClient {
             }
             _ => {}
         }
-        self.local_dirty = matches!(self.phase, Phase::Live | Phase::Closing) && self.has_unsaved_changes(s);
+        self.local_dirty = self.link != Link::Open && matches!(self.phase, Phase::Live | Phase::Closing) && self.has_unsaved_changes(s);
         changed || !self.actions.is_empty()
     }
 

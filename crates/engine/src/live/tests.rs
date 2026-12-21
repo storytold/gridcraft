@@ -480,7 +480,7 @@ fn the_fragment_is_read_as_craft_live_writes_it() {
     assert_eq!((v.name.as_str(), v.format.as_str()), ("Book.xlsx", "xlsx"));
     // The shell's config: the same object (`seed` a boolean, `user` an object).
     let j = LiveConfig::from_json(
-        &json!({"ws": "ws://l/ws/r", "room": "r", "token": "t", "seed": false, "user": {"id": "u", "name": "N"}, "name": "a/b/Plan.ods"}),
+        &json!({"ws": "wss://l/ws/r", "room": "r", "token": "t", "seed": false, "user": {"id": "u", "name": "N"}, "name": "a/b/Plan.ods"}),
     )
     .unwrap();
     assert_eq!((j.name.as_str(), j.format.as_str()), ("Plan.ods", "ods"));
