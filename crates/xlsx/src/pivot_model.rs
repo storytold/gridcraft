@@ -1296,6 +1296,15 @@ fn without_comments(text: &str) -> String {
     String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
 }
 
+/// The closing/opening flag, local name, and end offset of the tag at `start`.
+fn tag_info(text: &str, start: usize) -> Option<(bool, String, usize)> {
+    let rest = text.get(start + 1..)?;
+    let (closing, rest) = if let Some(rest) = rest.strip_prefix('/') { (true, rest) } else { (false, rest) };
+    let name_end = rest.find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
+    let name = rest.get(..name_end)?.to_string();
+    Some((closing, name, tag_end(text, start)?))
+}
+
 /// The byte offset of the `>` that closes the tag starting at `start`, ignoring quoted attributes.
 fn tag_end(text: &str, start: usize) -> Option<usize> {
     let mut quote = None;
@@ -1329,16 +1338,22 @@ fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
         .0;
     let name_end = blind.get(open + 1..)?.find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
     let name = blind.get(open + 1..open + 1 + name_end)?.to_string();
-    let close = format!("</{name}");
-    let mut search = 0;
-    while let Some(relative) = blind.get(search..).and_then(|rest| rest.find(&close)) {
+    let root_end = tag_end(&blind, open)?;
+    let mut depth = 0usize;
+    let mut search = root_end + 1;
+    while let Some(relative) = blind.get(search..).and_then(|rest| rest.find('<')) {
         let start = search + relative;
-        let after = start + close.len();
-        if blind.get(after..).is_some_and(|rest| rest.trim_start().starts_with('>')) {
-            text.insert_str(start, addition);
-            return Some(text);
+        let Some((closing, tag, end)) = tag_info(&blind, start) else { break };
+        if closing && tag == name {
+            if depth == 0 {
+                text.insert_str(start, addition);
+                return Some(text);
+            }
+            depth -= 1;
+        } else if !closing && tag == name && !blind.get(start..=end).is_some_and(|tag| tag.trim_end().ends_with("/>")) {
+            depth += 1;
         }
-        search = after;
+        search = end + 1;
     }
     let tag_end = tag_end(&blind, open)?;
     if !blind.get(..=tag_end)?.trim_end().ends_with("/>") {
