@@ -470,6 +470,11 @@ fn merge_ink_data(into: &mut crate::ink_sheet::InkSheetData, record_bytes: &mut 
             return Err(IoError::Format(format!("the workbook's ink sheets hold conflicting traces for stroke {key}")));
         }
     }
+    for key in from.ink.keys() {
+        if into.traces.contains_key(key) && !from.traces.contains_key(key) {
+            return Err(IoError::Format(format!("the workbook's ink sheets hold metadata and a trace separately for stroke {key}")));
+        }
+    }
     let mut bytes: usize = into.textures.iter().map(|t| t.data.len()).sum();
     for texture in from.textures {
         if into.textures.iter().any(|t| t.id == texture.id) {
