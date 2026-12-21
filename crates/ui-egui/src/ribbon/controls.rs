@@ -209,11 +209,18 @@ fn combo_head(ui: &mut Ui, text: Option<(&mut String, egui::Id)>, open_now: bool
 }
 
 /// The rows of a combo popup. Returns the pick, the highlighted position, and the value at that
-/// position if the user navigated to it.
-fn combo_rows(ui: &mut Ui, head: ComboHead, items: &[(&str, &str)], row_w: f32) -> (Option<String>, i32, Option<String>) {
+/// position if the user navigated to it. `reveal` asks for the highlighted row to be scrolled
+/// into view on this pass only: a rematch under an open popup moved the selection, possibly
+/// below the visible rows, and unchanged passes must not force the scroll position.
+fn combo_rows(ui: &mut Ui, head: ComboHead, items: &[(&str, &str)], row_w: f32, reveal: bool) -> (Option<String>, i32, Option<String>) {
     let ComboHead { filtered, mut sel, down, up, enter } = head;
     let mut picked = None;
     let mut navigated = (down || up) && !filtered.is_empty();
+    // A pointer resting over a row is not navigation: the hover may move the highlight only
+    // on a pass where the pointer actually moved, and an arrow key in the same pass wins —
+    // without this, the row under a stationary pointer takes the highlight back from the
+    // arrow on the very pass the arrow moved it, and is stored as if the user had chosen it.
+    let pointer_moved = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
     if enter && !filtered.is_empty() {
         let idx = filtered[sel.clamp(0, filtered.len() as i32 - 1) as usize];
         picked = Some(items[idx].0.to_string());
@@ -221,14 +228,18 @@ fn combo_rows(ui: &mut Ui, head: ComboHead, items: &[(&str, &str)], row_w: f32) 
     for (pos, i) in filtered.iter().enumerate() {
         let (value, disp) = items[*i];
         let row = ui.add(egui::Button::selectable(pos as i32 == sel, egui::RichText::new(disp)).min_size(vec2(row_w, 20.0)));
-        if (down || up) && pos as i32 == sel && !ui.clip_rect().contains_rect(row.rect) {
-            row.scroll_to_me(Some(if down { egui::Align::Max } else { egui::Align::Min }));
+        if pos as i32 == sel && !ui.clip_rect().contains_rect(row.rect) {
+            if down || up {
+                row.scroll_to_me(Some(if down { egui::Align::Max } else { egui::Align::Min }));
+            } else if reveal {
+                row.scroll_to_me(None);
+            }
         }
         let clicked = row.clicked();
         if clicked {
             picked = Some(value.to_string());
         }
-        if clicked || row.hovered() {
+        if clicked || (pointer_moved && !down && !up && row.hovered()) {
             sel = pos as i32;
             navigated = true;
         }
@@ -309,9 +320,15 @@ fn combo_popup(
         egui::Popup::open_id(ui.ctx(), popup_id);
     }
     let open_now = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let was_open = st.was_open;
+    let sel_before = st.sel;
     if sync_open_combo(&mut st, items, current_value, open_now) {
         ui.ctx().request_repaint();
     }
+    // A rematch under an already-open popup can move the selection below the visible rows
+    // (the current font arriving after the standard names): reveal its row on this pass.
+    // A fresh open is not a rematch — its reset does not scroll.
+    let reveal = was_open && open_now && st.sel != sel_before;
     // Below `under` and as wide as it, or below the anchor itself.
     let mut field = anchor.clone();
     if let Some(r) = under {
@@ -332,12 +349,12 @@ fn combo_popup(
     let shown = if filter {
         menu.show_ui_with_header(
             |ui| combo_head(ui, Some((&mut st.text, text_id)), open_now, sel0, items),
-            |ui, head| combo_rows(ui, head, items, row_w),
+            |ui, head| combo_rows(ui, head, items, row_w, reveal),
         )
     } else {
         menu.show_ui(|ui| {
             let head = combo_head(ui, None, open_now, sel0, items);
-            combo_rows(ui, head, items, row_w)
+            combo_rows(ui, head, items, row_w, reveal)
         })
     };
     let mut result = ComboResult::None;
@@ -750,5 +767,65 @@ mod combo_popup_tests {
         });
         h.run_steps(2);
         assert_eq!(h.state().picked.as_deref(), Some("Calibri"), "Enter applies the navigated row at its new position, not Beta at its stale one");
+    }
+
+    #[test]
+    fn a_resting_pointer_does_not_take_the_highlight_back_from_the_arrow_keys() {
+        // The pointer comes to rest over Calibri, which highlights it; an ArrowDown with no
+        // pointer movement must then move the highlight to Tahoma and keep it there, so
+        // Enter applies Tahoma — before the fix, the hovered row took the highlight back
+        // on the same pass the arrow moved it, and Enter applied Calibri.
+        let mut h = combo_harness(&["Arial", "Calibri", "Tahoma"], "Arial");
+        h.query_by_label("Calibri").expect("the open popup draws its rows").hover();
+        h.run_steps(2);
+        assert_eq!(h.state().picked, None);
+
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().picked, None, "arrowing to a row does not apply it");
+
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().picked.as_deref(), Some("Tahoma"), "Enter applies the row the arrow reached, not the row under the resting pointer");
+    }
+
+    #[test]
+    fn a_rematch_under_the_open_combo_scrolls_the_current_font_into_view() {
+        // Seventeen standard names fill more than the nine visible rows, and the current
+        // font is not among them. When the scan lands and appends it, the rematch selects
+        // its row at the end of the list — the popup must scroll that row into view, not
+        // leave the highlight on a row the user cannot see.
+        let standard = ["F01", "F02", "F03", "F04", "F05", "F06", "F07", "F08", "F09", "F10", "F11", "F12", "F13", "F14", "F15", "F16", "F17"];
+        let mut h = combo_harness(&standard, "Zebra");
+        let first = h.query_by_label("F01").expect("the open popup draws its rows").rect();
+        let second = h.query_by_label("F02").expect("the open popup draws its rows").rect();
+        let pitch = second.top() - first.top();
+        assert!(pitch > 0.0, "the rows are laid out top to bottom");
+
+        let mut grown = standard.to_vec();
+        grown.push("Zebra");
+        h.state_mut().values = grown.iter().map(|v| v.to_string()).collect();
+        // Let the scroll settle: the reveal is requested once, on the rematch pass, and the
+        // scroll area animates towards it over the following passes.
+        h.run_steps(60);
+
+        let zebra = h.query_by_label("Zebra").expect("the grown list is what the popup now shows").rect();
+        assert!(
+            zebra.top() >= first.top() - 1.0 && zebra.bottom() <= first.top() + 10.0 * pitch,
+            "the rematched row is inside the visible band: first row at {first:?}, Zebra at {zebra:?}"
+        );
+        assert_eq!(h.state().picked, None, "scrolling to the row does not apply it");
     }
 }
