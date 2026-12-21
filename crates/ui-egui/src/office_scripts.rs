@@ -371,7 +371,12 @@ fn runtime_row(app: &mut SheetApp, ui: &mut Ui) {
             if ui.button(lang.tr("Download Bun…")).clicked() {
                 download_bun(app);
             }
-            if app.services.import_bun.is_some() && ui.button(lang.tr("Import Bun…")).clicked() {
+            if app.services.import_bun.is_some()
+                && ui
+                    .button(lang.tr("Import Bun…"))
+                    .on_hover_text("The chosen executable is run once, with a cleared environment, to verify it as Bun.")
+                    .clicked()
+            {
                 import_bun(app);
             }
             if ui.button(lang.tr("Check Again")).clicked() {

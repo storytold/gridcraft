@@ -512,7 +512,11 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         }
         "app.save" => wrap(app.run("file.save", json!({"path": s("path")}))),
         "app.quit" => {
-            // Programmatic calls never open dialogs: quitting from here doesn't ask about unsaved work.
+            // Programmatic calls never open dialogs: quitting from here doesn't ask about unsaved
+            // work. A script draft exists only in memory, so it must be settled first.
+            if app.office_scripts.dirty {
+                return err("Save or discard the Office Scripts draft before quitting.".to_string());
+            }
             app.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ok(Json::Null)
