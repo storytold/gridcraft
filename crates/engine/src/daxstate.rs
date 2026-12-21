@@ -401,7 +401,9 @@ impl Writes {
             if let Some(stamps) = self.layout_children.remove(&change.write) {
                 for (_, id) in stamps {
                     self.blocked.remove(&id);
-                    self.deferred.remove(&id);
+                    if let Some(waiting) = self.deferred.remove(&id) {
+                        released.extend(waiting);
+                    }
                     self.history.remove(&id);
                 }
             }
