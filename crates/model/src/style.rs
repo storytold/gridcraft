@@ -476,6 +476,10 @@ pub struct CustomTableStyle {
     /// The style may be applied to a PivotTable (`pivot`, on unless the file turns it off).
     pub pivot: bool,
     pub elements: Vec<(String, u32)>,
+    /// How many lines or columns a stripe part (`firstRowStripe`, `secondColumnStripe`, …) covers,
+    /// for each stripe the file gives a size other than 1.
+    #[serde(default)]
+    pub stripe_sizes: Vec<(String, u32)>,
 }
 
 impl CustomTableStyles {
@@ -492,7 +496,7 @@ impl CustomTableStyles {
             indexed.push((kind, formats.len() as u32));
             formats.push(format);
         }
-        Arc::make_mut(&mut self.styles).push(CustomTableStyle { name: name.into(), pivot, elements: indexed });
+        Arc::make_mut(&mut self.styles).push(CustomTableStyle { name: name.into(), pivot, elements: indexed, stripe_sizes: Vec::new() });
     }
 
     /// Whether both hold the same lists, with no copy made between them.
@@ -525,6 +529,11 @@ impl CustomTableStyles {
     /// The style named `name` that may be applied to a PivotTable.
     pub fn pivot_style(&self, name: &str) -> Option<&CustomTableStyle> {
         self.styles.iter().find(|s| s.pivot && s.name == name)
+    }
+
+    /// How many lines or columns `style`'s stripe part `kind` covers (1 unless the file says more).
+    pub fn stripe_size(style: &CustomTableStyle, kind: &str) -> u32 {
+        style.stripe_sizes.iter().find(|(k, _)| k == kind).map_or(1, |(_, n)| *n)
     }
 
     /// The format of `style`'s part named `kind`, if the style sets one.

@@ -3,6 +3,7 @@ use super::{
     BorderLine, BorderStyle, Color, Fill, HAlign, HashMap, MAX_COLS, MAX_OUTPUT_CELLS, MAX_ROWS, NumFmt, PivotDataCell, PivotField, PivotLayout,
     PivotTable, Style, Value,
 };
+use gridcraft_model::CustomTableStyles;
 
 // ---------------------------------------------------------------- output
 
@@ -480,11 +481,12 @@ pub(super) fn cell_style(lk: &Look, rk: RowKind, cell: &OutCell, last_header: bo
     s
 }
 
-/// A report cell in a custom style from the file: the style's whole-table format, then the format
-/// of the cell's part over it (what the part states wins, a bold turned off too). A part the style
-/// doesn't set stays plain, as in Excel; the report filters take no whole-table format. The
-/// layout's alignment, indent and number format are kept.
-pub(super) fn custom_cell_style(cs: &CustomParts, rk: RowKind, col: usize, laid: Style) -> Style {
+/// A report cell in a custom style from the file: the style's whole-table format, then its column
+/// and row stripes on a body line, then the format of the cell's part over it (what the part states
+/// wins, a bold turned off too). A part the style doesn't set stays plain, as in Excel; the report
+/// filters take no whole-table format. `body`: the line's place among the body lines (items and
+/// subtotals), counted from the first. The layout's alignment, indent and number format are kept.
+pub(super) fn custom_cell_style(cs: &CustomParts, rk: RowKind, body: Option<usize>, col: usize, laid: Style) -> Style {
     if rk == RowKind::Placeholder {
         return laid;
     }
@@ -499,31 +501,76 @@ pub(super) fn custom_cell_style(cs: &CustomParts, rk: RowKind, col: usize, laid:
         _ => None,
     };
     let whole = (rk != RowKind::Filter).then_some("wholeTable");
-    for e in whole.into_iter().chain(part).filter_map(|k| cs.part(k)) {
+    let col_stripe = body.and(cs.col_stripes).map(|sizes| stripe(col, sizes, "firstColumnStripe", "secondColumnStripe"));
+    let row_stripe = body.zip(cs.row_stripes).map(|(line, sizes)| stripe(line, sizes, "firstRowStripe", "secondRowStripe"));
+    for e in whole.into_iter().chain(col_stripe).chain(row_stripe).chain(part).filter_map(|k| cs.part(k)) {
         lay_over(&mut s, e);
     }
     Style { align: laid.align, num_fmt: laid.num_fmt, ..s }
 }
 
-/// The parts of a custom style that a report paints.
-const CUSTOM_PARTS: [&str; 7] =
-    ["wholeTable", "headerRow", "totalRow", "firstRowSubheading", "firstSubtotalRow", "pageFieldLabels", "pageFieldValues"];
+/// The stripe at place `at`: the first stripe covers `sizes[0]` places, the second the next
+/// `sizes[1]`, and so on in turn.
+fn stripe(at: usize, sizes: [u32; 2], first: &'static str, second: &'static str) -> &'static str {
+    let cycle = sizes[0] as usize + sizes[1] as usize;
+    if at % cycle.max(1) < sizes[0] as usize { first } else { second }
+}
 
-/// The formats a report paints with, from the custom PivotTable style it names: one per part,
-/// whatever the style's size in the file.
-pub(super) struct CustomParts(Vec<(&'static str, Style)>);
+/// The parts of a custom style that a report paints.
+const CUSTOM_PARTS: [&str; 11] = [
+    "wholeTable",
+    "firstColumnStripe",
+    "secondColumnStripe",
+    "firstRowStripe",
+    "secondRowStripe",
+    "headerRow",
+    "totalRow",
+    "firstRowSubheading",
+    "firstSubtotalRow",
+    "pageFieldLabels",
+    "pageFieldValues",
+];
+
+/// The formats a report paints with, from the custom PivotTable style it names: one per part, and
+/// the sizes of the stripes the PivotTable shows.
+pub(super) struct CustomParts {
+    parts: Vec<(&'static str, Style)>,
+    /// Lines of the first and second row stripes, when the PivotTable shows row stripes.
+    row_stripes: Option<[u32; 2]>,
+    /// Columns of the first and second column stripes, when the PivotTable shows column stripes.
+    col_stripes: Option<[u32; 2]>,
+}
 
 impl CustomParts {
-    /// The parts of the workbook's custom PivotTable style `name`, if it has one.
-    pub(super) fn of(wb: &gridcraft_model::Workbook, name: &str) -> Option<Self> {
+    /// The parts of the custom PivotTable style `pt` names, if the workbook has it.
+    pub(super) fn of(wb: &gridcraft_model::Workbook, pt: &PivotTable) -> Option<Self> {
         let all = &wb.custom_table_styles;
-        let style = all.pivot_style(name)?;
-        Some(Self(CUSTOM_PARTS.iter().filter_map(|k| Some((*k, all.element(style, k)?.clone()))).collect()))
+        let style = all.pivot_style(&pt.style)?;
+        let sizes = |first, second| [CustomTableStyles::stripe_size(style, first), CustomTableStyles::stripe_size(style, second)];
+        Some(Self {
+            parts: CUSTOM_PARTS.iter().filter_map(|k| Some((*k, all.element(style, k)?.clone()))).collect(),
+            row_stripes: pt.show_row_stripes.then(|| sizes("firstRowStripe", "secondRowStripe")),
+            col_stripes: pt.show_col_stripes.then(|| sizes("firstColumnStripe", "secondColumnStripe")),
+        })
     }
 
     fn part(&self, kind: &str) -> Option<&Style> {
-        self.0.iter().find(|(k, _)| *k == kind).map(|(_, s)| s)
+        self.parts.iter().find(|(k, _)| *k == kind).map(|(_, s)| s)
     }
+}
+
+/// Each report line's place among the body lines (item and subtotal lines), counted from the
+/// first; `None` for any other line.
+pub(super) fn body_lines(kinds: &[RowKind]) -> Vec<Option<usize>> {
+    let first = kinds.iter().position(|k| matches!(k, RowKind::Item(_) | RowKind::Subtotal | RowKind::Grand));
+    kinds
+        .iter()
+        .enumerate()
+        .map(|(ri, k)| match (k, first) {
+            (RowKind::Item(_) | RowKind::Subtotal, Some(f)) => Some(ri - f),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Puts what the differential format `e` states over `s`: its fill, font colour and borders when

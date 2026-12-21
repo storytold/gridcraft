@@ -397,6 +397,9 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
     StylesIn { xfs, dxfs, palette, named, num_fmts: fmts, table_styles }
 }
 
+/// Most lines or columns one stripe of a table style covers.
+const MAX_STRIPE_SIZE: u32 = 9;
+
 /// Custom table styles (`tableStyle` under `tableStyles`): each element with the differential
 /// format it names; an element without one, or with an id past the list, styles nothing. A format
 /// is kept once however many elements name it, so the styles take no more room than the file.
@@ -405,8 +408,17 @@ fn read_table_styles(t: &El, dxfs: &[Style]) -> gridcraft_model::CustomTableStyl
     let mut kept: HashMap<u32, u32> = HashMap::new();
     for ts in t.kids("tableStyle") {
         let Some(name) = ts.attr("name") else { continue };
-        let mut elements = Vec::new();
+        let (mut elements, mut stripe_sizes) = (Vec::new(), Vec::new());
         for e in ts.kids("tableStyleElement") {
+            // A stripe's size counts even without a format: an unformatted stripe still takes
+            // its lines. Sizes run from 1 to 9 (`size`, 1 by default).
+            if let Some(kind) = e.attr("type").filter(|k| k.ends_with("Stripe"))
+                && let Some(n) = e.attr_u32("size").map(|n| n.clamp(1, MAX_STRIPE_SIZE))
+                && n != 1
+                && !stripe_sizes.iter().any(|(k, _): &(String, u32)| k == kind)
+            {
+                stripe_sizes.push((kind.to_string(), n));
+            }
             let (Some(kind), Some(id)) = (e.attr("type"), e.attr_u32("dxfId")) else { continue };
             let Some(dxf) = dxfs.get(id as usize) else { continue };
             let format = *kept.entry(id).or_insert_with(|| {
@@ -415,7 +427,7 @@ fn read_table_styles(t: &El, dxfs: &[Style]) -> gridcraft_model::CustomTableStyl
             });
             elements.push((kind.to_string(), format));
         }
-        styles.push(gridcraft_model::CustomTableStyle { name: name.to_string(), pivot: ts.flag("pivot", true), elements });
+        styles.push(gridcraft_model::CustomTableStyle { name: name.to_string(), pivot: ts.flag("pivot", true), elements, stripe_sizes });
     }
     gridcraft_model::CustomTableStyles { formats: formats.into(), styles: styles.into() }
 }
@@ -936,6 +948,23 @@ mod tests {
         assert_eq!(all.element(ours, "totalRow"), None);
         // A format three elements name is kept once.
         assert!(all.formats.len() < 3, "{:?}", all.formats.len());
+    }
+
+    #[test]
+    fn stripe_sizes_are_kept_for_stripes_with_or_without_a_format() {
+        let xml = r#"<styleSheet><dxfs><dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf></dxfs>
+            <tableStyles count="1"><tableStyle name="Ours"><tableStyleElement type="firstRowStripe" dxfId="0" size="3"/>
+            <tableStyleElement type="secondRowStripe" size="2"/><tableStyleElement type="firstColumnStripe" dxfId="0" size="400"/>
+            <tableStyleElement type="headerRow" dxfId="0" size="5"/></tableStyle></tableStyles></styleSheet>"#;
+        let styles = read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri");
+        let [ours] = styles.table_styles.styles.as_slice() else { panic!("{:?}", styles.table_styles) };
+        let size = |k| gridcraft_model::CustomTableStyles::stripe_size(ours, k);
+        assert!(size("firstRowStripe") > 1);
+        assert!(size("secondRowStripe") > 1, "a stripe with no format still takes its lines");
+        assert!(size("secondRowStripe") < size("firstRowStripe"));
+        assert!(size("firstColumnStripe") < 400, "a size past the limit is held to it");
+        assert_eq!(size("secondColumnStripe"), 1);
+        assert!(ours.stripe_sizes.iter().all(|(k, _)| k.ends_with("Stripe")));
     }
 
     #[test]

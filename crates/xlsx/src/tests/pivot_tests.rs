@@ -135,6 +135,8 @@ fn workbook() -> Workbook {
         subtotals_top: false,
         style: "PivotStyleMedium9".into(),
         show_headers: false,
+        show_row_stripes: false,
+        show_col_stripes: false,
         last_range: Some(rr("A2:H12")),
         row_header_caption: Some("Vehicle".into()),
         col_header_caption: Some("Type".into()),

@@ -735,6 +735,104 @@ fn a_custom_style_from_the_file_paints_the_refreshed_report() {
     assert_ne!(at(&s, "B4").num_fmt.as_str(), "0.0%");
 }
 
+/// A report with three item lines (A5:A7) under two header lines, and a custom style "Striped":
+/// a yellow whole table, a red first row stripe of one line, a green second of two, and column
+/// stripes that colour the font blue and orange in turn.
+fn striped_report() -> Session {
+    use gridcraft_model::{Color, Fill, Font, Style};
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "columns": ["Region"], "values": ["Sales"]})).unwrap();
+    let fill = |rgb| Style { fill: Fill::solid(Color::Rgb(rgb)), ..Style::default() };
+    let font = |rgb| Style { font: Font { color: Color::Rgb(rgb), ..Font::default() }, ..Style::default() };
+    let elements = vec![
+        ("wholeTable".into(), fill(0xFFFF00)),
+        ("firstRowStripe".into(), fill(0xFF0000)),
+        ("secondRowStripe".into(), fill(0x00FF00)),
+        ("firstColumnStripe".into(), font(0x0000FF)),
+        ("secondColumnStripe".into(), font(0xFF8000)),
+    ];
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        wb.custom_table_styles.push("Striped", true, elements);
+        let styles = std::sync::Arc::make_mut(&mut wb.custom_table_styles.styles);
+        styles.last_mut().unwrap().stripe_sizes = vec![("secondRowStripe".into(), 2)];
+    }
+    edit_pt(&mut s, |pt| {
+        pt.style = "Striped".into();
+        pt.show_row_stripes = true;
+        pt.show_col_stripes = true;
+    });
+    assert_eq!(text(&s, "A4"), "Row Labels");
+    assert_eq!(text(&s, "A8"), "Grand Total");
+    s
+}
+
+fn style_at(s: &Session, a: &str) -> gridcraft_model::Style {
+    let d = s.doc().unwrap();
+    let sh = d.wb.sheet(d.wb.active_sheet()).unwrap();
+    d.wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).clone()
+}
+
+#[test]
+fn a_custom_style_stripes_the_refreshed_report_lines_and_columns() {
+    let mut s = striped_report();
+    let fill = |a| style_at(&s, a).fill;
+    let font = |a| style_at(&s, a).font.color;
+    // Row stripes, by their sizes: one line of the first, two of the second, over the whole table.
+    assert_ne!(fill("A5"), fill("A6"));
+    assert_eq!(fill("A6"), fill("A7"));
+    assert_ne!(fill("A5"), fill("A4"), "the whole table shows only off the stripes");
+    // The same stripe runs across the line.
+    assert_eq!(fill("A5"), fill("E5"));
+    // Column stripes take turns across a line.
+    assert_ne!(font("A5"), font("B5"));
+    assert_eq!(font("A5"), font("C5"));
+    // Header and grand total lines are not striped.
+    assert_eq!(fill("A4"), fill("A8"));
+    assert_ne!(font("A4"), font("A5"));
+
+    // Each direction turns off on its own.
+    let (striped_fill, striped_font) = (fill("A5"), font("A5"));
+    edit_pt(&mut s, |pt| pt.show_row_stripes = false);
+    assert_eq!(style_at(&s, "A5").fill, style_at(&s, "A4").fill);
+    assert_eq!(style_at(&s, "A5").font.color, striped_font);
+    edit_pt(&mut s, |pt| {
+        pt.show_row_stripes = true;
+        pt.show_col_stripes = false;
+    });
+    assert_eq!(style_at(&s, "A5").fill, striped_fill);
+    assert_eq!(style_at(&s, "A5").font.color, style_at(&s, "B5").font.color);
+}
+
+#[test]
+fn a_report_a_file_brought_shows_its_style_stripes_on_open_and_keeps_the_flags_saved() {
+    let mut s = striped_report();
+    // The stripes' fill and font colour: the rest (alignment) is the cell's own on open.
+    let paint = |s: &Session| ["A5", "A6", "A7", "B5"].map(|a| (style_at(s, a).fill, style_at(s, a).font.color));
+    let refreshed = paint(&s);
+    // As Excel saves it: the style is not in the cells.
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let si = wb.active_sheet();
+        let sh = wb.sheet_mut(si).unwrap();
+        let area = sh.pivots[0].last_range.unwrap();
+        for c in area.iter().collect::<Vec<_>>() {
+            sh.set_style(c, Default::default());
+        }
+        crate::pivot::style_loaded_reports(wb);
+    }
+    let opened = paint(&s);
+    assert_eq!(opened, refreshed);
+    assert_ne!(opened[0].0, opened[1].0, "the lines are striped");
+    // The PivotTable's stripe settings are saved with it.
+    let wb = (*s.doc().unwrap().wb).clone();
+    let (back, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap();
+    let pt = &back.sheet(0).unwrap().pivots[0];
+    assert!(pt.show_row_stripes && pt.show_col_stripes);
+}
+
 #[test]
 fn undo_snapshots_share_the_custom_styles_until_they_change() {
     // Each undo entry is a workbook copy; the styles a file brought are held once, not per entry,
