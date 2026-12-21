@@ -3,6 +3,9 @@ use super::{EngineError, Json, Result, SCRIPTS_NAME, Session, Workbook, bad, boo
 pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "stop").unwrap_or(false) || s.recording.is_some() {
         let Some(start) = s.recording.take() else { return Ok(json!({"recording": false})) };
+        if let Some((id, _)) = s.journal.iter().skip(start).find(|(id, _)| is_workbook_switch(id)) {
+            return Err(bad("automate.recordActions", format!("cannot save a recording that switches workbooks (`{id}`)")));
+        }
         let mut skipped: Vec<Json> = Vec::new();
         let cmds: Vec<Json> = s
             .journal
@@ -80,13 +83,17 @@ fn denied_script_step(id: &str, params: &Json) -> Option<String> {
     }
     // Scripts are scoped to their workbook: a step that switches the active window would
     // point every later step at another open document, so those are refused too.
-    if id.starts_with("window.") || matches!(id, "view.switchWindows" | "view.newWindow" | "view.hideWindow" | "view.unhideWindow") {
+    if is_workbook_switch(id) {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
     }
     if params.get("path").is_some() {
         return Some(format!("scripts can't pass a file `path` to `{id}`"));
     }
     None
+}
+
+fn is_workbook_switch(id: &str) -> bool {
+    id.starts_with("window.") || matches!(id, "view.switchWindows" | "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
 }
 
 pub(super) fn trust_scripts(s: &mut Session, p: &Json) -> Result<Json> {

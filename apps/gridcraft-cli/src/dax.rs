@@ -519,11 +519,11 @@ fn open_output_parent(directory: &std::path::Path) -> std::io::Result<std::os::f
 /// concurrent rename or symlink swap cannot redirect file creation, verification, publication or
 /// cleanup.
 #[cfg(target_os = "linux")]
-fn create_private_staging(parent: &std::os::fd::OwnedFd, file_name: &std::ffi::OsStr) -> std::io::Result<(std::os::fd::OwnedFd, String)> {
+fn create_private_staging(parent: &std::os::fd::OwnedFd) -> std::io::Result<(std::os::fd::OwnedFd, String)> {
     use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, openat};
     use rustix::process::getuid;
     for attempt in 0..32u64 {
-        let name = format!(".{}.{}.{}.{:x}.tmpdir", file_name.to_string_lossy(), std::process::id(), attempt, unpredictable_bits());
+        let name = format!(".gridcraft.{}.{}.{:x}.staging", std::process::id(), attempt, unpredictable_bits());
         match mkdirat(parent, &name, Mode::from_bits_truncate(0o700)) {
             Ok(()) => {
                 let staging = match openat(parent, &name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
@@ -656,7 +656,7 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
             return Err(format!("can't write {path}: the destination is no longer the workbook that was read"));
         }
     }
-    let (staging, staging_name) = create_private_staging(&parent, file_name).map_err(|e| format!("can't write {path}: {e}"))?;
+    let (staging, staging_name) = create_private_staging(&parent).map_err(|e| format!("can't write {path}: {e}"))?;
     let discard = || discard_private_temporary(&staging, &parent, &staging_name);
     let temp_fd = match openat(
         &staging,
@@ -730,6 +730,10 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
     if expected.is_some() {
         return Err(format!("can't write {path}: refusing in-place publication on this platform because the source identity cannot be verified"));
     }
+    #[cfg(not(unix))]
+    if target.exists() {
+        return Err(format!("can't write {path}: refusing to replace an existing file on this platform because its access ACL cannot be preserved"));
+    }
     #[cfg(unix)]
     let existing = existing_access(target).map_err(|e| format!("can't write {path}: {e}"))?;
     #[cfg(unix)]
@@ -746,8 +750,7 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
     static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (temporary, mut file) = loop {
         let attempt = ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let candidate =
-            directory.join(format!(".{}.{}.{}.{:x}.tmp", file_name.to_string_lossy(), std::process::id(), attempt, unpredictable_bits(),));
+        let candidate = directory.join(format!(".gridcraft.{}.{}.{:x}.tmp", std::process::id(), attempt, unpredictable_bits()));
         match create_temporary(&candidate).map_err(|e| format!("can't write {path}: {e}"))? {
             Some(file) => break (candidate, file),
             // A taken name means someone else holds it: draw the next sequence value and retry
@@ -1073,6 +1076,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn publishing_a_long_valid_basename_fits_short_temporary_names() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-long-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let name = format!("{}.xlsx", "a".repeat(235));
+        let path = directory.join(&name);
+        write_atomically(path.to_str().ok_or("temporary path is not UTF-8")?, b"new")?;
+        assert_eq!(std::fs::read(&path)?, b"new");
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[test]
     fn oversized_text_reports_the_query_size_limit_without_tokenizing() {
         let text = "a".repeat(gridcraft_dax::MAX_QUERY_LEN + 1);
         let Err(error) = parse_any(&text) else { panic!("text past the query limit is refused") };
@@ -1222,7 +1238,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory)?;
         let parent = open_output_parent(&directory)?;
-        let (staging, name) = create_private_staging(&parent, std::ffi::OsStr::new("out.xlsx"))?;
+        let (staging, name) = create_private_staging(&parent)?;
         let temporary = directory.join(&name).join("out.tmp");
         std::fs::write(&temporary, b"data")?;
         discard_private_temporary(&staging, &parent, &name);
@@ -1239,7 +1255,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory)?;
         let parent = open_output_parent(&directory)?;
-        let (staging, name) = create_private_staging(&parent, std::ffi::OsStr::new("out.xlsx"))?;
+        let (staging, name) = create_private_staging(&parent)?;
         let original = directory.join(&name);
         std::fs::write(original.join("out.tmp"), b"ours")?;
         let moved = directory.join("moved");
