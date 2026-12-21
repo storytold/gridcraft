@@ -631,13 +631,7 @@ pub fn poll(app: &mut SheetApp, ctx: &egui::Context) {
                 let _ = req.reply.send(v);
             }
             Outcome::Screenshot { path } => admit(app, ctx, path, req.reply, None),
-            Outcome::OfficeEval { .. } => {
-                // The page runs later, outside this request's `confine` scope and workbook
-                // snapshots; its `office.sync` writes cannot be attributed to the agent.
-                let _ = req
-                    .reply
-                    .send(json!({"ok": false, "error": "office.eval isn't available to agents: page writes can't be confined to their folders"}));
-            }
+            Outcome::OfficeEval { pane, script, timeout_ms } => crate::office_pane::eval(app, &pane, &script, timeout_ms, req.reply),
         }
     }
     app.control_rx = Some(rx);

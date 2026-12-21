@@ -131,7 +131,7 @@ fn allowed_navigation(origin: &str, url: &str) -> bool {
 #[derive(Default)]
 struct Inner {
     views: HashMap<String, View>,
-    inbox: Arc<Mutex<Vec<(String, String)>>>,
+    inbox: Arc<Mutex<Vec<(String, String, f64)>>>,
     /// The egui context of the window these views belong to, so an IPC message can request a
     /// repaint even while the window is hidden.
     wake: Option<egui::Context>,
@@ -210,7 +210,7 @@ impl Host {
                                 Err(p) => p.into_inner(),
                             };
                             if q.len() < 10_000 {
-                                q.push((nav_k.clone(), r#"{"event":"navigated"}"#.into()));
+                                q.push((nav_k.clone(), r#"{"event":"navigated"}"#.into(), gridcraft_ui_egui::now_ms()));
                             }
                         }
                         allowed
@@ -221,7 +221,7 @@ impl Host {
                             Err(p) => p.into_inner(),
                         };
                         if q.len() < 10_000 {
-                            q.push((k.clone(), req.into_body()));
+                            q.push((k.clone(), req.into_body(), gridcraft_ui_egui::now_ms()));
                         }
                         if let Some(ctx) = &wake {
                             ctx.request_repaint();
@@ -357,12 +357,12 @@ impl OfficeHost for Host {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        q.retain(|(k, _)| k != key);
+        q.retain(|(k, _, _)| k != key);
     }
     fn eval(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<u64> {
         let mut inner = self.0.borrow_mut();
         if !inner.views.get(key).is_some_and(|v| !v.closed) {
-            reply(Err(format!("no add-in page {key}")));
+            reply(Err(format!("no add-in page {key}")), gridcraft_ui_egui::now_ms());
             return None;
         }
         let Some((id, wrapped)) = inner.evals.start(key, script, reply) else { return None };

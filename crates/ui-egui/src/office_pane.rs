@@ -54,7 +54,7 @@ pub trait OfficeHost {
     /// cancel a timed-out request and free its slot.
     fn eval(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<u64> {
         let _ = (key, script);
-        reply(Err("this host can't run scripts in add-in pages".into()));
+        reply(Err("this host can't run scripts in add-in pages".into()), crate::now_ms());
         None
     }
     /// The caller of [`Self::eval`] gave up: the request's router entry goes.
@@ -64,7 +64,7 @@ pub trait OfficeHost {
 }
 
 /// Where an `office.eval` answer goes: called once with the value's JSON text, or an error.
-pub type EvalReply = Box<dyn FnOnce(Result<String, String>) + Send>;
+pub type EvalReply = Box<dyn FnOnce(Result<String, String>, f64) + Send>;
 
 /// Longest JSON answer `office.eval` passes on.
 pub const MAX_EVAL_RESULT: usize = 1024 * 1024;
@@ -121,7 +121,7 @@ impl EvalRouter {
     /// there, or `None` (and `reply` has its error) when too many are waiting.
     pub fn start(&mut self, key: &str, script: &str, reply: EvalReply) -> Option<(u64, String)> {
         if self.waiting.len() >= MAX_EVALS {
-            reply(Err("too many scripts are waiting for add-in pages".into()));
+            reply(Err("too many scripts are waiting for add-in pages".into()), crate::now_ms());
             return None;
         }
         self.next = self.next.wrapping_add(1);
@@ -134,19 +134,19 @@ impl EvalRouter {
     pub fn cancel(&mut self, id: u64) {
         if let Some(i) = self.waiting.iter().position(|(n, _, _)| *n == id) {
             let (_, _, reply) = self.waiting.remove(i);
-            reply(Err("the caller stopped waiting before the answer".into()));
+            reply(Err("the caller stopped waiting before the answer".into()), crate::now_ms());
         }
     }
     /// Answers the calls whose answers are among `messages` (from the page they were sent to),
     /// and returns the other messages.
-    pub fn route(&mut self, messages: Vec<(String, String)>) -> Vec<(String, String)> {
+    pub fn route(&mut self, messages: Vec<(String, String, f64)>) -> Vec<(String, String)> {
         let mut rest = Vec::with_capacity(messages.len());
-        for (key, text) in messages {
+        for (key, text, arrived) in messages {
             match eval_answer(&text) {
                 Some((id, answer)) => {
                     if let Some(i) = self.waiting.iter().position(|(n, k, _)| *n == id && *k == key) {
                         let (_, _, reply) = self.waiting.remove(i);
-                        reply(answer);
+                        reply(answer, arrived);
                     }
                 }
                 None => rest.push((key, text)),
@@ -159,7 +159,7 @@ impl EvalRouter {
         let (gone, keep): (Vec<_>, Vec<_>) = self.waiting.drain(..).partition(|(_, k, _)| k == key);
         self.waiting = keep;
         for (_, _, reply) in gone {
-            reply(Err(why.to_string()));
+            reply(Err(why.to_string()), crate::now_ms());
         }
     }
     /// Calls still waiting.
@@ -413,9 +413,9 @@ pub fn eval(app: &mut SheetApp, key: &str, script: &str, timeout_ms: f64, reply:
     let host_id = host.eval(
         key,
         script,
-        Box::new(move |answer| {
+        Box::new(move |answer, arrived| {
             let mut q = done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            q.push((token, answer, crate::now_ms()));
+            q.push((token, answer, arrived));
         }),
     );
     app.office.evals.pending.push(PendingEval {

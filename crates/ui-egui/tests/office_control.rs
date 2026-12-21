@@ -142,14 +142,14 @@ fn panes_open_list_eval_and_close() {
     let (to, script, answer) = web.borrow_mut().evals.pop().unwrap();
     assert_eq!((to.as_str(), script.as_str()), (key.as_str(), "Office.context.host"));
     // The page answers from another thread (the web view's callback).
-    std::thread::spawn(move || answer(Ok("{\"host\":\"Excel\"}".into()))).join().unwrap();
+    std::thread::spawn(move || answer(Ok("{\"host\":\"Excel\"}".into()), gridcraft_ui_egui::now_ms())).join().unwrap();
     control::poll(&mut app, &ctx);
     assert_eq!(reply.try_recv().unwrap(), json!({"ok": true, "result": {"host": "Excel"}}));
 
     // A script that throws answers an error.
     let reply = request(&mut app, &ctx, "office.eval", json!({"pane": key, "script": "nope()"}));
     let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
-    answer(Err("ReferenceError: nope is not defined".into()));
+    answer(Err("ReferenceError: nope is not defined".into()), gridcraft_ui_egui::now_ms());
     control::poll(&mut app, &ctx);
     let r = reply.try_recv().unwrap();
     assert_eq!(r["ok"], false);
@@ -158,12 +158,12 @@ fn panes_open_list_eval_and_close() {
     // An answer that isn't JSON, or too large, is an error too.
     let reply = request(&mut app, &ctx, "office.eval", json!({"pane": key, "script": "1"}));
     let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
-    answer(Ok("{broken".into()));
+    answer(Ok("{broken".into()), gridcraft_ui_egui::now_ms());
     control::poll(&mut app, &ctx);
     assert!(reply.try_recv().unwrap()["error"].as_str().unwrap().contains("isn't JSON"));
     let reply = request(&mut app, &ctx, "office.eval", json!({"pane": key, "script": "1"}));
     let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
-    answer(Ok(format!("\"{}\"", "x".repeat(office_pane::MAX_EVAL_RESULT + 1))));
+    answer(Ok(format!("\"{}\"", "x".repeat(office_pane::MAX_EVAL_RESULT + 1))), gridcraft_ui_egui::now_ms());
     control::poll(&mut app, &ctx);
     assert!(reply.try_recv().unwrap()["error"].as_str().unwrap().contains("larger than"));
 
@@ -201,7 +201,7 @@ fn the_per_frame_logic_drains_evals_and_control_requests() {
     office_pane::pump(&mut app);
     let reply = request(&mut app, &ctx, "office.eval", json!({"pane": key, "script": "1"}));
     let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
-    answer(Ok("42".into()));
+    answer(Ok("42".into()), gridcraft_ui_egui::now_ms());
     let (tx, rx) = std::sync::mpsc::channel();
     let (req, control_reply) = ControlRequest::new("office.panes", json!({}));
     tx.send(req).unwrap();
@@ -249,7 +249,7 @@ fn an_eval_the_page_never_answers_times_out() {
     assert_eq!(web.borrow().cancels.len(), 1, "{:?}", web.borrow().cancels);
     // The page answering late changes nothing.
     let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
-    answer(Ok("1".into()));
+    answer(Ok("1".into()), gridcraft_ui_egui::now_ms());
     office_pane::finish_evals(&mut app, gridcraft_ui_egui::now_ms());
     assert!(rx.try_recv().is_err());
     // The longest timeout is below the control server's 60 s.
@@ -291,7 +291,7 @@ fn the_router_matches_answers_to_their_page_and_call() {
     let answers: Answers = Default::default();
     let to = |n: u32| -> EvalReply {
         let a = answers.clone();
-        Box::new(move |r| a.lock().unwrap().push((n, r)))
+        Box::new(move |r, _arrived| a.lock().unwrap().push((n, r)))
     };
     let mut router = EvalRouter::default();
     let (_id1, s1) = router.start("p#1", "1 + 1", to(1)).unwrap();
@@ -301,11 +301,11 @@ fn the_router_matches_answers_to_their_page_and_call() {
     assert!(s1.contains("__craftOffice") && s1.contains("window.ipc.postMessage"), "answers through the page's channel");
     assert_eq!(router.len(), 2);
     let rest = router.route(vec![
-        ("p#1".into(), json!({"id": 3, "actions": []}).to_string()),
+        ("p#1".into(), json!({"id": 3, "actions": []}).to_string(), 0.0),
         // Another page can't answer for this one.
-        ("p#2".into(), json!({"craftEval": 1, "ok": true, "json": "9"}).to_string()),
-        ("p#1".into(), json!({"craftEval": 1, "ok": true, "json": "2"}).to_string()),
-        ("p#1".into(), json!({"event": "ready"}).to_string()),
+        ("p#2".into(), json!({"craftEval": 1, "ok": true, "json": "9"}).to_string(), 0.0),
+        ("p#1".into(), json!({"craftEval": 1, "ok": true, "json": "2"}).to_string(), 0.0),
+        ("p#1".into(), json!({"event": "ready"}).to_string(), 0.0),
     ]);
     assert_eq!(rest.len(), 2, "the pages' own messages pass through");
     assert_eq!(answers.lock().unwrap().as_slice(), &[(1, Ok("2".to_string()))]);
@@ -316,7 +316,7 @@ fn the_router_matches_answers_to_their_page_and_call() {
     let (id3, s3) = router.start("p#1", "3", to(3)).unwrap();
     assert!(s3.contains("craftEval:3"));
     router.cancel(id3);
-    router.route(vec![("p#1".into(), json!({"craftEval": id3, "ok": true, "json": "1"}).to_string())]);
+    router.route(vec![("p#1".into(), json!({"craftEval": id3, "ok": true, "json": "1"}).to_string(), 0.0)]);
     assert_eq!(answers.lock().unwrap().len(), 3, "cancelling reports to its own caller, and the later answer is ignored");
     assert!(answers.lock().unwrap().last().is_some_and(|(_, r)| r.as_ref().is_err_and(|e| e.contains("stopped waiting"))));
     // Errors and oversized values.
