@@ -1039,8 +1039,12 @@ impl Drop for ScriptSandbox {
 
 /// Refuses file access while a [`ScriptSandbox`] is alive (and, failing closed, while the
 /// thread is being torn down).
+pub(crate) fn script_sandbox_active() -> bool {
+    SCRIPT_SANDBOX.try_with(|c| c.get() > 0).unwrap_or(true)
+}
+
 fn script_sandbox_check(path: &str) -> Result<()> {
-    if SCRIPT_SANDBOX.try_with(|c| c.get() > 0).unwrap_or(true) {
+    if script_sandbox_active() {
         return Err(EngineError::Other(format!("{path}: scripts, and macro steps without the permission, can't read or write files")));
     }
     Ok(())

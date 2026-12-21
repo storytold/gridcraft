@@ -949,7 +949,15 @@ impl Writes {
     /// waits for it again.
     fn supersede(&mut self, change: &Change, done: &mut HashSet<u64>, queue: &mut Vec<Change>) {
         done.insert(change.write);
-        self.layout_children.remove(&change.write);
+        if let Some(stamps) = self.layout_children.remove(&change.write) {
+            for (_, id) in stamps {
+                self.blocked.remove(&id);
+                if let Some(waiting) = self.deferred.remove(&id) {
+                    queue.extend(waiting);
+                }
+                self.history.remove(&id);
+            }
+        }
         if self.current.get(&change.key) == Some(&change.write) {
             self.current.remove(&change.key);
         }

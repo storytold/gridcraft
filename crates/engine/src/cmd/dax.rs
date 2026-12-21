@@ -871,6 +871,11 @@ fn status(s: &mut Session, _: &Json) -> Result<Json> {
 /// re-parses its formulas and reads its metadata, then resets the Data View (the old sorts and
 /// filters name tables the new model may not have). The status reply of the loaded model follows.
 fn load(s: &mut Session, p: &Json) -> Result<Json> {
+    // Inline model data replaces Session state without touching the filesystem, so it must not
+    // cross the script/macro workbook boundary; a path load still passes io::read_file.
+    if (p.get("json").is_some() || p.get("model").is_some()) && crate::io::script_sandbox_active() {
+        return Err(EngineError::Other("dataModel.load with inline JSON or a model object is not allowed inside a script or macro step".into()));
+    }
     // Native hosts pass a path; browser hosts pass the JSON text or object they read from the
     // file picker (wasm has no filesystem).
     let text = if let Some(json) = p.get("json").and_then(Json::as_str) {
