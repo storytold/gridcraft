@@ -346,6 +346,8 @@ fn sample() -> Workbook {
         page_order: PageOrder::OverThenDown,
         excluded: false,
         first_page_number: Some(7),
+
+        hf_pictures: vec![],
         note_print_mode: None,
     };
     s.sparklines.push(Sparkline {
