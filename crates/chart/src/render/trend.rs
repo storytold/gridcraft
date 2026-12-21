@@ -160,15 +160,18 @@ pub(super) fn draw_trendlines(
 pub(super) fn draw_trend_labels(ctx: &mut Ctx, plot: Bx, labels: &[String]) {
     let start = ctx.out.len();
     let size = ctx.font_size("trendline", LABEL_SIZE);
-    let bold = ctx.format.text_style("trendline").bold.unwrap_or(false);
+    let style = ctx.format.text_style("trendline");
+    let bold = style.bold.unwrap_or(false);
     let lh = size * 1.3;
     for (i, t) in labels.iter().enumerate() {
         let y = plot.y + 4.0 + i as f32 * lh;
         if y + lh > plot.bottom() {
             break;
         }
-        let t = ctx.fit_weight(t, size, plot.w - 8.0, bold);
-        ctx.text_role("trendline", plot.right() - 4.0, y, &t, size, TEXT, HAlign::Right, VAlign::Top);
+        // `text_role` may upper-case the label; fit the text it will actually paint.
+        let shown = if style.caps { t.to_uppercase() } else { t.clone() };
+        let fitted = ctx.fit_weight(&shown, size, plot.w - 8.0, bold);
+        ctx.text_role("trendline", plot.right() - 4.0, y, &fitted, size, TEXT, HAlign::Right, VAlign::Top);
     }
     if let Some(position) = ctx.format.trendline_label_position {
         place_group(ctx, start, position, plot);

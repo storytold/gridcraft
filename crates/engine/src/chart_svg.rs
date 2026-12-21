@@ -377,7 +377,14 @@ fn write_reflection(out: &mut String, text_id: &str, key: &str, index: usize, ba
         num(height)
     );
     if let Some(radius) = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0) {
-        let _ = write!(out, "<filter id=\"{blur}\"><feGaussianBlur stdDeviation=\"{}\"/></filter>", num(text_sigma(radius)));
+        let sigma = text_sigma(radius);
+        let pad = if size > 0.0 { (3.0 * sigma / size).clamp(0.1, 4.0) * 100.0 } else { 60.0 };
+        let full = 100.0 + 2.0 * pad;
+        let _ = write!(
+            out,
+            "<filter id=\"{blur}\" x=\"-{pad:.0}%\" y=\"-{pad:.0}%\" width=\"{full:.0}%\" height=\"{full:.0}%\"><feGaussianBlur stdDeviation=\"{}\"/></filter>",
+            num(sigma)
+        );
         out.push_str("</defs>");
     } else {
         out.push_str("</defs>");

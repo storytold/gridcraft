@@ -47,7 +47,7 @@ impl Scale {
             return vec![self.min];
         }
         let stride = (intervals / 50.0).ceil().max(1.0);
-        let n = (intervals / stride).floor().max(0.0) as u64;
+        let n = (intervals / stride).ceil().max(0.0) as u64;
         (0..=n)
             .map(|i| {
                 let tick = (i as f64 * stride).min(intervals);
