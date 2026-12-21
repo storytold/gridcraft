@@ -478,18 +478,17 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     } else if !changed.is_empty() {
         d.calc.cells_changed(&mut wb, &changed);
     }
-    if !reapply_filters.is_empty() {
-        // The criteria and the formulas that read visibility can depend on each other; settle two
-        // passes and leave the flags matching the last calculated values.
-        for _ in 0..2 {
-            for &(si, c0, c1, start) in &reapply_filters {
-                crate::cmd::data::reapply_moved_sheet_filters(&mut wb, si, c0, c1, start);
-            }
-            d.calc.recalc_all(&mut wb);
-        }
+    // The criteria and the formulas that read visibility can depend on each other: repeat
+    // reapply/recalculation until a reapply changes no row flag (bounded).
+    for _ in 0..4 {
+        let mut changed = false;
         for &(si, c0, c1, start) in &reapply_filters {
-            crate::cmd::data::reapply_moved_sheet_filters(&mut wb, si, c0, c1, start);
+            changed |= crate::cmd::data::reapply_moved_sheet_filters(&mut wb, si, c0, c1, start);
         }
+        if !changed {
+            break;
+        }
+        d.calc.recalc_all(&mut wb);
     }
     controls::sync_linked_values(&mut wb);
     if let Some(t0) = t0 {

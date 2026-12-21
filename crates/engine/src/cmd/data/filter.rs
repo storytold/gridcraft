@@ -788,14 +788,14 @@ pub(crate) fn filter_excluded_rows(wb: &Workbook, sheet: usize, rows: &[u32]) ->
 /// `start`): filter-held visibility follows the records, not the row numbers they used to have.
 /// Exclusions are combined before any row changes, so a later filter cannot reveal a row an
 /// earlier one excludes; manually hidden rows stay hidden.
-pub(crate) fn reapply_moved_sheet_filters(wb: &mut Workbook, sheet: usize, c0: u32, c1: u32, start: u32) {
-    let Some(all) = wb.sheet(sheet).map(collect_sheet_filters) else { return };
+pub(crate) fn reapply_moved_sheet_filters(wb: &mut Workbook, sheet: usize, c0: u32, c1: u32, start: u32) -> bool {
+    let Some(all) = wb.sheet(sheet).map(collect_sheet_filters) else { return false };
     // The moved filters say which rows to reconsider; every retained filter says whether they may
     // become visible.
     let moved: Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> =
         all.iter().filter(|(r, _)| r.start.col <= c1 && r.end.col >= c0 && r.end.row >= start).cloned().collect();
     if moved.is_empty() {
-        return;
+        return false;
     }
     let Some((hide, covered)) = wb.sheet(sheet).map(|sh| {
         // The row above a moved data range was its header before the shift; reconsider it too so
@@ -806,10 +806,12 @@ pub(crate) fn reapply_moved_sheet_filters(wb: &mut Workbook, sheet: usize, c0: u
         let hide: HashSet<u32> = all.iter().flat_map(|(r, c)| criteria_hide_candidate_rows(wb, sh, *r, c, &candidates)).collect();
         (hide, covered)
     }) else {
-        return;
+        return false;
     };
-    let Some(sh) = wb.sheet_mut(sheet) else { return };
+    let Some(sh) = wb.sheet_mut(sheet) else { return false };
+    let mut changed = false;
     for row in covered {
+        let old = sh.rows.get(&row).map(|i| (i.hidden, i.filtered)).unwrap_or((false, false));
         if hide.contains(&row) {
             // An excluded row with no entry yet still needs one to stay hidden.
             let e = sh.rows.entry(row).or_default();
@@ -822,7 +824,10 @@ pub(crate) fn reapply_moved_sheet_filters(wb: &mut Workbook, sheet: usize, c0: u
             info.hidden = false;
             info.filtered = false;
         }
+        let new = sh.rows.get(&row).map(|i| (i.hidden, i.filtered)).unwrap_or((false, false));
+        changed |= old != new;
     }
+    changed
 }
 
 /// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.
