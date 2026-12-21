@@ -198,9 +198,15 @@ pub fn toggle_recording(app: &mut SheetApp) {
             }
         }
         Err(e) => {
-            // The engine stops recording before it touches storage, so a failed Stop leaves the
-            // session no longer recording; the pane's cache must follow it.
-            app.script_recording = false;
+            if on {
+                app.script_recording = false;
+            } else {
+                // The engine keeps the capture until publication succeeds; the pane must offer
+                // Stop again, not pretend a new Record would start a fresh one.
+                app.script_recording = true;
+                app.office_scripts.status = Some(Status::failed(format!("{} The capture is still open; Stop again to retry.", clean_error(&e))));
+                return;
+            }
             app.office_scripts.status = Some(Status::failed(clean_error(&e)));
         }
     }

@@ -98,8 +98,9 @@ struct Scan {
     previous_at: Option<usize>,
     /// The run of identifier characters ending at `previous`, so a keyword can be recognised.
     word: String,
-    /// The identifier that ended before `word` (for `for await`).
+    /// The identifier that ended before `word` (for `for await`), and whether it was a property.
     prev_word: String,
+    prev_word_property: bool,
     /// `word` follows a `.`, so it is a property name and never an expression keyword.
     word_property: bool,
     /// Whitespace was seen since the last identifier character: the next one starts a new word.
@@ -153,6 +154,7 @@ pub fn check(code: &str) -> Result<(), SyntaxError> {
         previous_at: None,
         word: String::new(),
         prev_word: String::new(),
+        prev_word_property: false,
         word_property: false,
         word_gap: false,
         after_control: false,
@@ -221,6 +223,7 @@ impl Scan {
             self.statement_start = false;
         }
         self.prev_word = word.clone();
+        self.prev_word_property = self.word_property;
     }
 
     fn note(&mut self, c: char) {
@@ -429,7 +432,7 @@ impl Scan {
                 self.postfix || (self.previous == Some('!') && self.ends_expression),
                 self.after_control || self.after_statement,
                 self.word_property,
-                self.word == "of" && self.for_headers > 0 && self.open.iter().any(|o| o.for_header && !o.for_assign && !o.for_separator),
+                self.word == "of" && self.for_open.last().and_then(|i| self.open.get(*i)).is_some_and(|o| !o.for_assign && !o.for_separator),
             ) =>
             {
                 if self.word == "of"
