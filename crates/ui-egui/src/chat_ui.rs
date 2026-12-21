@@ -44,10 +44,10 @@ pub struct ChatComposer {
 /// The interface's chat state (per window).
 #[derive(Debug, Default)]
 pub struct ChatState {
-    /// Messages seen per workbook (its uid): those after them are unread.
-    pub seen: HashMap<u64, usize>,
-    /// Messages known per workbook at the last frame (to notice new ones that mention you).
-    known: HashMap<u64, usize>,
+    /// Message ids seen per workbook (its uid): messages not in the set are unread.
+    pub seen: HashMap<u64, std::collections::HashSet<String>>,
+    /// Message ids known per workbook at the last frame (to notice new ones that mention you).
+    known: HashMap<u64, std::collections::HashSet<String>>,
     /// The chat button flashes since then (a mention of you).
     pub flash_at: Option<f64>,
     /// Clear chat… is asking; bound to the workbook that opened the question.
@@ -101,9 +101,10 @@ fn chat(app: &SheetApp) -> Option<(u64, std::sync::Arc<Chat>)> {
 /// Unread messages: those from others after the ones seen.
 pub fn unread(app: &SheetApp) -> usize {
     let Some((uid, c)) = chat(app) else { return 0 };
-    let seen = app.chat.seen.get(&uid).copied().unwrap_or(c.messages.len()).min(c.messages.len());
     let me = me(app).id;
-    c.messages.get(seen..).unwrap_or_default().iter().filter(|m| m.author.id != me && !m.deleted).count()
+    let empty = std::collections::HashSet::new();
+    let seen = app.chat.seen.get(&uid).unwrap_or(&empty);
+    c.messages.iter().filter(|m| m.author.id != me && !m.deleted && !seen.contains(&m.id)).count()
 }
 
 /// Whether the chat pane is open.
@@ -114,15 +115,15 @@ pub fn open(app: &SheetApp) -> bool {
 /// Keeps the unread count and the mention flash up to date (every frame).
 pub fn track(app: &mut SheetApp, now: f64) {
     let Some((uid, c)) = chat(app) else { return };
-    let n = c.messages.len();
+    let ids: std::collections::HashSet<String> = c.messages.iter().map(|m| m.id.clone()).collect();
     let me = me(app);
     // A workbook seen for the first time: its chat (from the file) counts as read.
-    let seen = *app.chat.seen.entry(uid).or_insert(n);
-    if open(app) || seen > n {
-        app.chat.seen.insert(uid, n);
+    app.chat.seen.entry(uid).or_insert_with(|| ids.clone());
+    if open(app) {
+        app.chat.seen.insert(uid, ids.clone());
     }
-    let known = app.chat.known.insert(uid, n).unwrap_or(n);
-    if n > known && !open(app) && c.messages.get(known.min(n)..).unwrap_or_default().iter().any(|m| m.author.id != me.id && m.mentions(&me.name)) {
+    let known = app.chat.known.insert(uid, ids.clone()).unwrap_or_else(|| ids.clone());
+    if !open(app) && c.messages.iter().any(|m| !known.contains(&m.id) && m.author.id != me.id && m.mentions(&me.name)) {
         app.chat.flash_at = Some(now);
     }
     if app.chat.flash_at.is_some_and(|t| now - t > MENTION_FLASH_MS) {
