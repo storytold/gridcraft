@@ -338,11 +338,9 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
             let mut params = crate::script::resolve_recorded_sheet_named(params, name.as_deref());
             if id == "home.insertSheet"
                 && let Json::Object(map) = &mut params
-                && let Some(name) = map.get("name").and_then(Json::as_str)
-                && let Ok(d) = s.doc()
-                && let Some(index) = d.wb.sheet_index(name)
+                && let Some(index) = s.insert_positions.get(start + offset).copied().flatten()
             {
-                // The final position is what a replay must reproduce; an unnamed insert appends.
+                // The index the command reported when it ran, before any later sheet move.
                 map.insert("position".into(), json!(index));
             }
             if id == "cell.set"
@@ -1976,6 +1974,20 @@ mod tests {
         assert!(code.contains("getRange(\"A1\").setValue(1);"), "{code}");
         assert!(code.contains("getRange(\"A2\").setValue(2);"), "{code}");
         assert_eq!(stopped["steps"], 2);
+    }
+
+    #[test]
+    fn a_recording_keeps_the_insert_position_after_a_later_move() {
+        let mut s = session("record-insert-position");
+        s.execute("script.record", json!({"on": true})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Data"})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+        // Move Data after Other: the recording must still replay the index it was inserted at.
+        s.execute("sheet.move", json!({"sheet": "Data", "to": 2})).unwrap();
+        let stopped = s.execute("script.record", json!({"on": false})).unwrap();
+        let code = stopped["code"].as_str().unwrap_or_default();
+        assert!(code.contains("workbook.addWorksheet(\"Data\", 1);"), "{code}");
+        let _ = std::fs::remove_dir_all(s.scripts_dir.clone().unwrap_or_default());
     }
 
     #[test]

@@ -568,6 +568,10 @@ pub struct Session {
     /// shim drops `parse`. Reading at stop time would let a later edit to the same cell rewrite
     /// an earlier step.
     pub(crate) cell_inputs: Vec<Option<Json>>,
+
+    /// The index `home.insertSheet` reported when it ran, aligned with the journal: a later
+    /// sheet move must not change what a recording replays.
+    pub(crate) insert_positions: Vec<Option<u64>>,
     /// The recording buffer while a recorder runs ([`Session::start_recording`]): top-level
     /// commands with the place they ran in, kept apart from the journal.
     pub recorder: Option<record::Recorder>,
@@ -721,6 +725,9 @@ impl Session {
         }
         if self.cell_inputs.len() != self.journal.len() {
             self.cell_inputs = vec![None; self.journal.len()];
+        }
+        if self.insert_positions.len() != self.journal.len() {
+            self.insert_positions = vec![None; self.journal.len()];
         }
         // A recorded range write replays the values the command stored, not the text it was given:
         // the destination format and typed input decide the value. A recorded `cell.set` replays
@@ -1023,6 +1030,16 @@ impl Session {
             }
             if self.journal_paused == 0 {
                 self.push_journal(id, cmd::journal_params(&params), journal_sheet.clone());
+                if id == "home.insertSheet" {
+                    if self.insert_positions.len() < self.journal.len() {
+                        self.insert_positions.resize(self.journal.len(), None);
+                    }
+                    if let Some(index) = result.as_ref().ok().and_then(|v| v.get("index")).and_then(Json::as_u64)
+                        && let Some(slot) = self.insert_positions.last_mut()
+                    {
+                        *slot = Some(index);
+                    }
+                }
                 recent::note(&mut self.prefs.recent_functions, id, &params);
             }
         }
