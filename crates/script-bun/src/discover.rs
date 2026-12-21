@@ -11,11 +11,6 @@ pub fn bun_exe_name() -> &'static str {
     if cfg!(windows) { "bun.exe" } else { "bun" }
 }
 
-/// Whether the file answers `--version`: a candidate that does not is not a usable runtime.
-fn usable(exe: &Path) -> bool {
-    version_of(exe, Duration::from_secs(3)).is_some()
-}
-
 /// The first Bun that exists: `$GRIDCRAFT_BUN`, then `PATH`, then the model root.
 pub fn find_exe() -> Option<PathBuf> {
     if let Some(configured) = std::env::var_os("GRIDCRAFT_BUN") {
@@ -27,10 +22,10 @@ pub fn find_exe() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             let candidate = dir.join(bun_exe_name());
-            // A file named `bun` that does not answer `--version` is not Bun: keep looking, so a
-            // stale entry earlier on PATH cannot hide a working one (the explicit override above
-            // is taken as given).
-            if candidate.is_file() && usable(&candidate) {
+            // Discovery never executes a candidate: a folder other than the person's PATH could
+            // otherwise run its `bun` merely by the pane opening. The runtime is verified when the
+            // person runs a script or imports Bun.
+            if candidate.is_file() {
                 return Some(candidate);
             }
         }
@@ -227,7 +222,7 @@ mod tests {
     fn a_file_that_does_not_answer_is_not_usable() {
         let path = std::env::temp_dir().join(format!("gridcraft-not-bun-{}", std::process::id()));
         std::fs::write(&path, b"not a runtime").unwrap();
-        assert!(!usable(&path), "a text file is not a usable Bun");
+        assert!(version_of(&path, Duration::from_millis(500)).is_none(), "a text file does not answer --version");
         let _ = std::fs::remove_file(&path);
     }
 

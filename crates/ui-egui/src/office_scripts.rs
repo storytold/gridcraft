@@ -24,6 +24,8 @@ use crate::{SheetApp, clean_error};
 pub struct Pane {
     pub list: Vec<ScriptRecord>,
     pub selected: Option<String>,
+    /// The revision the editor loaded: Save and Export refuse a record that moved since.
+    pub selected_modified: Option<u64>,
     pub name: String,
     pub code: String,
     pub dirty: bool,
@@ -44,6 +46,7 @@ impl Pane {
     /// stale id.
     pub(crate) fn forget_folder_bound(&mut self) {
         self.selected = None;
+        self.selected_modified = None;
         self.loaded = false;
         if !self.dirty {
             self.name.clear();
@@ -104,6 +107,7 @@ pub fn refresh(app: &mut SheetApp) {
         pane.list = list;
         if pane.selected.as_ref().is_some_and(|id| !pane.list.iter().any(|r| &r.id == id)) {
             pane.selected = None;
+            pane.selected_modified = None;
         }
     }
     // Initialization is done even when the read failed: the error is shown and the person can
@@ -131,6 +135,7 @@ fn select(app: &mut SheetApp, id: &str) {
     if let Some(record) = app.office_scripts.list.iter().find(|r| r.id == id).cloned() {
         let pane = &mut app.office_scripts;
         pane.selected = Some(record.id.clone());
+        pane.selected_modified = Some(record.modified);
         pane.name = record.name.clone();
         pane.code = record.code.clone();
         pane.dirty = false;
@@ -172,6 +177,7 @@ pub fn toggle_recording(app: &mut SheetApp) {
                     // The list did not have the recording (a failed refresh): drop the old
                     // selection, or a later Save would replace that script with the recording.
                     app.office_scripts.selected = None;
+                    app.office_scripts.selected_modified = None;
                     app.office_scripts.name = saved.to_string();
                 }
                 app.office_scripts.status =
@@ -262,6 +268,7 @@ fn list(app: &mut SheetApp, ui: &mut Ui) {
                 // no stale error marker or output survives the delete.
                 let pane = &mut app.office_scripts;
                 pane.selected = None;
+                pane.selected_modified = None;
                 pane.name.clear();
                 pane.code.clear();
                 pane.dirty = false;
@@ -452,7 +459,7 @@ fn folder_row(app: &mut SheetApp, ui: &mut Ui) {
                 if std::path::Path::new(&path).extension().is_none() {
                     path.push_str(".osts");
                 }
-                match app.session.run("script.export", json!({"id": id, "path": path})) {
+                match app.session.run("script.export", json!({"id": id, "path": path, "modified": app.office_scripts.selected_modified})) {
                     Ok(_) => app.office_scripts.status = Some(Status::ok("Script exported.")),
                     Err(e) => app.office_scripts.status = Some(Status::failed(clean_error(&e))),
                 }
@@ -474,6 +481,7 @@ fn forget_selection(app: &mut SheetApp) {
 fn discard(app: &mut SheetApp) {
     let pane = &mut app.office_scripts;
     pane.selected = None;
+    pane.selected_modified = None;
     pane.name.clear();
     pane.code.clear();
     pane.dirty = false;
@@ -530,13 +538,15 @@ fn save(app: &mut SheetApp) {
     let params = json!({
         "name": app.office_scripts.name,
         "code": app.office_scripts.code,
-        "id": app.office_scripts.selected.clone().unwrap_or_default()
+        "id": app.office_scripts.selected.clone().unwrap_or_default(),
+        "modified": app.office_scripts.selected_modified
     });
     match app.session.run("script.save", params) {
         Ok(saved) => {
             match serde_json::from_value::<ScriptRecord>(saved) {
                 Ok(record) => {
                     app.office_scripts.selected = Some(record.id.clone());
+                    app.office_scripts.selected_modified = Some(record.modified);
                     app.office_scripts.name = record.name.clone();
                     app.office_scripts.code = record.code.clone();
                     app.office_scripts.dirty = false;

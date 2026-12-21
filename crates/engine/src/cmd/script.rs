@@ -222,7 +222,13 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let name = str_param(p, "name").ok_or_else(|| bad("script.save", "missing `name`"))?;
     let code = str_param(p, "code").ok_or_else(|| bad("script.save", "missing `code`"))?;
     let expected = str_param(p, "id");
-    let record = write_store(s)?.save_checked(name, code, expected).map_err(|e| store_error("script.save", e))?;
+    let modified = p.get("modified").and_then(Json::as_u64);
+    let store = write_store(s)?;
+    let record = match modified {
+        Some(modified) => store.save_checked_revision(name, code, expected, modified),
+        None => store.save_checked(name, code, expected),
+    }
+    .map_err(|e| store_error("script.save", e))?;
     serde_json::to_value(record).map_err(|e| EngineError::Other(e.to_string()))
 }
 
@@ -299,6 +305,9 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
 fn record(s: &mut Session, p: &Json) -> Result<Json> {
     let on = bool_param(p, "on").unwrap_or_else(|| s.script_recording.is_none());
     if on {
+        // Starting a capture is a write decision: it must have the recorder's write grant, not
+        // merely mark the session so an authorized person can later publish it.
+        let _ = write_store(s)?;
         if s.script_recording.is_none() {
             s.script_recording = Some(s.journal.len());
         }
@@ -885,6 +894,11 @@ fn export(s: &mut Session, p: &Json) -> Result<Json> {
     let id = super::str_param(p, "id").ok_or_else(|| bad("script.export", "missing `id`"))?;
     let path = super::str_param(p, "path").ok_or_else(|| bad("script.export", "missing `path`"))?;
     let record = read_store(s)?.load(id).map_err(|e| store_error("script.export", e))?;
+    if let Some(modified) = p.get("modified").and_then(Json::as_u64)
+        && record.modified != modified
+    {
+        return Err(bad("script.export", "the script changed after it was saved; reload it before exporting"));
+    }
     let file = match &record.osts {
         Some(meta) => meta.file(&record.code),
         None => gridcraft_script::OstsFile::for_script(&record.name, &record.code),
@@ -1292,6 +1306,19 @@ mod tests {
         let mut s = session("store");
         let saved = s.execute("script.save", json!({"name": "Setter", "code": SCRIPT})).unwrap();
         assert_eq!(saved["id"], "setter");
+        let revision = saved["modified"].as_u64().unwrap();
+        let error =
+            s.execute("script.save", json!({"name": "Setter", "code": SCRIPT, "id": "setter", "modified": revision + 1})).unwrap_err().to_string();
+        assert!(error.contains("changed in another window"), "{error}");
+        s.execute("script.save", json!({"name": "Setter", "code": SCRIPT, "id": "setter", "modified": revision})).unwrap();
+        let exported = std::env::temp_dir().join(format!("gridcraft-revision-{}.osts", std::process::id()));
+        let error = s
+            .execute("script.export", json!({"id": "setter", "path": exported.display().to_string(), "modified": revision + 1}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("changed after it was saved"), "{error}");
+        s.execute("script.export", json!({"id": "setter", "path": exported.display().to_string(), "modified": revision})).unwrap();
+        let _ = std::fs::remove_file(&exported);
         let list = s.execute("script.list", json!({})).unwrap();
         assert_eq!(list.as_array().map(Vec::len), Some(1));
         calls(&mut s, vec![set_call("A1", json!(42))]);

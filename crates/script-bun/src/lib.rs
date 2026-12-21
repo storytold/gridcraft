@@ -34,8 +34,6 @@ use serde_json::Value as Json;
 /// The most stdout bytes one run may send before it is stopped. Requests are small; this bounds
 /// a script that floods the bridge.
 pub const MAX_WIRE_BYTES: usize = 16 * 1024 * 1024;
-/// How long the runtime gets to answer `--version` when it is discovered.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
 /// The most stderr text kept for an error message.
 const MAX_STDERR: usize = 8 * 1024;
 
@@ -54,9 +52,10 @@ impl BunHost {
             return None;
         }
         let expected = discover::expected_path().display().to_string();
-        let version = discover::version_of(&exe, VERSION_TIMEOUT);
+        // Finding a file must not execute it: the pane can open before the person asks for a
+        // run. The version is probed only by Import Bun, which the person explicitly confirms.
         let path = exe.display().to_string();
-        let runtime = RuntimeInfo::found(path, expected, version);
+        let runtime = RuntimeInfo::found(path, expected, None);
         Some(BunHost { exe, runtime, shim: OnceLock::new() })
     }
 

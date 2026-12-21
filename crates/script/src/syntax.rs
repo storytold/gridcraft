@@ -195,7 +195,6 @@ impl Scan {
                     self.word_property, open.binding_start, open.binding_done, open.binding_depth, open.for_assign, open.for_separator
                 );
             }
-            let declaration_keyword = !self.word_property && matches!(word.as_str(), "const" | "let" | "var");
             if !(matches!(word.as_str(), "for" | "const" | "let" | "var") && !self.word_property && open.binding_start && open.binding_depth == 0) {
                 if open.binding_start && open.binding_depth == 0 {
                     // The first binding identifier (which may itself be named `of`).

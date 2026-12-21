@@ -353,7 +353,7 @@ impl ScriptStore {
     /// Saves `code` under `name`: an existing script with that name (ignoring case) is replaced
     /// and keeps its id and creation time; otherwise a new id is made from the name.
     pub fn save(&self, name: &str, code: &str) -> Result<ScriptRecord, StoreError> {
-        self.save_with(name, code, None, None)
+        self.save_with(name, code, None, None, None)
     }
 
     /// Like [`save_imported`], with the create-only/selected-id guard of [`save_checked`].
@@ -364,22 +364,41 @@ impl ScriptStore {
         meta: crate::osts::OstsMeta,
         expected_id: Option<&str>,
     ) -> Result<ScriptRecord, StoreError> {
-        self.save_with(name, code, Some(meta), expected_id)
+        self.save_with(name, code, Some(meta), expected_id, None)
     }
 
     /// Saves with the record the caller had selected (`Some("")` for a new draft): the save fails
     /// when another window's script now owns that name or the selected record disappeared.
     pub fn save_checked(&self, name: &str, code: &str, expected_id: Option<&str>) -> Result<ScriptRecord, StoreError> {
-        self.save_with(name, code, None, expected_id)
+        self.save_with(name, code, None, expected_id, None)
+    }
+
+    /// Like [`save_checked`], with the revision the editor loaded: a record changed since then is
+    /// refused instead of overwritten.
+    pub fn save_checked_revision(
+        &self,
+        name: &str,
+        code: &str,
+        expected_id: Option<&str>,
+        expected_modified: u64,
+    ) -> Result<ScriptRecord, StoreError> {
+        self.save_with(name, code, None, expected_id, Some(expected_modified))
     }
 
     /// Saves a script imported from an `.osts` file, keeping its fields. Saving over the same
     /// name keeps the file's metadata unless this import has its own.
     pub fn save_imported(&self, name: &str, code: &str, meta: crate::osts::OstsMeta) -> Result<ScriptRecord, StoreError> {
-        self.save_with(name, code, Some(meta), None)
+        self.save_with(name, code, Some(meta), None, None)
     }
 
-    fn save_with(&self, name: &str, code: &str, meta: Option<crate::osts::OstsMeta>, expected_id: Option<&str>) -> Result<ScriptRecord, StoreError> {
+    fn save_with(
+        &self,
+        name: &str,
+        code: &str,
+        meta: Option<crate::osts::OstsMeta>,
+        expected_id: Option<&str>,
+        expected_modified: Option<u64>,
+    ) -> Result<ScriptRecord, StoreError> {
         // Same-name saves from the desktop and the CLI target one folder: serialize the name
         // lookup and creation across processes so two saves cannot pick two ids for one name.
         #[cfg(not(target_arch = "wasm32"))]
@@ -403,8 +422,13 @@ impl ScriptStore {
             } else {
                 // The selected record must still exist, independently of the destination name
                 // (a rename to an unused name is allowed).
-                if !records.iter().any(|r| r.id == expected) {
+                let Some(loaded) = records.iter().find(|r| r.id == expected) else {
                     return Err(StoreError::Invalid("the selected script no longer exists; save it under a new name".into()));
+                };
+                if let Some(modified) = expected_modified
+                    && loaded.modified != modified
+                {
+                    return Err(StoreError::Invalid("the script changed in another window; reload it before saving".into()));
                 }
                 if let Some(i) = existing
                     && records[i].id != expected
@@ -891,6 +915,11 @@ mod tests {
         s.save_checked("Band", &code("2"), Some(&a.id)).unwrap();
         assert!(s.list().unwrap().iter().any(|r| r.id == a.id && r.code.contains("setValue(2)")));
         // Renaming the selected record to an unused name keeps its id instead of copying it.
+        // A revision precondition refuses an editor whose loaded copy moved on.
+        let current = s.load(&a.id).unwrap();
+        let error = s.save_checked_revision("Third", &code("4"), Some(&a.id), current.modified + 1).unwrap_err().to_string();
+        assert!(error.contains("changed in another window"), "{error}");
+        s.save_checked_revision("Third", &code("3"), Some(&a.id), current.modified).unwrap();
         let renamed = s.save_checked("Third", &code("3"), Some(&a.id)).unwrap();
         assert_eq!(renamed.name, "Third");
         assert_eq!(renamed.id, a.id);
