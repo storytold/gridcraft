@@ -839,7 +839,7 @@ fn open_regular_in(dir: &cap_std::fs::Dir, name: &Path) -> std::io::Result<std::
     let file = {
         use cap_std::fs::OpenOptionsExt;
         let mut options = cap_std::fs::OpenOptions::new();
-        options.read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        options.read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)._cap_fs_ext_follow(cap_primitives::fs::FollowSymlinks::No);
         dir.open_with(name, &options)?.into_std()
     };
     #[cfg(windows)]
