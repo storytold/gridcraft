@@ -245,7 +245,11 @@ fn pump(mut reader: impl BufRead, stdin: &mut impl Write, exec: &mut dyn BridgeE
                 Err(error) => gridcraft_script::Response::failed(request.id, error),
             }
         };
-        write_line(stdin, &reply.to_line())?;
+        let line = reply.to_line();
+        if line.len() > MAX_LINE_BYTES {
+            return Err(ScriptError::limit(format!("a workbook reply exceeded the {MAX_LINE_BYTES}-byte line limit")));
+        }
+        write_line(stdin, &line)?;
     }
     if !completed {
         // End of output without the shim's completion line: the runtime crashed or the script

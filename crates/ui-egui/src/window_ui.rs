@@ -209,7 +209,7 @@ impl SheetApp {
 /// Whether closing the window `id` names would drop an unsaved Office Scripts draft. The pane is
 /// per window, so the close would discard its only copy: the person saves or discards the draft
 /// in the pane first. `force` (quitting asks about every workbook itself) goes through.
-pub(crate) fn draft_blocks_close(app: &SheetApp, id: &str, params: &serde_json::Value) -> Option<String> {
+pub(crate) fn draft_blocks_close(app: &SheetApp, id: &str, params: &serde_json::Value) -> Option<(u64, String)> {
     if params.get("force").and_then(serde_json::Value::as_bool) == Some(true) {
         return None;
     }
@@ -233,7 +233,7 @@ pub(crate) fn draft_blocks_close(app: &SheetApp, id: &str, params: &serde_json::
         let current = app.ui_window().is_none_or(|shown| shown == window);
         let Some(pane) = (if current { Some(&app.office_scripts) } else { app.parked.get(&window).map(|w| &w.office_scripts) }) else { continue };
         if pane.dirty {
-            return Some("This window has an unsaved Office Scripts draft. Save it, or discard it, before closing the window.".to_string());
+            return Some((window, "This window has an unsaved Office Scripts draft. Save it, or discard it, before closing the window.".to_string()));
         }
     }
     None

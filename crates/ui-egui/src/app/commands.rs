@@ -20,8 +20,9 @@ impl SheetApp {
         // A window's Office Scripts draft lives only in that window's pane: closing it without a
         // save or a Discard would lose the work (File › Close and quitting pass `force`).
         if matches!(id, "window.close" | "file.close")
-            && let Some(refused) = crate::window_ui::draft_blocks_close(self, id, &params)
+            && let Some((window, refused)) = crate::window_ui::draft_blocks_close(self, id, &params)
         {
+            self.enter_window(window);
             return Err(refused);
         }
         let switches_window = id.starts_with("window.")

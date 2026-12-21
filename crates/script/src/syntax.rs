@@ -233,10 +233,12 @@ impl Scan {
         let here = self.at.saturating_sub(1);
         let adjacent = self.previous_at.is_some_and(|at| at.saturating_add(1) == here);
         let doubled = adjacent && matches!(c, '+' | '-') && !self.postfix && self.previous == Some(c) && self.ends_before_previous;
+        // TypeScript's postfix non-null assertion (`value!`) ends an expression; a prefix `!` does not.
+        let postfix_bang = c == '!' && self.ends_expression && !self.word_property;
         let ends_before = self.ends_expression;
         self.previous_at = Some(here);
         self.ends_before_previous = self.ends_expression;
-        self.ends_expression = c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '}' | '`' | '\'' | '"' | '/') || doubled;
+        self.ends_expression = c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '}' | '`' | '\'' | '"' | '/') || doubled || postfix_bang;
         self.postfix = doubled;
         self.previous = Some(c);
         if c != ')' {
@@ -411,7 +413,7 @@ impl Scan {
             '/' if regex_starts(
                 self.previous,
                 &self.word,
-                self.postfix,
+                self.postfix || (self.previous == Some('!') && self.ends_expression),
                 self.after_control || self.after_statement,
                 self.word_property,
                 self.word == "of" && self.for_headers > 0 && self.open.iter().any(|o| o.for_header && !o.for_assign && !o.for_separator),
@@ -634,6 +636,8 @@ mod tests {
         assert!(check("function main(){ const n = {} / 2; }").is_ok());
         // An anonymous function body is an expression too.
         assert!(check("function main(){ const n = function() {} / 2; }").is_ok());
+        // A postfix non-null assertion is followed by a division, not a regex.
+        assert!(check("function main(){ const n = value! / 2; }").is_ok());
         // A return type does not end the declaration context.
         assert!(check("function main(): void {} /\"/.test(\"x\");").is_ok());
         // A default-exported function is a declaration, so a following regex is a statement,
