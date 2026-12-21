@@ -9,7 +9,9 @@ fn fallback_faces_are_appended_to_every_family() {
     for han in [HanOrder::Chinese, HanOrder::Japanese] {
         let language = if han == HanOrder::Japanese { Language::Ja } else { Language::Zh };
         let fonts = font_definitions_for_language(language);
-        let fb_keys: Vec<String> = fallback_faces(han).into_iter().map(|(k, _)| k.to_string()).filter(|k| fonts.font_data.contains_key(k)).collect();
+        // The Georgian face sits before egui's Hack instead (`georgian_face_leads_egui_hack_in_every_chain`).
+        let fb_keys: Vec<String> =
+            fallback_faces(han).into_iter().map(|(k, _)| k.to_string()).filter(|k| k != "sys-georgian" && fonts.font_data.contains_key(k)).collect();
         if fb_keys.is_empty() {
             return; // no fallback face on this machine (minimal Linux)
         }
@@ -29,12 +31,15 @@ fn craft_fonts_are_the_last_fallback_in_every_family() {
     // Ordering: app/bundled faces, Hack/emoji, system script fallbacks, permitted craft faces.
     // A craft face must never displace a system face that already covers a glyph.
     let fonts = font_definitions_for_language(Language::En);
-    let expected: Vec<String> = craft_font_faces().into_iter().map(|(key, _)| key).collect();
-    if expected.is_empty() {
+    let faces = craft_font_faces();
+    if faces.is_empty() {
         return; // optional input absent
     }
     for (family, chain) in &fonts.families {
-        let first = chain.iter().position(|k| k.starts_with("craft-")).unwrap_or(chain.len());
+        // The craft Georgian face leads egui's Hack instead, where Hack is in the chain.
+        let moved = |scripts: &[&str]| scripts.contains(&"Geor") && chain.iter().position(|k| k == "Hack").is_some_and(|at| at > 0);
+        let expected: Vec<String> = faces.iter().filter(|(_, f)| !moved(f.scripts)).map(|(key, _)| key.clone()).collect();
+        let first = chain.iter().position(|k| k.starts_with("craft-") && expected.contains(k)).unwrap_or(chain.len());
         assert_eq!(&chain[first..], expected.as_slice(), "{family:?} must end with exactly the permitted craft faces in manifest order");
     }
 }
@@ -108,7 +113,8 @@ fn interface_families_fall_back_to_the_cell_font() {
     if !fonts.font_data.contains_key(&cell) {
         return; // no system cell font on this machine
     }
-    let fb: Vec<String> = fallback_faces(HanOrder::Chinese).into_iter().map(|(k, _)| k.to_string()).collect();
+    // The Georgian face leads egui's Hack instead (`georgian_face_leads_egui_hack_in_every_chain`).
+    let fb: Vec<String> = fallback_faces(HanOrder::Chinese).into_iter().map(|(k, _)| k.to_string()).filter(|k| k != "sys-georgian").collect();
     for family in [FontFamily::Proportional, FontFamily::Name(UI.into()), FontFamily::Name(UI_BOLD.into()), FontFamily::Name(MONO.into())] {
         let chain = fonts.families.get(&family).cloned().unwrap_or_default();
         let at = chain.iter().position(|k| *k == cell);
@@ -398,7 +404,7 @@ fn the_fontconfig_arabic_choice_comes_first() {
         let fonts = font_definitions();
         for (family, chain) in fonts.families.iter().filter(|(_, chain)| chain.iter().any(|key| key.starts_with("sys-"))) {
             let preferred = chain.iter().position(|key| key == PREFERRED_ARABIC);
-            let other_arabic = chain.iter().position(|key| key == "sys-arabic" || key.starts_with("craft-"));
+            let other_arabic = chain.iter().position(|key| key == "sys-arabic" || (key.starts_with("craft-") && !key.contains("Georgian")));
             assert!(preferred.is_some(), "{family:?} lacks the preferred Arabic face");
             assert!(other_arabic.is_none_or(|other| preferred < Some(other)), "{family:?} puts another Arabic face first");
         }
@@ -620,4 +626,103 @@ fn indic_faces_reach_fedora_and_flatpak_layouts() {
             assert!(paths.contains(&expected), "{script:?} doesn't probe {expected}");
         }
     }
+}
+
+/// The installed or craft-fonts Georgian faces in `fonts`.
+fn georgian_keys(fonts: &FontDefinitions) -> Vec<String> {
+    let craft = craft_font_faces().into_iter().filter(|(_, f)| f.scripts.contains(&"Geor")).map(|(key, _)| key);
+    std::iter::once("sys-georgian".to_string()).chain(craft).filter(|k| fonts.font_data.contains_key(k)).collect()
+}
+
+/// The first face in `chain` that has a glyph for `ch`.
+fn first_face_with<'a>(fonts: &FontDefinitions, chain: &'a [String], ch: char) -> Option<&'a str> {
+    use skrifa::MetadataProvider;
+    chain
+        .iter()
+        .find(|key| {
+            fonts
+                .font_data
+                .get(*key)
+                .is_some_and(|d| skrifa::FontRef::from_index((*d.font).as_ref(), d.index).is_ok_and(|f| f.charmap().map(ch).is_some()))
+        })
+        .map(String::as_str)
+}
+
+#[test]
+/// In every chain with egui's Hack, a loaded Georgian face (installed or craft-fonts) comes before Hack, and Hack never draws "ქ".
+fn georgian_face_leads_egui_hack_in_every_chain() {
+    // Hack has Georgian letters; behind it the Georgian face never drew them. Skips (printed) only
+    // when no Georgian face is loaded at all, which a required craft-fonts run does not allow.
+    for (name, fonts) in [("system", font_definitions_for_language(Language::En)), ("pinned", pinned_font_definitions())] {
+        let georgian = georgian_keys(&fonts);
+        if georgian.is_empty() {
+            eprintln!("skipped {name}: no installed or craft-fonts Georgian face");
+            assert!(name != "pinned" || !craft_fonts_required(), "CRAFT_FONTS_REQUIRED=1 but no craft Georgian face is embedded");
+            continue;
+        }
+        for (family, chain) in &fonts.families {
+            let Some(hack) = chain.iter().position(|k| k == "Hack").filter(|at| *at > 0) else { continue };
+            if !chain.iter().any(|k| georgian.contains(k)) {
+                continue; // egui's own Monospace family has no script faces at all
+            }
+            for key in &georgian {
+                let at = chain.iter().position(|k| k == key).unwrap_or_else(|| panic!("{key} missing from {family:?} ({name})"));
+                assert!(at < hack, "{key} must come before Hack in {family:?} ({name})");
+            }
+            let first = first_face_with(&fonts, chain, 'ქ').expect("a face draws ქ");
+            assert_ne!(first, "Hack", "Hack draws ქ in {family:?} ({name})");
+            // A face ahead of the Georgian one is the app's own role face or a Latin bundled face.
+            if !georgian.iter().any(|k| k == first) {
+                let first_at = chain.iter().position(|k| k == first).expect("in chain");
+                let leading = chain.iter().position(|k| georgian.contains(k)).expect("georgian in chain");
+                assert!(first_at < leading, "{first} draws ქ in {family:?} ({name})");
+            }
+        }
+    }
+}
+
+#[test]
+/// Ahead of Hack, the Georgian face takes no character that a face before its old position has, outside the Georgian blocks and a few marks.
+fn the_georgian_face_takes_nothing_but_georgian_from_the_chain() {
+    use skrifa::MetadataProvider;
+    let mut all = std::collections::BTreeSet::new();
+    for fonts in [font_definitions_for_language(Language::En), pinned_font_definitions()] {
+        let georgian = georgian_keys(&fonts);
+        for chain in fonts.families.values() {
+            if chain.first().is_none_or(|k| k == "Hack") {
+                continue; // egui's own Monospace family is not reordered
+            }
+            let rest: Vec<String> = chain.iter().filter(|k| !georgian.contains(k)).cloned().collect();
+            let mut taken = Vec::new();
+            for key in georgian.iter().filter(|k| chain.contains(k)) {
+                // The faces that were ahead of this one before it moved: the installed one sat before the symbol faces, the craft
+                // one among the craft faces in manifest order.
+                let craft_index = |k: &str| k.strip_prefix("craft-").and_then(|r| r.split('-').next()).and_then(|n| n.parse::<usize>().ok());
+                let ahead: Vec<String> = rest
+                    .iter()
+                    .filter(|k| match craft_index(key) {
+                        None => !k.starts_with("sys-symbols") && craft_index(k).is_none(),
+                        Some(mine) => craft_index(k).is_none_or(|i| i < mine),
+                    })
+                    .cloned()
+                    .collect();
+                let data = &fonts.font_data[key];
+                let font = skrifa::FontRef::from_index((*data.font).as_ref(), data.index).expect("face parses");
+                for (cp, _) in font.charmap().mappings() {
+                    // Control characters are never drawn (the Georgian face maps U+0000 and U+000D, Hack did too).
+                    let Some(ch) = char::from_u32(cp).filter(|c| !c.is_control()) else { continue };
+                    // The Georgian face also has a few marks Hack drew before: combining accents, the hyphen U+2010, capital sharp S
+                    // U+1E9E and the Armenian full stop U+0589. egui does not compose marks, so only their drawing face changes.
+                    if matches!(cp, 0x10A0..=0x10FF | 0x1C90..=0x1CBF | 0x2D00..=0x2D2F | 0x0300..=0x036F | 0x0589 | 0x1E9E | 0x2010) {
+                        continue;
+                    }
+                    if first_face_with(&fonts, chain, ch) == Some(key.as_str()) && first_face_with(&fonts, &ahead, ch).is_some() {
+                        taken.push(format!("U+{cp:04X}"));
+                    }
+                }
+            }
+            all.extend(taken);
+        }
+    }
+    assert!(all.is_empty(), "the Georgian face takes {all:?}");
 }
