@@ -319,7 +319,18 @@ fn cube(w: f32, h: f32) -> Vec<Path> {
 
 fn bevel(w: f32, h: f32) -> Vec<Path> {
     let t = (0.25 * w.min(h)).min(w / 2.0).min(h / 2.0);
-    polygon(vec![[t, 0.0], [w - t, 0.0], [w, t], [w, h - t], [w - t, h], [t, h], [0.0, h - t], [0.0, t]])
+    // Native bevel keeps the full outer rectangle and draws an inset face plus four side faces.
+    let mut paths = polygon(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]);
+    paths.extend(polygon(vec![[t, t], [w - t, t], [w - t, h - t], [t, h - t]]));
+    for face in [
+        [[0.0, 0.0], [w, 0.0], [w - t, t], [t, t]],
+        [[w, 0.0], [w, h], [w - t, h - t], [w - t, t]],
+        [[w, h], [0.0, h], [t, h - t], [w - t, h - t]],
+        [[0.0, h], [0.0, 0.0], [t, t], [t, h - t]],
+    ] {
+        paths.extend(polygon(face.into()));
+    }
+    paths
 }
 
 fn block_arc(w: f32, h: f32) -> Vec<Path> {
