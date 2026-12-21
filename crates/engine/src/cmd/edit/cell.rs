@@ -308,6 +308,9 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
         Some(other) => return Err(bad("range.setValues", format!("parse {other}: true or false"))),
     };
     let verbatim = p.get("verbatim").and_then(Json::as_bool).unwrap_or(false);
+    // A recording encodes a stored leading apostrophe as two; replay decodes that marker without
+    // changing what an ordinary `parse: false` caller wrote.
+    let decode_marker = p.get("decode").and_then(Json::as_bool).unwrap_or(false);
     if rows.len() > MAX_ROWS as usize {
         return Err(bad("range.setValues", "too many rows"));
     }
@@ -353,6 +356,8 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                         // stores the text given, so the marker is never stripped there.
                         let text = if verbatim {
                             text.as_str()
+                        } else if decode_marker && text.starts_with("''") {
+                            &text[1..]
                         } else if let Some(rest) = text.strip_prefix('\'') {
                             // Otherwise the marker strips only before formula-like or signed
                             // text (`'=1+1` → `=1+1`); before anything else it is text itself.

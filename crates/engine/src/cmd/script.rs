@@ -1870,6 +1870,10 @@ mod tests {
         assert_eq!(value(&s, 0, "B2"), Value::Number(2.0), "the formula next to it still parses");
         assert_eq!(value(&s, 0, "C1"), Value::Number(2.0), "a leading + is a formula");
         assert_eq!(value(&s, 0, "C2"), Value::Number(-2.0), "a leading - is a formula");
+        s.execute("range.setValues", json!({"range": "D1:D2", "values": [["''abc"], ["''abc"]], "parse": false})).unwrap();
+        assert_eq!(value(&s, 0, "D1"), Value::Text("''abc".into()), "ordinary parse:false keeps both");
+        s.execute("range.setValues", json!({"range": "D2", "values": [["''abc"]], "parse": false, "decode": true})).unwrap();
+        assert_eq!(value(&s, 0, "D2"), Value::Text("'abc".into()), "replay decodes one marker");
     }
 
     #[test]

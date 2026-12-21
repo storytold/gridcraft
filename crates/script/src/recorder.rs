@@ -138,6 +138,7 @@ fn step_call(step: &JournalStep) -> Option<(BridgeCall, String)> {
             // must do the same, or a recorded "2.500" comes back as text.
             if let Json::Object(map) = &mut call.params {
                 map.insert("parse".into(), Json::Bool(p.get("parse").and_then(Json::as_bool).unwrap_or(true)));
+                map.insert("decode".into(), Json::Bool(true));
             }
             Some((call, format!("{}.setValues({literal});", target(step, range))))
         }
