@@ -1612,9 +1612,16 @@ fn merge_stored_marker(spec: &mut gridcraft_model::ChartSeriesFormat, custom: &g
 }
 
 fn read_rgba(fill: &El) -> Option<[u8; 4]> {
-    let color = fill.child("srgbClr")?;
-    let rgb = Color::from_hex(color.attr("val")?)?.resolve(&Default::default())?;
-    let alpha = color.child_val("alpha").and_then(|v| v.parse::<f32>().ok()).unwrap_or(100000.0).clamp(0.0, 100000.0);
+    // `read_rgba` receives the `a:solidFill` holder, not one colour child: accept every
+    // DrawingML colour form and read alpha from whichever child is present.
+    let rgb = dml_color(fill)?.resolve(&Default::default())?;
+    let alpha = ["srgbClr", "schemeClr", "sysClr"]
+        .iter()
+        .find_map(|tag| fill.child(tag))
+        .and_then(|color| color.child_val("alpha"))
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(100000.0)
+        .clamp(0.0, 100000.0);
     Some([rgb[0], rgb[1], rgb[2], (alpha * 255.0 / 100000.0).round() as u8])
 }
 
