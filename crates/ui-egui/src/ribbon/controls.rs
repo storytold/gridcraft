@@ -1,4 +1,5 @@
 use super::{Rect, Sense, SheetApp, Stroke, StrokeKind, Style, Tokens, Ui, keytip_table, pos2, theme, vec2};
+use std::sync::Arc;
 
 pub(super) fn sep(ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
@@ -87,9 +88,9 @@ struct ComboState {
     text: String,
     sel: i32,
     was_open: bool,
-    values: Vec<String>,
-    /// The highlighted row's value, remembered by value rather than position: when the item
-    /// list changes under an open popup, the rematch follows this value to its new position.
+    // Share the snapshot so fetching the state is cheap even with the popup closed.
+    values: Arc<[String]>,
+    /// The value highlighted by navigation, so the rematch can follow it to a new position.
     highlight: Option<String>,
 }
 
@@ -207,11 +208,12 @@ fn combo_head(ui: &mut Ui, text: Option<(&mut String, egui::Id)>, open_now: bool
     ComboHead { filtered, sel, down, up, enter }
 }
 
-/// The rows of a combo popup. Returns the picked value, the highlighted row, and the filtered
-/// row list the highlight is a position in (so the caller can remember the highlighted value).
-fn combo_rows(ui: &mut Ui, head: ComboHead, items: &[(&str, &str)], row_w: f32) -> (Option<String>, i32, Vec<usize>) {
+/// The rows of a combo popup. Returns the pick, the highlighted position, and the value at that
+/// position if the user navigated to it.
+fn combo_rows(ui: &mut Ui, head: ComboHead, items: &[(&str, &str)], row_w: f32) -> (Option<String>, i32, Option<String>) {
     let ComboHead { filtered, mut sel, down, up, enter } = head;
     let mut picked = None;
+    let mut navigated = (down || up) && !filtered.is_empty();
     if enter && !filtered.is_empty() {
         let idx = filtered[sel.clamp(0, filtered.len() as i32 - 1) as usize];
         picked = Some(items[idx].0.to_string());
@@ -222,63 +224,60 @@ fn combo_rows(ui: &mut Ui, head: ComboHead, items: &[(&str, &str)], row_w: f32) 
         if (down || up) && pos as i32 == sel && !ui.clip_rect().contains_rect(row.rect) {
             row.scroll_to_me(Some(if down { egui::Align::Max } else { egui::Align::Min }));
         }
-        if row.clicked() {
+        let clicked = row.clicked();
+        if clicked {
             picked = Some(value.to_string());
         }
-        if row.hovered() {
+        if clicked || row.hovered() {
             sel = pos as i32;
+            navigated = true;
         }
     }
     if picked.is_some() {
         ui.close();
     }
-    (picked, sel, filtered)
+    let highlight = if navigated { highlighted_value(items, &filtered, sel) } else { None };
+    (picked, sel, highlight)
 }
 
 /// Whether the item values a combo last saw differ from `items`: a different length, or any
-/// value at the same position, compared in place without building the new list. Displays do
-/// not count — a list whose previews changed but whose values did not needs no rematch.
+/// value at the same position, compared in place without building the new list. Displays can
+/// change which rows match the filter without changing this snapshot.
 fn values_changed(old: &[String], items: &[(&str, &str)]) -> bool {
     old.len() != items.len() || old.iter().zip(items.iter()).any(|(o, (v, _))| o.as_str() != *v)
 }
 
 /// What an open combo does with its state before it draws, given the item list as it now
 /// stands. On a fresh open, the previous session is forgotten (filter, remembered highlight)
-/// and the rematch starts from `current_value`; on a list change under an open popup, the
-/// highlight is rematched (see [`rematch_selection`]) and the new values are stored. Returns
+/// and the rematch starts from `current_value`; when the values or filtered rows change under
+/// an open popup, the highlight is rematched (see [`rematch_selection`]). Returns
 /// whether a repaint is needed: a fresh open's reset lands on the frame after the popup opens,
 /// which usually has no input of its own, and without the request the stale filtered list
 /// would stay on screen. A closed popup skips all of this — reopening rematches anyway — and
 /// only records that it is closed.
 fn sync_open_combo(st: &mut ComboState, items: &[(&str, &str)], current_value: &str, open_now: bool) -> bool {
-    let mut repaint = false;
-    if open_now {
-        // Change detection without allocating: the item values are compared against the stored
-        // ones in place, and the stored copy is only rebuilt when the list actually changed.
-        let changed = values_changed(&st.values, items);
-        if !st.was_open || changed {
-            if !st.was_open {
-                st.text = String::new();
-                // A fresh popup has no navigation to preserve: the rematch starts from the
-                // current value, not from wherever a previous popup session left its highlight.
-                st.highlight = None;
-                repaint = true;
-            }
-            // Rematch on a changed list too, not just on open: the font list grows when the
-            // background font scan lands, and a highlight left at its old position would sit on
-            // a different row, so Enter would apply that row instead. The position is computed
-            // against the filtered rows (under the filter as it stands — a mid-open change does
-            // not clear what the user typed), and the previously highlighted value wins over
-            // the current value, so navigation in progress is not reset by the scan landing.
-            let filtered = filtered_positions(items, &st.text);
+    let fresh = open_now && !st.was_open;
+    st.was_open = open_now;
+    if !open_now {
+        return false;
+    }
+    if fresh {
+        st.text.clear();
+        st.highlight = None;
+    }
+    let changed = values_changed(&st.values, items);
+    if fresh || changed || st.highlight.is_some() {
+        let filtered = filtered_positions(items, &st.text);
+        // Number format previews can move the highlighted value among the filtered rows even
+        // when the values are unchanged.
+        if fresh || changed || highlighted_value(items, &filtered, st.sel) != st.highlight {
             st.sel = rematch_selection(items, &filtered, st.highlight.as_deref(), current_value);
-            if changed {
-                st.values = items.iter().map(|(v, _)| (*v).to_owned()).collect();
-            }
         }
     }
-    st.was_open = open_now;
-    repaint
+    if changed {
+        st.values = items.iter().map(|(v, _)| (*v).to_owned()).collect();
+    }
+    fresh
 }
 
 /// The value the highlight points at: `sel` is a position in `filtered` (the rows shown), so
@@ -342,11 +341,12 @@ fn combo_popup(
         })
     };
     let mut result = ComboResult::None;
-    if let Some((picked, sel, filtered)) = shown {
+    if let Some((picked, sel, highlight)) = shown {
         st.sel = sel;
-        // Remember the highlighted value for the next list change: `sel` is a position in the
-        // filtered rows just shown, so resolve it back to the item it points at.
-        st.highlight = highlighted_value(items, &filtered, sel);
+        // An automatic first row leaves the current value free to take over when it arrives.
+        if highlight.is_some() {
+            st.highlight = highlight;
+        }
         if let Some(value) = picked {
             result = ComboResult::Picked(value);
         }
@@ -481,7 +481,7 @@ mod combo_sync_tests {
     /// A state as a previous popup session left it: a typed filter, a moved highlight, and
     /// the values of the (shorter) list that session saw.
     fn left_over_state() -> ComboState {
-        ComboState { text: "me".to_string(), sel: 2, was_open: false, values: vec!["Alpha".into(), "Beta".into()], highlight: Some("Beta".into()) }
+        ComboState { text: "me".to_string(), sel: 2, was_open: false, values: ["Alpha".into(), "Beta".into()].into(), highlight: Some("Beta".into()) }
     }
 
     #[test]
@@ -506,7 +506,7 @@ mod combo_sync_tests {
         // Unfiltered now, so the current value's own position; the leftover highlight ("Beta",
         // position 1) must not win.
         assert_eq!(st.sel, 2);
-        assert_eq!(st.values, ["Alpha".to_string(), "Beta".to_string(), "Meiryo".to_string()]);
+        assert_eq!(&*st.values, ["Alpha", "Beta", "Meiryo"]);
         assert!(st.was_open);
     }
 
@@ -516,7 +516,7 @@ mod combo_sync_tests {
         let mut st = ComboState {
             sel: 2,
             was_open: true,
-            values: vec!["Alpha".into(), "Beta".into(), "Meiryo".into()],
+            values: ["Alpha".into(), "Beta".into(), "Meiryo".into()].into(),
             highlight: None,
             ..Default::default()
         };
@@ -528,29 +528,88 @@ mod combo_sync_tests {
     }
 
     #[test]
+    fn an_unchanged_list_reuses_the_values_snapshot_in_an_open_popup() {
+        let items = [("Alpha", "Alpha"), ("Beta", "Beta"), ("Meiryo", "Meiryo")];
+        let mut st = ComboState {
+            sel: 2,
+            was_open: true,
+            values: ["Alpha".into(), "Beta".into(), "Meiryo".into()].into(),
+            highlight: None,
+            ..Default::default()
+        };
+        let snapshot = Arc::clone(&st.values);
+
+        // Another frame with the same list keeps the snapshot and the existing row position.
+        // Rematching would move the selection to Alpha at position 0.
+        assert!(!sync_open_combo(&mut st, &items, "Alpha", true));
+        assert!(Arc::ptr_eq(&snapshot, &st.values));
+        assert_eq!(st.sel, 2);
+    }
+
+    #[test]
     fn a_list_change_under_an_open_popup_follows_the_highlight_and_stores_the_new_values() {
         // The font scan lands: Cambria sorts in before the row the user had navigated to.
         let items = [("Arial", "Arial"), ("Beta", "Beta"), ("Cambria", "Cambria"), ("Meiryo", "Meiryo")];
         let mut st = ComboState {
             sel: 2,
             was_open: true,
-            values: vec!["Arial".into(), "Beta".into(), "Meiryo".into()],
+            values: ["Arial".into(), "Beta".into(), "Meiryo".into()].into(),
             highlight: Some("Meiryo".into()),
             ..Default::default()
         };
         assert!(!sync_open_combo(&mut st, &items, "Beta", true));
         assert_eq!(st.sel, 3);
-        assert_eq!(st.values, ["Arial".to_string(), "Beta".to_string(), "Cambria".to_string(), "Meiryo".to_string()]);
+        assert_eq!(&*st.values, ["Arial", "Beta", "Cambria", "Meiryo"]);
     }
 
     #[test]
     fn a_list_change_with_the_highlight_gone_falls_back_to_the_current_value_in_the_filtered_rows() {
         let items = [("Arial", "Arial"), ("Meiryo", "Meiryo"), ("Tahoma", "Tahoma")];
-        let mut st = ComboState { text: "a".into(), sel: 0, was_open: true, values: vec!["Arial".into()], highlight: Some("Gone".into()) };
+        let mut st = ComboState { text: "a".into(), sel: 0, was_open: true, values: ["Arial".into()].into(), highlight: Some("Gone".into()) };
         assert!(!sync_open_combo(&mut st, &items, "Tahoma", true));
         // The filter "a" shows Arial and Tahoma; Tahoma is filtered position 1, not 2.
         assert_eq!(st.sel, 1);
         assert_eq!(st.values.len(), 3);
+    }
+
+    #[test]
+    fn a_preview_change_under_an_open_popup_follows_the_highlight_in_the_filtered_rows() {
+        let items = [("General", "General   2"), ("Currency", "Currency   $2.00"), ("Accounting", "Accounting   $ 2.00")];
+        let mut st = ComboState {
+            text: "0".into(),
+            sel: 1,
+            was_open: true,
+            values: items.iter().map(|(value, _)| (*value).to_owned()).collect(),
+            highlight: Some("Accounting".into()),
+        };
+        let filtered = filtered_positions(&items, &st.text);
+        assert_eq!(highlighted_value(&items, &filtered, st.sel).as_deref(), Some("Accounting"));
+
+        // General now matches the filter and takes a row ahead of the previous highlight.
+        let updated = [("General", "General   20"), ("Currency", "Currency   $20.00"), ("Accounting", "Accounting   $ 20.00")];
+        assert!(!sync_open_combo(&mut st, &updated, "Currency", true));
+        let filtered = filtered_positions(&updated, &st.text);
+        assert_eq!(highlighted_value(&updated, &filtered, st.sel).as_deref(), Some("Accounting"));
+    }
+
+    #[test]
+    fn a_preview_change_leaves_the_selection_in_place_without_a_stored_highlight() {
+        let items = [("General", "General   2"), ("Currency", "Currency   $2.00")];
+        let mut st = ComboState {
+            text: "0".into(),
+            sel: 0,
+            was_open: true,
+            values: items.iter().map(|(value, _)| (*value).to_owned()).collect(),
+            highlight: None,
+        };
+        let snapshot = Arc::clone(&st.values);
+
+        // Currency was the only match. General now matches ahead of it, so a rematch would
+        // move the selection to Currency at position 1 even though the user never navigated.
+        let updated = [("General", "General   20"), ("Currency", "Currency   $20.00")];
+        assert!(!sync_open_combo(&mut st, &updated, "Currency", true));
+        assert_eq!(st.sel, 0);
+        assert!(Arc::ptr_eq(&snapshot, &st.values));
     }
 
     #[test]
@@ -629,5 +688,67 @@ mod combo_popup_tests {
         });
         h.run_steps(2);
         assert_eq!(h.state().picked.as_deref(), Some("Tahoma"), "Enter applies the current value, not Meiryo at its stale position");
+    }
+
+    #[test]
+    fn enter_applies_the_current_font_when_it_arrives_before_any_navigation() {
+        let mut h = combo_harness(&["Arial", "Calibri", "Tahoma"], "Meiryo");
+        assert!(h.query_by_label("Arial").is_some(), "the popup opens before the current font is available");
+        assert!(h.query_by_label("Meiryo").is_none());
+
+        h.state_mut().values = ["Arial", "Calibri", "Meiryo", "Tahoma"].iter().map(|v| v.to_string()).collect();
+        h.run_steps(2);
+        assert!(h.query_by_label("Meiryo").is_some(), "the scan has added the current font");
+        assert_eq!(h.state().picked, None);
+
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().picked.as_deref(), Some("Meiryo"));
+    }
+
+    #[test]
+    fn enter_applies_the_navigated_row_when_the_list_grows_after_arrow_navigation() {
+        // The counterpart of the test above: the highlight is only remembered after the user
+        // navigates, and this checks that side of the bargain — a row reached by arrow key IS
+        // remembered, and a list change under the open popup follows it to its new position.
+        // The combo opens over a list without the current value, the user arrows down to
+        // Calibri, and the scan then lands with Beta sorted in ahead of it (and the current
+        // value, Meiryo, arriving in the same growth). Enter must apply Calibri: not Beta at
+        // its stale position, and not the current value taking over as it does when the user
+        // never navigated.
+        let mut h = combo_harness(&["Arial", "Calibri"], "Meiryo");
+        assert!(h.query_by_label("Calibri").is_some(), "the open popup draws its rows");
+        assert_eq!(h.state().picked, None);
+
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().picked, None, "arrowing to a row does not apply it");
+
+        h.state_mut().values = ["Arial", "Beta", "Calibri", "Meiryo"].iter().map(|v| v.to_string()).collect();
+        h.run_steps(2);
+        assert!(h.query_by_label("Beta").is_some(), "the grown list is what the popup now shows");
+        assert_eq!(h.state().picked, None);
+
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().picked.as_deref(), Some("Calibri"), "Enter applies the navigated row at its new position, not Beta at its stale one");
     }
 }
