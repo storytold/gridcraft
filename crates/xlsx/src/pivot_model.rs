@@ -1272,6 +1272,18 @@ fn free_connection_id(xml: &str, wanted: u32) -> Option<u32> {
     Some(id)
 }
 
+/// The text with XML comment bodies replaced by spaces, preserving byte positions.
+fn without_comments(text: &str) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    let mut at = 0;
+    while let Some(start) = text.get(at..).and_then(|rest| rest.find("<!--")).map(|i| at + i) {
+        let Some(end) = text.get(start..).and_then(|rest| rest.find("-->")).map(|i| start + i + 3) else { break };
+        bytes[start..end].fill(b' ');
+        at = end;
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
+}
+
 /// Makes sure `xl/connections.xml` declares the model connection; returns the `id` it has there
 /// (the cache must point at it), or `None` when the kept part gives the connection nowhere to
 /// go: without a `</connections>` tag the part cannot be patched, and answering with an id it
@@ -1288,7 +1300,7 @@ fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
         .0;
     let name_end = text.get(open + 1..)?.find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
     let name = text.get(open + 1..open + 1 + name_end)?.to_string();
-    if let Some(at) = text.find(&format!("</{name}>")) {
+    if let Some(at) = without_comments(&text).find(&format!("</{name}>")) {
         text.insert_str(at, addition);
         return Some(text);
     }
