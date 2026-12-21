@@ -239,6 +239,14 @@ impl SheetApp {
 
     /// UI-only commands (dialogs, view toggles that aren't saved in the file).
     fn run_ui_command(&mut self, id: &str, p: &Json) -> Option<Result<Json, String>> {
+        // Control submits worksheet pages without the legacy-note appendix.
+        let normalized;
+        let p = if id == "ui.printSubmit" {
+            normalized = super::print::worksheet_only_params(p.clone());
+            &normalized
+        } else {
+            p
+        };
         let r = match id {
             "ui.window.minimize" => {
                 self.viewport_commands.push(egui::ViewportCommand::Minimized(true));

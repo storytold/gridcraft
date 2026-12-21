@@ -63,6 +63,8 @@ pub use text::cell_print_text_override;
 #[cfg(test)]
 use text::{center_across_width, wrap_lines};
 
+mod note_appendix;
+
 pub(super) struct PaperCommandParams {
     pub(super) size: String,
     setup: String,
@@ -130,26 +132,40 @@ const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this P
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
-    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES)
+    render_pdf_with_options(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, true)
 }
 
 /// [`render_pdf`] keeping at most `image_bytes` of picture data in the document (tests lower it
 /// to exercise the cap without building gigabytes of pictures).
+#[cfg(test)]
 fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, image_bytes: u64) -> Result<RenderedPdf> {
+    render_pdf_with_options(wb, layouts, file, path, image_bytes, true)
+}
+
+fn render_pdf_with_options(
+    wb: &Workbook,
+    layouts: &[SheetLayout],
+    file: &str,
+    path: &str,
+    image_bytes: u64,
+    include_notes: bool,
+) -> Result<RenderedPdf> {
     let mut doc = PdfDoc::new();
     doc.set_image_budget(image_bytes);
     doc.info.title = if wb.props.title.is_empty() { file.to_string() } else { wb.props.title.clone() };
     doc.info.author = wb.props.author.clone();
+    // Header/footer page fields refer to worksheet pages, excluding note appendices.
     let total: usize = layouts.iter().map(|l| l.pages.len()).sum();
     let (date, time) = hf_date_time(wb);
     let mut page_no = 0usize;
+    let mut appendix_pages = 0usize;
     let mut pending_links = Vec::new();
     let mut printed_blocks = Vec::new();
     // Decoded pictures are reused across the pages their anchor covers: a floating picture
     // spanning 40 pages was decoded 40 times (#2389). Each page still keeps its own copy in the
     // PDF, within the document's image budget.
     let mut pics = PicCache::default();
-    for lay in layouts {
+    for (layout_index, lay) in layouts.iter().enumerate() {
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
         let mut cf = crate::cf::CfCache::new();
         let k = lay.k();
@@ -217,6 +233,11 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
             };
             draw_header_footer(pg, lay, lay.settings.hf_page(pi == 0, page_no), &cx);
         }
+        // Explicit print selections can produce several layouts for the same sheet.
+        // Append its notes once, after the last of its body layouts.
+        if include_notes && layouts.get(layout_index + 1).is_none_or(|next| next.sheet != lay.sheet) {
+            note_appendix::append(&mut doc, sh, &printed_blocks, lay, total, &mut appendix_pages)?;
+        }
     }
     for link in pending_links {
         if let Some((target_page, x, y)) = printed_target(wb, &printed_blocks, link.sheet, &link.target)
@@ -239,7 +260,13 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let path = d.path.clone().unwrap_or_default();
-    let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
+    // PDF export and printing accept includeNoteAppendix: false to omit legacy At End pages.
+    let omit_note_appendix = bool_param(p, "includeNoteAppendix") == Some(false);
+    let pdf = if omit_note_appendix {
+        render_pdf_with_options(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, false)?
+    } else {
+        render_pdf(&d.wb, &lays, &d.display_title(), &path)?
+    };
     if pdf.missing_arabic_font {
         s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
     }

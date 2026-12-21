@@ -211,7 +211,9 @@ fn convert(a: &ConvertArgs, io: &mut Io) -> Result<(), CliError> {
     let mut s = open(io, &a.input, a.region)?;
     activate_sheet(io, &mut s, a.sheet.as_deref())?;
     if pdf {
-        let result = exec(io, &mut s, "file.exportPdf", json!({"path": out}))?;
+        // CLI conversion keeps its established worksheet-only output by default. Callers of the
+        // engine API can still opt into At End legacy-note pages with includeNoteAppendix.
+        let result = exec(io, &mut s, "file.exportPdf", json!({"path": out, "includeNoteAppendix": false}))?;
         errln!(io, "wrote {out} ({} bytes, {} pages)", result["bytes"], result["pages"]);
         return Ok(());
     }
@@ -509,14 +511,39 @@ mod tests {
         let output = dir.join("links.pdf");
         let mut s = blank(None);
         s.execute("insert.link", json!({"cell": "A1", "target": "https://example.org"})).unwrap();
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sheet = wb.sheet_mut(0).unwrap();
+        sheet.print.note_print_mode = Some(gridcraft_engine::model::NotePrintMode::AtEnd);
+        sheet.comments.insert(
+            gridcraft_engine::core::CellRef::parse("A1").unwrap(),
+            gridcraft_engine::model::Comment {
+                uid: Default::default(),
+                author: "Writer".into(),
+                text: "CLI note must stay out".into(),
+                replies: vec![],
+                other_threads: vec![],
+                threaded: false,
+                resolved: false,
+                visible: false,
+                dates: vec![],
+                note_box: None,
+                preserved_note_text: None,
+            },
+        );
         let bytes = gridcraft_engine::io::save_file_bytes(&s.doc().unwrap().wb, input.to_str().unwrap()).unwrap();
         gridcraft_engine::io::write_file(input.to_str().unwrap(), &bytes).unwrap();
+        let mut reopened = Session::new();
+        reopened.execute("file.open", json!({"path": input.to_str().unwrap()})).unwrap();
+        let ordinary_pdf = reopened.execute("file.exportPdf", json!({})).unwrap();
+        let ordinary_pdf = gridcraft_engine::io::base64_decode(ordinary_pdf["base64"].as_str().unwrap()).unwrap();
+        assert!(String::from_utf8_lossy(&ordinary_pdf).contains("(Note: CLI note must stay out) Tj"));
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let code = crate::run(["convert", input.to_str().unwrap(), output.to_str().unwrap()], &mut out, &mut err);
         assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
         let pdf = std::fs::read(&output).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(pdf.windows(b"/URI (https://example.org)".len()).any(|w| w == b"/URI (https://example.org)"));
+        assert!(!String::from_utf8_lossy(&pdf).contains("CLI note must stay out"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

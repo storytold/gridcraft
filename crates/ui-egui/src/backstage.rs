@@ -98,9 +98,26 @@ impl Page {
     }
 }
 
-/// What a print preview was built for: document, revision, scope, the selection when it is
-/// the scope, and fit to page.
-type PreviewKey = (u64, u64, PrintScope, String, bool);
+/// What a print preview was built for: document, revision, active sheet, scope, the selection
+/// when it is the scope, and fit to page. Switching sheets does not change the revision.
+type PreviewKey = (u64, u64, usize, PrintScope, String, bool);
+
+fn preview_key(uid: u64, revision: u64, active_sheet: usize, scope: PrintScope, selection: String, fit: bool) -> PreviewKey {
+    (uid, revision, active_sheet, scope, selection, fit)
+}
+
+/// Use the cached preview's actual sheet scope. A conservative notice avoids redoing
+/// pagination or scanning note contents for every frame or selection.
+fn may_print_note_appendix(wb: &gridcraft_engine::model::Workbook, pages: &[Json]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    pages.iter().filter_map(|page| page.get("sheet").and_then(Json::as_str)).any(|name| {
+        seen.insert(name)
+            && wb
+                .sheet_index(name)
+                .and_then(|i| wb.sheet(i))
+                .is_some_and(|sh| sh.print.note_print_mode == Some(gridcraft_engine::model::NotePrintMode::AtEnd) && !sh.comments.is_empty())
+    })
+}
 
 /// What File › Print › Settings prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -974,5 +991,48 @@ mod tests {
     fn recent_paths_split_without_touching_the_disk() {
         assert_eq!(split_path("/home/me/Budget.xlsx"), ("Budget.xlsx".into(), "/home/me".into()));
         assert_eq!(split_path("Budget.xlsx"), ("Budget.xlsx".into(), "".into()));
+    }
+}
+
+#[cfg(test)]
+mod note_notice_tests {
+    use super::{Json, PrintScope, may_print_note_appendix, preview_key};
+    use gridcraft_engine::model::{Comment, NotePrintMode, Sheet, Workbook};
+
+    #[test]
+    fn changing_active_sheet_invalidates_the_preview_without_a_revision_change() {
+        for scope in [PrintScope::ActiveSheets, PrintScope::Selection, PrintScope::EntireWorkbook] {
+            assert_ne!(preview_key(7, 11, 0, scope, String::new(), false), preview_key(7, 11, 1, scope, String::new(), false));
+        }
+    }
+
+    #[test]
+    fn notice_follows_preview_sheets_without_exposing_notes() {
+        let mut wb = Workbook::new();
+        wb.sheets.push(std::sync::Arc::new(Sheet::new("Other")));
+        let sh = wb.sheet_mut(1).unwrap();
+        sh.print.note_print_mode = Some(NotePrintMode::AtEnd);
+        sh.comments.insert(
+            gridcraft_engine::core::CellRef::new(0, 0),
+            Comment {
+                uid: Default::default(),
+                author: "Writer".into(),
+                text: "Private".into(),
+                replies: vec![],
+                other_threads: vec![],
+                threaded: false,
+                resolved: false,
+                visible: false,
+                dates: vec![],
+                note_box: None,
+                preserved_note_text: None,
+            },
+        );
+        let page = |name: &str| serde_json::json!({"sheet": name});
+        assert!(!may_print_note_appendix(&wb, &[page("Sheet1")]));
+        assert!(may_print_note_appendix(&wb, &[page("Other"), page("Other")]));
+        assert!(!may_print_note_appendix(&wb, &[] as &[Json]));
+        wb.sheet_mut(1).unwrap().print.note_print_mode = Some(NotePrintMode::AsDisplayed);
+        assert!(!may_print_note_appendix(&wb, &[page("Other")]));
     }
 }
