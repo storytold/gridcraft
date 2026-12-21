@@ -162,9 +162,10 @@ fn sun(w: f32, h: f32) -> Vec<Path> {
 }
 
 fn moon(w: f32, h: f32) -> Vec<Path> {
-    // Outer left half of the ellipse plus a shallower inner arc: a lune opening to the right.
-    let mut points = arc_points(w / 2.0, h / 2.0, w / 2.0, h / 2.0, FRAC_PI_2, 3.0 * FRAC_PI_2, 16);
-    let inner = arc_points(w / 2.0, h / 2.0, w * 0.22, h / 2.0, 3.0 * FRAC_PI_2, FRAC_PI_2, 16);
+    // Native moon: a half-ellipse centred on the right edge and a shallower inner arc, with
+    // tips at (w, 0) and (w, h).
+    let mut points = arc_points(w, h / 2.0, w, h / 2.0, -FRAC_PI_2, -PI, 16);
+    let inner = arc_points(w, h / 2.0, w * 0.55, h / 2.0, FRAC_PI_2, PI, 16);
     points.extend_from_slice(&inner[1..]);
     let last = points.len() - 1;
     if points[last] == points[0] {
