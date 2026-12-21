@@ -138,7 +138,7 @@ fn collect(e: &El, out: &mut Vec<RibbonButton>, depth: usize) {
         if out.len() >= MAX_RIBBON_ITEMS {
             return;
         }
-        if c.name == "button" && c.attr("idMso").is_none() && c.flag("visible", true) {
+        if c.name == "button" && c.attr("idMso").is_none() && c.flag("visible", true) && c.flag("enabled", true) {
             let large = c.attr("size") == Some("large");
             if let Some(mut b) = button(c, c.attr("id").or(c.attr("idQ")).unwrap_or(""), large) {
                 if b.label.is_empty() {
@@ -146,7 +146,7 @@ fn collect(e: &El, out: &mut Vec<RibbonButton>, depth: usize) {
                 }
                 out.push(b);
             }
-        } else if c.flag("visible", true) {
+        } else if c.flag("visible", true) && c.flag("enabled", true) {
             collect(c, out, depth + 1);
         }
     }

@@ -156,7 +156,16 @@
   var standIn = {
     Office: {
       onReady: later(function () { return g.Office.onReady; }),
-      actions: { associate: function (name, fn) { associations.push([name, fn]); } }
+      actions: {
+        associate: function (name, fn) {
+          associations.push([name, fn]);
+          // An early `Office` reference keeps this object; once the library is adopted, route
+          // new registrations to the real actions object too.
+          if (started && real.Office && real.Office.actions && real.Office.actions.associate) {
+            try { real.Office.actions.associate(name, fn); } catch (e) { console.error(e); }
+          }
+        }
+      }
     },
     Excel: { run: later(function () { return g.Excel.run; }) },
     OfficeExtension: {},
@@ -200,6 +209,14 @@
   // The library hands over its objects here, once each.
   hidden("__craftOfficeAdopt", function (name, value) {
     if (Object.prototype.hasOwnProperty.call(standIn, name) && !real[name]) real[name] = value;
+    // A page may have captured the stand-in before startup. Copy the adopted properties onto
+    // it so later reads through the old reference (for example `office.context`) see the real
+    // library object; the functions that queued calls stay as they are.
+    if (name === "Office" && standIn.Office && value && typeof value === "object") {
+      Object.keys(value).forEach(function (key) {
+        try { standIn.Office[key] = value[key]; } catch (e) { console.error(e); }
+      });
+    }
   });
 
   // The library posts its requests here; the desktop web view's channel is `window.ipc`.
