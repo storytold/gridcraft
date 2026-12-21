@@ -716,6 +716,9 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
         Err(rejection) => {
             if rejection.cleanup_staging {
                 discard();
+            } else {
+                let retained = directory.join(&staging_name).join("out.tmp");
+                return Err(format!("can't write {path}: {} (displaced or concurrent file preserved at {})", rejection.message, retained.display()));
             }
             Err(format!("can't write {path}: {}", rejection.message))
         }
@@ -763,16 +766,53 @@ fn publish_existing_bound(
     expected: FileIdentity,
 ) -> Result<(), PublishRejection> {
     use rustix::fs::{AtFlags, RenameFlags, renameat_with, statat};
+    let ours = statat(staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|error| PublishRejection { message: error.to_string(), cleanup_staging: true })?;
     if let Err(error) = renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE) {
         return Err(PublishRejection { message: error.to_string(), cleanup_staging: true });
     }
-    let displaced = statat(staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW);
-    let same = displaced.is_ok_and(|stat| stat.st_mode & 0o170000 == 0o100000 && stat.st_dev == expected.dev && stat.st_ino == expected.ino);
+    let displaced = match statat(staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(error) => {
+            return Err(PublishRejection { message: format!("the destination was replaced during publication: {error}"), cleanup_staging: false });
+        }
+    };
+    let same = displaced.st_mode & 0o170000 == 0o100000 && displaced.st_dev == expected.dev && displaced.st_ino == expected.ino;
     if same {
         return Ok(());
     }
+    // Before restoring the displaced entry, confirm the destination is still our staged file. If a
+    // concurrent writer already published C, leave C in place and retain the displaced entry for
+    // reconciliation instead of exchanging over C.
+    let target_is_ours =
+        statat(parent, file_name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino);
+    if !target_is_ours {
+        return Err(PublishRejection {
+            message: "the destination was replaced during publication; a concurrent save was preserved".into(),
+            cleanup_staging: false,
+        });
+    }
     match renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE) {
-        Ok(()) => Err(PublishRejection { message: "the destination was replaced during publication".into(), cleanup_staging: true }),
+        Ok(()) => {
+            let now_staged = statat(staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW);
+            if now_staged.is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino) {
+                // The exchange restored the displaced entry and moved only our staged file to
+                // staging, so cleanup is safe even if another writer replaced the destination.
+                return Err(PublishRejection { message: "the destination was replaced during publication".into(), cleanup_staging: true });
+            }
+            // A concurrent save C appeared while the exchange ran: C is now in staging and the
+            // displaced entry is at the destination. Put C back only while the destination still
+            // holds the displaced entry; otherwise a newer writer owns it and both are preserved.
+            let target_is_displaced = statat(parent, file_name, AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|stat| stat.st_dev == displaced.st_dev && stat.st_ino == displaced.st_ino);
+            if target_is_displaced {
+                let _ = renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE);
+            }
+            Err(PublishRejection {
+                message: "the destination was replaced during publication; concurrent saves were preserved".into(),
+                cleanup_staging: false,
+            })
+        }
         Err(error) => Err(PublishRejection {
             message: format!("the destination was replaced during publication and could not be restored: {error}"),
             cleanup_staging: false,
