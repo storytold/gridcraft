@@ -294,11 +294,14 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui) {
         let (id, tool, color, effect, texture_key, tip, selected) = {
             // A dropdown opened in an earlier iteration can delete a pen and shrink the gallery.
             let Some(pen) = app.session.draw_pens.get(i) else { break };
-            let label = gridcraft_engine::cmd::draw::pen_label(pen).unwrap_or_else(|| pen_icon::tool_label(&pen.tool));
-            (pen.id, pen.tool.clone(), hex_color(&pen.color), pen.effect.clone(), pen.texture.clone(), tr.tr(label), pen_in_hand(&app.session, pen))
+            let base = gridcraft_engine::cmd::draw::pen_label(pen).map(|l| tr.tr(l)).unwrap_or_else(|| tr.tr(pen_icon::tool_label(&pen.tool)));
+            let tip =
+                if gridcraft_engine::cmd::draw::pen_label(pen).is_some() { base.to_string() } else { format!("{base} {} {}", pen.color, pen.width) };
+            (pen.id, pen.tool.clone(), hex_color(&pen.color), pen.effect.clone(), pen.texture.clone(), tip, pen_in_hand(&app.session, pen))
         };
         let texture = texture_key.as_deref().and_then(|key| app.session.active().and_then(|d| d.wb.ink_texture(key)));
-        let (main, arrow) = pen_icon::pen_tile(ui, pen_icon::PenTile { id, tool: &tool, color, effect: effect.as_deref(), texture, tip, selected });
+        let (main, arrow) =
+            pen_icon::pen_tile(ui, pen_icon::PenTile { id, tool: &tool, color, effect: effect.as_deref(), texture, tip: &tip, selected });
         if main.clicked() {
             act(app, "draw.pen", json!({"on": true, "pen": id}));
         }

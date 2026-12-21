@@ -533,7 +533,7 @@ fn set_first_sheet_name(wb: &mut Workbook, stem: &str) {
         let old = sh.name.clone();
         sh.name = clean.clone();
         if old != clean {
-            gridcraft_xlsx::rename_pending_owner_sheet(wb, &old, &clean);
+            let _ = gridcraft_xlsx::rename_pending_owner_sheet(wb, &old, &clean);
         }
     }
 }

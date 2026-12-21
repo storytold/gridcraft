@@ -625,10 +625,27 @@ pub(crate) fn parts(shape: &Shape, sheet: &Sheet, theme: &Theme, budget: &mut u6
     let color = shape.line.resolve(theme).unwrap_or([0, 0, 0]);
     let trace = encode_trace(&points, use_f.then_some(pressure.as_slice()));
     let xml = inkml_xml(ink, &color, use_f, &trace);
-    let radius = f64::from(ink.width_cm) * PX_PER_CM / 2.0;
+    let radius = brush_diameter_cm(ink) * PX_PER_CM / 2.0;
+    let anchor_w = f64::from(shape.anchor.width);
+    let anchor_h = f64::from(shape.anchor.height);
+    let mut min_x = 0.0f64;
+    let mut max_x = anchor_w;
+    let mut min_y = 0.0f64;
+    let mut max_y = anchor_h;
+    for p in &points {
+        let (x, y) = (p[0] as f64 / THOUSANDTHS_PER_PX, p[1] as f64 / THOUSANDTHS_PER_PX);
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    let left_extra = radius + (-min_x).max(0.0);
+    let top_extra = radius + (-min_y).max(0.0);
+    let right_extra = radius + (max_x - anchor_w).max(0.0);
+    let bottom_extra = radius + (max_y - anchor_h).max(0.0);
     let origin_x = (sheet.col_left(shape.anchor.cell.col) + f64::from(shape.anchor.dx)).max(0.0);
     let origin_y = (sheet.row_top(shape.anchor.cell.row) + f64::from(shape.anchor.dy)).max(0.0);
-    let pads = [radius.min(origin_x), radius.min(origin_y), radius, radius];
+    let pads = [left_extra.min(origin_x), top_extra.min(origin_y), right_extra, bottom_extra];
     let (png, pads) = fallback_png(shape, ink, &points, color, budget, pads)?;
     Some(Parts { xml, png, creation_id: creation_id(shape), pads: pads.map(|p| p as f32) })
 }
@@ -842,10 +859,17 @@ pub fn creation_id(shape: &Shape) -> String {
 /// the contentPart's `mc:Fallback`. `budget` is the save's remaining pixels: a picture that does
 /// not fit becomes a 1×1 transparent placeholder, so the InkML stroke still opens natively while
 /// the raster work stays bounded per save.
+fn brush_diameter_cm(ink: &InkStyle) -> f64 {
+    match ink.tool {
+        InkTool::Highlighter => f64::from(ink.height_cm),
+        _ => f64::from(ink.width_cm),
+    }
+}
+
 fn fallback_png(shape: &Shape, ink: &InkStyle, points: &[[i64; 2]], color: [u8; 3], budget: &mut u64, pads: [f64; 4]) -> Option<(Vec<u8>, [f64; 4])> {
     // Centreline bounds from the model do not include the brush: pad the canvas by the brush
     // radius (cropping at the sheet's top/left edge), and shift the points by the same edge pads.
-    let brush = f64::from(ink.width_cm) * PX_PER_CM / 2.0;
+    let brush = brush_diameter_cm(ink) * PX_PER_CM / 2.0;
     let w = (f64::from(shape.anchor.width) + pads[0] + pads[2]).clamp(1.0, MAX_SHEET);
     let h = (f64::from(shape.anchor.height) + pads[1] + pads[3]).clamp(1.0, MAX_SHEET);
     let scale = (MAX_PNG / w.max(h)).min(1.0);
@@ -867,7 +891,7 @@ fn fallback_png(shape: &Shape, ink: &InkStyle, points: &[[i64; 2]], color: [u8; 
     let steps_of = |pair: &[[f64; 2]]| {
         let (a, b) = (pair[0], pair[1]);
         let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
-        (len / 0.5).ceil().clamp(1.0, 512.0) as u64 + 1
+        (len / 0.5).ceil().max(1.0) as u64 + 1
     };
     let stamps: u64 = match pts.as_slice() {
         [_] => 1,

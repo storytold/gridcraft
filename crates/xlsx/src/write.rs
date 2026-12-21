@@ -386,12 +386,15 @@ fn assign_missing_ink_keys(wb: &mut Workbook) {
                 used.insert(candidate.clone());
                 candidate
             } else {
+                let id = shape.id;
+                let mut salt = 0u32;
                 loop {
-                    let fresh = gridcraft_model::ink_creation_id(None);
+                    let fresh = format!("{{{id:08x}-{salt:04x}-4000-8000-{id:012x}}}");
                     if !used.contains(&fresh) && !picture_keys.contains(&fresh) {
                         used.insert(fresh.clone());
                         break fresh;
                     }
+                    salt = salt.wrapping_add(1);
                 }
             };
             if let Some(ink) = shape.ink.as_mut() {

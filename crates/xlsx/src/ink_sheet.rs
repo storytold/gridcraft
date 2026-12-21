@@ -242,42 +242,59 @@ struct PendingOwner {
 
 /// Registers every fallback picture on a copied sheet as an owner of the existing deferred
 /// record for its stroke key, so deleting the original sheet does not drop the copy's data.
-pub fn register_copied_pending_owners(wb: &mut Workbook, sheet_index: usize) {
-    let Some(pending) = wb.ink_pending.as_deref() else { return };
-    let Ok(mut deferred) = serde_json::from_str::<DeferredInk>(pending) else { return };
-    let Some(sheet) = wb.sheets.get(sheet_index) else { return };
+pub fn register_copied_pending_owners(wb: &mut Workbook, copy: &Sheet, source_name: &str) -> Result<(), IoError> {
+    let Some(pending) = wb.ink_pending.as_deref() else { return Ok(()) };
+    let Ok(mut deferred) = serde_json::from_str::<DeferredInk>(pending) else { return Ok(()) };
+    let Some(source) = wb.sheets.iter().find(|sheet| sheet.name == source_name) else { return Ok(()) };
     let mut changed = false;
-    for image in &sheet.images {
+    for image in &copy.images {
         let Some(key) = fallback_key(&image.alt) else { continue };
         let Some(owners) = deferred.owners.get_mut(&key) else { continue };
-        if owners.iter().any(|owner| owner.uid == sheet.uid.get() && owner.id == image.id) {
+        if owners.iter().any(|owner| owner.uid == copy.uid.get() && owner.id == image.id) {
+            continue;
+        }
+        let fingerprint = image_fingerprint(image);
+        let Some(source_image) = source.images.iter().find(|src| {
+            src.alt == image.alt && src.mime == image.mime && src.data.len() == image.data.len() && image_fingerprint(src) == fingerprint
+        }) else {
+            continue;
+        };
+        if !owners.iter().any(|owner| owner_sheet_matches(owner, source) && owner_image_matches(owner, source_image)) {
             continue;
         }
         owners.push(PendingOwner {
-            sheet: sheet.name.clone(),
-            uid: sheet.uid.get(),
-            file_id: sheet.file_id,
+            sheet: copy.name.clone(),
+            uid: copy.uid.get(),
+            file_id: copy.file_id,
             id: image.id,
             alt: image.alt.clone(),
             mime: image.mime.clone(),
             data_len: image.data.len(),
-            fingerprint: image_fingerprint(image),
+            fingerprint,
         });
         changed = true;
     }
-    if changed && let Ok(json) = serde_json::to_string(&deferred) {
+    if changed {
+        let Ok(json) = serde_json::to_string(&deferred) else { return Ok(()) };
+        if json.len() > gridcraft_model::ink::MAX_INK_DEFERRED_BYTES {
+            return Err(IoError::TooLarge(format!(
+                "the GridCraft ink deferred records would exceed the {} byte pending budget",
+                gridcraft_model::ink::MAX_INK_DEFERRED_BYTES
+            )));
+        }
         wb.ink_pending = Some(std::sync::Arc::from(json));
     }
+    Ok(())
 }
 
 /// Updates deferred owner descriptors when an existing sheet is renamed, so a rename followed
 /// by a native JSON reload still finds the owner by its updated name.
-pub fn rename_pending_owner_sheet(wb: &mut Workbook, old: &str, new: &str) {
+pub fn rename_pending_owner_sheet(wb: &mut Workbook, old: &str, new: &str) -> Result<(), IoError> {
     if old == new {
-        return;
+        return Ok(());
     }
-    let Some(pending) = wb.ink_pending.as_deref() else { return };
-    let Ok(mut deferred) = serde_json::from_str::<DeferredInk>(pending) else { return };
+    let Some(pending) = wb.ink_pending.as_deref() else { return Ok(()) };
+    let Ok(mut deferred) = serde_json::from_str::<DeferredInk>(pending) else { return Ok(()) };
     let mut changed = false;
     for owners in deferred.owners.values_mut() {
         for owner in owners {
@@ -287,9 +304,17 @@ pub fn rename_pending_owner_sheet(wb: &mut Workbook, old: &str, new: &str) {
             }
         }
     }
-    if changed && let Ok(json) = serde_json::to_string(&deferred) {
+    if changed {
+        let Ok(json) = serde_json::to_string(&deferred) else { return Ok(()) };
+        if json.len() > gridcraft_model::ink::MAX_INK_DEFERRED_BYTES {
+            return Err(IoError::TooLarge(format!(
+                "the GridCraft ink deferred records would exceed the {} byte pending budget",
+                gridcraft_model::ink::MAX_INK_DEFERRED_BYTES
+            )));
+        }
         wb.ink_pending = Some(std::sync::Arc::from(json));
     }
+    Ok(())
 }
 
 fn image_fingerprint(image: &Image) -> u64 {
@@ -429,6 +454,13 @@ pub struct ParsedInkSheet {
     pub complete: bool,
 }
 
+fn warn_once(warnings: &mut Vec<String>, warned: &mut bool, message: impl FnOnce() -> String) {
+    if !*warned {
+        *warned = true;
+        warnings.push(message());
+    }
+}
+
 /// Reads the hidden sheet back. Anything malformed is skipped rather than refused: a damaged
 /// extension must never stop a workbook from opening.
 pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
@@ -455,6 +487,8 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
     let mut trace_attempts_warned = false;
     let mut texture_attempts = 0usize;
     let mut texture_attempts_warned = false;
+    let mut texture_store_warned = false;
+    let mut texture_rows_warned = false;
     let pressure_limit = pressure_total_limit();
     let mut pressure_samples = 0usize;
     let mut metadata_warned = false;
@@ -480,18 +514,25 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 let parts = chunks(6);
                 let attempt_len: usize = parts.iter().map(|c| c.len()).sum();
                 if texture_attempts.saturating_add(attempt_len) > MAX_INK_TEXTURE_ATTEMPTS {
-                    if !texture_attempts_warned {
-                        texture_attempts_warned = true;
-                        warnings.push(format!(
-                            "the GridCraft ink sheet's texture rows exceed the {MAX_INK_TEXTURE_ATTEMPTS}-byte attempt budget; the later textures were skipped"
-                        ));
-                    }
+                    complete = false;
+                    warn_once(&mut warnings, &mut texture_attempts_warned, || {
+                        format!(
+                            "the GridCraft ink sheet's texture rows exceed the {MAX_INK_TEXTURE_ATTEMPTS}-byte attempt budget; the hidden sheet was kept and its ink data was not applied"
+                        )
+                    });
                     continue;
                 }
                 texture_attempts = texture_attempts.saturating_add(attempt_len);
                 let Some(encoded) = join_base64(parts.iter().map(|c| c.as_ref()), MAX_INK_TEXTURE_BYTES) else { continue };
                 let Some(bytes) = gridcraft_model::b64::decode(&encoded) else { continue };
                 if !gridcraft_model::ink::fits_store(store_bytes, bytes.len()) {
+                    complete = false;
+                    warn_once(&mut warnings, &mut texture_store_warned, || {
+                        format!(
+                            "the GridCraft ink sheet's texture rows exceed the {} byte store budget; the hidden sheet was kept and its ink data was not applied",
+                            gridcraft_model::ink::MAX_INK_TEXTURE_STORE_BYTES
+                        )
+                    });
                     continue;
                 }
                 let name = text(2);
@@ -611,6 +652,15 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 trace.style.texture = trace.style.texture.filter(|id| InkTexture::is_valid_id(id));
                 trace.style.texture_scale = clamp_scale(trace.style.texture_scale).unwrap_or(1.0);
                 data.traces.insert(key, trace);
+            }
+            "texture" => {
+                complete = false;
+                warn_once(&mut warnings, &mut texture_rows_warned, || {
+                    format!(
+                        "the GridCraft ink sheet's texture rows exceed the {} entry budget; the hidden sheet was kept and its ink data was not applied",
+                        gridcraft_model::MAX_INK_TEXTURES
+                    )
+                });
             }
             "trace" => {
                 complete = false;

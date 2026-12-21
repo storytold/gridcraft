@@ -83,8 +83,8 @@ pub(super) fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     s.doc()?.wb.check_sheet_name(&name, Some(i)).map_err(EngineError::Other)?;
     edit(s, |cx| {
         let old = cx.wb.sheet(i).map(|s| s.name.clone()).unwrap_or_default();
+        gridcraft_xlsx::rename_pending_owner_sheet(&mut cx.wb, &old, &name).map_err(|e| EngineError::Other(e.to_string()))?;
         cx.sheet_mut(i)?.name = name.clone();
-        gridcraft_xlsx::rename_pending_owner_sheet(&mut cx.wb, &old, &name);
         // Every reference the workbook holds follows the sheet.
         cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, &old, &name));
         // A PivotChart follows its PivotTable's sheet. Only a sheet holding such a chart is
@@ -204,9 +204,9 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                     *sc += 1;
                 }
             }
+            gridcraft_xlsx::register_copied_pending_owners(&mut cx.wb, &sh, &base).map_err(|e| EngineError::Other(e.to_string()))?;
             cx.wb.names.extend(copies);
             cx.wb.sheets.insert(at, Arc::new(sh));
-            gridcraft_xlsx::register_copied_pending_owners(&mut cx.wb, at);
             cx.wb.set_active_sheet(at);
         } else {
             let sh = cx.wb.sheets.remove(i);
