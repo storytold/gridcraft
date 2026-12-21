@@ -13,6 +13,7 @@ craft-ai-agents.workspace = true
 gridcraft-core = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+unicode-general-category = "1.1"
 
 [features]
 default = []

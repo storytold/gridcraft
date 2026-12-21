@@ -8,6 +8,7 @@ use egui::{Color32, Key, Sense, Stroke, StrokeKind, vec2};
 
 use crate::icons::{self, Icon};
 use gridcraft_engine::core::{CellRef, RangeRef};
+use gridcraft_engine::model::Orientation;
 use serde_json::{Map, Value as Json, json};
 
 use crate::SheetApp;
@@ -80,6 +81,8 @@ pub struct Dialog {
     view_target: Option<(u64, usize)>,
     /// Create from Selection's original workbook and worksheet identity.
     name_selection_target: Option<(u64, u64)>,
+    /// Page Setup's original workbook and worksheet identity.
+    page_setup_target: Option<(u64, u64)>,
     /// The dialog this one was opened from (Name Manager › New…): it comes back when this closes.
     back: Option<Box<Dialog>>,
     /// Open Hyperlink: the address the prompt shows, which OK opens. Private, unlike `values`, so
@@ -285,6 +288,7 @@ impl Dialog {
             picture_inbox: None,
             view_target: None,
             name_selection_target: None,
+            page_setup_target: None,
             back: None,
             link: None,
             save: None,
@@ -313,6 +317,7 @@ impl Dialog {
             picture_inbox: None,
             view_target: None,
             name_selection_target: None,
+            page_setup_target: None,
             back: None,
             link: None,
             save: None,
@@ -332,6 +337,55 @@ impl Dialog {
     /// The question a save asks first about what it would lose.
     pub(crate) fn save_loss(pending: crate::state::PendingSave) -> Dialog {
         Dialog { save: Some(pending), ..Dialog::custom("saveLoss", "Save Workbook", json!({})) }
+    }
+
+    pub(crate) fn validate_page_setup_target(&self, app: &SheetApp) -> Result<(), String> {
+        if self.name == "pageSetup" && (self.page_setup_target.is_none() || self.page_setup_target != app.sheet_key()) {
+            return Err("Return to the original worksheet to apply page setup, or cancel and reopen Page Setup.".into());
+        }
+        Ok(())
+    }
+
+    fn page_setup(app: &SheetApp) -> Dialog {
+        use Field::{Choice, Number};
+
+        // Open on the active sheet's saved settings and apply them in one undo step.
+        let (margins, order, orientation, draft) = app
+            .session
+            .active()
+            .and_then(|d| d.wb.active())
+            .map(|s| (s.print.margins, s.print.page_order, s.print.orientation, s.print.draft))
+            .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default(), Orientation::Portrait, false));
+        let orientation = match orientation {
+            Orientation::Portrait => "portrait",
+            Orientation::Landscape => "landscape",
+        };
+        // Round off f32 noise so the form shows 0.1, not 0.10000000149.
+        let [left, right, top, bottom, header, footer] = margins.map(|v| (f64::from(v) * 1e4).round() / 1e4);
+        let mut dialog = Dialog::form(
+            "pageSetup",
+            "Page Setup",
+            "pageLayout.pageSetup",
+            vec![
+                Number { key: "left", label: "Left margin (in):" },
+                Number { key: "right", label: "Right margin (in):" },
+                Number { key: "top", label: "Top margin (in):" },
+                Number { key: "bottom", label: "Bottom margin (in):" },
+                Number { key: "header", label: "Header (in):" },
+                Number { key: "footer", label: "Footer (in):" },
+                Choice { key: "orientation", label: "Orientation", options: vec![("portrait", "Portrait"), ("landscape", "Landscape")] },
+                Choice {
+                    key: "pageOrder",
+                    label: "Page order",
+                    options: vec![("downThenOver", "Down, then over"), ("overThenDown", "Over, then down")],
+                },
+                Field::Check { key: "draft", label: "Draft quality" },
+            ],
+            json!({"left": left, "right": right, "top": top, "bottom": bottom, "header": header, "footer": footer,
+                "orientation": orientation, "pageOrder": order.id(), "draft": draft}),
+        );
+        dialog.page_setup_target = app.sheet_key();
+        dialog
     }
 
     pub fn open(app: &mut SheetApp, name: &str, params: Json) -> Option<Dialog> {
@@ -702,37 +756,7 @@ impl Dialog {
                     json!({"header": header, "footer": footer})
                 },
             ),
-            "pageSetup" => {
-                // Opens on the active sheet's saved margins and page order, so OK without edits
-                // rewrites them unchanged. One `pageLayout.pageSetup` sets them all: one undo step.
-                let (margins, order) = app
-                    .session
-                    .active()
-                    .and_then(|d| d.wb.active())
-                    .map(|s| (s.print.margins, s.print.page_order))
-                    .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default()));
-                // Round off f32 noise so the form shows 0.1, not 0.10000000149.
-                let [left, right, top, bottom, header, footer] = margins.map(|v| (f64::from(v) * 1e4).round() / 1e4);
-                Dialog::form(
-                    "pageSetup",
-                    "Page Setup",
-                    "pageLayout.pageSetup",
-                    vec![
-                        Number { key: "left", label: "Left margin (in):" },
-                        Number { key: "right", label: "Right margin (in):" },
-                        Number { key: "top", label: "Top margin (in):" },
-                        Number { key: "bottom", label: "Bottom margin (in):" },
-                        Number { key: "header", label: "Header (in):" },
-                        Number { key: "footer", label: "Footer (in):" },
-                        Choice {
-                            key: "pageOrder",
-                            label: "Page order",
-                            options: vec![("downThenOver", "Down, then over"), ("overThenDown", "Over, then down")],
-                        },
-                    ],
-                    json!({"left": left, "right": right, "top": top, "bottom": bottom, "header": header, "footer": footer, "pageOrder": order.id()}),
-                )
-            }
+            "pageSetup" => Self::page_setup(app),
             "textToColumns" => Dialog::form(
                 "textToColumns",
                 "Convert Text to Columns",
@@ -1072,6 +1096,7 @@ impl Dialog {
                         ("numbers", "Numbers"),
                         ("text", "Text"),
                         ("currentRegion", "Current region"),
+                        ("currentArray", "Current array"),
                         ("lastCell", "Last cell"),
                         ("visible", "Visible cells only"),
                         ("conditionalFormats", "Conditional formats"),
