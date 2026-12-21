@@ -1199,7 +1199,7 @@ fn append_xml_before(xml: &mut String, close: &str, insert: &str) -> bool {
 
 fn model_connection_xml(id: u32) -> String {
     format!(
-        "<connection id=\"{id}\" keepAlive=\"1\" name=\"{MODEL_CONNECTION_NAME}\" description=\"Data Model\" type=\"5\" refreshedVersion=\"8\" minRefreshableVersion=\"5\" background=\"1\"><dbPr connection=\"Data Model Connection\" command=\"Model\" commandType=\"1\"/><olapPr sendLocale=\"1\" rowDrillCount=\"1000\"/><extLst><ext uri=\"{{DE250136-89BD-433C-8126-D09CA5730AF9}}\" xmlns:x15=\"{NS_X15}\"><x15:connection id=\"\" model=\"1\"/></ext></extLst></connection>"
+        "<connection xmlns=\"{NS_MAIN}\" id=\"{id}\" keepAlive=\"1\" name=\"{MODEL_CONNECTION_NAME}\" description=\"Data Model\" type=\"5\" refreshedVersion=\"8\" minRefreshableVersion=\"5\" background=\"1\"><dbPr connection=\"Data Model Connection\" command=\"Model\" commandType=\"1\"/><olapPr sendLocale=\"1\" rowDrillCount=\"1000\"/><extLst><ext uri=\"{{DE250136-89BD-433C-8126-D09CA5730AF9}}\" xmlns:x15=\"{NS_X15}\"><x15:connection id=\"\" model=\"1\"/></ext></extLst></connection>"
     )
 }
 
@@ -1279,13 +1279,14 @@ fn free_connection_id(xml: &str, wanted: u32) -> Option<u32> {
 /// (eliets2, #3412).
 fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
     crate::xml::parse(text.as_bytes()).ok()?;
-    if let Some(at) = text.rfind("</") {
+    let open = text.find('<')?;
+    let name_end = text.get(open + 1..)?.find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
+    let name = text.get(open + 1..open + 1 + name_end)?.to_string();
+    if let Some(at) = text.rfind(&format!("</{name}>")) {
         text.insert_str(at, addition);
         return Some(text);
     }
     let at = text.rfind("/>")?;
-    let open = text.get(..at)?.rfind('<')?;
-    let name = text.get(open + 1..at)?.split_whitespace().next()?.trim_end_matches('/').to_string();
     text.replace_range(at..at + 2, &format!(">{addition}</{name}>"));
     Some(text)
 }
@@ -1876,7 +1877,7 @@ fn stage_model_pivot(
     let (connection_id, connections_name) = ensure_connections(preserved(wb), built.connection_id)
         .ok_or_else(|| IoError::Format("xl/connections.xml holds no </connections> tag for the data model connection".into()))?;
     let cache_xml = build_cache_xml(built, connection_id)?;
-    let table_xml = build_table_xml(built, location, rows.max(1), cols.max(1));
+    let table_xml = build_table_xml(built, location, if cols == 0 { 1 } else { rows }, cols.max(1));
     write_report(wb, sheet_index, location, report)?;
 
     match kept_part_mut(wb, &cache_part) {

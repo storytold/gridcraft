@@ -122,7 +122,7 @@ fn calc_features(ext: &El) -> Option<String> {
 fn data_model(ext: &El) -> Option<String> {
     let model = ext.child("dataModel")?;
     let attrs = |el: &El| -> String { el.attrs.iter().map(|(name, value)| format!(" {name}=\"{}\"", esc_attr(value))).collect() };
-    let mut x = format!("<ext uri=\"{DATA_MODEL_URI}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel>");
+    let mut x = format!("<ext uri=\"{DATA_MODEL_URI}\" xmlns:x15=\"{NS_X15}\"><x15:dataModel{}>", attrs(model));
     for (group, item) in [("modelTables", "modelTable"), ("modelRelationships", "modelRelationship")] {
         let Some(entries) = model.child(group) else { continue };
         let _ = write!(x, "<x15:{group}>");
