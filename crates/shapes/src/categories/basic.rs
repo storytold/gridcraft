@@ -297,7 +297,7 @@ fn corner_tabs(w: f32, h: f32) -> Vec<Path> {
 }
 
 fn can(w: f32, h: f32) -> Vec<Path> {
-    let ry = 0.25 * w.min(h);
+    let ry = 0.125 * w.min(h);
     let (cx, cy) = (w / 2.0, h - ry);
     let mut points = vec![[0.0, ry], [0.0, h - ry]];
     points.extend_from_slice(&arc_points(cx, cy, w / 2.0, ry, PI, 0.0, 16)[1..]);
