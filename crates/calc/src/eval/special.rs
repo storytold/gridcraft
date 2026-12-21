@@ -1310,9 +1310,9 @@ impl Walk<'_, '_> {
             }
             _ => {
                 // Not a built-in: a defined name holding a LAMBDA (its body's references are
-                // this cell's precedents too), or unknown (#NAME?, evaluated every time),
-                // looked up after the arguments.
-                if spec.is_none() && !is_special(n) {
+                // this cell's precedents too). An unknown call depends only on its explicit
+                // arguments, so unrelated edits leave its imported result intact.
+                if spec.is_none() && !is_special(n) && (n.contains('!') || self.names.lookup.find(self.wb, n, sheet).is_some()) {
                     state.pending.push(Step::Lookup { name: n, in_range: site.in_range });
                 }
                 state.pending.extend(args.iter().rev().map(|x| visit(x, false)));
