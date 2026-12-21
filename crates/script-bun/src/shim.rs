@@ -565,8 +565,10 @@ class Range {
   setValue(value: any, decode?: boolean): void {
     bridge("Range.setValue", this.params({ value, decode: !!decode }));
   }
-  setValues(values: any[][], decode?: boolean): void {
-    bridge("Range.setValues", this.params({ values, decode: !!decode }));
+  setValues(values: any[][]): void {
+    // ExcelScript's `setValues` reads a leading apostrophe as the text marker and a doubled one
+    // as a literal apostrophe; the bridge writes with that decoding enabled.
+    bridge("Range.setValues", this.params({ values, decode: true }));
   }
   setText(text: string): void {
     bridge("Range.setText", this.params({ text }));
