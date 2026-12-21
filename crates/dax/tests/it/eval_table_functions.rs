@@ -484,6 +484,19 @@ fn a_comparison_matching_no_value_is_an_empty_selection() {
 }
 
 #[test]
+fn tuple_guard_is_order_independent_for_sibling_predicates() {
+    let mut model = relationship_model();
+    model.tables[0].rows.push(vec![Scalar::Integer(2), Scalar::Integer(10)]);
+    for source in [
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]), Sales[ProductId] = 2, Sales[Amount] = 10)"#,
+        r#"CALCULATE(COUNTROWS(Sales), Sales[ProductId] = 2, Sales[Amount] = 10, TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]))"#,
+    ] {
+        let error = eval_scalar_in(&model, source).expect_err("cross-pair must be refused in either order");
+        assert!(error.contains("tuple membership"), "{source}: {error}");
+    }
+}
+
+#[test]
 fn keepfilters_allows_an_empty_disjoint_intersection() {
     // KEEPFILTERS intersects a disjoint Amount filter with the same-calculation proof; the
     // intersection is empty, which is a valid result rather than a tuple-membership error.

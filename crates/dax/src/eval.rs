@@ -258,7 +258,6 @@ impl FilterContext {
             tuple_filter.columns.remove(position);
             tuple_filter.tuples = projected;
         }
-        self.tuple_filters.retain(|tuple_filter| !tuple_filter.columns.is_empty());
         Ok(())
     }
 
@@ -284,7 +283,6 @@ impl FilterContext {
                     .collect();
             }
         }
-        self.tuple_filters.retain(|tuple_filter| !tuple_filter.columns.is_empty());
     }
 
     /// Projects only proofs inherited from an older CALCULATE scope, retaining proofs installed
@@ -310,7 +308,6 @@ impl FilterContext {
                     .collect();
             }
         }
-        self.tuple_filters.retain(|tuple_filter| !tuple_filter.columns.is_empty());
     }
 
     pub fn remove_table(&mut self, table: usize) {
