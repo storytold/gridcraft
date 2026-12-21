@@ -194,4 +194,10 @@ fn a_partial_upper_bound_excludes_its_prereleases() {
     assert!(!Range::parse("<2, >=2.0.0-beta.1").unwrap().matches(&beta), "the prerelease gate does not reopen a partial upper bound");
     assert!(!Range::parse("^1.2.3, >=2.0.0-beta.1").unwrap().matches(&beta), "a caret upper bound stays synthetic");
     assert!(Range::parse("<2.0.0, >=2.0.0-beta.1").unwrap().matches(&beta), "an explicit `<2.0.0` stays distinct");
+    let one_two_beta = Version::parse("1.2.0-beta.1").unwrap();
+    assert!(Range::parse("^1.2, >=1.2.0-beta.1").unwrap().matches(&one_two_beta), "a partial caret admits its own boundary prerelease");
+    assert!(
+        !Range::parse("=1.2, >=1.2.3-beta.1").unwrap().matches(&Version::parse("1.2.3-beta.1").unwrap()),
+        "a partial exact comparator excludes a later prerelease"
+    );
 }

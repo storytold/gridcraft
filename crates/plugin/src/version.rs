@@ -187,13 +187,23 @@ struct Bound {
     /// The upper bound came from an omitted component (`<2`, `<1.3`), so it excludes that
     /// version's prereleases even though a numeric comparison would admit them.
     partial_upper: bool,
+    /// A partial caret lower bound (`^1.2`): its own version's prerelease is inside the range.
+    partial_lower: bool,
+    /// A partial exact/wildcard lower bound (`=1.2`, `1.2.*`): prereleases are only considered
+    /// at the bound's own triple, not at a later version in the same minor.
+    exact_partial: bool,
 }
 
 impl Bound {
     fn holds(&self, v: &Version) -> bool {
         let o = v.cmp(&self.v);
         match self.op {
-            Op::Ge => o != Ordering::Less,
+            Op::Ge => {
+                if o == Ordering::Less {
+                    return self.partial_lower && v.is_prerelease() && v.triple() == self.v.triple();
+                }
+                !(self.exact_partial && v.is_prerelease() && v.triple() != self.v.triple())
+            }
             Op::Gt => o == Ordering::Greater,
             Op::Le => o != Ordering::Greater,
             // Cargo's `<2` does not admit `2.0.0-beta.1`; an explicit `<2.0.0` still does
@@ -384,14 +394,16 @@ fn bump_minor(p: &Partial, minor: u64) -> Option<Version> {
 
 /// Cargo's meaning of one comparator, as primitive bounds.
 fn desugar(op: Option<&str>, p: &Partial) -> Option<Vec<Bound>> {
-    let b = |op, v| Bound { op, v, partial_upper: false };
-    let bu = |op, v| Bound { op, v, partial_upper: true };
+    let b = |op, v| Bound { op, v, partial_upper: false, partial_lower: false, exact_partial: false };
+    let bu = |op, v| Bound { op, v, partial_upper: true, partial_lower: false, exact_partial: false };
+    let bl = |op, v| Bound { op, v, partial_upper: false, partial_lower: true, exact_partial: false };
+    let be = |op, v| Bound { op, v, partial_upper: false, partial_lower: false, exact_partial: true };
     let low = p.low();
     Some(match (op, p.minor, p.patch) {
         // `=1.2.3`; `=1.2` and `=1` are `1.2.*` and `1.*`.
         (Some("="), Some(_), Some(_)) => vec![b(Op::Eq, low)],
-        (Some("="), Some(mi), None) => vec![b(Op::Ge, low), bu(Op::Lt, bump_minor(p, mi)?)],
-        (Some("="), None, _) => vec![b(Op::Ge, low), bu(Op::Lt, bump_major(p)?)],
+        (Some("="), Some(mi), None) => vec![be(Op::Ge, low), bu(Op::Lt, bump_minor(p, mi)?)],
+        (Some("="), None, _) => vec![be(Op::Ge, low), bu(Op::Lt, bump_major(p)?)],
         // `>1.2` is `>=1.3.0`; `>1` is `>=2.0.0`.
         (Some(">"), Some(_), Some(_)) => vec![b(Op::Gt, low)],
         (Some(">"), Some(mi), None) => vec![b(Op::Ge, bump_minor(p, mi)?)],
@@ -409,8 +421,8 @@ fn desugar(op: Option<&str>, p: &Partial) -> Option<Vec<Bound>> {
         (Some("~"), Some(mi), _) => vec![b(Op::Ge, low), bu(Op::Lt, bump_minor(p, mi)?)],
         (Some("~"), None, _) => vec![b(Op::Ge, low), bu(Op::Lt, bump_major(p)?)],
         // Wildcards without an operator: `1.*`, `1.2.*`.
-        (None, None, _) if p.wild => vec![b(Op::Ge, low), bu(Op::Lt, bump_major(p)?)],
-        (None, Some(mi), None) if p.wild => vec![b(Op::Ge, low), bu(Op::Lt, bump_minor(p, mi)?)],
+        (None, None, _) if p.wild => vec![be(Op::Ge, low), bu(Op::Lt, bump_major(p)?)],
+        (None, Some(mi), None) if p.wild => vec![be(Op::Ge, low), bu(Op::Lt, bump_minor(p, mi)?)],
         // Caret (and a bare version): the left-most non-zero part may not change.
         (Some("^") | None, minor, patch) => {
             let upper = match (p.major, minor, patch) {
@@ -420,7 +432,7 @@ fn desugar(op: Option<&str>, p: &Partial) -> Option<Vec<Bound>> {
             };
             // The caret's upper bound is synthetic even when the written version was full;
             // it must not admit a prerelease of the next breaking version.
-            vec![b(Op::Ge, low), bu(Op::Lt, upper)]
+            vec![if patch.is_none() { bl(Op::Ge, low) } else { b(Op::Ge, low) }, bu(Op::Lt, upper)]
         }
         _ => return None,
     })
