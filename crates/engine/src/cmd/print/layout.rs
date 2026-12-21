@@ -203,6 +203,7 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
         let (sn, cs) = angle.sin_cos();
         let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
         let card_kind = matches!(s.kind, gridcraft_model::ShapeKind::WordArt | gridcraft_model::ShapeKind::TextBox);
+        let filled_card = card_kind && (!matches!(s.fill, gridcraft_model::Color::Auto) || s.format.tx_box == Some(false));
         // The renderer paints the flat face with the shape rotation alone, even for empty shapes.
         for [px, py] in [[x, y], [x + w, y], [x + w, y + h], [x, y + h]] {
             let (dx, dy) = (px - cx, py - cy);
@@ -212,9 +213,9 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             x1 = x1.max(px);
             y1 = y1.max(py);
         }
-        // Ordinary shapes only have projected text, no card: an empty one paints its flat frame
-        // alone, so its camera projection adds nothing beyond the flat corners above.
-        if s.text.is_empty() && !card_kind {
+        // An empty shape without a card paints its flat frame alone, so its camera projection
+        // adds nothing beyond the flat corners above.
+        if s.text.is_empty() && !filled_card {
             grow(sh, &mut r, x0, y0, x1, y1);
             continue;
         }
@@ -232,7 +233,7 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
         }
         // Only content the renderer paints expands the page: a card (a fill, or a frame form) or
         // glyphs for a fill-less WordArt. An empty fill-less extrusion paints nothing.
-        let card = card_kind && (!matches!(s.fill, gridcraft_model::Color::Auto) || s.format.tx_box == Some(false));
+        let card = filled_card;
         // The renderer draws the extrusion in page units (`height * scale`); sheet pixels are
         // that divided by k, and only the kinds it extrudes reserve it.
         let depth = if card_kind { f64::from(td.format.extrusion_height.unwrap_or(6.0).max(0.0)) * f64::from(scale) / k } else { 0.0 };
@@ -247,7 +248,7 @@ pub fn print_range_with(sh: &Sheet, fit_to_page: bool) -> Option<RangeRef> {
             let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
             // Wrapped text breaks at the shape width, unwrapped at the renderer's 1,000,000-point
             // limit; both in the page points the renderer uses.
-            let wrap = if fm.no_wrap { 1_000_000.0 / k as f32 } else { ((w * k) as f32 - 4.0).max(size) };
+            let wrap = if fm.no_wrap { 1_000_000.0 / k as f32 } else { (w as f32 - 4.0).max(size) };
             let wrapped: Vec<_> = wrap_lines(&s.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
             let widest = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
             let height = wrapped.len() as f32 * size * 1.2;

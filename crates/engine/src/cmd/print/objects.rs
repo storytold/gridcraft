@@ -378,7 +378,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let rotated = rx != 0.0 || ry != 0.0 || rz != 0.0;
         // The extruder's faces are built after the camera projection; the shape's own rotation
         // applies to every emitted point, not only the outline.
-        draw_card_3d(pg, CardPaint { td, base, depth, rotated, outline: &outline, k: b.k, turn: &turn });
+        draw_card_3d(pg, CardPaint { td, base, depth, rotated, outline: &outline, scale: b.scale, flat_face_painted: fill.is_some(), turn: &turn });
     }
     if shp.text.is_empty() {
         return;
@@ -506,25 +506,27 @@ struct CardPaint<'a> {
     depth: f32,
     rotated: bool,
     outline: &'a [[f32; 2]],
-    k: f32,
+    scale: f32,
+    /// The generic flat polygon already painted this shape's face.
+    flat_face_painted: bool,
     turn: &'a dyn Fn([f32; 2]) -> [f32; 2],
 }
 
 fn draw_card_3d(pg: &mut Page, card: CardPaint<'_>) {
-    let CardPaint { td, base, depth, rotated, outline, k, turn } = card;
+    let CardPaint { td, base, depth, rotated, outline, scale, flat_face_painted, turn } = card;
     // A top or bottom bevel exists without extrusion: the pinned extruder builds the rim even at
     // zero depth, so only a plain zero-depth card skips it.
     let bevelled = td.format.bevel_top.is_some() || td.format.bevel_bottom.is_some();
     if depth <= 0.0 && !bevelled {
-        // The main print test expects the projected face in addition to the flat polygon
-        // (`zero_depth_wordart_draws_the_projected_card_face`: turned = flat + 1).
-        if rotated {
+        // A projected face joins the flat polygon (the main print test expects `turned = flat +
+        // 1`); an unprojected card only paints its face when the flat polygon did not.
+        if rotated || !flat_face_painted {
             let face: Vec<[f32; 2]> = outline.iter().map(|q| turn(*q)).collect();
             pg.polygon(&face, Some(base), None);
         }
         return;
     }
-    let (shape, scene) = drawing_3d(td, k);
+    let (shape, scene) = drawing_3d(td, scale);
     let outline64: Vec<[f64; 2]> = outline.iter().map(|q| [f64::from(q[0]), f64::from(q[1])]).collect();
     let mesh = craft_drawingml::chart3d::render::extrude_outline(
         &outline64,
@@ -621,7 +623,7 @@ fn painted_bounds(shp: &gridcraft_model::Shape, (x, y, w, h): (f64, f64, f64, f6
         // limit), then convert back to sheet pixels.
         let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * scale;
         let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
-        let wrap = if fm.no_wrap { 1_000_000.0 } else { (w as f32 * k - 4.0).max(size) };
+        let wrap = if fm.no_wrap { 1_000_000.0 } else { (w as f32 * k - 4.0 * k).max(size) };
         let wrapped: Vec<_> = wrap_lines(&shp.text, font, size, wrap, TextDirection::Auto).into_iter().take(500).collect();
         let widest_page = wrapped.iter().map(|l| gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction)).fold(0.0f32, f32::max);
         let widest = widest_page / k;
