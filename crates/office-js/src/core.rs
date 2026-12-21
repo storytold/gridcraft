@@ -765,14 +765,18 @@ impl Ctx {
             Results(&'a [Json]),
             Failed(OfficeError),
         }
+        let rename_ids: Vec<u64> = pending.renames.iter().map(|r| r.op).collect();
         let answer = match results(reply) {
             Ok(r) if r.len() == pending.actions => Answer::Results(r),
             Ok(r) => {
-                Answer::Failed(OfficeError::new("GeneralException", format!("the host answered {} results for {} actions", r.len(), pending.actions)))
+                // The host may have committed the batch and returned a malformed count. Settle
+                // the renames as unknown rather than undoing a change the host kept.
+                let message = format!("the host answered {} results for {} actions", r.len(), pending.actions);
+                self.finish_renames(&rename_ids, false);
+                return Err(OfficeError::new("GeneralException", message));
             }
             Err(e) => Answer::Failed(e),
         };
-        let rename_ids: Vec<u64> = pending.renames.iter().map(|r| r.op).collect();
         let results = match answer {
             Answer::Results(r) => r,
             Answer::Failed(e) => {

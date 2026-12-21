@@ -142,14 +142,14 @@ fn panes_open_list_eval_and_close() {
     let (to, script, answer) = web.borrow_mut().evals.pop().unwrap();
     assert_eq!((to.as_str(), script.as_str()), (key.as_str(), "Office.context.host"));
     // The page answers from another thread (the web view's callback).
-    std::thread::spawn(move || answer(Ok("{\"host\":\"Excel\"}".into()), gridcraft_ui_egui::now_ms())).join().unwrap();
+    std::thread::spawn(move || answer(Ok("{\"host\":\"Excel\"}".into()), gridcraft_ui_egui::monotonic_ms())).join().unwrap();
     control::poll(&mut app, &ctx);
     assert_eq!(reply.try_recv().unwrap(), json!({"ok": true, "result": {"host": "Excel"}}));
 
     // A script that throws answers an error.
     let reply = request(&mut app, &ctx, "office.eval", json!({"pane": key, "script": "nope()"}));
     let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
-    answer(Err("ReferenceError: nope is not defined".into()), gridcraft_ui_egui::now_ms());
+    answer(Err("ReferenceError: nope is not defined".into()), gridcraft_ui_egui::monotonic_ms());
     control::poll(&mut app, &ctx);
     let r = reply.try_recv().unwrap();
     assert_eq!(r["ok"], false);
@@ -158,12 +158,12 @@ fn panes_open_list_eval_and_close() {
     // An answer that isn't JSON, or too large, is an error too.
     let reply = request(&mut app, &ctx, "office.eval", json!({"pane": key, "script": "1"}));
     let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
-    answer(Ok("{broken".into()), gridcraft_ui_egui::now_ms());
+    answer(Ok("{broken".into()), gridcraft_ui_egui::monotonic_ms());
     control::poll(&mut app, &ctx);
     assert!(reply.try_recv().unwrap()["error"].as_str().unwrap().contains("isn't JSON"));
     let reply = request(&mut app, &ctx, "office.eval", json!({"pane": key, "script": "1"}));
     let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
-    answer(Ok(format!("\"{}\"", "x".repeat(office_pane::MAX_EVAL_RESULT + 1))), gridcraft_ui_egui::now_ms());
+    answer(Ok(format!("\"{}\"", "x".repeat(office_pane::MAX_EVAL_RESULT + 1))), gridcraft_ui_egui::monotonic_ms());
     control::poll(&mut app, &ctx);
     assert!(reply.try_recv().unwrap()["error"].as_str().unwrap().contains("larger than"));
 
@@ -201,7 +201,7 @@ fn the_per_frame_logic_drains_evals_and_control_requests() {
     office_pane::pump(&mut app);
     let reply = request(&mut app, &ctx, "office.eval", json!({"pane": key, "script": "1"}));
     let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
-    answer(Ok("42".into()), gridcraft_ui_egui::now_ms());
+    answer(Ok("42".into()), gridcraft_ui_egui::monotonic_ms());
     let (tx, rx) = std::sync::mpsc::channel();
     let (req, control_reply) = ControlRequest::new("office.panes", json!({}));
     tx.send(req).unwrap();
@@ -234,7 +234,7 @@ fn an_eval_the_page_never_answers_times_out() {
     else {
         panic!("office.eval waits for the page");
     };
-    let start = gridcraft_ui_egui::now_ms();
+    let start = gridcraft_ui_egui::monotonic_ms();
     let (tx, rx) = std::sync::mpsc::channel();
     office_pane::eval(&mut app, &pane, &script, timeout_ms, tx);
     office_pane::finish_evals(&mut app, start);
@@ -249,8 +249,8 @@ fn an_eval_the_page_never_answers_times_out() {
     assert_eq!(web.borrow().cancels.len(), 1, "{:?}", web.borrow().cancels);
     // The page answering late changes nothing.
     let (_, _, answer) = web.borrow_mut().evals.pop().unwrap();
-    answer(Ok("1".into()), gridcraft_ui_egui::now_ms());
-    office_pane::finish_evals(&mut app, gridcraft_ui_egui::now_ms());
+    answer(Ok("1".into()), gridcraft_ui_egui::monotonic_ms());
+    office_pane::finish_evals(&mut app, gridcraft_ui_egui::monotonic_ms());
     assert!(rx.try_recv().is_err());
     // The longest timeout is below the control server's 60 s.
     let Outcome::OfficeEval { timeout_ms, .. } =

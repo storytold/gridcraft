@@ -470,6 +470,11 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
     }
     let mut ui = UiDecl::default();
     // Add-in commands: <VersionOverrides><Hosts><Host xsi:type="Workbook"><DesktopFormFactor>.
+    if let Some(vo) = app.child("VersionOverrides") {
+        if !matches!(vo.xsi_type(), "VersionOverridesV1_0" | "VersionOverridesV1_1") {
+            return Err(format!("{MANIFEST_FILE}: <VersionOverrides> must be xsi:type=\"VersionOverridesV1_0\" or \"VersionOverridesV1_1\""));
+        }
+    }
     if let Some(vo) = app.child("VersionOverrides").filter(|vo| override_requirements_supported(vo)) {
         if !matches!(vo.xsi_type(), "VersionOverridesV1_0" | "VersionOverridesV1_1") {
             return Err(format!("{MANIFEST_FILE}: <VersionOverrides> must be xsi:type=\"VersionOverridesV1_0\" or \"VersionOverridesV1_1\""));

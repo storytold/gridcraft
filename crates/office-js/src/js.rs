@@ -419,7 +419,8 @@ impl WorksheetCollection {
     /// The worksheets, once `load("items")` and a sync have run.
     #[wasm_bindgen(getter)]
     pub fn items(&self) -> Result<Array, JsValue> {
-        let items = self.p.ctx.borrow().get(&self.p.path, "items").cloned().ok_or_else(|| js_error(&OfficeError::not_loaded("items")))?;
+        let path = self.p.ctx.borrow().with_current_names(&self.p.path);
+        let items = self.p.ctx.borrow().get(&path, "items").cloned().ok_or_else(|| js_error(&OfficeError::not_loaded("items")))?;
         let out = Array::new();
         for item in items.as_array().into_iter().flatten() {
             if let Some(name) = item.get("name").and_then(Json::as_str) {
@@ -515,7 +516,8 @@ impl NamedItemCollection {
     /// The names, once `load("items")` and a sync have run.
     #[wasm_bindgen(getter)]
     pub fn items(&self) -> Result<Array, JsValue> {
-        let items = self.p.ctx.borrow().get(&self.p.path, "items").cloned().ok_or_else(|| js_error(&OfficeError::not_loaded("items")))?;
+        let path = self.p.ctx.borrow().with_current_names(&self.p.path);
+        let items = self.p.ctx.borrow().get(&path, "items").cloned().ok_or_else(|| js_error(&OfficeError::not_loaded("items")))?;
         let out = Array::new();
         for item in items.as_array().into_iter().flatten() {
             if let Some(name) = item.get("name").and_then(Json::as_str) {
@@ -595,7 +597,8 @@ impl TableCollection {
     /// The tables, once `load("items")` and a sync have run.
     #[wasm_bindgen(getter)]
     pub fn items(&self) -> Result<Array, JsValue> {
-        let items = self.p.ctx.borrow().get(&self.p.path, "items").cloned().ok_or_else(|| js_error(&OfficeError::not_loaded("items")))?;
+        let path = self.p.ctx.borrow().with_current_names(&self.p.path);
+        let items = self.p.ctx.borrow().get(&path, "items").cloned().ok_or_else(|| js_error(&OfficeError::not_loaded("items")))?;
         let out = Array::new();
         for item in items.as_array().into_iter().flatten() {
             if let Some(name) = item.get("name").and_then(Json::as_str) {
