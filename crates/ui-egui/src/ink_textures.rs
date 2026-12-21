@@ -545,16 +545,39 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
         let u0 = start / tile;
         let u1 = end / tile;
         along += len;
+        let half = |w: f32| if w.is_finite() && w > 0.0 { w / 2.0 } else { 0.0 };
+        let (half0, half1) = (half(width_at(i)), half(width_at(i + 1)));
+        let (mut n0, mut n1) = (normals[i], normals[i + 1]);
+        if segment_folds(p0, n0, half0, p1, n1, half1) {
+            let zero = egui::Vec2::ZERO;
+            if !segment_folds(p0, n0, half0, p1, zero, half1) {
+                n1 = zero;
+            } else if !segment_folds(p0, zero, half0, p1, n1, half1) {
+                n0 = zero;
+            } else {
+                n0 = zero;
+                n1 = zero;
+            }
+        }
         let base = mesh.vertices.len() as u32;
-        for (p, n, u, k) in [(p0, normals[i], u0, i), (p1, normals[i + 1], u1, i + 1)] {
-            let point_width = width_at(k);
-            let half = if point_width.is_finite() && point_width > 0.0 { point_width / 2.0 } else { 0.0 };
+        for (p, n, u, half) in [(p0, n0, u0, half0), (p1, n1, u1, half1)] {
             mesh.vertices.push(egui::epaint::Vertex { pos: p + n * half, uv: egui::pos2(u, 0.0), color: tint });
             mesh.vertices.push(egui::epaint::Vertex { pos: p - n * half, uv: egui::pos2(u, across_repeats), color: tint });
         }
         mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
     }
     mesh
+}
+
+fn triangle_area2(a: Pos2, b: Pos2, c: Pos2) -> f32 {
+    let (ab, ac) = (b - a, c - a);
+    ab.x * ac.y - ab.y * ac.x
+}
+
+fn segment_folds(p0: Pos2, n0: egui::Vec2, h0: f32, p1: Pos2, n1: egui::Vec2, h1: f32) -> bool {
+    let (l0, r0) = (p0 + n0 * h0, p0 - n0 * h0);
+    let (l1, r1) = (p1 + n1 * h1, p1 - n1 * h1);
+    triangle_area2(l0, r0, l1) < -1e-4 || triangle_area2(l1, r0, r1) < -1e-4
 }
 
 /// What a click in the imported-texture part of a pen dropdown asks for.
@@ -1153,13 +1176,16 @@ mod tests {
     /// A near reversal pinches to the path instead of folding a quad with opposite winding.
     #[test]
     fn a_near_reversal_does_not_fold_the_ribbon() {
-        let pts = [egui::pos2(0.0, 0.0), egui::pos2(10.0, 0.0), egui::pos2(0.0, 1.0)];
-        let m = stroke_mesh(&pts, 4.0, Color32::WHITE, TextureId::Managed(1), 1.0, 5.0);
-        for tri in m.indices.chunks(3) {
-            let p: Vec<egui::Pos2> = tri.iter().map(|i| m.vertices[*i as usize].pos).collect();
-            let (a, b) = (p[1] - p[0], p[2] - p[0]);
-            let area = a.x * b.y - a.y * b.x;
-            assert!(area >= -1e-3, "the near-reversal triangle {p:?} folds: {area}");
+        for pts in
+            [[egui::pos2(0.0, 0.0), egui::pos2(10.0, 0.0), egui::pos2(0.0, 1.0)], [egui::pos2(0.0, 0.0), egui::pos2(10.0, 0.0), egui::pos2(0.0, 2.5)]]
+        {
+            let m = stroke_mesh(&pts, 4.0, Color32::WHITE, TextureId::Managed(1), 1.0, 5.0);
+            for tri in m.indices.chunks(3) {
+                let p: Vec<egui::Pos2> = tri.iter().map(|i| m.vertices[*i as usize].pos).collect();
+                let (a, b) = (p[1] - p[0], p[2] - p[0]);
+                let area = a.x * b.y - a.y * b.x;
+                assert!(area >= -1e-3, "the near-reversal triangle {p:?} folds: {area}");
+            }
         }
     }
 
