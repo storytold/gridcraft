@@ -484,7 +484,9 @@ fn pivot_cross_preserves_error_text_that_mentions_the_memory_budget() {
 fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
     // Two 1,000,001-ID hierarchies cannot fit together in the 2,000,000-ID scratch budget even on
     // a fresh evaluation; the formula handles that intrinsic refusal with IFERROR.
-    let rows: Vec<Vec<Scalar>> = (0..=1_000_000).map(|id| vec![Scalar::Integer(id), Scalar::Blank, Scalar::Blank]).collect();
+    let rows: Vec<Vec<Scalar>> = (0..=1_000_000)
+        .map(|id| vec![Scalar::Integer(id), Scalar::Blank, Scalar::Blank, Scalar::Blank, Scalar::Blank, Scalar::Blank, Scalar::Blank])
+        .collect();
     let mut model = DataModel {
         tables: vec![
             ModelTable {
@@ -493,6 +495,10 @@ fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
                     ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) },
                     ModelColumn { name: "P1".into(), data_type: Some("Int64".into()) },
                     ModelColumn { name: "P2".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P3".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P4".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P5".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "P6".into(), data_type: Some("Int64".into()) },
                 ],
                 rows,
             },
@@ -532,6 +538,20 @@ fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
                 format: None,
                 expr: None,
             },
+            Measure {
+                name: "Handled P3P4".into(),
+                formula: "IFERROR(SUMX(CALCULATETABLE(Node, Node[Id] = 0), LEN(PATH(Node[Id], Node[P3])) + LEN(PATH(Node[Id], Node[P4]))), 0)".into(),
+                table: Some("S".into()),
+                format: None,
+                expr: None,
+            },
+            Measure {
+                name: "Handled P5P6".into(),
+                formula: "IFERROR(SUMX(CALCULATETABLE(Node, Node[Id] = 0), LEN(PATH(Node[Id], Node[P5])) + LEN(PATH(Node[Id], Node[P6]))), 0)".into(),
+                table: Some("S".into()),
+                format: None,
+                expr: None,
+            },
         ],
     };
     model.parse_formulas().expect("model parses");
@@ -558,6 +578,20 @@ fn pivot_cross_preserves_a_handled_intrinsic_path_budget_failure() {
     for (index, row) in ordered.rows.iter().enumerate().skip(1) {
         assert_eq!(row[0], Scalar::Integer(index as i64 + 1));
         assert_eq!(row[1], Scalar::Decimal(222.0), "group K={} retries in its own evaluation order", index + 1);
+    }
+
+    // Two measures with distinct large handled refusals keep competing for parked scratch; once
+    // the reconstruction budget is spent, PATH refuses before construction and IFERROR returns
+    // the completed fallback for every later cell instead of aborting the render.
+    let two_measures = PivotTable::new("two measures", "Handled P3P4")
+        .with_row_fields(vec!["S[K]".into()])
+        .with_values(vec!["Handled P3P4".into(), "Handled P5P6".into()])
+        .with_layout(PivotLayout::Tabular)
+        .render(&model)
+        .expect("both handled measures render through the reconstruction bound");
+    assert_eq!(two_measures.rows.len(), 6);
+    for (index, row) in two_measures.rows.iter().enumerate() {
+        assert_eq!(row, &[Scalar::Integer(index as i64 + 1), Scalar::Integer(0), Scalar::Integer(0)]);
     }
 }
 

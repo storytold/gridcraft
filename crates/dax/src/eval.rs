@@ -80,7 +80,6 @@ const MAX_PARKED_SCRATCH_ENTRIES: usize = 2_000_000;
 struct ParkedScratchState {
     state: parent_child::ParentScratchState,
     touches: Vec<parent_child::ParentKey>,
-    degraded: bool,
 }
 type IntrinsicScratchStates = Arc<std::sync::Mutex<BTreeMap<String, ParkedScratchState>>>;
 
@@ -888,7 +887,7 @@ impl<'a> Evaluator<'a> {
         };
         let original_saved = saved.clone();
         let saved_touches = saved.as_ref().map(|saved| saved.touches.clone()).unwrap_or_default();
-        let saved_degraded = saved.as_ref().is_some_and(|saved| saved.degraded);
+        let saved_degraded = saved.as_ref().is_some_and(|saved| saved.state.has_dropped_maps());
         let had_saved = saved.is_some();
         let mut previous_active = None;
         if let Some(saved) = saved {
@@ -896,6 +895,7 @@ impl<'a> Evaluator<'a> {
             let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
             previous_active = Some(guard.take_state());
             guard.put_state(saved.state);
+            guard.arm_reconstruction(limit.saturating_sub(*retries));
         }
         let (result, established_intrinsic, recovered_fresh, parking_touches) = 'eval: {
             for attempt in 0..2 {
@@ -903,16 +903,14 @@ impl<'a> Evaluator<'a> {
                 let before = self.parent_scratch_attempt_snapshot();
                 let outcome = self.evaluate_measure_in_scope(name, filters.clone(), scope.clone());
                 let after = self.parent_scratch_attempt_snapshot();
-                let rebuilds = after.builds.saturating_sub(before.builds) as usize;
+                let rebuilt_maps = after.builds.saturating_sub(before.builds) as usize;
+                let reconstructions = after.reconstructions.saturating_sub(before.reconstructions) as usize;
                 if after.hits <= before.hits {
-                    if had_saved && saved_degraded && rebuilds > 0 {
-                        if *retries + rebuilds > limit {
-                            break 'eval (Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget")), false, false, Vec::new());
-                        }
-                        *retries += rebuilds;
+                    if had_saved && saved_degraded && reconstructions > 0 {
+                        *retries = retries.saturating_add(reconstructions).min(limit);
                     }
                     let recovered = attempt > 0 && outcome.is_ok();
-                    let retain = recovered || (had_saved && rebuilds > 0 && outcome.is_ok());
+                    let retain = recovered || (had_saved && rebuilt_maps > 0 && outcome.is_ok());
                     let touches = if retain { after.touches } else { Vec::new() };
                     break 'eval (outcome, false, retain, touches);
                 }
@@ -924,11 +922,8 @@ impl<'a> Evaluator<'a> {
                     && after.refused == before.refused
                     && after.touches == saved_touches;
                 if attempt == 0 && had_saved && same_working_set && outcome.is_ok() {
-                    if saved_degraded && rebuilds > 0 {
-                        if *retries + rebuilds > limit {
-                            break 'eval (Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget")), false, false, Vec::new());
-                        }
-                        *retries += rebuilds;
+                    if saved_degraded && reconstructions > 0 {
+                        *retries = retries.saturating_add(reconstructions).min(limit);
                     }
                     break 'eval (outcome, true, false, after.touches);
                 }
@@ -992,13 +987,10 @@ impl<'a> Evaluator<'a> {
         let exceeds = weight > MAX_PARKED_SCRATCH_ENTRIES || total.saturating_add(weight) > MAX_PARKED_SCRATCH_ENTRIES;
         if exceeds {
             for parked in map.values_mut() {
-                if parked.state.weight() > 0 {
-                    parked.state.drop_maps();
-                    parked.degraded = true;
-                }
+                parked.state.drop_maps();
             }
         }
-        map.insert(name.to_string(), ParkedScratchState { state, touches, degraded: false });
+        map.insert(name.to_string(), ParkedScratchState { state, touches });
     }
 
     fn intrinsic_scratch_states(&self) -> Result<IntrinsicScratchStates, EvalError> {
@@ -1030,6 +1022,7 @@ impl<'a> Evaluator<'a> {
             entry_hits: BTreeSet::new(),
             touches: Vec::new(),
             builds: 0,
+            reconstructions: 0,
         };
         let memo = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(slot) = memo.get(parent_child::PARENT_SCRATCH_TAG) else { return empty() };

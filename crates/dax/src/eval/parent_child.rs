@@ -158,6 +158,12 @@ pub(crate) struct ParentScratchCache {
     touch_order: Vec<ParentKey>,
     /// Cold hierarchy builds performed during the current attempt (including refused builds).
     builds: u64,
+    /// Successful map keys dropped from a parked state that still need reconstruction.
+    dropped: BTreeSet<ParentKey>,
+    /// Remaining reconstruction builds allowed by the render-wide work bound for this cell.
+    reconstruction_budget: usize,
+    /// Reconstruction builds performed during the current attempt.
+    reconstructions: u64,
 }
 
 /// A movable snapshot of one thread's PATH scratch cache, used by the render helper to keep a
@@ -169,6 +175,7 @@ pub(crate) struct ParentScratchState {
     refused: BTreeSet<ParentKey>,
     capacity_refused: BTreeSet<ParentKey>,
     refusal_hits: u64,
+    dropped: BTreeSet<ParentKey>,
 }
 
 impl ParentScratchState {
@@ -181,7 +188,20 @@ impl ParentScratchState {
     /// zero-weight validation outcomes and remembered refusals, so a parked state always fits
     /// the aggregate budget without losing the information that prevents repeated refused builds.
     pub(crate) fn drop_maps(&mut self) {
-        self.entries.retain(|(_, outcome)| outcome_weight(outcome) == 0);
+        let mut dropped = Vec::new();
+        self.entries.retain(|(key, outcome)| {
+            if outcome_weight(outcome) == 0 {
+                true
+            } else {
+                dropped.push(*key);
+                false
+            }
+        });
+        self.dropped.extend(dropped);
+    }
+
+    pub(crate) fn has_dropped_maps(&self) -> bool {
+        !self.dropped.is_empty()
     }
 }
 
@@ -194,6 +214,7 @@ pub(crate) struct ParentScratchSnapshot {
     pub(crate) entry_hits: BTreeSet<ParentKey>,
     pub(crate) touches: Vec<ParentKey>,
     pub(crate) builds: u64,
+    pub(crate) reconstructions: u64,
 }
 
 impl ParentScratchCache {
@@ -207,11 +228,14 @@ impl ParentScratchCache {
         self.touched.clear();
         self.touch_order.clear();
         self.builds = 0;
+        self.reconstruction_budget = 0;
+        self.reconstructions = 0;
         ParentScratchState {
             entries: std::mem::take(&mut self.entries),
             refused: std::mem::take(&mut self.refused),
             capacity_refused: std::mem::take(&mut self.capacity_refused),
             refusal_hits: std::mem::replace(&mut self.refusal_hits, 0),
+            dropped: std::mem::take(&mut self.dropped),
         }
     }
 
@@ -220,10 +244,18 @@ impl ParentScratchCache {
         self.refused = state.refused;
         self.capacity_refused = state.capacity_refused;
         self.refusal_hits = state.refusal_hits;
+        self.dropped = state.dropped;
         self.entry_hits.clear();
         self.touched.clear();
         self.touch_order.clear();
         self.builds = 0;
+        self.reconstruction_budget = 0;
+        self.reconstructions = 0;
+    }
+
+    pub(crate) fn arm_reconstruction(&mut self, budget: usize) {
+        self.reconstruction_budget = budget;
+        self.reconstructions = 0;
     }
 
     pub(crate) fn begin_attempt(&mut self) {
@@ -231,6 +263,7 @@ impl ParentScratchCache {
         self.touched.clear();
         self.touch_order.clear();
         self.builds = 0;
+        self.reconstructions = 0;
     }
 
     fn note_touch(&mut self, key: ParentKey) {
@@ -250,6 +283,7 @@ impl ParentScratchCache {
             entry_hits: self.entry_hits.clone(),
             touches: self.touch_order.clone(),
             builds: self.builds,
+            reconstructions: self.reconstructions,
         }
     }
 }
@@ -333,6 +367,14 @@ fn parent_map_for(
     };
     {
         let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        if guard.dropped.contains(&key) {
+            if guard.reconstruction_budget == 0 {
+                return Err(EvalError::new("PATH hierarchies exceeded the evaluation memory budget"));
+            }
+            guard.reconstruction_budget -= 1;
+            guard.reconstructions = guard.reconstructions.saturating_add(1);
+            guard.dropped.remove(&key);
+        }
         guard.builds = guard.builds.saturating_add(1);
     }
     // The build is bounded to the remaining scratch budget, so an over-budget cold build fails
