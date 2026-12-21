@@ -679,7 +679,7 @@ fn draw_bar_series(
                 Some("left") => (lo - 3.0, TEXT, HAlign::Right, VAlign::Middle),
                 Some("right") => (lo + len + 3.0, TEXT, HAlign::Left, VAlign::Middle),
                 _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
-                _ if v >= 0.0 => (pb.max(pt) + 3.0, TEXT, HAlign::Left, VAlign::Middle),
+                _ if pt >= pb => (lo + len + 3.0, TEXT, HAlign::Left, VAlign::Middle),
                 _ => (lo - 3.0, TEXT, HAlign::Right, VAlign::Middle),
             };
             ctx.data_label_point(x, y, &label, LABEL_SIZE, color, align, valign, fill);
@@ -692,7 +692,7 @@ fn draw_bar_series(
                 Some("left") => (mid, TEXT, HAlign::Right, VAlign::Middle),
                 Some("right") => (mid, TEXT, HAlign::Left, VAlign::Middle),
                 _ if opts.stacked => (mid, on(fill), inside.0, inside.1),
-                _ if v >= 0.0 => (lo - 2.0, TEXT, HAlign::Center, VAlign::Bottom),
+                _ if pt <= pb => (lo - 2.0, TEXT, HAlign::Center, VAlign::Bottom),
                 _ => (lo + len + 2.0, TEXT, HAlign::Center, VAlign::Top),
             };
             let x = match label.position {
