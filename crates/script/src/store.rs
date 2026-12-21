@@ -303,7 +303,22 @@ impl ScriptStore {
             // the read, so one byte over the limit is read and then refused.
             let mut bytes = Vec::new();
             let limit = crate::osts::MAX_OSTS_BYTES as u64 + 1;
-            let read = self.open_at(path).and_then(|file| std::io::Read::read_to_end(&mut file.take(limit), &mut bytes));
+            let mut opened = match self.open_at(path) {
+                Ok(file) => file,
+                Err(e) => {
+                    log::warn!("ignoring unreadable .osts file: {} ({e})", self.root.join(path).display());
+                    continue;
+                }
+            };
+            // The timestamp comes from the opened handle, not a second pathname lookup that a
+            // swapped symlink could redirect after the no-follow open.
+            let stamp = opened
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis().min(u128::from(u64::MAX)) as u64);
+            let read = std::io::Read::read_to_end(&mut opened.take(limit), &mut bytes);
             if read.is_err() || bytes.len() > crate::osts::MAX_OSTS_BYTES {
                 log::warn!("ignoring oversized or unreadable .osts file: {}", self.root.join(path).display());
                 continue;
@@ -316,14 +331,6 @@ impl ScriptStore {
             }
             seen_names.push(name.clone());
             seen_ids.push(id.clone());
-            let stamp = self
-                .root
-                .join(path)
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis().min(u128::from(u64::MAX)) as u64);
             out.push(ScriptRecord {
                 id,
                 name,
