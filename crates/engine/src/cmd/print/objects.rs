@@ -94,8 +94,8 @@ impl PicCache {
         if self.rejected_charts.contains(&key) {
             return None;
         }
-        let (prims, cost, image_bytes) = match self.charts.remove(&key) {
-            Some(cached) => cached,
+        let (prims, cost, image_bytes, cached) = match self.charts.remove(&key) {
+            Some((prims, cost, image_bytes)) => (prims, cost, image_bytes, true),
             None => {
                 let prims = render();
                 let cost = super::chart_cost(&prims);
@@ -106,17 +106,23 @@ impl PicCache {
                         _ => None,
                     })
                     .sum();
-                (prims, cost, image_bytes)
+                (prims, cost, image_bytes, false)
             }
         };
+        // Encoded payloads are resident once, not per page placement; only a first-time entry is
+        // charged. If a cached drawing is dropped, release its resident charge.
+        let image_charge = if cached { 0 } else { image_bytes };
         if self.chart_prims.saturating_add(cost) > super::MAX_CHART_PRIMS
-            || self.chart_image_bytes.saturating_add(image_bytes) > MAX_CHART_IMAGE_BYTES
+            || self.chart_image_bytes.saturating_add(image_charge) > MAX_CHART_IMAGE_BYTES
         {
+            if cached {
+                self.chart_image_bytes = self.chart_image_bytes.saturating_sub(image_bytes);
+            }
             self.rejected_charts.insert(key);
             return None;
         }
         self.chart_prims += cost;
-        self.chart_image_bytes += image_bytes;
+        self.chart_image_bytes += image_charge;
         Some(&self.charts.entry(key).or_insert((prims, cost, image_bytes)).0)
     }
 }
