@@ -31,6 +31,8 @@ const BLOCK: u32 = 64;
 pub(crate) const FALLBACK_SHEET: &str = "00000000";
 /// Updates kept while they wait for earlier ones.
 const MAX_HELD: usize = 1_000;
+/// Total bytes retained in `held`: the entry count alone lets 1,000 × 16 MiB updates pile up.
+const MAX_HELD_BYTES: usize = 64 * 1024 * 1024;
 /// Longest sheet name (Excel's limit).
 const MAX_SHEET_NAME: usize = 31;
 
@@ -544,6 +546,8 @@ pub struct Replica {
     reading: String,
     /// Updates waiting for earlier ones ([`Replica::apply_update`]).
     held: Vec<Vec<u8>>,
+    /// Bytes in `held`.
+    held_bytes: usize,
     /// Clocks of updates evicted from `held`: they still need repair.
     repair: StateVector,
 }
@@ -643,6 +647,7 @@ impl Replica {
             unresolved: HashSet::new(),
             reading: String::new(),
             held: Vec::new(),
+            held_bytes: 0,
             repair: StateVector::default(),
         }
     }
@@ -1392,13 +1397,19 @@ impl Replica {
         let u = Update::decode_v1(update).map_err(|e| CollabError::Corrupt(e.to_string()))?;
         foreign_meta(update)?;
         if self.gap(&u) {
-            if self.held.len() >= MAX_HELD {
+            // A resend of the same update is already waiting; keep one copy.
+            if self.held.iter().any(|h| h.as_slice() == update) {
+                return Ok(());
+            }
+            while self.held.len() >= MAX_HELD || self.held_bytes.saturating_add(update.len()) > MAX_HELD_BYTES {
                 let dropped = self.held.remove(0);
+                self.held_bytes = self.held_bytes.saturating_sub(dropped.len());
                 // `Update::state_vector()` leaves out a client whose first block starts past
                 // clock 0: record each client's highest end clock instead, so an evicted
                 // dependent edit stays a gap until the document covers it.
                 self.repair.merge(end_clocks(&dropped));
             }
+            self.held_bytes = self.held_bytes.saturating_add(update.len());
             self.held.push(update.to_vec());
             return Ok(());
         }
@@ -1408,6 +1419,7 @@ impl Replica {
             let ready = self.held.iter().position(|h| Update::decode_v1(h).is_ok_and(|u| !self.gap(&u)));
             let Some(i) = ready else { break };
             let h = self.held.remove(i);
+            self.held_bytes = self.held_bytes.saturating_sub(h.len());
             if let Ok(u) = Update::decode_v1(&h)
                 && let Err(e) = self.integrate(u)
             {

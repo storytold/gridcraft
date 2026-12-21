@@ -207,6 +207,20 @@ pub fn unpack_keep_old(zip_bytes: &[u8], root: &Path) -> Result<(PathBuf, Option
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let staging = root.join(format!(".installing-{}-{}", manifest.id, std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
+    // Two entries can normalize to the same output path (`pkg/plugin.json` and
+    // `pkg/sub/../plugin.json`). The first would be validated and the second would overwrite it.
+    let mut outputs = std::collections::HashSet::new();
+    for i in 0..zip.len() {
+        let f = zip.by_index(i).map_err(|e| e.to_string())?;
+        let Some(path) = f.enclosed_name() else { continue };
+        let Ok(rel) = path.strip_prefix(&prefix) else { continue };
+        if rel.as_os_str().is_empty() || f.is_symlink() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+            continue;
+        }
+        if !outputs.insert(rel.to_path_buf()) {
+            return Err(format!("the plugin archive has more than one entry for {}", rel.display()));
+        }
+    }
     let unpacked = (|| -> Result<(), String> {
         let mut total = 0u64;
         for i in 0..zip.len() {

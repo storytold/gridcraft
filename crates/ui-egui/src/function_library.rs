@@ -2,8 +2,6 @@
 //! (shared with Home › Editing), and the Recently Used menu, which lists what the engine's
 //! `formulas.recentlyUsed` returns.
 
-use std::sync::OnceLock;
-
 use egui::{Ui, vec2};
 use serde_json::json;
 
@@ -54,35 +52,32 @@ pub struct FnEntry {
     pub description: String,
 }
 
-/// Every function, sorted by name (built once; the list is static).
-pub fn all() -> &'static [FnEntry] {
-    static LIST: OnceLock<Vec<FnEntry>> = OnceLock::new();
-    LIST.get_or_init(|| {
-        let mut list: Vec<FnEntry> = gridcraft_engine::cmd::formulas::function_list()
-            .iter()
-            .filter_map(|f| {
-                Some(FnEntry {
-                    name: f["name"].as_str()?.to_string(),
-                    category: f["category"].as_str().unwrap_or("").to_string(),
-                    description: f["description"].as_str().unwrap_or("").to_string(),
-                })
+/// Every function currently available, sorted by name. Rebuilt on each call so functions from an
+/// add-in loaded after the dialog first opened are included.
+pub fn all() -> Vec<FnEntry> {
+    let mut list: Vec<FnEntry> = gridcraft_engine::cmd::formulas::function_list()
+        .iter()
+        .filter_map(|f| {
+            Some(FnEntry {
+                name: f["name"].as_str()?.to_string(),
+                category: f["category"].as_str().unwrap_or("").to_string(),
+                description: f["description"].as_str().unwrap_or("").to_string(),
             })
-            .collect();
-        list.sort_by(|a, b| a.name.cmp(&b.name));
-        list.dedup_by(|a, b| a.name == b.name);
-        list
-    })
+        })
+        .collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list.dedup_by(|a, b| a.name == b.name);
+    list
 }
 
-/// The function named `name` (upper case), if the library knows it.
-pub fn find(name: &str) -> Option<&'static FnEntry> {
-    let list = all();
-    list.binary_search_by(|f| f.name.as_str().cmp(name)).ok().and_then(|i| list.get(i))
+/// The function named `name` (upper case), if the library currently knows it.
+pub fn find(name: &str) -> Option<FnEntry> {
+    all().into_iter().find(|f| f.name == name)
 }
 
 /// The functions of one engine category, in name order.
-pub fn in_category(id: &str) -> impl Iterator<Item = &'static FnEntry> + '_ {
-    all().iter().filter(move |f| f.category == id)
+pub fn in_category(id: &str) -> impl Iterator<Item = FnEntry> {
+    all().into_iter().filter(move |f| f.category == id)
 }
 
 /// The name a function shows under in the interface language.
@@ -125,8 +120,8 @@ fn insert_function_item(app: &mut SheetApp, ui: &mut Ui, category: &str) {
 
 /// The menu of one category: its functions, then Insert Function….
 pub fn category_menu(app: &mut SheetApp, ui: &mut Ui, id: &str) {
-    let names: Vec<&str> = in_category(id).map(|f| f.name.as_str()).collect();
-    function_items(app, ui, names.into_iter());
+    let names: Vec<String> = in_category(id).map(|f| f.name).collect();
+    function_items(app, ui, names.iter().map(String::as_str));
     insert_function_item(app, ui, category_label(id));
 }
 
@@ -185,7 +180,7 @@ mod tests {
             assert!(category_id(c).is_some());
         }
         assert!(all().windows(2).all(|w| w[0].name < w[1].name), "sorted by name, without duplicates");
-        assert_eq!(find("SUM").map(|f| f.category.as_str()), Some("MathTrig"));
+        assert_eq!(find("SUM").map(|f| f.category), Some("MathTrig".to_string()));
         assert!(find("NOT_A_FUNCTION").is_none());
     }
 }

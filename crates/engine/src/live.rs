@@ -1206,6 +1206,12 @@ impl LiveClient {
                 self.control(json!({"type": "saveNow"}));
                 self.notice("info", "Saving in Nextcloud before closing…");
             }
+            Phase::Live if (self.modified == Some(true) || self.has_unsaved_changes(s)) && !self.cfg.view_only => {
+                // The connection is down, so there is no room save to wait for. Keep the
+                // document (and its offline edits) open until it can be saved.
+                self.notice("warning", "Offline: reconnect before closing with unsaved changes");
+                self.close_tells_shell = false;
+            }
             _ => self.finish_close(s),
         }
     }
