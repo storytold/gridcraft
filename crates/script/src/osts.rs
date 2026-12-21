@@ -310,6 +310,8 @@ fn has_main(body: &str) -> bool {
                         _ => {}
                     }
                 }
+                compact.pop();
+                compact.push(' ');
                 before_previous = previous;
                 previous = Some('/');
                 word.clear();
@@ -318,9 +320,9 @@ fn has_main(body: &str) -> bool {
             }
             // A comment marker inside a literal is text, not a comment: keep the literal whole.
             quote @ ('"' | '\'' | '`') => {
-                compact.push(quote);
+                // Literal contents are not code: do not let a string's text look like `main`.
+                compact.push(' ');
                 while let Some(c) = chars.next() {
-                    compact.push(c);
                     if c == '\\' {
                         if let Some(escaped) = chars.next() {
                             compact.push(escaped);
@@ -467,6 +469,11 @@ mod tests {
     fn a_comment_marker_inside_a_literal_does_not_hide_main() {
         let body = "const marker = \"/*\";\nfunction main() {}\n";
         assert!(has_main(body), "the literal's comment marker must not consume the function");
+    }
+
+    #[test]
+    fn a_literal_that_contains_main_is_not_an_entry_point() {
+        assert!(!has_main("const label = \"functionmain(\";"));
     }
 
     #[test]

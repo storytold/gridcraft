@@ -223,13 +223,17 @@ class Worksheet {
     return new Range(columnName(column) + String(row + 1), this.sheet);
   }
   getRangeByIndexes(startRow: number, startColumn: number, rowCount: number, columnCount: number): Range {
+    if (!Number.isInteger(rowCount) || !Number.isInteger(columnCount) || rowCount < 1 || columnCount < 1) {
+      throw new Error("getRangeByIndexes takes positive whole row and column counts");
+    }
     const r0 = startRow;
     const c0 = startColumn;
     const a: Address = { r0, c0, r1: r0 + Math.max(0, rowCount - 1), c1: c0 + Math.max(0, columnCount - 1) };
     return new Range(addressOf(a), this.sheet);
   }
-  getUsedRange(valuesOnly?: boolean): Range {
+  getUsedRange(valuesOnly?: boolean): Range | undefined {
     const info = bridge("Worksheet.getUsedRange", { ...sheetParams(this.sheetName), valuesOnly: !!valuesOnly });
+    if (info.address === null || info.address === undefined) return undefined;
     return new Range(String(info.address), this.sheet);
   }
   getName(): string {

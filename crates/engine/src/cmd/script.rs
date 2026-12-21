@@ -1811,11 +1811,15 @@ mod tests {
             gridcraft_script::BridgeExecutor::execute(&mut bridge, &constants).unwrap();
             let apostrophe = BridgeCall::new("Range.setFormulas", json!({"range": "B1:B2", "formulas": [["'=1+1"], ["=1+1"]]}));
             gridcraft_script::BridgeExecutor::execute(&mut bridge, &apostrophe).unwrap();
+            let signed = BridgeCall::new("Range.setValues", json!({"range": "C1:C2", "values": [["+1+1"], ["-2"]]}));
+            gridcraft_script::BridgeExecutor::execute(&mut bridge, &signed).unwrap();
         }
         assert_eq!(value(&s, 0, "A1"), Value::Text("kept".into()), "a constant from getFormulas stays a constant");
         assert_eq!(value(&s, 0, "A2"), Value::Number(2.0));
         assert_eq!(value(&s, 0, "B1"), Value::Text("'=1+1".into()), "the literal apostrophe survives");
         assert_eq!(value(&s, 0, "B2"), Value::Number(2.0), "the formula next to it still parses");
+        assert_eq!(value(&s, 0, "C1"), Value::Number(2.0), "a leading + is a formula");
+        assert_eq!(value(&s, 0, "C2"), Value::Number(-2.0), "a leading - is a formula");
     }
 
     #[test]

@@ -143,15 +143,14 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
                     }
                     address = bounds.map(|b| b.a1());
                 }
-                address.unwrap_or_else(|| "A1".to_string())
+                address
             } else {
                 let sheets = command(s, "script.sheets", json!({}))?;
                 sheets["sheets"]
                     .as_array()
                     .and_then(|a| a.iter().find(|x| x["name"].as_str() == Some(sheet.as_str())))
                     .and_then(|x| x["usedRange"].as_str())
-                    .unwrap_or("A1")
-                    .to_string()
+                    .map(str::to_string)
             };
             Ok(json!({"sheet": sheet, "address": used}))
         }
@@ -1150,7 +1149,7 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
         "Range.setValue" | "Range.setValues" => {
             let key = if method == "Range.setValue" { "value" } else { "values" };
             let value = params.get(key).cloned().ok_or_else(|| BridgeError::invalid_argument(format!("missing `{key}`")))?;
-            let values = if method == "Range.setValue" {
+            let mut values = if method == "Range.setValue" {
                 // ExcelScript ignores a null scalar; an explicit clear is `Range.clear`.
                 if value.is_null() {
                     return Ok(Json::Null);
@@ -1170,6 +1169,21 @@ fn range_set(s: &mut Session, method: &str, params: &Json) -> Result<Json, Bridg
                 return Err(BridgeError::invalid_argument("setValues takes rows of values"));
             }
             if method == "Range.setValues" {
+                // ExcelScript reads a string beginning with +, - or = as a formula; the engine's
+                // unparsed write would otherwise store it as text.
+                if let Some(rows) = values.as_array_mut() {
+                    for row in rows {
+                        if let Some(cells) = row.as_array_mut() {
+                            for cell in cells {
+                                if let Some(text) = cell.as_str()
+                                    && (text.starts_with('+') || text.starts_with('-'))
+                                {
+                                    *cell = Json::String(format!("={text}"));
+                                }
+                            }
+                        }
+                    }
+                }
                 let rows = values.as_array().ok_or_else(|| BridgeError::invalid_argument("setValues takes rows of values"))?;
                 if rows.len() != range_ref.height() as usize
                     || rows.iter().any(|row| row.as_array().is_none_or(|row| row.len() != range_ref.width() as usize))
