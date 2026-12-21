@@ -350,12 +350,12 @@ impl Dialog {
         use Field::{Choice, Number};
 
         // Open on the active sheet's saved settings and apply them in one undo step.
-        let (margins, order, orientation) = app
+        let (margins, order, orientation, draft) = app
             .session
             .active()
             .and_then(|d| d.wb.active())
-            .map(|s| (s.print.margins, s.print.page_order, s.print.orientation))
-            .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default(), Orientation::Portrait));
+            .map(|s| (s.print.margins, s.print.page_order, s.print.orientation, s.print.draft))
+            .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default(), Orientation::Portrait, false));
         let orientation = match orientation {
             Orientation::Portrait => "portrait",
             Orientation::Landscape => "landscape",
@@ -379,9 +379,10 @@ impl Dialog {
                     label: "Page order",
                     options: vec![("downThenOver", "Down, then over"), ("overThenDown", "Over, then down")],
                 },
+                Field::Check { key: "draft", label: "Draft quality" },
             ],
             json!({"left": left, "right": right, "top": top, "bottom": bottom, "header": header, "footer": footer,
-                "orientation": orientation, "pageOrder": order.id()}),
+                "orientation": orientation, "pageOrder": order.id(), "draft": draft}),
         );
         dialog.page_setup_target = app.sheet_key();
         dialog
@@ -1095,6 +1096,7 @@ impl Dialog {
                         ("numbers", "Numbers"),
                         ("text", "Text"),
                         ("currentRegion", "Current region"),
+                        ("currentArray", "Current array"),
                         ("lastCell", "Last cell"),
                         ("visible", "Visible cells only"),
                         ("conditionalFormats", "Conditional formats"),
