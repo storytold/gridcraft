@@ -9,6 +9,7 @@ use serde_json::{Value as Json, json};
 
 use crate::SheetApp;
 use crate::dialogs::Dialog;
+use crate::i18n::Language;
 use crate::theme::{self, Tokens};
 
 /// Shortcut rules live in the engine, so the dialogs and `macro.record` agree.
@@ -132,6 +133,28 @@ fn question_text(e: &str, prefix: &str) -> Option<String> {
     Some(rest.split_once(" (run again with").map(|(q, _)| q).unwrap_or(rest).to_string())
 }
 
+fn translate_approval_reason(lang: Language, reason: &str) -> String {
+    let items = reason.replace(" and runs ", ", runs ");
+    let mut translated: Vec<String> = items
+        .split(", runs ")
+        .map(|item| {
+            if let Some(command) = item.strip_prefix("runs ")
+                && let Some((command, what)) = command.split_once(", which ")
+            {
+                let what = lang.tr_exact(what).unwrap_or(what);
+                lang.tr_fill("runs {command}, which {what}", &[("command", command), ("what", what)])
+            } else {
+                lang.tr_exact(item).unwrap_or(item).to_owned()
+            }
+        })
+        .collect();
+    if translated.len() <= 1 {
+        return translated.pop().unwrap_or_default();
+    }
+    let last = translated.pop().unwrap();
+    format!("{} {} {}", translated.join(", "), lang.tr("and"), last)
+}
+
 /// Turns a question from command `id` into a prompt whose buttons run it again: Run for a macro
 /// that needs approval; Overwrite, Shift Down or Shift Right for a macro whose output would land
 /// on data; OK (`overwrite: true`) for anything else. False when `e` is not a question.
@@ -141,14 +164,7 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
             && let Some((name, reason)) = rest.rsplit_once("'? It ")
         {
             let reason = reason.strip_suffix('.').unwrap_or(reason);
-            let reason = if let Some(command) = reason.strip_prefix("runs ")
-                && let Some((command, what)) = command.split_once(", which ")
-            {
-                let what = app.ui.language.tr_exact(what).unwrap_or(what);
-                app.ui.language.tr_fill("runs {command}, which {what}", &[("command", command), ("what", what)])
-            } else {
-                app.ui.language.tr_exact(reason).unwrap_or(reason).to_owned()
-            };
+            let reason = translate_approval_reason(app.ui.language, reason);
             app.ui.language.tr_fill("Run macro '{name}'? It {reason}.", &[("name", name), ("reason", &reason)])
         } else {
             app.ui.language.tr_exact(&q).unwrap_or(&q).to_string()

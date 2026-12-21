@@ -1135,6 +1135,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "reads a file" => "lê um arquivo",
         "writes a file" => "grava um arquivo",
         "came with a workbook you opened" => "veio com uma pasta de trabalho que você abriu",
+        "and" => "e",
         "contains" => "contém",
         "Run macro '{name}'? It {reason}." => "Executar macro '{name}'? Ela {reason}.",
         "Change" => "Alterar",
