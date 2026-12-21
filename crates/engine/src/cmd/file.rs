@@ -101,6 +101,9 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     {
         s.close_document(0);
     }
+    // The CLI reaches `file.open` without creating a blank workbook, so install the
+    // PivotTable indexer before the deferred settle recalculates GETPIVOTDATA.
+    let _ = gridcraft_model::PIVOT_INDEXER.set(crate::pivot::index_cells);
     // Someone else may have made the file: its active content asks before it runs.
     // Its formulas are calculated after plugins heard of it (protocol 2.2, below).
     let mut doc = DocState::unsettled(wb, path, title, crate::Trust::FromFile);
