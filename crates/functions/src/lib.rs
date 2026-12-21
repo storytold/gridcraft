@@ -73,6 +73,7 @@ pub(crate) mod info;
 pub(crate) mod lift;
 pub(crate) mod lookup;
 pub(crate) mod math;
+pub mod params;
 pub(crate) mod special;
 pub(crate) mod stat;
 pub(crate) mod text;
@@ -80,6 +81,12 @@ pub(crate) mod util;
 
 pub use ets::Timeline;
 pub use stat::{aggregate_values, aggregate_values_k};
+
+/// The numbers `SUM` adds from `args`, in order, with its coercion and error rules: numbers in a
+/// reference or array count, text and booleans there are skipped, a typed scalar is coerced.
+pub fn numbers(args: &[Arg]) -> Result<Vec<f64>, gridcraft_core::CellError> {
+    util::numbers(args)
+}
 
 /// An evaluated argument. Ranges arrive as `Value::Array` (blank cells = `Value::Empty`) with
 /// `from_ref = true`.
@@ -105,7 +112,13 @@ impl Arg {
 
 /// Services a function may need from the host.
 pub trait Ctx {
+    /// Select the workbook calendar used to interpret and return date serials.
     fn date_system(&self) -> DateSystem;
+    /// The regional format for date text consumed by DATEVALUE and TIMEVALUE. Other worksheet
+    /// functions keep their existing canonical en-US text-to-number coercion.
+    fn region(&self) -> &gridcraft_core::Region {
+        gridcraft_core::region::default_region()
+    }
     /// Current local date-time serial.
     fn now_serial(&self) -> f64;
     /// Uniform in [0, 1).
