@@ -91,7 +91,7 @@ round-trips through XLSX. Rendering:
 | Glow | real Gaussian raster of the coverage | raster image | raster image |
 | Soft edge | coverage × its own blur replaces the fill (a bounded vector band fallback past the raster budget) | raster image | raster image (shape); text filter |
 | Reflection | mirrored strips below the shape; with `blur`, a blurred raster; `size_y`, `distance`, alpha endpoints honoured | raster image / strips | raster image / set of strips; text mirrored `<use>` with a fading mask |
-| Text inner shadow / soft edge / blur | glyph mask built from the shaped text's atlas quads, blurred/composited, drawn under the text transform | **not implemented**: the PDF text path has no glyph outline for the standard fonts; the outer shadow/glow copy fan remains | native `feGaussianBlur` / `feComposite` filters |
+| Text inner shadow / soft edge / blur | screen painter only: glyph mask built from the shaped text's atlas quads, blurred/composited, drawn under the text transform; `gridcraft_chart::rasterize` skips text primitives | **not implemented**: the PDF text path has no glyph outline for the standard fonts; the outer shadow/glow copy fan remains | native `feGaussianBlur` / `feComposite` filters |
 | Text reflection | glyph-mask mirror below the baseline | **not implemented**: copy fan only | mirrored `<use>` with a gradient mask |
 
 Notes and honest limits:

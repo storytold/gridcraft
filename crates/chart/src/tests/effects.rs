@@ -213,9 +213,10 @@ fn inner_shadow_and_soft_edge_are_painted_over_an_opaque_fill() {
         },
     );
     let prims = rendered(&with, kind);
-    let images: Vec<usize> = prims.iter().enumerate().filter(|(_, p)| matches!(p, Prim::Image { .. })).map(|(i, _)| i).collect();
-    assert!(images.len() >= 2, "a feathered fill and an inner-shadow raster: {images:?}");
-    assert!(images.windows(2).any(|w| w[0] + 1 == w[1] || w[1] > w[0]), "the inner shadow is painted after the soft-edge fill: {images:?}");
+    let fill = prims.iter().position(|p| matches!(p, Prim::Image { fallback: Some(_), .. }));
+    let shadow = prims.iter().position(|p| matches!(p, Prim::Image { fallback: None, .. }));
+    let (Some(fill), Some(shadow)) = (fill, shadow) else { panic!("a feathered fill and an inner-shadow raster: {prims:?}") };
+    assert!(fill < shadow, "the inner shadow is painted after the soft-edge fill: fill={fill}, shadow={shadow}");
     assert!(
         !prims.iter().any(|p| matches!(p, Prim::Polygon { fill: [0, 0, 0, a], .. } if *a > 0)),
         "the blurred inner shadow no longer uses an approximation ring"
