@@ -475,100 +475,23 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
     }
     let aspect = if tex_aspect.is_finite() && tex_aspect > 0.0 { tex_aspect } else { 1.0 };
     let across_repeats = width / (tile * aspect);
-    // A normal per point: across the average of its neighbouring segments, so joins have no gap.
-    // (The average direction is the tangent at the join; the ribbon is built perpendicular to it.)
-    let unit = |v: egui::Vec2| -> Option<egui::Vec2> {
-        let len = v.length();
-        (len.is_finite() && len > 1e-6).then(|| v / len)
-    };
-    // Nearest distinct-point directions for duplicate runs, computed in two linear passes.
-    let n = pts.len();
-    let mut backward = vec![None; n];
-    let mut carry = None;
-    for i in 1..n {
-        if let Some(d) = unit(pts[i] - pts[i - 1]) {
-            carry = Some(d);
-        }
-        backward[i] = carry;
-    }
-    let mut forward = vec![None; n];
-    let mut carry = None;
-    for i in (0..n.saturating_sub(1)).rev() {
-        if let Some(d) = unit(pts[i + 1] - pts[i]) {
-            carry = Some(d);
-        }
-        forward[i] = carry;
-    }
-    let mut normals: Vec<egui::Vec2> = Vec::with_capacity(pts.len());
-    for i in 0..pts.len() {
-        let prev = if i > 0 { pts[i] - pts[i - 1] } else { pts[i + 1] - pts[i] };
-        let next = if i + 1 < pts.len() { pts[i + 1] - pts[i] } else { pts[i] - pts[i - 1] };
-        let mut a = unit(prev);
-        let mut b = unit(next);
-        if a.is_none() || b.is_none() {
-            // A stationary drag can repeat a point; use the nearest distinct neighbour instead of
-            // substituting a fixed direction that would cancel the real tangent.
-            if a.is_none() {
-                a = backward[i].or(forward[i]);
-            }
-            if b.is_none() {
-                b = forward[i].or(backward[i]);
-            }
-        }
-        let (Some(a), Some(b)) = (a, b) else {
-            normals.push(egui::Vec2::ZERO);
-            continue;
-        };
-        let sum = a + b;
-        let len = sum.length();
-        // A stroke that doubles back — exactly or almost — cancels its two directions: the
-        // ribbon has no side there, so it pinches to the path rather than folding a quad whose
-        // triangles wind opposite ways.
-        let normal = if len.is_finite() && len > 0.2 {
-            let tangent = sum / len;
-            egui::vec2(-tangent.y, tangent.x)
-        } else {
-            egui::Vec2::ZERO
-        };
-        normals.push(normal);
-    }
-    // Coordinate fold repairs across shared joins: zero interior normals first, preserving terminal
-    // cross-sections, and iterate because a shared normal affects both adjacent segments.
     let half = |w: f32| if w.is_finite() && w > 0.0 { w / 2.0 } else { 0.0 };
-    for _ in 0..n {
-        let mut changed = false;
-        for i in 0..n.saturating_sub(1) {
-            let (h0, h1) = (half(width_at(i)), half(width_at(i + 1)));
-            if !segment_folds(pts[i], normals[i], h0, pts[i + 1], normals[i + 1], h1) {
-                continue;
-            }
-            let mut fixed = false;
-            let order = [(i > 0 && i < n - 1).then_some(i), (i + 1 > 0 && i + 1 < n - 1).then_some(i + 1), Some(i), Some(i + 1)];
-            for idx in order.into_iter().flatten() {
-                if normals[idx] == egui::Vec2::ZERO {
-                    continue;
-                }
-                let old = normals[idx];
-                normals[idx] = egui::Vec2::ZERO;
-                let collapses = (idx > 0 && normals[idx - 1] == egui::Vec2::ZERO) || (idx + 1 < n && normals[idx + 1] == egui::Vec2::ZERO);
-                if !collapses && !segment_folds(pts[i], normals[i], h0, pts[i + 1], normals[i + 1], h1) {
-                    changed = true;
-                    fixed = true;
-                    break;
-                }
-                normals[idx] = old;
-            }
-            if !fixed {
-                normals[i] = egui::Vec2::ZERO;
-                normals[i + 1] = egui::Vec2::ZERO;
-                changed = true;
-            }
+    let push_tri = |mesh: &mut egui::Mesh, a: u32, b: u32, c: u32| {
+        let pa = mesh.vertices[a as usize].pos;
+        let pb = mesh.vertices[b as usize].pos;
+        let pc = mesh.vertices[c as usize].pos;
+        let area = triangle_area2(pa, pb, pc);
+        if area.abs() <= 1e-4 {
+            return;
         }
-        if !changed {
-            break;
+        if area < 0.0 {
+            mesh.indices.extend_from_slice(&[a, c, b]);
+        } else {
+            mesh.indices.extend_from_slice(&[a, b, c]);
         }
-    }
-    let mut along = 0.0;
+    };
+    let mut along = 0.0f32;
+    let mut prev_end: Option<(Pos2, u32, u32)> = None;
     for i in 0..pts.len() - 1 {
         let (p0, p1) = (pts[i], pts[i + 1]);
         let seg = p1 - p0;
@@ -581,13 +504,27 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
         let u0 = start / tile;
         let u1 = end / tile;
         along += len;
+        if len <= 1e-6 {
+            continue;
+        }
+        let dir = seg / len;
+        let normal = egui::vec2(-dir.y, dir.x);
         let (half0, half1) = (half(width_at(i)), half(width_at(i + 1)));
+        let (l0, r0) = (p0 + normal * half0, p0 - normal * half0);
+        let (l1, r1) = (p1 + normal * half1, p1 - normal * half1);
         let base = mesh.vertices.len() as u32;
-        for (p, n, u, h) in [(p0, normals[i], u0, half0), (p1, normals[i + 1], u1, half1)] {
-            mesh.vertices.push(egui::epaint::Vertex { pos: p + n * h, uv: egui::pos2(u, 0.0), color: tint });
-            mesh.vertices.push(egui::epaint::Vertex { pos: p - n * h, uv: egui::pos2(u, across_repeats), color: tint });
+        mesh.vertices.push(egui::epaint::Vertex { pos: l0, uv: egui::pos2(u0, 0.0), color: tint });
+        mesh.vertices.push(egui::epaint::Vertex { pos: r0, uv: egui::pos2(u0, across_repeats), color: tint });
+        mesh.vertices.push(egui::epaint::Vertex { pos: l1, uv: egui::pos2(u1, 0.0), color: tint });
+        mesh.vertices.push(egui::epaint::Vertex { pos: r1, uv: egui::pos2(u1, across_repeats), color: tint });
+        if let Some((prev_pos, prev_l, prev_r)) = prev_end
+            && (prev_pos - p0).length() <= 1e-4
+        {
+            push_tri(&mut mesh, prev_l, base, base + 1);
+            push_tri(&mut mesh, prev_l, base + 1, prev_r);
         }
         mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+        prev_end = Some((p1, base + 2, base + 3));
     }
     mesh
 }
@@ -595,12 +532,6 @@ fn ribbon_mesh(pts: &[Pos2], width: f32, width_at: impl Fn(usize) -> f32, travel
 fn triangle_area2(a: Pos2, b: Pos2, c: Pos2) -> f32 {
     let (ab, ac) = (b - a, c - a);
     ab.x * ac.y - ab.y * ac.x
-}
-
-fn segment_folds(p0: Pos2, n0: egui::Vec2, h0: f32, p1: Pos2, n1: egui::Vec2, h1: f32) -> bool {
-    let (l0, r0) = (p0 + n0 * h0, p0 - n0 * h0);
-    let (l1, r1) = (p1 + n1 * h1, p1 - n1 * h1);
-    triangle_area2(l0, r0, l1) < -1e-4 || triangle_area2(l1, r0, r1) < -1e-4
 }
 
 /// What a click in the imported-texture part of a pen dropdown asks for.
@@ -1234,6 +1165,9 @@ mod tests {
             }
         }
         assert!(middle_visible, "the middle segment keeps a visible triangle");
+        let tail = m.vertices.len();
+        let width = (m.vertices[tail - 2].pos - m.vertices[tail - 1].pos).length();
+        assert!((width - 16.0).abs() < 1e-3, "the final cross-section keeps its width: {width}");
     }
 
     /// The upload admission check measures the decoded size it will retain.
