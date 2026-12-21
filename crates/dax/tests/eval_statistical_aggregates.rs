@@ -47,6 +47,16 @@ fn model() -> DataModel {
                 ],
             },
             ModelTable {
+                name: "Ordered".into(),
+                columns: vec![column("Group", "String"), column("Value", "Int64")],
+                rows: vec![
+                    vec![Scalar::String("A".into()), Scalar::Integer(1)],
+                    vec![Scalar::String("A".into()), Scalar::Integer(2)],
+                    vec![Scalar::String("B".into()), Scalar::Integer(1)],
+                    vec![Scalar::String("B".into()), Scalar::Integer(2)],
+                ],
+            },
+            ModelTable {
                 name: "Mixed".into(),
                 columns: vec![column("Value", "Any")],
                 rows: vec![
@@ -121,6 +131,9 @@ fn combinatorics() {
     assert_integer(eval("COMBINA(10, 3)").expect("COMBINA"), 220);
     assert_integer(eval("COMBINA(0, 0)").expect("COMBINA both zero"), 1);
     assert_integer(eval("COMBINA(5, 0)").expect("COMBINA nothing chosen"), 1);
+    // COMBINA rounds its arguments to integers and allows repetitions beyond the source count.
+    assert_integer(eval("COMBINA(4.6, 2)").expect("COMBINA rounds"), 15);
+    assert_integer(eval("COMBINA(3, 5)").expect("COMBINA repetitions"), 21);
 
     assert_close(eval("PERMUT(8, 3)").expect("PERMUT"), 336.0);
     assert_close(eval("PERMUT(5, 0)").expect("PERMUT"), 1.0);
@@ -133,7 +146,8 @@ fn combinatoric_domain_errors() {
     assert!(eval("COMBIN(-1, 0)").is_err());
     assert!(eval("COMBIN(2, 3)").is_err());
     assert!(eval("COMBIN(8, -1)").is_err());
-    assert!(eval("COMBINA(2, 3)").is_err());
+    assert_integer(eval("COMBINA(2, 3)").expect("COMBINA can choose more than the source count"), 4);
+    assert!(eval("COMBINA(0, 1)").is_err());
     assert!(eval("COMBINA(-1, 0)").is_err());
     assert!(eval("PERMUT(0, 0)").is_err());
     assert!(eval("PERMUT(3, 4)").is_err());
@@ -296,6 +310,10 @@ fn rank_x() {
     assert_integer(eval("RANKX(Ties, Ties[Value], 15, 0)").expect("RANKX descending skip"), 4);
     // BLANK expression results are ranked as zero.
     assert_integer(eval("RANKX(Sparse, Sparse[Value], 0)").expect("RANKX blank as zero"), 3);
+    // Text expression results rank with the model's case-insensitive text comparison.
+    assert_integer(eval("RANKX(Sparse, Sparse[Label], \"b\", 1)").expect("RANKX text ascending"), 2);
+    assert_integer(eval("RANKX(Sparse, Sparse[Label], \"b\")").expect("RANKX text descending"), 3);
+    assert_integer(eval("RANKX(Sparse, Sparse[Label], BLANK(), 1)").expect("RANKX blank as empty text"), 1);
     assert!(eval("RANKX(Ties, Ties[Value], 10, 0, \"Middle\")").is_err());
     assert!(eval("RANKX(Ties, Ties[Value], 10, 2)").is_err());
 }
@@ -328,6 +346,12 @@ fn sample() {
     // The result keeps the source columns.
     let table = eval_table("SAMPLE(2, Sales, Sales[Amount])").expect("SAMPLE columns");
     assert_eq!(table.columns.len(), 4);
+
+    let pairs = eval_table("SAMPLE(4, Ordered, Ordered[Group], 1, Ordered[Value], 0)").expect("SAMPLE per-key directions");
+    let groups: Vec<Scalar> = pairs.rows.iter().filter_map(|row| row.first().cloned()).collect();
+    let values: Vec<Scalar> = pairs.rows.iter().filter_map(|row| row.get(1).cloned()).collect();
+    assert_eq!(groups, vec![Scalar::String("A".into()), Scalar::String("A".into()), Scalar::String("B".into()), Scalar::String("B".into())]);
+    assert_eq!(values, vec![Scalar::Integer(2), Scalar::Integer(1), Scalar::Integer(2), Scalar::Integer(1)]);
 }
 
 // ---------------------------------------------------------------------------------------------

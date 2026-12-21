@@ -393,10 +393,9 @@ pub struct Evaluator<'a> {
     /// is the behaviour this evaluator had before storage existed.
     storage_error: Option<StorageError>,
     counters: StorageCounters,
-    /// One memo slot a family may fill with an expensive per-evaluation value (a hierarchy map, an
-    /// index). It lives on the `Evaluator`, so it is built once per evaluation and cannot leak
-    /// across models.
-    memo: Mutex<Option<(&'static str, Box<dyn std::any::Any + Send>)>>,
+    /// Per-evaluation memo entries keyed by family tag (a hierarchy map, an index, ...). They live
+    /// on the `Evaluator`, so they are built once per evaluation and cannot leak across models.
+    memo: Mutex<std::collections::BTreeMap<&'static str, Box<dyn std::any::Any + Send>>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -419,28 +418,32 @@ impl<'a> Evaluator<'a> {
             Ok(storage) => (Some(storage), None),
             Err(error) => (None, Some(error)),
         };
-        Ok(Evaluator { model, measures, storage, storage_error, counters: StorageCounters::default(), memo: Mutex::new(None) })
+        Ok(Evaluator {
+            model,
+            measures,
+            storage,
+            storage_error,
+            counters: StorageCounters::default(),
+            memo: Mutex::new(std::collections::BTreeMap::new()),
+        })
     }
 
     /// Runs `with` against the value memoized under `tag`, building it with `build` on first use.
     ///
     /// A family that needs an expensive statistic once per evaluation (a hierarchy map, a corpus,
     /// an index) stores it here. `T` is cloned out of the slot, so `with` cannot deadlock on the
-    /// lock; a slot written for another tag is replaced.
+    /// lock; entries for different tags coexist and do not evict one another.
     pub(crate) fn memoized<T: 'static + Send + Clone, R>(&self, tag: &'static str, build: impl FnOnce() -> T, with: impl FnOnce(&T) -> R) -> R {
         let cached = {
             let slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
-            match slot.as_ref() {
-                Some((existing, value)) if *existing == tag => value.downcast_ref::<T>().cloned(),
-                _ => None,
-            }
+            slot.get(tag).and_then(|value| value.downcast_ref::<T>().cloned())
         };
         let value = match cached {
             Some(value) => value,
             None => {
                 let built = build();
                 let mut slot = self.memo.lock().unwrap_or_else(|poison| poison.into_inner());
-                *slot = Some((tag, Box::new(built.clone())));
+                slot.insert(tag, Box::new(built.clone()));
                 built
             }
         };
@@ -2511,5 +2514,33 @@ fn scalar_function(name: &str, args: &[Scalar]) -> Result<Scalar, EvalError> {
         "BLANK" => Ok(Scalar::Blank),
         "ERROR" => Err(EvalError::new(arg(0)?.to_text())),
         _ => Err(EvalError::not_implemented(name)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn memoized_entries_for_different_tags_coexist() {
+        let model = DataModel { tables: vec![], relationships: vec![], measures: vec![] };
+        let evaluator = Evaluator::new(&model).expect("empty evaluator");
+        let builds = AtomicUsize::new(0);
+        let get = |tag, value| {
+            evaluator.memoized(
+                tag,
+                || {
+                    builds.fetch_add(1, Ordering::SeqCst);
+                    value
+                },
+                |cached| *cached,
+            )
+        };
+        assert_eq!(get("parent_child_path", 1), 1);
+        assert_eq!(get("textsimilarity", 2), 2);
+        assert_eq!(get("parent_child_path", 9), 1);
+        assert_eq!(get("textsimilarity", 9), 2);
+        assert_eq!(builds.load(Ordering::SeqCst), 2);
     }
 }

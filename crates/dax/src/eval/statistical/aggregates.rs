@@ -8,6 +8,7 @@
 #![allow(unused_imports)]
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use super::super::support::{eval_all, frame_for, total_order};
 use super::*;
@@ -73,8 +74,12 @@ fn combinatoric(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, kind:
     let name = kind.name();
     let values = eval_all(ev, args, ctx)?;
     let arguments = super::super::support::args(name, &values);
-    let number = truncated_argument(arguments.number(0)?, name, 1)?;
-    let chosen = truncated_argument(arguments.number(1)?, name, 2)?;
+    let round = |value: f64, position: usize| match kind {
+        Combinatoric::Combina => rounded_argument(value, name, position),
+        _ => truncated_argument(value, name, position),
+    };
+    let number = round(arguments.number(0)?, 1)?;
+    let chosen = round(arguments.number(1)?, 2)?;
     match kind {
         Combinatoric::Combin => {
             if number < 0 || chosen < 0 || number < chosen {
@@ -83,11 +88,15 @@ fn combinatoric(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, kind:
             combinations_to_integer(number, chosen, name)
         }
         Combinatoric::Combina => {
-            if number < 0 || chosen < 0 || number < chosen {
-                return Err(EvalError::new("COMBINA requires Number >= Number_chosen >= 0"));
+            if number < 0 || chosen < 0 {
+                return Err(EvalError::new("COMBINA requires nonnegative arguments"));
             }
-            // C(N+M-1, M); choosing nothing from nothing is the single empty selection.
-            if number == 0 && chosen == 0 {
+            if number == 0 && chosen > 0 {
+                return Err(EvalError::new("COMBINA requires Number > 0 when Number_chosen > 0"));
+            }
+            // Choosing nothing from nothing is the single empty selection; repetitions allow
+            // choosing more items than the source count.
+            if number == 0 {
                 return Ok(Scalar::Integer(1));
             }
             combinations_to_integer(number + chosen - 1, chosen, name)
@@ -117,6 +126,13 @@ fn truncated_argument(value: f64, name: &str, position: usize) -> Result<i64, Ev
         return Err(EvalError::new(format!("{name} argument {position} must be a finite number")));
     }
     Ok(value.trunc() as i64)
+}
+
+fn rounded_argument(value: f64, name: &str, position: usize) -> Result<i64, EvalError> {
+    if !value.is_finite() || value.abs() > 9.0e15 {
+        return Err(EvalError::new(format!("{name} argument {position} must be a finite number")));
+    }
+    Ok(value.round() as i64)
 }
 
 /// Exact combination count for small k, accumulated in `u128` so integer results within the
@@ -520,11 +536,10 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
         ctx.rows.pop();
         values.push(value?);
     }
-    // A BLANK value or expression result counts as 0 for numeric ranks.
-    let value = match args.get(2) {
-        Some(expr) => ev.eval(expr, ctx)?.to_number().unwrap_or(0.0),
+    let target = match args.get(2) {
+        Some(expr) => ev.eval(expr, ctx)?,
         // Without an explicit value, RANKX ranks the expression at the current row.
-        None => ev.eval(expression, ctx)?.to_number().unwrap_or(0.0),
+        None => ev.eval(expression, ctx)?,
     };
     let order = match args.get(3) {
         Some(expr) => SortOrder::from_scalar(Some(&ev.eval(expr, ctx)?), name)?,
@@ -537,10 +552,43 @@ fn rank_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<S
         }
         None => false,
     };
-    let numbers: Vec<f64> = values.iter().filter_map(|value| StatValue::from_scalar(value).map(StatValue::number)).collect();
+    let text_rank = matches!(target, Scalar::String(_)) || (target.is_blank() && values.iter().any(|value| matches!(value, Scalar::String(_))));
+    if text_rank {
+        let target = match &target {
+            Scalar::String(text) => text.clone(),
+            Scalar::Blank => String::new(),
+            _ => return Err(EvalError::new("RANKX value must be text or BLANK for a text rank")),
+        };
+        let texts: Vec<String> = values
+            .iter()
+            .filter_map(|value| match value {
+                Scalar::String(text) => Some(text.clone()),
+                Scalar::Blank => Some(String::new()),
+                _ => None,
+            })
+            .collect();
+        let target_folded = target.to_lowercase();
+        let better = |candidate: &str| {
+            let candidate = candidate.to_lowercase();
+            match order {
+                SortOrder::Ascending => candidate < target_folded,
+                SortOrder::Descending => candidate > target_folded,
+            }
+        };
+        let rank = if dense {
+            let distinct: BTreeSet<String> = texts.iter().filter(|candidate| better(candidate)).map(|candidate| candidate.to_lowercase()).collect();
+            1 + distinct.len()
+        } else {
+            1 + texts.iter().filter(|candidate| better(candidate)).count()
+        };
+        return Ok(Scalar::Integer(rank as i64));
+    }
+    // A BLANK value or expression result counts as 0 for numeric ranks.
+    let value = target.to_number().unwrap_or(0.0);
     if !value.is_finite() {
         return Err(EvalError::new("RANKX value must be numeric"));
     }
+    let numbers: Vec<f64> = values.iter().filter_map(|value| StatValue::from_scalar(value).map(StatValue::number)).collect();
     Ok(Scalar::Integer(rank_of(value, &numbers, order, dense)))
 }
 
@@ -577,33 +625,42 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
     let size_number = size_value.to_number().filter(|number| number.is_finite()).ok_or_else(|| EvalError::new("SAMPLE size must be numeric"))?;
     let table = ev.eval_table(&args[1], ctx)?;
 
-    // The optional trailing Order argument is a constant (0/1/FALSE/TRUE/ASC/DESC); everything
-    // between the table and it is an order-by expression.
-    let mut end = args.len();
-    let mut order = SortOrder::Descending;
-    if args.len() >= 4
-        && let Some(direction) = constant_order(&args[args.len() - 1])
-    {
-        order = direction;
-        end -= 1;
+    // Repeated `(expression, order)` pairs; an omitted order keeps the historical descending default.
+    let mut order_exprs: Vec<&BoundExpr> = Vec::new();
+    let mut orders: Vec<SortOrder> = Vec::new();
+    let mut index = 2;
+    while index < args.len() {
+        order_exprs.push(&args[index]);
+        index += 1;
+        let direction = if index < args.len() {
+            if let Some(direction) = constant_order(&args[index]) {
+                index += 1;
+                direction
+            } else {
+                SortOrder::Descending
+            }
+        } else {
+            SortOrder::Descending
+        };
+        orders.push(direction);
     }
-    if end <= 2 {
+    if order_exprs.is_empty() {
         return Err(EvalError::new("SAMPLE needs at least one order-by expression"));
     }
 
     let mut keys: Vec<Vec<Scalar>> = Vec::with_capacity(table.rows.len());
     for (row_index, row) in table.rows.iter().enumerate() {
         ctx.rows.push(frame_for(ev, &table, row, row_index));
-        let row_keys = args[2..end].iter().map(|expr| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
+        let row_keys = order_exprs.iter().map(|expr| ev.eval(expr, ctx)).collect::<Result<Vec<_>, _>>();
         ctx.rows.pop();
         keys.push(row_keys?);
     }
 
     let mut indices: Vec<usize> = (0..table.rows.len()).collect();
     indices.sort_by(|left, right| {
-        for (a, b) in keys[*left].iter().zip(keys[*right].iter()) {
+        for ((a, b), order) in keys[*left].iter().zip(keys[*right].iter()).zip(&orders) {
             let ordering = total_order(a, b);
-            let ordering = if order == SortOrder::Descending { ordering.reverse() } else { ordering };
+            let ordering = if *order == SortOrder::Descending { ordering.reverse() } else { ordering };
             if ordering != Ordering::Equal {
                 return ordering;
             }

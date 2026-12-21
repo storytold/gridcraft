@@ -1106,9 +1106,11 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
         return f64::NAN;
     }
     let lo_negative = f_lo < 0.0;
-    for _ in 0..300 {
+    let mut converged = false;
+    for _ in 0..1200 {
         let mid = 0.5 * (lo + hi);
         if mid <= lo || mid >= hi {
+            converged = true;
             break;
         }
         let f_mid = f(mid) - target;
@@ -1121,10 +1123,11 @@ fn invert(f: impl Fn(f64) -> f64, target: f64, lo: f64, hi: f64, hi_max: f64) ->
             hi = mid;
         }
         if (hi - lo).abs() <= 1e-15 * mid.abs().max(1e-300) {
+            converged = true;
             break;
         }
     }
-    0.5 * (lo + hi)
+    if converged { 0.5 * (lo + hi) } else { f64::NAN }
 }
 
 /// P(T > t) for t ≥ 0.
