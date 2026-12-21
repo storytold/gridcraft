@@ -496,6 +496,41 @@ fn paint_shape_text(p: &Painter, wb: &Workbook, sp: &gridcraft_engine::model::Sh
     }
 }
 
+/// A text box's 3-D form: the extruded card/letters plus, for a camera rotation, the projected
+/// frame (the card faces themselves have no stroke).
+fn paint_textbox_3d(
+    p: &Painter,
+    wb: &Workbook,
+    sp: &gridcraft_engine::model::Shape,
+    r: Rect,
+    z: f32,
+    fill: Color32,
+    stroke: Stroke,
+) -> Vec<egui::Shape> {
+    let mut rim = paint_wordart_extrusion(p, wb, sp, r, z, fill);
+    let Some(rot) = sp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref()) else {
+        return rim;
+    };
+    if rot.x != 0.0 || rot.y != 0.0 || rot.z != 0.0 {
+        rim.push(projected_frame(r, (rot.x, rot.y, rot.z), stroke));
+    }
+    rim
+}
+
+/// A frame stroke for a camera-projected shape: the anchor corners through the same projection
+/// as the card, drawn above the card faces.
+fn projected_frame(r: Rect, rot: (f32, f32, f32), stroke: Stroke) -> egui::Shape {
+    let centre = [f64::from(r.center().x), f64::from(r.center().y)];
+    let corners = [[r.left(), r.top()], [r.right(), r.top()], [r.right(), r.bottom()], [r.left(), r.bottom()]];
+    let pts: Vec<Pos2> = corners
+        .map(|q| {
+            let p = crate::wordart_glyphs::project([f64::from(q[0]), f64::from(q[1])], centre, rot);
+            pos2(p[0] as f32, p[1] as f32)
+        })
+        .to_vec();
+    PathShape::closed_line(pts, PathStroke::new(stroke.width, stroke.color)).into()
+}
+
 /// Resolves and renders `ch` (chart `ci` of sheet `si`), at zoom `z`.
 fn render_chart(p: &Painter, z: f32, wb: &Workbook, si: usize, ch: &gridcraft_engine::model::Chart) -> Vec<Prim> {
     #[cfg(test)]
@@ -619,24 +654,12 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 if !projected_card {
                     p.rect_filled(r, 0.0, fill);
                     p.rect_stroke(r, 0.0, Stroke::new(stroke_w, line), StrokeKind::Inside);
-                } else if let Some(rot) = sp.format.three_d.as_ref().and_then(|td| td.scene.as_ref()).and_then(|s| s.camera.rotation.as_ref()) {
-                    // The projected card's faces have no stroke; keep the TextBox frame visible.
-                    let centre = [f64::from(r.center().x), f64::from(r.center().y)];
-                    let corners = [[r.left(), r.top()], [r.right(), r.top()], [r.right(), r.bottom()], [r.left(), r.bottom()]];
-                    let pts: Vec<Pos2> = corners
-                        .map(|q| {
-                            let p = crate::wordart_glyphs::project([f64::from(q[0]), f64::from(q[1])], centre, (rot.x, rot.y, rot.z));
-                            pos2(p[0] as f32, p[1] as f32)
-                        })
-                        .to_vec();
-                    // The card faces are added first; keep the frame above them.
-                    rim.push(PathShape::closed_line(pts, PathStroke::new(stroke_w, line)).into());
                 }
                 // A text box's 3-D format offers the same controls and now shows on canvas,
                 // through the same extruder the print path uses (a fill-less one extrudes its
                 // letters; a filled one keeps its card).
                 if sp.kind == ShapeKind::TextBox && sp.format.three_d.is_some() {
-                    rim = paint_wordart_extrusion(p, wb, sp, r, geo.z, fill);
+                    rim = paint_textbox_3d(p, wb, sp, r, geo.z, fill, Stroke::new(stroke_w, line));
                 }
                 p.rect_filled(r, 0.0, fill);
                 p.rect_stroke(r, 0.0, outline, StrokeKind::Inside);
