@@ -704,6 +704,8 @@ pub(crate) fn rewrite_all_formulas_many(wb: &mut gridcraft_model::Workbook, targ
     use gridcraft_formula::adjust::Edit;
     let adjust_all =
         |host: &str, expr: gridcraft_formula::Expr| edits.iter().fold(expr, |expr, e| gridcraft_formula::adjust::adjust(expr, host, target, e));
+    // Read before the rewrite so a recorded extract the edits move can be told apart (#4178).
+    let extracts = crate::cmd::whatif::extract_ranges(wb);
     wb.rewrite_references(&|host, expr| adjust_all(host.name, expr));
     // Rows and columns inserted or deleted on the target sheet move its legacy array ranges too
     // (a cut moves its arrays itself).
@@ -723,6 +725,7 @@ pub(crate) fn rewrite_all_formulas_many(wb: &mut gridcraft_model::Workbook, targ
             }
         }
     }
+    crate::cmd::whatif::forget_moved_extracts(wb, &extracts, target, edits);
     rewrite_python_refs(wb, &adjust_all)
 }
 

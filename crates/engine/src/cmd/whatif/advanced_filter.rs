@@ -120,6 +120,88 @@ fn shift_computed_criterion(
 /// Most (list row, criteria row) pairs one Advanced Filter tests.
 const MAX_FILTER_TESTS: u64 = 50_000_000;
 
+/// The sheet scoped built-in name (ECMA-376 `_xlnm.Extract`) that records where a sheet's last
+/// copied extract went, so the next copy to the same place can clear rows the shorter result no
+/// longer fills (#4178).
+const EXTRACT_NAME: &str = "_xlnm.Extract";
+
+/// `$F$1:$G$4`.
+fn absolute_a1(r: RangeRef) -> String {
+    let cell = |c: CellRef| format!("${}${}", gridcraft_core::col_to_letters(c.col), c.row + 1);
+    format!("{}:{}", cell(r.start), cell(r.end))
+}
+
+/// The range each recorded extract covers, by sheet, read before a structural edit so
+/// [`forget_moved_extracts`] can tell which ones the edit moved.
+pub(crate) fn extract_ranges(wb: &gridcraft_model::Workbook) -> Vec<(Option<usize>, Option<RangeRef>)> {
+    wb.names
+        .iter()
+        .filter(|n| n.name.eq_ignore_ascii_case(EXTRACT_NAME))
+        .map(|n| (n.scope, RangeRef::parse(gridcraft_core::split_sheet(&n.formula).1)))
+        .collect()
+}
+
+/// Drops each recorded extract whose range an insert, delete or move changed, or that a cut-move
+/// landed in. Rows inserted inside it, or cells moved into it, were not written by that extract, so
+/// a later copy must not clear them; with the record gone it clears nothing extra. A move that
+/// lands inside leaves the range as it was, so where each move lands is checked too. A sheet
+/// rename keeps the range, so the record stays.
+pub(crate) fn forget_moved_extracts(
+    wb: &mut gridcraft_model::Workbook,
+    before: &[(Option<usize>, Option<RangeRef>)],
+    target: &str,
+    edits: &[gridcraft_formula::adjust::Edit],
+) {
+    use gridcraft_formula::adjust::Edit;
+    if before.is_empty() {
+        return;
+    }
+    // Where each cut-move landed: the sheet and the block the moved cells now fill.
+    let landed: Vec<(Option<usize>, RangeRef)> = edits
+        .iter()
+        .filter_map(|e| match e {
+            Edit::Move { from, to_row, to_col } => Some((target, from, *to_row, *to_col)),
+            Edit::MoveToSheet { from, to_sheet, to_row, to_col } => Some((to_sheet.as_str(), from, *to_row, *to_col)),
+            _ => None,
+        })
+        .map(|(sheet, from, row, col)| {
+            let at = CellRef::new(row, col);
+            let end = at.offset_clamped(i64::from(from.height()) - 1, i64::from(from.width()) - 1);
+            (wb.sheet_index(sheet), RangeRef::new(at, end))
+        })
+        .collect();
+    wb.names_mut().retain(|n| {
+        if !n.name.eq_ignore_ascii_case(EXTRACT_NAME) {
+            return true;
+        }
+        let range = RangeRef::parse(gridcraft_core::split_sheet(&n.formula).1);
+        let moved_into = range.is_some_and(|r| landed.iter().any(|(si, block)| si.is_some() && *si == n.scope && block.intersects(&r)));
+        before.contains(&(n.scope, range)) && !moved_into
+    });
+}
+
+/// The previous extract on sheet `dsi` to clear before writing a new one at `dest`: only one that
+/// starts at `dest` and stays off the list and the criteria. Its size is not compared with the
+/// current list, since the list may have been made shorter or narrower since that extract was written.
+fn previous_extract(
+    wb: &gridcraft_model::Workbook,
+    dsi: usize,
+    dest: CellRef,
+    list: (usize, RangeRef),
+    criteria: Option<(usize, RangeRef)>,
+) -> Option<RangeRef> {
+    let name = wb.names.iter().find(|n| n.scope == Some(dsi) && n.name.eq_ignore_ascii_case(EXTRACT_NAME))?;
+    let (sheet, body) = gridcraft_core::split_sheet(&name.formula);
+    if let Some(sheet) = sheet
+        && !sheet.eq_ignore_ascii_case(&wb.sheet(dsi)?.name)
+    {
+        return None;
+    }
+    let old = RangeRef::parse(body)?;
+    let clashes = |(si, r): (usize, RangeRef)| si == dsi && old.intersects(&r);
+    (old.start == dest && !clashes(list) && !criteria.is_some_and(clashes)).then_some(old)
+}
+
 pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "data.advancedFilter";
     let d = s.doc()?;
@@ -230,6 +312,11 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
         if dsi == si && out_range.intersects(&list) {
             return Err(EngineError::Other("The extract range can't overlap the list range.".into()));
         }
+        // A shorter result clears the rows the last extract here wrote below it; cells no extract
+        // wrote are never touched (#1031).
+        let stale = previous_extract(wb, dsi, dest, (si, list), criteria);
+        let extract_formula =
+            format!("{}!{}", gridcraft_core::quote_sheet(&wb.sheet(dsi).ok_or(EngineError::NoDocument)?.name), absolute_a1(out_range));
         let cells: Vec<(CellRef, Cell)> = rows_out
             .iter()
             .enumerate()
@@ -245,7 +332,10 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
             .collect();
         edit(s, |cx| {
             let shm = cx.sheet_mut(dsi)?;
-            let old: Vec<CellRef> = shm.cells.iter_range(out_range).map(|(c, _)| c).collect();
+            let mut old: Vec<CellRef> = shm.cells.iter_range(out_range).map(|(c, _)| c).collect();
+            if let Some(prev) = stale {
+                old.extend(shm.cells.iter_range(prev).map(|(c, _)| c).filter(|c| !out_range.contains(*c)));
+            }
             for c in &old {
                 shm.remove_cell(*c);
             }
@@ -258,6 +348,15 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
             for c in out_range.iter() {
                 cx.touch(dsi, c);
             }
+            let mut names = cx.wb.names_mut();
+            names.retain(|n| !(n.scope == Some(dsi) && n.name.eq_ignore_ascii_case(EXTRACT_NAME)));
+            names.push(gridcraft_model::DefinedName {
+                name: EXTRACT_NAME.into(),
+                scope: Some(dsi),
+                formula: extract_formula,
+                comment: String::new(),
+                hidden: true,
+            });
             Ok(())
         })?;
         return Ok(json!({"matched": matched, "range": out_range.a1()}));
