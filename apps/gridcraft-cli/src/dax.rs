@@ -774,9 +774,12 @@ fn link_fresh(staging: &std::os::fd::OwnedFd, parent: &std::os::fd::OwnedFd, fil
 
 /// Replaces an admitted existing destination only if the entry atomically exchanged out is still
 /// that same inode. `renameat2(RENAME_EXCHANGE)` puts the staged file at the destination and the
-/// displaced entry in staging; a mismatch is exchanged back before reporting the conflict, so a
-/// concurrent writer's newer file is not silently overwritten. Where `RENAME_EXCHANGE` is
-/// unsupported, the replacement is refused rather than falling back to an unconditional rename.
+/// displaced entry in staging; a mismatch is exchanged back before reporting the conflict, and
+/// the staged file is retained for reconciliation. A writer can still replace the destination
+/// between the identity check and the exchange (or while rollback runs), so the newest concurrent
+/// save may be in staging while the destination holds an older one: manual reconciliation may be
+/// required. Where `RENAME_EXCHANGE` is unsupported, the replacement is refused rather than
+/// falling back to an unconditional rename.
 #[cfg(target_os = "linux")]
 fn publish_existing_bound(
     staging: &std::os::fd::OwnedFd,
@@ -820,7 +823,10 @@ fn publish_existing_bound(
     let target_is_ours =
         statat(parent, file_name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino);
     if !target_is_ours {
-        return Err(PublishRejection { message: format!("{conflict}; a concurrent save was preserved"), cleanup_staging: false });
+        return Err(PublishRejection {
+            message: format!("{conflict}; concurrent saves were preserved, with the newest possibly in staging; reconcile manually"),
+            cleanup_staging: false,
+        });
     }
     match renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE) {
         Ok(()) => {
@@ -829,7 +835,10 @@ fn publish_existing_bound(
                 // A same-user writer can open the published inode and modify it in place before
                 // rollback; even an inode match cannot prove our staged content is untouched, so
                 // preserve the staged file for reconciliation instead of unlinking it.
-                return Err(PublishRejection { message: format!("{conflict}; staged file preserved for reconciliation"), cleanup_staging: false });
+                return Err(PublishRejection {
+                    message: format!("{conflict}; the newest concurrent save may be in staging; reconcile manually"),
+                    cleanup_staging: false,
+                });
             }
             // A concurrent save C appeared while the exchange ran: C is now in staging and the
             // displaced entry is at the destination. Put C back only while the destination still
@@ -839,7 +848,10 @@ fn publish_existing_bound(
             if target_is_displaced {
                 let _ = renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE);
             }
-            Err(PublishRejection { message: format!("{conflict}; concurrent saves were preserved"), cleanup_staging: false })
+            Err(PublishRejection {
+                message: format!("{conflict}; concurrent saves were preserved, with the newest possibly in staging; reconcile manually"),
+                cleanup_staging: false,
+            })
         }
         Err(error) => Err(PublishRejection { message: format!("{conflict} and could not be restored: {error}"), cleanup_staging: false }),
     }
