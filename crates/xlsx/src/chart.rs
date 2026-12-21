@@ -749,13 +749,7 @@ pub(crate) fn from_dml_chart(
     };
     // A point can enable its own label even when every group flag is off; the master switch must
     // stay on so the reader keeps and the renderer draws that override.
-    let point_labels = format.data_label_options.as_ref().is_some_and(|options| {
-        options.points.values().any(|point| {
-            [point.show_value, point.show_series_name, point.show_category_name, point.show_percentage, point.show_legend_key]
-                .into_iter()
-                .any(|flag| flag == Some(true))
-        })
-    });
+    let point_labels = plot.is_some_and(native_point_labels);
     let mut ch = Chart {
         id: 0,
         kind: first_kind,
@@ -957,7 +951,14 @@ fn read_format(
             let ln = ser.path(&["spPr", "ln"]);
             let marker = ser.child("marker");
             let width = ln.and_then(|l| l.attr("w")).and_then(|w| w.parse::<f32>().ok()).map(|w| w / 12700.0);
-            let series_color = series.get(index).and_then(|series| series.color.as_ref());
+            // An automatic series has no stored colour; its native default is the writer's
+            // accent for this index, so filters must not treat that accent as explicit.
+            let automatic = ser
+                .child_val("idx")
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|_| custom.is_some())
+                .map(|idx| Color::Theme(4 + (idx % 6) as u8, 0));
+            let series_color = series.get(index).and_then(|series| series.color.as_ref()).or(automatic.as_ref());
             let series_fill = ser.path(&["spPr", "solidFill"]);
             let series_picture = read_picture_fill(ser.path(&["spPr", "blipFill"]), pictures);
             let series_pattern = if series_picture.is_some() { None } else { ser.path(&["spPr", "pattFill"]).and_then(read_pattern) };
@@ -988,7 +989,11 @@ fn read_format(
                 custom.is_some_and(|style| style.marker_fill.is_some()) || fill[3] != 255 || marker_fill_color.as_ref() != series_color
             });
             let marker_border_fill = marker.and_then(|m| m.path(&["spPr", "ln", "solidFill"]));
-            let marker_border_color = marker_border_fill.and_then(read_rgba).filter(|color| *color != [255, 255, 255, 255]);
+            let marker_border_color = marker_border_fill.and_then(read_rgba).filter(|color| {
+                // White is the writer's generated default unless the extension says the color
+                // is explicit; a hollow marker's configured white border must survive.
+                *color != [255, 255, 255, 255] || custom.is_some_and(|style| style.marker_border_color == Some([255, 255, 255, 255]))
+            });
             let marker_border_width = marker
                 .and_then(|m| m.path(&["spPr", "ln"]))
                 .and_then(|l| l.attr("w"))
@@ -1152,6 +1157,22 @@ fn label_group(plot: &El) -> Option<&El> {
 /// Whether any chart group's native `c:dLbls` shows labels.
 fn native_data_labels(plot: &El) -> bool {
     plot.children.iter().filter(|g| group_kind(g).is_some()).filter_map(|g| g.child("dLbls")).any(d_lbls_shows)
+}
+
+/// Whether any native `c:dLbl` turns a label property on. A point-only override lives here even
+/// when every group flag is off; only native entries may re-enable a disabled master switch.
+fn native_point_labels(plot: &El) -> bool {
+    plot.children
+        .iter()
+        .filter(|g| group_kind(g).is_some())
+        .filter_map(|g| g.child("dLbls"))
+        .flat_map(|dl| dl.children.iter().filter(|d| d.name == "dLbl"))
+        .any(|d| {
+            !d.child("delete").is_some_and(|delete| delete.flag("val", true))
+                && ["showVal", "showSerName", "showCatName", "showPercent", "showLegendKey"]
+                    .into_iter()
+                    .any(|flag| d.child(flag).is_some_and(|f| f.flag("val", true)))
+        })
 }
 
 /// The format code of a `numFmt` that is explicitly unlinked from its source. `sourceLinked`
@@ -1457,7 +1478,7 @@ fn read_axis_options(format: &mut gridcraft_model::ChartFormat, a: &El, x: bool,
     if let Some(ln) = a.path(&["spPr", "ln"]) {
         let surface = read_surface_with(a.child("spPr"), pictures);
         // A `noFill` retains the stored colour so restoring a width keeps that colour.
-        if let Some(color) = surface.border.filter(|color| *color != [217, 217, 217, 255]) {
+        if let Some(color) = surface.border {
             options.line.color = Some(color);
         }
         if surface.border_width.is_some() {
@@ -1482,10 +1503,7 @@ fn read_gridline_stroke(format: &mut gridcraft_model::ChartFormat, a: &El, botto
         } else {
             (format.horizontal_gridline.color, format.horizontal_gridline.width)
         };
-        let style = gridcraft_model::ChartStroke {
-            color: surface.border.filter(|color| *color != [217, 217, 217, 255]).or(stored_color),
-            width: surface.border_width.filter(|width| *width != 1.0).or(stored_width),
-        };
+        let style = gridcraft_model::ChartStroke { color: surface.border.or(stored_color), width: surface.border_width.or(stored_width) };
         if bottom {
             format.vertical_gridline = style;
         } else {

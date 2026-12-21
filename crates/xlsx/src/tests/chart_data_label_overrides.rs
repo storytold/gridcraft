@@ -367,13 +367,13 @@ fn a_combo_group_point_label_stays_with_its_member_series() {
 }
 
 #[test]
-fn a_point_only_label_override_keeps_the_master_switch_on() {
+fn a_point_only_override_does_not_reenable_a_disabled_master_switch() {
     let mut ch = chart();
     ch.data_labels = false;
     ch.format.data_label_options = Some(with_points(1, ChartPointLabels { show_value: Some(true), ..Default::default() }));
     let xml = written(&ch);
     let back = read(&xml);
-    assert!(back.data_labels, "the point override must keep the master switch on");
+    assert!(!back.data_labels, "retained point overrides must not turn a disabled master switch back on");
     assert_eq!(back.format.data_label_options.and_then(|o| o.points.get(&1).and_then(|p| p.show_value)), Some(true));
 }
 
