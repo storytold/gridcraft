@@ -169,9 +169,12 @@ mod inner {
         // B(2, b) = 1/(b(b+1)); a + b rounds to b, so the two huge log-gammas must not cancel.
         close(number("BETA.DIST(1e-20, 2, 1e20, FALSE)"), 3.678_794_411_7e19);
         assert_eq!(number("BETA.DIST(0.1, 1e155, 1e155, FALSE)"), 0.0);
-        close(number("BETA.DIST(1e-301, 1000, 1000, FALSE, 0, 1e-300)"), 1.988_836_304_44e-142);
-        close(number("CHISQ.DIST(5e-324, 1, TRUE)"), 1.773_504_888_6e-162);
+        let beta_tiny = number("BETA.DIST(1e-301, 1000, 1000, FALSE, 0, 1e-300)");
+        assert!((beta_tiny / 1.988_836_304_44e-142 - 1.0).abs() < 1e-9, "beta tiny = {beta_tiny}");
+        let chisq_tiny = number("CHISQ.DIST(5e-324, 1, TRUE)");
+        assert!((chisq_tiny / 1.773_504_888_6e-162 - 1.0).abs() < 1e-9, "chisq tiny = {chisq_tiny}");
         close(number("POISSON.DIST(1e16, 1e16, FALSE)"), 3.989_422_804_01e-9);
+        close(number("POISSON.DIST(1e16, 10000000000000002, FALSE)"), 3.989_422_804_01e-9);
         close(number("T.DIST(0, 1e308, FALSE)"), 0.398_942_280_401_432_7);
     }
 

@@ -695,6 +695,32 @@ mod inner {
     }
 
     #[test]
+    fn addmissingitems_restores_the_missing_grand_total() {
+        let table = eval_table(
+            "ADDMISSINGITEMS(Sales[Region], SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"GT\"), \"Amount\", BLANK()), \
+         ROLLUPISSUBTOTAL(Sales[Region], [GT]))",
+        )
+        .expect("missing grand total");
+        assert!(table.rows.iter().any(|row| row[0].is_blank() && row[1] == Scalar::Boolean(true)), "{:?}", table.rows);
+    }
+
+    #[test]
+    fn rollup_subtotal_grand_filter_does_not_restrict_detail_restore() {
+        let table = eval_table(
+            "ADDMISSINGITEMS(Sales[Region], SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"IsRegionTotal\"), \"Amount\", \
+         CALCULATE(SUM(Sales[Amount]), Sales[Product] = \"Widget\")), \
+         ROLLUPISSUBTOTAL(TREATAS({\"East\"}, Sales[Region]), Sales[Region], [IsRegionTotal]))",
+        )
+        .expect("grand filter scope");
+        assert!(table.rows.iter().any(|row| row[0] == text("North") && row[1] == Scalar::Boolean(false)), "{:?}", table.rows);
+        assert!(
+            table.rows.iter().any(|row| row[0].is_blank() && row[1] == Scalar::Boolean(false)),
+            "the real blank detail member is restored: {:?}",
+            table.rows
+        );
+    }
+
+    #[test]
     fn addmissingitems_marks_rollup_subtotal_columns() {
         let table = eval_table(
             "ADDMISSINGITEMS(Sales[Region], SUMMARIZECOLUMNS(ROLLUPADDISSUBTOTAL(Sales[Region], \"IsRegionTotal\"), \"Amount\", \

@@ -94,11 +94,37 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
     let window: BTreeSet<ScalarKey> = window.iter().map(|(_, value)| ScalarKey::from(value)).collect();
     let keys = match filters.filters.get(&(dates.table, dates.column)) {
         Some(existing) => existing.intersection(&window).cloned().collect(),
-        None => window,
+        None => window.clone(),
     };
     filters.set(dates.table, dates.column, keys);
+    let selection = ctx.window_filters.clone();
+    let window_filters = match selection.as_deref() {
+        Some(selection) => Some(std::rc::Rc::new(period_selection(ev, dates, selection, args.get(2), &window, ctx)?)),
+        None => None,
+    };
     let mut inner = nested_context(filters, ctx);
+    inner.window_filters = window_filters;
     ev.eval(&args[0], &mut inner)
+}
+
+fn period_selection(
+    ev: &Evaluator<'_>,
+    dates: DateColumn,
+    source: &FilterContext,
+    filter: Option<&BoundExpr>,
+    window: &BTreeSet<ScalarKey>,
+    ctx: &mut Context,
+) -> Result<FilterContext, EvalError> {
+    let mut selected = date_table_filters(ev, source, dates);
+    if let Some(filter) = filter {
+        apply_filter_arg(ev, filter, &mut selected, ctx)?;
+    }
+    let keys = match selected.filters.get(&(dates.table, dates.column)) {
+        Some(existing) => existing.intersection(window).cloned().collect(),
+        None => window.clone(),
+    };
+    selected.set(dates.table, dates.column, keys);
+    Ok(selected)
 }
 
 /// `OPENINGBALANCE*`/`CLOSINGBALANCE*`: `CALCULATE(<expression>, <boundary date>)`.
@@ -145,10 +171,16 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
     }
     let keys = match filters.filters.get(&(dates.table, dates.column)) {
         Some(existing) => existing.intersection(&boundary_keys).cloned().collect(),
-        None => boundary_keys,
+        None => boundary_keys.clone(),
     };
     filters.set(dates.table, dates.column, keys);
+    let selection = ctx.window_filters.clone();
+    let window_filters = match selection.as_deref() {
+        Some(selection) => Some(std::rc::Rc::new(period_selection(ev, dates, selection, args.get(2), &boundary_keys, ctx)?)),
+        None => None,
+    };
     let mut inner = nested_context(filters, ctx);
+    inner.window_filters = window_filters;
     ev.eval(&args[0], &mut inner)
 }
 

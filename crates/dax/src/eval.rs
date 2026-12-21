@@ -2111,19 +2111,28 @@ impl<'a> Evaluator<'a> {
             "FILTER" => {
                 let table = self.eval_table(args.first().ok_or_else(|| EvalError::new("FILTER needs a table"))?, ctx)?;
                 let predicate = args.get(1).ok_or_else(|| EvalError::new("FILTER needs a predicate"))?;
+                let fingerprint = support::table_fingerprint(&table.rows);
+                let metadata = table.row_positions.clone().zip(table.row_position_axis);
                 let mut rows = Vec::new();
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                let mut selected = Vec::new();
+                for (position, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for_at(self, &table, row, position, fingerprint));
                     let keep =
                         self.eval(predicate, ctx).and_then(|value| value.to_bool().ok_or_else(|| EvalError::new("FILTER predicate is not Boolean")));
                     ctx.rows.pop();
                     if keep? {
                         rows.push(row.clone());
+                        selected.push(position);
                     }
                 }
                 // Keep the source lineage and its column origins: CALCULATE table filters and
                 // downstream iterators need to map each output column back to its model column.
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins))
+                let mut result = TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins);
+                if let Some((positions, (axis_fingerprint, axis_rows))) = metadata {
+                    let projected = selected.iter().filter_map(|position| positions.get(*position).copied()).collect();
+                    result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
+                }
+                Ok(result)
             }
             "CALCULATETABLE" => Ok(self.eval_calculatetable(args, ctx)?.0),
             "RELATEDTABLE" => {
@@ -2397,9 +2406,11 @@ impl<'a> Evaluator<'a> {
                     return Err(EvalError::new("TOPN needs an order expression"));
                 }
                 let descending: Vec<bool> = pairs.iter().map(|(_, desc)| *desc).collect();
-                let mut scored: Vec<(Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
-                for row in &table.rows {
-                    ctx.rows.push(frame_for(self, &table, row));
+                let fingerprint = support::table_fingerprint(&table.rows);
+                let metadata = table.row_positions.clone().zip(table.row_position_axis);
+                let mut scored: Vec<(usize, Vec<Scalar>, Vec<Scalar>)> = Vec::with_capacity(table.rows.len());
+                for (position, row) in table.rows.iter().enumerate() {
+                    ctx.rows.push(frame_for_at(self, &table, row, position, fingerprint));
                     let mut keys = Vec::with_capacity(pairs.len());
                     let mut failure = None;
                     for (expr, _) in &pairs {
@@ -2417,18 +2428,25 @@ impl<'a> Evaluator<'a> {
                     if let Some(error) = failure {
                         return Err(error);
                     }
-                    scored.push((keys, row.clone()));
+                    scored.push((position, keys, row.clone()));
                 }
-                scored.sort_by(|(left, _), (right, _)| compare_order_keys(left, right, &descending));
+                scored.sort_by(|(_, left, _), (_, right, _)| compare_order_keys(left, right, &descending));
                 // DAX keeps every row tied with the Nth row, not exactly N rows.
                 let limit = n.min(scored.len());
                 let mut rows = Vec::with_capacity(limit);
-                for (position, (keys, row)) in scored.iter().enumerate() {
-                    if position < limit || (limit > 0 && compare_order_keys(keys, &scored[limit - 1].0, &descending) == Ordering::Equal) {
+                let mut selected = Vec::with_capacity(limit);
+                for (position, (original, keys, row)) in scored.iter().enumerate() {
+                    if position < limit || (limit > 0 && compare_order_keys(keys, &scored[limit - 1].1, &descending) == Ordering::Equal) {
                         rows.push(row.clone());
+                        selected.push(*original);
                     }
                 }
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins))
+                let mut result = TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_origins(table.origins);
+                if let Some((positions, (axis_fingerprint, axis_rows))) = metadata {
+                    let projected = selected.iter().filter_map(|position| positions.get(*position).copied()).collect();
+                    result = result.with_row_positions(projected, axis_fingerprint, axis_rows);
+                }
+                Ok(result)
             }
             "DATATABLE" => {
                 // The final argument is a table constructor of rows; earlier pairs describe columns.

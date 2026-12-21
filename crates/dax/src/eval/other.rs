@@ -1255,7 +1255,7 @@ fn cell_span(radius: f64, width: f64, height: f64, cells: usize) -> usize {
     if !ratio.is_finite() {
         return cells;
     }
-    let span = (ratio * cells as f64).ceil().max(0.0);
+    let span = (ratio * cells as f64).ceil().max(1.0);
     if span.is_finite() { (span as usize).min(cells) } else { cells }
 }
 

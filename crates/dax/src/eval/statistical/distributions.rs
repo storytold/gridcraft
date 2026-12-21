@@ -459,7 +459,11 @@ fn poisson_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         if x == 0.0 { 1.0 } else { 0.0 }
     } else {
         let density = if x >= 1.0e4 {
-            let log_pmf = x * (mean / x).ln() + (x - mean) - 0.5 * (2.0 * PI * x).ln() - 1.0 / (12.0 * x) + 1.0 / (360.0 * x * x * x);
+            // Poisson deviance form: `x ln(mean/x) + (x - mean) = -x(δ - ln(1+δ))` with
+            // `δ = (mean - x)/x`, avoiding the rounding amplification of `mean / x`.
+            let delta = (mean - x) / x;
+            let deviance = x * (delta - delta.ln_1p());
+            let log_pmf = -deviance - 0.5 * (2.0 * PI * x).ln() - 1.0 / (12.0 * x) + 1.0 / (360.0 * x * x * x);
             log_pmf.exp()
         } else {
             (-mean + x * mean.ln() - ln_gamma(x + 1.0)).exp()
@@ -773,6 +777,10 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let nf = n as f64;
     let x_bar: Vec<f64> = if constant { xs.iter().map(|column| mean_without_overflow(column, nf)).collect() } else { vec![0.0; k] };
     let y_bar = if constant { mean_without_overflow(y, nf) } else { 0.0 };
+    // Scale Y inside the normal equations too: a tiny predictor cross-product can stay
+    // representable while `di * y_centered` underflows to zero.
+    let y_magnitude = y.iter().map(|value| (value - y_bar).abs()).fold(0.0, f64::max);
+    let y_scale = if y_magnitude.is_finite() && y_magnitude > 0.0 { y_magnitude } else { 1.0 };
     let magnitudes: Vec<f64> = xs
         .iter()
         .enumerate()
@@ -801,7 +809,7 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
                     (values.get(index).copied().unwrap_or(0.0) - x_bar.get(column).copied().unwrap_or(0.0)) / scale
                 })
                 .collect();
-            let y_centered = y_value - y_bar;
+            let y_centered = (y_value - y_bar) / y_scale;
             for (i, di) in centered.iter().enumerate() {
                 if let Some(total) = xty.get_mut(i) {
                     *total += di * y_centered;
@@ -838,9 +846,10 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             (0..k).map(|j| row.and_then(|values| values.get(j)).copied().unwrap_or(0.0) * xty.get(j).copied().unwrap_or(0.0)).sum()
         })
         .collect();
-    let slopes: Vec<f64> = scaled_slopes.iter().zip(&scales).map(|(slope, scale)| slope / scale).collect();
+    let slopes: Vec<f64> = scaled_slopes.iter().zip(&scales).map(|(slope, scale)| slope * y_scale / scale).collect();
     let scaled_means: Vec<f64> = x_bar.iter().zip(&scales).map(|(mean, scale)| mean / scale).collect();
-    let intercept = if constant { y_bar - scaled_slopes.iter().zip(&scaled_means).map(|(slope, mean)| slope * mean).sum::<f64>() } else { 0.0 };
+    let intercept =
+        if constant { y_bar - y_scale * scaled_slopes.iter().zip(&scaled_means).map(|(slope, mean)| slope * mean).sum::<f64>() } else { 0.0 };
     // Accumulate a scaled residual norm: squaring residuals around 1e-200 underflows to zero even
     // though the standard error is representable, so keep the scale separate from the normalized
     // sum and rebuild the standard error from both.

@@ -2024,12 +2024,18 @@ fn natural_join(left: TableValue, right: TableValue) -> Result<TableValue, EvalE
     for (right_index, right_row) in right.rows.iter().enumerate() {
         let key: Vec<ScalarKey> =
             common.iter().map(|(_, right_column)| right_row.get(*right_column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect();
+        if key.iter().any(crate::value::is_nan_key) {
+            continue;
+        }
         index.entry(key).or_default().push(right_index);
     }
     let mut rows = Vec::new();
     for left_row in &left.rows {
         let key: Vec<ScalarKey> =
             common.iter().map(|(left_column, _)| left_row.get(*left_column).map(distinct_key).unwrap_or(ScalarKey::Blank)).collect();
+        if key.iter().any(crate::value::is_nan_key) {
+            continue;
+        }
         let Some(indices) = index.get(&key) else { continue };
         for &right_index in indices {
             let right_row = &right.rows[right_index];

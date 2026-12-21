@@ -2192,7 +2192,10 @@ fn missing_items_table_index(args: &[BoundExpr]) -> Option<usize> {
 struct MissingItemsTrailing<'a> {
     /// Each `ROLLUPISSUBTOTAL` group-by column with its `IsSubtotal` column name.
     subtotal: Vec<(ColumnRef, String)>,
-    filter_exprs: Vec<&'a BoundExpr>,
+    grand_filters: Vec<&'a BoundExpr>,
+    /// A group-level filter attached after a subtotal pair, with that pair's index.
+    group_filters: Vec<(usize, &'a BoundExpr)>,
+    always_filters: Vec<&'a BoundExpr>,
     trailing_columns: Vec<ColumnRef>,
 }
 
@@ -2204,7 +2207,11 @@ fn parse_rollup_is_subtotal<'a>(ev: &Evaluator<'_>, inner: &'a [BoundExpr], pars
         let column = match &inner[index] {
             BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } => resolve_column(ev, &inner[index])?,
             other => {
-                parsed.filter_exprs.push(other);
+                if parsed.subtotal.is_empty() {
+                    parsed.grand_filters.push(other);
+                } else {
+                    parsed.group_filters.push((parsed.subtotal.len() - 1, other));
+                }
                 index += 1;
                 continue;
             }
@@ -2218,7 +2225,7 @@ fn parse_rollup_is_subtotal<'a>(ev: &Evaluator<'_>, inner: &'a [BoundExpr], pars
         if let Some(next) = inner.get(index) {
             let is_filter = !matches!(next, BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } | BoundExpr::Literal(Literal::String(_)));
             if is_filter {
-                parsed.filter_exprs.push(next);
+                parsed.group_filters.push((parsed.subtotal.len() - 1, next));
                 index += 1;
             }
         }
@@ -2227,13 +2234,19 @@ fn parse_rollup_is_subtotal<'a>(ev: &Evaluator<'_>, inner: &'a [BoundExpr], pars
 }
 
 fn parse_missing_items_trailing<'a>(ev: &Evaluator<'_>, args: &'a [BoundExpr]) -> Result<MissingItemsTrailing<'a>, EvalError> {
-    let mut parsed = MissingItemsTrailing { subtotal: Vec::new(), filter_exprs: Vec::new(), trailing_columns: Vec::new() };
+    let mut parsed = MissingItemsTrailing {
+        subtotal: Vec::new(),
+        grand_filters: Vec::new(),
+        group_filters: Vec::new(),
+        always_filters: Vec::new(),
+        trailing_columns: Vec::new(),
+    };
     for arg in args {
         match arg {
             BoundExpr::Call { spec, args: inner } if spec.name == "ROLLUPISSUBTOTAL" => parse_rollup_is_subtotal(ev, inner, &mut parsed)?,
             BoundExpr::Call { spec, .. } if spec.name == "ROLLUPGROUP" => {}
             BoundExpr::Column { .. } | BoundExpr::UnqualifiedColumn { .. } => parsed.trailing_columns.push(resolve_column(ev, arg)?),
-            other => parsed.filter_exprs.push(other),
+            other => parsed.always_filters.push(other),
         }
     }
     Ok(parsed)
@@ -2312,7 +2325,8 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
             other => show_all.push(resolve_column(ev, other)?),
         }
     }
-    let MissingItemsTrailing { subtotal, filter_exprs, trailing_columns } = parse_missing_items_trailing(ev, &args[table_index + 1..])?;
+    let MissingItemsTrailing { subtotal, grand_filters, group_filters, always_filters, trailing_columns } =
+        parse_missing_items_trailing(ev, &args[table_index + 1..])?;
     if show_all.is_empty() && !trailing_columns.is_empty() {
         // "If not specified, all columns are returned": the group-by columns named after the table
         // are the summary's grouping columns, so they drive the restore.
@@ -2324,62 +2338,85 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     if show_all.is_empty() {
         return Ok(table);
     }
-    let mut domain_filters = ctx.filters.clone();
-    let mut inherited = domain_filters.clone();
-    inherited.mark_inherited();
-    domain_filters.mark_inherited();
-    for expr in &filter_exprs {
-        apply_filter_arg(ev, expr, &mut domain_filters, &inherited, ctx)?;
-    }
-    let mut domains: Vec<Vec<Scalar>> = Vec::with_capacity(show_all.len());
-    let mut combinations = 1usize;
-    for column in &show_all {
-        let values = column_domain(ev, column, &domain_filters);
-        combinations = combinations.saturating_mul(values.len().max(1));
-        domains.push(values);
-    }
-    if combinations > MAX_GROUP_ROWS {
-        return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
-    }
     let positions = missing_item_positions(&table, &show_all);
-    // The flag columns say which rows are subtotals; a subtotal blanks its rolled-up column, so
-    // keying on the show-all values alone would hide a real blank member of that column.
-    let flag_positions: Vec<usize> = subtotal.iter().filter_map(|(_, name)| table.column_index(name)).collect();
+    let flag_positions: Vec<(usize, usize)> =
+        subtotal.iter().enumerate().filter_map(|(entry, (_, name))| table.column_index(name).map(|position| (entry, position))).collect();
     let mut existing: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
     for row in &table.rows {
-        if flag_positions.iter().any(|position| row.get(*position) == Some(&Scalar::Boolean(true))) {
-            continue;
+        let mut key = Vec::with_capacity(positions.len() + flag_positions.len());
+        for position in &positions {
+            key.push(position.and_then(|index| row.get(index)).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank));
         }
-        existing.insert(
-            positions
-                .iter()
-                .map(|position| {
-                    position.and_then(|index| row.get(index)).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank)
-                })
-                .collect(),
-        );
+        for (_, position) in &flag_positions {
+            key.push(row.get(*position).map(|value| folded_key(&ScalarKey::from(value))).unwrap_or(ScalarKey::Blank));
+        }
+        existing.insert(key);
     }
+    let subtotal_count = subtotal.len();
+    let levels: Vec<usize> = if subtotal_count == 0 { vec![0] } else { (0..=subtotal_count).collect() };
     let mut missing = Vec::new();
-    for values in cross_domains(&domains) {
-        let key: Vec<ScalarKey> = group_key(&values);
-        if existing.contains(&key) {
-            continue;
-        }
-        let mut row = vec![Scalar::Blank; table.columns.len()];
-        for (position, value) in positions.iter().zip(&values) {
-            if let Some(position) = position
-                && let Some(slot) = row.get_mut(*position)
-            {
-                *slot = value.clone();
+    for rolled in levels {
+        let visible = subtotal_count.saturating_sub(rolled);
+        let mut filters: Vec<&BoundExpr> = always_filters.clone();
+        for (entry, expr) in &group_filters {
+            if subtotal_count == 0 || *entry < visible {
+                filters.push(expr);
             }
         }
-        // An added missing item is a detail row, never a subtotal.
-        for position in &flag_positions {
-            if let Some(slot) = row.get_mut(*position) {
-                *slot = Scalar::Boolean(false);
-            }
+        if subtotal_count > 0 && rolled == subtotal_count {
+            filters.extend(grand_filters.iter().copied());
         }
-        missing.push(row);
+        let mut domain_filters = ctx.filters.clone();
+        let mut inherited = domain_filters.clone();
+        inherited.mark_inherited();
+        domain_filters.mark_inherited();
+        for expr in &filters {
+            apply_filter_arg(ev, expr, &mut domain_filters, &inherited, ctx)?;
+        }
+        let rolled_columns: Vec<&ColumnRef> = if rolled == 0 { Vec::new() } else { subtotal[visible..].iter().map(|(column, _)| column).collect() };
+        let mut domains: Vec<Vec<Scalar>> = Vec::with_capacity(show_all.len());
+        let mut combinations = 1usize;
+        for column in &show_all {
+            let is_rolled = rolled_columns.iter().any(|candidate| candidate.table == column.table && candidate.column == column.column);
+            let values = if is_rolled { vec![Scalar::Blank] } else { column_domain(ev, column, &domain_filters) };
+            combinations = combinations.saturating_mul(values.len().max(1));
+            domains.push(values);
+        }
+        if combinations > MAX_GROUP_ROWS || missing.len().saturating_add(combinations) > MAX_GROUP_ROWS {
+            return Err(EvalError::new("ADDMISSINGITEMS has too many missing items"));
+        }
+        for values in cross_domains(&domains) {
+            let flags: Vec<bool> = subtotal.iter().enumerate().map(|(entry, _)| rolled > 0 && entry >= visible).collect();
+            let mut key: Vec<ScalarKey> = group_key(&values);
+            for flag in &flags {
+                key.push(folded_key(&ScalarKey::from(&Scalar::Boolean(*flag))));
+            }
+            if existing.contains(&key) {
+                continue;
+            }
+            let mut row = vec![Scalar::Blank; table.columns.len()];
+            for (position, value) in positions.iter().zip(&values) {
+                if let Some(position) = position
+                    && let Some(slot) = row.get_mut(*position)
+                {
+                    *slot = value.clone();
+                }
+            }
+            for (entry, position) in &flag_positions {
+                if let Some(slot) = row.get_mut(*position) {
+                    *slot = Scalar::Boolean(rolled > 0 && *entry >= visible);
+                }
+            }
+            for column in &rolled_columns {
+                if let Some(position) =
+                    (0..table.columns.len()).find(|position| table.column_origin(*position) == Some((column.table, column.column)))
+                    && let Some(slot) = row.get_mut(position)
+                {
+                    *slot = Scalar::Blank;
+                }
+            }
+            missing.push(row);
+        }
     }
     missing.sort_by(|left, right| compare_values(left, right));
     let mut rows = table.rows.clone();

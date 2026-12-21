@@ -80,7 +80,21 @@ fn path(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context) -
 
     // Hierarchy identity follows the model's text collation: a filter spelling `"ROOT"` names the
     // same row as stored `"root"`. The map keeps each stored ID's spelling for the path output.
+    let cycles = {
+        let mut guard = scratch.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(cycles) = guard.cycles.get(&columns) {
+            Arc::clone(cycles)
+        } else {
+            let computed = Arc::new(hierarchy_cycles(&parents));
+            guard.cycles.insert(columns, Arc::clone(&computed));
+            computed
+        }
+    };
     let mut current = hierarchy_key(&id);
+    if cycles.contains(&current) {
+        let spelling = parents.get(&current).map(|(spelling, _)| spelling.clone()).unwrap_or_else(|| id.clone());
+        return Err(EvalError::new(format!("{name} hierarchy has a cycle at `{}`", spelling.to_text())));
+    }
     let mut seen: BTreeSet<ScalarKey> = BTreeSet::new();
     let mut chain: Vec<Scalar> = Vec::new();
     loop {
@@ -139,6 +153,8 @@ type ParentScratchEntries = VecDeque<(ParentKey, ParentOutcome)>;
 #[derive(Default)]
 pub(crate) struct ParentScratchCache {
     entries: ParentScratchEntries,
+    /// Nodes whose parent chain reaches a cycle, classified once per hierarchy.
+    cycles: BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>,
     /// Hierarchies refused by the scratch budget in this evaluation, so an `IFERROR`-caught
     /// refusal is returned again instead of rebuilding the rejected map on every row.
     refused: BTreeSet<ParentKey>,
@@ -176,6 +192,7 @@ pub(crate) struct ParentScratchState {
     capacity_refused: BTreeSet<ParentKey>,
     refusal_hits: u64,
     dropped: BTreeSet<ParentKey>,
+    cycles: BTreeMap<ParentKey, Arc<BTreeSet<ScalarKey>>>,
 }
 
 impl ParentScratchState {
@@ -220,7 +237,7 @@ pub(crate) struct ParentScratchSnapshot {
 impl ParentScratchCache {
     /// Whether the scratch cache has no state from any hierarchy lookup yet.
     pub(crate) fn is_clean(&self) -> bool {
-        self.entries.is_empty() && self.refused.is_empty() && self.capacity_refused.is_empty()
+        self.entries.is_empty() && self.refused.is_empty() && self.capacity_refused.is_empty() && self.cycles.is_empty()
     }
 
     pub(crate) fn take_state(&mut self) -> ParentScratchState {
@@ -236,6 +253,7 @@ impl ParentScratchCache {
             capacity_refused: std::mem::take(&mut self.capacity_refused),
             refusal_hits: std::mem::replace(&mut self.refusal_hits, 0),
             dropped: std::mem::take(&mut self.dropped),
+            cycles: std::mem::take(&mut self.cycles),
         }
     }
 
@@ -245,6 +263,7 @@ impl ParentScratchCache {
         self.capacity_refused = state.capacity_refused;
         self.refusal_hits = state.refusal_hits;
         self.dropped = state.dropped;
+        self.cycles = state.cycles;
         self.entry_hits.clear();
         self.touched.clear();
         self.touch_order.clear();
@@ -462,6 +481,42 @@ fn admit_parent_map(cache: &mut ParentEntries, budget: usize, key: ParentKey, ou
     }
     cache.push_back((key, outcome.clone()));
     true
+}
+
+/// Nodes whose parent chain reaches a cycle; valid chains ending at BLANK are not included.
+fn hierarchy_cycles(parents: &ParentMap) -> BTreeSet<ScalarKey> {
+    // 1 = on the current walk, 2 = ends at BLANK, 3 = reaches a cycle.
+    let mut color: BTreeMap<ScalarKey, u8> = BTreeMap::new();
+    let mut cycles = BTreeSet::new();
+    for start in parents.keys() {
+        if color.contains_key(start) {
+            continue;
+        }
+        let mut path = Vec::new();
+        let mut current = start.clone();
+        let reaches = loop {
+            match color.get(&current).copied().unwrap_or(0) {
+                2 => break false,
+                3 | 1 => break true,
+                _ => {}
+            }
+            let Some((_, parent)) = parents.get(&current) else { break false };
+            color.insert(current.clone(), 1);
+            path.push(current.clone());
+            if matches!(parent, ScalarKey::Blank) {
+                break false;
+            }
+            current = parent.clone();
+        };
+        let mark = if reaches { 3 } else { 2 };
+        for key in path {
+            color.insert(key.clone(), mark);
+            if reaches {
+                cycles.insert(key);
+            }
+        }
+    }
+    cycles
 }
 
 fn build_parent_map(
