@@ -312,6 +312,18 @@ pub(super) fn table_header(s: &mut Session, p: &Json, on: Option<bool>) -> Resul
                     if split_filter {
                         return Err(EngineError::Other("A filtered list would be split by the inserted header row.".into()));
                     }
+                    // A legacy array whose range is only partly in the shifted columns would have
+                    // its formula cell move without its declared range.
+                    let shift_rect = RangeRef::new(CellRef::new(start, c0), CellRef::new(MAX_ROWS - 1, c1));
+                    let split_array = sh.cells.iter().any(|(_, cell)| {
+                        cell.formula
+                            .as_ref()
+                            .and_then(|f| f.array)
+                            .is_some_and(|a| a.intersects(&shift_rect) && !(a.start.row >= start && a.start.col >= c0 && a.end.col <= c1))
+                    });
+                    if split_array {
+                        return Err(EngineError::Other("An array formula would be split by the inserted header row.".into()));
+                    }
                     sh.name.clone()
                 };
                 let sh = cx.sheet_mut(si)?;
