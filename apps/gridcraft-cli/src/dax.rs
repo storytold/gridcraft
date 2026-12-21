@@ -708,7 +708,7 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
         return Err(format!("can't write {path}: {error}"));
     }
     let published = match expected_identity {
-        Some(identity) => publish_existing_bound(&staging, &parent, file_name, identity),
+        Some(identity) => publish_existing_bound(&staging, &parent, file_name, identity, existing.as_ref()),
         None => {
             publish_fresh_bound(&staging, &parent, file_name).map_err(|error| PublishRejection { message: error.to_string(), cleanup_staging: true })
         }
@@ -783,6 +783,7 @@ fn publish_existing_bound(
     parent: &std::os::fd::OwnedFd,
     file_name: &std::ffi::OsStr,
     expected: FileIdentity,
+    expected_access: Option<&ExistingAccess>,
 ) -> Result<(), PublishRejection> {
     use rustix::fs::{AtFlags, RenameFlags, renameat_with, statat};
     let ours = statat(staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW)
@@ -796,20 +797,30 @@ fn publish_existing_bound(
             return Err(PublishRejection { message: format!("the destination was replaced during publication: {error}"), cleanup_staging: false });
         }
     };
-    let same = displaced.st_mode & 0o170000 == 0o100000 && displaced.st_dev == expected.dev && displaced.st_ino == expected.ino;
-    if same {
+    let identity_same = displaced.st_mode & 0o170000 == 0o100000 && displaced.st_dev == expected.dev && displaced.st_ino == expected.ino;
+    let policy_same = if !identity_same {
+        false
+    } else {
+        match expected_access {
+            Some(before) => existing_access_at(staging, std::ffi::OsStr::new("out.tmp"))
+                .ok()
+                .flatten()
+                .is_some_and(|after| same_destination_policy(Some(before), Some(&after)).is_ok()),
+            None => true,
+        }
+    };
+    if identity_same && policy_same {
         return Ok(());
     }
+    let conflict =
+        if identity_same { "the destination's access policy changed during publication" } else { "the destination was replaced during publication" };
     // Before restoring the displaced entry, confirm the destination is still our staged file. If a
     // concurrent writer already published C, leave C in place and retain the displaced entry for
     // reconciliation instead of exchanging over C.
     let target_is_ours =
         statat(parent, file_name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino);
     if !target_is_ours {
-        return Err(PublishRejection {
-            message: "the destination was replaced during publication; a concurrent save was preserved".into(),
-            cleanup_staging: false,
-        });
+        return Err(PublishRejection { message: format!("{conflict}; a concurrent save was preserved"), cleanup_staging: false });
     }
     match renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE) {
         Ok(()) => {
@@ -817,7 +828,7 @@ fn publish_existing_bound(
             if now_staged.is_ok_and(|stat| stat.st_dev == ours.st_dev && stat.st_ino == ours.st_ino) {
                 // The exchange restored the displaced entry and moved only our staged file to
                 // staging, so cleanup is safe even if another writer replaced the destination.
-                return Err(PublishRejection { message: "the destination was replaced during publication".into(), cleanup_staging: true });
+                return Err(PublishRejection { message: conflict.into(), cleanup_staging: true });
             }
             // A concurrent save C appeared while the exchange ran: C is now in staging and the
             // displaced entry is at the destination. Put C back only while the destination still
@@ -827,15 +838,9 @@ fn publish_existing_bound(
             if target_is_displaced {
                 let _ = renameat_with(staging, "out.tmp", parent, file_name, RenameFlags::EXCHANGE);
             }
-            Err(PublishRejection {
-                message: "the destination was replaced during publication; concurrent saves were preserved".into(),
-                cleanup_staging: false,
-            })
+            Err(PublishRejection { message: format!("{conflict}; concurrent saves were preserved"), cleanup_staging: false })
         }
-        Err(error) => Err(PublishRejection {
-            message: format!("the destination was replaced during publication and could not be restored: {error}"),
-            cleanup_staging: false,
-        }),
+        Err(error) => Err(PublishRejection { message: format!("{conflict} and could not be restored: {error}"), cleanup_staging: false }),
     }
 }
 
@@ -1790,6 +1795,34 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn exchange_existing_publication_refuses_a_policy_change_on_the_same_inode() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("gridcraft-cli-exchange-policy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)?;
+        let target = directory.join("book.xlsx");
+        std::fs::write(&target, b"old")?;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+        let parent = open_output_parent(&directory)?;
+        let name = std::ffi::OsStr::new("book.xlsx");
+        let existing = existing_access_at(&parent, name)?.ok_or("destination exists")?;
+        let expected = FileIdentity { dev: existing.dev, ino: existing.ino };
+        let (staging, staging_name) = create_private_staging(&parent)?;
+        stage_bytes(&staging, b"new")?;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400))?;
+
+        let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing)).expect_err("a changed policy is refused");
+        assert!(error.message.contains("access policy changed"), "{error:?}");
+        assert!(error.cleanup_staging, "{error:?}");
+        assert_eq!(std::fs::read(&target)?, b"old", "the old inode remains");
+        assert_eq!(std::fs::metadata(&target)?.permissions().mode() & 0o777, 0o400, "the restriction remains");
+        discard_private_temporary(&staging, &parent, &staging_name);
+        std::fs::remove_dir_all(&directory)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn exchange_existing_publication_refuses_a_concurrently_replaced_destination() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
         let directory = std::env::temp_dir().join(format!("gridcraft-cli-exchange-{}", std::process::id()));
@@ -1809,7 +1842,7 @@ mod tests {
         std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o600))?;
         std::fs::rename(&replacement, &target)?;
 
-        let error = publish_existing_bound(&staging, &parent, name, expected).expect_err("a changed destination is refused");
+        let error = publish_existing_bound(&staging, &parent, name, expected, Some(&existing)).expect_err("a changed destination is refused");
         assert!(error.cleanup_staging, "{error:?}");
         assert_eq!(std::fs::read(&target)?, b"concurrent", "the concurrent writer's file is restored");
         discard_private_temporary(&staging, &parent, &staging_name);
