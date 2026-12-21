@@ -470,7 +470,7 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
     }
     let mut ui = UiDecl::default();
     // Add-in commands: <VersionOverrides><Hosts><Host xsi:type="Workbook"><DesktopFormFactor>.
-    if let Some(vo) = app.child("VersionOverrides") {
+    if let Some(vo) = app.child("VersionOverrides").filter(|vo| override_requirements_supported(vo)) {
         if !matches!(vo.xsi_type(), "VersionOverridesV1_0" | "VersionOverridesV1_1") {
             return Err(format!("{MANIFEST_FILE}: <VersionOverrides> must be xsi:type=\"VersionOverridesV1_0\" or \"VersionOverridesV1_1\""));
         }
@@ -534,6 +534,27 @@ pub fn parse_manifest(text: &str, host: &str) -> Result<Manifest, String> {
 
 /// The buttons in a group or menu (`<Control xsi:type="Button">`, and the items of a
 /// `<Control xsi:type="Menu">`), registering their commands.
+fn override_requirements_supported(vo: &Node) -> bool {
+    let Some(sets) = vo.child("Requirements").and_then(|r| r.child("Sets")) else { return true };
+    let default = sets.attr("DefaultMinVersion").unwrap_or("1.1");
+    sets.children("Set").all(|s| {
+        let name = s.attr("Name").unwrap_or("").trim();
+        let min = s.attr("MinVersion").unwrap_or(default).trim();
+        let supported = |major: u64, minor: u64| {
+            let mut parts = min.split('.');
+            let a = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(1);
+            let b = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+            (a, b) <= (major, minor)
+        };
+        match name {
+            "ExcelApi" => supported(1, 4),
+            "AddinCommands" => supported(1, 1),
+            "DocumentEvents" => supported(1, 1),
+            _ => false,
+        }
+    })
+}
+
 fn controls(
     parent: &Node,
     res: &Resources,
