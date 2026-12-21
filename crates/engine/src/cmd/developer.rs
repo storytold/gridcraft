@@ -271,7 +271,13 @@ pub fn current_ribbon(s: &Session) -> (Ribbon, bool) {
             .map(|q| &q.data[..])
             .collect();
         if let Some(data) = parts.iter().find(|d| gridcraft_xlsx::custom_ui::is_v14(d)).or(parts.first()) {
-            return (gridcraft_xlsx::custom_ui::parse_buttons(data), false);
+            let mut ribbon = gridcraft_xlsx::custom_ui::parse_buttons(data);
+            if let Some(meta) = p.package_rels.iter().find(|r| r.rel_type == gridcraft_xlsx::RIBBON_REL && !r.external)
+                && let Some(bytes) = p.parts.iter().find(|q| q.name.eq_ignore_ascii_case(&meta.target)).map(|q| &q.data[..])
+            {
+                gridcraft_xlsx::custom_ui::apply_plugins(bytes, &mut ribbon);
+            }
+            return (ribbon, false);
         }
     }
     (wb.ribbon.clone().unwrap_or_default(), true)
