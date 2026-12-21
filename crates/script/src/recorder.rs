@@ -140,7 +140,8 @@ fn step_call(step: &JournalStep) -> Option<(BridgeCall, String)> {
                 map.insert("parse".into(), Json::Bool(p.get("parse").and_then(Json::as_bool).unwrap_or(true)));
                 map.insert("decode".into(), Json::Bool(true));
             }
-            Some((call, format!("{}.setValues({literal});", target(step, range))))
+            let decode = p.get("parse").and_then(Json::as_bool) == Some(false);
+            Some((call, format!("{}.setValues({literal}{});", target(step, range), if decode { ", true" } else { "" })))
         }
         "home.bold" => {
             let range = p.get("range").and_then(Json::as_str)?;

@@ -565,8 +565,8 @@ class Range {
   setValue(value: any): void {
     bridge("Range.setValue", this.params({ value }));
   }
-  setValues(values: any[][]): void {
-    bridge("Range.setValues", this.params({ values }));
+  setValues(values: any[][], decode?: boolean): void {
+    bridge("Range.setValues", this.params({ values, decode: !!decode }));
   }
   setText(text: string): void {
     bridge("Range.setText", this.params({ text }));

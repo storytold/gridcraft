@@ -358,9 +358,9 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                             text.as_str()
                         } else if decode_marker && text.starts_with("''") {
                             &text[1..]
-                        } else if let Some(rest) = text.strip_prefix('\'') {
-                            // Otherwise the marker strips only before formula-like or signed
-                            // text (`'=1+1` → `=1+1`); before anything else it is text itself.
+                        } else if decode_marker && let Some(rest) = text.strip_prefix('\'') {
+                            // A replay marker strips only before formula-like or signed text
+                            // (`'=1+1` → `=1+1`); ordinary callers keep the text as written.
                             if is_formula_input(rest) || is_signed_number_text(rest) { rest } else { text.as_str() }
                         } else {
                             text.as_str()

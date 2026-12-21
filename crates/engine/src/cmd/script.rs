@@ -816,7 +816,7 @@ fn folder(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({
             "folder": s.scripts_dir,
             "default": s.scripts_dir_default,
-            "custom": s.prefs.scripts_dir.is_some(),
+            "custom": s.scripts_dir != s.scripts_dir_default,
         }));
     };
     if path.trim().is_empty() {
@@ -834,7 +834,7 @@ fn folder(s: &mut Session, p: &Json) -> Result<Json> {
             s.prefs.scripts_dir = None;
         }
         s.scripts_dir = s.scripts_dir_default.clone();
-        return Ok(json!({"folder": s.scripts_dir, "default": s.scripts_dir_default, "custom": !is_confined() && s.prefs.scripts_dir.is_some()}));
+        return Ok(json!({"folder": s.scripts_dir, "default": s.scripts_dir_default, "custom": s.scripts_dir != s.scripts_dir_default}));
     }
     let path = std::path::Path::new(path);
     if !path.is_absolute() {
@@ -853,7 +853,7 @@ fn folder(s: &mut Session, p: &Json) -> Result<Json> {
     if !is_confined() {
         s.prefs.scripts_dir = Some(text.clone());
     }
-    Ok(json!({"folder": text, "default": s.scripts_dir_default, "custom": true}))
+    Ok(json!({"folder": text, "default": s.scripts_dir_default, "custom": s.scripts_dir != s.scripts_dir_default}))
 }
 
 fn osts_info(s: &mut Session, p: &Json) -> Result<Json> {
