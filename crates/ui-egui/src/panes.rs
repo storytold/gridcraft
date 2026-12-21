@@ -467,7 +467,8 @@ fn chart_alt_text_fields(ui: &mut Ui, id: u32, format: &mut gridcraft_engine::mo
     ui.label(crate::widgets::tr(ui, "Title"));
     let title_id = egui::Id::unique(("gridcraft.alt_title", id));
     let title = format.alt_title.clone().unwrap_or_default();
-    if let Some(text) = alt_text_field(ui, title_id, &title, "Alt text title", None) {
+    let title_label = crate::widgets::tr(ui, "Title");
+    if let Some(text) = alt_text_field(ui, title_id, &title, &title_label, None) {
         format.alt_title = (!text.is_empty()).then_some(text);
         changed = true;
     }
@@ -478,7 +479,8 @@ fn chart_alt_text_fields(ui: &mut Ui, id: u32, format: &mut gridcraft_engine::mo
     let decorative = format.alt_decorative;
     ui.label(crate::widgets::tr(ui, "Description"));
     // A decorative object has no description; keep the field visible but read-only.
-    if !decorative && let Some(text) = alt_text_field(ui, description_id, &description, "Alt text description", Some(5)) {
+    let description_label = crate::widgets::tr(ui, "Description");
+    if !decorative && let Some(text) = alt_text_field(ui, description_id, &description, &description_label, Some(5)) {
         format.alt_description = (!text.is_empty()).then_some(text);
         changed = true;
     }
@@ -684,7 +686,8 @@ fn chart_size_field(ui: &mut Ui, label: &str, value: &mut f32, current: f32, ran
         Some(if (points - f64::from(current)).abs() < 0.005 * POINTS_PER_INCH { f64::from(current) } else { points })
     };
     ui.horizontal(|ui| {
-        ui.add_sized(vec2(90.0, 20.0), egui::Label::new(crate::widgets::tr(ui, label)));
+        let shown = crate::widgets::tr(ui, label);
+        ui.add_sized(vec2(90.0, 20.0), egui::Label::new(shown));
         let response = ui.add(
             egui::DragValue::new(value)
                 .speed(f64::from(STEP_POINTS))
@@ -693,7 +696,7 @@ fn chart_size_field(ui: &mut Ui, label: &str, value: &mut f32, current: f32, ran
                 .custom_formatter(formatter)
                 .custom_parser(parser),
         );
-        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(shown));
         response
     })
     .inner
