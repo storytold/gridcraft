@@ -1390,11 +1390,56 @@ impl Replica {
     /// changes (they were lost, or arrive later) waits until the gap is filled, by a later update
     /// or a sync step 2 (see [`Replica::has_gaps`]): applied early, its changes inside existing
     /// shared types wouldn't be reported.
+    /// Checks the `meta` map that `update` would produce on top of the current document.
+    /// This catches overwrites encoded without the parent name `meta`.
+    fn validate_metadata(&self, update: &[u8]) -> Result<(), CollabError> {
+        let Ok(u) = Update::decode_v1(update) else { return Ok(()) };
+        // `Doc: Clone` shares its store, so build an independent scratch document from the
+        // current state before applying the candidate update to it.
+        let state = self.doc.transact().encode_state_as_update_v1(&StateVector::default());
+        let Ok(state) = Update::decode_v1(&state) else { return Ok(()) };
+        let scratch = Doc::new();
+        {
+            let mut txn = scratch.transact_mut();
+            if txn.apply_update(state).is_err() {
+                return Ok(());
+            }
+        }
+        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut txn = scratch.transact_mut();
+            txn.apply_update(u).is_ok()
+        }));
+        if !matches!(applied, Ok(true)) {
+            return Ok(());
+        }
+        let txn = scratch.transact();
+        let before = self.doc.transact();
+        let had_meta = before.get_map("meta").is_some();
+        let Some(meta) = txn.get_map("meta") else {
+            if had_meta {
+                return Err(CollabError::Mismatch { app: "a document without meta".into(), schema: 0 });
+            }
+            return Ok(());
+        };
+        let app = out_str(meta.get(&txn, "app"));
+        let schema = schema_number(meta.get(&txn, "schema"));
+        match (app, schema) {
+            (Some(a), Some(s)) if &*a == APP && s == u64::from(SCHEMA) => Ok(()),
+            (None, None) if !had_meta => Ok(()),
+            (a, s) => Err(CollabError::Mismatch { app: a.map(|a| a.to_string()).unwrap_or_else(|| "another app".into()), schema: s.unwrap_or(0) }),
+        }
+    }
+
     pub fn apply_update(&mut self, update: &[u8]) -> Result<(), CollabError> {
         if update.len() > crate::MAX_UPDATE {
             return Err(CollabError::TooLarge { size: update.len(), limit: crate::MAX_UPDATE });
         }
         let u = Update::decode_v1(update).map_err(|e| CollabError::Corrupt(e.to_string()))?;
+        // An incremental overwrite of an existing `meta` entry encodes the entry's origin ID,
+        // not the parent name `meta`, so the byte filter below cannot see it. Apply the update
+        // to a clone of the current document first and reject it when the resulting `meta` is
+        // another app/schema; only a valid update reaches the shared document.
+        self.validate_metadata(update)?;
         foreign_meta(update)?;
         if self.gap(&u) {
             // A resend of the same update is already waiting; keep one copy.
@@ -2245,5 +2290,32 @@ mod move_block_tests {
         let inserted: u32 =
             Update::decode_v1(&update).unwrap().insertions(false).iter().map(|(_, ranges)| ranges.iter().map(|r| r.end - r.start).sum::<u32>()).sum();
         assert_eq!(inserted, 2, "moving B:C leaves D's array item in place");
+    }
+}
+
+#[cfg(test)]
+mod meta_validation_tests {
+    use super::*;
+    use gridcraft_model::Workbook;
+
+    #[test]
+    fn an_incremental_meta_overwrite_without_the_parent_name_is_rejected_before_apply() {
+        let mut r = Replica::new(7);
+        r.seed(Arc::new(Workbook::default()), "pinned").unwrap();
+        let state = r.doc.transact().encode_state_as_update_v1(&StateVector::default());
+        let attacker = Doc::new();
+        {
+            let mut txn = attacker.transact_mut();
+            txn.apply_update(Update::decode_v1(&state).unwrap()).unwrap();
+            let meta = txn.get_map("meta").expect("seeded meta");
+            meta.insert(&mut txn, "schema", 2_i64);
+        }
+        let update = {
+            let txn = attacker.transact();
+            txn.encode_state_as_update_v1(&r.doc.transact().state_vector())
+        };
+        assert!(!update.windows(4).any(|w| w == b"meta"), "the regression update must not contain the raw parent name");
+        assert!(matches!(r.apply_update(&update), Err(CollabError::Mismatch { .. })));
+        assert_eq!(r.check_meta(), Ok(true), "the shared document must be unchanged");
     }
 }
