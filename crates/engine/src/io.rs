@@ -1010,7 +1010,8 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
                         return Err(html_too_big());
                     }
                 }
-                Ok(None) | Err(_) => {}
+                Ok(None) => {}
+                Err(error) => return Err(error),
             }
         }
         out.push_str("</div>");

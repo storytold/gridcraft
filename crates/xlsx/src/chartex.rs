@@ -527,11 +527,10 @@ fn series_xml(wb: &Workbook, si: usize, ch: &Chart, i: usize, layout: &str, pare
         pattern: style.pattern.clone(),
         ..Default::default()
     });
-    let plain_custom_fill =
-        custom_fill.as_ref().is_some_and(|surface| surface.pattern.is_none() && surface.gradient.is_none() && surface.picture.is_none());
     if let Some(mut xml) = custom_fill.filter(|surface| !surface.is_default()).map(|surface| crate::chart::surface_xml(&surface, "cx")) {
-        // Box-whisker series always carry their outline (`a:ln`); a plain custom fill keeps it.
-        if ch.kind == ChartKind::BoxWhisker && plain_custom_fill && !xml.contains("<a:ln ") {
+        // Box-whisker series always carry their outline (`a:ln`), including over a gradient or
+        // pattern fill; the chart style part does not inherit one.
+        if ch.kind == ChartKind::BoxWhisker && !xml.contains("<a:ln ") {
             let ln = format!("<a:ln w=\"9525\"><a:solidFill>{color}</a:solidFill></a:ln>");
             xml = xml.replace("</cx:spPr>", &format!("{ln}</cx:spPr>"));
         }
