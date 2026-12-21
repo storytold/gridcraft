@@ -18,7 +18,11 @@ struct HelveticaMeasure;
 
 impl gridcraft_chart::Measure for HelveticaMeasure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
-        gridcraft_pdf::text_width(if bold { gridcraft_pdf::Font::HelveticaBold } else { gridcraft_pdf::Font::Helvetica }, size, text)
+        self.text_width_font(text, size, bold, None)
+    }
+    fn text_width_font(&self, text: &str, size: f32, bold: bool, family: Option<&str>) -> f32 {
+        let font = gridcraft_pdf::Font::styled(gridcraft_pdf::Font::family_for(family.unwrap_or("Helvetica")), bold, false);
+        gridcraft_pdf::text_width(font, size, text)
     }
 }
 

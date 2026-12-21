@@ -288,7 +288,10 @@ impl Ctx<'_> {
     /// Width of `s` at `size` in the given weight; the label backdrop must use the same weight as
     /// the text primitive so a bold label is never wider than its background.
     fn tw_weight(&self, s: &str, size: f32, bold: bool) -> f32 {
-        let w = self.m.text_width(s, size, bold);
+        self.tw_weight_font(s, size, bold, None)
+    }
+    fn tw_weight_font(&self, s: &str, size: f32, bold: bool, family: Option<&str>) -> f32 {
+        let w = self.m.text_width_font(s, size, bold, family);
         if w.is_finite() { w.max(0.0) } else { 0.0 }
     }
     /// `s` shortened with an ellipsis to fit `maxw`; empty when not even one character fits.
@@ -305,7 +308,10 @@ impl Ctx<'_> {
     }
     /// [`fit`], measuring each candidate at `bold` weight for text drawn bold.
     fn fit_weight(&self, s: &str, size: f32, maxw: f32, bold: bool) -> String {
-        if self.tw_weight(s, size, bold) <= maxw {
+        self.fit_weight_font(s, size, maxw, bold, None)
+    }
+    fn fit_weight_font(&self, s: &str, size: f32, maxw: f32, bold: bool, family: Option<&str>) -> String {
+        if self.tw_weight_font(s, size, bold, family) <= maxw {
             return s.to_string();
         }
         // Byte offset where each of the first 400 characters starts; a prefix of `k` characters
@@ -317,7 +323,7 @@ impl Ctx<'_> {
             let mut t = String::with_capacity(end + 3);
             t.push_str(s.get(..end).unwrap_or(""));
             t.push('…');
-            self.tw_weight(&t, size, bold) <= maxw
+            self.tw_weight_font(&t, size, bold, family) <= maxw
         };
         if s.contains('\n') {
             let k = (1..=top).rev().find(|&k| fits(k));
@@ -390,7 +396,7 @@ impl Ctx<'_> {
             let text = if style.caps.unwrap_or(false) { label.text.to_uppercase() } else { label.text.clone() };
             let side = (size * 0.85).max(1.0);
             let gap = 2.0;
-            let text_w = self.tw_weight(&text, size, bold);
+            let text_w = self.tw_weight_font(&text, size, bold, style.name.as_deref());
             let start = match align {
                 HAlign::Left => x,
                 HAlign::Center => x - (side + gap + text_w) / 2.0,
@@ -771,7 +777,7 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
         // bold run wider than its regular measurement still clips to the layout budget.
         let style = ctx.format.text_style("title");
         let t = if style.caps.unwrap_or(false) { t.to_uppercase() } else { t };
-        let t = ctx.fit_weight(&t, size, area.w, style.bold.unwrap_or(false));
+        let t = ctx.fit_weight_font(&t, size, area.w, style.bold.unwrap_or(false), style.name.as_deref());
         ctx.text_role("title", w / 2.0, area.y, &t, size, TEXT, HAlign::Center, VAlign::Top);
         let used = size * 1.3 + 4.0;
         area.y += used;

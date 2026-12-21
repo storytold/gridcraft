@@ -92,7 +92,7 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
         let style = ctx.format.text_style("x_axis_title");
         let shown = if style.caps.unwrap_or(false) { t.to_uppercase() } else { t.to_string() };
         let size = style.size.unwrap_or(AXIS_TITLE_SIZE);
-        let t = ctx.fit_weight(&shown, size, area.w, style.bold.unwrap_or(false));
+        let t = ctx.fit_weight_font(&shown, size, area.w, style.bold.unwrap_or(false), style.name.as_deref());
         ctx.text_role("x_axis_title", area.cx(), area.bottom(), &t, size, TEXT, HAlign::Center, VAlign::Bottom);
         area.h -= lh;
     }
@@ -100,7 +100,7 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
         let format = ctx.format.text_style("y_axis_title");
         let size = format.size.unwrap_or(AXIS_TITLE_SIZE);
         let shown = if format.caps.unwrap_or(false) { t.to_uppercase() } else { t.to_string() };
-        let t = ctx.fit_weight(&shown, size, area.h, format.bold.unwrap_or(false));
+        let t = ctx.fit_weight_font(&shown, size, area.h, format.bold.unwrap_or(false), format.name.as_deref());
         if !t.is_empty() {
             let format = ctx.format.text_style("y_axis_title");
             ctx.text_picture(area.x, area.cy(), &t, size, HAlign::Center, VAlign::Top, format.picture.as_ref(), format.bold.unwrap_or(false));

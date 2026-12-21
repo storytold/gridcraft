@@ -85,7 +85,11 @@ pub(super) struct PdfMeasure;
 
 impl gridcraft_chart::Measure for PdfMeasure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
-        gridcraft_pdf::text_width(if bold { Font::HelveticaBold } else { Font::Helvetica }, size, text)
+        self.text_width_font(text, size, bold, None)
+    }
+    fn text_width_font(&self, text: &str, size: f32, bold: bool, family: Option<&str>) -> f32 {
+        let font = Font::styled(Font::family_for(family.unwrap_or("Helvetica")), bold, false);
+        gridcraft_pdf::text_width(font, size, text)
     }
 }
 

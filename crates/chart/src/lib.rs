@@ -186,6 +186,10 @@ impl Drawing {
 /// Measures text width (the UI passes real font metrics; tests use a fixed-width approximation).
 pub trait Measure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32;
+    /// Width in the named font family. The default measurement ignores the family.
+    fn text_width_font(&self, text: &str, size: f32, bold: bool, _family: Option<&str>) -> f32 {
+        self.text_width(text, size, bold)
+    }
 }
 
 /// Fixed-width approximation: `0.55 × size` per character (bold 10% wider).

@@ -223,7 +223,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
     let style = ctx.format.text_style("legend");
     let bold = style.bold.unwrap_or(false);
     let drawn = |e: &str| if style.caps.unwrap_or(false) { e.to_uppercase() } else { e.to_string() };
-    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw_weight(&drawn(&e.0), size, bold);
+    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw_weight_font(&drawn(&e.0), size, bold, style.name.as_deref());
     match pos {
         LegendPos::None => area,
         LegendPos::Top | LegendPos::Bottom => {
@@ -260,7 +260,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                             style_series(ctx, start, chart.format.series.get(&i), e.1);
                         }
                         let sx = swatch_w(e.2, s) + gap;
-                        let t = ctx.fit_weight(&drawn(&e.0), size, (iw - sx).max(0.0) + 0.5, bold);
+                        let t = ctx.fit_weight_font(&drawn(&e.0), size, (iw - sx).max(0.0) + 0.5, bold, style.name.as_deref());
                         ctx.text_role("legend", x + sx, yc, &t, size, text_color, HAlign::Left, VAlign::Middle);
                     }
                     x += iw + spacing;
@@ -294,7 +294,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                     style_series(ctx, start, chart.format.series.get(&i), e.1);
                 }
                 let sx = swatch_w(e.2, s) + gap;
-                let t = ctx.fit_weight(&drawn(&e.0), size, (colw - sx).max(0.0) + 0.5, bold);
+                let t = ctx.fit_weight_font(&drawn(&e.0), size, (colw - sx).max(0.0) + 0.5, bold, style.name.as_deref());
                 ctx.text_role("legend", x0 + sx, yc, &t, size, text_color, HAlign::Left, VAlign::Middle);
             }
             let used = colw + 8.0;
