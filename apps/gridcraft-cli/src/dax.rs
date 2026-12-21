@@ -518,7 +518,7 @@ fn open_output_parent(directory: &std::path::Path) -> std::io::Result<std::os::f
 /// `(staging, staging_name)`. The descriptor stays pinned to the directory it names, so a
 /// concurrent rename or symlink swap cannot redirect file creation, verification, publication or
 /// cleanup.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn create_private_staging(parent: &std::os::fd::OwnedFd) -> std::io::Result<(std::os::fd::OwnedFd, String)> {
     use rustix::fs::{AtFlags, Mode, OFlags, mkdirat, openat};
     use rustix::process::getuid;
@@ -552,7 +552,7 @@ fn create_private_staging(parent: &std::os::fd::OwnedFd) -> std::io::Result<(std
 
 /// Removes the staging directory entry through the pinned parent descriptor when it still names
 /// the pinned directory; a replaced or symlinked name is left untouched.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn remove_private_staging(parent: &std::os::fd::OwnedFd, name: &str, staging: &std::os::fd::OwnedFd) {
     use rustix::fs::{AtFlags, fstat, statat, unlinkat};
     let (Ok(opened), Ok(named)) = (fstat(staging), statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)) else { return };
@@ -563,7 +563,7 @@ fn remove_private_staging(parent: &std::os::fd::OwnedFd, name: &str, staging: &s
 
 /// Removes the temporary workbook through the pinned staging descriptor, then removes the staging
 /// directory when its name still resolves to it.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn discard_private_temporary(staging: &std::os::fd::OwnedFd, parent: &std::os::fd::OwnedFd, name: &str) {
     let _ = rustix::fs::unlinkat(staging, "out.tmp", rustix::fs::AtFlags::empty());
     remove_private_staging(parent, name, staging);
@@ -717,8 +717,11 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
             if rejection.cleanup_staging {
                 discard();
             } else {
-                let retained = directory.join(&staging_name).join("out.tmp");
-                return Err(format!("can't write {path}: {} (displaced or concurrent file preserved at {})", rejection.message, retained.display()));
+                let where_ = match staging_recovery_location(&staging) {
+                    Some(retained) => format!("preserved at {}", retained.display()),
+                    None => "preserved in the private staging directory (pathname could not be verified)".to_string(),
+                };
+                return Err(format!("can't write {path}: {} ({where_})", rejection.message));
             }
             Err(format!("can't write {path}: {}", rejection.message))
         }
@@ -732,6 +735,15 @@ fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentit
 struct PublishRejection {
     message: String,
     cleanup_staging: bool,
+}
+
+/// Resolves the retained entry through the open staging descriptor, so a moved parent path does
+/// not make the diagnostic point at the old location.
+#[cfg(target_os = "linux")]
+fn staging_recovery_location(staging: &std::os::fd::OwnedFd) -> Option<std::path::PathBuf> {
+    use std::os::fd::AsRawFd;
+    let directory = std::fs::read_link(format!("/proc/self/fd/{}", staging.as_raw_fd())).ok()?;
+    Some(directory.join("out.tmp"))
 }
 
 /// Publishes a fresh output without replacing a name another writer claimed. `RENAME_NOREPLACE`
@@ -834,67 +846,118 @@ fn write_atomically(path: &str, bytes: &[u8]) -> Result<(), String> {
 fn write_atomically_bound(path: &str, bytes: &[u8], expected: Option<FileIdentity>) -> Result<(), String> {
     let target = std::path::Path::new(path);
     let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
-    target.file_name().ok_or_else(|| format!("can't write {path}: no file name"))?;
+    let file_name = target.file_name().ok_or_else(|| format!("can't write {path}: no file name"))?;
+    #[cfg(not(unix))]
+    let _ = file_name;
     if expected.is_some() {
         return Err(format!("can't write {path}: refusing in-place publication on this platform because the source identity cannot be verified"));
     }
-    #[cfg(not(unix))]
-    if target.exists() {
-        return Err(format!("can't write {path}: refusing to replace an existing file on this platform because its access ACL cannot be preserved"));
-    }
     #[cfg(unix)]
-    let existing = existing_access(target).map_err(|e| format!("can't write {path}: {e}"))?;
-    #[cfg(unix)]
-    if existing.is_some() {
-        return Err(format!(
-            "can't write {path}: refusing in-place publication on this platform because the destination's access ACL cannot be preserved"
-        ));
-    }
-    // The name is unpredictable and the file is created exclusively: the process id alone is
-    // guessable, and `File::create` would truncate a link another user placed under that name
-    // before the rename. The counter is process-local (each process draws a distinct sequence)
-    // and the rest comes from OS-seeded hasher state, so another user cannot predict the name this
-    // attempt takes. No clock is read: this code also builds for wasm, where clocks trap.
-    static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let (temporary, mut file) = loop {
-        let attempt = ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let candidate = directory.join(format!(".gridcraft.{}.{}.{:x}.tmp", std::process::id(), attempt, unpredictable_bits()));
-        match create_temporary(&candidate).map_err(|e| format!("can't write {path}: {e}"))? {
-            Some(file) => break (candidate, file),
-            // A taken name means someone else holds it: draw the next sequence value and retry
-            // instead of truncating.
-            None => continue,
+    {
+        use rustix::fs::{AtFlags, Mode, OFlags, openat, statat};
+        use std::os::unix::fs::MetadataExt;
+        let existing = existing_access(target).map_err(|e| format!("can't write {path}: {e}"))?;
+        if existing.is_some() {
+            return Err(format!(
+                "can't write {path}: refusing in-place publication on this platform because the destination's access ACL cannot be preserved"
+            ));
         }
-    };
-    let written = (|| -> std::io::Result<()> {
-        file.write_all(bytes)?;
-        #[cfg(unix)]
-        apply_existing_access(&file, existing.as_ref())?;
-        file.sync_all()
-    })();
-    written.map_err(|e| {
-        let _ = std::fs::remove_file(&temporary);
-        format!("can't write {path}: {e}")
-    })?;
-    // A user who can write to this directory could have replaced the temporary with a link after
-    // it was created; publishing that name would rename their target over the workbook.
-    ensure_still_ours(&temporary, &file).map_err(|e| {
-        let _ = std::fs::remove_file(&temporary);
-        format!("can't write {path}: {e}")
-    })?;
-    #[cfg(unix)]
-    verify_destination_policy(target, existing.as_ref()).map_err(|e| {
-        let _ = std::fs::remove_file(&temporary);
-        format!("can't write {path}: {e}")
-    })?;
-    // Publish the fresh output with a platform no-replace move: unlike rename, it fails if another
-    // writer claimed the destination after our admission check, without requiring hard links
-    // (which FAT32/exFAT do not support on Windows).
-    let temp_path = tempfile::TempPath::try_from_path(temporary.clone()).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
-        format!("can't write {path}: {error}")
-    })?;
-    temp_path.persist_noclobber(target).map_err(|error| format!("can't write {path}: {}", error.error))
+        let parent = open_output_parent(directory).map_err(|e| format!("can't write {path}: {e}"))?;
+        let (staging, staging_name) = create_private_staging(&parent).map_err(|e| format!("can't write {path}: {e}"))?;
+        let discard = || discard_private_temporary(&staging, &parent, &staging_name);
+        let temp_fd = match openat(
+            &staging,
+            "out.tmp",
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_bits_truncate(0o600),
+        ) {
+            Ok(file) => file,
+            Err(error) => {
+                discard();
+                return Err(format!("can't write {path}: {error}"));
+            }
+        };
+        let mut file = std::fs::File::from(temp_fd);
+        let written = (|| -> std::io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })();
+        if let Err(error) = written {
+            discard();
+            return Err(format!("can't write {path}: {error}"));
+        }
+        let ours = file.metadata().map_err(|error| {
+            discard();
+            format!("can't write {path}: {error}")
+        })?;
+        let named = match statat(&staging, "out.tmp", AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(error) => {
+                discard();
+                return Err(format!("can't write {path}: {error}"));
+            }
+        };
+        if named.st_mode & 0o170000 != 0o100000 || named.st_dev != ours.dev() || named.st_ino != ours.ino() {
+            discard();
+            return Err(format!("can't write {path}: the temporary file was replaced before it could be published"));
+        }
+        if let Err(error) = verify_destination_policy(target, existing.as_ref()) {
+            discard();
+            return Err(format!("can't write {path}: {error}"));
+        }
+        if let Err(error) = rustix::fs::linkat(&staging, "out.tmp", &parent, file_name, AtFlags::empty()) {
+            discard();
+            return Err(format!("can't write {path}: {error}"));
+        }
+        discard();
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        if target.exists() {
+            return Err(format!(
+                "can't write {path}: refusing to replace an existing file on this platform because its access ACL cannot be preserved"
+            ));
+        }
+        // The name is unpredictable and the file is created exclusively: the process id alone is
+        // guessable, and `File::create` would truncate a link another user placed under that name
+        // before the rename. The counter is process-local (each process draws a distinct sequence)
+        // and the rest comes from OS-seeded hasher state, so another user cannot predict the name this
+        // attempt takes. No clock is read: this code also builds for wasm, where clocks trap.
+        static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let (temporary, mut file) = loop {
+            let attempt = ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let candidate = directory.join(format!(".gridcraft.{}.{}.{:x}.tmp", std::process::id(), attempt, unpredictable_bits()));
+            match create_temporary(&candidate).map_err(|e| format!("can't write {path}: {e}"))? {
+                Some(file) => break (candidate, file),
+                // A taken name means someone else holds it: draw the next sequence value and retry
+                // instead of truncating.
+                None => continue,
+            }
+        };
+        let written = (|| -> std::io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })();
+        written.map_err(|e| {
+            let _ = std::fs::remove_file(&temporary);
+            format!("can't write {path}: {e}")
+        })?;
+        // A user who can write to this directory could have replaced the temporary with a link after
+        // it was created; publishing that name would rename their target over the workbook.
+        ensure_still_ours(&temporary, &file).map_err(|e| {
+            let _ = std::fs::remove_file(&temporary);
+            format!("can't write {path}: {e}")
+        })?;
+        // Publish the fresh output with a platform no-replace move: unlike rename, it fails if another
+        // writer claimed the destination after our admission check, without requiring hard links
+        // (which FAT32/exFAT do not support on Windows).
+        let temp_path = tempfile::TempPath::try_from_path(temporary.clone()).map_err(|error| {
+            let _ = std::fs::remove_file(&temporary);
+            format!("can't write {path}: {error}")
+        })?;
+        temp_path.persist_noclobber(target).map_err(|error| format!("can't write {path}: {}", error.error))
+    }
 }
 
 /// Bits another user cannot predict, drawn from the OS-seeded hasher state.
@@ -905,7 +968,7 @@ fn unpredictable_bits() -> u64 {
 
 /// Fails when the name `temporary` no longer holds the file this process created, so a link
 /// planted in its place is never renamed over the workbook.
-#[cfg(all(unix, any(not(target_os = "linux"), test)))]
+#[cfg(all(unix, test))]
 fn ensure_still_ours(temporary: &std::path::Path, file: &std::fs::File) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
 
@@ -928,7 +991,7 @@ fn ensure_still_ours(_temporary: &std::path::Path, _file: &std::fs::File) -> std
 /// therefore start at `0600` and only ever inherit the target's own permissions. Creation is
 /// exclusive (`create_new`): `Ok(None)` means this attempt's unpredictable name is already taken,
 /// so the caller retries with another one instead of truncating it.
-#[cfg(all(unix, any(not(target_os = "linux"), test)))]
+#[cfg(all(unix, test))]
 fn create_temporary(temporary: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
     use std::os::unix::fs::OpenOptionsExt;
 
