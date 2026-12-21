@@ -371,11 +371,20 @@ fn validate_picture(cmd: &str, picture: &gridcraft_model::ChartPictureFill) -> R
         picture.clone().sanitized().ok_or_else(|| bad(cmd, "The picture is not a supported PNG, JPEG, GIF, BMP, TIFF, EMF or WMF image"))?;
     let Some(format) = image::ImageFormat::from_mime_type(&picture.mime) else { return Ok(()) };
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(picture.data.as_slice()), format);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(gridcraft_chart::MAX_PICTURE_SIDE);
-    limits.max_image_height = Some(gridcraft_chart::MAX_PICTURE_SIDE);
-    limits.max_alloc = Some(gridcraft_chart::MAX_PICTURE_DECODE_BYTES);
-    reader.limits(limits);
+    let limits = || {
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+        limits.max_image_height = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+        limits.max_alloc = Some(gridcraft_chart::MAX_PICTURE_DECODE_BYTES);
+        limits
+    };
+    reader.limits(limits());
+    let (w, h) = reader.into_dimensions().map_err(|_| bad(cmd, "The picture's pixels do not decode; the current fill was kept"))?;
+    if u64::from(w) * u64::from(h) > gridcraft_chart::MAX_PICTURE_PIXELS {
+        return Err(bad(cmd, "The picture has more pixels than a chart can render; the current fill was kept"));
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(picture.data.as_slice()), format);
+    reader.limits(limits());
     reader.decode().map_err(|_| bad(cmd, "The picture's pixels do not decode; the current fill was kept"))?;
     Ok(())
 }

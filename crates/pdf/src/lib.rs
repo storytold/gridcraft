@@ -1093,6 +1093,9 @@ impl Page {
     }
 
     fn image_rgba_with_reserve(&mut self, destination: Rect, rgba: &[u8], pixel_size: [u32; 2], reserve: u64) -> bool {
+        if self.full() {
+            return false;
+        }
         let Rect { x, y, width: w, height: h } = destination;
         let [pw, ph] = pixel_size;
         let px = pw as u64 * ph as u64;

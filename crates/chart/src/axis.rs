@@ -200,7 +200,9 @@ pub(crate) fn configured_scale(lo: f64, hi: f64, zero: bool, options: &gridcraft
     }
     // A logarithmic scale must stay positive after repairing a degenerate input range.
     if options.logarithmic {
-        scale.min = scale.min.max(f64::MIN_POSITIVE);
+        if !(scale.min.is_finite() && scale.min > 0.0) {
+            scale.min = f64::MIN_POSITIVE;
+        }
         if scale.max <= scale.min {
             scale.max = scale.min * 10.0;
         }
@@ -296,6 +298,14 @@ mod override_tests {
         let ticks = scale.ticks();
         assert!(ticks.len() <= 51, "the interval cap holds: {}", ticks.len());
         assert_eq!(ticks.last().copied(), Some(8.1e22), "the clamped final tick reaches the maximum");
+    }
+
+    #[test]
+    fn subnormal_positive_log_bounds_are_preserved() {
+        let options = ChartAxis { minimum: Some(1e-310), maximum: Some(2e-310), major_unit: Some(5e-311), logarithmic: true, ..Default::default() };
+        let scale = configured_scale(1.0, 10.0, true, &options);
+        assert_eq!(scale.min, 1e-310, "a positive subnormal minimum survives");
+        assert_eq!(scale.max, 2e-310);
     }
 
     #[test]
