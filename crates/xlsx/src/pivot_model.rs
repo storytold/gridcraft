@@ -1281,6 +1281,10 @@ fn without_comments(text: &str) -> String {
             let Some(end) = text[at..].find("-->").map(|i| at + i + 3) else { break };
             bytes[at..end].fill(b' ');
             at = end;
+        } else if text[at..].starts_with("<![CDATA[") {
+            let Some(end) = text[at..].find("]]>").map(|i| at + i + 3) else { break };
+            bytes[at..end].fill(b' ');
+            at = end;
         } else if text[at..].starts_with("<?") {
             let Some(end) = text[at..].find("?>").map(|i| at + i + 2) else { break };
             bytes[at..end].fill(b' ');
@@ -1299,18 +1303,16 @@ fn without_comments(text: &str) -> String {
 /// (eliets2, #3412).
 fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
     crate::xml::parse(text.as_bytes()).ok()?;
-    let open = text
-        .match_indices('<')
-        .find(|(at, _)| {
-            let rest = text.get(*at..).unwrap_or_default();
-            !rest.starts_with("<?") && !rest.starts_with("<!")
-        })?
-        .0;
-    let name_end = text.get(open + 1..)?.find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
-    let name = text.get(open + 1..open + 1 + name_end)?.to_string();
-    if let Some(at) = without_comments(&text).find(&format!("</{name}>")) {
-        text.insert_str(at, addition);
-        return Some(text);
+    let blind = without_comments(&text);
+    let open = blind.find('<')?;
+    let name_end = blind.get(open + 1..)?.find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
+    let name = blind.get(open + 1..open + 1 + name_end)?.to_string();
+    if let Some(start) = blind.find(&format!("</{name}")) {
+        let after = start + 2 + name.len();
+        if blind.get(after..).is_some_and(|rest| rest.trim_start().starts_with('>')) {
+            text.insert_str(start, addition);
+            return Some(text);
+        }
     }
     let blind = without_comments(&text);
     let at = blind.rfind("/>")?;

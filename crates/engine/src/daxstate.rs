@@ -554,6 +554,9 @@ impl Writes {
         let model = model.as_ref()?;
         let mut candidate = model.clone();
         candidate.measures.insert(change.at.min(candidate.measures.len()), measure.clone());
+        if !crate::cmd::dax::formula_references_resolve(&candidate, &measure.formula) {
+            return Some(self.formula_wait_blocker(change));
+        }
         if !crate::cmd::dax::introduces_measure_cycle(&candidate, name) {
             return None;
         }
