@@ -2380,6 +2380,33 @@ mod tests {
     }
 
     #[test]
+    fn rolling_back_a_closed_group_does_not_trim_a_swapped_recorder_buffer() {
+        let (path, dir) = write_model("closed-doc-swapped-buffer", SALES_MODEL);
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("dataModel.load", json!({"path": path.to_string_lossy()})).expect("load");
+        s.start_recording();
+        s.execute("dataModel.addMeasure", json!({"name": "Earlier", "formula": "1", "table": "Sales"})).expect("earlier accepted edit");
+        let earlier_buffer = s.recorder.take().expect("earlier buffer");
+        s.start_recording();
+        let token = s.group_begin("Action").expect("group");
+        s.execute("dataModel.addMeasure", json!({"name": "Action", "formula": "2", "table": "Sales"})).expect("action edit");
+        s.recorder = Some(earlier_buffer);
+        s.close_document(s.active_index());
+        s.group_rollback(token).expect("rollback after close");
+        let recording = s.stop_recording().expect("recording");
+        assert!(
+            recording.steps.iter().any(|step| step.id == "dataModel.addMeasure"),
+            "the earlier accepted step stays recorded: {:?}",
+            recording.steps
+        );
+        let names: Vec<&str> = recording.steps.iter().filter_map(|step| step.params.get("name").and_then(Json::as_str)).collect();
+        assert_eq!(names, vec!["Earlier"], "the swapped buffer keeps its earlier step and the action buffer is untouched");
+        assert!(s.dax_model.as_ref().is_some_and(|model| model.measure_index("Earlier").is_some() && model.measure_index("Action").is_none()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn rolling_back_a_closed_group_without_model_changes_keeps_later_model_steps() {
         use crate::{DocState, Trust};
         use gridcraft_model::Workbook;

@@ -1268,10 +1268,9 @@ impl Session {
                 // this buffer, cut through its end because only reverted Data Model steps are cut.
                 let current_generation = rec.mark().0;
                 let should_cut = match (g.recorded, g.recorded_end) {
-                    (Some((start_generation, _)), Some((end_generation, _))) => {
-                        current_generation == start_generation || current_generation == end_generation
-                    }
-                    (Some((start_generation, _)), None) => current_generation == start_generation,
+                    // Only the buffer active when the group began is the group's recording; a close
+                    // mark from another buffer does not authorize trimming that buffer's history.
+                    (Some((start_generation, _)), _) => current_generation == start_generation,
                     (None, Some((end_generation, _))) => current_generation == end_generation,
                     (None, None) => false,
                 };
