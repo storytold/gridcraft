@@ -55,8 +55,10 @@ fn alt_enter(h: &mut Harness) {
     h.run_steps(2);
 }
 
+/// Reads the layout after the harness has initialized its workbook-window identity.
 fn layout(h: &Harness) -> BarLayout {
-    BarLayout::get(&h.ctx)
+    let window = h.state().ui_window().expect("the harness has a workbook window");
+    BarLayout::get(&h.ctx, Some(window))
 }
 
 fn row_height(h: &Harness) -> f32 {

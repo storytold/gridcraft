@@ -118,9 +118,11 @@ pub struct UiState {
     pub system_theme: bool,
     pub ribbon_tab: String,
     pub ribbon_collapsed: bool,
+    /// Whether the current workbook window's formula bar is manually expanded. Like the ribbon
+    /// tab, this is parked in `WindowUi` when another window is drawn or activated.
     pub formula_bar_expanded: bool,
-    /// Lines the expanded formula bar shows: the height its bottom edge was last dragged to.
-    /// Expanding it again (the chevron, Ctrl+Shift+U) returns to that height.
+    /// Last height chosen by resizing a formula bar, in lines. All windows save this preference
+    /// and use it the next time their bar expands.
     pub formula_bar_lines: usize,
     pub status_bar: bool,
     /// Motion in the UI: the selection outline glides to a new selection (View ▸ Animations).
@@ -398,6 +400,9 @@ pub struct SheetApp {
     pub(crate) open_switch_windows: bool,
     /// The window whose interface state the per-window fields above hold (see [`WindowUi`]).
     ui_window: Option<u64>,
+    /// Height of this window's current expansion or drag preview. Before its first expansion
+    /// a restored window uses the saved preference.
+    formula_bar_live_lines: Option<usize>,
     /// The other windows' interface state, by window id.
     parked: HashMap<u64, WindowUi>,
     /// Each window is a native window of its own ([`doc_windows`] on the desktop): a window's

@@ -91,7 +91,7 @@ fn direct_editing_defaults_on_and_the_setting_keeps_other_entry_points() {
     assert_eq!(h.state().editor.as_ref().unwrap().text, "=C5");
     h.state_mut().cancel_edit();
     h.run_steps(2);
-    let layout = h.ctx.data(|data| data.get_temp::<BarLayout>(BarLayout::id())).unwrap();
+    let layout = BarLayout::get(&h.ctx, h.state().ui_window());
     click(&mut h, layout.field.left_center() + egui::vec2(16.0, 0.0));
     let editor = h.state().editor.as_ref().unwrap();
     assert!(editor.from_formula_bar);
