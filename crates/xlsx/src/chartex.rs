@@ -176,7 +176,9 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
     };
     let mut format = root.and_then(crate::chart::read_custom_format).unwrap_or_default();
     if let Some(root) = root {
-        format.legend_overlay = root.path(&["chart", "legend"]).is_some_and(|legend| legend.flag("overlay", false));
+        if let Some(legend) = root.path(&["chart", "legend"]) {
+            format.legend_overlay = legend.flag("overlay", false);
+        }
         crate::chart::merge_native_surface(&mut format.legend, root.path(&["chart", "legend", "spPr"]));
         crate::chart::merge_native_surface(&mut format.chart_area, root.child("spPr"));
         if let Some(plot) = root.path(&["chart", "plotArea"]) {

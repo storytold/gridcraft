@@ -376,3 +376,14 @@ fn a_point_only_label_override_keeps_the_master_switch_on() {
     assert!(back.data_labels, "the point override must keep the master switch on");
     assert_eq!(back.format.data_label_options.and_then(|o| o.points.get(&1).and_then(|p| p.show_value)), Some(true));
 }
+
+#[test]
+fn an_absent_native_legend_keeps_the_stored_overlay_setting() {
+    let mut ch = chart();
+    ch.legend = gridcraft_model::LegendPos::None;
+    ch.format.legend_overlay = true;
+    let xml = written(&ch);
+    assert!(!xml.contains("<c:legend>"), "a hidden legend is not written: {xml}");
+    let back = read(&xml);
+    assert!(back.format.legend_overlay, "the extension keeps the overlay placement for a later show");
+}

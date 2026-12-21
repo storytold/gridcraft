@@ -843,7 +843,9 @@ fn read_format(
             false,
         )
     });
-    format.legend_overlay = root.path(&["chart", "legend"]).is_some_and(|legend| bool_val(legend, "overlay"));
+    if let Some(legend) = root.path(&["chart", "legend"]) {
+        format.legend_overlay = bool_val(legend, "overlay");
+    }
     merge_native_surface_with(&mut format.legend, root.path(&["chart", "legend", "spPr"]), pictures);
     let axis_ids: Vec<(&El, Option<&str>)> =
         plot.children.iter().filter(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx")).map(|a| (a, a.child_val("axId"))).collect();
