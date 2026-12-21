@@ -213,7 +213,7 @@ impl Scan {
                 }
             }
         }
-        if !matches!(word.as_str(), "export" | "default" | "async") {
+        if !matches!(word.as_str(), "export" | "default" | "async" | "break" | "continue" | "return" | "throw" | "debugger") {
             self.statement_start = false;
         }
         self.prev_word = word.clone();

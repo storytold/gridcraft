@@ -493,12 +493,19 @@ pub(super) fn validation_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Checks typed input against the validation of a cell. `Ok(None)` = valid.
 pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
-    check_validation_rule(wb, sheet, at, input, true)
+    check_validation_rule(wb, sheet, at, input, true, false)
 }
 
 /// [`check_validation`], with `honour_alert` false for scans (Circle Invalid Data) that must
 /// evaluate the criterion even when the person turned alerts off.
-pub fn check_validation_rule(wb: &Workbook, sheet: usize, at: CellRef, input: &str, honour_alert: bool) -> Option<(Validation, String)> {
+pub fn check_validation_rule(
+    wb: &Workbook,
+    sheet: usize,
+    at: CellRef,
+    input: &str,
+    honour_alert: bool,
+    marked: bool,
+) -> Option<(Validation, String)> {
     let sh = wb.sheet(sheet)?;
     let dv = sh.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(at)))?;
     if dv.kind == ValidationKind::Any || (honour_alert && !dv.show_error) {
@@ -528,7 +535,7 @@ pub fn check_validation_rule(wb: &Workbook, sheet: usize, at: CellRef, input: &s
     let num = |f: &str| eval(f).to_number().ok();
     // The scan marks text with the text marker to keep its type; list and length rules compare
     // the unmarked content.
-    let plain = input.strip_prefix('\'').unwrap_or(input);
+    let plain = if marked { input.strip_prefix('\'').unwrap_or(input) } else { input };
     let ok = match dv.kind {
         // The list is the one the dropdown showed before the entry, as in Excel: a source that takes
         // in the cell itself (`=$A1:$A2` on A2:A3 is A2:A3 at A3) doesn't list the value being typed.
@@ -632,9 +639,10 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
                 let value = sh.value(c);
                 let text = match &value {
                     gridcraft_core::Value::Text(text) => format!("'{text}"),
+                    gridcraft_core::Value::Number(n) => n.to_string(),
                     other => other.display(),
                 };
-                if !text.is_empty() && check_validation_rule(&d.wb, sheet, c, &text, false).is_some() {
+                if !text.is_empty() && check_validation_rule(&d.wb, sheet, c, &text, false, true).is_some() {
                     bad_cells.push(c.a1());
                 }
             }

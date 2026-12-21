@@ -267,8 +267,14 @@ pub(crate) fn execute_call(s: &mut Session, method: &str, params: &Json) -> Resu
         }
         "Range.getFormula" => {
             let info = range_info(s, params)?;
-            let f = cell_value(&info, "formulas");
-            Ok(if f.is_null() { Json::String(String::new()) } else { f })
+            let formulas = formulas_with_values(&info);
+            Ok(formulas
+                .as_array()
+                .and_then(|rows| rows.first())
+                .and_then(|row| row.as_array())
+                .and_then(|cells| cells.first())
+                .cloned()
+                .unwrap_or_else(|| Json::String(String::new())))
         }
         "Range.getFormulas" => {
             let info = range_info(s, params)?;
