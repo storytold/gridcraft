@@ -1647,6 +1647,13 @@ fn data_model_pivot_tables_without_the_model_are_kept_as_plain_cells() {
             w.iter().any(|w| w.contains("1 PivotTable cache(s) on the workbook's Data Model were dropped") && w.contains("plain cells")),
             "{w:?}"
         );
+        if too_large {
+            // A model the keep budget refused is recorded as dropped: saving must refuse rather
+            // than write the workbook without its data model.
+            let err = write_xlsx(&wb).expect_err("a model the budget dropped must refuse the save");
+            assert!(matches!(&err, crate::IoError::DroppedPart { part, .. } if part == "xl/model/item.data"), "{err:?}");
+            continue;
+        }
         let u = Unpacked::new(&write_xlsx(&wb).unwrap());
         u.assert_valid();
         assert!(!u.parts.contains_key("xl/model/item.data"));
@@ -1663,7 +1670,9 @@ fn data_model_pivot_tables_without_the_model_are_kept_as_plain_cells() {
 fn pivot_tables_naming_their_cache_by_id_go_with_a_dropped_cache() {
     // No connections part: both caches are dropped, and the tables that name them only by
     // `cacheId` must not stay behind with an id the workbook no longer lists.
-    let (wb, _) = read_xlsx(&conn_pivot_package(ConnPkg { connections: false, table_rels: false, ..CONN_PKG })).unwrap();
+    // No model part either: nothing would be lost, so the workbook can be saved (the guard on a
+    // lost model is covered by `connection_pivot_tables_need_their_connections`).
+    let (wb, _) = read_xlsx(&conn_pivot_package(ConnPkg { connections: false, model_part: false, table_rels: false, ..CONN_PKG })).unwrap();
     let u = Unpacked::new(&write_xlsx(&wb).unwrap());
     u.assert_valid();
     for sheet in ["Report", "More"] {
@@ -1696,19 +1705,17 @@ fn connection_pivot_tables_need_their_connections() {
     let (blocked, rep) = read_xlsx(&conn_pivot_package(ConnPkg { connections_blocked: true, ..CONN_PKG })).unwrap();
     assert!(rep.warnings.iter().any(|w| w.contains("Data Model was dropped")), "{:?}", rep.warnings);
     assert!(rep.warnings.iter().any(|w| w.contains("2 PivotTable cache(s)") && w.contains("connections were not kept")), "{:?}", rep.warnings);
-    for (wb, all_gone) in [(none, true), (blocked, true), (missing, false)] {
-        let u = Unpacked::new(&write_xlsx(&wb).unwrap());
-        u.assert_valid();
-        assert!(written_pivot_tables(&u, "Report").is_empty());
-        assert!(u.text(&sheet_part(&u, "Report")).contains("<v>5</v>"));
-        if all_gone {
-            assert!(written_pivot_tables(&u, "More").is_empty());
-            assert!(written_pivot_caches(&u).is_empty());
-            assert!(!u.parts.contains_key("xl/model/item.data"));
-        } else {
-            assert_eq!(written_pivot_tables(&u, "More").len(), 1);
-        }
+    // Where the package held a Data Model and the reader lost it (no connections part, or one it
+    // could not keep), saving refuses: the model and its PivotTables would silently go.
+    for wb in [none, blocked] {
+        let err = write_xlsx(&wb).expect_err("a lost Data Model must refuse the save");
+        assert!(matches!(&err, crate::IoError::DroppedPart { part, .. } if part == "xl/model/item.data"), "{err:?}");
     }
+    let u = Unpacked::new(&write_xlsx(&missing).unwrap());
+    u.assert_valid();
+    assert!(written_pivot_tables(&u, "Report").is_empty());
+    assert!(u.text(&sheet_part(&u, "Report")).contains("<v>5</v>"));
+    assert_eq!(written_pivot_tables(&u, "More").len(), 1);
 }
 #[test]
 fn modelled_form_controls_join_kept_ones_in_one_controls_element() {

@@ -247,8 +247,10 @@ impl KeptReader {
                 Ok(()) => cx.warn("the workbook's Data Model is kept for saving as it is; it can't be viewed, edited or refreshed here"),
                 Err(why) => {
                     cx.warn(format!("the workbook's Data Model was dropped: {why}"));
-                    // Saving would lose the model and every PivotTable built on it: refuse.
-                    if connections {
+                    // Saving would lose the model and every PivotTable built on it: refuse. A
+                    // dangling relationship names a part the package never held, so nothing was
+                    // lost there ("is missing") and no drop is recorded.
+                    if cx.pkg.has(&r.target) {
                         self.dropped_model = Some(gridcraft_model::preserved::DroppedPart { name: r.target.clone(), size: None, reason: why });
                     }
                 }
