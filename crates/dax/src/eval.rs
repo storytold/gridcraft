@@ -233,9 +233,9 @@ impl FilterContext {
                 })
                 .collect();
             if projected.is_empty() {
-                if intersection {
-                    // An empty intersection is a valid empty selection; drop the proof so a
-                    // later comparison on another coordinate cannot reject it.
+                // An empty replacement (no value matches anywhere) or an empty KEEPFILTERS
+                // intersection is a valid empty selection, not a widening; drop the proof.
+                if intersection || keys.is_empty() {
                     tuple_filter.columns.clear();
                     tuple_filter.tuples.clear();
                     continue;
@@ -2236,6 +2236,7 @@ impl<'a> Evaluator<'a> {
                 for (key, state) in narrowed.relationships {
                     filters.relationships.insert(key, state);
                 }
+                filters.sibling_columns.extend(narrowed.sibling_columns);
                 for tuple in narrowed.tuple_filters {
                     if !filters.tuple_filters.contains(&tuple) {
                         filters.tuple_filters.push(tuple);
@@ -2327,6 +2328,15 @@ impl<'a> Evaluator<'a> {
                     };
                     let Some(model_column) = model_column else { continue };
                     let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
+                    let keys = if filters.sibling_columns.contains(&(table_index, model_column)) {
+                        match filters.filters.get(&(table_index, model_column)) {
+                            Some(existing) => fold_intersect(existing, &keys),
+                            None => keys,
+                        }
+                    } else {
+                        keys
+                    };
+                    filters.sibling_columns.insert((table_index, model_column));
                     filters.set(table_index, model_column, keys);
                     filters.sibling_columns.insert((table_index, model_column));
                 }
@@ -2758,23 +2768,10 @@ fn contains_time_intelligence(expr: &BoundExpr) -> bool {
     match expr {
         BoundExpr::Call { spec, args } => {
             let name = spec.name.to_ascii_uppercase();
-            let date_window = [
-                "DATES",
-                "PREVIOUS",
-                "NEXT",
-                "STARTOF",
-                "ENDOF",
-                "SAMEPERIODLASTYEAR",
-                "PARALLELPERIOD",
-                "DATEADD",
-                "FIRSTDATE",
-                "LASTDATE",
-                "OPENINGBALANCE",
-                "CLOSINGBALANCE",
-                "TOTAL",
-            ]
-            .iter()
-            .any(|prefix| name.starts_with(prefix));
+            let date_window =
+                ["DATES", "PREVIOUS", "NEXT", "STARTOF", "ENDOF", "SAMEPERIODLASTYEAR", "PARALLELPERIOD", "DATEADD", "FIRSTDATE", "LASTDATE"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix));
             (spec.category == crate::functions::FunctionCategory::TimeIntelligence && date_window) || args.iter().any(contains_time_intelligence)
         }
         BoundExpr::Unary { expr, .. } => contains_time_intelligence(expr),

@@ -471,6 +471,19 @@ fn table_filters_keep_restrictions_on_unemitted_columns() {
 }
 
 #[test]
+fn a_comparison_matching_no_value_is_an_empty_selection() {
+    // The comparison selects no value anywhere; the tuple proof must be dropped rather than
+    // reject the empty result.
+    let model = relationship_model();
+    let count = eval_scalar_in(
+        &model,
+        r#"CALCULATE(COUNTROWS(Sales), TREATAS(DATATABLE("P", INTEGER, "A", INTEGER, {{1, 10}, {2, 20}}), Sales[ProductId], Sales[Amount]), Sales[Amount] = 99)"#,
+    )
+    .expect("an empty comparison is a valid empty selection");
+    assert_eq!(count.to_number(), Some(0.0));
+}
+
+#[test]
 fn keepfilters_allows_an_empty_disjoint_intersection() {
     // KEEPFILTERS intersects a disjoint Amount filter with the same-calculation proof; the
     // intersection is empty, which is a valid result rather than a tuple-membership error.
