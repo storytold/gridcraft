@@ -9,6 +9,15 @@ use serde_json::{Map, Value as Json, json};
 /// A path from a root (`workbook`, `document`, `settings`) to an object: the steps of
 /// `gridcraft_plugin::office::Step` as JSON (`{"p": "worksheets"}`, `{"m": "getItem", "a": ["S"]}`).
 /// A table name a proxy was found under, when it is one: `…tables.getItem("Sales")` → `Sales`.
+fn renamed_worksheet(path: &[Json]) -> Option<String> {
+    let last = path.last()?;
+    let parent = path.len().checked_sub(2).and_then(|i| path.get(i))?;
+    if last.get("m").and_then(Json::as_str) != Some("getItem") || parent.get("p").and_then(Json::as_str) != Some("worksheets") {
+        return None;
+    }
+    last.get("a")?.get(0)?.as_str().map(str::to_string)
+}
+
 fn renamed_table(path: &[Json]) -> Option<String> {
     let last = path.last()?;
     let parent = path.len().checked_sub(2).and_then(|i| path.get(i))?;
@@ -183,6 +192,9 @@ pub struct Ctx {
     next_rename_id: u64,
     /// Table names a proxy follows after a rename.
     renames: Vec<(String, String)>,
+    /// Worksheet names a proxy follows after a rename (worksheet identity is the shared id, but
+    /// the bridge paths carry the written name).
+    sheet_renames: Vec<(String, String)>,
     cache: HashMap<String, Map<String, Json>>,
 }
 
@@ -240,6 +252,22 @@ impl Ctx {
         let epoch = self.next_rename_id;
         let mut p = path.to_vec();
         for i in 0..p.len() {
+            if i > 0 && p[i - 1].get("p").and_then(Json::as_str) == Some("worksheets") && p[i].get("m").and_then(Json::as_str) == Some("getItem") {
+                if let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) {
+                    let mut current = name.clone();
+                    for (from, to) in &self.sheet_renames {
+                        if from.eq_ignore_ascii_case(&current) {
+                            current = to.clone();
+                        }
+                    }
+                    if current != name
+                        && let Some(args) = p[i].get_mut("a").and_then(|a| a.as_array_mut())
+                    {
+                        args[0] = json!(current);
+                    }
+                }
+                continue;
+            }
             if i == 0 || p[i - 1].get("p").and_then(Json::as_str) != Some("tables") {
                 continue;
             }
@@ -263,6 +291,12 @@ impl Ctx {
         let path = path.as_slice();
         let at = self.queue.len();
         let mut renamed_to = None;
+        if prop == "name"
+            && let Some(old) = renamed_worksheet(path)
+            && let Some(new) = value.as_str().filter(|n| !n.is_empty())
+        {
+            self.sheet_renames.push((old, new.to_string()));
+        }
         if prop == "name"
             && let Some(old) = renamed_table(path)
             && let Some(new) = value.as_str().filter(|n| !n.is_empty())
@@ -525,6 +559,22 @@ impl Ctx {
         let mut p = path.to_vec();
         let renamed = !self.rename_history.is_empty() || !self.rename_log.is_empty();
         for i in 0..p.len() {
+            if i > 0 && p[i - 1].get("p").and_then(Json::as_str) == Some("worksheets") && p[i].get("m").and_then(Json::as_str) == Some("getItem") {
+                if let Some(name) = p[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) {
+                    let mut current = name.clone();
+                    for (from, to) in &self.sheet_renames {
+                        if from.eq_ignore_ascii_case(&current) {
+                            current = to.clone();
+                        }
+                    }
+                    if current != name
+                        && let Some(args) = p[i].get_mut("a").and_then(|a| a.as_array_mut())
+                    {
+                        args[0] = json!(current);
+                    }
+                }
+                continue;
+            }
             if i == 0 || p[i - 1].get("p").and_then(Json::as_str) != Some("tables") {
                 continue;
             }

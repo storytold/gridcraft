@@ -1168,6 +1168,11 @@ impl LiveClient {
     }
 
     /// The person pressed Save: the room saves now.
+    /// Whether the active workbook is the document this live session joined.
+    pub fn is_joined_active(&self, s: &Session) -> bool {
+        self.doc.is_some_and(|uid| s.active().is_some_and(|d| d.uid == uid))
+    }
+
     pub fn save_now(&mut self) {
         if self.cfg.view_only {
             self.notice("warning", "You can view this workbook, not save it");

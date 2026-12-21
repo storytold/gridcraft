@@ -232,10 +232,18 @@ impl Live {
             client.start(&mut app.session, ms);
         }
         if self.close_asked.take() {
-            client.close(&mut app.session, true);
+            if client.is_joined_active(&app.session) {
+                client.close(&mut app.session, true);
+            } else {
+                app.message = Some(("GridCraft".into(), "Only the workbook joined through craft-live can be closed here.".into()));
+            }
         }
         if self.save_asked.take() {
-            client.save_now();
+            if client.is_joined_active(&app.session) {
+                client.save_now();
+            } else {
+                app.message = Some(("GridCraft".into(), "Only the workbook joined through craft-live can be saved to Nextcloud.".into()));
+            }
         }
         let changed = client.poll(&mut app.session, ms);
         let actions = client.take_actions();
