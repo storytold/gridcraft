@@ -781,10 +781,8 @@ fn reapplying_a_pivot_clears_a_previous_number_format() {
 fn location_inference_includes_a_leading_top_subtotal() {
     let mut spec = spec();
     spec.row_fields = vec![field("Sales", "Region"), field("Products", "Category")];
-    spec.row_members = vec![
-        vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())],
-        vec![ModelPivotScalar::Text("Widget".into())],
-    ];
+    spec.row_members =
+        vec![vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())], vec![ModelPivotScalar::Text("Widget".into())]];
     spec.column_fields.clear();
     spec.column_members.clear();
     spec.filters.clear();
