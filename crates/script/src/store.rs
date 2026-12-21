@@ -36,6 +36,12 @@ pub struct ScriptRecord {
 }
 
 impl ScriptRecord {
+    /// The revision a Save/Export precondition compares: a nonzero content revision, or the
+    /// legacy `modified` timestamp when an old record has none.
+    pub fn revision_token(&self) -> u64 {
+        if self.revision != 0 { self.revision } else { self.modified }
+    }
+
     /// A record for a new script.
     pub fn new(id: impl Into<String>, name: impl Into<String>, code: impl Into<String>, now: u64) -> Self {
         ScriptRecord { id: id.into(), name: name.into(), code: code.into(), created: now, modified: now, revision: now, osts: None, osts_file: false }
@@ -452,7 +458,7 @@ impl ScriptStore {
                     return Err(StoreError::Invalid("the selected script no longer exists; save it under a new name".into()));
                 };
                 if let Some(modified) = expected_modified
-                    && loaded.revision.max(loaded.modified) != modified
+                    && loaded.revision_token() != modified
                 {
                     return Err(StoreError::Invalid("the script changed in another window; reload it before saving".into()));
                 }
