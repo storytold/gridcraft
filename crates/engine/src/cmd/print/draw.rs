@@ -193,7 +193,7 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 let (px, py) = xf.p(*cx, *cy);
                 pg.circle(px, py, r * k, fill.map(blend), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
             }
-            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback, decorative: _ } => {
+            Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback, decorative } => {
                 // The PDF backend clips rectangles only, so a polygon mask is baked into the
                 // picture's alpha plane at print resolution; note it once per chart.
                 if clip.as_ref().is_some_and(|c| c.len() >= 3) && !clip_note {
@@ -202,7 +202,8 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                     );
                     clip_note = true;
                 }
-                draw_chart_picture(pg, xf, (*x, *y, *w, *h), data, mime, *alpha, *source, clip.as_deref(), *fallback, &mut pictures);
+                let optional = *decorative || fallback.is_some();
+                draw_chart_picture(pg, xf, (*x, *y, *w, *h), data, mime, *alpha, *source, clip.as_deref(), *fallback, optional, &mut pictures);
             }
             Prim::Text { x, y, text, size, color, bold, format, align, valign, rotation, .. } => {
                 // The outer shadow and glow are pre-expanded into text copies by the chart
@@ -297,6 +298,7 @@ fn draw_chart_picture(
     source: Option<[f32; 4]>,
     clip: Option<&[[f32; 2]]>,
     fallback: Option<[u8; 4]>,
+    optional: bool,
     cache: &mut PictureCache,
 ) {
     let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 };
@@ -318,7 +320,14 @@ fn draw_chart_picture(
     if let Some(poly) = clip.filter(|c| c.len() >= 3 && c.iter().all(|p| p[0].is_finite() && p[1].is_finite())) {
         mask_picture_to_polygon(&mut rgba, pw, ph, (x, y, w, h), poly);
     }
-    if pg.image_rgba_chart(Rect::new(px, py, dw, dh), &rgba, [pw, ph]) {
+    // Genuine picture fills are content, not optional decoration: they may use the full document
+    // image room. Generated effects stay on the worksheet-reserved path.
+    let admitted = if optional {
+        pg.image_rgba_chart(Rect::new(px, py, dw, dh), &rgba, [pw, ph])
+    } else {
+        pg.image_rgba(Rect::new(px, py, dw, dh), &rgba, [pw, ph])
+    };
+    if admitted {
         return;
     }
     // The document image budget rejected a replacement-filter mark. Its solid fallback keeps a

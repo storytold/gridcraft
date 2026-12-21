@@ -82,7 +82,7 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
         let mut defs = String::from("<defs>");
         for (i, (data, mime)) in pictures.iter().enumerate() {
             let b64_len = data.len().div_ceil(3).saturating_mul(4);
-            if out.len().saturating_add(defs.len()).saturating_add(b64_len).saturating_add(512) > budget {
+            if out.len().saturating_add(defs.len()).saturating_add(b64_len) > budget {
                 return None;
             }
             let _ = write!(
