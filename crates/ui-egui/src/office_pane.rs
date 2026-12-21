@@ -330,9 +330,14 @@ fn event(app: &mut SheetApp, key: &str, msg: &Json) -> bool {
             send_calls(app);
         }
         // The host posts this when an existing view loads a different document: its Office.js
-        // handler is gone until the new page reports `ready`.
+        // handler is gone until the new page reports `ready`. Replies queued for the old document
+        // must not be delivered to the new page, whose request counter starts again.
         "navigated" => {
             app.office.ready.remove(key);
+            app.office.calls.retain(|c| c.key != key);
+            if let Some(host) = app.services.office.as_mut() {
+                host.discard_messages(key);
+            }
         }
         "functionDone" => {
             let id = msg.get("call").and_then(Json::as_u64);

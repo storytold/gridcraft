@@ -1540,7 +1540,19 @@ pub fn discover_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(root) else { continue };
-        let mut dirs: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| discoverable_plugin(p)).collect();
+        let entries: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        // An install interrupted after moving the old folder aside leaves `.replaced-<id>-<pid>`;
+        // restore it when the published folder is missing, so discovery still finds the last
+        // accepted plugin.
+        for path in &entries {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            let Some(rest) = name.strip_prefix(".replaced-") else { continue };
+            let Some((id, _pid)) = rest.rsplit_once('-') else { continue };
+            if !id.is_empty() && !root.join(id).exists() {
+                let _ = std::fs::rename(path, root.join(id));
+            }
+        }
+        let mut dirs: Vec<PathBuf> = entries.iter().filter(|p| discoverable_plugin(p)).cloned().collect();
         dirs.sort();
         out.extend(dirs);
     }
