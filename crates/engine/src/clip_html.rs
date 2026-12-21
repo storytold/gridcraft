@@ -103,6 +103,8 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
         }
     }
     grid.finish(&mut cell);
+    // A `<tr>` styled `mso-xlrowspan` also stands for its blank rows when it is the last row.
+    grid.open_blank_rows();
     grid.rows
 }
 
@@ -119,8 +121,9 @@ fn xl_row_span(attrs: &str) -> usize {
     const KEY: &str = "mso-xlrowspan";
     let Some(style) = attr(attrs, "style") else { return 1 };
     // Only a declaration whose whole name is `mso-xlrowspan` counts: `--x-mso-xlrowspan: 5` does not.
-    let Some(value) = style.split(';').find_map(|decl| {
-        let (name, value) = decl.split_once(':')?;
+    // A `;` or `:` inside a quoted value (`font-family:'a;b'`) does not end a declaration or name one.
+    let Some(value) = unquoted_pieces(style, ';').find_map(|decl| {
+        let (name, value) = unquoted_split_once(decl, ':')?;
         name.trim().eq_ignore_ascii_case(KEY).then_some(value)
     }) else {
         return 1;
@@ -132,6 +135,42 @@ fn xl_row_span(attrs: &str) -> usize {
     }
     // A count past `usize` is still a count: it clamps to the sheet's height.
     count.parse::<usize>().unwrap_or(MAX_ROW_SPAN).clamp(1, MAX_ROW_SPAN)
+}
+
+/// The pieces of `s` cut at each `sep` that is outside a quoted value.
+fn unquoted_pieces(s: &str, sep: char) -> std::vec::IntoIter<&str> {
+    let mut pieces = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, c) if c == sep => {
+                pieces.push(s.get(start..i).unwrap_or_default());
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    pieces.push(s.get(start..).unwrap_or_default());
+    pieces.into_iter()
+}
+
+/// Splits `s` at its first `sep` that is outside a quoted value.
+fn unquoted_split_once(s: &str, sep: char) -> Option<(&str, &str)> {
+    let mut quote: Option<char> = None;
+    for (i, c) in s.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, c) if c == sep => return Some((s.get(..i)?, s.get(i + c.len_utf8()..)?)),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A cell whose closing tag hasn't been seen yet.
@@ -152,7 +191,7 @@ struct Grid {
     covered_until: Vec<usize>,
     /// The row or cell budget ran out: nothing more is read.
     full: bool,
-    /// Blank rows the last `<tr>` still stands for (`mso-xlrowspan`), opened before the next one.
+    /// Blank rows the last `<tr>` still stands for (`mso-xlrowspan`), opened before the next row or at the table's end.
     blank_rows: usize,
 }
 
@@ -167,18 +206,27 @@ impl Grid {
     /// Opens a new row, after the blank rows the previous one stood for, or marks the grid full
     /// when the pasted text has no more rows.
     fn start_row(&mut self) {
-        for _ in 0..std::mem::take(&mut self.blank_rows) {
-            if self.rows.len() >= self.max_rows {
-                self.full = true;
-                return;
-            }
-            self.rows.push(Vec::new());
+        if !self.open_blank_rows() {
+            return;
         }
         if self.rows.len() >= self.max_rows {
             self.full = true;
         } else {
             self.rows.push(Vec::new());
         }
+    }
+
+    /// Opens the blank rows the last `<tr>` still stands for; false (and the grid marked full)
+    /// when the pasted text has no room for them.
+    fn open_blank_rows(&mut self) -> bool {
+        for _ in 0..std::mem::take(&mut self.blank_rows) {
+            if self.rows.len() >= self.max_rows {
+                self.full = true;
+                return false;
+            }
+            self.rows.push(Vec::new());
+        }
+        true
     }
 
     /// Appends one cell to the current row; false when the row or the cell budget is used up.
@@ -520,6 +568,25 @@ mod tests {
         // The real declaration still counts when a lookalike comes first.
         let html = "<table><tr style='--my-mso-xlrowspan:9;mso-xlrowspan:2'><td>a</td></tr><tr><td>b</td></tr></table>";
         assert_eq!(table_cells(html, 10, 1).len(), 3);
+    }
+
+    #[test]
+    fn a_row_span_on_the_last_row_still_stands_for_its_blank_rows() {
+        // The table ends on a row styled `mso-xlrowspan:3`: it is three rows, its own and two blank.
+        let html = "<table><tr><td>one</td></tr><tr style='mso-xlrowspan:3'><td>two</td></tr></table>";
+        let first: Vec<&str> = table_cells(html, 10, 1).iter().map(|r| r.first().map_or("", |c| c.text.as_str())).collect();
+        assert_eq!(first, ["one", "two", "", ""]);
+        // The same when the last row has no cell at all, and the sheet's height still bounds it.
+        let html = "<table><tr><td>one</td></tr><tr style='mso-xlrowspan:2'></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 3);
+        assert_eq!(table_cells(html, 2, 1).len(), 2);
+    }
+
+    #[test]
+    fn a_quoted_semicolon_does_not_end_a_style_declaration() {
+        // The `;` inside `'a;mso-xlrowspan:7'` is part of one value; the real declaration after it counts.
+        let html = "<table><tr style=\"content:'a;mso-xlrowspan:7'; mso-xlrowspan:3\"><td>a</td></tr><tr><td>b</td></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 4);
     }
 
     #[test]
