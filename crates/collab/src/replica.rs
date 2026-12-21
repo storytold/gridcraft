@@ -1469,6 +1469,12 @@ impl Replica {
             let Some(i) = ready else { break };
             let h = self.held.remove(i);
             self.held_bytes = self.held_bytes.saturating_sub(h.len());
+            if self.validate_metadata(&h).is_err() {
+                // The predecessor changed what the held update would do to meta; keep the
+                // clocks as a gap rather than releasing an unsupported schema into the doc.
+                self.repair.merge(end_clocks(&h));
+                continue;
+            }
             if let Ok(u) = Update::decode_v1(&h)
                 && let Err(e) = self.integrate(u)
             {

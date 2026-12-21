@@ -592,6 +592,7 @@ fn restore_before_host(s: &mut Session, baseline: &Option<HostBaseline>, setting
 /// (the batch is one atomic step on the active workbook's baseline).
 fn forbidden_batch_command(id: &str) -> bool {
     id.starts_with("plugins.")
+        || id.starts_with("file.export")
         || matches!(
             id,
             "edit.undo"
@@ -622,12 +623,14 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     // and its answer's commands are one step (below).
     let before_host = s.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone(), d.undo.len(), d.redo.clone()));
     let settings_before = super::office::backup_settings(s, plugin);
+    let tokens_before = super::office::token_store_snapshot();
     let journal_at = s.journal.len();
     let ctx = context(s);
     let reply = gridcraft_plugin::run_command_with(plugin, command, params, ctx, &mut |m, p| super::developer::host_call(s, plugin, m, p));
     s.journal.truncate(journal_at);
     if reply.is_err() {
         restore_before_host(s, &before_host, &settings_before);
+        super::office::restore_token_store(tokens_before.clone());
     }
     let reply = reply.map_err(|e| bad(ID, e))?;
     // A file the plugin asks to open must be one GridCraft can open; otherwise the command fails
@@ -636,6 +639,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         && let Err(e) = check_open(o)
     {
         restore_before_host(s, &before_host, &settings_before);
+        super::office::restore_token_store(tokens_before.clone());
         return Err(bad(ID, format!("{plugin} › {command}: {e}")));
     }
     // An Office add-in's command opens its task pane or calls its function: nothing runs here.
@@ -653,6 +657,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     }
     if let Some((id, _)) = reply.commands.iter().find(|(id, _)| forbidden_batch_command(id)) {
         restore_before_host(s, &before_host, &settings_before);
+        super::office::restore_token_store(tokens_before.clone());
         return Err(bad(ID, format!("a plugin command can't run `{id}`")));
     }
     // The engine commands run as one step: their own undo and journal entries are dropped (this

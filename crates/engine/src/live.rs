@@ -276,8 +276,8 @@ impl LiveConfig {
     pub fn from_json(v: &Json) -> Result<LiveConfig, String> {
         let s = |k: &str| v.get(k).and_then(Json::as_str).map(str::trim).unwrap_or("").to_string();
         let ws = s("ws");
-        if !(ws.starts_with("ws://") || ws.starts_with("wss://")) {
-            return Err("`ws` isn't a WebSocket URL".into());
+        if !ws.starts_with("wss://") {
+            return Err("`ws` must be a wss:// URL; plaintext ws:// would expose the session token".into());
         }
         let room = clip(&s("room"), 256);
         if room.is_empty() {
@@ -311,12 +311,12 @@ impl LiveConfig {
         let seed = seed && !view_only;
         let file = s("file");
         let api = s("api").trim_end_matches('/').to_string();
-        let http = |u: &str| u.starts_with("http://") || u.starts_with("https://");
-        if seed && !http(&file) {
-            return Err("`file` isn't an http(s) URL".into());
+        let https = |u: &str| u.starts_with("https://");
+        if seed && !https(&file) {
+            return Err("`file` must be an https:// URL; plaintext transfers expose the file".into());
         }
-        if !api.is_empty() && !http(&api) {
-            return Err("`api` isn't an http(s) URL".into());
+        if !api.is_empty() && !https(&api) {
+            return Err("`api` must be an https:// URL; plaintext transfers expose the session token".into());
         }
         let name = {
             let n = clip(&s("name"), 255);
