@@ -59,7 +59,7 @@ craft-mcp-server = { git = "https://github.com/alosslessdev/craft-libs", rev = "
 # (`craft-automation`, features `agents` and `ui`).
 craft-control = { git = "https://github.com/alosslessdev/craft-libs", rev = "55c127ba790beb161659d9a84a2b47c86668d65f", version = "0.1.0" }
 craft-automation = { git = "https://github.com/alosslessdev/craft-libs", rev = "55c127ba790beb161659d9a84a2b47c86668d65f", version = "0.1.0" }
-craft-nightly = { git = "https://github.com/alosslessdev/craft-libs", rev = "55c127ba790beb161659d9a84a2b47c86668d65f", version = "0.1.0" }
+craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "1f6c3a21f85ed96f8fd4ddd5a959d4e1edbedb24", version = "0.1.0" }
 
 # foundation
 thiserror = "2"
@@ -155,4 +155,4 @@ egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev
 eframe = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }
 egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }
 egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }
-winit = { git = "https://github.com/storytold/winit.git", rev = "60d49bec0ab21a0f085dd0f89587771d42fdeda4" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
