@@ -511,6 +511,9 @@ impl Scan {
     }
 
     fn close(&mut self, c: char, line: u32, column: u32) -> Result<(bool, bool), SyntaxError> {
+        // End the word before the closing delimiter changes the binding depth: an `of` that is
+        // the binding (`{a: of}`) must be read while its destructuring pattern is still open.
+        self.end_word();
         let Some(top) = self.open.pop() else {
             return Err(SyntaxError::new(format!("`{c}` closes nothing"), line, column));
         };
@@ -663,6 +666,7 @@ mod tests {
         // A property named `const`, an empty binding pattern, and a destructured `of`.
         assert!(check("function main(){ for (obj.const of [of / 2]) {} }").is_ok());
         assert!(check("function main(){ for (const [] of [[of / 2]]) {} }").is_ok());
+        assert!(check("function main(){ for (const {a: of} of /\"/.exec(\"x\") || []) {} }").is_ok());
         // An object initializer closes an expression, so the next line's function is a declaration.
         assert!(check("const x = {}\nfunction main() {}\n/\"/.test(\"x\");").is_ok());
     }
