@@ -61,13 +61,13 @@ fn the_checkbox_switches_the_date_system_and_follows_undo() {
 }
 
 #[test]
-fn the_checkbox_is_translated() {
+fn the_checkbox_works_in_the_german_interface() {
     let mut h = options_page();
     h.state_mut().run("app.language.set", json!({"language": Language::De.code()})).unwrap();
     h.state_mut().run("file.options", json!({})).unwrap();
     h.run_steps(3);
-    // The label goes through the interface translations; until craft-i18n has this string, German
-    // shows it in English.
+    // The label is looked up the way the page looks it up, so this checks the German page, not the
+    // translation: until craft-i18n has this string, German shows it in English.
     let label = Language::De.tr("Use 1904 date system");
     h.get_by_role_and_label(Role::CheckBox, label).click();
     h.run_steps(3);

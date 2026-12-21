@@ -1,8 +1,8 @@
 //! Use 1904 date system (`formulas.calculationOptions` `date1904`, #3538). Behaviour observed in
 //! Excel through COM (`Workbook.Date1904`) with synthetic values: stored numbers are kept, so
 //! 46023 (1 January 2026) shows 2 January 2030; formulas are recalculated in the new system; a
-//! date typed afterwards is stored in it; switching back restores every result; other open
-//! workbooks keep their own system.
+//! date typed afterwards is stored in it; switching back recalculates the formulas in the first
+//! system again; other open workbooks keep their own system.
 
 use gridcraft_core::{CellRef, DateSystem, Value};
 use serde_json::json;
