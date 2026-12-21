@@ -332,6 +332,9 @@ pub fn build(name: &str, data: &InkSheetData) -> Sheet {
 pub struct ParsedInkSheet {
     pub data: InkSheetData,
     pub warnings: Vec<String>,
+    /// Whether every metadata row was admitted; a partial sheet must stay on disk so settings
+    /// that did not fit are not lost when it is consumed.
+    pub complete: bool,
 }
 
 /// Reads the hidden sheet back. Anything malformed is skipped rather than refused: a damaged
@@ -358,6 +361,8 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
     let mut texture_attempts_warned = false;
     let pressure_limit = pressure_total_limit();
     let mut pressure_samples = 0usize;
+    let mut metadata_warned = false;
+    let mut complete = true;
     for row in rows.values() {
         let text = |col: u32| -> Cow<'_, str> { row.get(&col).map(value_text).unwrap_or(Cow::Borrowed("")) };
         let chunks = |start: u32| -> Vec<Cow<'_, str>> { row.range(start..).map(|(_, v)| value_text(v)).filter(|t| !t.is_empty()).collect() };
@@ -405,6 +410,7 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 }
                 let extras_text = text(2);
                 if extras_text.len() > 64 * 1024 || records_bytes.saturating_add(extras_text.len()) > MAX_INK_SHEET_BYTES {
+                    complete = false;
                     continue;
                 }
                 let Ok(extras) = serde_json::from_str::<InkExtras>(&extras_text) else { continue };
@@ -498,10 +504,19 @@ pub fn parse(sheet: &Sheet) -> Option<ParsedInkSheet> {
                 trace.style.texture_scale = clamp_scale(trace.style.texture_scale).unwrap_or(1.0);
                 data.traces.insert(key, trace);
             }
+            "ink" => {
+                complete = false;
+                if !metadata_warned {
+                    metadata_warned = true;
+                    warnings.push(format!(
+                        "the GridCraft ink sheet's metadata rows exceed the {MAX_INK_ENTRIES}-entry or {MAX_INK_SHEET_BYTES}-byte budget; the hidden sheet was kept so the omitted brush settings are not lost"
+                    ));
+                }
+            }
             _ => {}
         }
     }
-    Some(ParsedInkSheet { data, warnings })
+    Some(ParsedInkSheet { data, warnings, complete })
 }
 
 pub(crate) fn extras_record_bytes(extras: &InkExtras) -> usize {
@@ -953,27 +968,7 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 !already_deferred && output_records.saturating_add(deferred_output).saturating_add(output_cost) > MAX_INK_SHEET_BYTES;
             // Recovered extras (a texture id in particular) can make the final trace JSON larger
             // than the row the reader accepted. Refuse it before promotion so the save stays valid.
-            let mut final_style = InkStyle { key: Some(key.clone()), ..trace.style.clone() };
-            if let Some(extras) = extras {
-                if let Some(id) = &extras.texture {
-                    final_style.texture = Some(id.clone());
-                }
-                if let Some(scale) = extras.scale {
-                    final_style.texture_scale = scale;
-                }
-                if let Some(tool) = extras.tool.as_deref().and_then(tool_from_name) {
-                    final_style.tool = tool;
-                }
-                if let Some(order) = extras.order {
-                    final_style.order = order;
-                }
-                if let Some(pressure) = &extras.pressure {
-                    final_style.pressure = pressure.clone();
-                }
-            }
-            let mut final_trace = trace.clone();
-            final_trace.style = final_style;
-            let too_long_trace = trace_record_bytes(&final_trace) > MAX_INK_TRACE_BYTES;
+            let too_long_trace = trace_record_bytes(&recovered_trace(trace, extras, &key)) > MAX_INK_TRACE_BYTES;
             if too_many_bytes || too_many_traces || too_many_output || too_long_trace {
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
                 let deferred_key = deferred_key_for_refused(&key, &mut image, &live_keys, &mut used, &picture_keys, &mut traces, &mut ink);
@@ -1123,6 +1118,29 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
 }
 
 /// Applies one stroke's GridCraft-only extras over its own brush record.
+/// The final trace representation after recovered extras are applied to it.
+fn recovered_trace(trace: &InkTrace, extras: Option<&InkExtras>, key: &str) -> InkTrace {
+    let mut style = InkStyle { key: Some(key.to_string()), ..trace.style.clone() };
+    if let Some(extras) = extras {
+        if let Some(id) = &extras.texture {
+            style.texture = Some(id.clone());
+        }
+        if let Some(scale) = extras.scale {
+            style.texture_scale = scale;
+        }
+        if let Some(tool) = extras.tool.as_deref().and_then(tool_from_name) {
+            style.tool = tool;
+        }
+        if let Some(order) = extras.order {
+            style.order = order;
+        }
+        if let Some(pressure) = &extras.pressure {
+            style.pressure = pressure.clone();
+        }
+    }
+    InkTrace { style, ..trace.clone() }
+}
+
 /// Removes the raster padding a padded fallback picture added around the stroke origin.
 fn unpad_anchor(sheet: &Sheet, a: &Anchor, pads: [f32; 4]) -> Anchor {
     let x1 = (sheet.col_left(a.cell.col) + f64::from(a.dx) + f64::from(pads[0])).max(0.0);

@@ -433,16 +433,16 @@ fn selected_workbook_view(workbook: &El) -> Option<&El> {
 
 /// Reads GridCraft's veryHidden ink sheet: `None` when `sheet` is an ordinary one, and
 /// `Some(None)` for ours with a damaged or newer layout (its data is skipped, with a warning).
-fn read_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet) -> Option<Option<crate::ink_sheet::InkSheetData>> {
+fn read_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet) -> Option<Option<crate::ink_sheet::ParsedInkSheet>> {
     if !crate::ink_sheet::is_ink_sheet(sheet) {
         return None;
     }
     match crate::ink_sheet::parse(sheet) {
         Some(parsed) => {
-            for warning in parsed.warnings {
-                cx.warn(warning);
+            for warning in &parsed.warnings {
+                cx.warn(warning.clone());
             }
-            Some(Some(parsed.data))
+            Some(Some(parsed))
         }
         None => {
             cx.warn("the GridCraft ink sheet has an unknown layout; its ink data was skipped");
@@ -573,7 +573,11 @@ fn sheet_visibility(se: &El) -> Visibility {
 /// sheet whose textures would exceed the workbook's store limits refuses the open instead of
 /// being consumed with those textures dropped.
 fn consume_ink_sheet(cx: &mut Ctx<'_>, sheet: &Sheet, ink_data: &mut Option<(crate::ink_sheet::InkSheetData, usize)>) -> Result<bool, IoError> {
-    let Some(Some(data)) = read_ink_sheet(cx, sheet) else { return Ok(false) };
+    let Some(Some(parsed)) = read_ink_sheet(cx, sheet) else { return Ok(false) };
+    if !parsed.complete {
+        return Ok(false);
+    }
+    let data = parsed.data;
     match ink_data {
         Some((merged, records)) => merge_ink_data(merged, records, data)?,
         None => {

@@ -551,7 +551,7 @@ fn write_sheet_drawing_rel(wb: &Workbook, si: usize, sheet: &Sheet, rels: &mut R
     for sh in &sheet.shapes {
         if sh.kind == ShapeKind::Ink
             && sh.ink.is_some()
-            && let Some(parts) = crate::drawing::ink_parts(sh, &sheet, &wb.theme, &mut out.ink_pixels)
+            && let Some(parts) = crate::drawing::ink_parts(sh, sheet, &wb.theme, &mut out.ink_pixels)
         {
             out.inks += 1;
             let ink_name = format!("xl/ink/ink{}.xml", out.inks);
