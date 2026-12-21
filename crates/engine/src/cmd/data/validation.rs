@@ -639,6 +639,8 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
                 let value = sh.value(c);
                 let text = match &value {
                     gridcraft_core::Value::Text(text) => format!("'{text}"),
+                    // Text criteria compare the display form; numeric criteria keep full precision.
+                    gridcraft_core::Value::Number(n) if matches!(dv.kind, ValidationKind::List | ValidationKind::TextLength) => value.display(),
                     gridcraft_core::Value::Number(n) => n.to_string(),
                     other => other.display(),
                 };

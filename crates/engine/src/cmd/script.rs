@@ -339,12 +339,12 @@ fn record(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(start) = s.script_recording else {
         return Ok(json!({"recording": false}));
     };
-    let end = s.script_recording_end.unwrap_or(s.journal.len()).min(s.journal.len());
-    s.script_recording_end = Some(end);
     let start_doc = s.script_recording_doc;
     if is_confined() && !s.script_recording_confined {
         return Err(bad("script.record", "this capture was started by another session; only its owner can finish it"));
     }
+    let end = s.script_recording_end.unwrap_or(s.journal.len()).min(s.journal.len());
+    s.script_recording_end = Some(end);
 
     let store = write_store(s)?;
     // A journal trimmed past the start loses the beginning of the recording, never the workbook.
