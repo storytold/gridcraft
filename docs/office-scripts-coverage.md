@@ -4,7 +4,7 @@
 > (names extracted from Microsoft's public ExcelScript reference index, names only) and
 > `crates/script/data/implemented.txt`. Do not edit by hand; run the command.
 
-**146/1932 interface members implemented (7.6%)**, **14/168 interface types with any implemented member** (315 types including enums). 1175 enum values are `not-applicable` (they are type values, not operations). Every `not-yet` member of an interface object throws a typed `notSupported` error naming the class and member.
+**155/1932 interface members implemented (8.0%)**, **18/168 interface types with any implemented member** (315 types including enums). 1175 enum values are `not-applicable` (they are type values, not operations). Every `not-yet` member of an interface object throws a typed `notSupported` error naming the class and member.
 
 Status meanings: **implemented** = a real engine operation backs it; **not-yet** = in the reference, refused with a typed error; **not-applicable** = an enum value, not an operation. Members of the plain data objects the bridge returns (for example `DataValidationRule`) are read as data: a member the object does not carry reads as `undefined`, not as a thrown error.
 
@@ -12,9 +12,9 @@ Status meanings: **implemented** = a real engine operation backs it; **not-yet**
 |---|---|
 | Types in the reference | 315 |
 | Interface types (classes) | 168 |
-| Interface types with implemented members | 14 |
+| Interface types with implemented members | 18 |
 | Interface members | 1932 |
-| Interface members implemented | 146 |
+| Interface members implemented | 155 |
 | Enum values (not-applicable) | 1175 |
 
 ## AggregationFunction (0/0)
@@ -1341,31 +1341,31 @@ _Enum values: not-applicable._
 ## DataValidationAlertStyle (0/0)
 _Enum values: not-applicable._
 
-## DataValidationErrorAlert (0/4)
+## DataValidationErrorAlert (4/4)
 | Member | Kind | Status |
 |---|---|---|
-| `message` | method | not-yet |
-| `showAlert` | method | not-yet |
-| `style` | method | not-yet |
-| `title` | method | not-yet |
+| `message` | method | implemented |
+| `showAlert` | method | implemented |
+| `style` | method | implemented |
+| `title` | method | implemented |
 
 ## DataValidationOperator (0/0)
 _Enum values: not-applicable._
 
-## DataValidationPrompt (0/3)
+## DataValidationPrompt (3/3)
 | Member | Kind | Status |
 |---|---|---|
-| `message` | method | not-yet |
-| `showPrompt` | method | not-yet |
-| `title` | method | not-yet |
+| `message` | method | implemented |
+| `showPrompt` | method | implemented |
+| `title` | method | implemented |
 
-## DataValidationRule (0/7)
+## DataValidationRule (1/7)
 | Member | Kind | Status |
 |---|---|---|
 | `custom` | method | not-yet |
 | `date` | method | not-yet |
 | `decimal` | method | not-yet |
-| `list` | method | not-yet |
+| `list` | method | implemented |
 | `textLength` | method | not-yet |
 | `time` | method | not-yet |
 | `wholeNumber` | method | not-yet |
@@ -1641,11 +1641,11 @@ _Enum values: not-applicable._
 | `getId` | method | not-yet |
 | `refreshLinks` | method | not-yet |
 
-## ListDataValidation (0/2)
+## ListDataValidation (1/2)
 | Member | Kind | Status |
 |---|---|---|
 | `inCellDropDown` | method | not-yet |
-| `source` | method | not-yet |
+| `source` | method | implemented |
 
 ## LoadToType (0/0)
 _Enum values: not-applicable._

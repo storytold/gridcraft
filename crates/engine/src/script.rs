@@ -1068,7 +1068,10 @@ fn style_field(info: &Json, path: &[&str]) -> Json {
 }
 
 fn font_get(s: &mut Session, method: &str, params: &Json) -> Result<Json, BridgeError> {
-    let info = range_info(s, params)?;
+    // A scalar format getter reads one cell's style; it must not build a whole-column matrix.
+    let mut single = params.clone();
+    single["range"] = Json::String(parse_range(params)?.start.a1());
+    let info = range_info(s, &single)?;
     let key = match method {
         "RangeFont.getBold" => &["style", "font", "bold"][..],
         "RangeFont.getItalic" => &["style", "font", "italic"][..],

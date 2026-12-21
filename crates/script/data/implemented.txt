@@ -146,3 +146,12 @@ Worksheet.getUsedRange
 Worksheet.getVisibility
 Worksheet.setName
 Worksheet.setVisibility
+DataValidationRule.list
+ListDataValidation.source
+DataValidationErrorAlert.message
+DataValidationErrorAlert.showAlert
+DataValidationErrorAlert.style
+DataValidationErrorAlert.title
+DataValidationPrompt.message
+DataValidationPrompt.showPrompt
+DataValidationPrompt.title
