@@ -717,7 +717,7 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
     ui.add_space(14.0);
     // Desktop: the system Save dialog. Web: the file downloads.
     let web = app.services.pick_save.is_none() && app.services.download.is_some();
-    let label = if web && app.session.active_room().is_some() {
+    let label = if web && app.session.active_room().is_some() && fmt == "xlsx" {
         format!("{} (.{fmt})", lang.tr("Save"))
     } else if web {
         format!("{} (.{fmt})", lang.tr("Download"))

@@ -37,6 +37,16 @@ impl SheetApp {
             self.settle_drafts()?;
         }
         if id == "file.open"
+            && let Some(uid) = self.session.active().map(|d| d.uid)
+            && developer_ui::workbook_has_drafts(self, uid)
+            && self
+                .session
+                .active()
+                .is_some_and(|d| d.path.is_none() && !d.is_dirty() && d.undo.is_empty() && d.wb.sheets.iter().all(|sh| sh.cells.is_empty()))
+        {
+            return Err("The module edits in the blank workbook would be lost. Save or discard them before opening a file.".into());
+        }
+        if id == "file.open"
             && !self.chat_composer.draft.trim().is_empty()
             && self.session.documents().len() == 1
             && self

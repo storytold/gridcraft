@@ -173,12 +173,12 @@ pub fn title_button(app: &mut SheetApp, ui: &mut Ui, h: f32) {
     crate::icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), Icon::Chat, t.text_dim);
     if count > 0 {
         let text = if count > 99 { "99+".to_string() } else { count.to_string() };
-        let galley = ui.painter().layout_no_wrap(text, theme::ui_bold(9.5), Color32::WHITE);
+        let galley = ui.painter().layout_no_wrap(text, theme::ui_bold(9.5), crate::collab_ui::text_on(t.danger));
         let w = (galley.size().x + 7.0).max(14.0);
         let badge = Rect::from_center_size(pos2(rect.right() - w / 2.0 + 2.0, rect.top() + 7.0), vec2(w, 14.0));
         ui.painter().rect_filled(badge, 7.0, t.danger);
         ui.painter().rect_stroke(badge, 7.0, Stroke::new(1.5, t.window), StrokeKind::Outside);
-        ui.painter().galley(badge.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        ui.painter().galley(badge.center() - galley.size() / 2.0, galley, crate::collab_ui::text_on(t.danger));
     }
     let label = if count > 0 { format!("Chat, {count} unread") } else { "Chat".to_string() };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));

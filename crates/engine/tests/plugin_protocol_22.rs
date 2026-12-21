@@ -332,7 +332,7 @@ fn invalidated_functions_are_recalculated(_dir: &std::path::Path) {
     let first = value(&s, "A1");
     let Value::Number(n) = first else { panic!("a count: {first:?}") };
     set(&mut s, "B1", "x");
-    s.run("formulas.calculateNow", json!({})).unwrap_or_default();
+    s.run("formulas.calculateNow", json!({})).unwrap();
     assert_eq!(value(&s, "A1"), Value::Number(n), "kept: not called again");
 
     // During a command: the plugin's own names only; recalculated after the step.

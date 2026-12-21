@@ -218,6 +218,10 @@ impl SheetApp {
     /// window; Cancel on any of them stops the quit. A draft its
     /// workbook refuses stops the quit too, with its window in front and the reason shown.
     pub fn request_quit(&mut self, ctx: &egui::Context) {
+        if self.session.documents().iter().any(|d| crate::developer_ui::workbook_has_drafts(self, d.uid)) {
+            self.status_message = Some(("Save or discard the module edits in the Visual Basic editor before quitting.".into(), super::now_ms()));
+            return;
+        }
         while let Some(window) = self.parked_window_with_draft() {
             self.enter_window(window);
             if self.settle_drafts().is_err() {
