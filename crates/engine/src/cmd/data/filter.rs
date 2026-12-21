@@ -792,8 +792,10 @@ pub(crate) fn reapply_moved_sheet_filters(wb: &mut Workbook, sheet: usize, c0: u
     let Some(all) = wb.sheet(sheet).map(collect_sheet_filters) else { return false };
     // The moved filters say which rows to reconsider; every retained filter says whether they may
     // become visible.
+    // A whole-sheet range selects every filter (used to re-evaluate all criteria).
+    let whole_sheet = c0 == 0 && c1 == gridcraft_core::MAX_COLS - 1 && start == 0;
     let moved: Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> =
-        all.iter().filter(|(r, _)| r.start.col <= c1 && r.end.col >= c0 && r.end.row >= start).cloned().collect();
+        all.iter().filter(|(r, _)| whole_sheet || (r.start.col <= c1 && r.end.col >= c0 && r.end.row >= start)).cloned().collect();
     if moved.is_empty() {
         return false;
     }
