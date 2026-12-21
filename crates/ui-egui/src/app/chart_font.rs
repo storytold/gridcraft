@@ -63,7 +63,9 @@ impl SheetApp {
             return None;
         }
         let (id, role, data_labels) = self.chart_font_target()?;
-        let chart = self.session.active()?.wb.active()?.charts.iter().find(|c| c.id == id)?;
+        let doc = self.session.active()?;
+        let theme = doc.wb.theme.clone();
+        let chart = doc.wb.active()?.charts.iter().find(|c| c.id == id)?;
         let mut format = chart.format.clone();
         let current = if data_labels { format.data_label_style() } else { format.text_style(role) };
         let style =
@@ -81,15 +83,26 @@ impl SheetApp {
                 style.size = Some(n.clamp(1.0, 144.0) as f32);
             }
             "home.fontColor" => {
-                let color = p["color"].as_str().unwrap_or("auto");
-                style.color = if matches!(color, "auto" | "none") {
+                use gridcraft_engine::model::Color;
+                let parsed = match p.get("color")? {
+                    Json::String(s) if s.eq_ignore_ascii_case("auto") || s.eq_ignore_ascii_case("automatic") || s.eq_ignore_ascii_case("none") => {
+                        Some(None)
+                    }
+                    Json::String(s) => Color::from_hex(s).map(Some),
+                    Json::Object(o) => {
+                        let theme_index = o.get("theme")?.as_u64()? as u8;
+                        let tint = o.get("tint").and_then(Json::as_f64).unwrap_or(0.0);
+                        Some(Some(Color::Theme(theme_index.min(11), (tint.clamp(-1.0, 1.0) * 1000.0) as i16)))
+                    }
+                    _ => None,
+                };
+                let Some(color) = parsed else { return Some(Err("Invalid chart font color".into())) };
+                style.color = if let Some(color) = color {
+                    let Some(rgb) = color.resolve(&theme) else { return Some(Err("Invalid chart font color".into())) };
+                    Some([rgb[0], rgb[1], rgb[2], 255])
+                } else {
                     clear_label_role_color = data_labels;
                     None
-                } else {
-                    let Some(rgb) = gridcraft_engine::model::Color::from_hex(color).and_then(|c| c.resolve(&Default::default())) else {
-                        return Some(Err("Invalid chart font color".into()));
-                    };
-                    Some([rgb[0], rgb[1], rgb[2], 255])
                 };
             }
             "home.bold" => style.bold = Some(p["on"].as_bool().unwrap_or(!current.bold.unwrap_or(false))),
