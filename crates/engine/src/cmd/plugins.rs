@@ -625,6 +625,8 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let settings_before = super::office::backup_settings(s, plugin);
     let tokens_before = super::office::token_store_snapshot();
     let journal_at = s.journal.len();
+    let paused_before = s.journal_paused;
+    s.journal_paused = s.journal_paused.saturating_add(1);
     let ctx = context(s);
     let reply = gridcraft_plugin::run_command_with(plugin, command, params, ctx, &mut |m, p| super::developer::host_call(s, plugin, m, p));
     s.journal.truncate(journal_at);
@@ -632,7 +634,13 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         restore_before_host(s, &before_host, &settings_before);
         super::office::restore_token_store(tokens_before.clone());
     }
-    let reply = reply.map_err(|e| bad(ID, e))?;
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(e) => {
+            s.journal_paused = paused_before;
+            return Err(bad(ID, e));
+        }
+    };
     // A file the plugin asks to open must be one GridCraft can open; otherwise the command fails
     // before anything changed — including the writes the plugin made while it ran.
     if let Some(o) = &reply.open
@@ -640,6 +648,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     {
         restore_before_host(s, &before_host, &settings_before);
         super::office::restore_token_store(tokens_before.clone());
+        s.journal_paused = paused_before;
         return Err(bad(ID, format!("{plugin} › {command}: {e}")));
     }
     // An Office add-in's command opens its task pane or calls its function: nothing runs here.
@@ -653,11 +662,13 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
                 UiRequest::OfficeFunction { plugin: plugin.to_string(), url: url.clone(), function: function.clone(), control: control.clone() }
             }
         });
+        s.journal_paused = paused_before;
         return Ok(json!({"ran": 0, "office": office}));
     }
     if let Some((id, _)) = reply.commands.iter().find(|(id, _)| forbidden_batch_command(id)) {
         restore_before_host(s, &before_host, &settings_before);
         super::office::restore_token_store(tokens_before.clone());
+        s.journal_paused = paused_before;
         return Err(bad(ID, format!("a plugin command can't run `{id}`")));
     }
     // The engine commands run as one step: their own undo and journal entries are dropped (this
@@ -683,6 +694,7 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
         super::office::restore_token_store(tokens_before.clone());
     }
     if let Some(why) = failure {
+        s.journal_paused = paused_before;
         return Err(bad(ID, format!("{plugin} › {command} failed, nothing was changed: {why}")));
     }
     if let Some(m) = &reply.message {
@@ -707,5 +719,6 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(j) = &reply.collab_join {
         out["collab"] = json!({"join": j});
     }
+    s.journal_paused = paused_before;
     Ok(out)
 }

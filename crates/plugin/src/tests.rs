@@ -259,7 +259,9 @@ mod install {
         let again = unpack(&zip(&[("plugin.json", &m, 0o644), ("run.sh", b"new", 0o755)]), &root).unwrap();
         assert_eq!(again, dir);
         assert!(!dir.join("stale.txt").exists() && !dir.join("lib").exists());
-        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "no staging folders left behind");
+        let leftovers =
+            std::fs::read_dir(&root).unwrap().filter_map(|e| e.ok()).filter(|e| !e.file_name().to_string_lossy().starts_with(".install-")).count();
+        assert_eq!(leftovers, 1, "no staging folders left behind (the install lock file may remain)");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

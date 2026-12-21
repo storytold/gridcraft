@@ -834,7 +834,8 @@ impl Plugin {
         let running = Arc::new(Running { conn: Mutex::new(conn), cancel });
         {
             let mut guard = lock(&self.state);
-            if !self.enabled() || self.retired.load(std::sync::atomic::Ordering::Relaxed) || matches!(guard.0, State::Failed(_)) {
+            if !self.enabled() || self.retired.load(std::sync::atomic::Ordering::Relaxed) || self.is_blocked() || matches!(guard.0, State::Failed(_))
+            {
                 drop(guard);
                 shutdown_running(&running);
                 return Err(format!("plugin {} was stopped while starting", self.manifest.id));
