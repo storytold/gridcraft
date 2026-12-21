@@ -210,15 +210,15 @@ fn bent_arrow(w: f32, h: f32) -> Vec<Path> {
     let head = 0.24 * m;
     let thickness = 0.10 * m;
     polygon(vec![
-        [0.0, head],
-        [head, 0.0],
-        [head, head - thickness],
-        [w, head - thickness],
-        [w, h],
-        [w - 2.0 * thickness, h],
-        [w - 2.0 * thickness, head + thickness],
-        [head, head + thickness],
-        [head, 2.0 * head],
+        [w, head],
+        [w - head, 0.0],
+        [w - head, head - thickness],
+        [0.0, head - thickness],
+        [0.0, h],
+        [2.0 * thickness, h],
+        [2.0 * thickness, head + thickness],
+        [w - head, head + thickness],
+        [w - head, 2.0 * head],
     ])
 }
 
@@ -227,14 +227,14 @@ fn bent_up_arrow(w: f32, h: f32) -> Vec<Path> {
     let head = 0.24 * m;
     let thickness = 0.10 * m;
     polygon(vec![
-        [head, 0.0],
-        [2.0 * head, head],
-        [2.0 * thickness, head],
-        [2.0 * thickness, h - 2.0 * thickness],
-        [w, h - 2.0 * thickness],
-        [w, h],
+        [w - head, 0.0],
+        [w - 2.0 * head, head],
+        [w - 2.0 * thickness, head],
+        [w - 2.0 * thickness, h - 2.0 * thickness],
+        [0.0, h - 2.0 * thickness],
         [0.0, h],
-        [0.0, head],
+        [w, h],
+        [w, head],
     ])
 }
 
