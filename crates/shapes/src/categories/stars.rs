@@ -212,7 +212,19 @@ fn normalised(points: &[[f32; 2]], w: f32, h: f32, flip_y: bool) -> Vec<[f32; 2]
 /// A banner outline: `curved` selects the ellipse-ribbon silhouette, `flip_y` the down variant.
 fn ribbon(w: f32, h: f32, curved: bool, flip_y: bool) -> Vec<Path> {
     let outline = if curved { &ELLIPSE_RIBBON[..] } else { &RIBBON[..] };
-    vec![Path { points: normalised(outline, w, h, flip_y), closed: true, hole: false }]
+    let mut paths = vec![Path { points: normalised(outline, w, h, flip_y), closed: true, hole: false }];
+    if !curved {
+        // The preset's four interior fold strokes, mirrored with the down variant.
+        for segment in [
+            [[0.25, 0.125], [0.25, 0.833]],
+            [[0.75, 0.125], [0.75, 0.833]],
+            [[0.28125, 0.166], [0.28125, 0.833]],
+            [[0.71875, 0.166], [0.71875, 0.833]],
+        ] {
+            paths.push(Path { points: normalised(&segment, w, h, flip_y), closed: false, hole: false });
+        }
+    }
+    paths
 }
 
 /// Sample an elliptical arc that starts at `from` with the given OOXML start angle/sweep.
