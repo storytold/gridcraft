@@ -917,6 +917,17 @@ fn typed_member_index(members: &[ModelPivotScalar], member: &ModelPivotScalar) -
     members.iter().position(|candidate| candidate == member).map_or(UNKNOWN_ITEM, |index| index as u32)
 }
 
+/// The prefix of a generated subtotal label (`"East Total"` -> `"East"`), matched without case.
+fn total_prefix(label: &str) -> Option<&str> {
+    const SUFFIX: &str = " Total";
+    let prefix = label.len().checked_sub(SUFFIX.len())?;
+    if prefix == 0 || !label.get(prefix..)?.eq_ignore_ascii_case(SUFFIX) {
+        return None;
+    }
+    let prefix = label[..prefix].trim();
+    (!prefix.is_empty()).then_some(prefix)
+}
+
 /// The shared-item index a report label names. A combined label (`East | Widget`) names one
 /// member per `|`-separated part: matching the whole label as a substring picks `US` for `USA`
 /// instead of the member the header actually shows (CodeRabbit, #3422).
@@ -1016,55 +1027,73 @@ fn axis_item_cache(
             Some(kind) => kind == ModelPivotRowKind::GrandTotal,
             None => !named && (first.eq_ignore_ascii_case("Grand Total") || first.to_ascii_lowercase().starts_with("grand total | ")),
         };
-        let indexes: Vec<u32> = (0..field_indices.len())
-            .map(|field| -> Result<u32, IoError> {
-                let list = members
-                    .get(field)
-                    .filter(|list| !list.is_empty())
-                    .map(Vec::as_slice)
-                    .or_else(|| field_indices.get(field).and_then(|index| fields.get(*index)).map(|field| field.items.as_slice()));
-                // Structured metadata names the member itself: a `Blank` member must select the
-                // blank shared item, not the text item spelled `(blank)`. Label matching is for the
-                // reports that carry no structured metadata.
-                match typed.and_then(|rows| rows.get(position)).and_then(|row| row.get(field)).and_then(Option::as_ref) {
-                    Some(member) => {
-                        let index = typed_member_index(list.unwrap_or(&[]), member);
-                        if index == UNKNOWN_ITEM {
-                            return Err(IoError::Format(
-                                "the structured report names a member that is not among the pivot field's shared items".into(),
-                            ));
-                        }
-                        Ok(index)
-                    }
-                    None => Ok(member_index(list.unwrap_or(&[]), row.get(field).and_then(Option::as_deref))),
-                }
-            })
-            .collect::<Result<Vec<u32>, IoError>>()?;
         let data_field = data_fields.and_then(|fields| fields.get(position).copied());
         if grand {
             grand_written = true;
             push(Some("grand"), &vec![0u32; field_indices.len()], data_field, &mut out, &mut count);
-        } else {
-            // A known member of this field named "Total Energy" is data, not a subtotal; only a
-            // label no shared item names and that ends in "Total" is a generated subtotal row.
-            // A leaf of any axis field can carry a member name that ends in "Total"; only labels
-            // no axis member names are generated subtotals.
-            let named = row.iter().any(|label| label.as_deref().is_some_and(|label| known.iter().flatten().any(|member| member == label)));
-            let subtotal = match kind {
-                Some(kind) => kind == ModelPivotRowKind::Subtotal,
-                None => {
-                    subtotals
-                        && !named
-                        && row.iter().any(|label| {
-                            label.as_deref().is_some_and(|label| {
-                                let label = label.trim().to_ascii_lowercase();
-                                label == "total" || label.ends_with(" total")
-                            })
-                        })
-                }
-            };
-            push(if subtotal { Some("default") } else { None }, &indexes, data_field, &mut out, &mut count);
+            continue;
         }
+        // A known member of this field named "Total Energy" is data, not a subtotal; only a label
+        // no shared item names and that ends in "Total" is a generated subtotal row. A leaf of any
+        // axis field can carry a member name that ends in "Total"; only labels no axis member
+        // names are generated subtotals.
+        let named = row.iter().any(|label| label.as_deref().is_some_and(|label| known.iter().flatten().any(|member| member == label)));
+        let subtotal = match kind {
+            Some(kind) => kind == ModelPivotRowKind::Subtotal,
+            None => {
+                subtotals
+                    && !named
+                    && row.iter().any(|label| {
+                        label.as_deref().is_some_and(|label| {
+                            let label = label.trim().to_ascii_lowercase();
+                            label == "total" || label.ends_with(" total")
+                        })
+                    })
+            }
+        };
+        let mut indexes = Vec::with_capacity(field_indices.len());
+        for field in 0..field_indices.len() {
+            let list = members
+                .get(field)
+                .filter(|list| !list.is_empty())
+                .map(Vec::as_slice)
+                .or_else(|| field_indices.get(field).and_then(|index| fields.get(*index)).map(|field| field.items.as_slice()));
+            // Structured metadata names the member itself: a `Blank` member must select the blank
+            // shared item, not the text item spelled `(blank)`. Label matching is for reports that
+            // carry no structured metadata.
+            let typed_member = typed.and_then(|rows| rows.get(position)).and_then(|row| row.get(field)).and_then(Option::as_ref);
+            if let Some(member) = typed_member {
+                let index = typed_member_index(list.unwrap_or(&[]), member);
+                if index == UNKNOWN_ITEM {
+                    return Err(IoError::Format("the structured report names a member that is not among the pivot field's shared items".into()));
+                }
+                indexes.push(index);
+                continue;
+            }
+            let label = row.get(field).and_then(Option::as_deref).map(str::trim).filter(|label| !label.is_empty());
+            // A generated subtotal names only the member prefix it summarizes; following fields
+            // are blank and their indexes are omitted instead of writing the UNKNOWN_ITEM sentinel.
+            if subtotal && label.is_none() {
+                continue;
+            }
+            let index = label.map_or(UNKNOWN_ITEM, |label| {
+                let exact = member_index(list.unwrap_or(&[]), Some(label));
+                if exact != UNKNOWN_ITEM || !subtotal {
+                    return exact;
+                }
+                total_prefix(label).map_or(UNKNOWN_ITEM, |prefix| member_index(list.unwrap_or(&[]), Some(prefix)))
+            });
+            if index == UNKNOWN_ITEM {
+                let message = if subtotal {
+                    "the report's subtotal names a member that is not among the pivot field's shared items"
+                } else {
+                    "the report labels a member that is not among the pivot field's shared items"
+                };
+                return Err(IoError::Format(message.into()));
+            }
+            indexes.push(index);
+        }
+        push(if subtotal { Some("default") } else { None }, &indexes, data_field, &mut out, &mut count);
     }
     if grand_totals && !grand_written {
         let zeros = vec![0u32; field_indices.len()];
@@ -1142,10 +1171,7 @@ fn report_offsets(spec: &ModelPivotSpec, report: ReportView<'_>, fields: &[Cache
     };
     let first_members = spec.row_members.first().map(Vec::as_slice).unwrap_or(&[]);
     let is_generated_subtotal = |label: &str| -> bool {
-        let Some(prefix) = label.len().checked_sub(" Total".len()).filter(|remaining| *remaining > 0) else { return false };
-        let suffix = label.get(prefix..).unwrap_or("");
-        suffix.eq_ignore_ascii_case(" Total")
-            && spec.row_members.iter().flatten().any(|member| member.label().eq_ignore_ascii_case(label[..prefix].trim()))
+        total_prefix(label).is_some_and(|prefix| spec.row_members.iter().flatten().any(|member| member.label().eq_ignore_ascii_case(prefix)))
     };
     let data_start = report.data_start.unwrap_or_else(|| {
         if !report.rows.is_empty() {

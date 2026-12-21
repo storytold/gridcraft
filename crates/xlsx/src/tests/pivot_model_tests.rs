@@ -801,9 +801,26 @@ fn location_inference_includes_a_leading_top_subtotal() {
     let location = table.split("<location ").nth(1).expect("location").split("/>").next().expect("location end");
     assert!(location.contains("firstHeaderRow=\"0\""), "{location}");
     assert!(location.contains("firstDataRow=\"1\""), "{location}");
+    let body = table.split("<rowItems count=\"2\">").nth(1).expect("two body rows").split("</rowItems>").next().expect("row items end");
+    assert!(body.starts_with("<i t=\"default\"><x/></i>"), "the subtotal names its prefix member and omits the blank field: {body}");
+    assert!(body.contains("<i><x v=\"0\"/><x v=\"0\"/></i>"), "{body}");
+    assert!(!body.contains("4294967295"), "no UNKNOWN_ITEM sentinel is written: {body}");
     let (reopened, _) = read_xlsx(&bytes).unwrap();
     let subtotal_style = reopened.styles.get(reopened.sheet(1).unwrap().style_id(at("C2")));
     assert_eq!(subtotal_style.num_fmt.as_str(), "0.00%");
+}
+
+#[test]
+fn an_unresolved_label_path_member_is_refused() {
+    let mut spec = spec();
+    spec.column_fields.clear();
+    spec.column_members.clear();
+    spec.filters.clear();
+    spec.row_subtotals = false;
+    spec.grand_totals = false;
+    let report = vec![vec![Value::text("Region"), Value::text("Total Amount")], vec![Value::text("Nowhere"), Value::number(10.0)]];
+    let error = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).expect_err("an unresolved member is refused");
+    assert!(error.to_string().contains("not among the pivot field's shared items"), "{error}");
 }
 
 #[test]
@@ -1553,7 +1570,7 @@ fn a_zero_cache_id_is_clamped_to_one() {
 fn spec_with_fields(table: &str, column: &str) -> ModelPivotSpec {
     let mut s = spec();
     s.row_fields = vec![field(table, column)];
-    s.row_members.clear();
+    s.row_members = vec![vec![ModelPivotScalar::Text("East".into()), ModelPivotScalar::Text("West".into())]];
     s.column_fields.clear();
     s.column_members.clear();
     s
@@ -1807,6 +1824,8 @@ fn a_single_page_filter_escapes_its_member_once() {
     let mut spec = spec();
     spec.row_fields.clear();
     spec.row_members.clear();
+    spec.column_fields.clear();
+    spec.column_members.clear();
     spec.filters = vec![ModelPivotFilter {
         field: field("Sales", "Region"),
         allowed: vec![ModelPivotScalar::Text("A & B".into())],
@@ -1942,7 +1961,7 @@ fn a_combined_header_matches_its_whole_member_not_a_shorter_one() {
     spec.row_members = vec![vec![ModelPivotScalar::Text("East".into())]];
     spec.grand_totals = false;
     let report = vec![
-        vec![Value::text("Region"), Value::text("USA | Widget"), Value::text("Total Amount")],
+        vec![Value::text("Region"), Value::text("USA | Widget"), Value::text("US")],
         vec![Value::text("East"), Value::number(10.0), Value::number(10.0)],
     ];
     let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
@@ -2053,10 +2072,8 @@ fn a_member_label_with_a_separator_keeps_its_shared_item_index() {
     spec.column_members = vec![vec![ModelPivotScalar::Text("US".into()), ModelPivotScalar::Text("A|B".into())]];
     spec.row_members = vec![vec![ModelPivotScalar::Text("East".into())]];
     spec.grand_totals = false;
-    let report = vec![
-        vec![Value::text("Region"), Value::text("A|B"), Value::text("Total Amount")],
-        vec![Value::text("East"), Value::number(10.0), Value::number(10.0)],
-    ];
+    let report =
+        vec![vec![Value::text("Region"), Value::text("A|B"), Value::text("US")], vec![Value::text("East"), Value::number(10.0), Value::number(10.0)]];
     let bytes = write_model_pivot(&mut workbook(), "Pivot", at("A1"), &spec, &report, None).unwrap();
     let table = text(&entries(&bytes), "xl/pivotTables/pivotTable1.xml");
     let body = table.split("<colItems count=\"2\">").nth(1).unwrap().split("</colItems>").next().unwrap();
