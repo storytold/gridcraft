@@ -2014,7 +2014,7 @@ fn set_summarize_by(s: &mut Session, p: &Json) -> Result<Json> {
 /// The error a measured date column fails with: it must hold a contiguous, unique run of midnight
 /// dates. Shared by `dataModel.markDateTable` and the model load so an imported mark is judged by
 /// the same rule the command enforces (CodeRabbit, #3412).
-fn validate_date_column(model: &DataModel, cmd: &str, table_index: usize, column_index: usize) -> Result<()> {
+pub(crate) fn validate_date_column(model: &DataModel, cmd: &str, table_index: usize, column_index: usize) -> Result<()> {
     let table = model.tables[table_index].name.clone();
     let column = model.tables[table_index].columns.get(column_index).map(|column| column.name.clone()).unwrap_or_default();
     let rows = &model.tables[table_index].rows;

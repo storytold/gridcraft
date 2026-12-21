@@ -1240,6 +1240,19 @@ fn free_connection_id(xml: &str, wanted: u32) -> Option<u32> {
 /// go: without a `</connections>` tag the part cannot be patched, and answering with an id it
 /// never declares would leave the cache pointing at a connection Excel cannot resolve
 /// (eliets2, #3412).
+fn patch_connections_xml(mut text: String, addition: &str) -> Option<String> {
+    crate::xml::parse(text.as_bytes()).ok()?;
+    if let Some(at) = text.rfind("</") {
+        text.insert_str(at, addition);
+        return Some(text);
+    }
+    let at = text.rfind("/>")?;
+    let open = text.get(..at)?.rfind('<')?;
+    let name = text.get(open + 1..at)?.split_whitespace().next()?.trim_end_matches('/').to_string();
+    text.replace_range(at..at + 2, &format!(">{addition}</{name}>"));
+    Some(text)
+}
+
 fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Option<(u32, String)> {
     let wanted = connection_id.max(1);
     let name = connections_part(p).unwrap_or_else(|| CONNECTIONS_PART.to_string());
@@ -1251,10 +1264,7 @@ fn ensure_connections(p: &mut Preserved, connection_id: u32) -> Option<(u32, Str
         // A new model connection takes an id the workbook's other connections do not have: one id
         // naming two connections leaves the cache pointing at whichever Excel reads first.
         let id = free_connection_id(&text, wanted)?;
-        let mut patched = text;
-        if !append_xml_before(&mut patched, "</connections>", &model_connection_xml(id)) {
-            return None;
-        }
+        let patched = patch_connections_xml(text, &model_connection_xml(id))?;
         part.data = Arc::from(patched.into_bytes());
         return Some((id, part.name.clone()));
     }

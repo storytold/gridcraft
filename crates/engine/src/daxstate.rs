@@ -657,6 +657,16 @@ impl Writes {
                 {
                     let declared = model.tables[table_index].columns[column_index].data_type.as_deref();
                     let compatible = declared.is_none_or(crate::cmd::dax::model_type_is_date);
+                    if compatible && crate::cmd::dax::validate_date_column(model, "dataModel.markDateTable", table_index, column_index).is_err() {
+                        for key in [Key::TableRows(table.to_string()), Key::Model] {
+                            if let Some(&id) = self.current.get(&key)
+                                && id > change.write
+                            {
+                                return Some(if self.is_live(id) { Blocker::Wait(id) } else { Blocker::Superseded });
+                            }
+                        }
+                        return Some(Blocker::Superseded);
+                    }
                     if !compatible {
                         if let Some(&id) = self.current.get(&Key::ColumnType(table.to_ascii_lowercase(), column.to_ascii_lowercase()))
                             && id > change.write
