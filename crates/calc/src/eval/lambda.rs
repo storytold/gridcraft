@@ -56,7 +56,7 @@ impl<'h> Evaluator<'h> {
             Expr::Call(name, args) if gridcraft_functions::lookup(name).is_none() && !is_special(name) => match self.name(name) {
                 Ev::L(l) => self.tail_call(l, args),
                 Ev::V(Value::Error(CellError::Name)) => match crate::external::get(name) {
-                    Some(f) => Tail::Done(self.external(f.as_ref(), args)),
+                    Some(f) => Tail::Done(self.external(name, f.as_ref(), args)),
                     None => Tail::Done(err(CellError::Name)),
                 },
                 Ev::V(Value::Error(x)) => Tail::Done(err(x)),

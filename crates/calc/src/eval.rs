@@ -805,7 +805,7 @@ impl<'h> Evaluator<'h> {
 
     /// Calls a plugin's function with its arguments evaluated to values (a reference becomes the
     /// array of its values).
-    fn external(&mut self, f: &dyn crate::external::ExternalFunction, args: &[Expr]) -> Ev {
+    fn external(&mut self, name: &str, f: &dyn crate::external::ExternalFunction, args: &[Expr]) -> Ev {
         if args.len() < f.min_args() || args.len() > f.max_args().min(255) {
             return err(CellError::Value);
         }
@@ -838,7 +838,7 @@ impl<'h> Evaluator<'h> {
         // The blanks of an argument's add-in call are the argument's, not this call's:
         // only what this call itself returns decides whether the formula keeps blanks.
         let _ = crate::external::swap_blanks(false);
-        Ev::V(f.call(&values))
+        Ev::V(crate::external::with_current_call(name, || f.call(&values)))
     }
 
     fn arg_ev(&mut self, args: &[Expr], i: usize) -> Option<Ev> {

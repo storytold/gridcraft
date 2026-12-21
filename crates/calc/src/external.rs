@@ -96,6 +96,8 @@ thread_local! {
     static BLANKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The name of that call, so a defined LAMBDA shadowing it cannot inherit its blank flag.
     static BLANK_CALL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// The external function whose code is running on this thread.
+    static CURRENT_CALL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Puts the previous calling document back, also when the calculation unwinds.
@@ -124,7 +126,22 @@ pub fn document() -> Option<Arc<CallingDocument>> {
 /// Called by an add-in function whose result holds explicit blanks: a formula that is the call
 /// itself shows them blank instead of 0.
 pub fn note_blanks() {
-    note_blanks_from("");
+    let current = CURRENT_CALL.with(|c| c.borrow().clone()).unwrap_or_default();
+    note_blanks_from(&current);
+}
+
+/// Marks the external function call running on this thread, for [`note_blanks`].
+pub(crate) fn with_current_call<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    let prev = CURRENT_CALL.with(|c| c.borrow_mut().replace(name.to_string()));
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            CURRENT_CALL.with(|c| *c.borrow_mut() = prev);
+        }
+    }
+    let _restore = Restore(prev);
+    f()
 }
 
 /// [`note_blanks`] with the call's name, so the evaluator knows which call returned them.

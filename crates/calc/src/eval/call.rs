@@ -312,7 +312,7 @@ impl<'h> Evaluator<'h> {
             }
             // A function a plugin provides.
             if let Some(f) = crate::external::get(name) {
-                return self.external(f.as_ref(), args);
+                return self.external(name, f.as_ref(), args);
             }
             return err(CellError::Name);
         };
