@@ -973,30 +973,24 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
                 outcome.refused_pictures = outcome.refused_pictures.saturating_add(1);
                 let deferred_key = deferred_key_for_refused(&key, &mut image, &live_keys, &mut used, &picture_keys, &mut traces, &mut ink);
                 add_deferred_record(&mut deferred_keys, &promoted_keys, &mut deferred_output, output_records, &deferred_key, deferred_cost)?;
-                if too_many_output && !over_serialized {
-                    over_serialized = true;
-                    outcome.warnings.push(format!(
+                recovery_warning(&mut outcome, &mut over_serialized, too_many_output, || {
+                    format!(
                         "the GridCraft ink sheet's traced fallback pictures would exceed the {MAX_INK_SHEET_BYTES}-byte record budget; the pictures past it were kept as pictures"
-                    ));
-                }
-                if too_many_bytes && !over_budget {
-                    over_budget = true;
-                    outcome.warnings.push(format!(
+                    )
+                });
+                recovery_warning(&mut outcome, &mut over_budget, too_many_bytes, || {
+                    format!(
                         "the GridCraft ink sheet's traced fallback pictures would clone more than the {limit}-byte recovery budget; the pictures past it were kept as pictures"
-                    ));
-                }
-                if too_many_traces && !over_trace_rows {
-                    over_trace_rows = true;
-                    outcome.warnings.push(format!(
+                    )
+                });
+                recovery_warning(&mut outcome, &mut over_trace_rows, too_many_traces, || {
+                    format!(
                         "the GridCraft ink sheet's traced fallback pictures would add more trace rows than the {max_trace_rows} the reader restores; the pictures past it were kept as pictures"
-                    ));
-                }
-                if too_long_trace && !over_trace_bytes {
-                    over_trace_bytes = true;
-                    outcome.warnings.push(format!(
-                        "a recovered fallback picture's trace would exceed the {MAX_INK_TRACE_BYTES}-byte per-record limit; the picture was kept"
-                    ));
-                }
+                    )
+                });
+                recovery_warning(&mut outcome, &mut over_trace_bytes, too_long_trace, || {
+                    format!("a recovered fallback picture's trace would exceed the {MAX_INK_TRACE_BYTES}-byte per-record limit; the picture was kept")
+                });
                 kept.push(image);
                 continue;
             }
@@ -1118,6 +1112,13 @@ pub fn apply_to_workbook(wb: &mut Workbook, data: InkSheetData) -> Result<Recove
 }
 
 /// Applies one stroke's GridCraft-only extras over its own brush record.
+fn recovery_warning(outcome: &mut RecoveryOutcome, flag: &mut bool, condition: bool, message: impl FnOnce() -> String) {
+    if condition && !*flag {
+        *flag = true;
+        outcome.warnings.push(message());
+    }
+}
+
 /// The final trace representation after recovered extras are applied to it.
 fn recovered_trace(trace: &InkTrace, extras: Option<&InkExtras>, key: &str) -> InkTrace {
     let mut style = InkStyle { key: Some(key.to_string()), ..trace.style.clone() };
