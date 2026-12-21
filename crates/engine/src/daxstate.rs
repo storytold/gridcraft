@@ -483,10 +483,14 @@ impl Writes {
         }
         let mut wait: Option<u64> = None;
         for (key, id) in &self.current {
-            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_)) {
+            if *id <= change.write || !matches!(key, Key::MeasureFormula(_) | Key::Measure(_)) || !self.is_live(*id) {
                 continue;
             }
-            if self.is_live(*id) {
+            // Only a later write whose payload contributes a reference to the restored measure
+            // can close the cycle; an unrelated formula write must not hold the rollback forever
+            // (CodeRabbit, #3412).
+            let Some(written) = self.history.get(id) else { continue };
+            if entity_references_measure(model, &written.before, name) || entity_references_measure(model, &written.after, name) {
                 wait = Some(wait.map_or(*id, |current| current.max(*id)));
             }
         }
