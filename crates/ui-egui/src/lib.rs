@@ -275,6 +275,9 @@ pub struct SheetApp {
     pub notice: Option<Notice>,
     pub services: Services,
     pub printing: printing::State,
+    /// A native close must see the submission state from before either logic or the Print panel polled it.
+    #[cfg(target_os = "macos")]
+    print_busy_at_frame_start: bool,
     print_feedback_seen: Option<printing::Feedback>,
     /// Synthetic input from agents, one batch per step (drags need several steps).
     pub synthetic: std::collections::VecDeque<Vec<egui::Event>>,
@@ -386,6 +389,12 @@ pub struct SheetApp {
     /// Every unsaved workbook has been answered for quitting (or `app.quit` asked): the next
     /// window close goes through.
     pub allow_close: bool,
+    /// A queued root close belongs to the empty session, never a replacement workbook.
+    #[cfg(target_os = "macos")]
+    empty_close_pending: bool,
+    /// The current frame's root event belongs to a quit, not a workbook close.
+    #[cfg(target_os = "macos")]
+    ignore_root_close: bool,
     /// Linux/BSD: the window has no system frame; the title bar draws minimize, maximize and
     /// close, and the window resizes from its edges (`ribbon::window_frame`).
     pub window_controls: bool,

@@ -237,7 +237,7 @@ fn each_window_keeps_its_own_selection_and_draft() {
 
 #[test]
 fn closing_one_of_two_windows_on_a_workbook_does_not_ask() {
-    let mut desk = Desk::new(true);
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
     desk.app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
     desk.app.run("view.newWindow", json!({})).unwrap();
     desk.frames(3);
@@ -255,8 +255,234 @@ fn closing_one_of_two_windows_on_a_workbook_does_not_ask() {
 }
 
 #[test]
+fn closing_the_last_clean_window_quits_the_desktop_app() {
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
+    let sent = desk.close(desk.window_of(0));
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "{sent:?}");
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Visible(false)), "{sent:?}");
+}
+
+#[cfg(target_os = "macos")]
+fn printing_desk() -> (Desk, std::sync::mpsc::Sender<Result<String, String>>) {
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
+    let sender = start_print(&mut desk);
+    (desk, sender)
+}
+
+#[cfg(target_os = "macos")]
+fn start_print(desk: &mut Desk) -> std::sync::mpsc::Sender<Result<String, String>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let pending = RefCell::new(Some(receiver));
+    desk.app.services.print_native = Some(Box::new(move |_, _| pending.borrow_mut().take().unwrap()));
+    desk.app.services.printers = Some(Box::new(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(vec![gridcraft_ui_egui::printing::Printer::new("Test")]).unwrap();
+        rx
+    }));
+    desk.app.run("ui.printSettings", json!({"refresh": true})).unwrap();
+    desk.frames(2);
+    desk.app.run("ui.printSettings", json!({"printer": "Test"})).unwrap();
+    desk.app.run("ui.printSubmit", json!({"sheets": "active"})).unwrap();
+    assert!(desk.app.printing.busy());
+    sender
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn held_quit_without_a_ui_pass_does_not_swallow_the_next_close() {
+    let (mut desk, sender) = printing_desk();
+    desk.frame_with(|app, ctx| app.request_quit(ctx));
+    // A minimized root runs logic and drops the close event without drawing the windows.
+    let mut input = RawInput::default();
+    input.viewports.entry(ViewportId::ROOT).or_default().events.push(ViewportEvent::Close);
+    let out = desk.ctx.clone().run_ui(input, |ui| {
+        desk.app.logic(ui.ctx());
+        desk.windows.logic(&mut desk.app, ui.ctx());
+        desk.app.close_path(ui.ctx());
+    });
+    assert!(out.viewport_output[&ViewportId::ROOT].commands.contains(&ViewportCommand::CancelClose));
+    sender.send(Ok("queued".into())).unwrap();
+    desk.frames(3);
+    let sent = desk.close(desk.window_of(0));
+    assert!(desk.app.session.documents().is_empty());
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn file_close_retries_a_quit_held_by_printing() {
+    let (mut desk, sender) = printing_desk();
+    let sent = desk.frame_with(|app, ctx| app.request_quit(ctx));
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    let held = desk.close(desk.window_of(0));
+    assert!(sent_to(&held, ViewportId::ROOT, &ViewportCommand::CancelClose));
+    assert_eq!(desk.app.session.documents().len(), 1);
+    sender.send(Ok("queued".into())).unwrap();
+    desk.frames(3);
+    desk.app.run("file.close", json!({})).unwrap();
+    assert!(desk.app.session.documents().is_empty());
+    assert!(sent_to(&desk.frames(2), ViewportId::ROOT, &ViewportCommand::Close));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn explicit_quit_supersedes_a_queued_empty_window_close() {
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
+    desk.close(desk.window_of(0));
+    let sent = desk.frame_with(|app, ctx| {
+        app.run("file.new", json!({})).unwrap();
+        let _ = gridcraft_ui_egui::control::handle(app, ctx, "app.quit", &json!({}));
+    });
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    assert!(desk.app.allow_close);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn save_changes_waits_if_printing_started_after_the_prompt_opened() {
+    for answer in [SaveAnswer::DontSave, SaveAnswer::Save] {
+        let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
+        desk.app.run("cell.set", json!({"cell":"A1", "input":"42"})).unwrap();
+        desk.close(desk.window_of(0));
+        let sender = start_print(&mut desk);
+        assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+        assert!(!desk.app.answer_save_changes(answer, false, &desk.ctx));
+        assert!(desk.app.session.documents()[0].is_dirty());
+        sender.send(Ok("receipt".into())).unwrap();
+        desk.frames(2);
+        let sent = desk.answer(SaveAnswer::DontSave);
+        assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn last_window_keeps_the_print_receipt_available_until_close_is_retried() {
+    let (mut desk, sender) = printing_desk();
+    let sent = desk.close(desk.window_of(0));
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    sender.send(Ok("queued".into())).unwrap();
+    let sent = desk.frames(3);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    let status = desk.app.run("ui.printSettings", json!({})).unwrap();
+    assert_eq!(status["busy"], false);
+    assert_eq!(status["detail"], "queued");
+    let sent = desk.close(desk.window_of(0));
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "{sent:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn queued_quit_does_not_close_a_replacement_workbook() {
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
+    desk.close(desk.window_of(0));
+    assert!(desk.app.allow_close);
+    INFOS.with(|i| i.borrow_mut().entry(ViewportId::ROOT).or_default().events.push(ViewportEvent::Close));
+    let sent = desk.frame_with(|app, _| {
+        app.run("file.new", json!({})).unwrap();
+        app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+    });
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::CancelClose));
+    assert!(!desk.app.allow_close);
+    assert!(desk.app.dialog.is_none());
+    desk.close(desk.window_of(0));
+    assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn print_panel_poll_cannot_bypass_the_last_window_guard() {
+    let (mut desk, sender) = printing_desk();
+    desk.app.run("ui.backstage", json!({"page": "print"})).unwrap();
+    desk.frames(2);
+    let window = desk.window_of(0);
+    sender.send(Ok("receipt".into())).unwrap();
+    let sent = desk.close(window);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    assert_eq!(desk.windows.root_window(), Some(window));
+    assert_eq!(desk.app.run("ui.printSettings", json!({})).unwrap()["detail"], "receipt");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_close_in_the_print_completion_frame_keeps_the_result_available() {
+    let (mut desk, sender) = printing_desk();
+    let window = desk.window_of(0);
+    sender.send(Err("offline".into())).unwrap();
+    // The worker has replied, but control sees the old state until logic polls the worker.
+    assert_eq!(desk.app.run("ui.printSettings", json!({})).unwrap()["busy"], true);
+    let sent = desk.close(window);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    assert_eq!(desk.windows.root_window(), Some(window));
+    let status = desk.app.run("ui.printSettings", json!({})).unwrap();
+    assert_eq!(status["busy"], false);
+    assert_eq!(status["detail"], "offline");
+    assert!(desk.app.message.as_ref().unwrap().1.contains("offline"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn printing_allows_an_extra_view_to_close_but_keeps_the_last_one() {
+    let (mut desk, sender) = printing_desk();
+    desk.app.run("view.newWindow", json!({})).unwrap();
+    desk.frames(3);
+    assert!(desk.app.run("file.close", json!({"document": true})).is_err());
+    desk.app.run("file.close", json!({})).unwrap();
+    assert_eq!(desk.app.session.windows().len(), 1);
+    sender.send(Ok("queued".into())).unwrap();
+    desk.frames(3);
+    assert!(desk.windows.root_window().is_some());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn file_close_after_the_print_poll_requires_a_fresh_close() {
+    let (mut desk, sender) = printing_desk();
+    sender.send(Ok("receipt".into())).unwrap();
+    desk.frames(1);
+    assert!(!desk.app.printing.busy());
+    assert!(desk.app.run("file.close", json!({})).is_err());
+    assert_eq!(desk.app.run("ui.printSettings", json!({})).unwrap()["detail"], "receipt");
+    desk.frames(1);
+    desk.app.run("file.close", json!({})).unwrap();
+    assert!(sent_to(&desk.frames(1), ViewportId::ROOT, &ViewportCommand::Close));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn file_close_preserves_the_window_for_a_print_error() {
+    let (mut desk, sender) = printing_desk();
+    let window = desk.window_of(0);
+    assert!(desk.app.run("file.close", json!({})).is_err());
+    sender.send(Err("offline".into())).unwrap();
+    let sent = desk.frames(3);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    assert_eq!(desk.windows.root_window(), Some(window));
+    assert!(desk.app.message.as_ref().unwrap().1.contains("offline"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_workbook_opened_during_print_submission_still_asks_before_closing() {
+    let (mut desk, sender) = printing_desk();
+    desk.close(desk.window_of(0));
+    let _ = desk.app.message.take();
+    desk.app.run("file.new", json!({})).unwrap();
+    let new_window = desk.app.session.active_window().unwrap();
+    desk.app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+    sender.send(Ok("queued".into())).unwrap();
+    let sent = desk.frames(3);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    let sent = desk.close(new_window);
+    assert!(!sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close));
+    assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
+    desk.answer(SaveAnswer::Cancel);
+    assert!(desk.app.session.active().unwrap().is_dirty());
+}
+
+#[test]
 fn closing_the_last_window_of_an_unsaved_workbook_asks_and_the_app_quits_after() {
-    let mut desk = Desk::new(true);
+    let mut desk = Desk::new(DocWindows::platform_quits_with_last_window());
     desk.app.run("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
     desk.frames(2);
     let w = desk.window_of(0);
@@ -542,6 +768,23 @@ fn quit_with_the_macro_editor_open_goes_on_once_the_editor_has_closed() {
     assert!(desk.app.allow_close, "the quit goes on: {sent:?}");
     assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Close), "{sent:?}");
     assert_eq!(desk.app.session.documents().len(), 1, "the workbook was not closed on its own");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macro_draft_keeps_the_pending_close_while_printing() {
+    let mut desk = Desk::new(false);
+    desk.edited_new_macro();
+    desk.app.run("file.close", json!({})).unwrap();
+    desk.frames(3);
+    let sender = start_print(&mut desk);
+    desk.key(egui::Key::Enter);
+    assert!(desk.app.macros.editor.as_ref().is_some_and(|ed| ed.ask_close && ed.dirty && ed.then_close.is_some()));
+    sender.send(Ok("queued".into())).unwrap();
+    desk.frames(3);
+    desk.key(egui::Key::Enter);
+    assert!(desk.app.macros.editor.is_none());
+    assert_eq!(desk.app.dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
 }
 
 #[test]

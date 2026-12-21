@@ -13,8 +13,8 @@
 //!   it has unsaved changes.
 //! - Quit ([`SheetApp::request_quit`]) asks about each unsaved workbook in its window; Cancel stops.
 //! - When the root's window closes while others are open, another window moves into the root.
-//! - With no window left, the app quits, or (macOS) keeps running with its root hidden and the
-//!   menu bar showing until a workbook is created or opened.
+//! - The desktop app quits when the last window closes. Callers can opt to hide the root
+//!   instead until a workbook is created or opened.
 //!
 //! [`Session::windows`]: gridcraft_engine::Session::windows
 
@@ -32,7 +32,7 @@ pub struct DocWindows {
     viewports: Viewports,
     /// The builder new windows start from: the root window's size, icon and frame settings.
     base: egui::ViewportBuilder,
-    /// Quit when the last window closes (Windows, Linux); macOS keeps running without a window.
+    /// Quit when the last window closes instead of hiding the root.
     quit_with_last_window: bool,
     /// The root viewport is hidden because no window is open.
     root_hidden: bool,
@@ -42,12 +42,18 @@ impl DocWindows {
     /// Takes over `app`'s windows. `base` is the root window's builder, used for new windows.
     pub fn new(app: &mut SheetApp, base: egui::ViewportBuilder, quit_with_last_window: bool) -> DocWindows {
         app.native_windows = true;
-        DocWindows { list: WindowList::new(), viewports: Viewports::default(), base, quit_with_last_window, root_hidden: false }
+        DocWindows {
+            list: WindowList::new(),
+            viewports: Viewports::default(),
+            base,
+            quit_with_last_window,
+            root_hidden: false,
+        }
     }
 
-    /// The platform default for the last window closing: macOS keeps running, others quit.
+    /// Quit on every desktop platform. On macOS a Dock click cannot reopen a hidden root (#3779).
     pub fn platform_quits_with_last_window() -> bool {
-        !cfg!(target_os = "macos")
+        true
     }
 
     /// The native window showing engine window `window`.
@@ -139,7 +145,17 @@ impl DocWindows {
         }
         if self.list.is_empty() {
             if self.quit_with_last_window {
+                // A busy print submission would veto the close.
+                // Recheck on the next frame, after polling printing and any newly opened workbooks.
+                #[cfg(target_os = "macos")]
+                if app.printing.busy() {
+                    return;
+                }
                 if !app.allow_close {
+                    #[cfg(target_os = "macos")]
+                    {
+                        app.empty_close_pending = true;
+                    }
                     app.allow_close = true;
                     ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }
@@ -148,6 +164,11 @@ impl DocWindows {
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(false));
             }
             return;
+        }
+        #[cfg(target_os = "macos")]
+        if app.empty_close_pending {
+            // Revoke before close_path runs, even when the queued event arrives later.
+            app.allow_close = false;
         }
         if self.root_hidden {
             self.root_hidden = false;
@@ -232,6 +253,10 @@ impl DocWindows {
     /// The root window's close request is held by the app's close path ([`SheetApp::close_decision`]),
     /// so closing it closes only its workbook window, as for any other window.
     fn close_requested(&mut self, app: &mut SheetApp, id: WindowId) -> Option<u64> {
+        #[cfg(target_os = "macos")]
+        if self.viewports.root() == Some(id) && app.ignore_root_close {
+            return None;
+        }
         if app.allow_close {
             // Quitting: every workbook has been answered for; the root's close ends the app.
             return None;

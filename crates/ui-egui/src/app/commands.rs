@@ -25,7 +25,32 @@ impl SheetApp {
         r
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn last_document_waits_for_print(&self) -> bool {
+        self.native_windows && self.session.documents().len() == 1 && (self.printing.busy() || self.print_busy_at_frame_start)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn closes_last_window(&self, id: &str, params: &Json) -> bool {
+        self.native_windows
+            && matches!(id, "file.close" | "window.close")
+            && (self.session.windows().len() == 1 || (id == "file.close" && params["document"] == true && self.session.documents().len() == 1))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn close_waits_for_print(&self, id: &str, params: &Json) -> bool {
+        (self.printing.busy() || self.print_busy_at_frame_start) && self.closes_last_window(id, params)
+    }
+
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        // Control and UI closes must both leave the print result available for at least this frame.
+        #[cfg(target_os = "macos")]
+        if self.close_waits_for_print(id, &params) {
+            if !self.printing.busy() {
+                return Err(self.ui.language.tr("Check the print result before closing the window again.").to_owned());
+            }
+            return Err(self.ui.language.tr("Wait for print submission to finish, then close the window again.").to_owned());
+        }
         let switches_window = id.starts_with("window.")
             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
@@ -154,6 +179,11 @@ impl SheetApp {
     }
 
     pub fn run_or_alert(&mut self, id: &str, params: Json) {
+        // Don't replace the print receipt or error with a close refusal in its first frame.
+        #[cfg(target_os = "macos")]
+        if self.print_busy_at_frame_start && !self.printing.busy() && self.closes_last_window(id, &params) {
+            return;
+        }
         // A menu/shortcut opens the settings first; the Print page's button submits explicitly.
         if id == "file.print" {
             if self.services.print_native.is_some() {
