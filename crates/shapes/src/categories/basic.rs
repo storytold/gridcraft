@@ -117,10 +117,13 @@ fn rounded_rect(w: f32, h: f32, radius: f32) -> Vec<Path> {
     let mut points = Vec::with_capacity(4 * (steps + 1));
     for (i, (cx, cy, start)) in corners.into_iter().enumerate() {
         let arc = arc_points(cx, cy, radius, radius, start, start + FRAC_PI_2, steps);
+        // Each corner arc ends on a straight side; only drop the first sample when it really
+        // duplicates the previous endpoint, otherwise the side collapses into a diagonal.
         if i == 0 {
             points.extend(arc);
         } else {
-            points.extend_from_slice(&arc[1..]);
+            let skip = usize::from(points.last() == arc.first());
+            points.extend_from_slice(&arc[skip..]);
         }
     }
     vec![closed(points)]
