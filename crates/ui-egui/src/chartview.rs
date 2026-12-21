@@ -1268,6 +1268,19 @@ fn chart_drawing(app: &SheetApp, p: &Painter, z: f32, wb: &Arc<Workbook>, si: us
     cache.get(d.uid, wb, si, ci, (z, p.ctx().pixels_per_point()), || render_chart(p, z, wb, si, ch))
 }
 
+/// Resolved data for the selection overlay: cached while the workbook is unchanged, but a
+/// volatile series must be re-evaluated every frame as its drawing is.
+fn chart_data(app: &SheetApp, wb: &Arc<Workbook>, si: usize, ci: usize, ch: &gridcraft_engine::model::Chart) -> Arc<gridcraft_chart::ChartData> {
+    if gridcraft_chart::has_volatile_series(wb, si, ch) {
+        return Arc::new(gridcraft_chart::resolve(wb, si, ch));
+    }
+    let Some(d) = app.session.active().filter(|d| Arc::ptr_eq(&d.wb, wb)) else {
+        return Arc::new(gridcraft_chart::resolve(wb, si, ch));
+    };
+    let mut cache = app.chart_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.data(d.uid, wb, si, ci, || gridcraft_chart::resolve(wb, si, ch))
+}
+
 pub(crate) fn anchor_rect(geo: &Geo, sh: &Sheet, a: &Anchor) -> Rect {
     let x = geo.x(sh, a.cell.col) + a.dx * geo.z;
     let y = geo.y(sh, a.cell.row) + a.dy * geo.z;
@@ -1356,7 +1369,7 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
         let drawing = chart_drawing(app, p, geo.z, wb, si, ci, ch);
         paint_prims(&p.with_clip_rect(r.intersect(p.clip_rect())), r.min, &drawing.prims, geo.z);
         if app.selected_chart() == Some(ch.id) {
-            let data = gridcraft_chart::resolve(wb, si, ch);
+            let data = chart_data(app, wb, si, ci, ch);
             if let Some((element, bounds)) = selected_element_bounds(p, ch, &data, &drawing) {
                 let bounds = refresh_element_bounds(p, ch, &data, &drawing, element, bounds);
                 let overlay = p.with_clip_rect(r);

@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use gridcraft_chart::{Drawing, Prim};
+use gridcraft_chart::{ChartData, Drawing, Prim};
 use gridcraft_engine::model::Workbook;
 
 /// Most charts kept, over all documents.
@@ -46,6 +46,9 @@ struct DocCharts {
     /// (sheet index, index in the sheet's `charts`). The workbook is unchanged while the entries
     /// live, so the pair names one chart.
     charts: HashMap<(usize, usize), Entry>,
+    /// Resolved data for the charts whose selection overlay needs it, kept beside the drawing so
+    /// a cached frame does not resolve the chart again.
+    data: HashMap<(usize, usize), Arc<ChartData>>,
 }
 
 #[derive(Default)]
@@ -100,12 +103,13 @@ impl ChartCache {
     ) -> Arc<Drawing> {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
-        let doc = self.docs.entry(uid).or_insert_with(|| DocCharts { wb: Arc::downgrade(wb), charts: HashMap::new() });
+        let doc = self.docs.entry(uid).or_insert_with(|| DocCharts { wb: Arc::downgrade(wb), charts: HashMap::new(), data: HashMap::new() });
         if !std::ptr::eq(doc.wb.as_ptr(), Arc::as_ptr(wb)) {
             // The document changed (or is another one with this uid): nothing built from the old
             // workbook can be trusted.
             let dropped: usize = doc.charts.values().map(|e| e.bytes).sum();
             doc.charts.clear();
+            doc.data.clear();
             doc.wb = Arc::downgrade(wb);
             self.bytes = self.bytes.saturating_sub(dropped);
         }
@@ -134,6 +138,24 @@ impl ChartCache {
             self.evict();
         }
         drawing
+    }
+
+    /// Resolved data for chart `index`, reused while the workbook allocation is unchanged.
+    pub(crate) fn data(&mut self, uid: u64, wb: &Arc<Workbook>, sheet: usize, index: usize, build: impl FnOnce() -> ChartData) -> Arc<ChartData> {
+        let doc = self.docs.entry(uid).or_insert_with(|| DocCharts { wb: Arc::downgrade(wb), charts: HashMap::new(), data: HashMap::new() });
+        if !std::ptr::eq(doc.wb.as_ptr(), Arc::as_ptr(wb)) {
+            let dropped: usize = doc.charts.values().map(|e| e.bytes).sum();
+            doc.charts.clear();
+            doc.data.clear();
+            doc.wb = Arc::downgrade(wb);
+            self.bytes = self.bytes.saturating_sub(dropped);
+        }
+        if let Some(data) = doc.data.get(&(sheet, index)) {
+            return data.clone();
+        }
+        let data = Arc::new(build());
+        doc.data.insert((sheet, index), data.clone());
+        data
     }
 
     /// Drops least recently used entries until the caps hold.
