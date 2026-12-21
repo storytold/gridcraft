@@ -484,10 +484,11 @@ impl Writes {
                 let column = &model.tables[table].columns[index];
                 if column.data_type.as_deref().is_some_and(|kind| !crate::cmd::dax::model_value_fits(kind, value)) {
                     let key = Key::ColumnType(name.to_string(), column.name.to_ascii_lowercase());
-                    return Some(match self.current.get(&key).copied() {
-                        Some(id) if id > change.write && self.is_live(id) => Blocker::Wait(id),
-                        _ => Blocker::Superseded,
-                    });
+                    if let Some(id) = self.current.get(&key).copied().filter(|id| *id > change.write) {
+                        return Some(if self.is_live(id) { Blocker::Wait(id) } else { Blocker::Superseded });
+                    }
+                    // No type write followed the load: the loader accepted these rows for this
+                    // type, so restoring them cannot violate a later type guarantee.
                 }
             }
         }
