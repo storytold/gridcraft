@@ -342,15 +342,16 @@ fn text_filter(out: &mut String, effects: &ChartEffects, id: &str, text_rotation
         );
     }
     out.push_str("<feMerge>");
-    if inner.is_some() {
-        out.push_str("<feMergeNode in=\"ish\"/>");
-    }
     if blur.is_some() {
         out.push_str("<feMergeNode in=\"blur-text\"/>");
     } else if soft.is_some() {
         out.push_str("<feMergeNode in=\"soft-text\"/>");
     } else {
         out.push_str("<feMergeNode in=\"SourceGraphic\"/>");
+    }
+    // The inner shadow is painted over the text layer, not hidden beneath it.
+    if inner.is_some() {
+        out.push_str("<feMergeNode in=\"ish\"/>");
     }
     out.push_str("</feMerge></filter></defs>");
     true
