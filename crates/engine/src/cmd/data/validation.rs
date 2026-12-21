@@ -526,13 +526,16 @@ pub fn check_validation_rule(wb: &Workbook, sheet: usize, at: CellRef, input: &s
     };
     let eval = |f: &str| gridcraft_calc::evaluate(wb, sheet, at, &formula_at(f, first, at));
     let num = |f: &str| eval(f).to_number().ok();
+    // The scan marks text with the text marker to keep its type; list and length rules compare
+    // the unmarked content.
+    let plain = input.strip_prefix('\'').unwrap_or(input);
     let ok = match dv.kind {
         // The list is the one the dropdown showed before the entry, as in Excel: a source that takes
         // in the cell itself (`=$A1:$A2` on A2:A3 is A2:A3 at A3) doesn't list the value being typed.
-        ValidationKind::List => list_items(original, sheet, at, dv).iter().any(|x| x.eq_ignore_ascii_case(input)),
+        ValidationKind::List => list_items(original, sheet, at, dv).iter().any(|x| x.eq_ignore_ascii_case(plain)),
         ValidationKind::Custom => eval(&dv.f1).to_bool().unwrap_or(false),
         ValidationKind::TextLength => {
-            let n = input.chars().count() as f64;
+            let n = plain.chars().count() as f64;
             compare_op(dv.op, n, num(&dv.f1), dv.f2.as_deref().and_then(num))
         }
         _ => match v.as_f64() {
