@@ -904,7 +904,18 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
         // Re-evaluate every retained filter after `commit` recalculates: table criteria that read
         // visibility-dependent values must see the final values, not the pre-edit ones. Rows the
         // user unhid while a retained filter excluded them stay visible.
-        let visible: Vec<u32> = cx.wb.sheet(sheet).map(|sh| sh.rows.iter().filter(|(_, i)| !i.hidden).map(|(&r, _)| r).collect()).unwrap_or_default();
+        let mut visible: Vec<u32> =
+            cx.wb.sheet(sheet).map(|sh| sh.rows.iter().filter(|(_, i)| !i.hidden).map(|(&r, _)| r).collect()).unwrap_or_default();
+        // A row with no `LineInfo` entry is implicitly visible; include the cleared filter's rows
+        // so a retained table cannot re-hide a row the user can see.
+        if let Some(range) = range {
+            let sh = cx.wb.sheet(sheet);
+            for row in range.start.row.saturating_add(1)..=range.end.row {
+                if sh.is_some_and(|sh| sh.rows.get(&row).is_none_or(|i| !i.hidden)) && !visible.contains(&row) {
+                    visible.push(row);
+                }
+            }
+        }
         for row in filter_excluded_rows(&cx.wb, sheet, &visible) {
             cx.keep_visible.push((sheet, row));
         }

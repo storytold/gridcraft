@@ -515,12 +515,19 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         }
         d.calc.recalc_all(&mut wb);
     }
-    if settled && !keep_visible.is_empty() {
+    if !keep_visible.is_empty() {
+        // A tolerated (unsettled) clear still preserves the rows the user unhid, and any restored
+        // visibility is recalculated so visibility-dependent formulas see the final flags.
+        let mut restored = false;
         for &(si, row) in &keep_visible {
             if let Some(info) = wb.sheet_mut(si).and_then(|sh| sh.rows.get_mut(&row)) {
+                restored |= info.hidden;
                 info.hidden = false;
                 info.filtered = false;
             }
+        }
+        if restored {
+            d.calc.recalc_all(&mut wb);
         }
     }
     if !settled && !tolerate_unsettled_filters {
