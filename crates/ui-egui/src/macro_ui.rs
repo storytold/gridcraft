@@ -134,9 +134,9 @@ fn question_text(e: &str, prefix: &str) -> Option<String> {
 }
 
 fn translate_approval_reason(lang: Language, reason: &str) -> String {
-    let items = reason.replace(" and runs ", ", runs ");
+    let items = reason.replace(" and runs ", "\nruns ").replace(", runs ", "\nruns ");
     let mut translated: Vec<String> = items
-        .split(", runs ")
+        .split('\n')
         .map(|item| {
             if let Some(command) = item.strip_prefix("runs ")
                 && let Some((command, what)) = command.split_once(", which ")
