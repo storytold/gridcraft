@@ -11,6 +11,10 @@ use std::collections::{HashMap, HashSet};
 pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, r) = data_target(s, p, "data.filter")?;
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
+    // Popup setup installs the table's filter without toggling its buttons or undo history.
+    if bool_param(p, "install").unwrap_or(false) {
+        return install_filter(s, p);
+    }
     // The active cell belongs to the active sheet: on another sheet the table is the one at `range`.
     let at = if sheet == s.doc()?.wb.active_sheet() { s.doc()?.selection.active } else { r.start };
     let has = s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.autofilter.is_some());
