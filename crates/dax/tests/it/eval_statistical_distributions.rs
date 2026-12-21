@@ -80,6 +80,23 @@ mod inner {
                     ],
                 },
                 ModelTable {
+                    name: "SplitScale".into(),
+                    columns: vec![
+                        ModelColumn { name: "X1".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "X2".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "X3".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    rows: vec![
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(1.0), Scalar::Decimal(0.0), Scalar::Decimal(3.273390607896142e150)],
+                        vec![Scalar::Decimal(-1.0), Scalar::Decimal(-1.0), Scalar::Decimal(0.0), Scalar::Decimal(-3.273390607896142e150)],
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(0.0), Scalar::Decimal(-1.0), Scalar::Decimal(0.0)],
+                        vec![Scalar::Decimal(-1.0), Scalar::Decimal(0.0), Scalar::Decimal(1.0), Scalar::Decimal(0.0)],
+                        vec![Scalar::Decimal(0.0), Scalar::Decimal(0.0), Scalar::Decimal(1.0), Scalar::Decimal(2.409919865102884e-181)],
+                        vec![Scalar::Decimal(0.0), Scalar::Decimal(0.0), Scalar::Decimal(-1.0), Scalar::Decimal(-2.409919865102884e-181)],
+                    ],
+                },
+                ModelTable {
                     name: "SubnormalCancel".into(),
                     columns: vec![
                         ModelColumn { name: "X1".into(), data_type: Some("Double".into()) },
@@ -384,12 +401,26 @@ mod inner {
     }
 
     #[test]
+    fn linest_keeps_small_terms_when_large_terms_cancel() {
+        let table = eval_table("LINEST(SplitScale[Y], SplitScale[X1], SplitScale[X2], SplitScale[X3])").expect("LINEST evaluates");
+        let slopes: Vec<f64> = (1..=3).map(|index| cell(&table, &format!("Slope{index}"))).collect();
+        assert!(slopes.iter().all(|slope| slope.is_finite()), "slopes = {slopes:?}");
+        assert!(slopes.iter().any(|slope| (slope.abs() / 2.409_919_865_102_884e-181 - 1.0).abs() < 1e-9), "{slopes:?}");
+        assert!(slopes.iter().any(|slope| (slope.abs() / 3.273_390_607_896_142e150 - 1.0).abs() < 1e-9), "{slopes:?}");
+    }
+
+    #[test]
     fn linest_preserves_subnormal_slopes_through_cancellation() {
         let table = eval_table("LINEST(SubnormalCancel[Y], SubnormalCancel[X1], SubnormalCancel[X2])").expect("LINEST evaluates");
         let first = cell(&table, "Slope1");
         let second = cell(&table, "Slope2");
         assert!(
-            first.is_finite() && second.is_finite() && (first.abs() / 1e-314 - 1.0).abs() < 1e-5 && (second.abs() / 1e-314 - 1.0).abs() < 1e-5,
+            first.is_finite()
+                && second.is_finite()
+                && first < 0.0
+                && second > 0.0
+                && (first.abs() / 1e-314 - 1.0).abs() < 1e-5
+                && (second.abs() / 1e-314 - 1.0).abs() < 1e-5,
             "subnormal cancellation slopes = {first}, {second}"
         );
     }

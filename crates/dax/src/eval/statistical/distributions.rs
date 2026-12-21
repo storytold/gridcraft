@@ -11,6 +11,7 @@
 //! example the intercept standard error when `const` is FALSE) is returned as BLANK, which is the
 //! closest representable value: the evaluator's scalar model has no error-cell variant.
 
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, SQRT_2};
 
 use crate::ast::Literal;
@@ -839,7 +840,6 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             let row = inverse.get(i);
             let scale = scales[i];
             let mut terms: Vec<(f64, i32)> = Vec::with_capacity(k);
-            let mut max_exponent = i32::MIN;
             let mut imprecise = false;
             let Some((scale_mantissa, scale_exponent)) = split_power_of_two(scale) else {
                 return (0..k)
@@ -858,9 +858,13 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
                     imprecise = true;
                     break;
                 };
-                let exponent = factor_exponent + cross_exponent;
-                max_exponent = max_exponent.max(exponent);
-                terms.push((factor_mantissa * cross_mantissa, exponent));
+                let mut mantissa = factor_mantissa * cross_mantissa;
+                let mut exponent = factor_exponent + cross_exponent;
+                if mantissa.abs() >= 2.0 {
+                    mantissa *= 0.5;
+                    exponent += 1;
+                }
+                terms.push((mantissa, exponent));
             }
             if imprecise {
                 return (0..k)
@@ -870,19 +874,35 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
             if terms.is_empty() {
                 return 0.0;
             }
-            // Align every normalized term to the largest binary exponent before summing: this
-            // preserves cancellation for huge predictors, avoids subnormal rounding of individual
-            // cross-products, and rounds only once when the final slope is unscaled.
+            // Keep each binary exponent in its own compensated bin first, so a pair of huge terms
+            // that cancel exactly cannot erase smaller representable terms in a distant bin before
+            // they are added.
+            let mut bins: BTreeMap<i32, (f64, f64)> = BTreeMap::new();
+            for (mantissa, exponent) in terms {
+                let (sum, compensation) = bins.entry(exponent).or_insert((0.0, 0.0));
+                let adjusted = mantissa - *compensation;
+                let total = *sum + adjusted;
+                *compensation = (total - *sum) - adjusted;
+                *sum = total;
+            }
+            let nonzero: Vec<(i32, f64)> = bins
+                .into_iter()
+                .filter_map(|(exponent, (sum, compensation))| {
+                    let value = sum + compensation;
+                    (value != 0.0).then_some((exponent, value))
+                })
+                .collect();
+            let Some(&(top_exponent, _)) = nonzero.last() else { return 0.0 };
             let mut sum = 0.0_f64;
             let mut compensation = 0.0_f64;
-            for (mantissa, exponent) in terms {
-                let term = scale_power_of_two(mantissa, exponent - max_exponent);
+            for (exponent, bin_value) in nonzero.into_iter().rev() {
+                let term = scale_power_of_two(bin_value, exponent - top_exponent);
                 let adjusted = term - compensation;
                 let total = sum + adjusted;
                 compensation = (total - sum) - adjusted;
                 sum = total;
             }
-            scale_power_of_two(sum / scale_mantissa, max_exponent - scale_exponent)
+            scale_power_of_two(sum / scale_mantissa, top_exponent - scale_exponent)
         })
         .collect();
     let scaled_slopes: Vec<f64> = slopes.iter().zip(&scales).map(|(slope, scale)| slope * scale).collect();

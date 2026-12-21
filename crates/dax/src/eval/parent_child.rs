@@ -222,6 +222,16 @@ impl ParentScratchState {
     pub(crate) fn has_dropped_maps(&self) -> bool {
         !self.dropped.is_empty()
     }
+
+    /// Successful hierarchy maps held in this state (validation outcomes weigh zero).
+    pub(crate) fn map_count(&self) -> usize {
+        self.entries.iter().filter(|(_, outcome)| outcome_weight(outcome) > 0).count()
+    }
+
+    /// Drops cycle classifications while keeping the hierarchy maps and refusal memory they index.
+    pub(crate) fn clear_cycles(&mut self) {
+        self.cycles.clear();
+    }
 }
 
 /// One render-attempt observation of the scratch cache.

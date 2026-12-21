@@ -974,7 +974,7 @@ impl<'a> Evaluator<'a> {
         &self,
         states: &IntrinsicScratchStates,
         name: &str,
-        state: parent_child::ParentScratchState,
+        mut state: parent_child::ParentScratchState,
         touches: Vec<parent_child::ParentKey>,
     ) {
         let weight = state.weight();
@@ -984,6 +984,13 @@ impl<'a> Evaluator<'a> {
         if exceeds {
             for parked in map.values_mut() {
                 parked.state.drop_maps();
+            }
+            if state.weight() > MAX_PARKED_SCRATCH_ENTRIES {
+                if state.map_count() > 1 {
+                    state.drop_maps();
+                } else {
+                    state.clear_cycles();
+                }
             }
         }
         map.insert(name.to_string(), ParkedScratchState { state, touches });
