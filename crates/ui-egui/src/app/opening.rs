@@ -39,10 +39,10 @@ impl SheetApp {
         }
         let (send, result) = channel();
         let progress = Arc::new(OpenProgress::default());
-        let (worker_progress, params) = (Arc::clone(&progress), json!({"path": path}));
+        let (worker_progress, params, region) = (Arc::clone(&progress), json!({"path": path}), self.session.region());
         let started = std::thread::Builder::new().name("gridcraft-open".into()).stack_size(WORKER_STACK).spawn(move || {
             // No one listening any more means the opening was cancelled.
-            let _ = send.send(prepare_open(&params, &worker_progress).map_err(|e| e.to_string()));
+            let _ = send.send(prepare_open(&params, region, &worker_progress).map_err(|e| e.to_string()));
         });
         if started.is_err() {
             return false;

@@ -357,9 +357,9 @@ fn solver_reports_and_optional_solution_and_model_share_one_undo() {
 #[test]
 fn solver_reports_keep_row_autofit_on_the_model_sheet() {
     let mut s = s();
-    set(&mut s, &[("A1", "1"), ("B1", "=2*A1")]);
-    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 30})).unwrap();
-    s.execute("home.wrapText", json!({"range": "A1", "on": true})).unwrap();
+    set(&mut s, &[("A1", "1"), ("B1", "=2*A1"), ("C1", r#"=IF(A1>1,"long wrapped text","a")"#)]);
+    s.execute("home.columnWidth", json!({"cols": "C:C", "width": 30})).unwrap();
+    s.execute("home.wrapText", json!({"range": "C1", "on": true})).unwrap();
     let before = s.doc().unwrap().wb.active().unwrap().row_height(0);
     s.execute(
         "data.solver",
@@ -369,7 +369,8 @@ fn solver_reports_keep_row_autofit_on_the_model_sheet() {
     let sh = s.doc().unwrap().wb.active().unwrap();
     assert_eq!(sh.name, "Sheet1");
     assert_eq!(sh.value(CellRef::new(0, 0)), Value::number(1_000_000.0));
-    assert!(sh.row_height(0) > before, "the solved wrapped number must re-fit its row after the report shifts its sheet");
+    assert_eq!(sh.value(CellRef::new(0, 2)), Value::text("long wrapped text"));
+    assert!(sh.row_height(0) > before, "the wrapped result must re-fit its row after the report shifts its sheet");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.doc().unwrap().wb.active().unwrap().row_height(0), before);
 }
@@ -1319,7 +1320,7 @@ fn reset_all_masks_a_workbook_level_model_and_keeps_other_sheets_models() {
             ("solver_eng", "2"),
             ("solver_ssz", "500"),
         ] {
-            wb.names.push(gridcraft_model::DefinedName {
+            wb.names_mut().push(gridcraft_model::DefinedName {
                 name: name.into(),
                 scope: None,
                 formula: formula.into(),
@@ -1425,11 +1426,11 @@ fn saving_and_resetting_a_model_keep_the_users_own_solver_names() {
         let wb = std::sync::Arc::make_mut(&mut d.wb);
         // The user's own names, on the sheet and the workbook, and Excel's Solver names the
         // model replaces.
-        wb.names.push(name("solver_budget", Some(0), "Sheet1!$C$1", false));
-        wb.names.push(name("Solver_Lhs_Total", Some(0), "Sheet1!$C$1", false));
-        wb.names.push(name("solver_budget", None, "Sheet1!$C$1", false));
-        wb.names.push(name("solver_lin", Some(0), "2", true));
-        wb.names.push(name("solver_lhs12", Some(0), "Sheet1!$A$1", true));
+        wb.names_mut().push(name("solver_budget", Some(0), "Sheet1!$C$1", false));
+        wb.names_mut().push(name("Solver_Lhs_Total", Some(0), "Sheet1!$C$1", false));
+        wb.names_mut().push(name("solver_budget", None, "Sheet1!$C$1", false));
+        wb.names_mut().push(name("solver_lin", Some(0), "2", true));
+        wb.names_mut().push(name("solver_lhs12", Some(0), "Sheet1!$A$1", true));
     }
     let names = |s: &Session| -> Vec<String> {
         let mut v: Vec<String> = s.doc().unwrap().wb.names.iter().map(|n| format!("{}@{:?}", n.name, n.scope)).collect();
@@ -1681,9 +1682,9 @@ fn excel_iteration_and_time_limits_are_not_read_as_gridcraft_options() {
     {
         let d = s.doc_mut().unwrap();
         let wb = std::sync::Arc::make_mut(&mut d.wb);
-        wb.names.retain(|n| !n.name.starts_with("gridcraft_"));
+        wb.names_mut().retain(|n| !n.name.starts_with("gridcraft_"));
         for (name, formula) in [("solver_itr", "100"), ("solver_mni", "30")] {
-            wb.names.push(gridcraft_model::DefinedName {
+            wb.names_mut().push(gridcraft_model::DefinedName {
                 name: name.into(),
                 scope: Some(0),
                 formula: formula.into(),
@@ -1947,5 +1948,126 @@ fn save_model_counts_areas_outside_quoted_sheet_names() {
         let two = json!({"objective": format!("{q}!$B$1"), "variables": format!("{q}!$A$1:$A$2"), "constraints": [format!("{q}!$A$1:$A$2 <= {q}!$C$1,{q}!$C$2")]});
         let e = s.execute("data.solverSaveModel", json!({"to": "J1", "model": two})).unwrap_err().to_string();
         assert!(e.contains("one range"), "{name}: {e}");
+    }
+}
+
+#[test]
+fn solver_refuses_variables_in_merged_cells() {
+    for var in ["A2", "A1", "A1:A2"] {
+        let mut s = s();
+        set(&mut s, &[("A1", "2"), ("B1", "=A2*2+A1")]);
+        s.execute("home.mergeCells", json!({"range": "A1:A2"})).unwrap();
+        let before = s.execute("sheet.read", json!({"range": "A1:B2"})).unwrap();
+        let p = json!({"objective": "B1", "goal": "max", "variables": var, "constraints": ["A2 <= 10"], "method": "simplex", "keep": true});
+        assert!(s.execute("data.solver", p).is_err(), "{var}");
+        assert_eq!(s.execute("sheet.read", json!({"range": "A1:B2"})).unwrap(), before, "{var}");
+    }
+    // A merge elsewhere does not matter.
+    let mut s = s();
+    set(&mut s, &[("A1", "2"), ("B1", "=A1*2")]);
+    s.execute("home.mergeCells", json!({"range": "D1:E1"})).unwrap();
+    let p = json!({"objective": "B1", "goal": "max", "variables": "A1", "constraints": ["A1 <= 10"], "method": "simplex", "keep": true});
+    let r = s.execute("data.solver", p).unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+}
+
+#[test]
+fn simplex_integer_branch_and_bound_ignores_cancelled_fixed_variable_offset() {
+    for opt in [0.0, 0.1, 5.0] {
+        let mut s = s();
+        set(&mut s, &[("A1", "0"), ("A2", "0"), ("A3", "1"), ("B1", "=3*A1+2*A2+1000000000000*(A3-1)"), ("B2", "=A1+A2")]);
+        let r = s
+            .execute(
+                "data.solver",
+                json!({
+                    "objective": "B1",
+                    "variables": "A1:A3",
+                    "constraints": ["B2 <= 2.5", "A1 int", "A2 bin", "A3 = 1"],
+                    "method": "simplex",
+                    "integerOptimality": opt,
+                }),
+            )
+            .unwrap();
+        assert_eq!(r["status"], "optimal", "opt={opt}: {r}");
+        assert!((r["objective"].as_f64().unwrap() - 6.0).abs() < 1e-9, "opt={opt}: {r}");
+        assert!((n(&s, "A1") - 2.0).abs() < 1e-9 && n(&s, "A2").abs() < 1e-9 && (n(&s, "A3") - 1.0).abs() < 1e-9, "opt={opt}: {r}");
+    }
+
+    // Minimising the negated objective with the same large fixed-variable offset also finds -6.
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("A2", "0"), ("A3", "1"), ("B1", "=-3*A1-2*A2+1000000000000*(A3-1)"), ("B2", "=A1+A2")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "min",
+                "variables": "A1:A3",
+                "constraints": ["B2 <= 2.5", "A1 int", "A2 bin", "A3 = 1"],
+                "method": "simplex",
+                "integerOptimality": 0,
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!((r["objective"].as_f64().unwrap() + 6.0).abs() < 1e-9, "{r}");
+    assert!((n(&s, "A1") - 2.0).abs() < 1e-9 && n(&s, "A2").abs() < 1e-9 && (n(&s, "A3") - 1.0).abs() < 1e-9, "{r}");
+}
+
+#[test]
+fn simplex_integer_branch_and_bound_keeps_tight_tolerance_with_large_objective_constant() {
+    for goal in ["max", "min"] {
+        let sign = if goal == "max" { "+" } else { "-" };
+        let mut s = s();
+        let f = format!("={sign}3*A1{sign}2*A2+1000000000000");
+        set(&mut s, &[("A1", "0"), ("A2", "0"), ("B1", f.as_str()), ("B2", "=A1+A2")]);
+        let r = s
+            .execute(
+                "data.solver",
+                json!({
+                    "objective": "B1",
+                    "goal": goal,
+                    "variables": "A1:A2",
+                    "constraints": ["B2 <= 2.5", "A1 int", "A2 bin"],
+                    "method": "simplex",
+                    "integerOptimality": 0,
+                }),
+            )
+            .unwrap();
+        assert_eq!(r["status"], "optimal", "{goal}: {r}");
+        let want = if goal == "max" { 1_000_000_000_006.0 } else { 999_999_999_994.0 };
+        assert!((r["objective"].as_f64().unwrap() - want).abs() < 1e-3, "{goal}: {r}");
+        assert!((n(&s, "A1") - 2.0).abs() < 1e-9 && n(&s, "A2").abs() < 1e-9, "{goal}: {r}");
+    }
+}
+
+/// A large coefficient on a variable that is *not* fixed at the root can still cancel the
+/// objective's constant at the solution. The pruning allowance must not grow with it.
+#[test]
+fn simplex_integer_branch_and_bound_ignores_cancelled_unfixed_variable_offset() {
+    for goal in ["max", "min"] {
+        let sign = if goal == "max" { "+" } else { "-" };
+        // Maximising `3x + 2y - 1e12*(z-1)`, or minimising its negation: linearised at z = 1 the
+        // constant is -1e12, so the z term cancels it only at z = 1, which every relaxation picks.
+        let big = if goal == "max" { "-" } else { "+" };
+        let mut s = s();
+        set(&mut s, &[("A1", "0"), ("A2", "0"), ("A3", "1"), ("B1", &format!("={sign}3*A1{sign}2*A2{big}1000000000000*(A3-1)")), ("B2", "=A1+A2")]);
+        let r = s
+            .execute(
+                "data.solver",
+                json!({
+                    "objective": "B1",
+                    "goal": goal,
+                    "variables": "A1:A3",
+                    "constraints": ["B2 <= 2.5", "A1 int", "A2 bin", "A3 >= 1", "A3 <= 2"],
+                    "method": "simplex",
+                    "integerOptimality": 0,
+                }),
+            )
+            .unwrap();
+        let want = if goal == "max" { 6.0 } else { -6.0 };
+        assert_eq!(r["status"], "optimal", "{goal}: {r}");
+        assert!((r["objective"].as_f64().unwrap() - want).abs() < 1e-9, "{goal}: {r}");
+        assert!((n(&s, "A1") - 2.0).abs() < 1e-9 && n(&s, "A2").abs() < 1e-9 && (n(&s, "A3") - 1.0).abs() < 1e-9, "{goal}: {r}");
     }
 }
